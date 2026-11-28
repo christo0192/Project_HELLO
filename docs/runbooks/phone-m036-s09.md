@@ -1,0 +1,132 @@
+# M036 S09: warm factual replies and dated role facts (phone, dark)
+
+Phone worker only. The browser (WebRTC) and R1 prompts are unchanged. Consent,
+recording, opt-out, appeal and jurisdiction copy is unchanged.
+
+## Switches
+
+Each child works only when the master `PHONE_M036_BUNDLE` is also `on`.
+Unset, empty, `off`, `false` and anything else mean OFF. `fly.phone.toml`
+sets both children to `"off"`. They are never in `fly.toml`.
+
+| Variable | Default | Effect when effective |
+|---|---|---|
+| `PHONE_WARM_FACTUAL_REPLIES` | `off` | Warm, non-evaluative copy plus a log-only claim audit (below). |
+| `PHONE_DATED_ROLE_FACTS` | `off` | Role facts are resolved once per call, and dated start questions become open availability questions. |
+| `PHONE_ROLE_FACTS_PROFILE` | `UNKNOWN` | Metadata JSON: `{"roleId","version","ownerVerified":true,"effectiveDateIst","expiresDateIst"}`. |
+| `PHONE_ROLE_JOINING_DATE` | `UNKNOWN` | `UNKNOWN` or `YYYY-MM-DD` (IST calendar date). |
+| `PHONE_ROLE_PAY_CEILING` | `UNKNOWN` | `UNKNOWN` or a whole INR amount per year between 100000 and 100000000, such as `1200000`. Anything else (for example `12` meaning 12 LPA) resolves UNKNOWN. |
+
+The owner's current values are joining date UNKNOWN and pay ceiling UNKNOWN.
+With those values the bot asks about the notice period and when the candidate
+could realistically join, never names a date, and gives one warm, honest pay
+deferral.
+
+## Behaviour with PHONE_WARM_FACTUAL_REPLIES on
+
+- Call prompt (cached prefix):
+  - The TTS emotion examples "That's brilliant!" and "Love that!" are swapped
+    for non-evaluative ones.
+  - A "Warm and factual" block forbids verdicts on pay, notice, joining date,
+    location and commute. It also forbids opening with "Noted", repeating
+    uncertain numbers or names, invented rounds and timelines, and promised
+    follow-ups.
+  - The shared `system_prompt` takes the explicit `phone_policy="warm_factual"`
+    argument. It picks its sentences before the prompt is assembled (no
+    replacement over the finished prompt, so recruiter text is never
+    rewritten): no "Say the team will follow up", no "be extra reassuring",
+    no "say the team will cover it", gap probing stays inside the current
+    question, and the CLOSING rule says "say the team will review the
+    conversation" in all three name variants (no "be in touch" promise, so it
+    agrees with the Warm and factual block). The default (no policy) returns
+    the historical bytes.
+- Per-turn text: anchored swaps on the toolless rider (a sibling slice's edit
+  elsewhere in the rider survives). It keeps "exactly ONE question, never two,
+  never zero", "don't jump ahead to another topic" and "don't wrap up". The
+  rider and the per-question instruction are each pinned to at most 3%
+  longer. The toolfirst opener and style lines use non-evaluative examples.
+- Model-authored closes: "say the team will review and be in touch soon"
+  becomes "say the team will review the conversation".
+- Deterministic fallback openers rotate through a non-evaluative set: no
+  "Perfect", "Got it!" or "Makes sense". Only the exact base rotation is
+  replaced; any other rotation passed in is returned unchanged.
+- Claim audit, log only (it never gates speech), run after the reply is
+  spoken. This line is logged: `error_type=phone_warm_claim_audit`, with
+  `error_category` set to one of `salary_acceptance`, `guaranteed_follow_up`,
+  `selection_promise`, `invented_rounds`, `date_promise` or
+  `availability_approval`. It holds no words and no values. Contractions
+  ("we'll", "they'll", "the team'll") are matched. A date or "good fit"
+  inside a QUESTION is an ask, not a claim. The fixed closing clause "the team
+  will be in touch about next steps" is approved copy and is not counted.
+
+## Behaviour with PHONE_DATED_ROLE_FACTS on
+
+- Resolution happens once, in `_run_phone_session`, before the immutable call
+  prompt is built. It mirrors S05 `resolvePhoneRoleFacts` version 1:
+  - The profile must carry the call's role ID, a safe version token,
+    `ownerVerified` set to `true`, and strict full-year dates.
+  - The window must cover the IST call date.
+  - A joining date before the IST call date resolves to `expired`.
+  - Everything else resolves to UNKNOWN, with the S05 reason.
+- Until the API scorer reads the same three values, every KNOWN fact is
+  reported UNKNOWN with reason `scorer_unpaired`
+  (`PHONE_ROLE_FACTS_SCORER_PAIRED = False` in `phone_warm_facts.py`). The
+  owner's values are UNKNOWN today, so nothing is lost.
+- The result is logged once: `error_type=phone_role_facts`, with a category
+  such as `joining_not_configured__pay_not_configured`. The category carries
+  no values. The facts block is appended to the call prompt after the
+  recruiter guidance, and it overrides any stale date or pay figure in that
+  guidance.
+- A plan question that asks ONLY about notice or availability and names a
+  start or joining deadline, for example "What is your notice period, and if
+  things move ahead, would you be able to start by November 10th?", is spoken
+  as "What is your notice period, and when would you realistically be able to
+  join?" A compound question (pay, competency or any other ask beside the
+  date), a `report`/`begin` verb, or a numeric date without a year ("1/2 day
+  shifts") keeps its stored wording; the Role facts block still governs it.
+- The rewrite happens in `PhonePlanQuestion.__init__`, the single
+  candidate-facing conversion boundary. `spoken_text` feeds generation,
+  authorization and fallback; the new `objective_text` (the stored `text`
+  unless it was rewritten) feeds the coverage precheck, the background
+  coverage judge and every answer/coverage predicate in `agent.py`. A dated
+  recruiter hint on a rewritten question is dropped. The stored `text` and
+  key are unchanged, and the rewrite never depends on the clock.
+
+## Not covered here
+
+- API scoring. S05 owns `phone-policy.ts`, which is not on this branch's base,
+  so this slice does not edit `app/api`. The API reads no profile, so its
+  facts stay UNKNOWN, and the voice side reports KNOWN facts as UNKNOWN until
+  it does (above). Before KNOWN facts can be enabled, the API must read the
+  same three values literally and `PHONE_DATED_ROLE_FACTS` must be declared
+  for the API (off).
+- HARD RELEASE DEPENDENCY: `PHONE_DATED_ROLE_FACTS` must not be on unless the
+  S05 scoring context is on in the API. Otherwise the 88 stored plans whose
+  metrics mention November 10 would be scored against an answer to a
+  different (open availability) question. S11's release-profile validation
+  owns this check.
+- The fixed closing gate copy (`PHONE_ASSESSMENT_CLOSING_TEXT`, "the team will
+  be in touch about next steps") is unchanged. It is in `gate_copy_texts` and
+  spoken from a dozen sites, so changing it is an owner/orchestrator decision.
+  The claim audit treats that clause as approved copy.
+- Known gaps: the toolfirst/toolless llm_node exits are covered by a source
+  check, not a behavioural llm_node run; and a dated hint on a question that
+  is NOT rewritten (compound questions) still reaches the probe instructions.
+
+## Rollback
+
+`fly secrets set PHONE_WARM_FACTUAL_REPLIES=off -a project-hello-phone-voice`
+(and/or `PHONE_DATED_ROLE_FACTS=off`), or set the master off. Only do this
+when no call is live, or use `--stage`. Then fix `fly.phone.toml`, deploy, and
+unset the secret only after that deploy. A secret shadows `[env]`.
+
+## Tests
+
+```powershell
+Set-Location app\voice-livekit
+C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_warm_facts tests.test_prompting tests.test_phone_disclosure_pinned tests.test_codex_a_tts_first_fragment -v
+```
+
+OFF and master-OFF/children-ON are pinned to the sha256 of the parent commit's
+(6bf42906) prompt bytes for fixed fixtures: call prompt with and without a
+resume, per-turn instructions, browser prompt, fallback rotation and rider.

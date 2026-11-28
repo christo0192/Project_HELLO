@@ -67,6 +67,12 @@ kill_timeout = 300
   # M036 bundle stays dark; simulation is a separate, test-only CLI.
   PHONE_M036_BUNDLE = "off"
   PHONE_INTERRUPTED_CREDIT_GUARD = "off"
+  # S09 (rollback: "off"; the facts stay UNKNOWN until owner-verified).
+  PHONE_WARM_FACTUAL_REPLIES = "off"
+  PHONE_DATED_ROLE_FACTS = "off"
+  PHONE_ROLE_FACTS_PROFILE = "UNKNOWN"
+  PHONE_ROLE_JOINING_DATE = "UNKNOWN"
+  PHONE_ROLE_PAY_CEILING = "UNKNOWN"
   PHONE_M036_SIMULATION = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
