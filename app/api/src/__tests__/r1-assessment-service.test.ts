@@ -16,6 +16,8 @@ import {
   type Tables,
 } from './support/r1-fake-db.js';
 import { METRIC_IDS, cleanLogRows, interviewRows, modelAnswer } from './support/r1-scorer.js';
+import { scenario, STAGED_FIXTURE } from './support/r1-staged-call-map.js';
+import { R1_COMMITMENT_MASK } from '../lib/r1/transcript.js';
 import { R1_METRICS, R1_METRIC_KEYS } from '../lib/r1/rubric.js';
 import {
   recordR1ScoringFailure,
@@ -1068,5 +1070,60 @@ describe('IK offers service flag (owner decision 2026-11-24)', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe('M037 S06 staged sessions: mode first, masked scorer input, the second score beside the first', () => {
+  const s = scenario('enrolled');
+  // The fixture rows plus legacy-phase rows the current gate and scorer expect around the role-play.
+  const stagedTurns = s.turns.map((t) => ({ ...t, interrupted: false }));
+  const stagedLog = () => {
+    const legacy = cleanLogRows();
+    const facts = legacy.find((row) => row.event_type === 'session_facts')!;
+    return [
+      { ...facts, payload: { roleplay_mode: 'staged_v1', origin: 'api_context' } },
+      ...legacy.map((row) => (row === facts ? { ...row, payload: {
+        ...(row.payload as object), pins: STAGED_FIXTURE.pins, roleplay_mode: 'staged_v1', call_map: s.map,
+      } } : row)),
+    ];
+  };
+
+  it('stores the uncalibrated staged score and keeps every staged outcome sentence from the scorer', async () => {
+    const { db } = setup(tablesWithInterview({ logRows: stagedLog(), turns: stagedTurns }));
+    const infer = vi.fn(async (_prompt: string) => modelAnswer(stagedTurns, allScores(3)));
+    await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    const row = db.tables.assessments![0]!;
+    expect(row.raw.r1.staged_score).toMatchObject({
+      version: 'm037-v1', status: 'complete', overall: 94, calibrated: false, affects_decision: false,
+    });
+    expect(JSON.stringify(row.raw.r1.staged_score)).not.toMatch(/enrol|Meera|kids/i);
+    for (const [prompt] of infer.mock.calls) {
+      expect(prompt).not.toMatch(/I'd like to enrol/i);
+      expect(prompt).toContain(R1_COMMITMENT_MASK);
+    }
+    expect(row.raw.r1.gate.failures.filter((code: string) => code.startsWith('stage') || code.startsWith('staged')))
+      .toEqual([]);
+  });
+
+  it('a lost final post leaves the staged marker: the gate fails closed and the score is unavailable, never legacy', async () => {
+    // The worker's final session_facts row never arrived; only the API's startup marker is there.
+    const log = stagedLog().filter((row) => !(row.event_type === 'session_facts'
+      && (row.payload as { call_map?: unknown }).call_map !== undefined));
+    const { db } = setup(tablesWithInterview({ logRows: log, turns: stagedTurns }));
+    const infer = vi.fn(async (_prompt: string) => modelAnswer(stagedTurns, allScores(3)));
+    await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    const row = db.tables.assessments![0]!;
+    expect(row.raw.r1.gate.failures).toContain('staged_map_missing');
+    expect(row.raw.r1.staged_score).toMatchObject({ status: 'unavailable' });
+    expect(row.recommendation).toBeNull(); // human_review: an administration problem, not a candidate verdict
+  });
+
+  it('leaves a legacy assessment byte-for-byte without staged keys', async () => {
+    const { db } = setup(tablesWithInterview());
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
+    const row = db.tables.assessments![0]!;
+    expect(row.raw.r1).not.toHaveProperty('staged_score');
+    expect(Object.keys(row.raw.r1)).toEqual(['outcome', 'valid', 'scored_recommendation', 'gate',
+      'administration_quality', 'agreement', 'runs', 'thresholds', 'versions']);
   });
 });

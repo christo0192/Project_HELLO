@@ -644,8 +644,19 @@ def session_facts_event(
     """
     staged_schedule = (admin or {}).get('staged_schedule')
     if staged_schedule is not None and call_map is None:
-        # S03 persists the frozen clocks and delivery diagnostics. S06 reconciles
-        # transcript/audio references into the full map; do not claim completion.
+        # S06: the bounded, reconciled HR call map (r1_stages.staged_call_map); it claims
+        # completion only for a finalized snapshot.
+        from r1_stages import staged_call_map
+        identity = content_identity(True)
+        try:
+            call_map = staged_call_map(admin, identity.version)
+        except Exception:  # noqa: BLE001 - never lose the legacy facts and move rows over it
+            # No final map is the truthful state: the API reads it as staged_map_missing.
+            call_map = staged_mode_event(pins)['payload']['call_map']
+    elif (admin is None and call_map is None
+            and pins.get('content_sha256') == content_identity(True).sha256):
+        # S06 review: a staged role-play with no engine record (no candidate turn was planned)
+        # still says staged and incomplete; a pins-only row would read as a conflicting runtime.
         call_map = staged_mode_event(pins)['payload']['call_map']
     if call_map is not None:
         initial = staged_mode_event(pins)["payload"]["call_map"]

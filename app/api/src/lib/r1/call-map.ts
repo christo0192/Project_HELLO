@@ -1,7 +1,8 @@
-/** S02 historical mode envelope. Pure, independent of current rollout flags.
- * Only authenticated, session-bound admin rows may be passed here. S06 owns
- * final summaries/administration: this foundation deliberately cannot certify
- * a complete map before those contracts exist.
+/** S02 historical mode envelope, S06 complete call map. Pure, independent of current rollout
+ * flags. Only authenticated, session-bound admin rows may be passed here. The worker serializer
+ * is `staged_call_map` (app/voice-livekit/r1_stages.py); both sides are pinned by
+ * __tests__/fixtures/r1-staged-call-map.json. A map claims `complete` only when the worker
+ * finalized it with every summary section; `complete` never means every objection resolved.
  */
 export const STAGED_CONTENT_SHA256 = 'f589e504a53632dad5848ba293e9fa4b34e1849ef2da2ea12d8bf3df6cfa667a';
 export const STAGED_CONTENT_VERSION = 'r1-content-v59+f589e504a536';
@@ -23,13 +24,114 @@ export interface R1CallMapEvent {
   readonly turn_index: number | null;
   readonly [key: string]: unknown;
 }
+export const R1_FACT_IDS = ['time', 'value', 'funding', 'decision'] as const;
+export type R1FactId = typeof R1_FACT_IDS[number];
+export type R1FamilyId = 'F1' | 'F2' | 'F3' | 'F4';
+/** Families in stage order, with the fact and stage each one belongs to. */
+export const R1_STAGED_FAMILIES: ReadonlyArray<{ family_id: R1FamilyId; fact_id: R1FactId; stage_id: R1StageId }> = [
+  { family_id: 'F2', fact_id: 'time', stage_id: 'time' },
+  { family_id: 'F3', fact_id: 'value', stage_id: 'value' },
+  { family_id: 'F1', fact_id: 'funding', stage_id: 'pricing' },
+  { family_id: 'F4', fact_id: 'decision', stage_id: 'decision_close' },
+];
+export const R1_STAGED_MOVE_IDS = ['F2-PRIMARY', 'F2-PUSH', 'F3-PRIMARY', 'F3-PUSH',
+  'F1-ANCHOR', 'F1-COUNTER', 'F4-PRIMARY', 'F4-PUSH'] as const;
+export type R1StagedMoveId = typeof R1_STAGED_MOVE_IDS[number];
+export type R1ExitReason = 'evidence' | 'budget' | 'clock' | 'candidate_end' | 'system_end';
+export type R1StagedOutcome = 'enrolled' | 'conditional_enrolment' | 'callback_only' | 'not_enrolled' | 'not_reached';
+export type R1StagedConditionId = 'offer_confirmation' | 'payment_schedule' | 'study_plan'
+  | 'decision_discussion' | 'details_confirmation';
+export type R1AnswerFit = 'tailored' | 'generic' | 'not_answered' | 'unknown';
+/** The deterministic worker reader version the API accepts for `score_evidence`. */
+export const R1_SCORE_READER_VERSION = 'm037-s06-r1';
+export const R1_SCORE_EVIDENCE_KEYS = ['pricing_path', 'pricing_feasibility', 'follow_through', 'decision_constraint'] as const;
+export type R1ScoreEvidenceKey = typeof R1_SCORE_EVIDENCE_KEYS[number];
+
+/** One of the eight scripted objection moves: frozen deadline, audible delivery, response. */
+export interface R1CallMapMove {
+  readonly move_id: R1StagedMoveId;
+  readonly family_id: R1FamilyId;
+  /** The frozen latest-delivery R, seconds. Slip is recomputed as max(0, delivered_r - deadline_r). */
+  readonly deadline_r: number;
+  readonly enabled_r: number | null;
+  readonly delivered_r: number | null;
+  /** The learner transcript row that delivered it. */
+  readonly turn_index: number | null;
+  /** The first substantive candidate row after it. */
+  readonly response_turn_index: number | null;
+  readonly miss_reason: null | 'clock' | 'not_reached' | 'not_delivered';
+}
+export interface R1CallMapFactSummary {
+  readonly fact_id: R1FactId;
+  /** Learner row of the first cue (hint, reveal, surface or test). */
+  readonly first_cue_turn_index: number | null;
+  readonly cue_kind: 'hint' | 'reveal' | 'surface' | 'test' | null;
+  /** Candidate row of the first question about this fact. */
+  readonly first_probe_turn_index: number | null;
+  /** Learner row where the full fact (or the strongest hint) was first spoken. */
+  readonly first_reveal_turn_index: number | null;
+  readonly max_hint_strength: 0 | 1 | 2 | 3;
+  readonly hinted_before_probe: boolean;
+  readonly discovery_source: 'unprompted' | 'after_hint' | 'after_reveal' | 'volunteered' | 'not_reached';
+}
+export interface R1CallMapObjectionSummary {
+  readonly family_id: R1FamilyId;
+  readonly fact_id: R1FactId;
+  readonly stage_id: R1StageId;
+  readonly surface_turn_index: number | null;
+  readonly test_turn_index: number | null;
+  /** Candidate row of the answer that decided `fit` (the repair, when there was one). */
+  readonly answer_turn_index: number | null;
+  readonly fit: R1AnswerFit;
+  readonly source: 'rule' | 'judge' | null;
+  readonly opportunities: number;
+  readonly resolved: boolean;
+  readonly exit_reason: R1ExitReason | null;
+}
+export interface R1CallMapScoreEvidence {
+  readonly status: 'met' | 'absent' | 'unknown';
+  /** Candidate rows; at most 8. */
+  readonly turn_indices: readonly number[];
+  readonly source: 'rule' | 'judge';
+  readonly reader_version: string;
+}
+export interface R1CallMapEnrolment {
+  readonly outcome: R1StagedOutcome;
+  readonly reason: null | 'barely_engaged' | 'insufficient_opportunity' | 'no_enrol_ask' | 'outcome_cut_off';
+  readonly condition_ids: readonly R1StagedConditionId[];
+  readonly condition_id: R1StagedConditionId | null;
+  /** Candidate row of the genuine enrolment ask. */
+  readonly ask_turn_index: number | null;
+  /** Learner row of the spoken outcome line. */
+  readonly spoken_turn_index: number | null;
+}
+export interface R1CallMapJudge {
+  readonly requested: number;
+  readonly applied: number;
+  readonly report_only: number;
+  readonly unsure: number;
+  readonly timed_out: number;
+}
 export interface R1CallMap {
   readonly schema: 1;
   readonly mode: 'staged_v1';
   readonly content_version: string;
-  readonly complete: false;
+  /** Finalized with every section below; a startup marker is never complete. */
+  readonly complete: boolean;
+  /** Required evidence could not fit the 160-event / 24 KiB bound: no second score. */
   readonly truncated: boolean;
   readonly events: readonly R1CallMapEvent[];
+  // S06 sections: all present when `complete`; absent on the startup marker.
+  readonly budget?: { readonly pickup_s: number; readonly usable_r: number };
+  readonly unreached_stages?: readonly R1StageId[];
+  readonly moves?: readonly R1CallMapMove[];
+  readonly fact_summary?: readonly R1CallMapFactSummary[];
+  readonly objection_summary?: readonly R1CallMapObjectionSummary[];
+  readonly score_evidence?: Readonly<Record<R1ScoreEvidenceKey, R1CallMapScoreEvidence>>;
+  readonly enrolment?: R1CallMapEnrolment;
+  readonly judge?: R1CallMapJudge;
+  /** Documented aggregation of repeated diagnostics (exact counts), not lost evidence. */
+  readonly overflow_counts?: Readonly<Record<string, number>>;
 }
 export interface R1ModeRow {
   readonly session_id: string;
@@ -38,7 +140,8 @@ export interface R1ModeRow {
 }
 export interface R1ParsedCallMap {
   readonly mode: R1RoleplayMode;
-  readonly status: 'legacy' | 'incomplete' | 'invalid';
+  /** `complete`: a finalized worker map with every section; `incomplete`: staged, no final map. */
+  readonly status: 'legacy' | 'incomplete' | 'complete' | 'invalid';
   readonly map: R1CallMap | null;
 }
 type ObjectValue = Record<string, unknown>;
@@ -99,12 +202,71 @@ function atOrAfter(event: R1CallMapEvent, boundary: R1CallMapEvent): boolean {
   return event.r_sec >= boundary.r_sec && event.s_sec >= boundary.s_sec
     && (event.turn_index === null || boundary.turn_index === null || event.turn_index >= boundary.turn_index);
 }
+const nullable = (check: (v: unknown) => boolean) => (v: unknown): boolean => v === null || check(v);
+const count = (v: unknown): boolean => index(v);
+/** A closed object: exactly these keys, each passing its check. */
+const shape = (checks: Record<string, (v: unknown) => boolean>) => (v: unknown): boolean =>
+  object(v) && Object.keys(v).length === Object.keys(checks).length
+  && Object.entries(checks).every(([k, check]) => own(v, k) && check(v[k]));
+const moveId = label(...R1_STAGED_MOVE_IDS);
+const exitReason = label('evidence', 'budget', 'clock', 'candidate_end', 'system_end');
+const outcomeReason = label('barely_engaged', 'insufficient_opportunity', 'no_enrol_ask', 'outcome_cut_off');
+const SECTION_CHECKS: Record<string, (v: unknown) => boolean> = {
+  budget: shape({ pickup_s: finite, usable_r: finite }),
+  unreached_stages: (v) => arrayOf(stage)(v) && new Set(v as string[]).size === (v as string[]).length,
+  moves: arrayOf(shape({
+    move_id: moveId, family_id: family, deadline_r: finite, enabled_r: nullable(finite),
+    delivered_r: nullable(finite), turn_index: nullableIndex, response_turn_index: nullableIndex,
+    miss_reason: nullable(label('clock', 'not_reached', 'not_delivered')),
+  })),
+  fact_summary: arrayOf(shape({
+    fact_id: fact, first_cue_turn_index: nullableIndex, cue_kind: nullable(label('hint', 'reveal', 'surface', 'test')),
+    first_probe_turn_index: nullableIndex, first_reveal_turn_index: nullableIndex,
+    max_hint_strength: (v) => v === 0 || v === 1 || v === 2 || v === 3, hinted_before_probe: bool,
+    discovery_source: label('unprompted', 'after_hint', 'after_reveal', 'volunteered', 'not_reached'),
+  })),
+  objection_summary: arrayOf(shape({
+    family_id: family, fact_id: fact, stage_id: stage, surface_turn_index: nullableIndex,
+    test_turn_index: nullableIndex, answer_turn_index: nullableIndex,
+    fit: label('tailored', 'generic', 'not_answered', 'unknown'), source: nullable(label('rule', 'judge')),
+    opportunities: count, resolved: bool, exit_reason: nullable(exitReason),
+  })),
+  score_evidence: shape(Object.fromEntries(R1_SCORE_EVIDENCE_KEYS.map(key => [key, shape({
+    status: label('met', 'absent', 'unknown'),
+    turn_indices: (v) => arrayOf(index)(v) && (v as unknown[]).length <= 8,
+    source: label('rule', 'judge'), reader_version: (v) => typeof v === 'string' && v.length <= 32,
+  })]))),
+  enrolment: shape({
+    outcome, reason: nullable(outcomeReason), condition_ids: arrayOf(condition),
+    condition_id: nullable(condition), ask_turn_index: nullableIndex, spoken_turn_index: nullableIndex,
+  }),
+  judge: shape({ requested: count, applied: count, report_only: count, unsure: count, timed_out: count }),
+  overflow_counts: (v) => object(v) && Object.keys(v).length <= 32
+    && Object.entries(v).every(([k, n]) => /^[a-z_]{1,40}$/.test(k) && count(n)),
+};
+const BASE_KEYS = ['schema', 'mode', 'content_version', 'complete', 'truncated', 'events'];
+
+/** A finalized map must account for every stage, fact, family and move exactly once. */
+function completeSections(v: ObjectValue, entered: ReadonlySet<R1StageId>, open: R1StageId | null): boolean {
+  if (!Object.keys(SECTION_CHECKS).every(k => own(v, k)) || open !== null) return false;
+  const unreached = v.unreached_stages as R1StageId[];
+  if (R1_STAGE_IDS.some(s => entered.has(s) === unreached.includes(s))) return false;
+  const ids = (rows: unknown, key: string) => (rows as ObjectValue[]).map(row => row[key]);
+  return JSON.stringify(ids(v.fact_summary, 'fact_id')) === JSON.stringify(R1_FACT_IDS)
+    && JSON.stringify(ids(v.objection_summary, 'family_id')) === JSON.stringify(R1_STAGED_FAMILIES.map(f => f.family_id))
+    && (v.objection_summary as ObjectValue[]).every((row, i) => row.fact_id === R1_STAGED_FAMILIES[i].fact_id
+      && row.stage_id === R1_STAGED_FAMILIES[i].stage_id)
+    && JSON.stringify(ids(v.moves, 'move_id')) === JSON.stringify(R1_STAGED_MOVE_IDS)
+    && (v.moves as ObjectValue[]).every(move => move.family_id === String(move.move_id).slice(0, 2));
+}
+
 function parseMap(v: unknown): R1CallMap | null {
   if (!object(v)) return null;
   try { if (Buffer.byteLength(JSON.stringify(v), 'utf8') > 24 * 1024) return null; } catch { return null; }
-  if (Object.keys(v).some(k => !['schema', 'mode', 'content_version', 'complete', 'truncated', 'events'].includes(k))
+  if (Object.keys(v).some(k => !BASE_KEYS.includes(k) && !own(SECTION_CHECKS, k))
     || v.schema !== 1 || v.mode !== 'staged_v1' || v.content_version !== STAGED_CONTENT_VERSION
-    || v.complete !== false || typeof v.truncated !== 'boolean' || !Array.isArray(v.events) || v.events.length > 160) return null;
+    || typeof v.complete !== 'boolean' || typeof v.truncated !== 'boolean' || !Array.isArray(v.events) || v.events.length > 160) return null;
+  if (!Object.entries(SECTION_CHECKS).every(([k, check]) => !own(v, k) || check(v[k]))) return null;
   let previous = 0;
   let lastStage = -1;
   let openStage: R1StageId | null = null;
@@ -133,6 +295,7 @@ function parseMap(v: unknown): R1CallMap | null {
     const interval = intervals.get(event.stage_id)!;
     if (!atOrAfter(event, interval.entered) || (interval.exited && !atOrAfter(interval.exited, event))) return null;
   }
+  if (v.complete === true && !completeSections(v, new Set(intervals.keys()), openStage)) return null;
   return v as unknown as R1CallMap;
 }
 
@@ -179,15 +342,31 @@ export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string): R
       // the longest compatible history; different evidence for a seq is invalid.
       const shared = Math.min(map.events.length, parsed.events.length);
       if (!map.events.slice(0, shared).every((event, i) => sameEvent(event, parsed.events[i]))) invalid = true;
-      else {
-        const selected: R1CallMap = parsed.events.length > map.events.length ? parsed : map;
-        map = { ...selected, truncated: map.truncated || parsed.truncated };
+      else if (map.complete && parsed.complete) {
+        // A retried final post repeats the same map; two different final maps are invalid.
+        if (JSON.stringify(map) !== JSON.stringify(parsed)) invalid = true;
+      } else {
+        // A finalized map wins over any startup/progress snapshot of the same history.
+        const selected: R1CallMap = parsed.complete ? parsed : map.complete ? map
+          : parsed.events.length > map.events.length ? parsed : map;
+        map = selected.complete ? selected : { ...selected, truncated: map.truncated || parsed.truncated };
       }
     }
   }
   if (invalid || (marked && legacy)) return { mode: 'staged_v1', status: 'invalid', map: null };
-  return marked ? { mode: 'staged_v1', status: 'incomplete', map }
+  return marked ? { mode: 'staged_v1', status: map?.complete ? 'complete' : 'incomplete', map }
     : { mode: 'legacy', status: 'legacy', map: null };
+}
+
+/** Transcript rows the worker's spoken staged outcome lines were written to (scorer masks). */
+export function r1SpokenOutcomeTurns(map: R1CallMap | null): number[] {
+  if (!map) return [];
+  const turns = new Set<number>();
+  if (map.enrolment?.spoken_turn_index != null) turns.add(map.enrolment.spoken_turn_index);
+  for (const event of map.events) {
+    if (event.kind === 'enrolment_outcome' && event.turn_index !== null) turns.add(event.turn_index);
+  }
+  return [...turns].sort((a, b) => a - b);
 }
 
 /** Startup seam for a future readiness-gated /context route. No production
@@ -231,4 +410,96 @@ export function resolveR1EvidenceSpan(ref: { turn_index: number; evidence_span: 
   const [start, end] = ref.evidence_span;
   if (end > points.length) return null;
   return points.slice(start, end).join('');
+}
+
+// ------------------------------------------------------------------------- S06 review projection
+export const R1_CALL_MAP_QUOTE_MAX_CHARS = 240;
+const QUOTE_LIMIT = 40;
+
+/** One candidate quote the review page may show, resolved server-side from the raw transcript. */
+export interface R1CallMapQuote {
+  /** The `seq` of the map event this quote evidences. */
+  readonly seq: number;
+  readonly turn_index: number;
+  /** Verbatim, at most 240 code points cut on a word boundary; `clipped` adds a trailing ellipsis. */
+  readonly quote: string;
+  readonly clipped: boolean;
+  /** No span was recorded: the bounded whole candidate turn ("review this claim"), never a fabricated excerpt. */
+  readonly whole_turn: boolean;
+}
+
+/** One staged attempt in the review body. Legacy attempts never get an entry (absence means legacy). */
+export interface R1ReviewCallMap {
+  readonly session_id: string;
+  readonly mode: 'staged_v1';
+  readonly status: 'complete' | 'incomplete' | 'invalid';
+  /** An appeal blocks decision use: only structural stage timings and move deliveries remain. */
+  readonly withheld: boolean;
+  /** Null when the authenticated rows were invalid or no map was posted. */
+  readonly map: R1CallMap | null;
+  readonly quotes: readonly R1CallMapQuote[];
+}
+
+export interface R1CallMapVisibility {
+  /** Consent withdrawn (or transcript otherwise hidden): no quote leaves. */
+  readonly hideWords: boolean;
+  /** An appeal blocks decision use: evaluative labels and quotes are withheld. */
+  readonly withheld: boolean;
+}
+
+/** Code points, cut back to the last word boundary when longer than the bound. */
+export function clipR1Quote(text: string, max = R1_CALL_MAP_QUOTE_MAX_CHARS): { quote: string; clipped: boolean } {
+  const points = Array.from(text.trim());
+  if (points.length <= max) return { quote: points.join(''), clipped: false };
+  const head = points.slice(0, max).join('');
+  const boundary = head.search(/\s\S*$/u);
+  const cut = (boundary > 0 ? head.slice(0, boundary) : head).trimEnd();
+  return { quote: `${cut}…`, clipped: true };
+}
+
+const STRUCTURAL_KINDS: ReadonlySet<string> = new Set(['stage_entered', 'stage_exited']);
+const QUOTED_KINDS: ReadonlySet<string> = new Set(['fact_probed', 'answer_classified', 'red_flag', 'enrol_asked']);
+
+/** The review projection: no raw passthrough, quotes verbatim from this attempt's candidate rows. */
+export function projectR1CallMap(parsed: R1ParsedCallMap, turns: readonly R1RawEvidenceTurn[],
+  sessionId: string, visibility: R1CallMapVisibility): R1ReviewCallMap | null {
+  if (parsed.mode !== 'staged_v1') return null;
+  const status = parsed.status === 'complete' ? 'complete' : parsed.status === 'invalid' ? 'invalid' : 'incomplete';
+  const map = parsed.map;
+  if (!map) return { session_id: sessionId, mode: 'staged_v1', status, withheld: visibility.withheld, map: null, quotes: [] };
+  if (visibility.withheld) {
+    const structural: R1CallMap = {
+      schema: map.schema, mode: map.mode, content_version: map.content_version,
+      complete: map.complete, truncated: map.truncated,
+      events: map.events.filter(event => STRUCTURAL_KINDS.has(event.kind)),
+      ...(map.budget ? { budget: map.budget } : {}),
+      ...(map.unreached_stages ? { unreached_stages: map.unreached_stages } : {}),
+      ...(map.moves ? { moves: map.moves } : {}),
+    };
+    return { session_id: sessionId, mode: 'staged_v1', status, withheld: true, map: structural, quotes: [] };
+  }
+  const quotes: R1CallMapQuote[] = [];
+  if (!visibility.hideWords) {
+    for (const event of map.events) {
+      if (quotes.length >= QUOTE_LIMIT) break;
+      if (!QUOTED_KINDS.has(event.kind) || event.turn_index === null) continue;
+      const span = event.evidence_span as readonly number[] | undefined;
+      let text: string | null = null;
+      let whole = false;
+      if (span) {
+        text = resolveR1EvidenceSpan({ turn_index: event.turn_index, evidence_span: span }, turns, sessionId);
+      } else if (event.kind === 'red_flag') {
+        const matches = turns.filter(t => t.session_id === sessionId && t.turn_index === event.turn_index);
+        if (matches.length === 1 && matches[0].speaker === 'candidate' && matches[0].phase === 'roleplay') {
+          text = matches[0].text;
+          whole = true;
+        }
+      }
+      // Invalid offsets show no excerpt; the event still links to its turn.
+      if (text === null || text.trim() === '') continue;
+      const clipped = clipR1Quote(text);
+      quotes.push({ seq: event.seq, turn_index: event.turn_index, quote: clipped.quote, clipped: clipped.clipped, whole_turn: whole });
+    }
+  }
+  return { session_id: sessionId, mode: 'staged_v1', status, withheld: false, map, quotes };
 }

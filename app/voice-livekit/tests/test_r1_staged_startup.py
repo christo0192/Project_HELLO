@@ -65,6 +65,32 @@ class Startup(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rig.engine.director.stage_id, 'time')
             await rig.flush()
 
+    async def test_staged_call_map_references_the_rows_the_session_wrote(self):
+        """S06: learner lines and candidate turns are referenced by their own transcript rows."""
+        from tests.test_r1_integration import Rig
+        from r1_stages import staged_call_map
+        from r1_content import content_identity
+        with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1', 'R1_PROBE_FIRST': '0'}):
+            rig = Rig()
+            await rig.start_roleplay()
+            await rig.converse('The fee is $9000. Shall I send the enrolment link?', advance=10)
+            await rig.converse('How could this fit your needs?', advance=350)
+            await rig.flush()
+            saved = {row['index']: row for row in rig.writer.saved}
+            learner = rig.engine._staged_learner_rows
+            self.assertTrue(learner)
+            for index in learner.values():
+                self.assertEqual((saved[index]['speaker'], saved[index]['phase']), ('bot', 'roleplay'))
+            m = staged_call_map(rig.engine.admin_log(final=True), content_identity(True).version)
+            parked = [e for e in m['events'] if e['kind'] == 'price_parked']
+            self.assertTrue(parked and parked[0]['parking_spoken'])
+            self.assertEqual(saved[parked[0]['turn_index']]['speaker'], 'candidate')
+            self.assertEqual(saved[parked[0]['reply_turn_index']]['speaker'], 'bot')
+            self.assertIn('come back to cost', saved[parked[0]['reply_turn_index']]['text'])
+            surface = next(e for e in m['events'] if e['kind'] == 'objection_surface')
+            self.assertEqual(saved[surface['turn_index']]['text'],
+                             rig.engine.staged_facts.facts['time'].surface_text)
+
     def interview(self, staged=True):
         interview = R1Interview.__new__(R1Interview)
         interview._staged_roleplay = staged

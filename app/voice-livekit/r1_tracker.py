@@ -243,10 +243,24 @@ class StagedFactTracker:
         self._reveal_boundary = {}
         self._hint_boundary = {}
         self.engagement: list[dict] = []
+        # S06: exact judge counters (the observation list itself is bounded).
+        self.judge_counts: dict[str, int] = {}
 
     def _append(self, table, entry, maximum=160):
         if len(table) < maximum:
             table.append(entry)
+
+    def _append_answer(self, entry):
+        # S06: bounded per fact, so a long call's early diagnostics never crowd out the
+        # decision stage's answers (the summaries and the second score read them).
+        same = sum(1 for a in self.answers if a['fact_id'] == entry['fact_id'])
+        if entry['fit'] == 'tailored' or same < 40:
+            self.answers.append(entry)
+
+    def _observe_judge(self, entry):
+        key = entry['status'] + (':applied' if entry['behavior_applied'] else '')
+        self.judge_counts[key] = self.judge_counts.get(key, 0) + 1
+        self._append(self.judge_observations, entry)
 
     def _note_fit(self, turn, fact, fit):
         identity = (turn, fact)
@@ -377,7 +391,7 @@ class StagedFactTracker:
         if fact:
             fit = self.classify_answer(text, fact)
             self._note_fit(turn, fact, fit)
-            self._append(self.answers, dict(turn=turn, fact_id=fact, fit=fit, source='rule',
+            self._append_answer(dict(turn=turn, fact_id=fact, fit=fit, source='rule',
                                            behavior_applied=fit == 'tailored'))
 
     def tailored_at(self, turn, fact):
@@ -535,7 +549,7 @@ class StagedFactTracker:
             turn = context['judged_turn']
             applies = turn == next_turn - 1 and context['stage_id'] == stage_id
             positive = bool(result.asked_fact or result.fit == 'tailored')
-            self._append(self.judge_observations, dict(turn=turn, status='received',
+            self._observe_judge(dict(turn=turn, status='received',
                                                        behavior_applied=applies and positive))
             if applies:
                 for fact in result.asked_fact:
@@ -545,7 +559,7 @@ class StagedFactTracker:
             if result.fit != 'unknown':
                 if applies and result.fit == 'tailored':
                     self._note_fit(turn, result.fact_id, result.fit)
-                self._append(self.answers, dict(turn=turn, fact_id=result.fact_id,
+                self._append_answer(dict(turn=turn, fact_id=result.fact_id,
                     fit=result.fit, source='judge', span=result.span,
                     behavior_applied=applies and result.fit == 'tailored'))
         self.mailbox = []
@@ -559,7 +573,7 @@ class StagedFactTracker:
         result = parse_staged_judge_output(raw, context['candidate_text'],
             context['fact_ids'], context['active_fact'])
         if result is None:
-            self._append(self.judge_observations, dict(turn=turn,
+            self._observe_judge(dict(turn=turn,
                 status='unavailable' if raw is None else 'malformed', behavior_applied=False))
             return False
         if result.fit == 'tailored':
@@ -567,7 +581,7 @@ class StagedFactTracker:
             heard = context['audible_facts'].get(result.fact_id, ())
             if (_staged_negative_action(quote)
                     or any(normalize(quote) == normalize(line) for line in heard)):
-                self._append(self.judge_observations, dict(turn=turn, status='unsupported_positive',
+                self._observe_judge(dict(turn=turn, status='unsupported_positive',
                                                            behavior_applied=False))
                 return False
         self._received.add(turn)
@@ -576,10 +590,10 @@ class StagedFactTracker:
         # Already past N+1: retain report evidence without leaving behavior work
         # for a later boundary. Unknowns are observational only, never a zero.
         if self._turn > turn or len(self.mailbox) >= 4:
-            self._append(self.judge_observations, dict(turn=turn,
+            self._observe_judge(dict(turn=turn,
                 status='late' if self._turn > turn else 'overflow', behavior_applied=False))
             if result.fit != 'unknown':
-                self._append(self.answers, dict(turn=turn, fact_id=result.fact_id,
+                self._append_answer(dict(turn=turn, fact_id=result.fact_id,
                     fit=result.fit, source='judge', span=result.span, behavior_applied=False))
             return True
         self.mailbox.append((context, result))
@@ -588,7 +602,7 @@ class StagedFactTracker:
     def note_judge_skipped(self, turn):
         """An occupied slot skips this turn as unknown; nothing is queued."""
         if not self._finalized:
-            self._append(self.judge_observations, dict(turn=turn, status='not_requested',
+            self._observe_judge(dict(turn=turn, status='not_requested',
                                                        behavior_applied=False))
 
     def discard(self, turn):
@@ -600,7 +614,8 @@ class StagedFactTracker:
         if final:
             self._finalized = True
         return copy.deepcopy(dict(facts=self.records, answers=self.answers, events=self.events,
-                                  judge=self.judge_observations, pricing_branch=self.pricing_branch,
+                                  judge=self.judge_observations, judge_counts=self.judge_counts,
+                                  pricing_branch=self.pricing_branch,
                                   resolutions=self.resolutions,
                                   engagement=[
                                       {k: e[k] for k in ('turn', 'kind', 'fact_id', 'constraint')}

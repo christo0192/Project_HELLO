@@ -34,6 +34,7 @@
 
 import { R1_FAMILIES, type R1AdministrationLog, type R1Family } from './admin-log.js';
 import type { R1TranscriptStats } from './transcript.js';
+import { evaluateStagedAdministration, type R1StagedGateInput } from './staged-gate.js';
 
 /**
  * The families whose second move is a `push` line. F1 is the other kind: its second move is the
@@ -84,6 +85,12 @@ export interface R1GateInput {
     readonly runsAgree: boolean;
     readonly evidenceValid: boolean;
   };
+  /**
+   * M037 S06: present only when the authenticated worker rows say this session ran staged
+   * (`parseR1CallMap`). Adds the staged administration checks (`staged-gate.ts`); absent, the
+   * gate is exactly the legacy gate.
+   */
+  readonly staged?: R1StagedGateInput;
 }
 
 export interface R1GateResult {
@@ -168,6 +175,12 @@ export function evaluateR1Gate(input: R1GateInput): R1GateResult {
 
   if (transcript.suspectShare >= R1_GATE_LIMITS.STT_SUSPECT_SHARE_FAIL_AT) {
     failures.push('stt_sanity');
+  }
+
+  if (input.staged !== undefined) {
+    for (const code of evaluateStagedAdministration(input.staged)) {
+      if (!failures.includes(code)) failures.push(code);
+    }
   }
 
   if (!scoring.complete) failures.push('scoring_incomplete');

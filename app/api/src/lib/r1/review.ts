@@ -48,6 +48,7 @@ import { withdrawalCutoffs } from './recording/erase.js';
 import { RECORDINGS_TABLE, type R1RecordingRow } from './recording/service.js';
 import { LIVE_SESSION_STATES, SUMMARY_COLUMNS, summarizeRecording, withdrawnSummary, type R1RecordingSummary } from './recording/summary.js';
 import { parseEvidenceRef } from './evidence.js';
+import { parseR1CallMap, projectR1CallMap, type R1RawEvidenceTurn, type R1ReviewCallMap } from './call-map.js';
 import { r1LearnerName, r1PersonaLabel } from './personas.js';
 import { R1_METRICS } from './rubric.js';
 
@@ -135,6 +136,8 @@ export interface R1ReviewAssessment {
     administration_quality: unknown;
     agreement: unknown;
     thresholds: unknown;
+    /** M037 S06: staged attempts only (absent on legacy). Uncalibrated; never a decision input. */
+    staged_score?: unknown;
   };
 }
 
@@ -156,6 +159,11 @@ export interface R1ReviewBody {
   /** The newest scorecard of each attempt `assessment` is not from. */
   replaced_assessments: R1ReviewAssessment[];
   events: R1ReviewEvent[];
+  /**
+   * M037 S06: one entry per STAGED attempt, keyed by `session_id`; omitted entirely when every
+   * attempt is legacy (absence means legacy). Quotes come from that attempt's own candidate rows.
+   */
+  call_maps?: R1ReviewCallMap[];
   phone_screening: {
     recommendation: string | null;
     overall_score: number | null;
@@ -282,6 +290,8 @@ function assessmentOf(row: Row, hideWords: boolean): R1ReviewAssessment {
       administration_quality: r1.administration_quality ?? null,
       agreement: r1.agreement ?? null,
       thresholds: r1.thresholds ?? null,
+      // Ids, counts and turn indexes only (no quote), so a hidden transcript keeps it.
+      ...(isRecord(r1.staged_score) ? { staged_score: r1.staged_score } : {}),
     },
   };
 }
@@ -465,6 +475,31 @@ export async function readR1Review(
     });
 
     const scoresWithheld = candidate.decision_use_blocked_at !== null && candidate.decision_use_blocked_at !== undefined;
+
+    // M037 S06: the staged call map of each attempt, from its own authenticated rows. No extra read:
+    // the log and the transcript above are reused, and a hidden or live transcript yields no quote.
+    const callMaps: R1ReviewCallMap[] = [];
+    attemptRows.forEach((row, index) => {
+      const sessionId = String(row.session_id);
+      const parsed = parseR1CallMap(
+        logRead.rows.filter((log) => String(log.session_id) === sessionId).map((log) => ({
+          session_id: String(log.session_id), event_type: String(log.event_type), payload: log.payload,
+        })),
+        sessionId,
+      );
+      if (parsed.mode !== 'staged_v1') return;
+      const read = turnsRead[index];
+      const raw: R1RawEvidenceTurn[] = read?.ok
+        ? read.rows.filter((turn) => turn.is_gate !== true && typeof turn.text === 'string').map((turn) => ({
+          session_id: sessionId, turn_index: Number(turn.turn_index), speaker: String(turn.speaker),
+          phase: text(turn.phase), text: turn.text as string,
+        }))
+        : [];
+      const projected = projectR1CallMap(parsed, raw, sessionId, {
+        hideWords: withdrawnFor(row.created_at) || liveFor(sessionId), withheld: scoresWithheld,
+      });
+      if (projected) callMaps.push(projected);
+    });
     let assessment: R1ReviewAssessment | null = null;
     if (!scoresWithheld && typeof round.assessment_id === 'string') {
       const { data, error } = await db.from('assessments').select(ASSESSMENT_COLUMNS).eq('id', round.assessment_id).maybeSingle();
@@ -534,6 +569,7 @@ export async function readR1Review(
         assessment,
         replaced_assessments: replacedAssessments,
         events: logRead.rows.map(eventOf),
+        ...(callMaps.length > 0 ? { call_maps: callMaps } : {}),
         phone_screening: phone,
         rubric: RUBRIC,
       },

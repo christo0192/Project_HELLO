@@ -16,6 +16,7 @@ import { r1Router } from '../routes/r1.js';
 import { getAuditSink, setAuditSink, type AuditEntry } from '../lib/audit.js';
 import { POSTGREST_MAX_ROWS } from '../lib/id-batches.js';
 import { readR1Review } from '../lib/r1/review.js';
+import { scenario, STAGED_FIXTURE } from './support/r1-staged-call-map.js';
 
 const CANDIDATE = '10000000-0000-4000-8000-000000000001';
 const ROUND = '20000000-0000-4000-8000-000000000001';
@@ -777,5 +778,68 @@ describe('the audit of a read', () => {
   it('still answers when the audit cannot be written: a read fails open', async () => {
     setAuditSink(async () => { throw new Error('sink down'); });
     expect((await review(appFor('admin'))).status).toBe(200);
+  });
+});
+
+describe('M037 S06 staged attempts: call map and the second score', () => {
+  const staged = () => {
+    const s = scenario('noisy');
+    const tables = tablesFor();
+    tables.transcript_turns = s.turns.map((t) => ({
+      session_id: SESSION_1, ...t, turn_started_at_ms: null, turn_ended_at_ms: null, ai_voice: t.speaker === 'bot' ? 'learner' : null,
+      ai_played_ms: null, is_gate: false, interrupted: false,
+    }));
+    tables.r1_admin_log = [
+      ...tables.r1_admin_log,
+      { id: 's1', session_id: SESSION_1, round_id: ROUND, event_type: 'session_facts', turn_index: null, family_id: null,
+        created_at: '2026-11-02T10:00:01Z', payload: { roleplay_mode: 'staged_v1', origin: 'api_context' } },
+      { id: 's2', session_id: SESSION_1, round_id: ROUND, event_type: 'session_facts', turn_index: null, family_id: null,
+        created_at: '2026-11-02T10:29:30Z', payload: { pins: STAGED_FIXTURE.pins, roleplay_mode: 'staged_v1', call_map: s.map } },
+    ];
+    tables.assessments[0].raw.r1.staged_score = { version: 'm037-v1', status: 'complete', overall: 92, calibrated: false };
+    return { s, tables };
+  };
+
+  it('legacy rounds keep their exact shape: no call_maps and no staged_score', async () => {
+    const { body } = await review(appFor('admin', OWNER));
+    expect(body).not.toHaveProperty('call_maps');
+    expect(body.assessment.r1).not.toHaveProperty('staged_score');
+  });
+
+  it('projects the staged map with verbatim candidate quotes and passes the score through beside the current one', async () => {
+    const { s, tables } = staged();
+    const { body } = await review(appFor('viewer', OTHER, tables));
+    expect(body.call_maps).toHaveLength(1);
+    const [entry] = body.call_maps;
+    expect(entry).toMatchObject({ session_id: SESSION_1, mode: 'staged_v1', status: 'complete', withheld: false });
+    expect(entry.map).toEqual(s.map);
+    expect(entry.quotes.length).toBeGreaterThan(0);
+    for (const quote of entry.quotes) {
+      const row = s.turns.find((t) => t.turn_index === quote.turn_index)!;
+      expect(row.speaker).toBe('candidate');
+    }
+    expect(body.assessment.r1.staged_score).toMatchObject({ overall: 92, calibrated: false });
+    expect(body.assessment.overall_score).toBe(58); // the current score is untouched
+    expect(JSON.stringify(body)).not.toContain('origin');
+  });
+
+  it('an appeal withholds the score and every evaluative label; only stage timings remain', async () => {
+    const { tables } = staged();
+    tables.candidates[0].decision_use_blocked_at = '2026-11-04T00:00:00Z';
+    const { body } = await review(appFor('admin', OWNER, tables));
+    expect(body.assessment).toBeNull();
+    const [entry] = body.call_maps;
+    expect(entry.withheld).toBe(true);
+    expect(entry.quotes).toEqual([]);
+    expect(entry.map).not.toHaveProperty('enrolment');
+    expect(entry.map).not.toHaveProperty('score_evidence');
+    expect(new Set(entry.map.events.map((e: Row) => e.kind))).toEqual(new Set(['stage_entered', 'stage_exited']));
+  });
+
+  it('a withdrawn consent hides every quote', async () => {
+    const { tables } = staged();
+    tables.interview_round_consents = [{ id: 'c1', round_id: ROUND, granted_at: '2026-11-02T09:59:00Z', withdrawn_at: '2026-11-03T00:00:00Z', proof: { decision: 'withdrawn' } }];
+    const { body } = await review(appFor('admin', OWNER, tables));
+    expect(body.call_maps[0].quotes).toEqual([]);
   });
 });

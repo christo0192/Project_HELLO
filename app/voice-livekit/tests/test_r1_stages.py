@@ -446,7 +446,11 @@ class EngineTests(unittest.TestCase):
         row = session_facts_event(admin, pins, roleplay_seconds=456)['payload']
         self.assertEqual(row['pins']['content_version'], admin['content_version'])
         self.assertEqual(row['staged_schedule']['budget_sec'], 1165)
-        self.assertFalse(row['call_map']['complete'])
+        # S06: a finalized map is complete but truthfully partial (unreached stages, misses).
+        from r1_stages import staged_map_failures
+        self.assertTrue(row['call_map']['complete'])
+        self.assertIn('stage_missing:pricing', staged_map_failures(row['call_map']))
+        self.assertIn('pricing', row['call_map']['unreached_stages'])
         self.assertEqual(row['staged_schedule']['schedule'], frozen)
         events = fidelity_events(admin, pins)
         for event in events:
