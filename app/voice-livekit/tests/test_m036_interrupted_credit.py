@@ -235,7 +235,10 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
                         "phone_toolless_commit",
                     }
                 ],
-                compensation_slots=dict(inspect.getclosurevars(hooks["on_native_turn"]).nonlocals["compensation_slots"]),
+                # unwrap: with M036 S02 on, the installed hook is its
+                # functools.wraps turn tracker around the coordinator closure.
+                compensation_slots=dict(inspect.getclosurevars(
+                    inspect.unwrap(hooks["on_native_turn"])).nonlocals["compensation_slots"]),
                 pending={key: agent._pending.get(key) for key in (
                     "ask_delivered", "answer_disposition", "answer_evidence",
                     "candidate", "exchange_id", "input_revision", "bounded_skip",

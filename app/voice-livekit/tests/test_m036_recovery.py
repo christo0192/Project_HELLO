@@ -1108,9 +1108,20 @@ class TestWiring(unittest.TestCase):
 
     def test_transcript_hook_stamps_words_for_every_non_empty_transcript(self):
         fn = self._agent_function("_on_phone_transcript_activity")
-        guard = fn.body[0]
-        self.assertIsInstance(guard, ast.If)
-        self.assertIn("strip", ast.unparse(guard.test))
+        # The non-empty-transcript guard is the first top-level `if` on
+        # `.strip()`. Anything before it (M036 S03's final diagnostics) must be
+        # a plain `if` that cannot return, so the guard is always reached.
+        index = next(i for i, stmt in enumerate(fn.body)
+                     if isinstance(stmt, ast.If) and "strip" in ast.unparse(stmt.test)
+                     and not ast.unparse(stmt.test).startswith("stt_final_diagnostics"))
+        for before in fn.body[:index]:
+            self.assertIsInstance(before, ast.If)
+            self.assertFalse(before.orelse)
+            self.assertFalse(any(isinstance(node, (ast.Return, ast.Raise))
+                                 for node in ast.walk(before)))
+        guard = fn.body[index]
+        self.assertEqual(ast.unparse(guard.test),
+                         "str(getattr(event, 'transcript', '') or '').strip()")
         self.assertTrue(self._is_call(guard.body[0], "note_transcript_activity"))
         self.assertEqual([ast.unparse(a) for a in guard.body[0].value.args],
                          ["candidate_speaking", "_monotonic()"])
