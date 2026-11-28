@@ -64,9 +64,12 @@ kill_timeout = 300
   dockerfile = "Dockerfile"
 
 [env]
-  # M036 bundle stays dark; simulation is a separate, test-only CLI.
+  # M036 bundle stays dark until the complete bundle qualifies; every child needs
+  # master ON. Simulation is a separate, test-only CLI.
   PHONE_M036_BUNDLE = "off"
   PHONE_M036_SIMULATION = "off"
+  PHONE_SAARAS_V4 = "off"
+  PHONE_STT_FINAL_METRICS = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

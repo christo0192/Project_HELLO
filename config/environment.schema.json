@@ -242,6 +242,8 @@
         "PHONE_M036_BUNDLE": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
+        "PHONE_SAARAS_V4": { "requiredInProduction": false, "secret": false },
+        "PHONE_STT_FINAL_METRICS": { "requiredInProduction": false, "secret": false },
         "PHONE_LLM_SDK": { "requiredInProduction": false, "secret": false },
         "PHONE_JUDGE_SDK": { "requiredInProduction": false, "secret": false },
         "PHONE_LLM_BASE_URL": { "requiredInProduction": false, "secret": false, "external": true },

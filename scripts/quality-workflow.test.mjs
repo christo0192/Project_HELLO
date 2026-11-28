@@ -75,10 +75,15 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   const compile = graph['voice-worker'].match(/      - name: Compile LiveKit worker\n([\s\S]*?)(?=      - name:)/)?.[1];
   assert.ok(compile);
   assert.doesNotMatch(compile, /        if:/);
-  for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract']) {
+  assert.ok(compile.includes('app/voice-livekit/phone_stt.py'));
+  for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk']) {
     assert.ok(graph['voice-worker'].includes(`tests.${test}`));
     assert.ok(!graph['voice-r1'].includes(`tests.${test}`));
   }
+  assert.match(graph['voice-worker'], /PHONE_SAARAS_V4_SDK_REQUIRED=1 .*tests\.test_m036_saaras_v4_sdk/);
+  assert.match(graph['voice-worker'], /grep -Eq .*saaras-v4-contract\.log/);
+  assert.match(graph['voice-worker'], /M036_SIMULATOR_SDK_REQUIRED=1 .*tests\.test_m036_simulator_sdk/);
+  assert.match(graph['voice-worker'], /grep -Eq .*m036-sim\.log/);
   assert.ok(graph['voice-worker'].includes('python3 -m venv /tmp/ns-venv'));
   assert.ok(graph['voice-shards'].includes('python3 -m venv /tmp/r1-sdk-venv'));
 });

@@ -2229,6 +2229,19 @@ def phone_objective_preemptive_enabled() -> bool:
     }
 
 
+# M036 S03: literal master/child readers, kept local for bundle stacking.
+def phone_saaras_v4_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_SAARAS_V4") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_stt_final_metrics_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_STT_FINAL_METRICS") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def phone_sarvam_vad_options() -> dict[str, Any]:
     """Return phone-only Sarvam VAD experiment options.
 

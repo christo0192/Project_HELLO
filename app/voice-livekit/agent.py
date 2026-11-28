@@ -6073,12 +6073,25 @@ def _build_provider_session(
                 error_category="explicit_vad_unavailable",
             )
 
-    session = AgentSession(
-        stt=sarvam.STT(
+    if phone_mode:
+        from phone_stt import build_phone_stt
+        session_stt = build_phone_stt(
+            sarvam, enabled=phone.phone_saaras_v4_enabled(),
+            model=os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
+            language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
+            options=sarvam_vad_options,
+            diagnostic=lambda status: _log.info(
+                "unknown_event", error_type="phone_stt_profile", error_category=status,
+            ),
+        )
+    else:
+        session_stt = sarvam.STT(
             model=os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
             language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
             **sarvam_vad_options,
-        ),
+        )
+    session = AgentSession(
+        stt=session_stt,
         tts=sarvam.TTS(
             model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
             speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
@@ -12949,6 +12962,15 @@ async def _run_phone_session(
     # "no EOU stamped yet" — the first turn / a reply not triggered by a
     # candidate turn — and the log is skipped rather than fabricated.
     endpoint_delay_eou: list[float | None] = [None]
+    stt_final_diagnostics = None
+    if phone.phone_stt_final_metrics_enabled():
+        from phone_stt import FinalDiagnostics
+        stt_final_diagnostics = FinalDiagnostics(
+            lambda kind, count: _log.info(
+                "unknown_event", error_type="phone_stt_final_metrics",
+                error_category=kind, option_count=count,
+            ),
+        )
     latency_state: dict[str, float | None] = {
         "speech_end_wall": None,
         "local_vad_end_wall": None,
@@ -13200,6 +13222,8 @@ async def _run_phone_session(
     def _on_phone_user_state_changed(event):  # noqa: ANN001
         new_state = getattr(event, "new_state", None)
         old_state = getattr(event, "old_state", None)
+        if stt_final_diagnostics is not None:
+            stt_final_diagnostics.state(new_state)
         # F-Q4a compatibility fallback: mirror the VAD stream's speaking latch
         # from the session's own user-state transitions. Either source may set
         # or clear it; both agree on the same boolean so a double-fire is a
@@ -13299,6 +13323,10 @@ async def _run_phone_session(
 
     @session.on("user_input_transcribed")
     def _on_phone_transcript_activity(event):  # noqa: ANN001
+        if stt_final_diagnostics is not None and bool(getattr(event, "is_final", False)):
+            stt_final_diagnostics.final(
+                nonempty=bool(str(getattr(event, "transcript", "") or "").strip()),
+            )
         if str(getattr(event, "transcript", "") or "").strip():
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
@@ -15141,6 +15169,8 @@ async def _run_phone_session(
         failure: BaseException | None = None,
     ) -> None:
         nonlocal teardown_task, teardown_deadline
+        if stt_final_diagnostics is not None:
+            stt_final_diagnostics.close()
         if teardown_task is None:
             teardown_deadline = time.monotonic() + PHONE_TEARDOWN_MAX_SECONDS
             teardown_task = asyncio.create_task(
@@ -15167,6 +15197,8 @@ async def _run_phone_session(
             async def _guarded_sdk_close(*args: Any, **kwargs: Any) -> Any:
                 nonlocal sdk_close_requested, result
                 sdk_close_requested = True
+                if stt_final_diagnostics is not None:
+                    stt_final_diagnostics.close()
                 gate_task = gate_task_holder[0]
                 if gate_task is not None and not gate_task.done():
                     gate_task.cancel()
