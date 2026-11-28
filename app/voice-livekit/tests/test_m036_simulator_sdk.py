@@ -123,12 +123,37 @@ class TestFullConversation(_Base):
         plus settings and CAS, through the same isolation check the CLI uses
         to fail a run (the old test compared only the static prompt)."""
         from tools import m036_phone_simulator as sim
+        import phone_warm_facts as warm
         rows = []
-        for arm in ("off", "on", "master-off-children-on"):
-            result = self.run_call(arm=arm)
+        # M036 S09 (warm factual replies, dated role facts) changes the phone
+        # system prompt of EVERY call by design when ON, so the all-children
+        # "on" arm cannot equal OFF policy any more. The "on" isolation check
+        # therefore runs with only the two S09 switches pinned off (every
+        # other declared child still on), and the full ON arm must differ from
+        # OFF in the system prompt by exactly S09's blocks. The master-off arm
+        # keeps EVERY declared child on, S09 included.
+        s09_off = {"PHONE_WARM_FACTUAL_REPLIES": "off", "PHONE_DATED_ROLE_FACTS": "off"}
+        results = {}
+        for arm, extra in (("off", None), ("on", s09_off), ("master-off-children-on", None)):
+            result = results[arm] = self.run_call(arm=arm, env_extra=extra)
             self.assertTrue(result["prompt_snapshots"], arm)
             rows.append({"variant": arm, "seed": 17, "source_id": "x", "scenario": None,
                          **sim.summarize_for_comparison(result)})
+        full_on = self.run_call(arm="on")
+
+        def system_text(result):
+            return " | ".join(m["content"] for body in result["prompt_snapshots"]
+                              for m in body["messages"] if m["role"] in {"system", "developer"}
+                              and isinstance(m.get("content"), str))
+        warm_block = warm.PHONE_WARM_FACTUAL_TEXT.strip()
+        facts_head = "Role facts for this call (mandatory"
+        self.assertIn(warm_block, system_text(full_on))
+        self.assertIn(facts_head, system_text(full_on))
+        off_text = system_text(results["off"])
+        self.assertNotIn(warm_block, off_text)
+        self.assertNotIn(facts_head, off_text)
+        self.assertNotEqual(sim.summarize_for_comparison(full_on)["system_prompt_digests"],
+                            rows[0]["system_prompt_digests"])
         for arm in ("on", "master-off-children-on"):
             isolation = sim.isolation_check([dict(r, variant="iso") if r["variant"] == arm else r
                                              for r in rows if r["variant"] in {"off", arm}],
@@ -157,7 +182,10 @@ class TestFullConversation(_Base):
         were invisible to the comparison. Change ONLY them: the static prompt
         digest stays equal, the full request digest must differ."""
         from tools import m036_phone_simulator as sim
-        base = self.run_call()
+        # Both runs use the ON arm: M036 S09 changes the static phone prompt
+        # whenever it is ON, so an OFF base would differ in the static prompt
+        # for that reason alone. The control is the only difference here.
+        base = self.run_call(arm="on")
         with sim._negative_control("turn"):
             mutated = self.run_call(arm="on")
         suffixed = [m for body in mutated["prompt_snapshots"] for m in body["messages"]
