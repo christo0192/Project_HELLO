@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUBLIC_ROUTES, isPublicRoute } from '../lib/auth.js';
 import { r1CandidateRouter } from '../routes/r1-candidate.js';
+import { r1BookRouter } from '../routes/r1-book.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const spec = readFileSync(path.resolve(here, '../../openapi/openapi.yaml'), 'utf8');
@@ -54,6 +55,15 @@ const fixtures = [
   // M034 S05 (dark): the HR read of the Meet bookings (viewer+), staff routes outside /api/r1.
   ['/api/interview-rounds/meet-bookings', 'get', '200'],
   ['/api/interview-rounds/meet-bookings/{id}', 'get', '200'],
+  // M035 S06 (dark): Lexy's public booking link, seven public routes of routes/r1-book.ts
+  // (r1BookRouter, mounted at /api/r1 after the candidate router).
+  ['/api/r1/book/consent-template', 'get', '200'],
+  ['/api/r1/book/slots', 'get', '200'],
+  ['/api/r1/book', 'post', '201'],
+  ['/api/r1/book/manage', 'post', '200'],
+  ['/api/r1/book/manage/move', 'post', '200'],
+  ['/api/r1/book/manage/cancel', 'post', '200'],
+  ['/api/r1/book/manage/consent', 'post', '200'],
 ] as const;
 
 describe('R1 OpenAPI route fixtures', () => {
@@ -84,13 +94,18 @@ describe('R1 candidate surface contract', () => {
     .map(([route, method]) => ({ route, method: method.toUpperCase() }));
 
   it('mounts exactly the documented candidate routes, and each is public by exact path', () => {
-    const mounted = (r1CandidateRouter as unknown as {
-      stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }>;
-    }).stack
+    // Both routers mounted at /api/r1: the candidate router, then (M035 S06) Lexy's public booking
+    // router. The union is what the app serves under /api/r1, and it must equal the documented set.
+    const mounted = [r1CandidateRouter, r1BookRouter]
+      .flatMap((router) => (router as unknown as {
+        stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }>;
+      }).stack)
       .filter((layer) => layer.route)
       .flatMap((layer) => Object.keys(layer.route!.methods)
         .map((method) => `${method.toUpperCase()} /api/r1${layer.route!.path}`))
       .sort();
+    // No operation is served by both routers.
+    expect(new Set(mounted).size).toBe(mounted.length);
     const documented = candidate.map(({ route, method }) => `${method} ${route}`).sort();
     expect(mounted).toEqual(documented);
     for (const { route, method } of candidate) {
@@ -135,6 +150,41 @@ describe('R1 candidate surface contract', () => {
     }
     expect(meet).toMatch(/\bresume_token\b/);
     expect(meet).toMatch(/operationId: exchangeR1MeetTicket/);
+    // M035 S06: each booking route documents its statuses and names every section-6 word it can
+    // answer INSIDE its own path block (the web contract test reads them per route).
+    const book: Array<[string, string, string[], string[]]> = [
+      ['/api/r1/book/consent-template', 'r1BookConsentTemplate', ['200', '400', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request']],
+      ['/api/r1/book/slots', 'r1BookSlots', ['200', '400', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request', 'grid_token', 'fully_booked']],
+      ['/api/r1/book', 'r1Book', ['201', '400', '404', '409', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request', 'not_found', 'already_booked',
+          'slot_unavailable', 'consent_stale', 'template_version', 'request_id', 'website', 'in_india']],
+      ['/api/r1/book/manage', 'r1BookManage', ['200', '400', '404', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request', 'not_found', 'in_progress', 'moves_left',
+          'consent_current']],
+      ['/api/r1/book/manage/move', 'r1BookMove', ['200', '400', '404', '409', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request', 'not_found', 'slot_unavailable',
+          'move_not_allowed', 'moved']],
+      ['/api/r1/book/manage/cancel', 'r1BookCancel', ['200', '400', '404', '409', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request', 'not_found', 'cancel_not_allowed',
+          'withdraw_consent', 'cancelled']],
+      ['/api/r1/book/manage/consent', 'r1BookConsent', ['200', '400', '404', '409', '429', '503'],
+        ['booking_disabled', 'temporarily_unavailable', 'invalid_request', 'not_found', 'consent_stale',
+          'cancel_not_allowed', 'template_version', 'consented']],
+    ];
+    for (const [route, operationId, statuses, words] of book) {
+      const section = sectionFor(route);
+      expect(section, route).toMatch(new RegExp(`operationId: ${operationId}\\b`));
+      expect(section, route).toMatch(/security: \[\]/);
+      expect(section, route).toMatch(/Cache-Control:/);
+      expect(section, route).toMatch(/enum: \[no-store\]/);
+      expect(section, route).toMatch(/enum: \[60\]/);
+      for (const status of statuses) expect(section, `${route} ${status}`).toMatch(new RegExp(`'${status}'\\s*:`));
+      for (const word of words) expect(section, `${route} ${word}`).toMatch(new RegExp(`\\b${word}\\b`));
+      // Lexy, never the retired interviewer name, in what the spec says about her link.
+      expect(section, route).not.toMatch(/\bDex\b/);
+    }
   });
 
   it('keeps near misses out of the public allowlist (exact method and path only)', () => {
@@ -156,6 +206,26 @@ describe('R1 candidate surface contract', () => {
       ['POST', '/api/r1/meet/exchange/'],
       ['POST', '/api/r1/meet/exchange/extra'],
       ['POST', '/api/r1/meet'],
+      // M035 S06: the seven booking operations are public by exact method and path only.
+      ['HEAD', '/api/r1/book/slots'],
+      ['HEAD', '/api/r1/book/consent-template'],
+      ['POST', '/api/r1/book/slots'],
+      ['POST', '/api/r1/book/consent-template'],
+      ['GET', '/api/r1/book'],
+      ['PUT', '/api/r1/book'],
+      ['GET', '/api/r1/book/manage'],
+      ['PATCH', '/api/r1/book/manage'],
+      ['DELETE', '/api/r1/book/manage/cancel'],
+      ['GET', '/api/r1/book/manage/consent'],
+      ['POST', '/api/r1/book/'],
+      ['GET', '/api/r1/book/slots/'],
+      ['POST', '/api/r1/book/manage/'],
+      ['POST', '/api/r1/book/manage/move/extra'],
+      ['POST', '/api/r1/booking'],
+      ['POST', '/api/r1/book/manage/moves'],
+      ['POST', '/api/r1/BOOK'],
+      ['GET', '/api/r1/book/slots.json'],
+      ['POST', '/api/internal/r1/book'],
     ] as const) {
       expect(isPublicRoute(method, path), `${method} ${path}`).toBe(false);
     }

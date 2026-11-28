@@ -1788,7 +1788,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After; also when the link is switched off during the request before Google or the commit. temporarily_unavailable (always with Retry-After: 60): a throttle is full (the lookup buckets or the 40-an-hour booking cap), R1 disabled or paused, no usable notice, Ashby unreachable, Google or the OPEN Meet check failed (the event is deleted), the database failed, the request ran out of its budget, or a commit whose outcome cannot be established (retry with the same request_id).'
+          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. A switch-off while the request is already running answers temporarily_unavailable and starts no further Google call or commit. temporarily_unavailable (always with Retry-After: 60): a throttle is full (the lookup buckets or the 40-an-hour booking cap), R1 disabled or paused, no usable notice, Ashby unreachable, Google or the OPEN Meet check failed (the event is deleted), the database failed, the request ran out of its budget, or a commit whose outcome cannot be established (retry with the same request_id).'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1815,7 +1815,7 @@ paths:
       tags: [r1]
       operationId: r1BookManage
       summary: 'What the manage link of a public booking may see (M035, dark; public by exact path)'
-      description: 'The manage token is the 43-character fragment of the manage link in Lexy''s invitation (#m=<token>), sent in the body, never a URL. It is matched only by its HMAC digest (domain hello:r1:meet-manage:v1): a token that is unknown, expired (the slot ended), rotated by a later invitation or move, or whose booking is cancelled, ended or not a public booking is the same 404 not_found, held to at least 2000 ms from the request start. The four manage routes share one durable bucket per token, 10 calls an hour, spent before the booking is read (over it: 503 temporarily_unavailable). state is booked while the bot is not in the call yet and in_progress from the bot joining on; can_move and can_cancel are false from R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES (30 by default) before the start; moves_left is never negative; consent_current is false once a newer notice applies. Exactly these seven fields: never an id, the email, the Meet link or the token. The dark gate is that of POST /api/r1/book.'
+      description: 'The manage token is the 43-character fragment of the manage link in Lexy''s invitation (#m=<token>), sent in the body, never a URL. It is matched only by its HMAC digest (domain hello:r1:meet-manage:v1): a token that is unknown, expired (the slot ended), rotated by a later invitation or move, or whose booking is cancelled, ended or not a public booking is the same 404 not_found, held to at least 2000 ms from the request start. The four manage routes share one durable bucket per token, 10 calls an hour, spent before the booking is read (over it: 503 temporarily_unavailable). state is booked while the bot is not in the call yet and in_progress from the bot joining on; can_cancel is true only before the bot joins and before the cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES, 30 by default, before the start), and can_move also needs a move left (R1_MEET_PUBLIC_MAX_MOVES); moves_left is never negative; consent_current is false once a newer notice applies. Exactly these seven fields: never an id, the email, the Meet link or the token. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true
@@ -2044,7 +2044,7 @@ paths:
                     type: string
                     enum: [not_found]
         '409':
-          description: 'slot_unavailable: the new slot is not available (full, closed, past its notice, beyond the horizon, the day full) or the grid_token is older than 30 min. move_not_allowed: past the cutoff, no moves left, the same slot, a dispatched bot, or the booking changed under the move (version, bot or round).'
+          description: 'slot_unavailable: the new slot is not available (full, closed, past its notice, beyond the horizon, the day full) or the grid_token is older than 30 min. move_not_allowed: past the cutoff, no moves left, the same slot, a dispatched bot, no bot generation left to replace it, or the booking changed under the move (version, bot or round).'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2174,7 +2174,7 @@ paths:
                     type: string
                     enum: [invalid_request]
         '404':
-          description: 'not_found: no public booking holds this token, or its slot has ended; the same answer for every cause, held to at least 2000 ms from the request start.'
+          description: 'not_found: no public booking holds this token, its slot has ended, or it ended another way (completed, failed, drained, or cancelled other than by the candidate); the same answer for every cause, held to at least 2000 ms from the request start.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2268,7 +2268,7 @@ paths:
       tags: [r1]
       operationId: r1BookConsent
       summary: 'Consent again to the current R1 notice from the manage link (M035, dark; public by exact path)'
-      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same 10-an-hour bucket and the same floored 404). For a booking whose consent_current is false: template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400). Records a candidate_web consent with the minimised IP prefix and the user agent, never an HR attestation; the manage token stays valid. Once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
+      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same 10-an-hour bucket and the same floored 404). Meant for a booking whose consent_current is false; it supersedes the live consent. template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400). Records a candidate_web consent with the minimised IP prefix and the user agent, never an HR attestation; the manage token stays valid. Once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true

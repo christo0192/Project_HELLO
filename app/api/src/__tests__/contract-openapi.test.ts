@@ -782,7 +782,12 @@ describe('OpenAPI document integrity', () => {
     // schema). 188 + 1 = 189.
     // M034 S05 adds TWO staff reads: GET /api/interview-rounds/meet-bookings and GET
     // /api/interview-rounds/meet-bookings/{id} (viewer+, inline bodies, no new schema). 189 + 2 = 191.
-    expect(Object.keys(paths).length).toBe(191);
+    // M035 S06 adds SEVEN public paths for Lexy's booking link (routes/r1-book.ts, dark behind
+    // R1_MEET_PUBLIC_BOOKING_ENABLED): GET /api/r1/book/consent-template, GET /api/r1/book/slots,
+    // POST /api/r1/book, POST /api/r1/book/manage, POST /api/r1/book/manage/move, POST
+    // /api/r1/book/manage/cancel and POST /api/r1/book/manage/consent. One verb per path, inline
+    // bodies, no new schema. 191 + 7 = 198.
+    expect(Object.keys(paths).length).toBe(198);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1326,6 +1331,16 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/r1/ready',
     // M034 S05 (dark): the Meet bridge exchange authenticates inline with its single-use ticket.
     'POST /api/r1/meet/exchange',
+    // M035 S06 (dark): Lexy's one public booking link. Public by exact method+path in lib/auth.ts;
+    // no bearer or link token (the manage token rides in the body). While the public flag is off
+    // the early boundary answers 503 booking_disabled before authentication, never the 401.
+    'GET /api/r1/book/consent-template',
+    'GET /api/r1/book/slots',
+    'POST /api/r1/book',
+    'POST /api/r1/book/manage',
+    'POST /api/r1/book/manage/move',
+    'POST /api/r1/book/manage/cancel',
+    'POST /api/r1/book/manage/consent',
   ]);
   const grantAuthenticatedPattern = /^POST \/api\/livekit\/\{sessionId\}\/(recording|complete)$/;
 
@@ -1437,6 +1452,17 @@ describe('auth boundary vs spec security model', () => {
       ['get', '/api/notifications', undefined],
       ['get', '/api/export/' + UUID_1 + '/csv', undefined],
       ['post', '/api/export/' + UUID_1 + '/report-audit', {}],
+      // M035 S06: Lexy's booking link is public as its seven exact method+path pairs only.
+      ['post', '/api/r1/book/slots', {}], // POST vs GET
+      ['post', '/api/r1/book/consent-template', {}],
+      ['get', '/api/r1/book', undefined], // GET vs POST
+      ['get', '/api/r1/book/manage', undefined],
+      ['get', '/api/r1/book/manage/cancel', undefined],
+      ['post', '/api/r1/book/', {}], // trailing slash
+      ['get', '/api/r1/book/slots/', undefined],
+      ['post', '/api/r1/book/manage/move/extra', {}], // suffix
+      ['post', '/api/r1/booking', {}],
+      ['post', '/api/r1/BOOK', {}], // letter case
     ];
     const failures: string[] = [];
     for (const [method, path, body] of nearMisses) {
