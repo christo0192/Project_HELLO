@@ -599,6 +599,36 @@ describe('joining', () => {
     );
   });
 
+  it('uses the server’s staged length for the pill and the busy wait (M037), and legacy keeps its own', async () => {
+    h.status.mockResolvedValue({ ...STATUS, format: { duration_minutes: 35, roleplay_minutes: 25, roleplay_mode: 'staged_v1' } });
+    h.createAttempt.mockRejectedValue(new R1ApiError('r1_busy', 409, null));
+    await toLanding();
+    expect(screen.getByText('About 35 minutes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check my camera and microphone' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pass device check' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Another interview is finishing. Please try again in about 35 minutes. Your link stays valid.',
+    );
+  });
+
+  it('says the duration is unavailable for a staged round with no length, and never guesses 30', async () => {
+    h.status.mockResolvedValue({ ...STATUS, format: { duration_minutes: null, roleplay_minutes: null, roleplay_mode: 'staged_v1' } });
+    h.createAttempt.mockRejectedValue(new R1ApiError('r1_busy', 409, null));
+    await toLanding();
+    expect(screen.getByText('Duration unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/About 30 minutes/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check my camera and microphone' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pass device check' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Another interview is finishing. Please try again later. Your link stays valid.');
+    expect(alert).not.toHaveTextContent('30 minutes');
+  });
+
+  it('keeps the legacy pill as the server says it', async () => {
+    await toLanding();
+    expect(screen.getByText('About 20 minutes')).toBeInTheDocument();
+  });
+
   it('keeps the stored nonce through a busy answer but drops it on a refusal', async () => {
     saveNonce(LINK, NONCE);
     h.createAttempt.mockRejectedValueOnce(new ApiError('r1_busy', 409));
