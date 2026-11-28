@@ -31,8 +31,10 @@
  * (`createR1MeetFakeDb({ publicTriggers: true })`): every transaction then diffs the public rows'
  * statuses before and after its work, and the rows it deleted, so RPCs, table updates and
  * `deleteBooking` all fire them. Off by default, so the M034 suites and S02's Ashby/public twin suite
- * queue exactly what they did. NOT ported: the public create, capacity, precheck, manage read, move,
- * cancel, reconsent and throttle-hit RPCs (S06 adds the ones it calls).
+ * queue exactly what they did. S06 adds public create, capacity, precheck, manage read, move,
+ * cancel, reconsent and throttle-hit, with explicit consent templates, mappings and DSAR fixtures.
+ * The public create writes three jobs; moves preserve the Meet, and cancel/withdraw reuses the
+ * opt-in terminal trigger. These sequential models do not prove SQL locking/race semantics.
  *
  * What it is NOT: the SQL. `r1_send_round` (capacity, holds, the month counter) is a knob
  * (`settings.sendRound`), and so are the consent template and the sales_r1 role. The SQL itself is
@@ -245,6 +247,9 @@ function project(row: Row, columns: string): Row {
 // ── Rows ────────────────────────────────────────────────────────────────────
 
 export interface FakeTables {
+  interview_round_consent_templates: Row[];
+  ashby_job_mappings: Row[];
+  data_subject_requests: Row[];
   r1_meet_bookings: Row[];
   r1_meet_receipts: Row[];
   interview_rounds: Row[];
@@ -396,6 +401,11 @@ export interface FakeDbCall {
 }
 
 export interface FakeDbSettings {
+  /** Public admission snapshot knobs; transactional/concurrency authority remains SQL CI. */
+  enabled: boolean;
+  paused: boolean;
+  admits: boolean;
+  effectiveConcurrency: number;
   /** What `r1_send_round` answers when the candidate has no live round (then it is `round_active`). */
   sendRound: FakeSendRoundAnswer;
   /** An active en-IN consent template that requires something exists. */
@@ -481,6 +491,9 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
   const timeline = options.timeline;
   const publicTriggers = options.publicTriggers === true;
   let tables: FakeTables = {
+    interview_round_consent_templates: [],
+    ashby_job_mappings: [],
+    data_subject_requests: [],
     r1_meet_bookings: [],
     r1_meet_receipts: [],
     interview_rounds: [],
@@ -493,7 +506,7 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     r1_meet_public_throttle: [],
   };
   const users = new Set<string>();
-  const settings: FakeDbSettings = { sendRound: 'ok', consentTemplate: true, roleConfigured: true, phoneBlock: null };
+  const settings: FakeDbSettings = { enabled: true, paused: false, admits: true, effectiveConcurrency: 2, sendRound: 'ok', consentTemplate: true, roleConfigured: true, phoneBlock: null };
   const calls: FakeDbCall[] = [];
   const pending = new Map<string, Array<'error' | 'lost'>>();
   let counter = 0;
@@ -1363,7 +1376,264 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     return { status: 'ok', deleted: victims.length };
   };
 
+  // 0143 public operations (S06). This models sequential transactions, not PostgreSQL locks/races.
+  const livePublic = (b: Row): boolean => ['pending', 'blocked', 'bot_scheduled', ...DISPATCHED].includes(b.status);
+  const dayOf = (value: unknown): string => iso(ms(value) + 330 * MINUTE).slice(0, 10);
+  const countDay = (day: string, exclude?: unknown): { total: number; public: number } => {
+    const rows = tables.r1_meet_bookings.filter((b) => b.id !== exclude && dayOf(b.start_at) === day
+      && (livePublic(b) || (['bot_scheduled', ...DISPATCHED, 'completed', 'failed'].includes(b.status)
+        && ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans'].includes(b.reason))));
+    return { total: rows.length, public: rows.filter((b) => b.source === 'public_page').length };
+  };
+  const slotCount = (a: Row, exclude?: unknown): number => tables.r1_meet_bookings.filter((b) => b.id !== exclude
+    && livePublic(b) && ms(b.start_at) < ms(a.p_end_at) && ms(b.end_at) > ms(a.p_start_at)).length;
+  const bad = (field: string): Row => ({ status: 'invalid_request', field });
+  const no = (code: string): Row => ({ status: 'refused', code });
+  const isInt = (n: unknown, min: number, max: number): boolean => typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+  const validNow = (a: Row): boolean => typeof a.p_now === 'string' && Number.isFinite(ms(a.p_now));
+  const notice = (locale = 'en-IN'): Row | undefined => {
+    if (!settings.consentTemplate) return undefined;
+    const active = tables.interview_round_consent_templates.filter((t) => t.is_active);
+    const newest = active.map((t) => t.version as string).sort().at(-1);
+    return active.find((t) => t.version === newest && t.locale === locale && t.required_consents.length > 0);
+  };
+  const validConsent = (p: unknown): p is Row => {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
+    const c = p as Row;
+    return Object.keys(c).every((k) => ['template_version', 'consents', 'in_india', 'ip_prefix', 'user_agent'].includes(k))
+      && typeof c.template_version === 'string' && c.template_version.length >= 1 && c.template_version.length <= 64
+      && Array.isArray(c.consents) && c.consents.length >= 1 && c.consents.length <= 8
+      && c.consents.every((s: unknown) => typeof s === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(s))
+      && new Set(c.consents).size === c.consents.length && typeof c.in_india === 'boolean'
+      && (c.ip_prefix == null || (typeof c.ip_prefix === 'string' && c.ip_prefix.length >= 1 && c.ip_prefix.length <= 64))
+      && (c.user_agent == null || (typeof c.user_agent === 'string' && c.user_agent.length >= 1 && c.user_agent.length <= 256));
+  };
+  const consentRefusal = (p: Row, template: Row | undefined): string | null => !template || p.template_version !== template.version
+    ? 'consent_stale' : !p.in_india || !template.required_consents.every((s: string) => p.consents.includes(s)) ? 'consent_incomplete' : null;
+  const captureConsent = (round: Row, p: Row, now: string, template: Row): void => {
+    for (const c of tables.interview_round_consents) if (c.round_id === round.id && c.withdrawn_at === null) {
+      c.withdrawn_at = now;
+      c.proof = { ...c.proof, decision: 'superseded', superseded_at: now };
+    }
+    tables.interview_round_consents.push({ id: newId(), round_id: round.id, template_id: template.id,
+      consents: clone(template.required_consents), method: 'candidate_web', granted_at: now, withdrawn_at: null,
+      attested_by_external_id: null, attested_at: null, india_location_attested: null,
+      proof: { decision: 'granted', captured_at: now, template_version: template.version, locale: template.locale,
+        ip_prefix: p.ip_prefix ?? null, user_agent: p.user_agent ?? null, source: 'r1_public_booking', channel: 'meet', india_location_confirmed: true } });
+  };
+  const reusable = (candidateId: unknown, now: number): Row | undefined => tables.interview_rounds.find((r) =>
+    r.candidate_id === candidateId && r.kind === 'sales_r1' && roundLiveAt(r, now) && r.starts_used < 3
+    && r.attempts_counted < r.attempts_allowed && !liveSessionOf(r.id)
+    && !tables.r1_meet_bookings.some((b) => b.round_id === r.id && !TERMINAL.includes(b.status)));
+  const precheckCode = (a: Row): string | null => {
+    const link = tables.ashby_application_links.find((l) => l.provider === 'ashby' && l.external_application_id === a.p_ashby_application_id);
+    if (!link || link.candidate_id !== a.p_candidate_id) return 'application_unknown';
+    if (link.terminal_state != null) return 'application_terminal';
+    if (!tables.ashby_job_mappings.some((m) => m.id === link.job_mapping_id && m.status === 'enabled' && m.archived_at == null)) return 'mapping_unavailable';
+    const personIds = new Set([a.p_candidate_id, ...tables.ashby_application_links.filter((l) => l.provider === 'ashby'
+      && typeof link.external_candidate_id === 'string' && typeof l.external_candidate_id === 'string'
+      && l.external_candidate_id.toLowerCase() === link.external_candidate_id.toLowerCase()).map((l) => l.candidate_id)]);
+    if (tables.data_subject_requests.some((d) => personIds.has(d.candidate_id) && ['correct', 'restrict', 'delete'].includes(d.request_type)
+      && ['pending', 'in_progress', 'fulfilled'].includes(d.request_status))) return 'dsar_hold';
+    const candidate = tables.candidates.find((c) => c.id === a.p_candidate_id);
+    if (!candidate || tables.candidates.some((c) => personIds.has(c.id) && c.decision_use_blocked_at != null)) return 'candidate_ineligible';
+    if (tables.r1_meet_bookings.some((b) => b.candidate_id === a.p_candidate_id && livePublic(b))) return 'already_booked';
+    const reuse = reusable(a.p_candidate_id, ms(a.p_now));
+    const live = tables.interview_rounds.find((r) => r.candidate_id === a.p_candidate_id && r.kind === 'sales_r1' && ['invited', 'in_progress'].includes(r.status));
+    const lapsed = live && live.channel === 'meet' && live.status === 'invited' && live.starts_used === 0
+      && ms(live.expires_at) <= ms(a.p_now) && !liveSessionOf(live.id);
+    if (live && !reuse && !lapsed) return 'already_booked';
+    if (!reuse && tables.interview_rounds.some((r) => r.candidate_id === a.p_candidate_id && r.kind === 'sales_r1'
+      && (r.status === 'completed' || r.attempts_counted > 0))) return 'r1_completed';
+    if (settings.phoneBlock) return settings.phoneBlock;
+    if (!settings.roleConfigured) return 'role_not_configured';
+    if (!notice(reuse?.consent_locale ?? 'en-IN')) return 'consent_template_unavailable';
+    if (!settings.enabled || settings.sendRound === 'disabled') return 'disabled';
+    if (settings.paused || settings.sendRound === 'paused') return 'paused';
+    if (!reuse && (!settings.admits || settings.sendRound === 'capacity_exhausted')) return 'capacity_exhausted';
+    if (['candidate_ineligible', 'phone_engagement_active', 'phone_assessment_pending'].includes(settings.sendRound)) return settings.sendRound;
+    return null;
+  };
+  const publicPrecheck: Rpc = (a: Row) => {
+    if (!a.p_candidate_id) return bad('candidate_id');
+    if (!UUID_I.test(String(a.p_ashby_application_id))) return bad('application_id');
+    if (!validNow(a)) return bad('now');
+    const code = precheckCode(a);
+    return code ? no(code) : { status: 'eligible' };
+  };
+  const publicCapacity: Rpc = (a: Row) => {
+    if (!Number.isFinite(ms(a.p_from)) || !Number.isFinite(ms(a.p_to)) || ms(a.p_to) <= ms(a.p_from)
+      || ms(a.p_to) > ms(a.p_from) + 15 * DAY) return bad('window');
+    if (!validNow(a)) return bad('now');
+    const days: Row[] = [];
+    for (let t = ms(`${dayOf(a.p_from)}T00:00:00+05:30`); t < ms(a.p_to); t += DAY) {
+      const day = dayOf(iso(t)); days.push({ ist_date: day, ...countDay(day) });
+    }
+    return { status: 'ok', enabled: settings.enabled, paused: settings.paused, admits: settings.admits,
+      effective_concurrency: settings.effectiveConcurrency,
+      intervals: tables.r1_meet_bookings.filter((b) => livePublic(b) && ms(b.start_at) < ms(a.p_to) && ms(b.end_at) > ms(a.p_from))
+        .sort((a, b) => ms(a.start_at) - ms(b.start_at) || ms(a.end_at) - ms(b.end_at)).map((b) => ({ start_at: b.start_at, end_at: b.end_at })), day_counts: days };
+  };
+  const slotValidation = (a: Row): Row | null => {
+    const duration = ms(a.p_end_at) - ms(a.p_start_at);
+    if (!Number.isFinite(duration) || duration < 30 * MINUTE || duration > 60 * MINUTE) return bad('slot');
+    if (!isInt(a.p_slot_seats, 1, 15)) return bad('seats');
+    if (!isInt(a.p_public_day_limit, 1, 200) || !isInt(a.p_bot_day_limit, 1, 200)) return bad('day_limit');
+    return null;
+  };
+  const publicCreate: Rpc = (a: Row) => {
+    for (const [key, field] of [['p_booking_id', 'booking_id'], ['p_public_request_id', 'request_id'], ['p_candidate_id', 'candidate_id'], ['p_ashby_application_id', 'application_id']]) {
+      if (!UUID_I.test(String(a[key!]))) return bad(field!);
+    }
+    if (typeof a.p_meet_url !== 'string' || !MEET.test(a.p_meet_url)) return bad('meet_url');
+    const duration = ms(a.p_end_at) - ms(a.p_start_at);
+    if (!Number.isFinite(duration) || duration < 30 * MINUTE || duration > 60 * MINUTE) return bad('slot');
+    if (!a.p_created_by) return bad('created_by');
+    if (!validConsent(a.p_consent)) return bad('consent');
+    const invalidSlot = slotValidation(a); if (invalidSlot) return invalidSlot;
+    if (a.p_objective_profile !== 'r1_dex_sales') return bad('profile');
+    if (!isInt(a.p_expiry_grace_sec, 900, 86400)) return bad('grace');
+    if (!validNow(a)) return bad('now');
+    const replay = tables.r1_meet_bookings.find((b) => b.public_request_id === a.p_public_request_id);
+    if (replay) return replay.candidate_id === a.p_candidate_id && replay.ashby_application_id === a.p_ashby_application_id
+      ? { status: 'replayed', booking_id: replay.id, start_at: replay.start_at, end_at: replay.end_at } : bad('request_id');
+    if (findBooking(a.p_booking_id)) return bad('booking_id');
+    if (ms(a.p_start_at) <= ms(a.p_now)) return no('in_past');
+    if (slotCount(a) >= a.p_slot_seats) return no('slot_full');
+    const count = countDay(dayOf(a.p_start_at));
+    if (count.public >= a.p_public_day_limit || count.total >= a.p_bot_day_limit) return no('day_full');
+    const refusal = precheckCode(a); if (refusal) return no(refusal);
+    if (!users.has(a.p_created_by)) return no('created_by_unknown');
+    const expires = ms(a.p_end_at) + a.p_expiry_grace_sec * 1000;
+    if (expires > ms(a.p_now) + 14 * DAY) return no('slot_too_far');
+    const reuse = reusable(a.p_candidate_id, ms(a.p_now));
+    const template = notice(reuse?.consent_locale ?? 'en-IN');
+    const consentCode = consentRefusal(a.p_consent, template); if (consentCode) return no(consentCode);
+    if (settings.sendRound === 'unexpected') throw new SqlError('P0001', 'unexpected_send_round');
+    for (const r of tables.interview_rounds) if (r.candidate_id === a.p_candidate_id && r.channel === 'meet'
+      && r.status === 'invited' && r.starts_used === 0 && ms(r.expires_at) <= ms(a.p_now) && !liveSessionOf(r.id)) { r.status = 'expired'; r.version++; }
+    const round = reuse ?? fake.addRound({ candidate_id: a.p_candidate_id, created_by: a.p_created_by, consent_locale: 'en-IN', expires_at: iso(expires) });
+    if (reuse) { round.expires_at = iso(expires); round.version++; }
+    captureConsent(round, a.p_consent, ts(a.p_now)!, template!);
+    const b = fake.seedPublicBooking({ id: a.p_booking_id, public_request_id: a.p_public_request_id,
+      candidate_id: a.p_candidate_id, round_id: round.id, ashby_application_id: a.p_ashby_application_id,
+      meet_url: a.p_meet_url, start_at: a.p_start_at, end_at: a.p_end_at, objective_profile: a.p_objective_profile,
+      created_at: a.p_now, updated_at: a.p_now });
+    insertJob({ kind: 'ensure_bot', booking_id: b.id }, `r1-meet:ensure-bot:${b.id}`, 10, a.p_now);
+    insertJob({ kind: 'calendar_sync', op: 'invite', booking_id: b.id }, `r1-meet:calendar:${b.id}:invite`, 10, a.p_now);
+    insertJob({ kind: 'ashby_booked_tag', op: 'add', booking_id: b.id }, `r1-meet:ashby-tag:${b.id}:add`, 10, a.p_now);
+    return { status: 'booked', result: reuse ? 'relinked' : 'created', booking_id: b.id, round_id: round.id,
+      candidate_id: b.candidate_id, start_at: b.start_at, end_at: b.end_at, version: b.version, key_attempt: b.key_attempt, round_expires_at: iso(expires) };
+  };
+  const managedBooking = (a: Row): Row | undefined => tables.r1_meet_bookings.find((b) => b.source === 'public_page' && b.manage_token_digest === a.p_digest);
+  const digestValidation = (a: Row): Row | null => typeof a.p_digest !== 'string' || !HEX64.test(a.p_digest) ? bad('digest') : null;
+  const publicManageRead: Rpc = (a: Row) => {
+    const digestBad = digestValidation(a); if (digestBad) return digestBad;
+    if (!isInt(a.p_cutoff_sec, 900, 43200)) return bad('cutoff');
+    if (!isInt(a.p_max_moves, 0, 10)) return bad('max_moves');
+    if (!validNow(a)) return bad('now');
+    const b = managedBooking(a);
+    if (!b || TERMINAL.includes(b.status) || ms(a.p_now) >= ms(b.end_at)) return { status: 'not_found' };
+    const before = ms(a.p_now) < ms(b.start_at) - a.p_cutoff_sec * 1000;
+    const template = notice();
+    return { status: 'ok', booking_id: b.id, booking_status: b.status, version: b.version, has_bot: b.recall_bot_id !== null,
+      start_at: b.start_at, end_at: b.end_at, can_move: !DISPATCHED.includes(b.status) && before && b.move_count < a.p_max_moves,
+      can_cancel: !DISPATCHED.includes(b.status) && before, moves_left: Math.max(0, a.p_max_moves - b.move_count),
+      consent_current: !!template && tables.interview_round_consents.some((c) => c.round_id === b.round_id && c.withdrawn_at === null
+        && ms(c.granted_at) <= ms(a.p_now) && c.template_id === template.id && template.required_consents.every((key: string) => c.consents.includes(key))) };
+  };
+  const publicMove: Rpc = (a: Row) => {
+    if (!a.p_booking_id) return bad('booking_id');
+    const digestBad = digestValidation(a); if (digestBad) return digestBad;
+    if (!isInt(a.p_expected_version, 0, 50)) return bad('version');
+    const invalidSlot = slotValidation(a); if (invalidSlot) return invalidSlot;
+    if (!isInt(a.p_max_moves, 0, 10)) return bad('max_moves');
+    if (!isInt(a.p_cutoff_sec, 900, 43200)) return bad('cutoff');
+    if (!isInt(a.p_expiry_grace_sec, 900, 86400)) return bad('grace');
+    if (!validNow(a)) return bad('now');
+    const b = managedBooking(a);
+    if (!b || b.id !== a.p_booking_id || TERMINAL.includes(b.status) || ms(a.p_now) >= ms(b.end_at)) return no('not_found');
+    if (ms(a.p_now) >= ms(b.start_at) - a.p_cutoff_sec * 1000) return no('cutoff_passed');
+    if (b.move_count >= a.p_max_moves) return no('moves_exhausted');
+    if (ms(a.p_start_at) === ms(b.start_at) && ms(a.p_end_at) === ms(b.end_at)) return no('same_slot');
+    if (DISPATCHED.includes(b.status)) return no('booking_dispatched');
+    if (ms(a.p_start_at) <= ms(a.p_now)) return no('in_past');
+    if (ms(a.p_end_at) + a.p_expiry_grace_sec * 1000 > ms(a.p_now) + 14 * DAY) return no('slot_too_far');
+    if (slotCount(a, b.id) >= a.p_slot_seats) return no('slot_full');
+    const count = countDay(dayOf(a.p_start_at), b.id);
+    if (count.public >= a.p_public_day_limit || count.total >= a.p_bot_day_limit) return no('day_full');
+    if (b.version !== a.p_expected_version) return no('version_conflict');
+    if (b.recall_bot_id !== null) return no('bot_attached');
+    const moved = reschedule({ ...a, p_meet_url: b.meet_url, p_ashby_updated_at: null });
+    if (moved.status !== 'ok') return no(moved.status === 'version_exhausted' ? 'moves_exhausted' : moved.status === 'no_round' ? 'round_not_live' : moved.status);
+    b.move_count++;
+    insertJob({ kind: 'ensure_bot', booking_id: b.id }, `r1-meet:ensure-bot:${b.id}`, 10, a.p_now);
+    insertJob({ kind: 'calendar_sync', op: 'move', booking_id: b.id }, `r1-meet:calendar:${b.id}:move:${b.move_count}`, 10, a.p_now);
+    return { status: 'moved', booking_id: b.id, start_at: b.start_at, end_at: b.end_at, version: b.version, key_attempt: b.key_attempt, move_count: b.move_count };
+  };
+  const publicCancel: Rpc = (a: Row) => {
+    const digestBad = digestValidation(a); if (digestBad) return digestBad;
+    if (typeof a.p_withdraw_consent !== 'boolean') return bad('withdraw_consent');
+    if (!isInt(a.p_cutoff_sec, 900, 43200)) return bad('cutoff');
+    if (!validNow(a)) return bad('now');
+    const b = managedBooking(a);
+    if (!b || ms(a.p_now) >= ms(b.end_at)) return no('not_found');
+    if (b.status === 'cancelled' && b.reason === 'candidate_cancelled') return { status: 'already_cancelled' };
+    if (TERMINAL.includes(b.status)) return no('not_found');
+    if (ms(a.p_now) >= ms(b.start_at) - a.p_cutoff_sec * 1000) return no('cutoff_passed');
+    if (DISPATCHED.includes(b.status)) return no('booking_dispatched');
+    b.status = 'cancelled'; b.reason = 'candidate_cancelled'; b.updated_at = ts(a.p_now);
+    if (b.ticket_claimed_at === null) { b.ticket_digest = null; b.ticket_not_before = null; b.ticket_expires_at = null; }
+    const round = findRound(b.round_id);
+    if (round && ['invited', 'in_progress'].includes(round.status)) { round.status = 'cancelled'; round.version++; round.hold_refunded = true; }
+    if (a.p_withdraw_consent && round) {
+      for (const c of tables.interview_round_consents) if (c.round_id === round.id && c.withdrawn_at === null) {
+        c.withdrawn_at = ts(a.p_now); c.proof = { ...c.proof, decision: 'withdrawn', source: 'r1_public_booking' };
+      }
+      // Existing recording erasure queue (0127), not a new r1-meet kind.
+      tables.job_queue.push({ id: newId(), name: 'r1.recording.erase', payload: { round_id: round.id }, status: 'pending', dedup_key: null });
+    }
+    if (b.recall_bot_id !== null) insertJob({ kind: 'bot_release', recall_bot_id: b.recall_bot_id, booking_id: b.id }, `r1-meet:bot-release:${b.recall_bot_id}`, 10, a.p_now);
+    return { status: 'cancelled', booking_id: b.id };
+  };
+  const publicReconsent: Rpc = (a: Row) => {
+    const digestBad = digestValidation(a); if (digestBad) return digestBad;
+    if (!validConsent(a.p_consent)) return bad('consent');
+    if (!validNow(a)) return bad('now');
+    const b = managedBooking(a); const round = findRound(b?.round_id);
+    if (!b || TERMINAL.includes(b.status) || ms(a.p_now) >= ms(b.end_at) || !roundLiveAt(round, ms(a.p_now))) return no('not_found');
+    if (DISPATCHED.includes(b.status)) return no('booking_dispatched');
+    const template = notice(round!.consent_locale ?? 'en-IN');
+    const refusal = consentRefusal(a.p_consent, template); if (refusal) return no(refusal);
+    captureConsent(round!, a.p_consent, ts(a.p_now)!, template!);
+    return { status: 'ok' };
+  };
+  const publicThrottleHit: Rpc = (a: Row) => {
+    if (!Array.isArray(a.p_keys) || a.p_keys.length < 1 || a.p_keys.length > 8
+      || !a.p_keys.every((k: unknown) => typeof k === 'string' && HEX64.test(k)) || new Set(a.p_keys).size !== a.p_keys.length) return bad('keys');
+    if (!Array.isArray(a.p_limits) || a.p_limits.length !== a.p_keys.length || !a.p_limits.every((n: unknown) => isInt(n, 1, 100000))) return bad('limits');
+    if (!isInt(a.p_window_sec, 60, 86400)) return bad('window');
+    if (!validNow(a)) return bad('now');
+    const bucket = iso(Math.floor(ms(a.p_now) / (a.p_window_sec * 1000)) * a.p_window_sec * 1000);
+    const over: number[] = [];
+    a.p_keys.forEach((key: string, index: number) => {
+      let row = tables.r1_meet_public_throttle.find((r) => r.key_digest === key && r.bucket_start === bucket);
+      if (!row) { row = { key_digest: key, bucket_start: bucket, hits: 0 }; tables.r1_meet_public_throttle.push(row); }
+      row.hits = Math.min(row.hits + 1, 1000000000);
+      if (row.hits > a.p_limits[index]) over.push(index);
+    });
+    return { status: 'ok', over };
+  };
+
   const RPCS: Record<string, Rpc> = {
+    r1_meet_public_capacity: publicCapacity,
+    r1_meet_public_precheck: publicPrecheck,
+    r1_meet_create_round_from_public: publicCreate,
+    r1_meet_public_manage_read: publicManageRead,
+    r1_meet_public_move_booking: publicMove,
+    r1_meet_public_cancel_booking: publicCancel,
+    r1_meet_public_reconsent: publicReconsent,
+    r1_meet_public_throttle_hit: publicThrottleHit,
     r1_meet_create_round_from_ashby: createRound,
     r1_meet_reschedule_booking: reschedule,
     r1_meet_cancel_booking: cancel,
