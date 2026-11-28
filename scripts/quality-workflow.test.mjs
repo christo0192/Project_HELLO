@@ -128,11 +128,12 @@ check('staged R1 modules are compiled and their tests execute in the matching in
   }
   for (const job of ['voice-shards', 'voice-collect']) {
     const command = graph[job].split('\n').find(line => line.includes('--suite r1-sdk '));
-    for (const module of ['test_r1_staged_contract', 'test_r1_stages', 'test_r1_staged_startup']) {
+    for (const module of ['test_r1_staged_contract', 'test_r1_stages', 'test_r1_staged_startup',
+      'test_r1_staged_commitment']) {
       assert.ok(command.includes(`tests.${module} `), `${job}: ${module}`);
     }
   }
-  for (const module of ['test_r1_staged_contract', 'test_r1_stages']) {
+  for (const module of ['test_r1_staged_contract', 'test_r1_stages', 'test_r1_staged_commitment']) {
     assert.ok(graph['voice-r1'].includes(`tests.${module} `), module);
   }
 });
