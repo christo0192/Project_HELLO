@@ -17485,12 +17485,17 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     or frame_generation == self._reply_generation
                 )
 
+            def _m036_frame_vetoed() -> bool:
+                # M036 S04: a reply cancelled before any output releases no frame.
+                veto = getattr(self, "_m036_frame_veto", None)
+                return callable(veto) and bool(veto(frame_generation))
+
             async def _note_first_frame() -> bool:
                 nonlocal first_frame_seen
                 if not _generation_current():
                     return False
                 if first_frame_seen:
-                    return True
+                    return not _m036_frame_vetoed()  # M036 S04: stays shut once vetoed
                 first_frame_seen = True
                 callback = self._on_tts_first_frame
                 if callable(callback):
@@ -17501,6 +17506,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     )
                     if inspect.isawaitable(observed):
                         await observed
+                if _m036_frame_vetoed():  # M036 S04 (checked after the callback's tick)
+                    return False
                 return _generation_current()
 
             if min_chars <= 0:

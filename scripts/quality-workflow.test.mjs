@@ -77,7 +77,9 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.doesNotMatch(compile, /        if:/);
   assert.ok(compile.includes('app/voice-livekit/phone_stt.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_tts.py'));
-  for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk', 'test_m036_bulbul_v4_sdk']) {
+  assert.ok(compile.includes('app/voice-livekit/phone_recovery.py'));
+  assert.ok(compile.includes('app/voice-livekit/phone_stale_cancel.py'));
+  for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk', 'test_m036_bulbul_v4_sdk', 'test_m036_stale_reply_sdk']) {
     assert.ok(graph['voice-worker'].includes(`tests.${test}`));
     assert.ok(!graph['voice-r1'].includes(`tests.${test}`));
   }
@@ -87,6 +89,8 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.match(graph['voice-worker'], /grep -Eq .*m036-sim\.log/);
   assert.match(graph['voice-worker'], /PHONE_BULBUL_V4_SDK_REQUIRED=1 .*tests\.test_m036_bulbul_v4_sdk/);
   assert.match(graph['voice-worker'], /grep -Eq .*bulbul-v4-contract\.log/);
+  assert.match(graph['voice-worker'], /PHONE_STALE_REPLY_SDK_REQUIRED=1 .*tests\.test_m036_stale_reply_sdk/);
+  assert.match(graph['voice-worker'], /grep -Eq .*stale-reply-contract\.log/);
   assert.ok(graph['voice-worker'].includes('python3 -m venv /tmp/ns-venv'));
   assert.ok(graph['voice-shards'].includes('python3 -m venv /tmp/r1-sdk-venv'));
 });
