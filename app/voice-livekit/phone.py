@@ -12209,6 +12209,169 @@ def phone_turn_dimensions(
     }
 
 
+@dataclass(frozen=True)
+class PhoneInterruptedCreditDecision:
+    """Immutable routing result consumed by the commit, never re-counted there."""
+
+    exchange_id: int
+    revision: int
+    question_key: str
+    owner_key: str
+    cut_kind: str
+    ask_delivered: bool
+    answer_supported: bool
+    action: str
+    candidate_revision: int = 1
+
+
+def phone_interrupted_credit_guard_enabled() -> bool:
+    """S01 is phone-only and dark unless both literal switches are ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_INTERRUPTED_CREDIT_GUARD") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+#: S01: words a short polar reply is made of ("Yes I do", "Sure, no problem",
+#: "Haan ji"). A reply made ONLY of these answers a yes/no question and
+#: nothing else.
+_INTERRUPTED_POLAR_WORDS = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "yah", "no", "nope", "nah", "sure",
+    "absolutely", "definitely", "certainly", "of", "course", "okay", "ok",
+    "fine", "correct", "right", "not", "really", "problem", "at", "all", "i",
+    "im", "i'm", "am", "do", "don't", "dont", "have", "haven't", "havent",
+    "has", "can", "can't", "cant", "will", "would", "it", "is", "it's", "its",
+    "that", "that's", "thats", "totally", "sir", "madam", "mam", "ma'am",
+    "haan", "han", "ji", "nahi", "nahin", "comfortable", "with", "works",
+    "for", "me", "100", "percent", "so", "well",
+})
+_INTERRUPTED_POLAR_HEADS = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "yah", "no", "nope", "nah", "sure",
+    "absolutely", "definitely", "certainly", "course", "okay", "ok", "fine",
+    "correct", "haan", "han", "nahi", "nahin",
+})
+#: Presence / acknowledgement / filler words: a short reply made only of
+#: these carries no answer content.
+_INTERRUPTED_NONCONTENT_WORDS = _INTERRUPTED_POLAR_WORDS | frozenset({
+    "hello", "hi", "hey", "um", "umm", "uh", "hmm", "hm", "ah", "oh", "sorry",
+    "pardon", "what", "huh", "thanks", "thank", "you", "please", "there",
+    "and", "the", "a", "an", "go", "ahead", "one", "second", "minute",
+})
+_INTERRUPTED_POLAR_QUESTION_RE = re.compile(
+    r"(?:^|[.!?]\s+)(?:do|does|did|are|is|am|have|has|had|can|could|would|"
+    r"will|were|was|should|shall)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_NOTICE_OBJECTIVE_RE = re.compile(
+    r"\bnotice\b|\bjoin(?:ing)?\b|\bstart(?:ing)? date\b|\bhow soon\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_NOTICE_STRONG_RE = re.compile(
+    r"\b(?:immediate(?:ly)?|right away|straight away|asap|negotiable|"
+    r"buy[- ]?out|bought out|serving|resign(?:ed)?|relieved|notice|"
+    r"not (?:currently )?(?:employed|working)|unemployed|between jobs|"
+    r"join(?:ing)?|start)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_NOTICE_DURATION_RE = re.compile(r"\b(?:days?|weeks?|months?)\b", re.IGNORECASE)
+_INTERRUPTED_WORK_HISTORY_RE = re.compile(
+    r"\b(?:years?|yrs|hours?|worked|experience|handled|managed)\b", re.IGNORECASE,
+)
+_INTERRUPTED_TARGETS_OBJECTIVE_RE = re.compile(r"\b(?:targets?|quotas?)\b", re.IGNORECASE)
+_INTERRUPTED_TARGETS_REPLY_RE = re.compile(
+    r"\b(?:targets?|quotas?|deals?|revenue|sales|sold|sell(?:ing)?|lakhs?|lacs?|"
+    r"crores?|percent|achiev\w*|hit(?:ting)?|numbers?|clos(?:e|ed|ing)|"
+    r"pipeline|incentives?|kpis?|goals?|monthly|quarterly|annual(?:ly)?|"
+    r"per (?:month|quarter|year)|a (?:month|quarter|year))\b|\d\s*%",
+    re.IGNORECASE,
+)
+#: S01: an acceptance phrase answers a yes/no question even without a
+#: yes/no head word ("That works for me.", "It's fine with me.").
+_INTERRUPTED_POLAR_ACCEPT_RE = re.compile(
+    r"^(?:(?:that|it|this)(?:'s| is)? (?:works|fine|okay|ok|good|sounds good|suits me|"
+    r"not a problem)|works for me|i'?m (?:fine|okay|ok|good|comfortable) with)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_LOCATION_OBJECTIVE_RE = re.compile(
+    r"\b(?:city|based|located|location|where (?:do|are) you (?:live|stay|staying|living))\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_LOCATION_REPLY_RE = re.compile(
+    r"\b(?:i (?:stay|live|reside)|i (?:am|'m) (?:based|staying|living|located|from)|"
+    r"im (?:based|staying|living|located|from)|based (?:in|out of)|"
+    r"(?:staying|living|located) (?:in|at|near))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_interrupted_answer_supported(question: Any, text: Any) -> bool:
+    """Evidence for a reached (heard) question.
+
+    Starts from the baseline interrupted-recovery rule (structured evidence,
+    or an answered, non-question turn) and withholds credit only for clearly
+    wrong pairings: a bare yes/no to a question that is not yes/no, an
+    off-topic sentence, a work-history duration offered for a notice period,
+    or an introduction offered for a targets question. Short real answers
+    ("Immediately.", "Sure.", "Yes I do.", "Salesforce and Zoho mostly.")
+    are answers. This helper deliberately does not infer delivery.
+    """
+    clean = " ".join(text.split()) if isinstance(text, str) else ""
+    objective = question if isinstance(question, str) else ""
+    if not clean:
+        return False
+    kind = "compensation" if phone_is_compensation_objective(objective) else None
+    dims = phone_turn_dimensions(objective, kind, clean)
+    if dims["answer_evidence"]:
+        return True
+    words = re.findall(r"[a-z0-9']+", clean.casefold())
+    polar_question = bool(_INTERRUPTED_POLAR_QUESTION_RE.search(objective.strip()))
+    if (
+        words and len(words) <= 8
+        and all(w in _INTERRUPTED_POLAR_WORDS for w in words)
+        and any(w in _INTERRUPTED_POLAR_HEADS for w in words)
+        and not clean.rstrip().endswith("?")
+    ):
+        # A bare yes/no answers a yes/no question and nothing else.
+        return polar_question
+    if dims["disposition"] != PHONE_ANSWER_ANSWERED or dims["candidate_question"]:
+        return False
+    if _INTERRUPTED_NOTICE_OBJECTIVE_RE.search(objective):
+        if _INTERRUPTED_NOTICE_STRONG_RE.search(clean):
+            return True
+        if _INTERRUPTED_WORK_HISTORY_RE.search(clean):
+            # "I handled reports for two years" / "cooking for two hours" is
+            # not a notice period, even though it contains a duration.
+            return False
+        if _INTERRUPTED_NOTICE_DURATION_RE.search(clean):
+            return True
+    if polar_question and (
+        (words and words[0] in _INTERRUPTED_POLAR_HEADS)
+        or _INTERRUPTED_POLAR_ACCEPT_RE.search(clean)
+    ):
+        # A qualified yes/no ("Yes, I have a bike and a licence.", "No, my
+        # family is here in Chennai.") answers the yes/no question even when
+        # the qualifier shares no word with it.
+        return True
+    if _INTERRUPTED_TARGETS_OBJECTIVE_RE.search(objective) and not (
+        _INTERRUPTED_TARGETS_REPLY_RE.search(clean)
+    ):
+        # An introduction ("I have worked in operations for six years") is
+        # not a targets answer; any target/quota/deal/amount wording is.
+        return False
+    if _INTERRUPTED_LOCATION_OBJECTIVE_RE.search(objective) and (
+        _INTERRUPTED_LOCATION_REPLY_RE.search(clean)
+    ):
+        # "I stay in Whitefield, Bangalore." answers a which-city question
+        # even though the place name shares no word with it.
+        return True
+    if dims["topic_relation"] == "unrelated":
+        # An off-topic full sentence is not an answer; a short fragment with
+        # real content ("Salesforce and Zoho mostly.") is.
+        return not phone_turn_is_substantive_declarative(clean) and any(
+            w not in _INTERRUPTED_NONCONTENT_WORDS for w in words
+        )
+    return True
+
+
 def phone_answer_gate_enabled() -> bool:
     """Kill switch for the outgoing answer-disposition advance gate.
 
