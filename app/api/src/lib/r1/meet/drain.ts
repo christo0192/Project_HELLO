@@ -28,6 +28,11 @@
  *   raises one `r1_meet_drain_failed` alert per pass.
  * OWED RELEASES (terminal bookings still holding a bot) are released and recorded too.
  *
+ * LEXY'S CALENDAR (M035 S05): with usable Google settings, a public booking's winning terminal
+ * move also cancels its future event inline, best effort. One extra bounded drift list catches up
+ * failed cancellations while the lane is off, inside this pass's budget. Calendar failures raise
+ * one drift alert per pass and never count as Recall drain failures. No calendar work is queued here.
+ *
  * WHAT IT NEVER DOES: create, arm or enqueue anything. With no bot to remove it makes no outbound call
  * at all, only the two narrow reads and the status moves.
  *
@@ -36,6 +41,13 @@
  */
 
 import { isRecallError } from '../../../integrations/recall/errors.js';
+import { isGoogleError } from '../../../integrations/google/errors.js';
+import {
+  cancelR1MeetPublicCalendarEvent,
+  R1_MEET_PUBLIC_CALENDAR_ALERTS,
+  type R1MeetCalendarDeps,
+  type R1MeetCalendarGoogle,
+} from './calendar-sync.js';
 import {
   R1MeetJobError,
   R1_MEET_RPC_UNEXPECTED,
@@ -80,6 +92,12 @@ const LIVE_SESSIONS: ReadonlySet<R1MeetSessionStatus> = new Set(['created', 'wai
 
 const toIso = (ms: number): string => new Date(ms).toISOString();
 
+// One bounded cursor/hold per store (each drain door retains its store across passes). Failures advance
+// the cursor before holding; a poisoned first page cannot starve later events. A restart resets
+// this metadata only; the database calendar state remains the source of owed work.
+interface CalendarCatchUp { cursor: string | null; holdUntil: number; failures: number }
+const calendarCatchUps = new WeakMap<R1MeetCalendarDeps['store'], CalendarCatchUp>();
+
 /** What a drain needs: no queue, no config, no profile. The flow deps satisfy it. */
 export interface R1MeetDrainPorts {
   readonly store: Pick<
@@ -89,6 +107,7 @@ export interface R1MeetDrainPorts {
   readonly recall: R1MeetReleasePort;
   readonly now: () => number;
   readonly log: R1MeetLog;
+  readonly calendar?: Pick<R1MeetCalendarDeps, 'store' | 'google'>;
 }
 
 export interface R1MeetDrainOptions {
@@ -148,7 +167,12 @@ async function resultStands(ports: R1MeetDrainPorts, booking: R1MeetBooking, ses
   return booking.roundId !== null && (await ports.store.roundStart(booking.roundId, ports.now())) === 'complete';
 }
 
-async function drainBooking(ports: R1MeetDrainPorts, booking: R1MeetBooking, force: boolean): Promise<Settled> {
+async function drainBooking(
+  ports: R1MeetDrainPorts,
+  booking: R1MeetBooking,
+  force: boolean,
+  cancelCalendar: (bookingId: string) => Promise<void>,
+): Promise<Settled> {
   let completed = false;
   if (booking.sessionId !== null) {
     const session = await ports.store.sessionStatus(booking.sessionId);
@@ -169,6 +193,7 @@ async function drainBooking(ports: R1MeetDrainPorts, booking: R1MeetBooking, for
   // Someone else moved it (an event, a cancel): the next pass reads it again.
   if (answer.status === 'status_conflict' || answer.status === 'not_found') return 'skipped';
   if (answer.status !== 'ok') throw new R1MeetJobError(R1_MEET_RPC_UNEXPECTED);
+  if (booking.source === 'public_page') await cancelCalendar(booking.id);
   if (answer.recallBotId !== null) await markReleased(ports, booking);
   return completed ? 'completed' : 'drained';
 }
@@ -190,6 +215,44 @@ export async function drainR1Meet(ports: R1MeetDrainPorts, options: R1MeetDrainO
     tally.failed += 1;
     failure ??= isRecallError(error) ? `${error.operation}:${error.category}` : 'database';
   };
+  let calendarFailure: string | null = null;
+  const noteCalendarFailure = (error: unknown): void => {
+    calendarFailure ??= `drain:${isGoogleError(error) ? error.code : 'database'}`;
+  };
+  const calendar = ports.calendar;
+  let catchUp: CalendarCatchUp | undefined;
+  if (calendar !== undefined) {
+    catchUp = calendarCatchUps.get(calendar.store);
+    if (catchUp === undefined) {
+      catchUp = { cursor: null, holdUntil: 0, failures: 0 };
+      calendarCatchUps.set(calendar.store, catchUp);
+    }
+  }
+  let google: R1MeetCalendarGoogle | null = null;
+  try {
+    google = calendar?.google() ?? null;
+  } catch (error) {
+    noteCalendarFailure(error);
+  }
+  const cancelCalendar = async (bookingId: string): Promise<void> => {
+    if (calendar === undefined || google === null) return;
+    if (catchUp !== undefined && ports.now() < catchUp.holdUntil) return;
+    try {
+      await cancelR1MeetPublicCalendarEvent(calendar, google, bookingId, ports.now);
+      if (catchUp !== undefined) catchUp.failures = 0;
+    } catch (error) {
+      noteCalendarFailure(error);
+      if (catchUp !== undefined) {
+        catchUp.failures = Math.min(8, catchUp.failures + 1);
+        const setup = isGoogleError(error) && ['auth_revoked', 'setup_forbidden', 'unauthorized'].includes(error.code);
+        const delayMs = setup ? 3600000 : Math.max(
+          isGoogleError(error) ? error.retryAfterMs ?? 0 : 0,
+          Math.min(3600000, 30000 * 2 ** (catchUp.failures - 1)),
+        );
+        catchUp.holdUntil = ports.now() + delayMs;
+      }
+    }
+  };
 
   for (const booking of bookings) {
     if (ports.now() >= deadline) {
@@ -197,7 +260,7 @@ export async function drainR1Meet(ports: R1MeetDrainPorts, options: R1MeetDrainO
       break;
     }
     try {
-      const settled = await drainBooking(ports, booking, options.force);
+      const settled = await drainBooking(ports, booking, options.force, cancelCalendar);
       if (settled === 'failed') failure ??= 'leave:unstarted';
       tally[settled] += 1;
     } catch (error) {
@@ -224,6 +287,42 @@ export async function drainR1Meet(ports: R1MeetDrainPorts, options: R1MeetDrainO
     }
   }
 
+  // The trigger's cancel jobs cannot run while Meet is off. Allow the same ten-minute settling
+  // window as public maintenance, then retry one narrow page inline, with no new queue work.
+  if (calendar !== undefined && google !== null && catchUp !== undefined && ports.now() >= catchUp.holdUntil) {
+    if (ports.now() >= deadline) {
+      more = true;
+    } else {
+      try {
+        const drift = await calendar.store.listCalendarDrift({
+          startAfter: toIso(ports.now()),
+          updatedBefore: toIso(ports.now() - 10 * MINUTE_MS),
+          limit: options.limit,
+          afterId: catchUp.cursor,
+        });
+        let consumed = 0;
+        for (const booking of drift) {
+          if (ports.now() >= deadline) {
+            more = true;
+            break;
+          }
+          await cancelCalendar(booking.id);
+          catchUp.cursor = booking.id;
+          consumed++;
+          if (ports.now() < catchUp.holdUntil) break;
+        }
+        if (consumed === drift.length && drift.length < options.limit) catchUp.cursor = null;
+        // Full-page continuation is useful only while work can proceed, never through an outage hold.
+        if (drift.length >= options.limit && ports.now() >= catchUp.holdUntil) more = true;
+      } catch (error) {
+        noteCalendarFailure(error);
+        catchUp.holdUntil = ports.now() + MINUTE_MS;
+      }
+    }
+  }
+  if (calendarFailure !== null) {
+    ports.log.error({ error_category: R1_MEET_PUBLIC_CALENDAR_ALERTS.calendarDrift, error_type: calendarFailure });
+  }
   if (failure !== null) ports.log.error({ error_category: R1_MEET_ALERTS.drainFailed, error_type: failure });
   return Object.freeze({ ...tally, more });
 }
