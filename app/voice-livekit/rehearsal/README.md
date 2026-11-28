@@ -472,11 +472,11 @@ prefix (`STAGED_PREFIX` + public context) is byte-stable for the whole call (pro
 | Staged turn | Voiced as | Delivery proof | Fallback |
 |---|---|---|---|
 | Nothing owed: ST-INVITE, ST-CONTINUE, ST-ASK-PARK, ST-AFTER-OUTCOME | generated reply (INTENT `staged_free`) that answers or reacts to what he said and asks a stage-tied follow-up | any non-empty guarded reply | an authored variant she has not said in the window |
-| Stage exits: ST-ACK, ST-UNRESOLVED | generated (INTENT `staged_move`) | says she is ready for the next point (`STAGED_NEXT_POINT_MARKERS`) | the authored exit line or a variant |
-| Next step: ST-FINISH | generated (INTENT `staged_move`), never suggests or asks to enrol | a next-step question (`STAGED_FINISH_MARKERS`) | the authored line or a variant |
+| Stage exits: ST-ACK, ST-UNRESOLVED (S12b: silent in her speech, a director event) | generated reaction (INTENT `staged_free`), never agenda-speak ("Let's look at the next point" is blocked as `agenda_speak`); the next worry comes on her next turn | any non-empty guarded reply | a short authored reaction with no agenda words |
+| Next step: ST-FINISH | generated (INTENT `staged_move`), never suggests or asks to enrol | a next-step question in the words of one (`STAGED_FINISH_MARKERS`: "next step", "from here", "suggest"; a bare "next" or "another" is not one) | the authored line or a variant |
 | Objection surface worry and personal test (F2/F3/F4 PRIMARY and PUSH, F1-ANCHOR, F1-COUNTER), the depth follow-up ST-FOLLOWUP-*, probe-first ST-PROBE-* | generated (INTENT `staged_move`) in words that follow from the conversation | `STAGED_MOVE_MARKERS` (scheduler `spoken_proves`), or the authored line verbatim | the authored move text, without the sentences she already said |
 | Full fact on a relevant question (ST-FACT-*), background (ST-DOMAIN), why now (ST-MOTIVATION) | generated (INTENT `staged_fact`) answering the actual question; this one fact is authorised for this reply only | one marker group per authored sentence (`staged_sentence_markers`) | only the authored sentences whose substance she left out |
-| Hints (ST-HINT-fact-strength) and the rescue (ST-RESCUE-fact) | a generated lead (one short statement, at most 12 words, no question) and then the pre-written hint VERBATIM, in the same single call | the hint's own words (identifying sentence for a cut) | the hint alone |
+| Hints (ST-HINT-fact-strength) and the rescue (ST-RESCUE-fact) | a generated lead (one short statement, no question; the brief quotes the exact hint that follows so the lead connects, S12b) and then the pre-written hint VERBATIM, in the same single call; a lead may also run straight into the hint's first sentence word for word | the hint's own words (identifying sentence for a cut) | the hint alone |
 | Price parking, outcome lines (first sentence is the audible proof), confirmation lines, the callback line, the time cue | verbatim SAY_ONLY, exactly as designed | verbatim | - |
 
 Guards on generated text (`r1_guard.check_sentence`, `staged_voice=True` contexts only; flag off
@@ -521,6 +521,53 @@ held-out 28/28 as expected (12 enrol, controls never); stress 156/200 = 0.78 in 
 every gate passes (eight long-turn calls end honestly `not_reached/insufficient_opportunity`);
 judges 240 calls 192 enrolled with no-judge equivalence; scenario matrix (`matrix --plan all`) 884
 runs, 884 pass, reasonable 432/432, no-enrol 0/108.
+
+### S12b: she sounds like a person on a sales call (live-tuned)
+
+Owner (verbatim): "better report also a better conversation i need a balance"; "i donot want any
+bugs or any malfunctions or conversational flow misses to be seen"; price "should never raise it
+before the pricing stage"; hints stay pre-written so every candidate hears the same hint. Found by
+reading live runs (real model replies) turn by turn and fixed at the root:
+
+* Stage exits are silent: ST-ACK and ST-UNRESOLVED are generated reactions (`staged_free`), the
+  authored fallbacks carry no agenda words, and `agenda_speak` blocks "Let's look at the next
+  point" in her own words. `STAGED_NEXT_POINT_MARKERS` is gone; `STAGED_FINISH_MARKERS` needs the
+  words of a next-step question. A direct question about her situation is answered before the exit.
+* Hint leads connect: the lead brief quotes the exact hint that follows; a lead that says the
+  hint again in other words is blocked (`lead_overlap`); a lead may run straight into the hint's
+  first sentence word for word, and the guard's word cap never cuts inside the hint.
+* No double-speak: an authored tail never repeats a sentence of her reply in other words, a move
+  her reply already said in her own words (as a statement, say) is credited, an indirect question
+  ("I'd like to know what it costs") proves a question, and a told fact is judged against the same
+  lines when it is heard as when its tail was built, so one turn carries the whole fact.
+* No badgering: she asks the fee at most twice (probe, once more), then says it is still open;
+  once a figure was named she asks about the payments instead. The reminder quotes her last lines
+  ("say something new") and, after two unanswered fee asks, tells her not to ask again. Probe
+  fallbacks never apologise. The repeat parking line has authored wordings with no price word, so
+  no parking sentence is heard twice in a call (the API gate's parking sentences are unchanged).
+* Guards keep ordinary sentences: the echo check reads only the note's own instructions (not the
+  stage or goal she is talking about); a hidden-fact run needs two content words; her role line,
+  what the advisor said himself, the fact she is telling and her own authored line for the turn are
+  hers to say; "how much weekly commitment" is time, not money; p4's time fact is her research
+  clashing with study time, not the word "research".
+* Checkers: the leak check reads "judge" only as the internal judge ("the judge said"), never the
+  verb ("before I can judge that"); `hints_verbatim` reads her line, not an interviewer aside that
+  shares the engine turn (the stub replay's three findings).
+
+Harness: `summary.json` and the printed summary carry `voicing` counts and the two naturalness
+rates, `guard_lost_rate` (whole reply thrown away by a guard; target under 3 %) and `tail_rate`
+(an authored line other than a verbatim hint appended; target under 10 %), plus `guard_rules`.
+With `--keep-text` only (LOCAL), each exchange also keeps the model's whole reply (`raw`) and each
+blocked sentence with its rule (`blocked`).
+
+Live results (DeepSeek learner, 2026-11-29): before, 10 runs / 309 learner turns: fallback only
+8.7 %, authored non-hint tail 23.9 %, instruction_echo 70 blocks, agenda-speak about 29 times.
+After (final code): 16 scripted runs (four personas; strong, average, weak, pushy, early price,
+rule-breaker, never asks, conditional closer) and 3 replayed past sessions, 533 learner turns:
+reply lost to a guard 1.5 %, authored non-hint tail 2.8 %, no instruction_echo block, no
+agenda-speak, no sentence heard twice in a call, every check passed; reasonable types enrolled
+14/14, never-asks 0/2. Offline gates are unchanged (cohort 384/480, held-out 28/28 as expected,
+stress 0.78, judges 192/240, matrix 884/884, stub replay 14/14).
 
 Not certified here: live naturalness, accent/STT interpretation, real judge precision/recall,
 real TTS interruptions, latency, cost and perceived pacing; activation, cutover and deployment
