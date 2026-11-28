@@ -2068,7 +2068,20 @@ class _GateJudgeWiring:
             phase=phase, bot_line=str(bot_line or ""), utterances=self.window(),
             first_name=self.first_name,
             recording_anchor_ms=self.recording_anchor_ms() if consent else None,
+            carrier_guard=phone.phone_carrier_callback_guard_enabled(),
         )
+
+    def carrier_shape(self, request: "gate_judge.GateJudgeRequest") -> Any:
+        """M036 S08: the carrier predicate for this judgement, or None.
+
+        Only with the slice ON (the request says so) and only before a person
+        was confirmed: after that, a busy verdict schedules as it always did.
+        A latch set by the carrier's own words is not a person
+        (`HumanSpeechLatch.person_confirmed`).
+        """
+        if not request.carrier_guard or self.latch.person_confirmed:
+            return None
+        return _carrier_callback_shaped
 
     # ── decisions ────────────────────────────────────────────────────────
     async def decide(
@@ -2087,12 +2100,16 @@ class _GateJudgeWiring:
         the WEAK latch instead: the fall-through is a deferral, never a
         silent machine hang-up, but later machine wording still decides.
         """
+        request = self.request(phase, bot_line)
+        carrier_shape = self.carrier_shape(request)
+        person_before = self.latch.person_confirmed
         decision = await gate_judge.judge_gate(
-            self.request(phase, bot_line),
+            request,
             timeout_sec=self.timeout_sec, legacy=legacy,
             pending=self.pending_speech, wait_for_more=wait_for_more,
             config=self.config, transport=self.transport, breaker=self.breaker,
             log=self.log, clock=self.clock, voicemail_shape=_voicemail_shaped,
+            carrier_shape=carrier_shape,
         )
         if decision.source == gate_judge.SOURCE_LLM and decision.intent is not None:
             if (decision.guard_rejected_reason
@@ -2100,6 +2117,14 @@ class _GateJudgeWiring:
                 self.latch.note_skipped(phase, machine_match=False)
             else:
                 self.latch.note_judge_intent(decision.intent)
+                if carrier_shape is not None and (
+                        decision.guard_rejected_reason
+                        == gate_judge.GUARD_CARRIER_CALLBACK_VETO
+                        or gate_judge.carrier_window_shaped(
+                            self.window(), carrier_shape=carrier_shape)):
+                    # M036 S08: the carrier's words latched as before, but
+                    # they are not a person: the veto stays armed.
+                    self.latch.note_carrier_reply(person_before=person_before)
         self.last_decision = decision
         return decision
 
@@ -2143,6 +2168,7 @@ class _GateJudgeWiring:
         if not self.shadowing:
             return None
         request = self.request(phase, bot_line)
+        carrier_shape = self.carrier_shape(request)
 
         def _shadow_log(**fields: Any) -> None:
             # A shadow decision is audited on its own line, so the acting
@@ -2156,6 +2182,7 @@ class _GateJudgeWiring:
                 request, timeout_sec=self.timeout_sec, legacy=None,
                 config=self.config, transport=self.transport, breaker=self.breaker,
                 log=_shadow_log, clock=self.clock, voicemail_shape=_voicemail_shaped,
+                carrier_shape=carrier_shape,
             )
             if legacy_intent is not None:
                 self._log_agreement(phase, decision, legacy_intent)
@@ -4553,6 +4580,131 @@ def _voicemail_shaped(value: str) -> bool:
     )
 
 
+# ── M036 S08: the carrier callback veto (PHONE_CARRIER_CALLBACK_GUARD) ──
+#
+# RCA (Executive 4, Early F1): "I'm sorry, this person is not available" (an
+# Indian carrier's forwarded-call message) was judged not_now_busy and the bot
+# offered a callback to a machine. This is a NARROW shape for that veto only:
+# it never makes a call machine, and `_is_machine_text` / `_voicemail_shaped`
+# (the legacy and voicemail readers) are unchanged. Each phrase is the
+# carrier's or the voicemail system's own wording, anchored on its subject
+# ("the person / number / subscriber"), never a bare "not available".
+_CARRIER_STRONG_RE = re.compile(
+    # "The person/number you are calling (is not available)", either half.
+    r"\b(?:number|subscriber|person|customer)\s+you(?:'re|\s+are|'ve|\s+have)\s+"
+    r"(?:calling|called|dialled|dialed|trying\s+to\s+reach)\b|"
+    # "(I'm sorry,) this person is not available", and the split-final
+    # fragment "person is not available." STT leaves on its own.
+    r"\b(?:(?:this|the)\s+)?(?:person|subscriber)\s+is\s+(?:currently\s+|presently\s+)?"
+    r"(?:not\s+available|unavailable|not\s+reachable|unreachable|switched\s+off|"
+    r"out\s+of\s+(?:service|coverage))\b|"
+    r"\b(?:this|the)\s+number\s+is\s+(?:currently\s+|presently\s+)?"
+    r"(?:not\s+available|unavailable|not\s+reachable|unreachable|switched\s+off|"
+    r"out\s+of\s+(?:service|coverage))\b|"
+    # Forwarded / diverted to the voicemail system.
+    r"\byour\s+call\s+(?:has\s+been|is\s+being|is)\s+(?:forwarded|diverted|transferred)\b|"
+    r"\bautomated\s+voice\s+messag|"
+    # Recording instructions.
+    r"\b(?:when|once)\s+you\s+(?:have\s+|'ve\s+)?finished\s+recording\b|"
+    r"\byou\s+may\s+(?:now\s+)?hang\s+up\b|"
+    r"\b(?:leave|record)\s+(?:a|an|your)\s+(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:reply|speak)\s+after\s+the\s+(?:tone|beep)\b|\bat\s+the\s+(?:tone|beep)\b|"
+    # Hindi carrier wording, as `_MACHINE_RE` / `_VOICEMAIL_SHAPE_RE` spell it.
+    r"\baap\s+jis\s+(?:number|vyakti)\b|\bjis\s+number\s+(?:par|pe|ko)\s+aap\b|"
+    r"\bdial\s+kiya\s+gaya\s+number\b|\bincoming\s+(?:call\s+)?(?:ki\s+)?suvidha\b|"
+    "आप\\s*जिस\\s*(?:नंबर|नम्बर|व्यक्ति)|"
+    "पहु(?:ं|ँ)च\\s*से\\s*बाहर",
+    re.IGNORECASE,
+)
+#: A carrier's own apology ("I'm sorry, the person…") at the START of an
+#: utterance is lifted before the person markers are read: it is the only
+#: first-person wording a carrier message uses.
+_CARRIER_APOLOGY_RE = re.compile(
+    r"^\s*(?:(?:i'?m|i\s+am|im|we'?re|we\s+are)\s+)?(?:very\s+|so\s+|really\s+)?"
+    r"sorry\b[\s,.!;:-]*",
+    re.IGNORECASE,
+)
+#: A PERSON's markers: any one, anywhere in what was heard, keeps the callback
+#: (human evidence wins). `_FIRST_PERSON_RE` (I / me / my / he / she, Hindi
+#: main / मैं), other personal pronouns, a question, a wh-word, a request
+#: addressed to us, or a time / day a person proposes.
+_CARRIER_PERSON_RE = re.compile(
+    r"\?|\b(?:they|them|their|him|her|his|hers|we|us|our)\b|"
+    r"\b(?:who|whom|whose|which|what|why|where)\b|"
+    r"\b(?:can|could|will|would|shall)\s+(?:you|we|i)\b|"
+    r"\bcall\s+(?:me|him|her|us|them|back|karo|kijiye|kariye|kar\s+(?:do|dena|lena))\b|"
+    r"\b(?:baad|bad)\s+(?:mein|me|main)\b|\babhi\s+(?:nahi|nahin)\b|"
+    r"\b(?:tomorrow|tonight|today|kal|evening|morning|afternoon|shaam|subah)\b|"
+    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|o'?clock)\b",
+    re.IGNORECASE,
+)
+
+
+def _carrier_lines(value: str) -> list[str]:
+    return [
+        _CARRIER_APOLOGY_RE.sub("", line)
+        for line in value.replace("’", "'").split("\n")
+    ]
+
+
+def _carrier_callback_shaped(value: str, context: "str | None" = None) -> bool:
+    """M036 S08: does what was heard read as a carrier / voicemail-system message?
+
+    ``value`` is one utterance, or several joined with a newline in spoken
+    order (a message split across finals is read joined). ``context`` (default
+    ``value``) is everything heard in the window: ONE person marker anywhere
+    in it and this is a person, whatever else was said. Used only to veto a
+    callback before a person was confirmed; never a machine verdict.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    heard = context if isinstance(context, str) and context.strip() else value
+    for line in _carrier_lines(heard):
+        if _FIRST_PERSON_RE.search(line) or _CARRIER_PERSON_RE.search(line):
+            return False
+    lines = _carrier_lines(value)
+    joined = " ".join(line.strip() for line in lines if line.strip())
+    return _CARRIER_STRONG_RE.search(joined) is not None
+
+
+def _carrier_callback_vetoed(value: str, *, path: str, log: bool = True) -> bool:
+    """The legacy-path veto: flag ON and carrier-shaped. Logs a category only.
+
+    ``log`` False: a reading that does not act (the judge decides), so the
+    veto line counts only vetoes that routed the call.
+    """
+    if not phone.phone_carrier_callback_guard_enabled():
+        return False
+    if not _carrier_callback_shaped(value):
+        return False
+    if log:
+        _log.info(
+            "unknown_event", error_type="phone_carrier_callback_veto",
+            error_category=path,
+        )
+    return True
+
+
+def _identity_carrier_veto(reply: str, latch: Any) -> bool:
+    """The legacy identity reader's carrier predicate (first reply only, flag ON).
+
+    Nothing was accepted before the first identity reply, so when it reads as
+    a carrier message the latch the reader just set on it is owned by the
+    carrier, whatever the identity verdict: the consent reader's veto stays
+    armed for the carrier's next words. `phone.run_phone_gate` re-routes (and
+    logs) only an `unavailable` verdict.
+    """
+    if not phone.phone_carrier_callback_guard_enabled():
+        return False
+    if not _carrier_callback_shaped(reply):
+        return False
+    try:
+        latch.note_carrier_reply(person_before=False)
+    except Exception:  # noqa: BLE001 — the latch never fails the gate
+        pass
+    return True
+
+
 _WRONG_NUMBER_RE = re.compile(
     r"wrong number|no one (?:by|with) that name|nobody (?:by|with) that name|"
     r"you(?:'ve| have) got the wrong",
@@ -4907,7 +5059,10 @@ _RECORDING_CONFLICT_RE = re.compile(
 )
 
 
-def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | None:
+def classify_answer_text(
+    text: str, *, candidate_spoke: bool = False, carrier_veto_open: bool | None = None,
+    carrier_veto_log: bool = True,
+) -> str | None:
     """Map one spoken response to a gate outcome, or None if unreadable.
 
     Order matters: opt-out and wrong-number are checked before refusal, because
@@ -4918,7 +5073,16 @@ def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | N
     heard on this call, machine wording never decides — "press 1" or "voice
     mail" in a person's mouth is not an answering machine. The rest of the
     turn is classified as if the machine branch did not exist.
+
+    ``carrier_veto_open`` (M036 S08): no PERSON confirmed yet, so a
+    carrier-shaped callback is vetoed (flag ON only). Defaults to
+    ``not candidate_spoke``; the consent reader passes the latch's
+    `person_confirmed` reading, which a carrier's own words do not set.
+    ``carrier_veto_log`` False: this reading does not act (the acting judge
+    decides), so a veto is not logged as one.
     """
+    if carrier_veto_open is None:
+        carrier_veto_open = not candidate_spoke
     value = (text or "").strip()
     if not value:
         return None
@@ -4949,6 +5113,10 @@ def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | N
     if (phone.phone_preconsent_callback_requested(value)
             and not _RECORDING_CONFLICT_RE.search(value)
             and not re.search(r"\bnot interested\b", value, re.IGNORECASE)):
+        # M036 S08: a carrier message is never scheduled around (re-ask).
+        if carrier_veto_open and _carrier_callback_vetoed(
+                value, path="legacy", log=carrier_veto_log):
+            return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
     if _REFUSED_RE.search(value):
         return phone.CLASSIFY_REFUSED
@@ -4959,6 +5127,9 @@ def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | N
         # recording objection in the same turn is not something to schedule
         # around, so it keeps the re-ask, as the callback branch above does.
         if _RECORDING_CONFLICT_RE.search(value):
+            return None
+        if carrier_veto_open and _carrier_callback_vetoed(
+                value, path="legacy", log=carrier_veto_log):
             return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
     if _AMBIGUOUS_RE.search(value):
@@ -5091,6 +5262,7 @@ async def _judge_consent_reply(
     question_anchor: "Callable[[], int | None] | None",
     budget: "phone.GateBudget | None",
     spoke_before: bool,
+    person_before: bool | None = None,
 ) -> _ConsentJudgement:
     """llm mode: judge ONE closed consent reply and map it to the gate's vocabulary.
 
@@ -5117,7 +5289,9 @@ async def _judge_consent_reply(
     fallback: dict[str, Any] = {}
 
     def _legacy() -> str:
-        verdict = classify_answer_text(state["text"], candidate_spoke=spoke_before)
+        verdict = classify_answer_text(
+            state["text"], candidate_spoke=spoke_before,
+            carrier_veto_open=None if person_before is None else not person_before)
         if verdict == phone.CLASSIFY_HUMAN and not _turn_started_after(
                 chosen, judge.recording_anchor_ms()):
             _log.info(
@@ -5128,6 +5302,7 @@ async def _judge_consent_reply(
         if (verdict == phone.CLASSIFY_HUMAN and state["grant_text"] != state["text"]
                 and classify_answer_text(
                     state["grant_text"], candidate_spoke=spoke_before,
+                    carrier_veto_open=False,
                 ) != phone.CLASSIFY_HUMAN):
             _log.info(
                 "unknown_event", error_type="phone_gate_turn_barrier",
@@ -5357,6 +5532,9 @@ async def _classify_phone_answer(
                 continue
             legacy_grant = classify_answer_text(
                 candidate_text, candidate_spoke=latch.confirmed,
+                # Only "is it a grant?" is asked here: a carrier veto (None
+                # instead of a callback) cannot change that, so none is logged.
+                carrier_veto_open=False,
             ) == phone.CLASSIFY_HUMAN
             if legacy_grant and not gate_judge.turn_is_grant_evidence(item):
                 # Words with no speech timing cannot be shown to answer THIS
@@ -5406,7 +5584,11 @@ async def _classify_phone_answer(
         # sets the latch for everything after it. Only a CONFIRMED latch
         # silences machine wording; skipped words alone (the weak latch) do not.
         spoke_before = latch.confirmed
-        legacy_decision = classify_answer_text(text, candidate_spoke=spoke_before)
+        person_before = latch.person_confirmed
+        legacy_decision = classify_answer_text(
+            text, candidate_spoke=spoke_before, carrier_veto_open=not person_before,
+            # An acting judge decides (its fallback re-reads and logs).
+            carrier_veto_log=not (judge is not None and judge.acting))
         decision = legacy_decision
         judged_valid = False
         reask_reason: str | None = None
@@ -5422,7 +5604,7 @@ async def _classify_phone_answer(
                 outcome = await _judge_consent_reply(
                     judge, phase, line, text=text, chosen=chosen, turns=turns,
                     question_anchor=question_anchor, budget=budget,
-                    spoke_before=spoke_before,
+                    spoke_before=spoke_before, person_before=person_before,
                 )
                 text = outcome.text
                 decision = outcome.decision
@@ -5444,6 +5626,10 @@ async def _classify_phone_answer(
             latch.note_reply(
                 text, machine_match=False, source=gate_judge.SPOKE_SOURCE_CONSENT,
             )
+            if (decision is None and phone.phone_carrier_callback_guard_enabled()
+                    and _carrier_callback_shaped(text)):
+                # M036 S08: a carrier's words are not a person (veto stays armed).
+                latch.note_carrier_reply(person_before=person_before)
         if decision == phone.CLASSIFY_HUMAN and on_grant_evidence is not None:
             try:
                 on_grant_evidence(evidence_item)
@@ -6073,13 +6259,36 @@ def _build_provider_session(
                 error_category="explicit_vad_unavailable",
             )
 
-    session = AgentSession(
-        stt=sarvam.STT(
+    if phone_mode:
+        from phone_stt import build_phone_stt
+        session_stt = build_phone_stt(
+            sarvam, enabled=phone.phone_saaras_v4_enabled(),
+            model=os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
+            language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
+            options=sarvam_vad_options,
+            diagnostic=lambda status: _log.info(
+                "unknown_event", error_type="phone_stt_profile", error_category=status,
+            ),
+        )
+    else:
+        session_stt = sarvam.STT(
             model=os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
             language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
             **sarvam_vad_options,
-        ),
-        tts=sarvam.TTS(
+        )
+    if phone_mode:
+        # M036 S10: OFF (master or child) forwards these exact legacy kwargs;
+        # ON is one atomic v4 profile. In-band TTS faults go to S02 recovery.
+        from phone_tts import build_phone_tts, profile_logger
+        session_tts = build_phone_tts(
+            sarvam, enabled=phone.phone_bulbul_v4_enabled(),
+            model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
+            speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
+            pace=phone.phone_tts_pace(), temperature=1.0,
+            diagnostic=profile_logger(_log),
+        )
+    else:
+        session_tts = sarvam.TTS(
             model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
             speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
             # PHONE ONLY knob, default 1.0 — the browser lane keeps the frozen
@@ -6092,7 +6301,10 @@ def _build_provider_session(
             # browser/WebRTC path is deliberately frozen/sha-pinned, so it keeps
             # 0.8 untouched (mirrors the LLM temperature gating just below).
             temperature=(1.0 if phone_mode else 0.8),
-        ),
+        )
+    session = AgentSession(
+        stt=session_stt,
+        tts=session_tts,
         # PHONE ONLY: the interviewer LLM is built by a dedicated factory that
         # selects the NATIVE google-genai plugin (default — engages Gemini
         # implicit prompt caching, cutting the per-turn prefill/TTFT tail) or the
@@ -12949,6 +13161,15 @@ async def _run_phone_session(
     # "no EOU stamped yet" — the first turn / a reply not triggered by a
     # candidate turn — and the log is skipped rather than fabricated.
     endpoint_delay_eou: list[float | None] = [None]
+    stt_final_diagnostics = None
+    if phone.phone_stt_final_metrics_enabled():
+        from phone_stt import FinalDiagnostics
+        stt_final_diagnostics = FinalDiagnostics(
+            lambda kind, count: _log.info(
+                "unknown_event", error_type="phone_stt_final_metrics",
+                error_category=kind, option_count=count,
+            ),
+        )
     latency_state: dict[str, float | None] = {
         "speech_end_wall": None,
         "local_vad_end_wall": None,
@@ -13200,6 +13421,8 @@ async def _run_phone_session(
     def _on_phone_user_state_changed(event):  # noqa: ANN001
         new_state = getattr(event, "new_state", None)
         old_state = getattr(event, "old_state", None)
+        if stt_final_diagnostics is not None:
+            stt_final_diagnostics.state(new_state)
         # F-Q4a compatibility fallback: mirror the VAD stream's speaking latch
         # from the session's own user-state transitions. Either source may set
         # or clear it; both agree on the same boolean so a double-fire is a
@@ -13299,6 +13522,10 @@ async def _run_phone_session(
 
     @session.on("user_input_transcribed")
     def _on_phone_transcript_activity(event):  # noqa: ANN001
+        if stt_final_diagnostics is not None and bool(getattr(event, "is_final", False)):
+            stt_final_diagnostics.final(
+                nonempty=bool(str(getattr(event, "transcript", "") or "").strip()),
+            )
         if str(getattr(event, "transcript", "") or "").strip():
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
@@ -15141,6 +15368,8 @@ async def _run_phone_session(
         failure: BaseException | None = None,
     ) -> None:
         nonlocal teardown_task, teardown_deadline
+        if stt_final_diagnostics is not None:
+            stt_final_diagnostics.close()
         if teardown_task is None:
             teardown_deadline = time.monotonic() + PHONE_TEARDOWN_MAX_SECONDS
             teardown_task = asyncio.create_task(
@@ -15167,6 +15396,8 @@ async def _run_phone_session(
             async def _guarded_sdk_close(*args: Any, **kwargs: Any) -> Any:
                 nonlocal sdk_close_requested, result
                 sdk_close_requested = True
+                if stt_final_diagnostics is not None:
+                    stt_final_diagnostics.close()
                 gate_task = gate_task_holder[0]
                 if gate_task is not None and not gate_task.done():
                     gate_task.cancel()
@@ -15419,6 +15650,9 @@ async def _run_phone_session(
             post_call_answered=True,
             compose_opening=speak_opening,
             classify_gate_reply=classify_answer_text,
+            # M036 S08: the legacy identity reader's carrier callback veto.
+            carrier_callback_veto=lambda reply: _identity_carrier_veto(
+                reply, gate_spoke),
             next_callback_turn=_next_callback_turn,
             # Deterministic opener (default): withhold the LLM role opener so
             # `_deliver_role_opening` speaks the FIXED `phone_role_opening_text`

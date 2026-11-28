@@ -2229,6 +2229,26 @@ def phone_objective_preemptive_enabled() -> bool:
     }
 
 
+# M036 S03: literal master/child readers, kept local for bundle stacking.
+def phone_saaras_v4_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_SAARAS_V4") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+# M036 S10: literal master/child reader for the atomic Bulbul v4 phone voice.
+def phone_bulbul_v4_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_BULBUL_V4") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_stt_final_metrics_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_STT_FINAL_METRICS") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def phone_sarvam_vad_options() -> dict[str, Any]:
     """Return phone-only Sarvam VAD experiment options.
 
@@ -7230,6 +7250,13 @@ def phone_preconsent_end_requested(text: Any) -> bool:
     return is_explicit_end_call_request(clean)
 
 
+# M036 S08: literal master/child reader for the carrier callback veto.
+def phone_carrier_callback_guard_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_CARRIER_CALLBACK_GUARD") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def phone_preconsent_callback_requested(text: Any) -> bool:
     """Gate-only availability: a bare 'I'm busy' also requests a callback."""
     if not isinstance(text, str):
@@ -8023,6 +8050,11 @@ async def run_phone_gate(
     compose_opening: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
     compose_gate_line: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     classify_gate_reply: Optional[Callable[[str], Optional[str]]] = None,
+    # M036 S08: True when the FIRST identity reply reads as a carrier message
+    # (the worker's flag-gated predicate, which also keeps the carrier's
+    # words from confirming a person). Consulted on that reply whatever the
+    # identity verdict; only `unavailable` is re-routed. Absent ⇒ byte-identical.
+    carrier_callback_veto: Optional[Callable[[str], bool]] = None,
     next_callback_turn: Optional[Callable[[], Awaitable[str]]] = None,
     # Call G: authors the role-opening from the model (verbatim role, verified).
     # Given the server role title, returns the SPOKEN line, or None if generation
@@ -9179,6 +9211,22 @@ async def run_phone_gate(
             _note_identity_route(gate_judge.INTENT_NOT_NOW_BUSY)
             return await _schedule_before_consent(reply)
         verdict = await phone_classify_identity(reply, candidate_name)
+        if stage == "first" and carrier_callback_veto is not None:
+            # M036 S08: no person has been confirmed before the first identity
+            # reply. The predicate is asked whatever the verdict, so carrier
+            # words read as `unclear` or `self` still leave the consent
+            # reader's veto armed; a carrier's "this person is not available"
+            # is not a callback request: it fails open like any unclear reply.
+            try:
+                carrier = bool(carrier_callback_veto(reply))
+            except Exception:  # noqa: BLE001 — a broken veto never changes routing
+                carrier = False
+            if carrier and verdict == PHONE_IDENTITY_UNAVAILABLE:
+                _log.info(
+                    "unknown_event", error_type="phone_carrier_callback_veto",
+                    error_category="identity_legacy",
+                )
+                verdict = PHONE_IDENTITY_UNCLEAR
         _log.info(
             "unknown_event", error_type="phone_identity_verdict",
             error_category=verdict, schema=stage,
