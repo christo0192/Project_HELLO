@@ -155,11 +155,11 @@ class DarkContracts(unittest.TestCase):
         legacy = r1_content.content_identity(False)
         staged = r1_content.content_identity(True)
         self.assertEqual(legacy.revision, 55)
-        self.assertEqual(staged.revision, 57)
+        self.assertEqual(staged.revision, 58)
         self.assertNotEqual(legacy.sha256, staged.sha256)
         self.assertEqual(staged.sha256, hashlib.sha256(canonical(staged_manifest()).encode()).hexdigest())
-        # Reviewed S03 schedule/copy digest; legacy text retains its separate v55 pin.
-        self.assertEqual(staged.sha256, '8c9a1025692c39fe34c6cc03c5fc69304a935b50f4112aea7419dff816cfcc58')
+        # S04 authored facts/hints/judge digest; legacy retains its separate v55 pin.
+        self.assertEqual(staged.sha256, '354b84a5450bd4e6cbaf146d7bfc615a334a3221a91df0285ac33d23e8c781af')
         with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
             self.assertEqual(r1_content.content_identity(False), legacy)
             self.assertEqual(r1_content.CONTENT_SHA256, legacy.sha256)

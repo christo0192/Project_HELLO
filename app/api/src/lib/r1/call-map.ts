@@ -3,8 +3,8 @@
  * final summaries/administration: this foundation deliberately cannot certify
  * a complete map before those contracts exist.
  */
-export const STAGED_CONTENT_SHA256 = '8c9a1025692c39fe34c6cc03c5fc69304a935b50f4112aea7419dff816cfcc58';
-export const STAGED_CONTENT_VERSION = 'r1-content-v57+8c9a1025692c';
+export const STAGED_CONTENT_SHA256 = '354b84a5450bd4e6cbaf146d7bfc615a334a3221a91df0285ac33d23e8c781af';
+export const STAGED_CONTENT_VERSION = 'r1-content-v58+354b84a5450b';
 export type R1RoleplayMode = 'legacy' | 'staged_v1';
 export const R1_STAGE_IDS = ['discovery', 'time', 'value', 'pricing', 'decision_close', 'finish'] as const;
 export type R1StageId = typeof R1_STAGE_IDS[number];
@@ -149,7 +149,8 @@ export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string): R
     && (own(row.payload, 'call_map') || (own(row.payload, 'roleplay_mode') && row.payload.roleplay_mode !== 'legacy')
       || (object(row.payload.pins) && (row.payload.pins.content_sha256 === STAGED_CONTENT_SHA256
         || row.payload.pins.content_sha256 === '2255c65deed0b9576d53736377b2ea34ff617f862bb3982bbfe9f7b00a06d44b'
-        || (typeof row.payload.pins.content_version === 'string' && /^r1-content-v(?:56|57)\+/.test(row.payload.pins.content_version))))));
+        || row.payload.pins.content_sha256 === '8c9a1025692c39fe34c6cc03c5fc69304a935b50f4112aea7419dff816cfcc58'
+        || (typeof row.payload.pins.content_version === 'string' && /^r1-content-v(?:56|57|58)\+/.test(row.payload.pins.content_version))))));
   let invalid = false;
   let legacy = false;
   let map: R1CallMap | null = null;

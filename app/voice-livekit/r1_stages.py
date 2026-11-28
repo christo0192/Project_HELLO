@@ -61,6 +61,7 @@ CALL_MAP_EVENT_KINDS = (
     'objection_surface', 'objection_test', 'answer_classified', 'objection_resolved',
     'pricing_branch_selected', 'price_parked', 'red_flag', 'enrol_asked', 'enrolment_outcome',
 )
+DEPTH_LIMITS = {'F2': (2, 6), 'F3': (2, 6), 'F1': (3, 7), 'F4': (2, 7)}
 
 
 _COURSE_PRICE = (
@@ -126,6 +127,7 @@ class StageDirector:
         self.pending_enrol_ask_turn: int | None = None
         self.opportunities = 0
         self._last_opportunity_turn = -1
+        self._opportunity_spoken_turn = -1
         self._last_observed_turn = -1
         self._last_spoken_turn = -1
         self._last_park_opportunity: int | None = None
@@ -159,6 +161,11 @@ class StageDirector:
         delivery = self.delivered.get(move_id)
         return (delivery is not None
                 and self._last_opportunity_turn > delivery['response_after_turn'])
+
+    @property
+    def depth_exhausted(self) -> bool:
+        limits = DEPTH_LIMITS.get(self.family_id)
+        return bool(limits and self.opportunities >= limits[1])
 
     def _event(self, kind: str, r_sec: float, turn: int, **data):
         self.events.append(dict(kind=kind, stage_id=self.stage_id, r_sec=r_sec, turn=turn, **data))
@@ -209,8 +216,9 @@ class StageDirector:
         self._substantive_turns += 1
         self.explored_facts.update(explored_facts)
         if self._last_spoken_turn >= 0 and turn > self._last_spoken_turn:
-            if not self._price_now:
+            if not self._price_now and self._opportunity_spoken_turn != self._last_spoken_turn:
                 self.opportunities += 1
+                self._opportunity_spoken_turn = self._last_spoken_turn
             self._last_opportunity_turn = turn
         if self.index == 0:
             if {'domain', 'motivation'} <= self.discovery_spoken and len(self.explored_facts) >= 2 and linked:
@@ -218,9 +226,10 @@ class StageDirector:
         elif self.index < 4:
             moves = self.schedule[self.index].move_deadlines
             test = self.delivered.get(moves[-1][0])
-            if test and self.response_after(moves[-1][0]) and tailored:
+            if (test and self.response_after(moves[-1][0]) and tailored
+                    and self.opportunities >= DEPTH_LIMITS[self.family_id][0]):
                 self._exit_pending = 'semantic'
-            elif self.opportunities >= (7 if self.index == 3 else 6):
+            elif self.depth_exhausted:
                 self._exit_pending = 'budget'
 
     def next_intent(self, r_sec: float, *, turn: int) -> StageIntent:
@@ -238,6 +247,8 @@ class StageDirector:
             return StageIntent(self.stage_id, move_id=owed)
         if self.index == 4 and r_sec >= 1320 * max(0, self.budget_sec - 60) / 1440 and not self._time_cue_spoken:
             return StageIntent(self.stage_id, line_id='ST-TIME-CUE')
+        if self.index == 4 and self.depth_exhausted:
+            return StageIntent(self.stage_id, line_id='ST-FINISH')
         if (self._price_now and self._last_park_opportunity is not None
                 and self._substantive_turns - self._last_park_opportunity >= 2):
             return StageIntent(self.stage_id, line_id='ST-PRICE-PARK-AGAIN')
