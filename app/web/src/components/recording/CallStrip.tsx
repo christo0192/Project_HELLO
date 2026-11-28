@@ -79,6 +79,10 @@ export interface CallStripProps {
   durationSec: number;
   speakers: readonly CallStripSpeaker[];
   phases: readonly CallStripPhase[];
+  /** A second row of spans under Phases, such as a staged role-play's stages. Absent or empty: no row. */
+  stages?: readonly CallStripPhase[];
+  /** The stages row's name. */
+  stagesLabel?: string;
   markers?: readonly CallStripMarker[];
   /** What `markers` are readings of, printed beside them. */
   markersLabel?: string;
@@ -126,6 +130,8 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
     durationSec,
     speakers,
     phases,
+    stages = [],
+    stagesLabel = 'Stages',
     markers = [],
     markersLabel,
     moments = [],
@@ -205,6 +211,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
         {/* The label column. Every row here has the height of its track on the right. */}
         <div className={cx(LABEL_COLUMN, 'pr-3')}>
           <div className={cx(rowLabel, 'h-6')}>Phases</div>
+          {stages.length > 0 && <div className={cx(rowLabel, 'h-6')}>{stagesLabel}</div>}
           {speakersShown &&
             speakers.map((speaker) => (
               <div
@@ -266,6 +273,27 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
               </span>
             ))}
           </div>
+
+          {stages.length > 0 && (
+            // Drawn as the phases are: a span that is too narrow for its word keeps it as a tooltip.
+            <div data-stage-row="" className="pointer-events-none relative h-6">
+              {stages.map((stage) => (
+                <span
+                  key={`${stage.label}-${stage.startSec}`}
+                  data-stage=""
+                  title={stage.label}
+                  onClick={seekAt}
+                  style={{
+                    left: percent(along(stage.startSec, durationSec)),
+                    width: percent(along(stage.endSec, durationSec) - along(stage.startSec, durationSec)),
+                  }}
+                  className="pointer-events-auto absolute inset-y-1 cursor-pointer overflow-hidden truncate border-l border-[var(--control)] bg-surface-secondary px-1 text-meta leading-4 text-ink-tertiary"
+                >
+                  {along(stage.endSec, durationSec) - along(stage.startSec, durationSec) >= PHASE_LABEL_MIN_PERCENT ? stage.label : null}
+                </span>
+              ))}
+            </div>
+          )}
 
           {speakersShown &&
             speakers.map((speaker) => (

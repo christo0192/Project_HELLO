@@ -150,6 +150,12 @@ export interface R1ReviewAssessment {
     administration_quality: { status?: string; failures?: string[] } | null;
     agreement: { runs_agree?: boolean; disagreement?: number | null } | null;
     thresholds: { advance?: number; hold?: number } | null;
+    /**
+     * M037: the staged role-play's second, uncalibrated score (`raw.r1.staged_score`). Absent on a
+     * legacy attempt and from an older API. It is read through `stagedScoreOf` (`lib/r1-staged-review.ts`):
+     * anything malformed is read as absent, so the page renders exactly as it does today.
+     */
+    staged_score?: unknown;
   };
 }
 
@@ -235,6 +241,24 @@ export interface R1ReviewResponse {
     scoring_status: string | null;
   } | null;
   rubric: R1ReviewRubricMetric[];
+  /**
+   * M037: one entry per staged attempt, keyed by session. Absent (or no entry for an attempt) means that
+   * attempt is legacy. Read only through `stagedCallMapFor` (`lib/r1-staged-review.ts`), which checks every
+   * field and reads anything it does not understand as "unavailable", never as a crash.
+   */
+  call_maps?: unknown;
+}
+
+/** One `call_maps` entry, as the API is expected to send it (S06). Every field is checked before use. */
+export interface R1ReviewCallMapEntry {
+  session_id: string;
+  mode: 'staged_v1';
+  /** The worker's final call map, or null when it was missing or invalid. */
+  map: unknown;
+  /** Server-resolved candidate quotes for map events, keyed by the event's `seq`. */
+  quotes: Array<{ seq: number; turn_index: number; text: string }>;
+  /** An appeal blocks decision use: only stage timings are sent. */
+  withheld?: boolean;
 }
 
 /** 200 body of `POST /api/interview-rounds/:id/cancel-pending-reject`. */

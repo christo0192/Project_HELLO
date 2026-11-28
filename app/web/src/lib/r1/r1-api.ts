@@ -248,7 +248,11 @@ export interface R1Status {
   /** `granted` only when the round holds a live, valid consent for the current notice. */
   consent_state: R1ConsentState;
   role_title: string | null;
-  format: { duration_minutes: number | null };
+  /**
+   * How long the interview runs. M037: a round on the staged role-play also says so
+   * (`roleplay_mode: 'staged_v1'`, with the role-play's own length); a legacy response has neither key.
+   */
+  format: { duration_minutes: number | null; roleplay_minutes?: number | null; roleplay_mode?: 'staged_v1' };
   /** Anything but `open` leaves the link valid and the candidate waiting. */
   availability: R1Availability;
   /** `staff` for an internal dry run (its closing screens speak for the project team). */
@@ -529,6 +533,11 @@ export function parseStatus(data: unknown): R1Status {
   if (!CONSENT_STATES.includes(consentState)) malformed();
   const format = record(body.format);
   const minutes = format ? optionalCount(format.duration_minutes) : null;
+  // Only a value this build knows marks the staged role-play; anything else reads as legacy, and a
+  // legacy response keeps exactly its old shape.
+  const staged = format?.roleplay_mode === 'staged_v1'
+    ? { roleplay_minutes: optionalCount(format.roleplay_minutes), roleplay_mode: 'staged_v1' as const }
+    : {};
   // Absent (a server that predates Meet rounds) reads `browser`; an unknown value fails closed
   // like every other enum, never as a browser round the page would then try to start.
   const rawChannel = body.channel ?? 'browser';
@@ -542,12 +551,25 @@ export function parseStatus(data: unknown): R1Status {
     live_attempt: optionalFlag(body.live_attempt),
     consent_state: consentState as R1ConsentState,
     role_title: optionalString(body.role_title),
-    format: { duration_minutes: minutes },
+    format: { duration_minutes: minutes, ...staged },
     availability: availability as R1Availability,
     // Anything but the staff notice reads as a candidate: the stricter wording.
     audience: body.audience === 'staff' ? 'staff' : 'candidate',
     channel: rawChannel as R1Channel,
   };
+}
+
+/** A legacy round's length when the server does not say. Never assumed for a staged round (M037). */
+export const R1_LEGACY_MINUTES = 30;
+
+/**
+ * The interview's length to print: the server's figure, else 30 for a legacy round. A staged round the
+ * server gave no length for reads null ("Duration unavailable"): its length is not 30.
+ */
+export function r1InterviewMinutes(status: R1Status | null): number | null {
+  const stated = status?.format.duration_minutes ?? null;
+  if (stated !== null) return stated;
+  return status?.format.roleplay_mode === 'staged_v1' ? null : R1_LEGACY_MINUTES;
 }
 
 export function parseConsentTemplate(data: unknown): R1ConsentTemplate {

@@ -37,13 +37,30 @@ const PHASES: ReadonlyArray<{ name: string; detail: string }> = [
   { name: 'Closing', detail: 'Lexy closes the interview.' },
 ];
 
+/**
+ * The staged role-play (M037), chosen by the attempt on screen and never by today's rollout: an older
+ * attempt keeps the copy above. It replaces the role-play row only; the rest of the interview is the same.
+ */
+const STAGED_PHASES: ReadonlyArray<{ name: string; detail: string }> = PHASES.map((phase) =>
+  phase.name === 'Role-play'
+    ? {
+        name: 'Role-play',
+        detail:
+          'The candidate is the Program Advisor; the AI learner is the prospective student. It runs up to 25:00 on its own clock, which stops during an aside, in five stages: discovery, her worry about time, her worry about value, pricing, and a decision. It closes once the decision stage has been worked through, not at a fixed minute.',
+      }
+    : phase,
+);
+
 export interface BriefingPanelProps {
   rubric: readonly R1ReviewRubricMetric[];
   attempt: R1ReviewAttempt | null;
+  /** The attempt ran the staged role-play (its call map says so). */
+  staged?: boolean;
 }
 
-export function BriefingPanel({ rubric, attempt }: BriefingPanelProps) {
+export function BriefingPanel({ rubric, attempt, staged = false }: BriefingPanelProps) {
   const copy = R1_SCENARIO_COPY;
+  const phases = staged ? STAGED_PHASES : PHASES;
   return (
     <div className="grid gap-x-8 gap-y-6 lg:grid-cols-[21rem_minmax(0,1fr)]">
       <div className="min-w-0 space-y-6">
@@ -76,7 +93,7 @@ export function BriefingPanel({ rubric, attempt }: BriefingPanelProps) {
 
         <Block title="How the interview runs">
           <ol className="divide-y divide-line">
-            {PHASES.map((phase) => (
+            {phases.map((phase) => (
               <li key={phase.name} className="py-2 text-sm">
                 <p className="font-medium text-ink">{phase.name}</p>
                 <p className="text-ink-secondary">{phase.detail}</p>

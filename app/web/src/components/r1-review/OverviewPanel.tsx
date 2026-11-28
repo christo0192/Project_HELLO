@@ -28,9 +28,12 @@ import {
   verdictOf,
 } from '../../lib/r1-review';
 import type { EvidenceMark, NeedReveal, PlacedTurn } from '../../lib/r1-review';
+import { stagedCallMapFor, stagedScoreOf } from '../../lib/r1-staged-review';
 import type { R1ReviewAttempt, R1ReviewMetric, R1ReviewResponse } from '../../lib/r1-types';
 import { formatWeightPercent } from '../../lib/scorecard-weights';
 import { scoreLabel } from '../../types';
+import { CallMapPanel } from './CallMapPanel';
+import { StagedScoreBlock } from './StagedScoreBlock';
 import { VerdictBlock } from './VerdictBlock';
 
 /** Where a seek chip or a quote points. */
@@ -66,8 +69,8 @@ function Section({ title, aside, children }: { title: string; aside?: ReactNode;
   );
 }
 
-/** "T12 · 2:05", or "T12" when nothing anchors the turn on a recording. */
-function SeekChip({ turnIndex, sec }: { turnIndex: number; sec: number | null }) {
+/** "T12 · 2:05", or "T12" when nothing anchors the turn on a recording. The call map prints positions with it too. */
+export function SeekChip({ turnIndex, sec }: { turnIndex: number; sec: number | null }) {
   return (
     <span className="shrink-0 whitespace-nowrap font-mono text-meta text-ink-secondary">
       T{turnIndex}
@@ -246,7 +249,17 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
   const { round, assessment, attempts, events } = review;
   const stage = reviewStage(review, Date.now());
 
-  if (stage === 'withheld') return <StateLine>{R1_RESULT_WITHHELD}</StateLine>;
+  if (stage === 'withheld') {
+    // A staged attempt keeps its stage timings: structural, not evaluative (M037). Legacy is unchanged.
+    const held = attempt ? stagedCallMapFor(review.call_maps, attempt.session_id, placeTurns(attempt, candidateName, null), true) : null;
+    if (!held) return <StateLine>{R1_RESULT_WITHHELD}</StateLine>;
+    return (
+      <div className="space-y-2">
+        <StateLine>{R1_RESULT_WITHHELD}</StateLine>
+        <CallMapPanel view={held} Chip={SeekChip} onOpen={(evidence) => evidence.row !== null && onOpenTurn({ sessionId: attempt!.session_id, row: evidence.row, sec: evidence.startSec })} />
+      </div>
+    );
+  }
   if (stage === 'invited') return <StateLine>{openUntilLead(round)} {formatDateTime(round.expires_at)}.</StateLine>;
   if (stage === 'in_progress') {
     return (
@@ -284,6 +297,25 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
   const open = (row: number | null, sec: number | null) => {
     if (scored && row !== null) onOpenTurn({ sessionId: scored.session_id, row, sec });
   };
+  // M037: a staged attempt adds its call map and an uncalibrated second score. Both are null for legacy.
+  const callMap = scored ? stagedCallMapFor(review.call_maps, scored.session_id, turns, round.scores_withheld) : null;
+  const stagedScore = stagedScoreOf(assessment.r1);
+  const turnRow = (turnIndex: number) => {
+    const matches = turns.filter((turn) => turn.turn_index === turnIndex);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const current =
+    stage === 'not_scored' ? (
+      <p className="text-section text-ink">{notScoredSentence(assessment)}</p>
+    ) : (
+      verdict && (
+        <VerdictBlock
+          verdict={verdict}
+          provisionalNote={provisional ? `Provisional · ${scoredCount} of ${metrics.length} metrics` : null}
+          thresholds={assessment.r1.thresholds}
+        />
+      )
+    );
 
   return (
     <div className="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
@@ -293,16 +325,26 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
           aside={<span className="text-meta text-ink-tertiary">AI scoring of this interview. Not a hiring decision.</span>}
         >
           <div className="mt-3">
-            {stage === 'not_scored' ? (
-              <p className="text-section text-ink">{notScoredSentence(assessment)}</p>
-            ) : (
-              verdict && (
-                <VerdictBlock
-                  verdict={verdict}
-                  provisionalNote={provisional ? `Provisional · ${scoredCount} of ${metrics.length} metrics` : null}
-                  thresholds={assessment.r1.thresholds}
+            {stagedScore ? (
+              // Side by side where there is room, stacked where there is not. The current score stays first.
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-1 min-[1180px]:grid-cols-2">
+                <div className="min-w-0">
+                  <p className="mb-1.5 text-sm font-semibold text-ink">Current score</p>
+                  {current}
+                </div>
+                <StagedScoreBlock
+                  score={stagedScore}
+                  enrolment={callMap?.enrolment ?? null}
+                  redFlags={callMap?.redFlags.length ?? 0}
+                  canOpenTurn={(turnIndex) => turnRow(turnIndex) !== null}
+                  onOpenTurn={(turnIndex) => {
+                    const turn = turnRow(turnIndex);
+                    if (turn) open(turn.row, turn.startSec);
+                  }}
                 />
-              )
+              </div>
+            ) : (
+              current
             )}
             {provisional && (
               // "Provisional" needs a second look, in the same family as the stamp above it: see RoleScorecardView.
@@ -342,6 +384,8 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
             </ul>
           </Section>
         )}
+
+        {callMap && <CallMapPanel view={callMap} Chip={SeekChip} onOpen={(evidence) => open(evidence.row, evidence.startSec)} />}
       </div>
 
       <div className="min-w-0 space-y-6">

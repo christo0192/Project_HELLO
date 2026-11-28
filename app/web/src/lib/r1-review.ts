@@ -245,6 +245,15 @@ const ROLE_PLAY_MARKS = [
   { rSec: 20 * 60, label: '20:00', detail: 'End of the role-play' },
 ] as const;
 
+/**
+ * The staged role-play (M037) runs up to 25:00 and closes on an earned decision stage, not on a wrap-up
+ * offer at a fixed minute, so its clock has one line. Chosen by the attempt's own call map, never today's
+ * rollout: a legacy attempt keeps 14:00 and 20:00.
+ */
+export const STAGED_ROLE_PLAY_MARKS: ReadonlyArray<{ rSec: number; label: string; detail: string }> = [
+  { rSec: 25 * 60, label: '25:00', detail: 'End of the role-play' },
+];
+
 export interface RolePlayMark {
   sec: number;
   label: string;
@@ -255,7 +264,10 @@ export interface RolePlayMark {
  * 14:00 and 20:00 are readings of the role-play clock, not of the call: it starts at the pickup and
  * stops through an aside. A mark the role-play never reached is not drawn.
  */
-export function rolePlayMarks(segments: readonly PhaseSegment[]): RolePlayMark[] {
+export function rolePlayMarks(
+  segments: readonly PhaseSegment[],
+  plan: ReadonlyArray<{ rSec: number; label: string; detail: string }> = ROLE_PLAY_MARKS,
+): RolePlayMark[] {
   const marks: RolePlayMark[] = [];
   let elapsed = 0;
   let started = false;
@@ -263,7 +275,7 @@ export function rolePlayMarks(segments: readonly PhaseSegment[]): RolePlayMark[]
     if (segment.phase === 'roleplay') {
       started = true;
       const length = segment.endSec - segment.startSec;
-      for (const { rSec, label, detail } of ROLE_PLAY_MARKS) {
+      for (const { rSec, label, detail } of plan) {
         if (rSec > elapsed && rSec <= elapsed + length) marks.push({ sec: segment.startSec + (rSec - elapsed), label, detail });
       }
       elapsed += length;

@@ -68,8 +68,11 @@ import {
   recordingBands,
   reviewDurationSec,
   rolePlayMarks,
+  STAGED_ROLE_PLAY_MARKS,
 } from '../../lib/r1-review';
 import type { PhaseSegment, PlacedTurn, R1SpeakerKind, RolePlayMark } from '../../lib/r1-review';
+import { stagedCallMapFor, stageSegments } from '../../lib/r1-staged-review';
+import type { StageSegment } from '../../lib/r1-staged-review';
 import type { R1ReviewAssessment, R1ReviewAttempt, R1ReviewEvent } from '../../lib/r1-types';
 import type { NoteKeeper } from './noteKeeper';
 import { PlayerControls } from './PlayerControls';
@@ -99,6 +102,10 @@ export interface RecordingPanelProps {
   candidateName: string;
   assessment: R1ReviewAssessment | null;
   events: readonly R1ReviewEvent[];
+  /** M037: the review's `call_maps`. A staged attempt draws its stages and a 25:00 line; legacy is unchanged. */
+  callMaps?: unknown;
+  /** An appeal blocks decision use: a staged attempt keeps its stage timings only. */
+  scoresWithheld?: boolean;
   active: boolean;
   cue: ReviewCue | null;
   /** Counts presses on the Recording tab: each brings focus in here. */
@@ -137,15 +144,18 @@ function stripSentence(
   quotes: number,
   moments: number,
   notes: number,
+  roleplayStages: readonly StageSegment[] = [],
 ): string {
   const talk = speakers.map((speaker) => `${speaker.label} took ${plural(speaker.turns.length, 'turn')}`).join(', ');
   const stages = phases.map((phase) => `${phase.label} from ${clockText(phase.startSec)}`).join(', ');
+  const staged = roleplayStages.map((stage) => `${stage.label} from ${clockText(stage.startSec)}`).join(', ');
   const lines = marks.map((mark) => `${mark.detail} at ${clockText(mark.sec)}`).join(', ');
   const counted = notes > 0 ? `, ${plural(moments, 'logged moment')} and ${plural(notes, 'note')}` : ` and ${plural(moments, 'logged moment')}`;
   return [
     `The recording runs ${clockText(durationSec)}.`,
     talk && `${talk}.`,
     stages && `Phases: ${stages}.`,
+    staged && `Role-play stages: ${staged}.`,
     lines && `${lines}.`,
     `${plural(quotes, 'evidence quote')}${counted} are marked. The transcript beside it has every turn.`,
   ]
@@ -161,6 +171,8 @@ export function RecordingPanel({
   candidateName,
   assessment,
   events,
+  callMaps,
+  scoresWithheld = false,
   active,
   cue,
   tabPress,
@@ -414,7 +426,23 @@ export function RecordingPanel({
 
   const speakers = useMemo(() => speakerRows(turns, candidateName, attempt.learner_name), [turns, candidateName, attempt.learner_name]);
   const segments = useMemo(() => phaseSegments(turns, durationSec), [turns, durationSec]);
-  const markers = useMemo(() => rolePlayMarks(segments), [segments]);
+  const callMap = useMemo(
+    () => stagedCallMapFor(callMaps, attempt.session_id, turns, scoresWithheld),
+    [callMaps, attempt.session_id, turns, scoresWithheld],
+  );
+  const stages = useMemo(() => stageSegments(callMap, durationSec), [callMap, durationSec]);
+  const markers = useMemo(() => rolePlayMarks(segments, callMap ? STAGED_ROLE_PLAY_MARKS : undefined), [segments, callMap]);
+  // The call map's moments HR must check: a red flag and a price raised early, at the candidate's turn.
+  const stagedMarks = useMemo(
+    () =>
+      callMap
+        ? [
+            ...callMap.redFlags.map((flag) => ({ key: `s${flag.key}`, label: `Red flag: ${flag.words}`, evidence: flag.evidence })),
+            ...callMap.earlyPrices.map((price) => ({ key: `s${price.key}`, label: 'Price raised before pricing', evidence: price.evidence })),
+          ].filter((mark) => mark.evidence.row !== null && mark.evidence.startSec !== null)
+        : [],
+    [callMap],
+  );
   const evidence = useMemo(
     () => (assessment?.session_id === attempt.session_id ? evidenceMarks(assessment, turns) : []),
     [assessment, attempt.session_id, turns],
@@ -437,9 +465,15 @@ export function RecordingPanel({
       ...logged.flatMap((mark) =>
         mark.startSec === null ? [] : [{ key: mark.key, sec: mark.startSec, kind: 'event' as const, label: `${mark.label}, ${clockText(mark.startSec)}` }],
       ),
+      ...stagedMarks.map((mark) => ({
+        key: mark.key,
+        sec: mark.evidence.startSec as number,
+        kind: 'event' as const,
+        label: `${mark.label}, ${clockText(mark.evidence.startSec as number)}`,
+      })),
       ...noteMoments,
     ],
-    [evidence, logged, noteMoments],
+    [evidence, logged, stagedMarks, noteMoments],
   );
 
   const noteCueNonceRef = useRef(0);
@@ -453,12 +487,16 @@ export function RecordingPanel({
         setNoteCue({ id: note.id, nonce: noteCueNonceRef.current });
         return;
       }
-      const row = evidence.find((mark) => `q${mark.number}` === key)?.row ?? logged.find((mark) => mark.key === key)?.row ?? null;
+      const row =
+        evidence.find((mark) => `q${mark.number}` === key)?.row ??
+        logged.find((mark) => mark.key === key)?.row ??
+        stagedMarks.find((mark) => mark.key === key)?.evidence.row ??
+        null;
       if (row === null) return;
       playRow(row);
       onSideTab('transcript');
     },
-    [evidence, logged, moveTo, notes, onSideTab, playRow],
+    [evidence, logged, stagedMarks, moveTo, notes, onSideTab, playRow],
   );
 
   const sendNote = useCallback(
@@ -519,11 +557,22 @@ export function RecordingPanel({
                 durationSec={durationSec}
                 speakers={speakers}
                 phases={segments}
+                stages={stages}
+                stagesLabel="Role-play stages"
                 markers={markers}
                 markersLabel="Role-play clock"
                 moments={moments}
                 bands={recordingBands(summary, durationSec)}
-                textAlternative={stripSentence(durationSec, speakers, segments, markers, evidence.length, logged.length, noteMoments.length)}
+                textAlternative={stripSentence(
+                  durationSec,
+                  speakers,
+                  segments,
+                  markers,
+                  evidence.length,
+                  logged.length + stagedMarks.length,
+                  noteMoments.length,
+                  stages,
+                )}
                 onSeek={moveTo}
                 onMoment={onMoment}
                 className="border-t border-line pt-3"

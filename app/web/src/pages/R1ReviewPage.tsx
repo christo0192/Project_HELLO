@@ -38,6 +38,7 @@ import { Tabs } from '../components/talent/Tabs';
 import { canActOnRound } from '../lib/r1';
 import { attemptLabels, r1RecordingStateCopy } from '../lib/r1-recording';
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
+import { isStagedAttempt } from '../lib/r1-staged-review';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import type { MeResponse } from '../types';
 
@@ -295,7 +296,11 @@ export function R1ReviewPage() {
             label: 'Overview',
             panel: <OverviewPanel review={body} attempt={attempt} candidateName={candidateName} onOpenTurn={openTurn} onCheckAgain={reread} />,
           },
-          { id: 'briefing', label: 'Briefing', panel: <BriefingPanel rubric={body.rubric} attempt={attempt} /> },
+          {
+            id: 'briefing',
+            label: 'Briefing',
+            panel: <BriefingPanel rubric={body.rubric} attempt={attempt} staged={isStagedAttempt(body.call_maps, attempt?.session_id)} />,
+          },
           { id: 'resume', label: 'Resume', panel: <ResumePanel candidate={body.candidate} /> },
           {
             id: 'recording',
@@ -312,6 +317,8 @@ export function R1ReviewPage() {
                   candidateName={candidateName}
                   assessment={replacedAssessmentOf(body, attempt) ?? assessment}
                   events={body.events}
+                  callMaps={body.call_maps}
+                  scoresWithheld={body.round.scores_withheld}
                   active={tab === 'recording'}
                   cue={cue}
                   tabPress={tabPress}
