@@ -388,6 +388,35 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scenarios.load("no-such-scenario")
 
+    def test_corpus_ownership_follows_the_transcript_not_export_ranges(self):
+        # Shape of real call f0f90f23: a skipped plan question, a two-fragment
+        # answer, a follow-up, and Q&A after the invite.
+        plan = [("q1", "Could you tell me about yourself and your most recent role?"),
+                ("q2", "How did your actual results compare to your targets?"),
+                ("q3", "How much talk time did you average and how many calls a day?"),
+                ("q6", "What is your current yearly CTC, not including variable pay?"),
+                ("q7", "What is your expected annual CTC for this role?")]
+        bot = lambda i, text: {"i": i, "speaker": "bot", "gate": False, "text": text}
+        cand = lambda i, text: {"i": i, "speaker": "candidate", "gate": False, "text": text}
+        raw = {"turns": [
+            {"i": 0, "speaker": "bot", "gate": True, "text": "This call is recorded. Is it okay to continue?"},
+            {"i": 1, "speaker": "candidate", "gate": True, "text": "Yes."},
+            bot(2, "Let's start: tell me about yourself and walk me through your most recent role."),
+            cand(3, "I sold courses for two years."), cand(4, "Mostly tech courses."),
+            bot(5, "On call volume, how much talk time and how many calls a day did you average?"),
+            cand(6, "One and a half hours, a hundred dials."),
+            bot(7, "That's solid. Just to check, was that inbound?"), cand(8, "Outbound."),
+            bot(9, "What's your current yearly CTC, not counting variable pay?"), cand(10, "0.5"),
+            bot(11, "And your expected annual CTC for this role?"), cand(12, "around seven"),
+            bot(13, "Thanks. Do you have any questions for me?"),
+            cand(14, "Can you tell me about the job?"), bot(15, "Sure."), cand(16, "Good")]}
+        owners = scenarios.transcript_owners(raw, plan)
+        self.assertEqual(owners, {3: "q1", 4: "q1", 6: "q3", 8: "q3", 10: "q6", 12: "q7",
+                                  14: None, 16: None})
+        self.assertEqual(scenarios.corpus_role("Can you tell me about the job?", None), "request")
+        self.assertEqual(scenarios.corpus_role("Good", None), "non_answer")
+        self.assertEqual(scenarios.corpus_role("0.5", "q6"), "answer")
+
     def test_scenario_set_file_keeps_identity_and_order(self):
         bank = scenarios.load("slow_long_pauses,clean,interrupt_every_line")
         with temporary_directory() as directory:

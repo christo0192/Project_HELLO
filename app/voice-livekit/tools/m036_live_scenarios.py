@@ -225,33 +225,90 @@ def audio_stratum(raw):
     return verdict + "/" + category
 
 
+_STOP = set("the and for you your are was what how with that this have has can could would tell "
+             "about from any not into our its it's just some been they them their there here "
+             "does did will which when where who yes also more most".split())
+#: The bot's end-of-plan invite: candidate lines after it are Q&A, not answers.
+QNA_INVITE = re.compile(r"questions? (for me|you (might )?have)|anything you('d| would) like to (ask|know)"
+                        r"|go ahead|what would you like to ask", re.I)
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", str(text).lower()) if len(w) > 2 and w not in _STOP}
+
+
+def transcript_owners(raw, keys_texts, threshold=.4):
+    """Owner question of each non-gate candidate turn, read from the TRANSCRIPT.
+
+    The export's progress ranges do not share ``turns[].i`` numbering (on
+    f0f90f23 they credit the expected-CTC answer to the current-CTC question
+    and leave 41% of the corpus's candidate lines unowned), so S17 re-derives
+    ownership: a bot turn ASKS the next plan question it matches by word
+    overlap (plan order, at most two questions ahead); every candidate turn
+    belongs to the latest question asked before it; after the bot's Q&A invite
+    following the last question, candidate turns have no owner (Q&A).
+    Returns ``{turn_index: key or None}``.
+    """
+    plan = [(key, _words(text)) for key, text in keys_texts]
+    owners, current, position, post = {}, None, 0, False
+    for row in raw.get("turns", []):
+        if row.get("gate"):
+            continue
+        if row.get("speaker") == "bot":
+            words = _words(row.get("text", ""))
+            best = None
+            for offset, (key, qwords) in enumerate(plan[position:position + 3]):
+                score = len(words & qwords) / max(1, len(qwords))
+                if score >= threshold and (best is None or score > best[0]):
+                    best = (score, key, position + offset)
+            if best is not None and not post:
+                current, position = best[1], best[2] + 1
+            elif position >= len(plan) and QNA_INVITE.search(row.get("text", "")):
+                post = True
+            continue
+        owners[row["i"]] = None if post else (current or (plan[0][0] if plan else None))
+    return owners
+
+
+def corpus_role(text, key):
+    """Oracle role of a reconstructed line: unowned Q&A lines are requests or non-answers."""
+    if key is not None:
+        return "answer"
+    return "request" if "?" in text else "non_answer"
+
+
 def from_corpus(directory):
-    """Use S12 fact/ownership validation; verdict is selection metadata ONLY.
+    """S12 fact validation; S17 transcript ownership; verdict is selection metadata ONLY.
 
     Historical clocks have no audio anchors. Keep fragments in source order,
     with explicitly synthetic pacing unless transcript annotations supply pauses.
     """
     calls = s12.load_corpus(directory)
-    metadata = {}
+    metadata, raws = {}, {}
     for path in sorted(Path(directory).glob("*.json")):
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
         metadata[raw["session_id"]] = audio_stratum(raw)
+        raws[raw["session_id"]] = raw
     output = []
     for call in calls:
+        owners = transcript_owners(raws[call.source_id], [(q.key, q.text) for q in call.questions])
         lines = []
         for fact in call.facts:
             if fact.gate or not fact.text.strip():
                 continue
+            key = owners.get(fact.turn_id, fact.question_key)
             pause = re.search(r"\[(?:pause|silence)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*s?\]", fact.text, re.I)
-            lines.append(Line(fact.text, fact.question_key,
+            lines.append(Line(fact.text, key,
                               Behaviour(mid_pause=min(120., float(pause[1]))) if pause else Behaviour(),
-                              fact.turn_id))
+                              fact.turn_id, role=corpus_role(fact.text, key)))
         if not lines:
             lines = [Line("I would rather not say.", call.questions[0].key)]
         output.append(Scenario(call.source_id, [asdict(q) for q in call.questions], lines,
                                expectations(), "historical_reconstruction", metadata[call.source_id],
                                list(call.limitations) + [
                                    "Source fragment order retained; unannotated historical pause/overlap timing unavailable.",
+                                   "Answer ownership re-derived from the transcript (bot asks matched to plan "
+                                   "questions by word overlap); Q&A lines after the invite have no owner.",
                                    "Residual PII must be reviewed before provider use; selection labels withheld from prompts."],
                                call.source_sha256).validate())
     return output
