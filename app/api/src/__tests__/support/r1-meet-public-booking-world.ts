@@ -1,6 +1,7 @@
 /** Deterministic S06 world. All three vendors have injected transports; never uses live data. */
 import { AshbyClient } from '../../integrations/ashby/client.js';
 import { createR1MeetGoogle } from '../../integrations/google/client.js';
+import type { GoogleTransport, GoogleTransportRequest, GoogleTransportResponse } from '../../integrations/google/http.js';
 import { createRecallClient } from '../../integrations/recall/client.js';
 import { createR1MeetPublicStore, type R1PublicCreateInput } from '../../lib/r1/meet/public/store.js';
 import { createR1MeetCalendarStore } from '../../lib/r1/meet/public/calendar-store.js';
@@ -9,6 +10,10 @@ import { createR1MeetFakeDb, type FakeAnswer } from './r1-meet-fake-db.js';
 import { createFakeGoogle, FAKE_GOOGLE_CLIENT_ID, FAKE_GOOGLE_CLIENT_SECRET, FAKE_GOOGLE_REFRESH_TOKEN } from './google-fake.js';
 import { createFakeRecall, FAKE_RECALL_API_KEY } from './recall-fake.js';
 import { fixtureId, MEET_URL } from './r1-meet-harness.js';
+
+/** A one-shot failure/late-answer seam around the existing Google fake, never a live transport. */
+export type PublicWorldGoogleScript = Error | ((request: GoogleTransportRequest,
+  next: () => Promise<GoogleTransportResponse>) => Promise<GoogleTransportResponse>);
 
 export function createR1MeetPublicBookingWorld() {
   let epoch = Date.parse('2030-01-01T03:00:00.000Z');
@@ -57,9 +62,17 @@ export function createR1MeetPublicBookingWorld() {
     consent: { template_version: template.version, consents: [...template.required_consents], in_india: true, ip_prefix: '192.0.2.0/24', user_agent: 'world-browser' }, nowIso: new Date(epoch).toISOString(),
   });
   const googleFake = createFakeGoogle({ now, dexEmail: 'lexy@world.example.invalid' });
+  const googleScripts = new Map<string, PublicWorldGoogleScript[]>();
+  const googleTransport: GoogleTransport = async (req) => {
+    const path = new URL(req.url).pathname;
+    timeline.push(`google:${req.method}:${path}`);
+    const script = googleScripts.get(`${req.method}:${path}`)?.shift();
+    if (script instanceof Error) throw script;
+    return script === undefined ? googleFake.transport(req) : script(req, () => googleFake.transport(req));
+  };
   const google = createR1MeetGoogle({ settings: { authMode: 'oauth_refresh', dexEmail: 'lexy@world.example.invalid',
     clientId: FAKE_GOOGLE_CLIENT_ID, clientSecret: FAKE_GOOGLE_CLIENT_SECRET, refreshToken: FAKE_GOOGLE_REFRESH_TOKEN }, meetMode: 'calendar', now,
-    transport: async (req) => { timeline.push(`google:${req.method}:${new URL(req.url).pathname}`); return googleFake.transport(req); } });
+    transport: googleTransport });
   const recallFake = createFakeRecall({ now: () => new Date(epoch) });
   const recall = createRecallClient({ apiKey: FAKE_RECALL_API_KEY, transport: async (req) => {
     timeline.push(`recall:${req.method}`); return recallFake.transport(req);
@@ -86,10 +99,13 @@ export function createR1MeetPublicBookingWorld() {
   const queue: unknown[] = [];
   return {
     now, monotonicNow, advance, sleep, sleeps, source, timeline, db, client, store, calendar, log, logs, audits,
-    google, googleFake, recall, recallFake, ashby, ashbyCalls, applications, people, template, typed, onFile,
+    google, googleFake, googleTransport, recall, recallFake, ashby, ashbyCalls, applications, people, template, typed, onFile,
     candidateId, applicationId, personId, mappingId, staffId, createInput,
     scriptRpc(name: string, ...answers: (FakeAnswer | Error)[]) { scripts.set(name, answers); },
     scriptAshby(operation: string, ...results: unknown[]) { ashbyScripts.set(operation, results); },
+    scriptGoogle(method: GoogleTransportRequest['method'], path: string, ...answers: PublicWorldGoogleScript[]) {
+      googleScripts.set(`${method}:${path}`, answers);
+    },
     audit: async (entry: unknown) => { audits.push(structuredClone(entry)); }, queue,
     enqueue: async (spec: Parameters<typeof db.enqueue>[0]) => { timeline.push('queue:enqueue'); queue.push(structuredClone(spec)); db.enqueue(spec); },
     /** Explicit lifetime: each test restores the tripwire in finally/afterEach. */
