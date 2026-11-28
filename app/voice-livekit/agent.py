@@ -4604,10 +4604,18 @@ _CARRIER_STRONG_RE = re.compile(
     # Forwarded / diverted to the voicemail system.
     r"\byour\s+call\s+(?:has\s+been|is\s+being|is)\s+(?:forwarded|diverted|transferred)\b|"
     r"\bautomated\s+voice\s+messag|"
-    # Recording instructions.
+    # Recording instructions. "leave / record a message" counts only with the
+    # system's own framing ("please leave…", "would like to leave…", "…after
+    # the tone", "voice mail"): a person's "Driving, leave a message." is not
+    # a carrier (review fix).
     r"\b(?:when|once)\s+you\s+(?:have\s+|'ve\s+)?finished\s+recording\b|"
     r"\byou\s+may\s+(?:now\s+)?hang\s+up\b|"
-    r"\b(?:leave|record)\s+(?:a|an|your)\s+(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:please|kindly|like\s+to|wish\s+to)\s+(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:leave|record)\s+(?:a|an|your)\s+(?:(?:additional|short|brief|voice)\s+)?message\s+"
+    r"(?:after|at)\s+the\s+(?:tone|beep)\b|"
+    r"\bvoice\s*mail\b[^.?!\n]{0,40}\b(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
     r"\b(?:reply|speak)\s+after\s+the\s+(?:tone|beep)\b|\bat\s+the\s+(?:tone|beep)\b|"
     # Hindi carrier wording, as `_MACHINE_RE` / `_VOICEMAIL_SHAPE_RE` spell it.
     r"\baap\s+jis\s+(?:number|vyakti)\b|\bjis\s+number\s+(?:par|pe|ko)\s+aap\b|"
@@ -4635,7 +4643,17 @@ _CARRIER_PERSON_RE = re.compile(
     r"\bcall\s+(?:me|him|her|us|them|back|karo|kijiye|kariye|kar\s+(?:do|dena|lena))\b|"
     r"\b(?:baad|bad)\s+(?:mein|me|main)\b|\babhi\s+(?:nahi|nahin)\b|"
     r"\b(?:tomorrow|tonight|today|kal|evening|morning|afternoon|shaam|subah)\b|"
-    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|o'?clock)\b",
+    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|o'?clock)\b|"
+    # Review fix: a time a person proposes, spelled out or bare ("call after
+    # six", "after 6", "in an hour", "in ten minutes"). Not "later" or "after
+    # some time": a carrier says "please call later / after some time".
+    r"\b(?:after|at|by|around|till|until|before)\s+(?:\d{1,2}(?::\d{2})?|one|two|three|"
+    r"four|five|six|seven|eight|nine|ten|eleven|twelve|noon|lunch)\b|"
+    r"\b(?:in|after)\s+(?:an?|one|two|three|half\s+an?)\s+hours?\b|"
+    r"\b(?:in|after)\s+(?:\d{1,3}|five|ten|fifteen|twenty|thirty|forty|a\s+few|few)\s+"
+    r"(?:minutes?|mins?)\b|"
+    # Hinglish first-person "hoon / hun" (a carrier's Hindi says "hai / hain").
+    r"\b(?:hoon|hun)\b",
     re.IGNORECASE,
 )
 

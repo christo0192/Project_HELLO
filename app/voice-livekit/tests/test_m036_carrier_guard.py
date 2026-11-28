@@ -74,6 +74,11 @@ CARRIER = (
     "The person you are calling\nis not available right now",
     "I'm sorry, this\nperson is not available.",
     "Aap jis number par call kar rahe hain vah abhi vyast hai",
+    # The recording-instruction branch with the system's own framing.
+    "Please leave a message after the tone.",
+    "Leave a message after the beep.",
+    "You have reached the voice mail, leave your message.",
+    "If you would like to leave a message, stay on the line.",
 )
 #: Labelled human controls: none may be vetoed.
 HUMAN = (
@@ -94,6 +99,19 @@ HUMAN = (
     "Not available",
     "not available right now",
     "I am busy right now",
+    # Review fix: pronoun-free human replies the first cut vetoed.
+    "Driving, leave a message.",
+    "Sorry, this person is not available, call after six.",
+    "This person is not available, try after 6.",
+    "The person is not available, call in an hour.",
+    "This person is not available, back in ten minutes.",
+    "Haan, busy hoon.",
+)
+#: Review fix: these stay carrier-shaped (no person marker): a carrier says
+#: "please call later / after some time", so neither is a person's time.
+CARRIER_LATER = (
+    "I'm sorry, this person is not available. Please call later.",
+    "The number you are calling is not reachable, please call after some time.",
 )
 
 
@@ -143,6 +161,30 @@ class CarrierShape(_Base):
     def test_no_human_control_is_shaped(self):
         for text in HUMAN:
             self.assertFalse(agent_mod._carrier_callback_shaped(text), text)
+
+    def test_a_carriers_later_is_not_a_persons_time(self):
+        for text in CARRIER_LATER:
+            self.assertTrue(agent_mod._carrier_callback_shaped(text), text)
+
+    def test_leave_a_message_needs_the_systems_framing(self):
+        # Review fix: bare "leave a message" is a person's instruction.
+        for text in ("Driving, leave a message.", "Busy, leave a message.",
+                     "Leave a message.", "record a message"):
+            self.assertFalse(agent_mod._carrier_callback_shaped(text), text)
+        for text in ("Please leave a message.", "Kindly record your message.",
+                     "Leave your message at the tone.",
+                     "This is the voicemail of the subscriber, record a message."):
+            self.assertTrue(agent_mod._carrier_callback_shaped(text), text)
+
+    def test_a_spelled_out_time_is_a_person_marker(self):
+        carrier = "Sorry, this person is not available."
+        self.assertTrue(agent_mod._carrier_callback_shaped(carrier))
+        for tail in ("call after six.", "after 6.", "come back by nine.",
+                     "in an hour.", "after half an hour.", "in 10 minutes."):
+            self.assertFalse(agent_mod._carrier_callback_shaped(f"{carrier} {tail}"), tail)
+        # The tone / beep is never a time.
+        self.assertTrue(agent_mod._carrier_callback_shaped(
+            "This person is not available. Please leave a message after the tone."))
 
     def test_a_person_marker_anywhere_in_the_context_wins(self):
         carrier = "I'm sorry, this person is not available."
@@ -318,6 +360,25 @@ class JudgeGuardUnit(_Base):
         for line in gate_judge._CARRIER_EXAMPLES_ON.splitlines():
             if not line.startswith("DATA "):
                 self.assertIsInstance(gate_judge.parse_judge_output(line), gate_judge.JudgeVerdict)
+
+    def test_on_prompt_agrees_with_the_deterministic_guard(self):
+        # Review fix: the guard makes a busy verdict on "this person is not
+        # available" unclear, so the ON prompt teaches unclear for it too:
+        # never voicemail_machine (a relative says the same words, and a
+        # machine verdict hangs up silently).
+        lines = gate_judge._CARRIER_EXAMPLES_ON.splitlines()
+        rca = lines.index(
+            'DATA {"phase":"consent_retry","utterances":[{"order":1,"tag":"post_question",'
+            '"text":"I\'m sorry, this person is not available."}]}')
+        self.assertEqual(gate_judge.parse_judge_output(lines[rca + 1]).intent,
+                         gate_judge.INTENT_UNCLEAR)
+        rule = gate_judge._CARRIER_BUSY_RULE_ON
+        machine_part = rule.split("Only a voicemail greeting", 1)[1]
+        self.assertIn("is voicemail_machine", machine_part)
+        self.assertNotIn("not available", machine_part)
+        self.assertIn('this person is not available") are unclear', rule)
+        self.assertNotIn('"intent":"voicemail_machine","evidence":"this person is not available"',
+                         gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER)
 
     def test_decision_log_carries_the_prompt_version_actually_used(self):
         decision = gate_judge.GateDecision(intent="unclear", source="llm")
@@ -526,6 +587,75 @@ class ReplayConsent(_ReplayBase):
         self.assertEqual(len(base_systems), 1)
         self.assertEqual(base.logs_of("phone_gate_quiescence"), [])
 
+    # Review fix: a person who speaks right after a carrier prompt on the same
+    # leg. The judge is first asked on the carrier line alone while the
+    # person's final is still pending; the veto must wait for it.
+    CALL_WAITING = "The person you are calling is busy on another call, please hold."
+
+    def _carrier_then_person(self, person, person_evidence):
+        # The person starts ~100 ms after the carrier's VAD end_of_speech
+        # (a fixture `gap` of 300 ms: the end event lands 256 ms after the
+        # words). A smaller gap would emit start_of_speech inside the
+        # carrier's still-open segment, which the SDK's VAD cannot do.
+        fixture = _carrier_fixture(self.CALL_WAITING, person, gap=300)
+        responses = {"consent": [
+            (gr.judge_json("not_now_busy", "busy on another call", callback=_BUSY_CB), 800),
+            (gr.judge_json("not_now_busy", person_evidence, callback=_BUSY_CB), 800),
+        ]}
+        return fixture, responses
+
+    def _assert_no_talk_over(self, result):
+        skipped = [r for r in result.logs_of("phone_gate_turn_barrier")
+                   if r.error_category == "consent_turn_skipped"]
+        self.assertEqual(skipped, [], "the person's turn is never dropped")
+
+    def test_carrier_then_a_persons_busy_final_books_the_callback_like_off(self):
+        self.assertTrue(agent_mod._carrier_callback_shaped(self.CALL_WAITING))
+        fixture, responses = self._carrier_then_person(
+            "Haan, busy hoon abhi, baad mein", "busy hoon abhi, baad mein")
+        client = _CallbackClient()
+        result, systems = _run(fixture, responses, ON, callback_client=client)
+        self.assertEqual(result.decision, phone.CLASSIFY_CALLBACK_REQUESTED)
+        self.assertIsNotNone(result.callback_end)
+        self.assertEqual(_decisions(result), [("llm.not_now_busy", None)])
+        self.assertEqual(len(systems), 2, "the veto waited and re-judged the fuller window")
+        self.assertEqual([u["text"] for u in result.judge_transport.calls[1][2]["utterances"]],
+                         [self.CALL_WAITING, "Haan, busy hoon abhi, baad mein"])
+        self.assertNotIn("reask", result.spoken_kinds())
+        self._assert_no_talk_over(result)
+        self.assertEqual(result.leaked_text_in_logs(), [])
+        base, _ = _run(fixture, responses, {}, callback_client=_CallbackClient())
+        self.assertEqual(base.decision, phone.CLASSIFY_CALLBACK_REQUESTED)
+        self.assertEqual([k for k in base.spoken_kinds()], result.spoken_kinds())
+
+    def test_carrier_then_a_persons_final_with_no_marker_waits_before_the_veto(self):
+        # No marker in the person's words: the veto still applies, but only
+        # once their final has arrived (line quiet), never over them.
+        person = "Haan ji, busy."
+        self.assertTrue(agent_mod._carrier_callback_shaped(
+            self.CALL_WAITING + "\n" + person))
+        fixture, responses = self._carrier_then_person(person, "Haan ji, busy")
+        result, systems = _run(fixture, responses, ON, callback_client=_CallbackClient())
+        self.assertEqual(len(systems), 2, "the veto waited for the pending final")
+        self.assertEqual([u["text"] for u in result.judge_transport.calls[1][2]["utterances"]],
+                         [self.CALL_WAITING, person])
+        self.assertEqual(_decisions(result)[0], ("llm.unclear", "carrier_callback_veto"))
+        self.assertTrue(result.logs_of("phone_gate_quiescence"))
+        self.assertNotEqual(result.decision, phone.CLASSIFY_CALLBACK_REQUESTED)
+        self._assert_no_talk_over(result)
+        base, _ = _run(fixture, responses, {}, callback_client=_CallbackClient())
+        self.assertEqual(base.decision, phone.CLASSIFY_CALLBACK_REQUESTED)
+
+    def test_carrier_veto_with_nothing_pending_acts_at_once(self):
+        # Negative control: the wait is only taken while speech is pending.
+        fixture = _carrier_fixture(self.CALL_WAITING)
+        responses = {"consent": [(gr.judge_json(
+            "not_now_busy", "busy on another call", callback=_BUSY_CB), 800)]}
+        result, systems = _run(fixture, responses, ON)
+        self.assertEqual(len(systems), 1)
+        self.assertEqual(_decisions(result), [("llm.unclear", "carrier_callback_veto")])
+        self.assertEqual(result.logs_of("phone_gate_quiescence"), [])
+
     def test_carrier_split_after_the_final_is_vetoed_on_the_joined_window(self):
         # The other ordering: both halves are final before the judge is asked
         # (one committed turn), and the verdict cites only the second half,
@@ -582,6 +712,21 @@ class ReplayConsent(_ReplayBase):
         self.assertEqual(base.decision, result.decision)
         self.assertEqual([(l.kind, l.text) for l in base.spoken],
                          [(l.kind, l.text) for l in result.spoken])
+
+    def test_pronoun_free_human_replies_keep_the_callback_path(self):
+        # Review fix: a person's "Driving, leave a message." and a relative's
+        # "…call after six." were vetoed by the first cut; ON now equals OFF.
+        for text, evidence in (
+                ("Driving, leave a message.", "Driving"),
+                ("Sorry, this person is not available, call after six.", "call after six")):
+            fixture = _carrier_fixture(text)
+            responses = {"consent": [(gr.judge_json(
+                "not_now_busy", evidence, callback=_BUSY_CB), 800)]}
+            result, _ = _run(fixture, responses, ON, callback_client=_CallbackClient())
+            self.assertEqual(result.decision, phone.CLASSIFY_CALLBACK_REQUESTED, text)
+            self.assertEqual(_decisions(result), [("llm.not_now_busy", None)], text)
+            base, _ = _run(fixture, responses, {}, callback_client=_CallbackClient())
+            self.assertEqual(base.spoken_kinds(), result.spoken_kinds(), text)
 
     def test_human_quoting_voicemail_keeps_the_callback_path(self):
         fixture = _carrier_fixture(

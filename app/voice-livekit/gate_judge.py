@@ -1381,10 +1381,13 @@ PROMPT_VERSION = hashlib.sha256(
 # The OFF prompt above is byte-identical (the recorded bank pins it). With the
 # slice ON, the pre-human phases (identity, consent, consent_retry) get a copy
 # whose not_now_busy rule is limited to a LIVE person and which says a
-# recorded carrier message is voicemail_machine, never not_now_busy (the RCA:
-# "This person is not available" was read as busy and a callback was offered
-# to a machine). Every other phase keeps the OFF bytes. The deterministic
-# twin of this rule is `carrier_guard_failure` below.
+# recorded carrier message is never not_now_busy (the RCA: "This person is not
+# available" was read as busy and a callback was offered to a machine). Words
+# that only say the person is not available are `unclear`, exactly what the
+# deterministic twin (`carrier_guard_failure` below) makes of a busy verdict on
+# them, so the ON prompt adds no machine hang-up a relative could trigger; only
+# a greeting or recording instruction is voicemail_machine, as the OFF prompt
+# already says. Every other phase keeps the OFF bytes.
 _CARRIER_BUSY_RULE_OFF = (
     '- not_now_busy: busy, driving, in a meeting, not now, later, call back, '
     'reschedule ("abhi nahi", "baad mein call karo"), or another person says '
@@ -1395,10 +1398,12 @@ _CARRIER_BUSY_RULE_ON = (
     'reschedule ("abhi nahi", "baad mein call karo"), or another live person '
     '(a relative, a colleague) says the candidate is unavailable. A recorded '
     'carrier, network or voicemail-system message is never not_now_busy, even '
-    'when it says the person is not available: "The person you are calling is '
-    'not available", "I\'m sorry, this person is not available", "Your call has '
-    'been forwarded", "When you have finished recording, you may hang up" and '
-    '"please reply after the tone" are voicemail_machine.\n'
+    'when it says the person is not available. Words that only say the person '
+    'is not available ("The person you are calling is not available", "I\'m '
+    'sorry, this person is not available") are unclear, because a relative can '
+    'say them too. Only a voicemail greeting or a recording instruction ("Your '
+    'call has been forwarded", "When you have finished recording, you may hang '
+    'up", "please reply after the tone") is voicemail_machine.\n'
 )
 _CARRIER_EXAMPLE_ANCHOR = (
     '{"intent":"voicemail_machine","evidence":"please leave a message after the '
@@ -1407,8 +1412,7 @@ _CARRIER_EXAMPLE_ANCHOR = (
 _CARRIER_EXAMPLES_ON = (
     'DATA {"phase":"consent_retry","utterances":[{"order":1,"tag":"post_question",'
     '"text":"I\'m sorry, this person is not available."}]}\n'
-    '{"intent":"voicemail_machine","evidence":"this person is not available",'
-    '"confidence":0.9}\n'
+    '{"intent":"unclear","evidence":"","confidence":0.85}\n'
     'DATA {"phase":"consent","utterances":[{"order":1,"tag":"post_question",'
     '"text":"Sorry, I\'m not available right now, call me in the evening."}]}\n'
     '{"intent":"not_now_busy","evidence":"I\'m not available right now, call me '
@@ -2122,7 +2126,8 @@ async def judge_gate(
                                or carrier_guard_failure(
                                    verdict, shown, phase=request.phase,
                                    carrier_shape=carrier_shape))
-                if (suppressive is None and carrier_shape is not None
+                if (suppressive in (None, GUARD_CARRIER_CALLBACK_VETO)
+                        and carrier_shape is not None
                         and verdict.intent == INTENT_NOT_NOW_BUSY
                         and request.phase in CARRIER_GUARD_PHASES and pending is not None):
                     # M036 S08: a carrier message split across finals ("I'm
@@ -2130,6 +2135,12 @@ async def judge_gate(
                     # busy on its first half. While more speech is pending, wait
                     # (bounded, like a grant) and re-judge the fuller window; a
                     # verdict whose window stays open past the bound still acts.
+                    # The veto waits too (review fix): a person who speaks right
+                    # after a carrier prompt on the same leg ("…please hold." then
+                    # "baad mein") is still pending when the carrier line alone
+                    # is judged, and a marker in their final keeps the callback.
+                    # The veto applies only once the line is quiet or the wait
+                    # budget is spent, so it is never re-asked over a person.
                     why = _safe_pending(pending, _max_idx(shown))
                     if (why is not None and wait_for_more is not None
                             and waits < max(0, int(max_rejudges))):
