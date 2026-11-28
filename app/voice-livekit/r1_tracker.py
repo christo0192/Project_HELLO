@@ -145,6 +145,38 @@ def _staged_words(text):
     return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
 
 
+# D1: a negator directly before an action term ("no recordings", "without a plan").
+_STAGED_NEGATED_TERM = re.compile(
+    r"\b(?:no|not|never|without|zero)\s+(?:[a-z'\u2019-]+\s+){0,2}$", re.I)
+# What other learners usually do is a generic claim, not a plan for her.
+_STAGED_OTHERS = re.compile(
+    r"\b(?:many|most|some|other|lots of|plenty of)\s+(?:of (?:our|the)\s+)?"
+    r"(?:learners|students|people|parents|professionals|candidates)\b"
+    r"|\b(?:learners|students|people|everyone|everybody)\s+"
+    r"(?:usually|often|typically|generally|always)\b",
+    re.I)
+# Words that add no specifics of their own when a candidate restates her situation.
+_STAGED_FILLER = frozenset(
+    "about after again all also around any before each every here instead more much need "
+    "needs one ones only other plus really same some still such than them there these they "
+    "those too very well".split())
+
+
+def _staged_stem(word):
+    word = word.strip("'’")
+    for suffix in ('ings', 'ing', 'ies', 'es', 's', 'ed'):
+        if len(word) > len(suffix) + 3 and word.endswith(suffix):
+            return word[:-len(suffix)]
+    return word
+
+
+def _staged_novel_words(text, heard_lines):
+    """Content words of ``text`` she has not said herself for this fact (light stemming)."""
+    heard = {_staged_stem(w) for line in heard_lines for w in _staged_words(line)}
+    return [w for w in _staged_words(text)
+            if w not in _STAGED_FILLER and _staged_stem(w) not in heard]
+
+
 def _staged_overlap(a, b):
     a, b = set(a), set(b)
     return len(a & b) / max(1, min(len(a), len(b)))
@@ -332,16 +364,28 @@ class StagedFactTracker:
         negative = _staged_negative_action(text)
         references = [p for p in self.facts[fact].markers
                       if re.search(p, audible, re.I) and re.search(p, text, re.I)]
-        action = any(re.search(p, text, re.I) for p in self.facts[fact].fit_actions)
+        actions = [m for p in self.facts[fact].fit_actions for m in re.finditer(p, text, re.I)]
+        # D1: "No recordings ...", "without a plan": every action named is itself negated.
+        if actions and all(_STAGED_NEGATED_TERM.search(text[max(0, m.start() - 24):m.start()])
+                           for m in actions):
+            negative = True
         # Copying the disclosure is acknowledgement, not a candidate action plan.
         echo = any(normalize(text) == normalize(heard) for heard in self.audible.get(fact, ()))
+        # Quoted, hypothetical or imagined advice is not an offered plan (rule 3).
+        hypothetical = bool(_STAGED_NOT_A_PLAN.search(text))
         offered = re.search(
             r"\b(?:let['\u2019]?s|we can|we could|we will|i can|i will|you can|you could"
             r"|we['\u2019]ll|i['\u2019]ll|you['\u2019]ll|we would|we['\u2019]d|i would"
             r"|i['\u2019]d suggest|i suggest|i recommend|how about|what if we)\b|"
             r"(?:^|[.!?]\s*)(?:build|reserve|schedule|try|confirm|practice|send|review|use)\b",
             folded)
-        if references and action and offered and not negative and not echo:
+        # D1 (design section 6 rule 3, "Very short specific responses count"): a clipped plan
+        # with no offer phrase still counts when it brings its own specifics; restating her
+        # words ("Your kids need a plan.") or a bare noun phrase does not.
+        specific = offered or (
+            len(_staged_novel_words(text, self.audible.get(fact, ()))) >= 2
+            and not _STAGED_OTHERS.search(text))
+        if references and actions and specific and not negative and not echo and not hypothetical:
             return 'tailored'
         return 'generic'
 
@@ -413,30 +457,36 @@ class StagedFactTracker:
         """Record one distinct meaningful act for committed candidate ``turn`` (or nothing).
 
         (a) a relevant personal question, or (b) a revealed constraint plus an offered
-        action/check. Repeats and hint echoes count once; length never counts.
+        action/check. Repeats and hint echoes count once; length never counts. A question that
+        restates an action already counted can still be the check on her constraint.
         """
         if turn != self._turn or not self._substantive_now or not text.strip():
             return None
         if any(entry['turn'] == turn for entry in self.engagement):
             return None
         words = _staged_words(text)
-        heard = [w for lines in self.audible.values() for line in lines
-                 for w in _staged_words(line)]
-        act = None
+        acts = []
         if not _STAGED_NOT_A_PLAN.search(text):
             for fact in self.audible:
                 if self.tailored_at(turn, fact) or self.classify_answer(text, fact) == 'tailored':
-                    act = ('plan', fact)
+                    acts.append(('plan', fact))
                     break
-        if act is None and _staged_question(text) and not re.search(
+        if _staged_question(text) and not re.search(
                 r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
             if self._asked_now:
-                act = ('ask', self._asked_now[0])
+                acts.append(('ask', self._asked_now[0]))
             elif _STAGED_PERSONAL.search(text) and _STAGED_SITUATION.search(text):
-                act = ('ask', None)
-        if act is None:
-            return None
-        kind, fact = act
+                acts.append(('ask', None))
+        for kind, fact in acts:
+            entry = self._record_act(turn, kind, fact, words, text)
+            if entry is not None:
+                return entry
+        return None
+
+    def _record_act(self, turn, kind, fact, words, text, *, source='rule'):
+        """Append one engagement act unless it repeats a counted one (rule 3: counts once)."""
+        heard = [w for lines in self.audible.values() for line in lines
+                 for w in _staged_words(line)]
         for prior in self.engagement:
             # The same question/action again, or the same hint echoed back, counts once.
             if prior['kind'] == kind and prior['fact_id'] == fact and (
@@ -451,8 +501,11 @@ class StagedFactTracker:
         # personal question does not.
         constraint = kind == 'plan' or any(
             self._names_constraint(text, f) for f in ((fact,) if fact else tuple(self.audible)))
-        entry = dict(turn=turn, kind=kind, fact_id=fact, words=words, constraint=constraint)
-        self._append(self.engagement, entry, 32)
+        entry = dict(turn=turn, kind=kind, fact_id=fact, words=words, constraint=constraint,
+                     source=source)
+        if len(self.engagement) >= 32:
+            return None
+        self.engagement.append(entry)
         return entry
 
     def next_disclosure(self, stage_id, *, turn):

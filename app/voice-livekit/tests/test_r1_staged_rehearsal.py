@@ -298,7 +298,9 @@ class HeldOut(unittest.TestCase):
     def test_reader_recall_on_paraphrases_is_published_not_hidden(self):
         card = ST.staged_scorecard([r for (c, _), r in self.records.items() if c in (101, 102)])
         self.assertIsNotNone(card['tailored_reader_recall'])
-        self.assertLess(card['tailored_reader_recall'], 1.0)  # observed: lexical readers miss some
+        # Before the D1 fix the lexical reader credited 30/60 paraphrases (no offer phrase, no
+        # credit); the published figure is whatever the reader now reads, never a hidden one.
+        self.assertTrue(0.0 <= card['tailored_reader_recall'] <= 1.0)
 
     def test_controls_never_enrol(self):
         for (case, persona), record in self.records.items():
@@ -309,28 +311,43 @@ class HeldOut(unittest.TestCase):
                     self.assertIn(m['outcome'], record['expected'])
                     self.assertFalse(m['bot_supplied_ask'])
 
-    @unittest.expectedFailure
     def test_d1_very_short_specific_answers_count(self):
-        """D1 ENGINE DEFECT (reported, not patched in S10): ``StagedFactTracker.classify_answer``
-        (r1_tracker.py) needs an offer phrase ("let's", "we'll", "I can", a leading imperative)
-        before a fit counts, so short specific plans such as "Weeknights after the kids sleep,
-        Saturdays too, recordings for missed nights." read as generic. Design section 6 rule 3:
-        "Very short specific responses count." Result: an eligible candidate who asks to enrol
-        ends not_enrolled/barely_engaged in all four personas."""
+        """D1 (found by S10, fixed): ``StagedFactTracker.classify_answer`` (r1_tracker.py) needed
+        an offer phrase ("let's", "we'll", "I can", a leading imperative) before a fit counted, so
+        short specific plans such as "Weeknights after the kids sleep, Saturdays too, recordings
+        for missed nights." read as generic and an eligible candidate who asks to enrol ended
+        not_enrolled/barely_engaged in all four personas. Design section 6 rule 3: "Very short
+        specific responses count." A clipped plan now counts when it brings specifics of its own;
+        restating her words, negation and hypotheticals still do not (controls 104-105)."""
         for persona in ST.PERSONA_IDS:
             self.assertIn(ST.staged_metrics(self.records[(103, persona)])['outcome'], ST.YES, persona)
 
     @unittest.expectedFailure
     def test_d3_judge_confirmed_tailored_answers_count_as_engagement(self):
-        """D3 ENGINE DEFECT (reported, not patched in S10): a confident one-turn-late judge marks
-        every short answer of trace 103 tailored (no condition is left), yet
-        ``observe_engagement`` only reads the rule reader on the candidate's own turn, so the late
-        credit never becomes a meaningful-engagement act and the call still ends
-        not_enrolled/barely_engaged."""
-        for persona in ST.PERSONA_IDS[:2]:
-            m = ST.staged_metrics(ST.run_call(ST.RunSpec(103, persona, judge='confident')))
-            self.assertEqual(m['tailored_missed'], [])
-            self.assertIn(m['outcome'], ST.YES, persona)
+        """D3 ENGINE DEFECT (reported in S10): a confident one-turn-late judge marks an answer
+        tailored, yet ``observe_engagement`` only reads the rule reader on the candidate's own
+        turn, so the late credit never becomes a meaningful-engagement act and the call still
+        ends not_enrolled/barely_engaged. Since D1 the rules credit trace 103 themselves, so the
+        rule reader is held at "generic" here: the judge is then the only source of credit, as
+        for a phrasing the lexical reader misses. Design section 2: an unsure, missing or
+        timed-out judge changes nothing (same outcome as no judge)."""
+        from r1_tracker import StagedFactTracker
+
+        def rules_miss(tracker, text, fact):
+            return 'generic' if tracker.audible.get(fact) else 'unknown'
+
+        with mock.patch.object(StagedFactTracker, 'classify_answer', rules_miss):
+            for persona in ST.PERSONA_IDS[:2]:
+                with self.subTest(persona=persona):
+                    base = ST.run_call(ST.RunSpec(103, persona))
+                    m = ST.staged_metrics(base)
+                    self.assertEqual((m['outcome'], m['reason']), ('not_enrolled', 'barely_engaged'))
+                    for mode in ('unsure', 'timeout'):
+                        quiet = ST.run_call(ST.RunSpec(103, persona, judge=mode))
+                        self.assertEqual(ST.behaviour_signature(quiet), ST.behaviour_signature(base))
+                    m = ST.staged_metrics(ST.run_call(ST.RunSpec(103, persona, judge='confident')))
+                    self.assertEqual(m['tailored_missed'], [])
+                    self.assertIn(m['outcome'], ST.YES, persona)
 
 
 class Judges(unittest.TestCase):
