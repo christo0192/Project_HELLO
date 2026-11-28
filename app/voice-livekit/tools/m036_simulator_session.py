@@ -330,6 +330,13 @@ class CandidateScript:
         self.account_gate_leftovers()
         self.account_passed_questions(current_key, keys)
         fact = self.peek()
+        if verbatim:
+            rank = {k: i for i, k in enumerate(keys)}
+            if fact is None or fact.gate or not (fact.question_key is None or current_key is None
+                                                 or rank.get(fact.question_key, -1) <= rank.get(current_key, -1)):
+                # The turn that was going to be said over the bot no longer
+                # fits (the cursor moved): wait for the bot instead.
+                return {"defer": True}
         # The first reply on a plan question the source ALSO answered there is
         # the candidate's own historical answer: never asked of the model
         # (smoke: the model declined "tell me about yourself" when a long real
@@ -693,6 +700,10 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         session = sessions[-1] if sessions else None
         return str(getattr(session, "agent_state", "")) == "speaking"
 
+    def bot_listening() -> bool:
+        session = sessions[-1] if sessions else None
+        return str(getattr(session, "agent_state", "")) == "listening"
+
     def next_answer_barges() -> bool:
         """The source turn that will be said next was historically spoken over
         the bot, AND it fits the question the bot is on. Facts of questions the
@@ -739,12 +750,15 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 await barge_delay()
                 return "barge"
             items = bot_lines()
-            if items > seen_items and not bot_speaking():
+            # Quiet means LISTENING: between the pieces of one reply the agent
+            # is "thinking" for a moment (smoke: the candidate answered into
+            # that gap and talked over the question that followed).
+            if items > seen_items and bot_listening():
                 quiet = time.monotonic()
                 think = rng.uniform(*think_sec) / speed
                 while time.monotonic() - quiet < think:
                     await asyncio.sleep(0.02)
-                    if bot_speaking():
+                    if not bot_listening():
                         break
                 else:
                     return True
@@ -827,6 +841,13 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 line = await script.next_line(phase=phase(), current_key=current_key(), keys=api.keys,
                                               bot_line=last_bot_line(),
                                               verbatim=pace in {"barge_in", "split_continuation"})
+                if line.get("defer"):
+                    # The line being spoken counts: wait for it to finish.
+                    await wait_bot_turn(max(0, seen - 1), 60.0)
+                    seen = bot_lines()
+                    pace = "deferred_after_bot_turn"
+                    line = await script.next_line(phase=phase(), current_key=current_key(), keys=api.keys,
+                                                  bot_line=last_bot_line())
             if line["provenance"] in {"hang_up_source_exhausted"}:
                 hangup_reason = "source_exhausted"
                 hang_up()

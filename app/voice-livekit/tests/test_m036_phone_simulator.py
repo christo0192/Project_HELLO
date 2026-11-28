@@ -381,6 +381,18 @@ class TestCandidateScript(unittest.TestCase):
                                     bot_line="And how big was the team?", verbatim=True))
         self.assertEqual((line["provenance"], line["source_turn_ids"], Model.calls), ("historical_verbatim", [5], 0))
 
+    def test_a_barge_whose_turn_no_longer_fits_is_deferred_without_side_effects(self):
+        class Model:
+            async def decide(self, call, **kwargs):
+                raise AssertionError("a deferred barge must not ask the model")
+
+        script = CandidateScript(synthetic_call(gate=False), model=Model())
+        script.index = 2  # the next source turn belongs to notice; the bot is still on recent_role
+        line = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys,
+                                    bot_line="Q", verbatim=True))
+        self.assertEqual(line, {"defer": True})
+        self.assertEqual((script.peek().turn_id, script.lines, script.spoke_on), (8, [], set()))
+
     def test_model_cannot_plant_a_later_questions_answer_on_a_question_the_bot_is_not_asking(self):
         class Model:
             async def decide(self, call, **kwargs):
