@@ -51,6 +51,8 @@ $$;
 create or replace function _r1_s08.admit(p_round uuid, p_at timestamptz, p_tag text) returns jsonb language plpgsql as $$
 declare v_tpl screening_v2.interview_round_consent_templates%rowtype;
 begin
+  -- A refused Send has no round: say so, instead of failing later on a NULL round_id.
+  if p_round is null then raise exception 'R1 0147 setup: admit without a round (the Send before it was refused)'; end if;
   select t.* into v_tpl from screening_v2.interview_round_consent_templates t
    where t.is_active and t.version = (select max(x.version) from screening_v2.interview_round_consent_templates x where x.is_active)
    order by t.locale limit 1;
@@ -161,6 +163,8 @@ begin
 
   -- G_B: admitted in 2045-04 and ended without counting: an uncounted charge kept for the link.
   res := _r1_s08.send(11, b);
+  perform _r1_s08.assert('0147 legacy: the Send of the 2045-04 charge fixture is accepted',
+    coalesce(res->>'status' = 'ok', false), res::text);
   v_round := (res->>'id')::uuid;
   res := _r1_s08.admit(v_round, b, 'g_b');
   perform _r1_s08.assert('0147 legacy: admission at hold 65 converts the hold into a 65 charge',
@@ -180,7 +184,13 @@ begin
   perform _r1_s08.end_session(v_session);
   -- (S08 review) The session ended a minute ago and the worker has not settled it yet: the charge
   -- looks uncounted, but a settle may still count it, so nothing may be re-priced until it lands.
-  update screening_v2.call_sessions set ended_at = b - interval '1 minute' where id = v_session;
+  -- started_at moves with ended_at: the admission stamped it with the real clock (column default
+  -- now()), and an ended_at in 2045-04 with a 2026 start reads as an 18-year session to the
+  -- unmetered fallback of v_webrtc_minutes_estimate (millions of minutes in 2045-04), so every
+  -- later capacity check of that month would refuse. The fixture session ran no time at all.
+  update screening_v2.call_sessions
+     set started_at = b - interval '1 minute', ended_at = b - interval '1 minute'
+   where id = v_session;
   res := screening_v2.r1_set_admission_hold(65, 85, b);
   perform _r1_s08.assert('0147: activation refuses while a just-ended attempt is unsettled, and changes nothing',
     coalesce(res->>'status' = 'attempts_unsettled' and (res->>'unsettled_attempts')::int = 1, false)
@@ -189,6 +199,10 @@ begin
   perform _r1_s08.assert('0147: the settle records it uncounted, so the link keeps its charge',
     coalesce(res->>'status' = 'ok' and (res->>'counted')::boolean = false, false)
       and (select charged_attempt_number > attempts_counted from screening_v2.interview_rounds where id = v_round), res::text);
+  perform _r1_s08.assert('0147 fixture: the ended session meters nothing in 2045-04 (no estimate skews its capacity checks)',
+    coalesce((screening_v2.r1_capacity_snapshot(b, 0)->>'r1_estimate')::numeric = 0
+      and (screening_v2.r1_capacity_snapshot(b, 0)->>'r1_actual')::numeric = 0, false),
+    screening_v2.r1_capacity_snapshot(b, 0)::text);
   -- (S08 review) The widened CHECK would let a hand-made UPDATE change the hold without re-pricing.
   refused := null;
   begin
@@ -211,6 +225,8 @@ begin
 
   -- C_B: admitted in 2045-04 and COUNTED: a spent charge the activation must not touch.
   res := _r1_s08.send(12, b);
+  perform _r1_s08.assert('0147 legacy: the Send of the 2045-04 counted fixture is accepted',
+    coalesce(res->>'status' = 'ok', false), res::text);
   v_round := (res->>'id')::uuid;
   res := _r1_s08.admit(v_round, b, 'c_b');
   perform _r1_s08.assert('0147 legacy: a second admission books a second 65', coalesce(res->>'status' = 'ok', false)
