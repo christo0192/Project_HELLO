@@ -225,13 +225,22 @@ if (onBlock !== null) {
     + "guard.");
 }
 
-// ── 8. The gate lives in the `quality` job, and its run asserts the VERDICT ─
+// ── 8. The gate lives in the unconditional `node` job, feeding `quality` ─
 // A step moved into a different job — or into one that never runs for this
 // event — satisfies every assertion about the step itself while evaluating
 // nothing. And a gate module that declines to run its assertion exits 0 too, so
 // the exit code alone cannot distinguish a pass from a no-op: the step must
 // require the verdict line.
-const GATE_JOB = "quality";
+const GATE_JOB = "node";
+const nodeJob = wf.match(/^  node:\n([\s\S]*?)(?=^  [\w-]+:|$(?![\s\S]))/m)?.[1] ?? "";
+const qualityJob = wf.match(/^  quality:\n([\s\S]*)/m)?.[1] ?? "";
+ok(!/^    if:/m.test(nodeJob) && /^    needs: scope$/m.test(nodeJob),
+  "the node job must run unconditionally after scope");
+ok(/^    needs: \[scope, node, voice-worker, voice-r1\]$/m.test(qualityJob)
+  && /^    if: always\(\)$/m.test(qualityJob)
+  && qualityJob.includes('NODE_RESULT: ${{ needs.node.result }}')
+  && qualityJob.includes('test "$NODE_RESULT" = success'),
+  "quality must always require the node job (including the disarm gate) to succeed");
 const GATE_VERDICT = "main disarmed OK";
 if (gateBlocks.length === 1) {
   ok(gateBlocks[0].job === GATE_JOB,

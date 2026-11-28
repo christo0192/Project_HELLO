@@ -215,8 +215,12 @@ const steps = quality
     return { name: code[0].trim(), code: code.join('\n') };
   });
 
-check('exactly the voice steps carry the guard', () => {
-  assert.deepEqual(steps.filter(({ code }) => code.includes(GUARD)).map(({ name }) => name), VOICE_STEPS);
+check('exactly the voice tests and their download caches carry the guard', () => {
+  const guarded = steps.filter(({ code }) => code.includes(GUARD));
+  const caches = guarded.filter(({ name }) => name === 'Cache voice dependency downloads');
+  assert.equal(caches.length, 2);
+  for (const { code } of caches) assert.match(code, /uses: actions\/cache@v4/);
+  assert.deepEqual(guarded.filter(({ name }) => name !== 'Cache voice dependency downloads').map(({ name }) => name), VOICE_STEPS);
 });
 
 check('every step that runs the worker test suites is guarded, so none is left running alone', () => {

@@ -130,6 +130,32 @@ Web (vitest/coverage-v8 **4.1.10**, clean runs 59.38/51.18/59.14/63.30) → comm
 
 `scripts/ci-voice-test-scope.mjs` makes the call and fails towards running. Its test scans the worker's Python for the plain ways of reading a path the skip lets through. It is a static scan, so a read built some other way would not show up in it.
 
+The `scope` job computes that decision once. Three jobs then run in parallel:
+`node` (validators, API, web, audits, SAST, migration verifier and SBOMs),
+`voice-worker` (compile, discovery, DSP and phone SDK contracts), and `voice-r1`
+(R1 SDK, routing and content). Voice tests retain their step guards, and compilation
+still runs on web-only pull requests. No job is skipped by the scope decision.
+The final job is still named `quality`; it always runs and requires all four
+upstream jobs to succeed, rejecting failures, cancellations and unexpected job
+skips. The workflow is still named `Quality`, so deploy and governance consumers
+keep their existing check names.
+
+API and web each run `npm test -- --coverage` once: both package scripts expand
+this to the same `vitest run --coverage` command as `npm run test:coverage`.
+Vitest enforces the existing thresholds and produces the same text and
+`json-summary` reports using the unchanged configs. The named TST-01 steps read
+the resulting `coverage/coverage-summary.json`; they do not run the suites again.
+Node caches npm downloads by both lockfiles. The voice jobs cache only pip
+downloads, keyed by runner OS/architecture and requirements/lock/workflow files;
+each still creates a fresh venv and runs every install and pin assertion. No
+venv, test result or coverage output is cached.
+
+The measured sequential workflow took 41–49 minutes on API/voice PRs. With the
+922–1047 second discovery step and the 728–857 second R1 SDK step on separate
+runners, the expected critical path is about 17–21 minutes including scope,
+remaining voice checks and the final verdict. This is an estimate to verify on
+Actions; runner queueing and cold dependency downloads can add time.
+
 `web-e2e.yml` runs the desktop and mobile projects as parallel jobs. The `web-e2e` job reads both reports through the one zero-tolerance gate, so the check still means both projects passed.
 
 ---
