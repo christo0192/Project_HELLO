@@ -6090,9 +6090,19 @@ def _build_provider_session(
             language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
             **sarvam_vad_options,
         )
-    session = AgentSession(
-        stt=session_stt,
-        tts=sarvam.TTS(
+    if phone_mode:
+        # M036 S10: OFF (master or child) forwards these exact legacy kwargs;
+        # ON is one atomic v4 profile. In-band TTS faults go to S02 recovery.
+        from phone_tts import build_phone_tts, profile_logger
+        session_tts = build_phone_tts(
+            sarvam, enabled=phone.phone_bulbul_v4_enabled(),
+            model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
+            speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
+            pace=phone.phone_tts_pace(), temperature=1.0,
+            diagnostic=profile_logger(_log),
+        )
+    else:
+        session_tts = sarvam.TTS(
             model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
             speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
             # PHONE ONLY knob, default 1.0 — the browser lane keeps the frozen
@@ -6105,7 +6115,10 @@ def _build_provider_session(
             # browser/WebRTC path is deliberately frozen/sha-pinned, so it keeps
             # 0.8 untouched (mirrors the LLM temperature gating just below).
             temperature=(1.0 if phone_mode else 0.8),
-        ),
+        )
+    session = AgentSession(
+        stt=session_stt,
+        tts=session_tts,
         # PHONE ONLY: the interviewer LLM is built by a dedicated factory that
         # selects the NATIVE google-genai plugin (default — engages Gemini
         # implicit prompt caching, cutting the per-turn prefill/TTFT tail) or the

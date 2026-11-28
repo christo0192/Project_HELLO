@@ -69,6 +69,8 @@ kill_timeout = 300
   PHONE_M036_BUNDLE = "off"
   PHONE_M036_SIMULATION = "off"
   PHONE_SAARAS_V4 = "off"
+  PHONE_BULBUL_V4 = "off"
+  PHONE_BULBUL_V4_VOICE = "simran_en_conversation"
   PHONE_STT_FINAL_METRICS = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
