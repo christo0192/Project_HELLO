@@ -449,5 +449,149 @@ class ReviewD1D2(unittest.TestCase):
             self.assertFalse(staged_callback_request(text), text)
 
 
+def authored_move_lines(move_id):
+    """Every authored line a move can be voiced from: the generic move, each persona's surface,
+    test and follow-up (the follow-up is proven by its family's push markers), the fee question,
+    the pricing openers and the $7,000 check she says after hearing it."""
+    from r1_staged_content import (STAGED_COUNTER_MENTIONED, STAGED_FACTS, STAGED_MOVES,
+                                   STAGED_MOVES_FEE_QUESTION, STAGED_PRICING_OPENERS)
+    fact = {'F2': 'time', 'F3': 'value', 'F1': 'funding', 'F4': 'decision'}[move_id[:2]]
+    lines = [STAGED_MOVES[move_id].replace('{decision_maker}', 'husband')]
+    for persona, specs in STAGED_FACTS.items():
+        spec = next(s for s in specs if s.id == fact)
+        if move_id.endswith('-PRIMARY'):
+            lines.append(spec.surface_text)
+        elif move_id.endswith('-PUSH'):
+            lines += [spec.test_text, spec.followup_text]
+        elif move_id == 'F1-ANCHOR':
+            lines.append(spec.followup_text)
+    if move_id == 'F1-ANCHOR':
+        lines += [STAGED_MOVES_FEE_QUESTION, *STAGED_PRICING_OPENERS.values()]
+    if move_id == 'F1-COUNTER':
+        lines.append(STAGED_COUNTER_MENTIONED)
+    return lines
+
+
+class ReviewS12Markers(unittest.TestCase):
+    """S12 review: a move is credited only when her reply raises THAT worry (the worry itself,
+    posed to him) or asks THAT personal test. A loosely related course question is not the
+    objection, so the authored line is appended and the candidate is still tested on it."""
+
+    # Replies a generated turn could plausibly give that do NOT raise the move.
+    NEAR_MISSES = {
+        'F2-PRIMARY': ('How many weeks is the course?', 'How long does it take each week?',
+                       'When does it start?', 'What does the course cover?',
+                       'How much time does the course take?', 'Is the schedule fixed?',
+                       'How many hours of video are there?', 'Do I have time to decide?'),
+        'F2-PUSH': ('Is there a split payment?', 'Can I skip the basics?', 'Do people fall behind?',
+                    'How many weeks is it?', 'What happens after the course?',
+                    'Is it realistic to get a job?', 'Can I take the classes at night?'),
+        'F3-PRIMARY': ('What does the course cover?', 'How is the course structured?',
+                       'Is it online?', 'What will I learn?', 'Do you teach Python?',
+                       'Is the approach different from other bootcamps?',
+                       'Tell me about the lessons.'),
+        'F3-PUSH': ('What does the course cover?', 'Do you have mentors?',
+                    'Is there help available?', 'How do people progress?',
+                    'Can I get help with my CV?', 'Is there practice material?'),
+        'F1-ANCHOR': ('Thanks for explaining.', 'What does the course cover?', 'When does it start?',
+                      'That makes sense to me.', 'I spoke to my family about the course.'),
+        'F1-COUNTER': ('Is that actually an option?', 'Can you confirm the start date?',
+                       'Seven thousand people have done it?', 'I heard seven thousand dollars.'),
+        'F4-PRIMARY': ('When does it start?', 'How do I start?', 'What is the next step?',
+                       'I would like to start soon.', 'Thanks, I think that is clear.',
+                       'Is it ready to join now?', 'How do I join?'),
+        'F4-PUSH': ('What is the next step?', 'Can we talk about the plan?',
+                    'My husband works in a bank.', 'What is the plan for the course?',
+                    'When does it start?'),
+    }
+    # Her own words that DO raise the move.
+    OWN_WORDS = {
+        'F2-PRIMARY': ('Honestly, my evenings are already packed with work. How much time would '
+                       'this need each week?',
+                       "I'm worried about finding the time around my job and the kids.",
+                       "I don't have much spare time at the moment. How many hours would I need?",
+                       "I'm not sure I'd have the time for this. What would a week look like?"),
+        'F2-PUSH': ('What happens if I miss a class because of work? How would I catch up?',
+                    'If a busy week leaves me behind, what would I do?',
+                    'How would I split my week between work and study?'),
+        'F3-PRIMARY': ("I've tried online courses before and gave up. Why would this be different "
+                       "for me?",
+                       'I can already find lessons on YouTube. What would actually help me progress?',
+                       "I've done some learning on my own before. How would this work differently?"),
+        'F3-PUSH': ('If I get stuck again, what would I actually do?',
+                    'How would I practise putting the ML pieces together before an interview?',
+                    'What would keep me going when I get stuck this time?'),
+        'F1-ANCHOR': ('What would the fee be for me?', 'How would the monthly payments work for us?',
+                      'How much is it in total?'),
+        'F1-COUNTER': ('Someone told me about seven thousand dollars. Is that real?',
+                       'Is the $7,000 price actually available? Can you confirm it?'),
+        'F4-PRIMARY': ("I'm not sure I'm ready to commit to this yet.",
+                       'I need some time to think before I decide.',
+                       "I'm still wondering whether I should start now."),
+        'F4-PUSH': ('What could I take to my husband so we can agree the next step?',
+                    'What would the next step be for me and my partner?',
+                    'How would we plan the next step together?'),
+    }
+
+    def test_every_move_has_near_misses_and_own_words(self):
+        self.assertEqual(set(self.NEAR_MISSES), set(STAGED_MOVE_MARKERS))
+        self.assertEqual(set(self.OWN_WORDS), set(STAGED_MOVE_MARKERS))
+
+    def test_every_authored_line_proves_its_move(self):
+        # The fallback is trimmed against her reply only while what is left still proves the
+        # markers, so each authored line must satisfy them on its own.
+        from r1_scheduler import markers_match
+        for move_id, markers in STAGED_MOVE_MARKERS.items():
+            for line in authored_move_lines(move_id):
+                with self.subTest(move=move_id, line=line[:40]):
+                    self.assertTrue(markers_match(markers, line))
+
+    def test_a_loosely_related_reply_never_proves_the_move(self):
+        from r1_scheduler import markers_match
+        for move_id, replies in self.NEAR_MISSES.items():
+            for reply in replies:
+                with self.subTest(move=move_id, reply=reply):
+                    self.assertFalse(markers_match(STAGED_MOVE_MARKERS[move_id], reply))
+
+    def test_her_own_words_for_the_worry_or_the_test_prove_the_move(self):
+        from r1_scheduler import markers_match
+        for move_id, replies in self.OWN_WORDS.items():
+            for reply in replies:
+                with self.subTest(move=move_id, reply=reply):
+                    self.assertTrue(markers_match(STAGED_MOVE_MARKERS[move_id], reply))
+
+    def test_a_course_question_in_place_of_the_worry_gets_the_authored_worry_after_it(self):
+        e = engine()
+        r = to_time_stage(e)
+        plan = e.plan_turn('How could this fit your needs?', r)
+        while plan.move_id != 'F2-PRIMARY':
+            hear(e, plan, r=r)
+            r += 30
+            plan = e.plan_turn('How could this fit your needs?', r)
+        speech = hear(e, plan, 'How many weeks is the course?', r)
+        self.assertEqual(speech.tail_text, e.staged_facts.facts['time'].surface_text)
+        self.assertTrue(e.scheduler.is_delivered('F2-PRIMARY'))  # by the authored worry
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['turns'][-1][2],
+                         'generated+fallback')
+
+    def test_one_shared_word_does_not_prove_a_fact_sentence(self):
+        from r1_scheduler import markers_match
+        from r1_staged_content import staged_sentence_markers
+        spec = engine().staged_facts.facts['time']
+        first, second = staged_sentence_markers(spec.full_text)
+        self.assertFalse(markers_match((first,), 'I can study a bit.'))
+        self.assertFalse(markers_match((first,), 'My evenings are free.'))
+        self.assertTrue(markers_match((first,), 'I only study in the evenings and at weekends.'))
+        self.assertFalse(markers_match((second,), 'It still works.'))
+        self.assertTrue(markers_match((second,), 'Something always comes up and nothing works.'))
+        # A partial answer that names only one word of a sentence gets that sentence appended.
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('How do your evenings and the rest of your week work at the moment?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-time')
+        speech = hear(e, plan, 'My evenings are busy.', 40)
+        self.assertEqual(speech.tail_text, spec.full_text)
+
+
 if __name__ == '__main__':
     unittest.main()

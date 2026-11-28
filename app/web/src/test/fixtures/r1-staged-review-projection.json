@@ -63,7 +63,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v60+11a976285e93",
+     "content_version": "r1-content-v61+d68d9382b3af",
      "complete": true,
      "truncated": false,
      "budget": {"pickup_s": 0, "usable_r": 1500},
@@ -210,7 +210,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v60+11a976285e93",
+     "content_version": "r1-content-v61+d68d9382b3af",
      "complete": true,
      "truncated": false,
      "budget": {"pickup_s": 0, "usable_r": 1500},
@@ -343,7 +343,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v60+11a976285e93",
+     "content_version": "r1-content-v61+d68d9382b3af",
      "complete": true,
      "truncated": false,
      "events": [
@@ -387,7 +387,7 @@
     "mode": "staged_v1",
     "status": "incomplete",
     "withheld": false,
-    "map": {"schema": 1, "mode": "staged_v1", "content_version": "r1-content-v60+11a976285e93", "complete": false, "truncated": false, "events": []},
+    "map": {"schema": 1, "mode": "staged_v1", "content_version": "r1-content-v61+d68d9382b3af", "complete": false, "truncated": false, "events": []},
     "quotes": []
    }
   },

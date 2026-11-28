@@ -7,7 +7,7 @@ LINES/PLAN collections or the exact-text audio-cache key algorithm.
 from dataclasses import asdict, dataclass
 from r1_stages import STAGED_TIMING, STAGES, CALL_MAP_SCHEMA, CALL_MAP_EVENT_KINDS, DEPTH_LIMITS
 
-STAGED_CONTENT_REVISION = 60
+STAGED_CONTENT_REVISION = 61
 LEGACY_BASE_SHA256 = '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc'
 
 # Separate collections: never append to the legacy LINES or scheduler PLAN.
@@ -188,26 +188,102 @@ STAGED_REMINDER = (
 STAGED_VOICE_NOTHING_TOLD = "only your public background."
 STAGED_VOICE_WORDS = {'lead': 12, 'reply': 35}
 # Markers that prove an objection move or a follow-up was raised in her own words: every group
-# must hit (``r1_scheduler.markers_match``). The authored line satisfies them as well.
+# must hit (``r1_scheduler.markers_match``), and every authored line of the move satisfies them.
+# Revision 61 (S12 review): a move is proven only by the worry itself, posed to him, or by her
+# own personal test; never by a loosely related course question ("How many weeks is it?", "What
+# does the course cover?", "When does it start?"), which leaves the authored line to be appended.
 _ASKS = (r'\?',)
-_WORRY = (r'\?', r"\b(?:not sure|unsure|worr\w*|concern\w*|hard|difficult|doubt\w*|wonder\w*)\b")
+_WORRY = (r'\?', r"\b(?:not sure|unsure|worr(?:y|ied|ies)|concern(?:ed|s)?|doubt\w*|wonder\w*)\b")
+_FIRST_PERSON = r"\b(?:i|i'm|i'd|i've|i'll|me|my)\b"
 STAGED_MOVE_MARKERS = {
-    'F2-PRIMARY': ((r'\b(?:time|schedule\w*|weeks?|weekly|hours?|busy|packed|crowded|juggl\w*'
-                    r'|squeeze|unpredictable|fit (?:it|this|study|that) (?:in|around))\b',),
-                   _WORRY),
-    'F2-PUSH': ((r'\b(?:miss\w*|catch\w* up|behind|skip\w*|interrupt\w*|takes? over|divide|split'
-                 r'|realistic|recover\w*)\b',), _ASKS),
-    'F3-PRIMARY': ((r'\b(?:learn\w*|course|online|lessons?|progress|tried|different|approach'
-                    r'|apply\w*|basics|practi[cs]e)\b',), _WORRY),
-    'F3-PUSH': ((r'\b(?:stuck|help|progress\w*|keep going|differently|practi[cs]\w*|translat\w*'
-                 r'|advanced|apply\w*|put\w* (?:them|it|ideas) together)\b',), _ASKS),
-    'F1-ANCHOR': ((r'\b(?:fee|cost\w*|price|how much|total|monthly|payments?|upfront|instal\w*'
-                   r'|afford\w*|savings|amount|(?:a|each|per) month)\b',), _ASKS),
-    'F1-COUNTER': ((r'\bseven thousand\b', r'\b7,?000\b'),
-                   (r'\b(?:option|available|real|true|confirm\w*|actually|writing)\b',)),
-    'F4-PRIMARY': ((r'\b(?:ready|decid\w*|decision|think\w*|commit\w*|take (?:this|it) on|start\w*'
-                    r'|go ahead|joining)\b',), _WORRY),
-    'F4-PUSH': ((r'\b(?:talk\w*|discuss\w*|run it by|together|agree\w*|next step|plan)\b',), _ASKS),
+    # The time worry: her own week has no room, or she doubts she can fit study in around it.
+    'F2-PRIMARY': (
+        (r'\b(?:my|our)\b[^.?!]{0,30}\b(?:schedule|week|weeks|days|evenings|calendar|time)\b'
+         r'[^.?!]{0,25}\b(?:packed|crowded|busy|full|unpredictable|hard to predict|stretched|tight'
+         r'|limited|swamped|hectic)\b',
+         r'\b(?:fit|find|make|squeeze|carve)\w*\b[^.?!]{0,20}\b(?:time|this|it|study|studying'
+         r'|the course|classes|sessions)\b[^.?!]{0,30}\b(?:in|into|around|alongside|between)\b',
+         r"\b(?:not sure|unsure|worr\w*|doubt\w*|wonder\w*|don'?t know)\b[^.?!]{0,30}"
+         r"\b(?:i|i'?d|i'?ll)\b[^.?!]{0,25}\b(?:time|fit|manage|keep up|cope)\b",
+         r"\b(?:don'?t|do not|doesn'?t|does not|won'?t|wouldn'?t)\b[^.?!]{0,10}\b(?:have|leave|get)\b"
+         r"[^.?!]{0,10}\b(?:much |enough |any |a lot of )?(?:time|room|spare time|free time)\b"),
+        _WORRY),
+    # Her personal test: what she does when she misses or loses study time, or how her own week
+    # would divide; about her, not people in general.
+    'F2-PUSH': (
+        (r'\b(?:miss|misses|missed|missing|lose|loses|lost|skip|skips|skipped)\b[^.?!]{0,30}'
+         r'\b(?:sessions?|evenings?|weeks?|class(?:es)?|slots?|study|lessons?|days?|nights?)\b',
+         r'\b(?:fall|falls|falling|fell|slip|slips|slipping|get|getting|left|leaves?|be|end up)\b'
+         r'[^.?!]{0,12}\bbehind\b',
+         r'\bcatch\w* up\b',
+         r'\b(?:interrupt\w*|takes? over|breaks? up|crunch\w*)\b',
+         r'\b(?:divide|divided|split|splitting|balance)\b[^.?!]{0,30}\b(?:week|weeks|time|evenings?'
+         r'|days?)\b',
+         r"\b(?:weekly|week'?s?) split\b",
+         r'\brealistic\b[^.?!]{0,15}\b(?:study |working )?(?:week|workload|schedule|plan)\b'),
+        (_FIRST_PERSON, r'\b(?:research|supervision|kids|reporting|crunch|quarter.end|interviews?)\b'),
+        _ASKS),
+    # The value worry: she has tried this or can already get it, and doubts it would be different
+    # or would help her progress.
+    'F3-PRIMARY': (
+        (r"\b(?:i'?ve|i have|i|i'?d)\b[^.?!]{0,15}\b(?:tried|done|taken|studied|started|quit|stopped"
+         r"|watched|used)\b[^.?!]{0,40}\b(?:before|already|on my own|myself|online|courses?"
+         r"|videos?)\b",
+         r'\b(?:i|i\'?ve|i can)\b[^.?!]{0,10}\b(?:already )?(?:find|get|watch|access)\b[^.?!]{0,25}'
+         r'\b(?:online|free|youtube|videos?|lessons?|courses?)\b',
+         r'\b(?:beyond|past|more than|instead of repeating|not just)\b[^.?!]{0,20}\b(?:the )?basics\b',
+         r'\b(?:apply|applying|use|using|translate)\b[^.?!]{0,30}\b(?:what i (?:study|learn|know)'
+         r'|my (?:research|skills|knowledge))\b',
+         r'\b(?:help|make)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:progress|keep going|stick with)\b'),
+        (r'\b(?:different|differently|help|work for me|progress|beyond|apply|use)\b',),
+        _WORRY),
+    # Her personal test: what she would do when stuck again, or how she would practise and
+    # progress beyond what she already has.
+    'F3-PUSH': (
+        (r"\b(?:get|getting|got|am|i'?m|feel)\b[^.?!]{0,10}\bstuck\b",
+         r'\b(?:practi[cs]e|practi[cs]ing)\b[^.?!]{0,40}\b(?:putting|together|apply|applying'
+         r'|interview|case|translat\w*|ml)\b',
+         r'\b(?:translat\w*|connect\w*)\b[^.?!]{0,30}\b(?:research|knowledge|background|skills)\b',
+         r'\b(?:advanced|depth)\b[^.?!]{0,30}\b(?:progression|beyond|missing|build)\b',
+         r'\b(?:progression|beyond)\b[^.?!]{0,30}\b(?:advanced|basics|sql|python|already use)\b',
+         r'\b(?:differ|different|differently)\b[^.?!]{0,40}\b(?:videos?|before|already|last time'
+         r'|watched)\b',
+         r'\b(?:stop|keep)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:getting stuck|stuck|going)\b',
+         r'\bkeep (?:going|making progress)\b'),
+        (_FIRST_PERSON,),
+        _ASKS),
+    # The price question: the fee, or how the total or the payments would work, asked by her.
+    'F1-ANCHOR': (
+        (r'\b(?:fee|fees|cost|costs|price|total|payments?|instal\w*|emi|upfront|monthly|amount'
+         r'|budget)\b',
+         r'\bhow much\b[^.?!]{0,20}\b(?:is it|does it|would it|is the|for the|for this|each month'
+         r'|a month|per month)\b',
+         r'\b(?:a|each|per) month\b'),
+        (r'\b(?:what|how|could|would|is|are|can|does|do)\b[^?]{0,80}\?',)),
+    # The $7,000 check: the figure, and whether it is real or can be confirmed.
+    'F1-COUNTER': (
+        (r'\bseven thousand\b', r'\b7,?000\b'),
+        (r'\b(?:option|available|real|true|confirm\w*|actually|in writing|genuine|valid)\b',),
+        _WORRY),
+    # The readiness worry: she hesitates (not sure, still thinking, needs time) about starting.
+    'F4-PRIMARY': (
+        (r"\b(?:i'?m|i am)\b[^.?!]{0,20}\b(?:not sure|unsure|still thinking|thinking about|wondering"
+         r"|hesitant|torn)\b[^.?!]{0,40}\b(?:ready|whether|if|join\w*|start\w*|take|commit\w*"
+         r"|decid\w*)\b",
+         r"\b(?:i|i'?d|i'?ll|i may|i might|i want)\b[^.?!]{0,15}\b(?:need|want|have|like)\b"
+         r"[^.?!]{0,15}\b(?:time|to think|to decide|to talk|to discuss|to sleep on)\b",
+         r"\b(?:am i|i'?m not|i am not|not sure i'?m)\b[^.?!]{0,15}\bready\b"),
+        (r'\b(?:ready|decid\w*|decision|commit\w*|take (?:this|it) on|start\w*|join\w*|go ahead'
+         r'|next step|transition)\b',)),
+    # Her personal test: what she would take to the person she decides with (or to her own
+    # deadline) as the next step.
+    'F4-PUSH': (
+        (r'\b(?:husband|wife|partner|father|mother|parents?|family|spouse)\b',
+         r'\b(?:for us|between us|together)\b',
+         r'\b(?:funding ends|renewal|opening|deadline)\b'),
+        (r'\b(?:next step|plan|summary|take to|discuss|talk\w* (?:it )?(?:over|through)|run it by'
+         r'|agree)\b',),
+        _ASKS),
 }
 STAGED_FOLLOWUP_MOVE = {'time': 'F2-PUSH', 'value': 'F3-PUSH', 'funding': 'F1-ANCHOR',
                         'decision': 'F4-PUSH'}
@@ -483,11 +559,16 @@ _MARKER_STOPWORDS = frozenset(
 
 def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
     """S12: one any-of marker group from an authored answer's own content words (five letters
-    or more), so her generated version of it is proven by saying something of its substance."""
+    or more), so her generated version of it is proven by saying something of its substance.
+    S12 review: two DIFFERENT content words of it must be heard (one when it has only one); a
+    single shared word such as "study" or "evenings" is not the sentence."""
     import re
-    words = dict.fromkeys(w for w in re.findall(r"[a-z]+", text.lower())
-                          if len(w) >= 5 and w not in _MARKER_STOPWORDS)
-    return ((r'\b(?:' + '|'.join(words) + r')\b',),) if words else ()
+    from itertools import combinations
+    words = list(dict.fromkeys(w for w in re.findall(r"[a-z]+", text.lower())
+                               if len(w) >= 5 and w not in _MARKER_STOPWORDS))
+    if len(words) < 2:
+        return ((r'\b(?:' + '|'.join(words) + r')\b',),) if words else ()
+    return (tuple(rf'(?=[\s\S]*\b{a}\b)[\s\S]*\b{b}\b' for a, b in combinations(words, 2)),)
 
 
 def staged_sentence_markers(text: str) -> tuple[tuple[str, ...], ...]:
