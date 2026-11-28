@@ -12,10 +12,15 @@ import { createFakeRecall, FAKE_RECALL_API_KEY } from './recall-fake.js';
 import { fixtureId, MEET_URL } from './r1-meet-harness.js';
 import type { R1MeetPublicConfig } from '../../lib/r1/meet/config.js';
 import { mintR1MeetGridToken } from '../../lib/r1/meet/public/tokens.js';
+import { r1MeetManageTokenDigest } from '../../lib/r1/meet/public/manage-token.js';
+import { createR1MeetStore } from '../../lib/r1/meet/runtime-store.js';
+import type { RecallTransportRequest, RecallTransportResponse } from '../../integrations/recall/client.js';
 
 /** A one-shot failure/late-answer seam around the existing Google fake, never a live transport. */
 export type PublicWorldGoogleScript = Error | ((request: GoogleTransportRequest,
   next: () => Promise<GoogleTransportResponse>) => Promise<GoogleTransportResponse>);
+export type PublicWorldRecallScript = Error | ((request: RecallTransportRequest,
+  next: () => Promise<RecallTransportResponse>) => Promise<RecallTransportResponse>);
 
 export function createR1MeetPublicBookingWorld() {
   let epoch = Date.parse('2030-01-01T03:00:00.000Z');
@@ -131,8 +136,12 @@ export function createR1MeetPublicBookingWorld() {
     clientId: FAKE_GOOGLE_CLIENT_ID, clientSecret: FAKE_GOOGLE_CLIENT_SECRET, refreshToken: FAKE_GOOGLE_REFRESH_TOKEN }, meetMode: 'calendar', now,
     transport: googleTransport });
   const recallFake = createFakeRecall({ now: () => new Date(epoch) });
+  const recallScripts = new Map<string, PublicWorldRecallScript[]>();
   const recall = createRecallClient({ apiKey: FAKE_RECALL_API_KEY, transport: async (req) => {
-    timeline.push(`recall:${req.method}`); return recallFake.transport(req);
+    timeline.push(`recall:${req.method}`);
+    const script = recallScripts.get(req.method)?.shift();
+    if (script instanceof Error) throw script;
+    return script === undefined ? recallFake.transport(req) : script(req, () => recallFake.transport(req));
   } });
   const ashbyCalls: { operation: string; body: Record<string, unknown> }[] = [];
   const applications = new Map<string, unknown>([[applicationId, { id: applicationId, status: 'Active', candidate: { id: personId }, job: { id: 'world-job' } }]]);
@@ -155,6 +164,27 @@ export function createR1MeetPublicBookingWorld() {
       return { status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ success: true, results: result, moreDataAvailable: false }) };
     } });
   const queue: unknown[] = [];
+  const queueScripts: (Error | (() => Promise<void>))[] = [];
+  const runtime = createR1MeetStore(client);
+  const seedManaged = async (withBot = false) => {
+    const input = createInput();
+    const result = await store.create(input);
+    if (result.status !== 'booked') throw new Error('world_seed_failed');
+    const token = Buffer.alloc(32, 17).toString('base64url');
+    const digest = r1MeetManageTokenDigest(token, source)!;
+    await calendar.setManageDigest({ bookingId: input.bookingId, digest, nowIso: new Date(epoch).toISOString() });
+    let botId: string | null = null;
+    if (withBot) {
+      const bot = await recall.createBot({ meeting_url: input.meetUrl, join_at: new Date(Date.parse(input.startAt) - 120000).toISOString() },
+        { idempotencyKey: `world-manage-${input.bookingId}` });
+      botId = bot.id;
+      await runtime.setBot({ bookingId: input.bookingId, action: 'attach', expectedVersion: result.version,
+        expectedKeyAttempt: result.key_attempt, recallBotId: botId, nowIso: new Date(epoch).toISOString() });
+    }
+    const row = db.booking(input.bookingId)!;
+    db.calls.length = 0; timeline.length = 0; recallFake.calls.length = 0;
+    return { input, row, token, digest, botId };
+  };
   const publicConfig: Extract<R1MeetPublicConfig, { status: 'on' }> = {
     status: 'on', google: { authMode: 'oauth_refresh', dexEmail: 'lexy@world.example.invalid',
       clientId: FAKE_GOOGLE_CLIENT_ID, clientSecret: FAKE_GOOGLE_CLIENT_SECRET, refreshToken: FAKE_GOOGLE_REFRESH_TOKEN },
@@ -171,14 +201,22 @@ export function createR1MeetPublicBookingWorld() {
   return {
     now, monotonicNow, advance, sleep, sleeps, source, timeline, db, client, store, calendar, log, logs, audits,
     google, googleFake, googleTransport, recall, recallFake, ashby, ashbyCalls, applications, people, template, typed, onFile,
-    candidateId, applicationId, personId, mappingId, staffId, createInput, stages, publicConfig, bookBody,
+    candidateId, applicationId, personId, mappingId, staffId, createInput, stages, publicConfig, bookBody, runtime, seedManaged,
     scriptRpc(name: string, ...answers: RpcScript[]) { scripts.set(name, answers); },
     scriptAshby(operation: string, ...results: unknown[]) { ashbyScripts.set(operation, results); },
     scriptGoogle(method: GoogleTransportRequest['method'], path: string, ...answers: PublicWorldGoogleScript[]) {
       googleScripts.set(`${method}:${path}`, answers);
     },
+    scriptRecall(method: string, ...answers: PublicWorldRecallScript[]) { recallScripts.set(method, answers); },
+    scriptQueue(...answers: (Error | (() => Promise<void>))[]) { queueScripts.push(...answers); },
     audit: async (entry: unknown) => { audits.push(structuredClone(entry)); }, queue,
-    enqueue: async (spec: Parameters<typeof db.enqueue>[0]) => { timeline.push('queue:enqueue'); queue.push(structuredClone(spec)); db.enqueue(spec); },
+    enqueue: async (spec: Parameters<typeof db.enqueue>[0]) => {
+      timeline.push('queue:enqueue'); queue.push(structuredClone(spec));
+      const script = queueScripts.shift();
+      if (script instanceof Error) throw script;
+      if (script) await script();
+      db.enqueue(spec);
+    },
     /** Explicit lifetime: each test restores the tripwire in finally/afterEach. */
     installNetworkTripwire() {
       const previous = globalThis.fetch;

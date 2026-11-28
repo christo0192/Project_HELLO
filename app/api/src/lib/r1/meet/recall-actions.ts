@@ -276,9 +276,9 @@ export async function releaseRecallBot(
       return 'deleted';
     } catch (error) {
       if (isCategory(error, 'not_found')) return 'gone';
-      // 405: Recall dispatched it in the meantime (the last 10 minutes before join_at). It has not
-      // joined, so leaving costs nothing; holding it would let it join the old slot.
+      // 405: Recall dispatched it after our GET. A public move must never interrupt that call.
       if (!isCategory(error, 'not_allowed')) throw error;
+      if (mode === 'undispatched_only') return 'dispatched';
     }
     return leave(recall, botId);
   }
