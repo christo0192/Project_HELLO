@@ -12318,6 +12318,9 @@ def phone_interrupted_answer_supported(question: Any, text: Any) -> bool:
     objective = question if isinstance(question, str) else ""
     if not clean:
         return False
+    if phone_repeat_presence_repair_enabled() and phone_repeat_presence_kind(clean) is not None:
+        # M036 S06: a repeat / presence control is never answer evidence.
+        return False
     kind = "compensation" if phone_is_compensation_objective(objective) else None
     dims = phone_turn_dimensions(objective, kind, clean)
     if dims["answer_evidence"]:
@@ -16286,6 +16289,199 @@ def candidate_turn_route(text: Any) -> str | None:
         return "candidate_question"
     if clean.endswith("?") and _QUESTION_OPEN_RE.search(clean):
         return "candidate_question"
+    return None
+
+
+# ── M036 S06: candidate-requested repeat / presence repair (dark) ─────
+#
+# One immutable clarification decision per candidate exchange. The arbiter
+# below is the single place the clarification priority lives; S07 (narrow
+# essential repair) and S13 (missing-slot follow-up) register their inputs
+# here instead of running their own loops. Pure and deterministic.
+
+#: Highest priority first. Ranks 4 and 5 are reserved for S07 and S13.
+PHONE_CLARIFICATION_PRIORITY = (
+    "protected_stop",
+    "protected_callback_identity_conflict",
+    "continuation_ownership",
+    "explicit_repeat_presence",
+    "narrow_essential_repair",
+    "missing_slot_followup",
+    "ordinary_advance",
+)
+PHONE_CLARIFY_DEFER_PROTECTED = "defer_protected"
+PHONE_CLARIFY_DEFER_CONTINUATION = "defer_continuation"
+PHONE_CLARIFY_REPEAT_HOLD = "repeat_hold"
+PHONE_CLARIFY_REPEAT_EXHAUSTED = "repeat_exhausted"
+PHONE_CLARIFY_ADVANCE = "advance"
+
+#: The fixed lead spoken before the SAME owed question.
+PHONE_REPEAT_PRESENCE_LEADS = {
+    "repeat": "Of course.",
+    "presence": "Yes, I can hear you.",
+    "line": "Of course.",
+}
+
+
+@dataclass(frozen=True)
+class PhoneClarificationDecision:
+    """Immutable clarification result for one exchange revision.
+
+    Routing records it; hold/advance, reply authorization, fallback and the
+    background commit consume this exact object and never recompute it from a
+    counter that may have moved since.
+    """
+
+    exchange_id: int
+    revision: int
+    question_key: str | None
+    predicate: str
+    action: str
+    priority: str
+    reask_index: int = 0
+
+
+def phone_repeat_presence_repair_enabled() -> bool:
+    """S06 is phone-only and dark unless both literal switches are ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_clarification_decision(
+    *, exchange_id: int, revision: int, question_key: str | None,
+    protected: str | None = None, continuation_owned: bool = False,
+    repeat_kind: str | None = None, repeat_budget_available: bool = False,
+    reask_index: int = 0,
+) -> PhoneClarificationDecision:
+    """The single clarification arbiter (priority order above)."""
+    def _decide(predicate: str, action: str, priority: str) -> PhoneClarificationDecision:
+        return PhoneClarificationDecision(
+            int(exchange_id), int(revision), question_key, predicate, action,
+            priority, int(reask_index),
+        )
+
+    if protected in {"withdrawal", "stop", "end_call"}:
+        return _decide(protected, PHONE_CLARIFY_DEFER_PROTECTED, PHONE_CLARIFICATION_PRIORITY[0])
+    if protected:
+        return _decide(protected, PHONE_CLARIFY_DEFER_PROTECTED, PHONE_CLARIFICATION_PRIORITY[1])
+    if continuation_owned:
+        return _decide("continuation", PHONE_CLARIFY_DEFER_CONTINUATION, PHONE_CLARIFICATION_PRIORITY[2])
+    if repeat_kind in PHONE_REPEAT_PRESENCE_LEADS:
+        return _decide(
+            repeat_kind,
+            PHONE_CLARIFY_REPEAT_HOLD if repeat_budget_available else PHONE_CLARIFY_REPEAT_EXHAUSTED,
+            PHONE_CLARIFICATION_PRIORITY[3],
+        )
+    return _decide("none", PHONE_CLARIFY_ADVANCE, PHONE_CLARIFICATION_PRIORITY[6])
+
+
+def phone_repeat_presence_reply(kind: str, spoken_question: str) -> str:
+    """The fixed lead plus the same owed question, verbatim."""
+    lead = PHONE_REPEAT_PRESENCE_LEADS.get(kind, PHONE_REPEAT_PRESENCE_LEADS["repeat"])
+    return (lead + " " + str(spoken_question or "").strip()).strip()
+
+
+_REPEAT_FILLER = (
+    r"(?:i'?m sorry|im sorry|sorry|excuse me|okay|ok|yeah|yes|ya|haan|ji|um+|uh+|"
+    r"h+m+|ah|oh|actually|so|madam|ma'?am|maam|mam|sir|please|kindly|just)"
+)
+_REPEAT_OBJECT = (
+    r"(?: it| that| this| the question| your question| that question|"
+    r" the last question| the previous question| what you said| what you asked)?"
+)
+_REPEAT_AGAIN = r"(?: again| once again| once more| one more time)?"
+_REPEAT_PRESENCE_PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kind, re.compile(r"(?:" + pattern + r")(?: |$)"))
+    for kind, pattern in (
+        ("presence", r"(?:hello|hi|hey|hallo|helo|hullo)"),
+        ("presence", r"(?:are|r) (?:you|u) (?:still )?there"),
+        ("presence", r"(?:you|u) there"),
+        ("presence", r"(?:can|could|do) (?:you|u) (?:still )?hear me(?: now)?(?: properly| clearly)?"),
+        ("presence", r"am i (?:audible|clear)(?: now)?"),
+        ("presence", r"(?:is|was) (?:it|my voice|i) (?:audible|clear)"),
+        ("presence", r"is the line (?:working|clear)"),
+        ("line", r"(?:your |the )?(?:voice|sound|audio|line|network|call|connection) "
+                 r"(?:is |was )?(?:breaking|cutting|lagging|choppy|unclear|not clear|"
+                 r"not audible|very low|too low|low|disturbed|disturbing|echoing)"
+                 r"(?: up| off| out| a lot| a bit)?"),
+        ("line", r"(?:you are|you're|youre|u r) (?:breaking|cutting|lagging|not audible|"
+                 r"not clear|unclear)(?: up| off| out)?"),
+        ("line", r"(?:i )?(?:can'?t|cannot|can not|couldn'?t|could not) (?:hear|listen to)"
+                 r"(?: you| anything| that| it)?(?: properly| clearly| well)?"),
+        ("line", r"(?:there is |there'?s )?(?:some )?(?:network|line|connection) "
+                 r"(?:issues?|problems?|disturbance)"),
+        ("line", r"(?:it'?s|it is|you are|you're) not (?:clear|audible)"),
+        ("line", r"not audible"),
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?repeat"
+                   + _REPEAT_OBJECT + _REPEAT_AGAIN),
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?(?:say|ask)"
+                   r"(?: it| that| this| the question)? (?:again|once again|once more|one more time)"),
+        ("repeat", r"repeat" + _REPEAT_OBJECT + _REPEAT_AGAIN),
+        ("repeat", r"(?:say|ask) (?:it|that|this|the question) (?:again|once again|once more|one more time)"),
+        ("repeat", r"(?:say|ask) again"),
+        ("repeat", r"come again"),
+        ("repeat", r"(?:i )?(?:did not|didn'?t|couldn'?t|could not|can'?t|cannot|was not able to|"
+                   r"wasn'?t able to) (?:get|catch|hear|understand|follow)"
+                   r"(?: you| that| it| this| the question| your question| what you said)?"
+                   r"(?: properly| clearly| fully| correctly)?"),
+        ("repeat", r"i (?:missed|lost) (?:that|it|the question|you|what you said)"),
+        ("repeat", r"(?:i )?beg your pardon"),
+        ("repeat", r"pardon(?: me)?"),
+        ("repeat", r"what (?:was|is) (?:the|your|that) question"),
+        ("repeat", r"what did (?:you|u) (?:just )?(?:say|ask)"),
+        ("repeat", r"(?:one more time|once more|once again)"),
+        ("repeat", r"(?:phir se|dobara)(?: bolo| boliye| bataiye| batao| puchiye)?"),
+        ("repeat", r"(?:what|huh)"),
+        ("filler", _REPEAT_FILLER),
+    )
+)
+#: A control is short by construction; anything longer is candidate speech.
+_REPEAT_PRESENCE_MAX_WORDS = 16
+#: Answer-bearing tokens. They may lead an explicit repeat or line phrase
+#: ("Okay sorry, could you repeat it?"), but a greeting mixed with one
+#: ("Hello, yes", "Haan hello") may be a real answer to a yes/no question, so
+#: a presence-only match containing any of them keeps baseline routing.
+_REPEAT_PRESENCE_ANSWER_TOKENS = frozenset({
+    "yes", "yeah", "yep", "ya", "haan", "ji", "sure", "ok", "okay", "no",
+})
+
+
+def phone_repeat_presence_kind(text: Any) -> str | None:
+    """Classify a SHORT, DIRECT repeat / line-quality / presence-only turn.
+
+    Returns ``"repeat"``, ``"line"``, ``"presence"`` or ``None``. Punctuation
+    and case are ignored ("Hello", "Hello?", "hello." are the same turn). The
+    whole turn must be made of recognised control phrases and fillers: any
+    other word (an answer, a number, "I handled ninety calls", a quoted sales
+    line, "Can I repeat again?") returns ``None`` and keeps baseline routing.
+    Pure; never reads the environment.
+    """
+    if not isinstance(text, str):
+        return None
+    tokens = re.findall(r"[a-z0-9']+", text.casefold().replace("’", "'"))
+    if not tokens or len(tokens) > _REPEAT_PRESENCE_MAX_WORDS:
+        return None
+    if any(ch.isdigit() for token in tokens for ch in token):
+        return None
+    rest = " ".join(tokens)
+    kinds: set[str] = set()
+    while rest:
+        for kind, pattern in _REPEAT_PRESENCE_PHRASES:
+            match = pattern.match(rest)
+            if match is not None and match.end() > 0:
+                if kind != "filler":
+                    kinds.add(kind)
+                rest = rest[match.end():].lstrip()
+                break
+        else:
+            return None
+    if "line" in kinds:
+        return "line"
+    if "repeat" in kinds:
+        return "repeat"
+    if "presence" in kinds and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens):
+        return "presence"
     return None
 
 

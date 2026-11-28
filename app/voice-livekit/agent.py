@@ -2943,6 +2943,24 @@ _PRESENCE_ONLY_WORDS = frozenset({
     "well", "and", "thanks", "thank", "please",
 })
 
+#: M036 S06 (PHONE_REPEAT_PRESENCE_REPAIR only): a candidate-requested repeat
+#: or presence check gets a short fixed lead plus the SAME owed question.
+PHONE_REPEAT_PRESENCE_INSTRUCTION = (
+    "The candidate asked you to repeat the question or checked that you are "
+    "there; they have not answered it yet. Say this, in these words, and "
+    "nothing else, then wait. Do not thank them, do not react as if they "
+    "answered, do not ask them to repeat anything, and do not add another "
+    "question:\n"
+)
+PHONE_REPEAT_PRESENCE_CONTROL = (
+    "Say the short lead, then ask the authorized question once, unchanged, and "
+    "wait. Do not advance, do not close and do not ask the candidate to repeat."
+)
+#: M036 S06: bound on waiting for the previous exchange's in-flight commit
+#: before answering a repeat / presence check. Kept well under the inherited
+#: overlap wait: on timeout the key owed after that exchange is asked.
+PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC = 1.0
+
 _CUT_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 
 
@@ -7244,6 +7262,15 @@ async def _run_native_phone_screening(
             return "no_continuation_target"
         return None
 
+    # M036 S06: candidate-requested repeat / presence repair (dark). Read
+    # once per call. The latest immutable clarification decision, the
+    # decisions the background commit consumed (test seam), and the
+    # exchanges that already spent their repeat allowance (idempotent).
+    repeat_presence_repair = phone.phone_repeat_presence_repair_enabled()
+    clarification_decision: list[Any] = [None]
+    clarification_consumed: list[Any] = []
+    repeat_counted_exchanges: set[int] = set()
+
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
         return min(2, cap) if interrupted_credit_guard else cap
@@ -8750,6 +8777,9 @@ async def _run_native_phone_screening(
         to an answer. Same dedupe and cap as the split-final coalescer.
         """
         fragment = str(text or "").strip()
+        if repeat_presence_repair and phone.phone_repeat_presence_kind(fragment) is not None:
+            # M036 S06: a repeat / presence control is never part of an answer.
+            return "not_merged_filler"
         if not fragment or not (
             phone.phone_turn_is_substantive_declarative(fragment)
             or len(fragment.split()) >= 6
@@ -9011,6 +9041,211 @@ async def _run_native_phone_screening(
             "unknown_event", error_type="phone_turn_overlap",
             error_category=category, schema="overlap_reask",
         )
+        return True
+
+    def _author_repeat_presence(turn_ctx: Any, question: Any, kind: str) -> None:
+        """M036 S06: the fixed lead plus the SAME owed question, verbatim."""
+        line = phone.phone_repeat_presence_reply(kind, question.spoken_text)
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(
+            line, objective=question.spoken_text,
+            fallback_without_prefix=question.spoken_text,
+        )
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_REPEAT_PRESENCE_CONTROL,
+        )
+        if turn_ctx is not None:
+            add_turn_instruction(turn_ctx, PHONE_REPEAT_PRESENCE_INSTRUCTION + line)
+
+    def _repeat_presence_protected() -> str | None:
+        """M036 S06: the protected machinery that outranks a repeat, if any."""
+        if withdrawal["pending"] or candidate_end_requested.is_set():
+            return "withdrawal"
+        if pending_terminal_reason.get("value") is not None or finished.is_set():
+            return "stop"
+        if callback_flow["state"] is not None:
+            return "callback"
+        if (
+            conflict_reply_pending["value"] or owed_name_confirm["value"]
+            or name_confirm_awaiting_reply.get("key") is not None
+            or unsettled_reached_answer["key"] is not None
+        ):
+            return "identity_conflict"
+        return None
+
+    async def _repeat_presence_fragment(text: str, message: Any) -> None:
+        """M036 S06: another control final while the held repeat line is still
+        pre-audio is the same logical turn: keep that line, no second count,
+        no second ask, no commit (StopResponse). Otherwise return."""
+        prior = clarification_decision[0]
+        if not (
+            exchange_state["revision"] > 1
+            and _repeat_presence_protected() is None
+            and isinstance(prior, phone.PhoneClarificationDecision)
+            and prior.action == phone.PHONE_CLARIFY_REPEAT_HOLD
+            and prior.exchange_id == exchange_state["id"]
+        ):
+            return
+        held = next((q for q in state.questions if q.key == prior.question_key), None)
+        if held is None:
+            return
+        _uncount_continuation_fragment()
+        # The hook top cleared the in-flight line's snapshot/authorization.
+        _author_repeat_presence(None, held, prior.predicate)
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category="repeat_fragment_kept",
+        )
+        try:
+            await on_reply_expected(rearm_only=True)
+        except Exception:  # noqa: BLE001
+            _log.warn(
+                "unknown_event", error_type="phone_speech_lifecycle",
+                error_category="coalesce_rearm_failed",
+            )
+        persist_candidate_text(
+            text, _turn_anchor_ms(message) if message is not None else None,
+        )
+        _stop_turn("split_final_coalesced")
+
+    async def _repeat_presence_await_owner(owner: dict[str, Any]) -> bool:
+        """M036 S06: shorter bounded wait for `owner`'s in-flight commit.
+
+        Same settle rule as `_await_exchange_commit`, capped at
+        PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC so a slow commit never adds more
+        than about a second of silence before the lead. The wait is logged
+        (numeric `duration_sec` only) so the bundle battery can measure it.
+        """
+        expected = owner.get("expected_index")
+        started = _monotonic()
+        deadline = started + PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC
+        settled = False
+        waited = False
+        while True:
+            inflight = [t for t in commit_tasks if not t.done()]
+            if not inflight or (isinstance(expected, int) and cursor > expected):
+                settled = True
+                break
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                break
+            waited = True
+            await asyncio.wait(inflight, timeout=min(0.05, remaining))
+        if not waited:
+            return settled
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category="repeat_owner_wait",
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+        return settled
+
+    async def _repeat_presence_turn(
+        turn_ctx: Any, text: str, kind: str, *, owned_elsewhere: bool,
+        debit: bool = True,
+    ) -> bool:
+        """M036 S06: hold a candidate-requested repeat / presence check.
+
+        True: the SAME owed question was authored with a short fixed lead
+        (the hook returns; nothing reaches pending.update or a commit).
+        False: the inherited path handles the turn unchanged. Budgets are the
+        existing ones only: the answer re-ask count (cap 2) under the combined
+        per-key cap (3); one count per logical exchange. `debit=False` (a
+        routed request, which the baseline already re-asks uncounted) keeps
+        its existing separate limit: no answer budget is spent.
+        """
+        protected = _repeat_presence_protected()
+        if protected is not None or owned_elsewhere:
+            clarification_decision[0] = phone.phone_clarification_decision(
+                exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+                question_key=None, protected=protected,
+                continuation_owned=owned_elsewhere, repeat_kind=kind,
+            )
+            return False
+        # Ownership: the question owed is the one the latest line asked. A
+        # commit still in flight leaves the cursor on the answered key.
+        owner = _advance_reply_target()
+        if (
+            owner is None and isinstance(active_exchange, dict)
+            and active_exchange.get("expected_index") == cursor
+        ):
+            owner = active_exchange
+        settled = True
+        if (
+            owner is not None and isinstance(owner.get("expected_index"), int)
+            and cursor <= owner["expected_index"]
+        ):
+            settled = await _repeat_presence_await_owner(owner)
+        owed = (
+            state.question_at(cursor) if settled or owner is None
+            else _owed_question_after(owner)
+        )
+        if not settled:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="repeat_owner_unsettled",
+            )
+        if owed is None:
+            return False
+        exchange_id = exchange_state["id"]
+        counted = exchange_id in repeat_counted_exchanges
+        seen = answer_reask_counts.get(owed.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(owed.key, 0)
+            + interrupted_reask_counts.get(owed.key, 0)
+        )
+        if not debit:
+            counted = True
+        budget = counted or (seen < _answer_reask_cap() and holds < combined_reask_cap)
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange_state["revision"],
+            question_key=owed.key, repeat_kind=kind, repeat_budget_available=budget,
+            reask_index=seen if counted or not budget else seen + 1,
+        )
+        clarification_decision[0] = decision
+        if decision.action != phone.PHONE_CLARIFY_REPEAT_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="repeat_exhausted", turn_index=seen,
+            )
+            return False
+        if not counted:
+            answer_reask_counts[owed.key] = seen + 1
+            repeat_counted_exchanges.add(exchange_id)
+        prior_turn_interrupted["value"] = False
+        _author_repeat_presence(turn_ctx, owed, kind)
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category=kind + "_hold", turn_index=decision.reask_index,
+        )
+        return True
+
+    def _consume_clarification_decision(boundary: dict[str, Any]) -> bool:
+        """M036 S06: the commit consumes the routing decision, never recomputes.
+
+        False only for a held repeat (it must never become an answer). A
+        decision for another exchange/revision/key is logged; the commit then
+        proceeds exactly as baseline, so no answer is ever dropped here.
+        """
+        decision = boundary.get("clarification_decision")
+        if not isinstance(decision, phone.PhoneClarificationDecision):
+            return True
+        clarification_consumed.append(decision)
+        if decision.action == phone.PHONE_CLARIFY_REPEAT_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="repeat_hold_commit_skipped",
+            )
+            return False
+        if (
+            decision.exchange_id != boundary.get("exchange_id")
+            or decision.revision != boundary.get("input_revision")
+            or decision.question_key != getattr(boundary.get("question"), "key", None)
+        ):
+            _log.warn(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="foreign_clarification_decision",
+            )
         return True
 
     async def on_native_turn(
@@ -9384,6 +9619,8 @@ async def _run_native_phone_screening(
             _window_note("callback_route_overruled")
             route = None
         substance = phone.phone_turn_substance(text) if patience_on else None
+        # M036 S06: one punctuation-independent control read per turn (dark).
+        s06_kind = phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
         qna_ack = (
             closing.state is ClosingState.CANDIDATE_QNA
             and qna_answer_delivery["delivered"] and not prior_interrupted
@@ -9754,6 +9991,9 @@ async def _run_native_phone_screening(
         # bot stays silent and the fragment stays in context) rather than being
         # answered with a re-ask, which is the pre-X10 behaviour that made the
         # bot respond to thinking-out-loud on the stt-endpointing path.
+        if s06_kind is not None:
+            # M036 S06: a control final during the held repeat line (dark).
+            await _repeat_presence_fragment(text, message)
         if route is not None:
             if route == "hesitation":
                 # Same interrupted-turn carve-out as the gate above: a filler
@@ -9808,6 +10048,21 @@ async def _run_native_phone_screening(
             if conflict_reply_pending["value"]:
                 if _consume_conflict_reply(turn_ctx, text):
                     return
+            # M036 S06: a routed repeat / presence check gets the fixed lead
+            # and the SAME owed question under the existing budgets (dark).
+            if (
+                s06_kind is not None and not identity_response
+                and route in {"connectivity_check", "candidate_question"}
+                and await _repeat_presence_turn(
+                    turn_ctx, text, s06_kind,
+                    owned_elsewhere=bool(
+                        exchange_state["revision"] > 1 or prior_interrupted
+                        or _native_turn_predates_question(message, latest_assistant_anchor[0])
+                    ),
+                    debit=False,
+                )
+            ):
+                return
             setattr(agent, "_turn_policy", "clarification")
             # D-fix (2026-09-05): read-and-clear the drop flag UNCONDITIONALLY so a
             # drop that coincided with `question is None` (plan exhausted / wind-
@@ -10510,6 +10765,9 @@ async def _run_native_phone_screening(
                     and not interrupted_dims["candidate_question"]
                     and phone.phone_turn_is_substantive_declarative(text)
                 )
+                if s06_kind is not None:
+                    # M036 S06: a repeat / presence control is never an answer.
+                    answer_present = False
                 interrupted_seen = interrupted_reask_counts.get(question.key, 0)
                 if answer_present or interrupted_seen >= INTERRUPTED_REASK_CAP:
                     # (b) real answer on this turn, or (c) the one interrupted
@@ -10711,6 +10969,13 @@ async def _run_native_phone_screening(
             else None
         )
         turn_dims = phone.phone_turn_dimensions(question.text, question_kind, text)
+        # M036 S06: an unrouted repeat / presence check ("Hello", "Repeat the
+        # question again") is held before any repair gate or pending.update.
+        if (
+            s06_kind is not None and guarded_decision is None and not identity_response
+            and await _repeat_presence_turn(turn_ctx, text, s06_kind, owned_elsewhere=False)
+        ):
+            return
         # Finding B: True when the delivery gate's bounded re-asks for a
         # MANDATORY ask were exhausted THIS turn and the plan advances anyway
         # — the durable disposition records `skipped_bounded`, the explicit
@@ -11258,6 +11523,26 @@ async def _run_native_phone_screening(
             pending["name_check_staged"] = bool(
                 judge_instruction is not None and judge_is_name_confirm
             )
+        if repeat_presence_repair:
+            # M036 S06: the commit consumes this exact routing decision.
+            routed_decision = clarification_decision[0]
+            if not (
+                isinstance(routed_decision, phone.PhoneClarificationDecision)
+                and routed_decision.exchange_id == exchange_state["id"]
+                and routed_decision.revision == exchange_state["revision"]
+                and routed_decision.question_key == question.key
+            ):
+                routed_decision = phone.phone_clarification_decision(
+                    exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+                    question_key=question.key,
+                )
+                clarification_decision[0] = routed_decision
+            pending["clarification_decision"] = routed_decision
+            if routed_decision.action == phone.PHONE_CLARIFY_REPEAT_EXHAUSTED:
+                # The bounded advance of a spent repeat request is recorded
+                # honestly as unanswered, never as an answer to the key.
+                pending["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
+                pending["answer_evidence"] = False
         last_advance["text"] = None
         latest_candidate_anchor[0] = None
         setattr(agent, "_turn_policy", "substantive")
@@ -11731,6 +12016,8 @@ async def _run_native_phone_screening(
                     answer_disposition=phone.PHONE_ANSWER_NONANSWER,
                     answer_evidence=False, topic_relation="unrelated",
                 )
+        if repeat_presence_repair and not _consume_clarification_decision(boundary):
+            return
         # F-Q3c: `ask_delivered` is now HONEST (derived from the coverage
         # signals), so it no longer doubles as the populated-boundary marker.
         # The skip guards only an UNPOPULATED boundary (no question captured) —
@@ -12912,6 +13199,8 @@ async def _run_native_phone_screening(
     setattr(agent, "_continuation_counts", continuation_counts)
     setattr(agent, "_interrupted_credit_decision", credit_decision)
     setattr(agent, "_guard_delivered_keys", guard_delivered_keys)
+    setattr(agent, "_clarification_decision", clarification_decision)
+    setattr(agent, "_clarification_consumed", clarification_consumed)
     setattr(agent, "_ask_drift_reask_counts", ask_drift_reask_counts)
     setattr(agent, "_screening_anchor", screening_anchor)
     setattr(agent, "_qna_carry", qna_carry)

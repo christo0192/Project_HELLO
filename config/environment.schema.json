@@ -246,6 +246,7 @@
         "PHONE_WATCHDOG_SPEECH_PAUSE": { "requiredInProduction": false, "secret": false },
         "PHONE_STALE_REPLY_CANCEL": { "requiredInProduction": false, "secret": false },
         "PHONE_STREAMED_TAIL_RECOVERY": { "requiredInProduction": false, "secret": false },
+        "PHONE_REPEAT_PRESENCE_REPAIR": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
         "PHONE_SAARAS_V4": { "requiredInProduction": false, "secret": false },

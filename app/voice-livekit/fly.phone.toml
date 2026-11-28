@@ -77,6 +77,7 @@ kill_timeout = 300
   PHONE_WATCHDOG_SPEECH_PAUSE = "off"
   PHONE_STALE_REPLY_CANCEL = "off"
   PHONE_STREAMED_TAIL_RECOVERY = "off"
+  PHONE_REPEAT_PRESENCE_REPAIR = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the
