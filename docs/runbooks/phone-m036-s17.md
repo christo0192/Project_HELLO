@@ -49,12 +49,28 @@ parameters on the wire. In the bundle the seams are present, and the production 
 the new profile itself from the flags.
 
 Labelled fallbacks (each adds a warning, and any warning turns PASS into INSUFFICIENT):
-- **Windows host.** `livekit-local-inference` (Silero VAD and the turn-detector-v1-mini
-  EOU) crashes on Windows; `C:\tmp\r1v` carries a stub. On such a host the rig uses an
-  energy VAD (50 ms start, 250 ms end, the same as Silero's defaults) and VAD-silence
-  endpointing. Production's audio EOU can only wait longer than this, so latencies
-  measured on Windows are a **lower bound**. On Linux (CI, Fly) the real Silero and
-  v1-mini run, and the rig detects this.
+- **Windows host, end of turn.** `livekit-local-inference` (the native runtime behind
+  production's Silero VAD and the turn-detector-v1-mini EOU) crashes on Windows;
+  `C:\tmp\r1v` carries a stub that other sessions depend on (never un-stub it). Production
+  phone runs `PHONE_TURN_DETECTION=local` with no explicit `turn_detection`, so
+  `AgentSession` builds the default `inference.TurnDetector()`, which resolves to v1-mini
+  on a self-hosted worker. That model decides the wait after VAD end of speech: the
+  phase's min delay when it scores the turn complete, the max delay (2.0 s on screening
+  turns, 1.0 s gate, 0.5 s consent) when it scores it incomplete. The rig cannot load
+  v1-mini here and replaces it with VAD-only endpointing, which ALWAYS commits at the min
+  delay. So on Windows reply latency is a **lower bound**, and the bot replying into a
+  mid-answer pause (talk-over, cut-ins) is an **upper bound**: production waits longer
+  on exactly those turns. Production's own evidence (115 calls, per-call medians):
+  speech end to turn callback median 1.07 s, p90 2.0 s; reply latency median 2.6 s,
+  p90 3.26 s. On Linux (CI, Fly) the real v1-mini runs, and the rig detects this.
+- **Windows host, VAD.** With `livekit-plugins-silero==1.6.4` (and onnxruntime)
+  installed, the rig runs the same Silero model on onnxruntime, loading the plugin's
+  bundled `silero_vad.onnx` (a plain `silero.VAD.load()` at 16 kHz would delegate to the
+  stubbed native runtime), with production's `inference.VAD(model="silero")` defaults
+  read from the SDK (0.05 s start, 0.25 s end, 0.5 activation, 0.35 deactivation, 0.5 s
+  prefix padding). This is reported as a limitation, not a parity warning. Without the
+  plugin the rig falls back to an energy VAD with the same start/end durations and a
+  parity warning.
 - The consent answer is classified with the keyword classifier
   (`agent.classify_answer_text`) on the committed turn, not with the LLM gate judge, so
   the consent latency excludes the judge's round trip.
@@ -103,6 +119,24 @@ verdict (Select/Borderline/Reject) and audio category (reconnect / cut-heavy / g
 clean). These labels are for selection only and never reach a provider. Use
 `--scrubbed-corpus` only after you have checked the anonymised text for leftover personal
 details.
+
+A scenario SET file (a JSON list of scenario objects, `--scenarios <file>.json`) runs in
+its saved order; save one per baseline so a later arm runs the identical selection (the
+2026-11-28 baseline set is `C:\tmp\m036\rig-baseline\scenario-set.json`, built by
+`C:\tmp\m036\rig-baseline\tools\build_set.py`, with self-stated candidate names replaced
+by a pseudonym after the residual-PII review).
+
+`--eou-bound min|max` (only matters where v1-mini cannot load): `min` (default) commits
+every turn at the phase's min delay; `max` runs a constant "incomplete" turn detector
+through the SDK's own EOU path, so every turn waits the phase's max delay (on screening
+turns that is 1.75 s after the VAD end event, which matches production's
+`local_vad_end_to_turn_callback` of ~1748 ms on calls where v1-mini scored turns
+incomplete). Production lies between the two: quote turn-taking FAILs from `min` only
+after they reproduce under `max`. The bound is part of the configuration fingerprint.
+
+`--partial-budget` starts a selection whose whole reservation exceeds
+`--max-audio-minutes`: calls run in order while each still fits the cap and the rest are
+written `NOT RUN (audio budget)` for a later `--resume`. The cap is never relaxed.
 
 `--resume` skips scenarios already finished under the identical scenario and
 configuration (models, profile, source fingerprint). A different configuration refuses to
@@ -165,29 +199,44 @@ production-parity host (Linux with real Silero and v1-mini) can PASS. A heard Le
 is held as INSUFFICIENT with the diff (`legal_mismatches`), because STT error is not proof
 that the TTS dropped a word. Listen to the audio.
 
-## Measured smoke (2026-11-28, Windows host, `smoke` scenario, concurrency 1)
+## Measured with real providers (2026-11-28 night, Windows host, today arm)
 
-These figures predate the playout fix: bot audio was paced with relative 20 ms sleeps,
-which ran about 1.5x slower than real time on Windows and inserted silence into the bot
-track. Bot line lengths and call wall times below are inflated; the reply latencies
-(caller speech end to first bot audio) are not affected. Re-measure before quoting them.
+today arm = saaras:v3 + bulbul:v3 `simran`, every M036 fix off, `--verify all`, Silero on
+onnxruntime, EOU `min` bound (VAD-only endpointing). Every call is INSUFFICIENT for the
+EOU parity warning alone; the breaches below are real FAIL conditions.
 
-| | today (v3 / bulbul:v3 simran) | new (v4 / bulbul:v4-flash simran_en_conversation) |
-|---|---|---|
-| self-check | tts, stt, llm OK | tts, stt, llm OK |
-| call wall time | 54 s | 61 s |
-| reply latency (caller speech end to first bot audio) | 1.95 s, 2.19 s | 2.22 s, 2.36 s |
-| consent answer to next bot audio | 1.66 s | 1.64 s |
-| caller speech end to STT final | 0.75 s, 0.84 s | 0.77 s, 0.69 s |
-| STT final to LLM first token | 0.84 s, 1.14 s | 1.25 s, 1.48 s |
-| LLM first token to first bot audio | 0.36 s, 0.20 s | 0.20 s, 0.19 s |
-| Legal disclosure re-transcribed word-exact | yes | not checked (`--verify none`, audio budget) |
-| verdict | INSUFFICIENT (Windows VAD/EOU fallback only) | INSUFFICIENT (fallback, S03/S10 shims, no verify) |
+| | smoke (1 question, concurrency 1) | interrupt_every_line (concurrency 2) | real call f0f90f23, 15 lines (concurrency 2) |
+|---|---|---|---|
+| reply latency, caller speech end to first bot audio | 2.12, 2.11 s | p50 2.16 s, p90 2.98 s (4 turns) | p50 1.82 s, p90 2.85 s (12 turns) |
+| caller speech end to STT final | 0.70, 0.90 s | 0.69 to 0.83 s | 0.56 to 0.86 s typical |
+| STT final to LLM first token | 1.03, 1.03 s | 0.57 to 2.13 s | 0.52 to 1.59 s typical, one 3.2 s |
+| LLM first token to first bot audio | 0.38, 0.19 s | 0.18 to 0.43 s | 0.20 to 0.51 s, one 1.42 s |
+| speech end to turn callback (SDK log) | 0.90, 1.00 s | 0.79 to 0.89 s | 0.78 to 0.94 s (one 1.19 s) |
+| Legal disclosure re-transcribed word-exact | yes | STT heard "Hi, Mrs. Christie" (held INSUFFICIENT, listen) | yes |
+| barge-in | none | 4 of 4 lines cut, each only when the caller's STT FINAL arrived (0.7 to 0.8 s after the caller stopped); talk-over 4.74 s | 2 bot lines cut in Q&A: the bot replied to a mid-utterance final ("Yeah" ... "Yes the world") |
+| playout underruns | 0 | 0 (before the event-loop fix: 8, up to 1.2 s, inside the Legal opener) | one 0.24 s |
 
-These are two turns per arm: they prove that the rig works, not that one arm is better.
-The LLM time dominates the gap between the arms and changes from call to call.
+Production comparison (115 real calls, per-call medians from the export): reply latency
+median 2.60 s (p90 3.26 s), speech end to turn callback 1.07 s (p90 2.00 s), speech end to
+STT final 0.87 s, LLM first signal 0.76 s. The same call f0f90f23 in production: latency
+median 2.77 s, speech end to turn callback 2.00 s. Most of the rig's ~1 s gap is the EOU
+fallback (production waited the 2.0 s max on that call's turns; the rig commits at the
+min), the rest is the missing SIP/LiveKit transport. The STT and LLM stages match
+production closely.
+
+Barge-in finding (production code on real STT, so it carries over): Sarvam streaming STT
+emits FINAL transcripts only, and production gates a barge-in on 3 words
+(`PHONE_MIN_INTERRUPTION_WORDS`), so the bot keeps talking over a candidate who barges in
+until Sarvam closes the caller's segment (about 0.7 s of caller silence).
 
 ## Runtime and cost per 10 scenarios
+
+Measured 2026-11-28 with real providers (absolute playout pacing): a two-line invented
+scenario runs about 50 s and bills about 2.0 audio minutes (STT 0.75, TTS 0.8 including
+the caller clips, re-transcription 0.5); a 15-line real call runs about 3.8 minutes and
+bills about 8 audio minutes (STT 3.8, TTS 2.1, re-transcription 2.1), with about 12
+interviewer and 4 judge LLM requests. The preflight reservation is about twice these
+figures. The older estimates below predate the pacing fix.
 
 The audio runs in real time. In the smoke run (with the old, slow playout pacing, see
 above, so these are upper bounds) a one-question call took about 55 to 60 s, each
