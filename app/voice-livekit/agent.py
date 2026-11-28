@@ -9340,6 +9340,17 @@ async def _run_native_phone_screening(
         if turn_ctx is not None:
             add_turn_instruction(turn_ctx, PHONE_ESSENTIAL_REPAIR_INSTRUCTION + line)
 
+    def _probe_budget_unknown() -> bool:
+        """M036 S07/S13 x S16: the shared probe ledger and the probe clock are
+        in memory for ONE leg. A coordinator entered on restored progress
+        (cursor / completed keys) or on a leg whose gate applied
+        `consent.resumed` (S16's flag-independent `resumed_leg` fact) cannot
+        know what an earlier leg spent or how long it was connected, so it
+        admits no NEW bot-initiated probe (spent attempts never reset on a
+        reconnect). Read only when S07 or S13 is effective.
+        """
+        return general_followup_restored or bool(reconnect_seam.get("resumed_leg"))
+
     def _probe_time_gate(key: str) -> str:
         """M036 S07: shared time admission for a NEW bot-initiated probe.
 
@@ -9427,6 +9438,14 @@ async def _run_native_phone_screening(
             return False
         if not delivered:
             return False  # an unheard / drifted ask belongs to its own gates
+        if _probe_budget_unknown():
+            # Restored progress / resumed leg: the allowance an earlier leg
+            # spent is unknown, so no NEW probe; baseline path.
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_budget_unknown",
+            )
+            return False
         time_gate = _probe_time_gate(question.key)
         if time_gate != "admissible":
             # Late in the call (or time unknown): no NEW probe; baseline path.
@@ -9760,7 +9779,7 @@ async def _run_native_phone_screening(
             reason = "general_owner_unsettled"
         elif not delivered or not phone_question_slots.delivery_contract_met(resolved, prompt):
             reason = "general_not_delivered"
-        elif general_followup_restored:
+        elif _probe_budget_unknown():
             reason = "general_budget_unknown"
         else:
             time_gate = _probe_time_gate(question.key)

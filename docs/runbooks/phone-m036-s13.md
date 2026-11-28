@@ -92,8 +92,10 @@ the slot patterns stay linear on the event loop.
   420 s or more of connected time, once the key's episode used 45 s, with
   under 30 s of known session left, or when connected time is unknown.
 * A coordinator that starts on restored progress (cursor > 0 or completed
-  keys) cannot know the spent allowance: no new follow-up
-  (`general_budget_unknown`).
+  keys), or on a leg whose gate applied `consent.resumed` (S16's
+  flag-independent `resumed_leg` fact, also at cursor 0), cannot know the
+  spent allowance: no new follow-up (`general_budget_unknown`). S07 refuses
+  the same legs (`essential_budget_unknown`).
 * When the allowance is spent the decision is `general_exhausted`, the commit
   consumes that exact object and the supplied part is accepted.
 

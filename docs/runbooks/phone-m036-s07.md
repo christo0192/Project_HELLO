@@ -75,6 +75,11 @@ A NEW repair is refused (baseline path, logged) when any of these holds, via
 * the known session limit (`SESSION_MAX_RESIDENCY_SEC`) leaves under 30 s
   (`essential_session_remaining`);
 * connected time is unknown (`essential_time_unknown`).
+* the coordinator started on restored progress (cursor > 0 or completed
+  keys) or on a leg whose gate applied `consent.resumed` (S16's
+  flag-independent `resumed_leg` fact): the allowance and connected time an
+  earlier leg spent are unknown (`essential_budget_unknown`, bundle
+  integration, shared with S13 through `_probe_budget_unknown`).
 
 A held line that is already authored is not re-checked (its split final keeps
 the same line). Answers are never truncated to satisfy the guard.
@@ -101,7 +106,8 @@ the same line). Answers are never truncated to satisfy the guard.
 `essential_hold`, `essential_exhausted`, `essential_fragment_kept`,
 `essential_owner_unsettled`, `essential_hold_commit_skipped`,
 `essential_connected_elapsed`, `essential_episode_elapsed`,
-`essential_session_remaining`, `essential_time_unknown`, and an integer
+`essential_session_remaining`, `essential_time_unknown`,
+`essential_budget_unknown`, and an integer
 `turn_index`. No text, names, numbers or keys are logged.
 
 ## Known limits
