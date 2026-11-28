@@ -8,12 +8,11 @@ red flag for hr"; a conditional yes counts: "yes"; who does not enrol (never ask
 barely engages even after the strongest hints): "its right take my suggestions."; price: "should
 never raise it before the pricing stage".
 
-S06 (call map serialization and the second score) is not on this branch: assertions read the
-engine's own records. Tests marked S06-EXTEND must also assert on the serialized call map and
-the staged score once S06 lands (see rehearsal/README.md).
+S06 (call map serialization and the second score) is on main: the former S06-EXTEND tests
+assert on the serialized call map and the second-score evidence too.
 
-Engine defects found here are NOT patched in this slice; each is pinned as an expected failure
-with its note (D1-D4 below) and reported.
+Engine defects D1-D4 found here were pinned as expected failures by S10 and are now fixed in
+the engine; their cases below pass for real (see "Observed engine defects" in the README).
 """
 import asyncio
 import os
@@ -25,9 +24,6 @@ from rehearsal import staged as ST
 from rehearsal import staged_scripts as S
 
 FULL = os.environ.get('R1_STAGED_FULL_COHORT') == '1'
-# Gates that fail today because of a reported engine defect (D4 below). Each has its own
-# expected-failure test, which turns into an unexpected success (a failing run) once fixed.
-PINNED_ENGINE_GATES = ('repeated_line_runs',)
 
 
 def outcomes(records):
@@ -100,9 +96,7 @@ class Cohort(unittest.TestCase):
         self.assertEqual(card['mixed_rate'], 0.8)
         self.assertEqual(card['fixture_errors'], [])
         self.assertEqual(card['failures'], [])
-        # Every gate passes except the pinned D4 engine defect (see the expected failure below).
-        self.assertEqual([g for g in card['gates'] if g['status'] == 'fail'
-                          and g['gate'] not in PINNED_ENGINE_GATES], [])
+        self.assertEqual([g for g in card['gates'] if g['status'] == 'fail'], [])
         for case_id, c in card['by_case'].items():
             self.assertEqual(c['expected'], c['calls'], case_id)
             self.assertEqual(c['enrolled'], c['calls'] if ST.CASE_BY_ID[case_id].eligible else 0, case_id)
@@ -145,19 +139,25 @@ class Cohort(unittest.TestCase):
                 if case in (3, 4, 5):
                     self.assertGreaterEqual(m['max_hint_strength'], {3: 1, 4: 2, 5: 3}[case])
 
-    @unittest.expectedFailure
     def test_d4_the_learner_never_repeats_one_scripted_line_three_turns_running(self):
-        """D4 ENGINE DEFECT (S10 review; reported, not patched here: engine files belong to
-        other lanes). The stage director returns the same default intent every turn while it
-        waits for a clock backstop, so she says one scripted line verbatim turn after turn:
-        ST-FINISH ("What would the next step be for me?") about 17 times running from R 820 to
-        R 1420 in every case 9 call (rule 6 waits for actual closing, but nothing varies or
-        quiets the line); ST-INVITE 5-8 times running in discovery for cases 2 and 3 once the
-        candidate has found the facts but has not given a linked turn (r1_stages.py
-        next_intent default); ST-CONTINUE 3-4 times running (cases 4 and 9). The owner's pass
-        bar is "no ... conversational flow misses" and zero loops."""
-        gate = next(g for g in self.card['gates'] if g['gate'] == 'repeated_line_runs')
-        self.assertEqual(gate['status'], 'pass', gate)
+        """D4 (S10 review, fixed): the stage director returned the same default intent every
+        turn while it waited for a clock backstop, so she said one scripted line verbatim turn
+        after turn: ST-FINISH ("What would the next step be for me?") about 17 times running
+        from R 820 to R 1420 in every case 9 call; ST-INVITE 5-8 times running in discovery for
+        cases 2 and 3; ST-CONTINUE 3-4 times running (cases 4 and 9). The owner's pass bar is
+        "no ... conversational flow misses" and zero loops. Now a stage whose work is done moves
+        on, waiting lines vary, and a never-asks call ends through ST-NO-ASK after one heard
+        next-step invitation instead of waiting for R 24:00."""
+        for name in ('repeated_line_runs', 'verbatim_repeats'):
+            gate = next(g for g in self.card['gates'] if g['gate'] == name)
+            self.assertEqual(gate['status'], 'pass', gate)
+        for record in self.records:
+            if record['case'] == 9:
+                lines = [x.get('line_id') for x in record['exchanges'] if x.get('spoken')]
+                with self.subTest(call=record['call_id']):
+                    self.assertLessEqual(lines.count('ST-FINISH'), 1, lines)
+                    self.assertIn('ST-NO-ASK', lines)
+                    self.assertLess(record['roleplay_seconds'], 1140)
 
     def test_weak_case_exercises_the_rescue_where_hints_alone_do_not_suffice(self):
         weak = [ST.staged_metrics(r) for r in self.records if r['case'] == 5]
@@ -248,6 +248,40 @@ class Metrics(unittest.TestCase):
         self.assertEqual(ST.probe_target(advisor, 'probe', 'ST-RESCUE-decision'), 'decision')
         self.assertIsNone(ST.probe_target(advisor, 'probe', 'ST-ACK'))
         self.assertIsNone(ST.probe_target(advisor, 'plan', 'ST-HINT-time-3'))
+
+
+class NoRepeatInvariant(unittest.TestCase):
+    """D4 invariant over every stage: no learner line (scripted, varied or generated) is heard
+    verbatim twice within REPEAT_WINDOW learner turns, in any cohort case, held-out trace,
+    scenario, timing stress, judge mode or failure mode run here."""
+
+    def test_no_learner_line_repeats_within_the_window_anywhere(self):
+        specs = (ST.rotated_cohort_specs() + ST.held_out_specs() + ST.stress_specs()
+                 + [ST.RunSpec(201, p) for p in ST.PERSONA_IDS]
+                 + [ST.RunSpec(c, 'p3_data_analyst', judge=j) for c in ST.CASE_BY_ID
+                    for j in ST.NO_JUDGE_EQUIVALENT[1:] + ('confident',)]
+                 + [ST.RunSpec(c, timing='disconnect') for c in (1, 9)])
+        self.assertEqual(ST.REPEAT_WINDOW, 4)
+        seen = 0
+        for record in ST.run_all(specs):
+            m = ST.staged_metrics(record)
+            seen += sum(1 for x in record['exchanges'] if x.get('spoken'))
+            with self.subTest(call=record['call_id']):
+                self.assertIsNone(record['error'])
+                self.assertEqual(m['verbatim_repeats'], [])
+                self.assertEqual(m['repeat_runs'], [])
+        self.assertGreater(seen, 5000)
+
+    def test_the_metric_fires_on_a_planted_repeat(self):
+        rec = _record([_x(1, line='ST-ACK', spoken='Okay then.'), _x(2, move='F2-PRIMARY'),
+                       _x(3, line='ST-CONTINUE', spoken='How would that work?'),
+                       _x(4, line='ST-ACK-V2', spoken='Okay then.')])
+        self.assertEqual(ST.staged_metrics(rec)['verbatim_repeats'], [['ST-ACK-V2', 3]])
+        gates = {g['gate']: g['status'] for g in ST.staged_scorecard([rec])['gates']}
+        self.assertEqual(gates['verbatim_repeats'], 'fail')
+        spaced = _record([_x(1, spoken='Okay then.'), _x(2, spoken='a'), _x(3, spoken='b'),
+                          _x(4, spoken='c'), _x(5, spoken='Okay then.')])
+        self.assertEqual(ST.staged_metrics(spaced)['verbatim_repeats'], [])
 
 
 class Pairing(unittest.TestCase):
@@ -440,7 +474,14 @@ class Timing(unittest.TestCase):
                 self.assertFalse(m['five_stages_in_order'])
                 self.assertFalse(m['completed'])
                 self.assertLess(m['primaries_delivered'], 4)
-                # S06-EXTEND: the serialized call map must also be marked incomplete.
+                # S06: the serialized call map is final but truthfully incomplete: the stages
+                # never reached are listed and failed, never presented as covered.
+                cm = record['call_map']
+                self.assertTrue(cm['ok'])
+                self.assertIn('decision_close', cm['unreached'])
+                self.assertIn('stage_missing:decision_close', cm['failures'])
+                self.assertEqual(cm['outcome'], 'not_reached')
+                self.assertEqual(m['call_map_problems'], [])
 
 
 class Isolation(unittest.TestCase):
@@ -464,7 +505,24 @@ class Isolation(unittest.TestCase):
                     masked = mask_staged_outcome_lines(text)
                     self.assertIn(MASK_PLACEHOLDER, masked)
                     self.assertNotIn('enrol', masked.lower().replace(MASK_PLACEHOLDER.lower(), ''))
-        # S06-EXTEND: assert the second (staged) score input and the call-map quotes are masked too.
+        # S06: the serialized call map (and its second-score evidence) carries no line text at
+        # all, so no outcome sentence can reach the scorer through it.
+        import json
+        from r1_content import content_identity
+        from r1_staged_content import STAGED_CONFIRM_LINES, STAGED_OUTCOME_LINES
+        from r1_stages import staged_call_map
+        from tests.test_r1_staged_commitment import ASK, Call
+        c = Call()
+        c.discovery()
+        c.objections()
+        c.decision()
+        c.say(ASK)
+        c.say('Great.')
+        blob = json.dumps(staged_call_map(c.e.admin_log(final=True), content_identity(True).version))
+        for line in (*STAGED_OUTCOME_LINES.values(), *STAGED_CONFIRM_LINES.values()):
+            self.assertNotIn(line.split('.')[0].format(decision_maker='husband'), blob)
+        self.assertNotIn('enrol', blob.lower().replace('enrolment', '').replace('enrolled', '')
+                         .replace('enrol_asked', '').replace('conditional_enrolment', ''))
 
     def test_flag_off_engine_is_legacy_and_untouched_by_staged_runs(self):
         from r1_content import content_identity
@@ -510,6 +568,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
             out = engine.staged_enrolment(final=True)
             stages = [e['stage_id'] for e in engine.director.snapshot()['events']
                       if e['kind'] == 'stage_entered']
+            self.call_map = ST.call_map_summary(engine.admin_log(final=True))
             await rig.flush()
         return out, stages
 
@@ -520,7 +579,12 @@ class Session(unittest.IsolatedAsyncioTestCase):
                 out, stages = await self.drive(meet)
                 self.assertEqual(out['outcome'], 'enrolled')
                 self.assertEqual(stages, list(ST.STAGE_ORDER) + ['finish'])
-                # S06-EXTEND: assert the posted call map and staged score rows here.
+                # S06: the call map the session would post is final, complete, says the same
+                # outcome and carries the second-score evidence.
+                self.assertTrue(self.call_map['ok'])
+                self.assertEqual(self.call_map['failures'], [])
+                self.assertEqual(self.call_map['outcome'], 'enrolled')
+                self.assertEqual(len(self.call_map['score_keys']), 4)
 
 
 class Cli(unittest.TestCase):
@@ -536,9 +600,11 @@ class Cli(unittest.TestCase):
             self.assertEqual(len((out / 'results.jsonl').read_text(encoding='utf-8').splitlines()), 2)
             self.assertNotIn(S.ASK, (out / 'results.jsonl').read_text(encoding='utf-8'))
             self.assertIn('Staged offline acceptance', (out / 'scorecard.md').read_text(encoding='utf-8'))
-        # A failing gate (today: case 9's D4 loop) exits 5 and is published, never hidden.
+        # A failing gate exits 5 and is published, never hidden. Since the D4 fix no cohort call
+        # loops, so a one-line run threshold stands in for a looping call here.
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(ST, 'cohort_specs', lambda: [ST.RunSpec(9)]), \
+                mock.patch.object(ST, 'REPEAT_RUN', 1), \
                 mock.patch('sys.stdout'):
             self.assertEqual(ST.main(['--plan', 'cohort', '--out', tmp]), 5)
             card = (Path(tmp) / 'scorecard.md').read_text(encoding='utf-8')

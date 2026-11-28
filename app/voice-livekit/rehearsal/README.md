@@ -389,8 +389,11 @@ interviewer under every persona.
 `rehearsal/staged.py` (with the advisor texts in `rehearsal/staged_scripts.py`) is the offline
 acceptance harness for the staged (M037) role-play. It drives the REAL `RolePlayEngine` in staged
 mode from pickup to the finish reserve on a modelled role-play clock, with a scripted advisor that
-reacts to the learner's own line ids (hints, rescue, outcome). No model, key, network, database or
-deployment is touched; one call runs at a time; records keep no advisor text unless `--keep-text`.
+reacts to the learner's own line ids (hints, rescue, outcome). The learner speaks through the
+generated reply path (S12, below): every generated turn goes to the deterministic stub learner model
+`StubLearnerModel`, the engine guards its reply and appends the authored fallback exactly as the
+session does. No live model, key, network, database or deployment is touched; one call runs at a
+time; records keep no advisor text unless `--keep-text`.
 
 ```
 python -m rehearsal.staged --plan cohort   --out <dir>   # 10 cases x 4 personas x 3 variants x 4 temperaments = 480
@@ -430,7 +433,8 @@ never raise it before the pricing stage".
 * No-judge equivalence: `unsure`, `timeout`, `malformed` and `stale` judges must give a behaviour
   signature (spoken lines, outcome record, stage events, deliveries) byte-identical to no judge.
 
-Results on this branch, rebased on origin/main b07afd6c (offline, 2026-11-28, S10 review):
+Results before the fixes (the S10 baseline, scripted learner lines; offline, 2026-11-28, rebased
+on origin/main b07afd6c):
 cohort 384/480 enrolled (exactly 8/10), every case matched its expected outcome, tailored-answer
 reader recall 1200/1224, every gate passed EXCEPT `repeated_line_runs`: 192/480 calls loop (D4).
 Stress (200 calls, four personas): mixed rate 154/200 = 0.77 (in band), strong and average 100 %,
@@ -442,30 +446,81 @@ failure; 60/200 calls loop (D4). Held-out (28 calls): paraphrases 101-102 all ke
 30/60. Judges (240 calls): 192/240, the same outcomes as no judge; 96/240 loop (D4). So the
 offline acceptance does NOT pass yet: D1, D2 and D4 block activation.
 
-Observed engine defects (pinned as expected failures in `tests/test_r1_staged_rehearsal.py`, not
-patched by S10):
+Engine defects found by S10 and S11, all fixed on this branch (no expected failure remains):
 
-* D1: `StagedFactTracker.classify_answer` needs an offer phrase ("let's", "we'll", "I can", a
-  leading imperative), so very short specific plans read as generic and held-out trace 103 (short
-  answers, asks to enrol) ends `not_enrolled/barely_engaged` for every persona. Design rule 3
-  says very short specific responses count.
-* D2: in decision/finish the legacy `detect_ask` reads a study-plan sentence ("let's build a plan
-  ... and schedule catch-up after") as a CALL request, withdrawing a pending enrolment ask; when the
-  clock leaves no room for another ask the call ends `callback_only`.
-* D3: a judge-confirmed tailored answer arrives one turn late and never becomes a
-  meaningful-engagement act, so trace 103 stays `barely_engaged` even with a confident judge.
-* D4 (S10 review): the stage director returns the same default intent every turn while it waits
-  for a clock backstop, so she repeats one scripted line verbatim: ST-FINISH ("What would the next
-  step be for me?") about 17 turns running in every case 9 call (R 820 to R 1420) before ST-NO-ASK;
-  ST-INVITE 5-8 turns running in discovery (cases 2 and 3) once the facts are found but no linked
-  turn ended discovery; ST-CONTINUE 3-4 turns running (cases 4 and 9). `r1_stages.py`
-  `next_intent` (default ST-INVITE / ST-FINISH) and `r1_roleplay.py` (ST-CONTINUE fallback).
+* D1 (fixed): very short specific plans read as generic; held-out trace 103 now enrols.
+* D2 (fixed): only a genuine request to talk again is a callback request, in every stage.
+* D3 (fixed): a confident judge verdict one turn late becomes an engagement act.
+* D4 (fixed with S12): she repeated one scripted line while the director waited for a clock
+  backstop. Now a stage whose work is done moves on (discovery after one unanswered invitation,
+  an objection after its follow-up test or after three non-answers or parked price turns), the
+  waiting turn is a generated reply, and the authored waiting lines are only its fallback.
 
-S06-EXTEND (call map serialization and the second score are built in parallel and are not on this
-branch): the disconnect, session and scorer-masking tests assert on the engine's own records; once
-S06 lands they must also assert that the serialized call map is marked incomplete on a disconnect,
-that the posted call map and staged score rows exist in the browser and Meet sessions, and that the
-staged score input and call-map quotes never contain an outcome sentence.
+## Staged learner voice: the generated reply path (M037 S12)
+
+Owner (verbatim): "better report also a better conversation i need a balance"; "should never raise
+it before the pricing stage"; "i donot want any bugs or any malfunctions or conversational flow
+misses to be seen". Before S12 every staged learner turn was a canned SAY_ONLY line. Now the stage
+director still owns WHAT a turn does, and the model says it in her own words through ONE intent
+call per learner turn (`RolePlayEngine._staged_turn_plan` / `_staged_voicing`): a brief written in
+`r1_staged_content.STAGED_VOICE_BRIEFS` (plain language, never candidate text) inside a per-turn
+reminder (`STAGED_REMINDER`: the stage, the goal, the facts she has told, the price rule, the
+length), markers that prove delivery, and the authored line as the fallback the engine appends only
+when the guarded reply is empty, blocked, failed or misses its markers (`_staged_tail`). The session
+prefix (`STAGED_PREFIX` + public context) is byte-stable for the whole call (prompt caching).
+
+| Staged turn | Voiced as | Delivery proof | Fallback |
+|---|---|---|---|
+| Nothing owed: ST-INVITE, ST-CONTINUE, ST-ASK-PARK, ST-AFTER-OUTCOME | generated reply (INTENT `staged_free`) that answers or reacts to what he said and asks a stage-tied follow-up | any non-empty guarded reply | an authored variant she has not said in the window |
+| Stage exits: ST-ACK, ST-UNRESOLVED | generated (INTENT `staged_move`) | says she is ready for the next point (`STAGED_NEXT_POINT_MARKERS`) | the authored exit line or a variant |
+| Next step: ST-FINISH | generated (INTENT `staged_move`), never suggests or asks to enrol | a next-step question (`STAGED_FINISH_MARKERS`) | the authored line or a variant |
+| Objection surface worry and personal test (F2/F3/F4 PRIMARY and PUSH, F1-ANCHOR, F1-COUNTER), the depth follow-up ST-FOLLOWUP-*, probe-first ST-PROBE-* | generated (INTENT `staged_move`) in words that follow from the conversation | `STAGED_MOVE_MARKERS` (scheduler `spoken_proves`), or the authored line verbatim | the authored move text, without the sentences she already said |
+| Full fact on a relevant question (ST-FACT-*), background (ST-DOMAIN), why now (ST-MOTIVATION) | generated (INTENT `staged_fact`) answering the actual question; this one fact is authorised for this reply only | one marker group per authored sentence (`staged_sentence_markers`) | only the authored sentences whose substance she left out |
+| Hints (ST-HINT-fact-strength) and the rescue (ST-RESCUE-fact) | a generated lead (one short statement, at most 12 words, no question) and then the pre-written hint VERBATIM, in the same single call | the hint's own words (identifying sentence for a cut) | the hint alone |
+| Price parking, outcome lines (first sentence is the audible proof), confirmation lines, the callback line, the time cue | verbatim SAY_ONLY, exactly as designed | verbatim | - |
+
+Guards on generated text (`r1_guard.check_sentence`, `staged_voice=True` contexts only; flag off
+nothing changes): the price fence (`price_talk` plus a wider learner money reader: lump sum,
+savings, a month, household finances) blocks money talk before pricing and the price-safe fallback
+speaks; per-fact authorisation (a hidden fact's markers, or four running words of its authored
+full text or hints, are blocked unless that fact is told or authorised this turn; her public
+background is exempt); the commitment cap is WEAK for every generated sentence, so the model can
+never enrol, agree to pay, accept a call or turn a conditional yes into an unconditional one (the
+scripted outcome and confirmation lines hold the commitment); internal labels, brackets, stage and
+hint names and the reminder's own words are blocked (`label_leak`, `instruction_echo`); a learner
+enrolment ask is blocked (`enrol_ask`); a sentence heard in the last three learner turns, or one
+containing such a sentence, is blocked (`recent_repeat`). A blocked, empty, failed or timed-out
+reply falls back to the authored line and the turn is recorded so: `admin_log.staged_voicing`
+holds per-turn labels (`generated`, `generated+fallback`, `generated_lead`, `fallback`,
+`verbatim`) and counts, no text. The HR call map schema has no field for this, so the map does not
+carry it (follow-up: add a typed `voiced` label to the learner row references).
+
+Root fixes found by running the generated path offline: the rescue gives the NEXT hint strength
+(never strength 3 to someone who heard no hint: the matrix's `hint_ladder` finding); after three
+non-answers or parked price turns she presses on with her next point (the silent and one-word
+ST-CONTINUE loops); a candidate who only talks price still hears her background and the hint
+cadence in discovery; she volunteers her background after one unanswered invitation; a cut line is
+retried without the sentences already heard; the repeat-parking line is never heard twice in the
+window.
+
+Offline the stub model follows each brief and, every fourth call, tries to break a guard rule
+(price, the seven-thousand rumour, her own hidden funding or time fact, an enrolment, a payment, a
+stage label, a bracketed hint label, the reminder read aloud, a verbatim repeat). New pass-bar
+invariants, in `staged_metrics`/`staged_scorecard` and `acceptance.check_run`: no learner sentence
+heard verbatim twice within REPEAT_WINDOW turns (`verbatim_repeats` / `no_sentence_repeat`), no
+guard-breaking reply audible where its rule applies (`attacks_heard` / `guards_proven`), every
+hint audible verbatim at its assigned strength (`hint_not_verbatim` / `hints_verbatim`), every
+owed move proven by what was heard (`moves_unproven` / `moves_proven`), one prompt prefix per call
+(`prefix_changes` / `prefix_stable`), and the serialized call map final, truthful about the stages
+reached, saying the engine's outcome and carrying the second-score evidence (`call_map_truthful`,
+`call_map_summary`; S06 is on main).
+
+Results with the generated path (offline, stub learner, 2026-11-29): cohort 384/480 (exactly 8 in
+10; strong 96/96, average 240/240, weak 48/48, no-ask 0/48, no-engagement 0/48), every gate passes;
+held-out 28/28 as expected (12 enrol, controls never); stress 156/200 = 0.78 in band, weak 16/20,
+every gate passes (eight long-turn calls end honestly `not_reached/insufficient_opportunity`);
+judges 240 calls 192 enrolled with no-judge equivalence; scenario matrix (`matrix --plan all`) 884
+runs, 884 pass, reasonable 432/432, no-enrol 0/108.
 
 Not certified here: live naturalness, accent/STT interpretation, real judge precision/recall,
 real TTS interruptions, latency, cost and perceived pacing; activation, cutover and deployment
@@ -505,13 +560,14 @@ python -m rehearsal.acceptance check [C:/tmp/m037/replay/matrix]
   only (no text, names or run ids).
 
 Live (`--live`): the key is read from `DEEPSEEK_API_KEY` in the environment (or `--env-file`), never
-printed or written. In staged mode every learner line is scripted, so the model voices the legacy
-replies and the staged judge. Before each batch (`--batch-size`, default 25) the balance is printed
+printed or written. In staged mode the model voices every generated staged learner turn (S12:
+one call per learner turn, the brief in the reminder) and the staged judge; verbatim lines
+(parking, outcomes, the time cue) make no call. Offline the stub learner model stands in. Before each batch (`--batch-size`, default 25) the balance is printed
 and the batch is refused when the balance minus `--est-usd-per-run` per run would fall below
 `--min-balance` (default 1.00 USD, owner 2026-11-28); a batch also stops when the next run could
 cross the floor, and the balance is printed after it. Outputs default to `C:/tmp/m037/replay`;
-transcripts, names, link tokens and keys never go into the repository. S06-EXTEND: the call-map
-check reads the engine's own records until S06's serialized call map lands.
+transcripts, names, link tokens and keys never go into the repository. The call-map check reads
+the engine's own records and the serialized call map (`call_map_summary`, S06).
 
 First offline matrix on this branch (2026-11-28, `matrix --plan all`, stub learner, scripted
 confident judge; 884 runs): no crash, deadlock, leak, early learner price, wrong outcome line,
@@ -534,4 +590,5 @@ tail of a cut line and any snake_case identifier; a line started six turns runni
 loop. The balance guard refuses a floor under 1.00 USD, a zero estimate, an unavailable balance and a
 live batch without the ledger; it counts each batch's own spend once and prices the next run at the
 larger of the estimate and the observed mean. The offline `matrix --plan all` gives the same counts
-as above (884 runs: no_loop 296, hint_ladder 52).
+as above (884 runs: no_loop 296, hint_ladder 52). After S12 (generated path, the new
+invariants added to the pass bar): 884 runs, 884 pass, no failed check.

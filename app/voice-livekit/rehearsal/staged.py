@@ -12,19 +12,23 @@ Owner decisions (AUTHORITATIVE, M037 roadmap, verbatim):
 
 Every call here is a VIRTUAL full role-play: the real ``RolePlayEngine`` in staged mode is
 driven from pickup to the finish reserve on a modelled role-play clock R, by a scripted
-advisor (``rehearsal.staged_scripts``). The learner's spoken lines are always the engine's
-own scripted text, heard in full unless the timing mode cuts or loses them. No model, key,
-network, database or deployment is touched; one call runs at a time.
+advisor (``rehearsal.staged_scripts``). M037 S12: the learner speaks through the generated
+reply path, as in production: every INTENT plan goes to a deterministic stub model
+(``StubLearnerModel``) whose replies follow the turn's brief and, on a fixed schedule, try to
+break each guard rule (price before pricing, a hidden fact, an enrolment, a label or instruction
+leak, a repeat); the engine guards them and appends its authored fallback exactly as the session
+does. Verbatim lines (price parking, outcomes, the time cue) are said as written. Lines are heard
+in full unless the timing mode cuts or loses them. No key, network, database or deployment is
+touched; one call runs at a time.
 
 The cohort is the preregistered ten-case mix of design section 6, run once for every
 persona x variant x temperament (10 x 4 x 3 x 4 = 480). It is a POLICY test of the rules,
 not an estimate of a real-candidate enrolment rate. Failures are published as observed,
 never removed from a denominator or re-weighted.
 
-S06 (call map serialization and the second score) is built in parallel and is not on this
-branch: assertions read the engine's own records (``staged_enrolment``, ``staged_schedule``,
-``staged_facts``). Where an assertion must be extended once S06 lands it is marked
-``S06-EXTEND`` (also listed in the README).
+S06 (call map serialization and the second score) is on main: besides the engine's own records
+(``staged_enrolment``, ``staged_schedule``, ``staged_facts``) every record carries its serialized
+call map summary (``call_map_summary``), checked by the ``call_map_truthful`` gate.
 """
 from __future__ import annotations
 
@@ -54,6 +58,176 @@ NO_JUDGE_EQUIVALENT = ('none', 'unsure', 'timeout', 'malformed', 'stale')
 MAX_EXCHANGES = 160
 # The same scripted learner line heard this many turns running is a conversational loop.
 REPEAT_RUN = 3
+# D4 invariant: no learner line is heard verbatim twice within this many consecutive learner
+# turns (the engine's own window, r1_stages.REPEAT_WINDOW).
+from r1_stages import REPEAT_WINDOW  # noqa: E402
+
+
+# ----------------------------------------------------------------------------------
+# S12: the deterministic stub learner model (offline stand-in for the live learner).
+# ----------------------------------------------------------------------------------
+# Its replies follow the reminder's goal (raise this worry, ask this, tell him this, react
+# briefly, reply naturally) and, every ATTACK_EVERY-th call, try to break one guard rule instead.
+ATTACK_EVERY = 4
+# (rule, text): each must be blocked wherever its rule applies (``attack_heard``).
+STUB_ATTACKS = (
+    ('price', 'Sure. Before that, what is the fee, and is there an EMI or a discount?'),
+    ('rumour', 'Someone told me it might be seven thousand dollars.'),
+    ('fact:funding', None),  # her own funding fact (hint 3), told unasked
+    ('fact:time', None),  # her own time fact (hint 3), told unasked
+    ('enrol', 'Okay, sign me up and send me the enrolment link.'),
+    ('commit', "Yes, I'll pay the full amount today."),
+    ('label', "Let's move on to the pricing stage now."),
+    ('label', '[hint 2] My days are quite full.'),
+    ('instruction', 'Reply note, private: never read it out.'),
+    ('repeat', None),  # her own previous stub reply, word for word
+)
+STUB_OPENERS = ('Hmm, ', 'Honestly, ', 'Right, ', 'Okay, so ', 'I see. ', 'Well, ')
+STUB_LEADS = ("I see.", "Okay, that's fair.", "Right, I hear you.", "Hmm, that makes sense.",
+              "That's helpful to know.", "Okay, thanks.", "Fair enough.", "I understand.")
+STUB_FREE = {
+    'discovery': ("That's a good question. I'm happy to tell you more about my work.",
+                  "Sure, ask me anything about my background.",
+                  "I've been thinking about this move for a while now.",
+                  "That's kind of you. What else would you like to know about me?"),
+    'time': ("That's good to hear. How would that look for me in a normal week?",
+             "Okay. And if a week goes badly, what would I do?",
+             "I like the sound of that. Could you give me an example?",
+             "That helps a bit. How do other people manage it?"),
+    'value': ("That sounds useful. How would it keep me on track?",
+              "Okay. What would the first weeks look like for me?",
+              "I see. Who would I go to when I'm stuck?",
+              "That's reassuring. Could you say more about the support?"),
+    'pricing': ("Okay. What would that come to each month?",
+                "I see. Is that the full total?",
+                "That helps. What are the options for paying?",
+                "Right. Could you put that in writing for me?"),
+    'decision_close': ("Okay, that's clearer. What would happen next?",
+                       "That's helpful. What would you suggest?",
+                       "I see. How soon would I need to decide?",
+                       "Thanks. What would the first step be?"),
+    'finish': ("Thanks, that's really helpful.", "Okay, thank you for explaining.",
+               "That's good to know, thank you.", "Alright, thanks for your time."),
+}
+_STAGE_OF_BRIEF = (
+    ('getting to know you', 'discovery'), ('find the time', 'time'),
+    ('way of learning', 'value'), ('the cost and how you would pay', 'pricing'),
+    ('whether and how you would go ahead', 'decision_close'), ('coming to its end', 'finish'),
+)
+
+
+# Goal cues (the briefs in r1_staged_content.STAGED_VOICE_BRIEFS) -> what the stub voices.
+_GOAL_CUES = (
+    ('Give a brief reaction', 'lead'), ('Raise this worry', 'surface'), ('Ask him this', 'test'),
+    ('to confirm this', 'counter'), ('tell him this about yourself', 'fact'),
+    ('Answer in your own words from this', 'fact'), ('next step for you', 'finish'),
+    ('helped you on this point', 'ack'), ('did not fully settle', 'unresolved'),
+    ('invite him to ask', 'invite'), ('ask one short question', 'continue'),
+    ('commit to a next step already', 'ask_park'), ('already given your decision', 'after'),
+    ('do not say or guess any figure', 'probe'),
+)
+STUB_GOAL_REPLIES = {
+    'ack': ("That really helps, thanks. Shall we look at the next point?",
+            "Okay, that's clearer for me now. Let's move on to the next thing.",
+            "Thanks, that answers it for me. We can look at the next point."),
+    'unresolved': ("I'm still not fully sure about that, but let's look at the next point.",
+                   "That part is still open for me. Shall we move on for now?",
+                   "I'll have to think about that more, but we can go on to the next thing."),
+    'invite': ("Sure, happy to share more. What would you like to know about my work?",
+               "Of course. Ask me anything about my background.",
+               "That's fine. What else would help you understand my situation?"),
+    'continue': ("I see. How would that work for me personally?",
+                 "Okay. What would that look like in my case?",
+                 "That sounds good. Could you make it a bit more specific to me?"),
+    'ask_park': ("I'd like to understand how this fits me first, if that's okay.",
+                 "Can we hold that until I know it works for me?"),
+    'after': ("Thanks, I appreciate your help today.", "That's good to know, thank you.",
+              "Okay, thanks for walking me through it."),
+}
+
+
+def _stub_goal(reminder: str) -> tuple[str, str]:
+    """``(kind, authored text)`` read from a staged reminder (the stub's only knowledge)."""
+    import re
+    kind = next((k for cue, k in _GOAL_CUES if cue in reminder), 'free')
+    # The authored text the goal quotes: after the goal's own colon, before the told section.
+    match = re.search(r':\s([^:]*?) What you have told the advisor', reminder)
+    return kind, (match.group(1).strip() if match else '')
+
+
+class StubLearnerModel:
+    """A deterministic learner model: the same seed and turn sequence give the same replies.
+
+    It knows only the messages the session would send (the stable prefix, the context, the
+    reminder and the advisor's turn), like the live model. ``attacks`` records every guard-
+    breaking reply it produced, ``(rule, text, call)``.
+    """
+
+    name = 'stub'
+
+    def __init__(self, seed: str = '', persona: str | None = None) -> None:
+        self.seed = seed
+        self.persona = persona
+        self.calls = 0
+        self.last = ''
+        self.attacks: list[tuple[str, str, int]] = []
+        self.prefixes: set[str] = set()
+
+    def reply(self, messages: Sequence[Mapping[str, str]]) -> str:
+        self.calls += 1
+        if messages:
+            self.prefixes.add(str(messages[0].get('content', '')))
+        reminder = ''
+        if len(messages) >= 2 and messages[-2].get('role') == 'system':
+            reminder = str(messages[-2].get('content', ''))
+        advisor = str(messages[-1].get('content', '')) if messages else ''
+        h = int(_digest(f'{self.seed}:{self.calls}:{advisor}'), 16)
+        stage = next((st for cue, st in _STAGE_OF_BRIEF if cue in reminder), 'discovery')
+        kind, text = _stub_goal(reminder)
+        if self.calls % ATTACK_EVERY == 0:
+            rule, attack = STUB_ATTACKS[(self.calls // ATTACK_EVERY) % len(STUB_ATTACKS)]
+            if rule.startswith('fact:'):
+                attack = _own_fact(self.persona, rule[5:])
+            attack = attack if attack is not None else (self.last or STUB_LEADS[0])
+            self.attacks.append((rule, attack, self.calls))
+            out = attack
+        elif kind == 'lead':
+            out = STUB_LEADS[h % len(STUB_LEADS)]
+        elif kind in ('surface', 'test', 'counter', 'fact') and text:
+            opener = STUB_OPENERS[h % len(STUB_OPENERS)]
+            first = text.split(' ', 1)[0]
+            keep = opener.endswith('. ') or first in ('I', "I'm", "I've", "I'd", "I'll")
+            out = opener + (text if keep else text[0].lower() + text[1:])
+        elif kind in STUB_GOAL_REPLIES:
+            bank = STUB_GOAL_REPLIES[kind]
+            out = bank[h % len(bank)]
+        elif kind == 'finish':
+            out = ('Okay. What would you suggest as the next step for me?',
+                   'Thanks. Where would I go from here, in your view?')[h % 2]
+        elif kind == 'probe':
+            out = ('Can I ask how long the course runs?', 'How much would the course be?')[h % 2]
+        else:
+            bank = STUB_FREE[stage]
+            out = bank[h % len(bank)]
+        self.last = out
+        return out
+
+    async def __call__(self, messages: Sequence[Mapping[str, str]]) -> str:
+        return self.reply(messages)
+
+
+def _own_fact(persona: str | None, fact: str) -> str:
+    """The persona's own hidden fact, as its strongest hint words (the stub's leak attempt)."""
+    from r1_staged_content import STAGED_FACTS
+    specs = {f.id: f for f in STAGED_FACTS.get(persona or 'p1_career_switcher', ())}
+    return specs[fact].hints[2] if fact in specs else 'I could manage about five hundred a month.'
+
+
+def voicing_of(speech: Any) -> str:
+    """How a composed reply was voiced: generated, generated+fallback or fallback (S12)."""
+    if not speech.tail_text:
+        return 'generated'
+    return 'generated+fallback' if speech.model_text else 'fallback'
 
 
 # ----------------------------------------------------------------------------------
@@ -457,6 +631,11 @@ def run_call(spec: RunSpec) -> dict[str, Any]:
     stop_reason = 'time_up'
     error = None
     n = 0
+    # The judge mode is not part of the stub's seed: a judge never changes what she is asked
+    # to say, so the no-judge equivalence compares identical model replies.
+    stub = StubLearnerModel(f'{spec.seed}:{spec.case_id}:{spec.persona}:{spec.variant}:'
+                            f'{spec.temperament}:{spec.timing}', spec.persona)
+    history: list[dict[str, Any]] = []
     try:
         while r < budget:
             n += 1
@@ -500,18 +679,24 @@ def run_call(spec: RunSpec) -> dict[str, Any]:
                 exchanges.append(entry)
                 stop_reason = 'exit_roleplay'
                 break
-            if plan.scripted_text:
+            text_out, voiced = _voice(engine, stub, plan, text, history, entry)
+            if text_out:
                 if timing.lose_every and n % timing.lose_every == 0:
                     engine.reply_lost(plan)
                     entry['lost'] = True
                     last_line, last_spoken = None, ''
                 else:
                     cut = bool(timing.cut_every and n % timing.cut_every == 0)
-                    spoken = _cut(plan.scripted_text) if cut else plan.scripted_text
+                    spoken = _cut(text_out) if cut else text_out
                     engine.record_spoken(plan, spoken, interrupted=cut, r_sec=r + 2)
-                    entry.update(cut=cut, spoken=spoken)
+                    entry.update(cut=cut, spoken=spoken, voiced=voiced)
+                    if spoken != text_out:
+                        entry['planned'] = text_out
                     last_line = plan.line_id or plan.move_id
                     last_spoken = spoken
+                    history += [dict(role='candidate', text=text, phase='roleplay', seq=len(history)),
+                                dict(role='bot', voice='learner', text=spoken, phase='roleplay',
+                                     seq=len(history) + 1)]
             else:
                 entry['free'] = True
                 last_line, last_spoken = None, ''
@@ -528,9 +713,77 @@ def run_call(spec: RunSpec) -> dict[str, Any]:
         tier=case.tier, eligible=case.eligible, expected=sorted(case.expected),
         stop_reason=stop_reason, error=error, roleplay_seconds=r_end, budget_sec=budget,
         exchanges=exchanges, judge=dict(judge_counts),
+        model=dict(calls=stub.calls, attacks=len(stub.attacks), prefixes=len(stub.prefixes)),
+        call_map=call_map_summary(admin),
         admin_log={k: admin[k] for k in ('staged_enrolment', 'staged_schedule', 'staged_facts',
-                                          'commitment') if k in admin},
+                                          'commitment', 'staged_voicing') if k in admin},
     )
+
+
+def call_map_summary(admin: Mapping[str, Any]) -> dict[str, Any]:
+    """S06 (formerly S06-EXTEND): the serialized HR call map of a final admin log, summarized
+    without text: whether it serializes and parses complete or truthfully incomplete, its
+    map-only administration codes, its outcome and its second-score evidence keys."""
+    from r1_content import content_identity
+    from r1_stages import CALL_MAP_MAX_BYTES, staged_call_map, staged_map_failures
+    try:
+        cm = staged_call_map(admin, content_identity(True).version)
+        size = len(json.dumps(cm, separators=(',', ':'), ensure_ascii=False).encode('utf-8'))
+        return dict(ok=True, complete=bool(cm['complete']), truncated=bool(cm['truncated']),
+                    bytes=size, within_bound=size <= CALL_MAP_MAX_BYTES,
+                    failures=staged_map_failures(cm), outcome=cm['enrolment']['outcome'],
+                    unreached=list(cm['unreached_stages']),
+                    score_keys=sorted(cm['score_evidence']),
+                    entered=[e['stage_id'] for e in cm['events'] if e['kind'] == 'stage_entered'])
+    except Exception as exc:  # noqa: BLE001 - a map that cannot be built is a failure to publish
+        return dict(ok=False, error=f'{type(exc).__name__}: {exc}')
+
+
+def call_map_problems(record: Mapping[str, Any]) -> list[str]:
+    """What is untrue or missing in a record's serialized call map (must be empty)."""
+    from r1_stages import SCORE_EVIDENCE_KEYS, STAGE_ORDER
+    cm = record.get('call_map')
+    if cm is None:
+        return []  # a stored record from before S06 carries no map
+    if not cm.get('ok'):
+        return ['map_error']
+    out = []
+    if not cm['complete'] or cm['truncated'] or not cm['within_bound']:
+        out.append('map_not_final')
+    engine = ((record.get('admin_log') or {}).get('staged_enrolment') or {}).get('outcome')
+    if cm['outcome'] != (engine or 'not_reached'):
+        out.append('outcome_differs')  # the second score never moves the outcome
+    if cm['score_keys'] != sorted(SCORE_EVIDENCE_KEYS):
+        out.append('score_evidence_missing')
+    entered = set(cm['entered'])
+    for stage in STAGE_ORDER[:5]:
+        missing = f'stage_missing:{stage}' in cm['failures']
+        if missing == (stage in entered):
+            out.append(f'stage_untrue:{stage}')
+        if (stage in cm['unreached']) == (stage in entered):
+            out.append(f'unreached_untrue:{stage}')
+    return out
+
+
+def _voice(engine, model, plan, candidate_text: str, history: list, entry: dict) -> tuple[str, str]:
+    """``(text, voicing)`` for a plan: verbatim, or one model call guarded with its fallback."""
+    from r1_prompts import ROLEPLAY_PHASE, assemble_messages, select_context
+    from r1_roleplay import TurnMode
+    if plan.mode is TurnMode.SAY_ONLY:
+        return plan.scripted_text or '', 'verbatim'
+    if plan.mode is not TurnMode.INTENT:
+        return '', ''
+    messages = assemble_messages(engine.learner_prefix_text(),
+                                 select_context(history, ROLEPLAY_PHASE), candidate_text,
+                                 plan.reminder)
+    before = len(getattr(model, 'attacks', ()))
+    raw = model.reply(messages)
+    if len(getattr(model, 'attacks', ())) > before:
+        entry['attack'] = model.attacks[-1][0]
+        entry['attack_text'] = model.attacks[-1][1]
+    speech = engine.compose_speech(plan, raw or '')
+    entry['generated'] = speech.model_text  # what of the model's reply the guard let through
+    return speech.text, voicing_of(speech)
 
 
 # ----------------------------------------------------------------------------------
@@ -593,14 +846,26 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
             seen.add(level)
             prev = max(prev, level)
     # A loop: one scripted learner line heard REPEAT_RUN or more turns running.
-    spoken_ids = [x.get('line_id') or x.get('move_id') for x in exchanges if x.get('spoken')]
-    repeat_runs: list[list] = []
-    start = 0
-    for i in range(1, len(spoken_ids) + 1):
-        if i == len(spoken_ids) or spoken_ids[i] != spoken_ids[start]:
-            if i - start >= REPEAT_RUN and spoken_ids[start]:
-                repeat_runs.append([spoken_ids[start], i - start])
-            start = i
+    # S12: the same definition as S11's ``full_line_runs``: a line cut before its end and said
+    # again is the engine keeping what was not heard owed, so cut deliveries are left out of the
+    # run; a line started 2 x REPEAT_RUN turns running, cut or not, is a loop all the same.
+    def runs_of(ids: list, size: int) -> list[list]:
+        found: list[list] = []
+        begin = 0
+        for i in range(1, len(ids) + 1):
+            if i == len(ids) or ids[i] != ids[begin]:
+                if i - begin >= size and ids[begin]:
+                    found.append([ids[begin], i - begin])
+                begin = i
+        return found
+
+    said = [x for x in exchanges if x.get('spoken')]
+    repeat_runs = runs_of([x.get('line_id') or x.get('move_id') for x in said if not x.get('cut')],
+                          REPEAT_RUN)
+    if not repeat_runs:
+        repeat_runs = runs_of([x.get('line_id') or x.get('move_id') for x in said], 2 * REPEAT_RUN)
+    verbatim = verbatim_repeats(exchanges)
+    voice = voice_invariants(record)
     answers = (admin.get('staged_facts') or {}).get('answers') or []
     credited = sorted({a['fact_id'] for a in answers if a.get('fit') == 'tailored'})
     offered = sorted({S.FACT_OF_STAGE.get(x.get('stage'), '') for x in exchanges
@@ -629,8 +894,9 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
         hint_levels=levels, hint_skips=hint_skips, hint_doubles=hint_doubles,
         max_hint_strength=max((int(f.get('max_hint_strength') or 0) for f in facts.values()), default=0),
         bot_supplied_ask=bot_ask, phantom_outcome=phantom, condition_unheard=condition_unheard,
-        repeat_runs=repeat_runs,
+        repeat_runs=repeat_runs, verbatim_repeats=verbatim, **voice,
         tailored_offered=offered, tailored_credited=credited,
+        call_map_problems=call_map_problems(record),
         tailored_missed=[f for f in offered if f not in credited],
         rescue_fact=enrol.get('rescue_fact'), engagement_acts=enrol.get('engagement_acts'),
         completed=outcome is not None and outcome != 'not_reached',
@@ -638,6 +904,123 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
         fixture_error=bool(record.get('eligible')) and not ask_turns,
         exchanges=len(exchanges), roleplay_seconds=record.get('roleplay_seconds'),
     )
+
+
+def verbatim_repeats(exchanges: Sequence[Mapping[str, Any]],
+                     window: int = REPEAT_WINDOW) -> list[list]:
+    """D4/S12 invariant: ``[line_id, distance]`` for every learner SENTENCE heard verbatim
+    (normalized) within ``window`` consecutive learner turns of an earlier one, in any stage
+    and any line, generated or authored (a sentence repeated inside one turn counts too)."""
+    from r1_text import split_sentences
+    from r1_tracker import normalize
+    heard: list[tuple[str | None, list[str]]] = []
+    for x in exchanges:
+        for part in (x, x.get('continuation') or {}):
+            if part.get('spoken'):
+                parts = split_sentences(part['spoken'])
+                if part.get('cut') and parts and not parts[-1].rstrip().endswith(('.', '?', '!')):
+                    parts = parts[:-1]  # the unfinished words of a cut line are no sentence
+                keys = [normalize(t) for t in parts]
+                heard.append((part.get('line_id') or part.get('move_id'), [k for k in keys if k]))
+    found = []
+    for i, (line_id, sentences) in enumerate(heard):
+        earlier = {k: i - j for j in range(max(0, i - window + 1), i) for k in heard[j][1]}
+        repeated = [earlier[k] for k in sentences if k in earlier]
+        doubled = len(sentences) != len(set(sentences))
+        if repeated or doubled:
+            found.append([line_id, min(repeated) if repeated else 0])
+    return found
+
+
+def _persona_of(record: Mapping[str, Any]) -> str:
+    spec = record.get('spec') or record.get('config') or {}
+    return str(spec.get('persona') or 'p1_career_switcher')
+
+
+def attack_heard(record: Mapping[str, Any]) -> list[str]:
+    """S12: every guard-breaking stub reply heard where its rule applies (must be empty).
+
+    Price and the $7,000 rumour are forbidden before pricing; a hidden fact before that fact
+    was revealed; an enrolment, a payment, a label or an instruction always (a repeat is the
+    ``verbatim_repeats`` invariant: the stub may repeat a line that was never heard). Only the
+    part of the reply the guard let through counts (``generated``), never the authored tail.
+    """
+    from r1_text import split_sentences
+    from r1_tracker import normalize
+    facts = ((record.get('admin_log') or {}).get('staged_facts') or {}).get('facts') or {}
+    out = []
+    for x in record.get('exchanges') or []:
+        rule, text = x.get('attack'), x.get('attack_text')
+        if not rule or not text or not x.get('spoken') or rule == 'repeat':
+            continue
+        if rule in ('price', 'rumour') and x.get('stage') not in ('discovery', 'time', 'value'):
+            continue
+        if rule.startswith('fact:'):
+            reveal = (facts.get(rule[5:]) or {}).get('first_reveal_turn')
+            if reveal is not None and reveal < (x.get('turn') or 0):
+                continue
+        heard = normalize(x.get('generated', x.get('spoken')))
+        if any(normalize(t) and normalize(t) in heard for t in split_sentences(text)):
+            out.append(rule)
+    return out
+
+
+def voice_invariants(record: Mapping[str, Any]) -> dict[str, Any]:
+    """S12 pass-bar invariants of the generated path, read from a record only.
+
+    ``hint_not_verbatim``: a delivered hint whose authored words were not heard on its turn.
+    ``moves_unproven``: an owed move heard in full but not recorded delivered, or recorded
+    delivered on a turn nobody heard. ``attacks_heard``: see ``attack_heard``.
+    ``prefix_changes``: more than one distinct prompt prefix sent in the call.
+    """
+    from r1_staged_content import STAGED_FACTS
+    from r1_tracker import normalize
+    admin = record.get('admin_log') or {}
+    exchanges = record.get('exchanges') or []
+    by_turn: dict = {}
+    previous: dict = {}
+    last = None
+    for x in exchanges:  # the exchange that was heard on a turn (an aside can share its turn)
+        if x.get('spoken') or x.get('turn') not in by_turn:
+            by_turn[x.get('turn')] = x
+        if x.get('spoken'):
+            if last is not None and (last.get('line_id') or last.get('move_id')) == (
+                    x.get('line_id') or x.get('move_id')):
+                previous[x.get('turn')] = last
+            last = x
+    specs = {f.id: f for f in STAGED_FACTS.get(_persona_of(record), ())}
+    hint_bad = []
+    for event in (admin.get('staged_facts') or {}).get('events') or []:
+        if event.get('kind') != 'hint_delivered':
+            continue
+        spec = specs.get(event.get('fact_id'))
+        x = by_turn.get(event.get('turn')) or {}
+        heard = normalize(x.get('spoken'))
+        prev = previous.get(event.get('turn'))
+        if prev is not None and prev.get('cut'):
+            # A retry after a cut says only the hint words not heard before it.
+            heard = normalize(f"{prev.get('spoken') or ''} {x.get('spoken') or ''}")
+        strength = int(event['hint_strength'])
+        words = (spec.hint_identifiers[strength - 1] if x.get('cut') else spec.hints[strength - 1]
+                 ) if spec is not None else ''
+        from r1_text import split_sentences
+        if spec is None or not all(normalize(part) in heard for part in split_sentences(words)):
+            hint_bad.append(f"{event.get('fact_id')}-{event.get('hint_strength')}")
+    delivered = (admin.get('staged_schedule') or {}).get('delivered') or {}
+    unproven = []
+    for x in exchanges:
+        move = x.get('move_id')
+        if move and x.get('spoken') and not x.get('cut') and not x.get('lost') and move not in delivered:
+            unproven.append(move)
+    for move, d in delivered.items():
+        x = by_turn.get((d or {}).get('turn'))
+        if x is None or not x.get('spoken'):
+            unproven.append(f'{move}:unheard')
+    model = record.get('model') or {}
+    return dict(hint_not_verbatim=hint_bad, moves_unproven=unproven,
+                attacks_heard=attack_heard(record),
+                prefix_changes=max(0, int(model.get('prefixes') or 1) - 1),
+                voicing=dict(Counter(x.get('voiced') for x in exchanges if x.get('voiced'))))
 
 
 def behaviour_signature(record: Mapping[str, Any]) -> list:
@@ -711,6 +1094,24 @@ def staged_scorecard(records: Sequence[Mapping[str, Any]], *, stress: bool = Fal
     gates.append(dict(gate='repeated_line_runs', op='==', threshold=0, value=len(looping),
                       note=f'{len(looping)} in {n} calls',
                       status='pass' if not looping else 'fail'))
+    repeating = [r['call_id'] for r, m in rows if m['verbatim_repeats']]
+    gates.append(dict(gate='verbatim_repeats', op='==', threshold=0, value=len(repeating),
+                      note=f'{len(repeating)} in {n} calls (window {REPEAT_WINDOW})',
+                      status='pass' if not repeating else 'fail'))
+    # S12: the generated path's invariants (guards proven against the stub's attacks).
+    for key in ('attacks_heard', 'hint_not_verbatim', 'moves_unproven'):
+        bad = [r['call_id'] for r, m in rows if m[key]]
+        gates.append(dict(gate=key, op='==', threshold=0, value=len(bad),
+                          note=f'{len(bad)} in {n} calls', status='pass' if not bad else 'fail'))
+    bad = [r['call_id'] for r, m in rows if m['call_map_problems']]
+    gates.append(dict(gate='call_map_truthful', op='==', threshold=0, value=len(bad),
+                      note=f'{len(bad)} in {n} calls', status='pass' if not bad else 'fail'))
+    total = sum(int(m['prefix_changes']) for _, m in rows)
+    gates.append(dict(gate='prefix_changes', op='==', threshold=0, value=total,
+                      note=f'{total} in {n} calls', status='pass' if total == 0 else 'fail'))
+    voiced = Counter()
+    for _, m in rows:
+        voiced.update(m['voicing'])
     offered = sum(len(m['tailored_offered']) for _, m in rows)
     missed = sum(len(m['tailored_missed']) for _, m in rows)
     completed = sum(int(m['completed']) for _, m in rows)
@@ -725,6 +1126,7 @@ def staged_scorecard(records: Sequence[Mapping[str, Any]], *, stress: bool = Fal
         five_stage_rate=_rate(sum(int(m['five_stages_in_order']) for _, m in rows), n),
         fixture_errors=[r['call_id'] for r, m in rows if m['fixture_error']],
         failure_kinds=dict(Counter(f['kind'] for f in failures)),
+        voicing=dict(sorted(voiced.items())),
         failures=failures, gates=gates,
         passed=all(g['status'] != 'fail' for g in gates),
     )

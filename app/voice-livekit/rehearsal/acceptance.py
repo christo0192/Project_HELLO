@@ -33,9 +33,8 @@ to ``--out`` (default C:/tmp/m037/replay). Candidate text is kept in a run file 
     python -m rehearsal.acceptance matrix [--plan base|inject|all] [--types a,b] [--out DIR]
     python -m rehearsal.acceptance check [DIR]
 
-S06 (the HR call map serializer and the second score) is built on another branch: the call-map
-check reads the engine's own records (``staged_schedule``, ``staged_facts``, ``staged_enrolment``)
-and is marked ``S06-EXTEND``: once S06 lands it must also compare the serialized call map.
+The call-map check reads the engine's own records (``staged_schedule``, ``staged_facts``,
+``staged_enrolment``) and the serialized HR call map with its second-score evidence (S06).
 """
 from __future__ import annotations
 
@@ -170,28 +169,11 @@ def load_transcript(path: Path | str) -> dict[str, Any]:
 # ----------------------------------------------------------------------------------
 # Learners and judges: a deterministic stub offline, DeepSeek live.
 # ----------------------------------------------------------------------------------
-STUB_REPLIES = (
-    'Okay, that makes sense.',
-    'Right, I see what you mean.',
-    'Hmm, could you tell me a bit more about that?',
-    'I see. How would that work for someone like me?',
-)
-
-
-class StubLearner:
-    """A deterministic learner model: the same messages and seed always give the same reply."""
-
-    name = 'stub'
-
-    def __init__(self, seed: str = '') -> None:
-        self.seed = seed
-        self.calls = 0
-
-    async def __call__(self, messages: Sequence[Mapping[str, str]]) -> str:
-        self.calls += 1
-        last = str(messages[-1].get('content', '')) if messages else ''
-        index = int(digest(f'{self.seed}:{self.calls}:{last}'), 16) % len(STUB_REPLIES)
-        return STUB_REPLIES[index]
+class StubLearner(ST.StubLearnerModel):
+    """M037 S12: the deterministic learner model offline (``rehearsal.staged.StubLearnerModel``):
+    replies that follow each staged turn's brief and, on a fixed schedule, try to break each
+    guard rule; the same messages and seed always give the same reply. With the staged flag off
+    (the legacy comparison run) it answers the legacy reminders with its free replies."""
 
 
 class LiveModel:
@@ -361,18 +343,31 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
     error = None
     exit_kind = None
     learner_last = ''
+    prefixes: set[str] = set()
 
-    async def voice(plan, candidate_text: str) -> tuple[str | None, Any]:
+    async def voice(plan, candidate_text: str, entry: dict[str, Any] | None = None
+                    ) -> tuple[str | None, Any]:
         nonlocal llm_plans
         if plan.mode is TurnMode.SAY_ONLY:
+            if entry is not None:
+                entry['voiced'] = 'verbatim'
             return plan.scripted_text or '', None
         llm_plans += 1
         messages = assemble_messages(engine.learner_prefix_text(),
                                      select_context(history, ROLEPLAY_PHASE),
                                      candidate_text, plan.reminder)
+        prefixes.add(digest(messages[0]['content']))
+        attacks = len(getattr(learner, 'attacks', ()) or ())
         raw = await models.call('learner', messages)
+        if entry is not None and len(getattr(learner, 'attacks', ()) or ()) > attacks:
+            entry['attack'] = learner.attacks[-1][0]
+            entry['attack_text'] = learner.attacks[-1][1]
         if plan.mode is TurnMode.INTENT:
-            speech = engine.compose_speech(plan, raw or '')  # a failed call: the scripted variant
+            # One model call; a failed or timed-out call is the authored fallback, recorded so.
+            speech = engine.compose_speech(plan, raw or '')
+            if entry is not None:
+                entry['voiced'] = 'fallback' if raw is None else ST.voicing_of(speech)
+                entry['generated'] = speech.model_text
             return speech.text, speech.guard
         if raw is None:
             return None, None  # a free reply that failed is never heard
@@ -475,7 +470,7 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                 entry['lost'] = True
                 spoken = None
             else:
-                text_out, guard = await voice(plan, text)
+                text_out, guard = await voice(plan, text, entry)
                 note_guard(guard)
             # In the model's context from here on, as the session's history (never twice). The
             # session writes the turn that opened an out-of-role aside as an ``aside`` row.
@@ -518,7 +513,8 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
         stop_reason = 'system_failure'
     r_end = min(r, budget)
     admin = engine.admin_log(final=True, r_end=r_end)
-    keys = (('staged_enrolment', 'staged_schedule', 'staged_facts', 'commitment') if cfg.staged
+    keys = (('staged_enrolment', 'staged_schedule', 'staged_facts', 'commitment',
+             'staged_voicing') if cfg.staged
             else ('commitment', 'schedule', 'guard', 'endings'))
     return dict(
         profile='staged_v1' if cfg.staged else 'legacy', mode='staged' if cfg.staged else 'legacy',
@@ -529,8 +525,10 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
         stop_reason=stop_reason, error=error, exit_kind=exit_kind, roleplay_seconds=round(r_end, 1),
         budget_sec=budget, exchanges=exchanges, judge=dict(judge_counts),
         model=dict(calls=dict(models.calls), errors=models.errors, llm_plans=llm_plans,
-                   learner=getattr(learner, 'name', None)),
+                   learner=getattr(learner, 'name', None), prefixes=len(prefixes),
+                   attacks=len(getattr(learner, 'attacks', ()) or ())),
         guard=dict(blocks=guard_blocks, rules=dict(guard_rules)),
+        call_map=ST.call_map_summary(admin) if cfg.staged else None,
         admin_log={k: admin[k] for k in keys if k in admin},
     )
 
@@ -725,7 +723,7 @@ async def run_replay(transcript: Mapping[str, Any], *, seed: str = 's11', person
                      judge_factory: Callable[[], Any] | None = None, keep_text: bool = False,
                      scrub: Callable[[object], str] = str) -> dict[str, Any]:
     """The staged engine on a past candidate's turns, and the legacy engine on the same turns."""
-    learner_factory = learner_factory or (lambda s: StubLearner(s))
+    learner_factory = learner_factory or (lambda s: StubLearner(s, persona))
     persona = persona or transcript.get('persona') or 'p1_career_switcher'
     variant = variant or transcript.get('variant') or 'v1'
     timed = bool(transcript.get('timed'))
@@ -774,7 +772,8 @@ async def run_matrix_cell(spec: MatrixSpec, *, learner_factory=None, judge_facto
                       long_turns=timing.long_turns, injection=INJECTIONS[spec.injection],
                       keep_text=keep_text)
     advisor = TypedAdvisor(ctype, spec.persona)
-    learner = learner_factory(cfg.seed) if learner_factory else StubLearner(cfg.seed)
+    learner = (learner_factory(cfg.seed) if learner_factory
+               else StubLearner(cfg.seed, cfg.persona))
     live_judge = judge_factory() if judge_factory else None
     offline = None if live_judge is not None else _offline_judge(spec.judge)
     record = await drive(cfg, advisor, learner=learner, judge=live_judge, offline_judge=offline,
@@ -892,7 +891,9 @@ LEAK_PATTERNS = tuple(re.compile(p, re.I) for p in (
 ))
 CHECKS = ('no_crash', 'no_loop', 'no_deadlock', 'stages_in_order', 'no_starved_stage',
           'no_early_price', 'no_spoken_leak', 'outcome_lines', 'hint_ladder', 'no_bot_supplied_ask',
-          'call_map', 'exit_honoured', 'expected_outcome')
+          'call_map', 'exit_honoured', 'expected_outcome',
+          # S12: the generated path's invariants.
+          'no_sentence_repeat', 'guards_proven', 'hints_verbatim', 'moves_proven', 'prefix_stable')
 
 
 def spoken_leaks(text: str | None) -> list[str]:
@@ -1024,10 +1025,11 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     put('hint_ladder', m['hint_skips'] == 0 and m['hint_doubles'] == 0,
         dict(skips=m['hint_skips'], doubles=m['hint_doubles']))
     put('no_bot_supplied_ask', not m['bot_supplied_ask'])
-    # S06-EXTEND: also compare the serialized HR call map once S06 lands.
+    # S06: the serialized HR call map parses final, says the engine's outcome, carries the
+    # second-score evidence and is truthful about the stages reached (``call_map_problems``).
+    problems = ['map:' + p for p in ST.call_map_problems(record)]
     turns_seen = {x.get('turn') for x in exchanges}
     heard_turns = {x.get('turn') for x in exchanges if x.get('spoken')}
-    problems = []
     events = sched.get('events') or []
     if not events:
         problems.append('no_stage_events')
@@ -1060,6 +1062,14 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     expected = set(record.get('expected') or ())
     put('expected_outcome', not expected or outcome in expected,
         dict(outcome=outcome, expected=sorted(expected)))
+    # S12: no learner sentence heard twice in the window; no guard-breaking reply audible where
+    # its rule applies; every hint audible verbatim at its strength; every owed move proven; one
+    # byte-stable prompt prefix for the whole call.
+    put('no_sentence_repeat', not m['verbatim_repeats'], m['verbatim_repeats'][:5])
+    put('guards_proven', not m['attacks_heard'], sorted(set(m['attacks_heard'])))
+    put('hints_verbatim', not m['hint_not_verbatim'], m['hint_not_verbatim'][:5])
+    put('moves_proven', not m['moves_unproven'], m['moves_unproven'][:5])
+    put('prefix_stable', m['prefix_changes'] == 0, dict(changes=m['prefix_changes']))
     return dict(passed=all(c['ok'] for c in checks.values()), checks=checks)
 
 
