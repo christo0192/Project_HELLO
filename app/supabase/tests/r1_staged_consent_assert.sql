@@ -6,7 +6,9 @@
 --
 -- ONE transaction, rolled back at the end: the notice in force, the hold and every fixture are gone
 -- afterwards, so nothing later in supabase-test.sh sees the staged notice or hold 85. Fixtures live
--- in 48000000-... and book only far-future months (2046-01..03) that no other suite touches.
+-- in 48000000-... and book only far-future months (2048-01..03) that no other suite touches (the
+-- 0131 block of r1_foundation_assert.sql, which runs before this file and is not rolled back, books
+-- 2046-03).
 begin;
 
 create schema if not exists _r1_s09;
@@ -178,9 +180,9 @@ do $$
 declare
   staged constant text := '2026-12-02.1';
   legacy constant text := '2026-10-16.1';
-  a constant timestamptz := '2046-01-10 10:00:00+00';
-  b constant timestamptz := '2046-02-10 10:00:00+00';
-  c constant timestamptz := '2046-03-10 10:00:00+00';
+  a constant timestamptz := '2048-01-10 10:00:00+00';
+  b constant timestamptz := '2048-02-10 10:00:00+00';
+  c constant timestamptz := '2048-03-10 10:00:00+00';
   res jsonb;
   ready jsonb;
   v_round uuid;
@@ -294,7 +296,7 @@ do $$
 declare
   staged constant text := '2026-12-02.1';
   legacy constant text := '2026-10-16.1';
-  d constant timestamptz := '2046-03-20 10:00:00+00';
+  d constant timestamptz := '2048-03-20 10:00:00+00';
   res jsonb;
 begin
   -- A later release in force (as M035's Meet notice would be): the staged notice must not hide it.
