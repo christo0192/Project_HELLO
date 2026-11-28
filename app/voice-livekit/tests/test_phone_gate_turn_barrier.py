@@ -762,9 +762,37 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             line for line in src.splitlines()
             if "not prior_interrupted" in line and not line.lstrip().startswith("#")
         )
+        # M036 S01 adds latch reads of its own, each one an operand of a
+        # condition directly gated by `interrupted_credit_guard` (flag-off they
+        # never evaluate). Those are not patience suppressions, so they are
+        # counted apart: the patience gates must still be exactly three.
+        import ast
+        import textwrap
+        tree = ast.parse(textwrap.dedent(src))
+        gated, ungated = 0, 0
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.BoolOp) or not isinstance(node.op, ast.And):
+                continue
+            reads = sum(
+                1 for operand in node.values
+                if isinstance(operand, ast.UnaryOp) and isinstance(operand.op, ast.Not)
+                and isinstance(operand.operand, ast.Name)
+                and operand.operand.id == "prior_interrupted"
+            )
+            if not reads:
+                continue
+            if any(isinstance(operand, ast.Name) and operand.id == "interrupted_credit_guard"
+                   for operand in node.values):
+                gated += reads
+            else:
+                ungated += reads
         self.assertEqual(
-            code.count("not prior_interrupted"), 3,
+            ungated, 3,
             f"a patience suppression still swallows an interrupted turn:\n{code}",
+        )
+        self.assertEqual(
+            code.count("not prior_interrupted"), ungated + gated,
+            f"a latch read sits outside a recognised condition:\n{code}",
         )
         # And the sibling coalesce guard still reads the raw signals.
         self.assertIn('not prior_turn_interrupted["value"]', src)
