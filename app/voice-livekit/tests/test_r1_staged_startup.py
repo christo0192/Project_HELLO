@@ -166,28 +166,151 @@ class Startup(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requester.call_args.args[:2], ('/api/internal/r1/admin-log', {
             'room': 'screening-s02', 'event_type': 'session_facts', 'payload': {'roleplay_mode': 'staged_v1'}}))
 
-    async def test_staged_success_failure_and_mismatch_never_open_in_dark_slice(self):
-        for staged, mode, failure in [(True, 'staged_v1', False), (True, 'staged_v1', True),
-                                      (False, 'staged_v1', False), (True, None, False)]:
-            interview = self.interview(staged)
-            interview.context = {'roleplay_mode': mode} if mode else {}
-            if failure:
-                interview.writer.admin_log.side_effect = RuntimeError('offline')
-            interview.wire_events = mock.Mock()
-            interview._schedule_residency_deadline = mock.Mock()
-            interview._start_line_warmup = mock.Mock()
-            interview._seed_candidate_from_room = mock.Mock()
-            interview._wait_for_candidate = mock.AsyncMock(return_value=True)
-            interview._activate = mock.AsyncMock(return_value=True)
-            interview._finish = mock.AsyncMock(side_effect=lambda outcome, **kwargs: outcome)
-            interview._begin_exit = mock.Mock()
-            interview._queue_fidelity = mock.Mock()
-            interview._drain_background = mock.AsyncMock()
-            interview._exit = mock.AsyncMock()
-            interview._run_opening = mock.AsyncMock()
-            self.assertEqual(await interview.run(), 'configuration_failed')
-            interview._run_opening.assert_not_awaited()
-            interview._activate.assert_not_awaited()
+    def run_ready(self, staged, mode, *, failure=False):
+        """An R1Interview whose run() stops at the no-show wait: reaching it means it passed the gate."""
+        interview = self.interview(staged)
+        interview.context = {'roleplay_mode': mode} if mode else {}
+        if failure:
+            interview.writer.admin_log.side_effect = RuntimeError('offline')
+        interview.wire_events = mock.Mock()
+        interview._schedule_residency_deadline = mock.Mock()
+        interview._start_line_warmup = mock.Mock()
+        interview._seed_candidate_from_room = mock.Mock()
+        interview._wait_for_candidate = mock.AsyncMock(return_value=False)
+        interview._stop_outcome = mock.Mock(return_value=None)
+        interview._activate = mock.AsyncMock(return_value=True)
+        interview._finish = mock.AsyncMock(side_effect=lambda outcome, **kwargs: outcome)
+        interview._begin_exit = mock.Mock()
+        interview._queue_fidelity = mock.Mock()
+        interview._drain_background = mock.AsyncMock()
+        interview._exit = mock.AsyncMock()
+        interview._run_opening = mock.AsyncMock()
+        return interview
+
+    async def test_staged_failure_and_mismatch_never_open(self):
+        # S09: a failed marker, a staged worker without the API's staged context, a staged context
+        # at a legacy worker, and a worker whose residency cannot hold the staged session all stop
+        # before anything is spoken, as a retryable configuration error.
+        cases = [(True, 'staged_v1', True, None), (False, 'staged_v1', False, None),
+                 (True, None, False, None), (True, 'staged_v1', False, '2160')]
+        for staged, mode, failure, residency in cases:
+            env = {} if residency is None else {'R1_SESSION_MAX_RESIDENCY_SEC': residency}
+            with self.subTest(staged=staged, mode=mode, failure=failure, residency=residency), \
+                    mock.patch.dict(os.environ, env):
+                if residency is None:
+                    os.environ.pop('R1_SESSION_MAX_RESIDENCY_SEC', None)
+                interview = self.run_ready(staged, mode, failure=failure)
+                self.assertEqual(await interview.run(), 'configuration_failed')
+                interview._wait_for_candidate.assert_not_awaited()
+                interview._run_opening.assert_not_awaited()
+                interview._activate.assert_not_awaited()
+                if residency is not None:
+                    interview.writer.admin_log.assert_not_awaited()
+
+    async def test_staged_ready_writes_the_marker_then_waits_for_the_candidate(self):
+        # S09: with the API's staged context and a residency of 2460 s (or the staged default when
+        # unset) the acknowledged marker is written first, then the session waits for the candidate.
+        for residency in (None, '2460', '9999'):
+            env = {} if residency is None else {'R1_SESSION_MAX_RESIDENCY_SEC': residency}
+            with self.subTest(residency=residency), mock.patch.dict(os.environ, env):
+                if residency is None:
+                    os.environ.pop('R1_SESSION_MAX_RESIDENCY_SEC', None)
+                interview = self.run_ready(True, 'staged_v1')
+                order = []
+                interview.writer.admin_log.side_effect = lambda **kwargs: order.append('marker')
+                interview._wait_for_candidate.side_effect = lambda *args: order.append('wait') or False
+                self.assertEqual(await interview.run(), 'no_show')
+                self.assertEqual(order, ['marker', 'wait'])
+                payload = interview.writer.admin_log.call_args.kwargs['payload']
+                self.assertEqual(payload['roleplay_mode'], 'staged_v1')
+                self.assertTrue(interview.writer.admin_log.call_args.kwargs['require_ack'])
+
+    async def test_legacy_run_posts_no_marker_and_ignores_the_staged_residency(self):
+        # Flag off: no marker, no residency check, the same path to the no-show wait as before S09.
+        for residency in (None, '2160', '2460'):
+            env = {} if residency is None else {'R1_SESSION_MAX_RESIDENCY_SEC': residency}
+            with self.subTest(residency=residency), mock.patch.dict(os.environ, env):
+                if residency is None:
+                    os.environ.pop('R1_SESSION_MAX_RESIDENCY_SEC', None)
+                interview = self.run_ready(False, None)
+                self.assertEqual(await interview.run(), 'no_show')
+                interview.writer.admin_log.assert_not_awaited()
+                interview._wait_for_candidate.assert_awaited_once()
+
+
+class StagedResidency(unittest.TestCase):
+    """S09: the staged residency has its own default and clamp; the legacy reading is unchanged."""
+
+    def read(self, raw, *, staged):
+        import r1_session
+        env = {} if raw is None else {'R1_SESSION_MAX_RESIDENCY_SEC': raw}
+        with mock.patch.dict(os.environ, env):
+            if raw is None:
+                os.environ.pop('R1_SESSION_MAX_RESIDENCY_SEC', None)
+            return r1_session.residency_seconds(staged=True) if staged else r1_session.residency_seconds()
+
+    def test_legacy_reading_is_exactly_the_old_one(self):
+        for raw, expected in [(None, 2160.0), ('2160', 2160.0), ('2460', 2160.0), ('2000', 2000.0),
+                              ('30', 60.0), ('nan', 2160.0), ('junk', 2160.0)]:
+            with self.subTest(raw=raw):
+                self.assertEqual(self.read(raw, staged=False), expected)
+
+    def test_staged_default_and_clamp_are_2460(self):
+        from r1_stages import STAGED_TIMING
+        self.assertEqual(STAGED_TIMING.residency_sec, 2460)
+        for raw, expected in [(None, 2460.0), ('2460', 2460.0), ('9999', 2460.0), ('2160', 2160.0),
+                              ('nan', 2460.0), ('junk', 2460.0)]:
+            with self.subTest(raw=raw):
+                self.assertEqual(self.read(raw, staged=True), expected)
+
+    def test_start_check_refuses_a_residency_that_cannot_hold_the_staged_session(self):
+        import r1_session
+        for raw, ok in [(None, True), ('2460', True), ('2459', False), ('2160', False)]:
+            env = {} if raw is None else {'R1_SESSION_MAX_RESIDENCY_SEC': raw}
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, env):
+                if raw is None:
+                    os.environ.pop('R1_SESSION_MAX_RESIDENCY_SEC', None)
+                if ok:
+                    r1_session.staged_start_check()
+                else:
+                    with self.assertRaises(R1ContextError) as raised:
+                        r1_session.staged_start_check()
+                    self.assertEqual(str(raised.exception), 'r1_staged_residency_short')
+
+    def test_staged_arithmetic_fits_usage_bound_and_meet_recording_timeout(self):
+        from r1_stages import STAGED_TIMING
+        # 120 s no-show + 2220 s forced close + 15 s close + 90 s rejoin = 2445 <= 2460 residency.
+        self.assertLessEqual(120 + STAGED_TIMING.forced_close_sec + 15 + 90, STAGED_TIMING.residency_sec)
+        # The API ledger bound (0147) is residency + 30, the hold covers two participants.
+        self.assertEqual(STAGED_TIMING.usage_bound_sec, STAGED_TIMING.residency_sec + 30)
+        self.assertGreaterEqual(STAGED_TIMING.reservation_minutes * 60, 2 * STAGED_TIMING.usage_bound_sec)
+        # The API orphan bound for a staged in_progress session (orphan-lapse.ts, 55 min).
+        self.assertEqual(STAGED_TIMING.orphan_idle_sec, 55 * 60)
+        self.assertGreater(STAGED_TIMING.orphan_idle_sec, STAGED_TIMING.residency_sec + 90 + 600)
+        # The Meet bot joins 120 s early and leaves a recording call at 2700 s (M034 profile).
+        self.assertLess(STAGED_TIMING.residency_sec + 120, 2700)
+
+
+class StagedResidencyDeadline(unittest.IsolatedAsyncioTestCase):
+    async def test_deadline_uses_the_staged_reading_and_legacy_is_unchanged(self):
+        loop = asyncio.get_running_loop()
+        for staged, raw, expected in [(False, None, 2160), (False, '2460', 2160), (True, None, 2460),
+                                      (True, '2160', 2160)]:
+            env = {} if raw is None else {'R1_SESSION_MAX_RESIDENCY_SEC': raw}
+            with self.subTest(staged=staged, raw=raw), mock.patch.dict(os.environ, env):
+                if raw is None:
+                    os.environ.pop('R1_SESSION_MAX_RESIDENCY_SEC', None)
+                interview = R1Interview.__new__(R1Interview)
+                interview._staged_roleplay = staged
+                interview._residency_handle = None
+                interview._on_residency_deadline = mock.Mock()
+                interview.machine = SimpleNamespace(session_elapsed=0.0)
+                before = loop.time()
+                interview._schedule_residency_deadline()
+                try:
+                    self.assertAlmostEqual(interview._residency_handle.when() - before, expected, delta=1.0)
+                finally:
+                    interview._residency_handle.cancel()
 
 
 class SessionJudge(unittest.IsolatedAsyncioTestCase):

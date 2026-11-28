@@ -129,4 +129,11 @@ log 'Running R1 0147 staged capacity assertions...'
 docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/r1_staged_capacity_assert.sql"
 
-log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, and 0147 staged capacity'
+# 0148 (M037 S09): the staged consent notice, shipped inactive; its paused selection, the
+# all-or-nothing rollout with the 0147 hold, and the readiness inventory. One rolled-back
+# transaction, so 2026-10-16.1 stays the notice in force for every later suite.
+log 'Running R1 0148 staged consent assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_staged_consent_assert.sql"
+
+log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, 0147 staged capacity, and 0148 staged consent'
