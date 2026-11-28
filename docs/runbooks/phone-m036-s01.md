@@ -31,7 +31,11 @@ for notice period, or an introduction offered for sales targets. Ordinary short
 answers are answers: "Immediately.", "It's one month.", "Two months but
 negotiable.", "not employed, can start right away", "Sure." / "Yes I do." to a
 yes/no question, "Currently 6 LPA, expecting around 8.", "Salesforce and Zoho
-mostly.". Explicit structured facts survive mixed answer/question turns.
+mostly.". A qualified yes/no ("Yes, I have a bike and a licence.") or an
+acceptance phrase ("That works for me.") answers a yes/no question, and a
+place reply ("I stay in Whitefield, Bangalore.") answers a which-city
+question, even with no word shared with the question. Explicit structured
+facts survive mixed answer/question turns.
 A volunteered fact for an unheard ask is recorded `volunteered_with_evidence`
 without setting `ask_delivered`. A reached explicit decline stays
 `asked_declined`.

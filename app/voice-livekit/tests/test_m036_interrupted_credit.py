@@ -92,6 +92,17 @@ class TestFlagsAndPackaging(unittest.TestCase):
             ("What sales targets have you handled?",
              "I was closing about 40 deals a month and hitting my numbers."),
             ("Which CRM tools have you used?", "Salesforce and Zoho mostly."),
+            # A qualified yes/no to a yes/no question is an answer even when
+            # the qualifier shares no word with the question.
+            ("Are you okay with a field sales role?", "Yes but only within Bangalore."),
+            ("Do you have a two-wheeler?", "Yes, I have a bike and a licence."),
+            ("Can you relocate to Mumbai?", "No, my family is here in Chennai."),
+            # An acceptance phrase answers a yes/no question; a place answers
+            # a which-city question even with no shared word.
+            ("Are you comfortable with night shifts?", "That works for me."),
+            ("Are you comfortable with night shifts?", "It's fine with me."),
+            ("Which city are you based in?", "I stay in Whitefield, Bangalore."),
+            ("Where do you live currently?", "I live in Andheri."),
         ):
             with self.subTest(question=question, answer=answer):
                 self.assertTrue(phone.phone_interrupted_answer_supported(question, answer))
@@ -108,6 +119,10 @@ class TestFlagsAndPackaging(unittest.TestCase):
             ("Which CRM tools have you used?", "Hello?"),
             ("Which CRM tools have you used?", "Sorry, okay."),
             ("Which CRM tools have you used?", ""),
+            ("Which city are you based in?", "Yes."),
+            ("Are you comfortable with night shifts?", "Yes, why do you ask?"),
+            ("Tell me about yourself.", "That works for me."),
+            ("Which city are you based in?", "I enjoy cooking Italian food every weekend."),
         ):
             with self.subTest(question=question, answer=answer):
                 self.assertFalse(phone.phone_interrupted_answer_supported(question, answer))

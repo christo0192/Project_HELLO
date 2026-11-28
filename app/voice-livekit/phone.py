@@ -12236,6 +12236,23 @@ _INTERRUPTED_TARGETS_REPLY_RE = re.compile(
     r"per (?:month|quarter|year)|a (?:month|quarter|year))\b|\d\s*%",
     re.IGNORECASE,
 )
+#: S01: an acceptance phrase answers a yes/no question even without a
+#: yes/no head word ("That works for me.", "It's fine with me.").
+_INTERRUPTED_POLAR_ACCEPT_RE = re.compile(
+    r"^(?:(?:that|it|this)(?:'s| is)? (?:works|fine|okay|ok|good|sounds good|suits me|"
+    r"not a problem)|works for me|i'?m (?:fine|okay|ok|good|comfortable) with)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_LOCATION_OBJECTIVE_RE = re.compile(
+    r"\b(?:city|based|located|location|where (?:do|are) you (?:live|stay|staying|living))\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_LOCATION_REPLY_RE = re.compile(
+    r"\b(?:i (?:stay|live|reside)|i (?:am|'m) (?:based|staying|living|located|from)|"
+    r"im (?:based|staying|living|located|from)|based (?:in|out of)|"
+    r"(?:staying|living|located) (?:in|at|near))\b",
+    re.IGNORECASE,
+)
 
 
 def phone_interrupted_answer_supported(question: Any, text: Any) -> bool:
@@ -12278,12 +12295,26 @@ def phone_interrupted_answer_supported(question: Any, text: Any) -> bool:
             return False
         if _INTERRUPTED_NOTICE_DURATION_RE.search(clean):
             return True
+    if polar_question and (
+        (words and words[0] in _INTERRUPTED_POLAR_HEADS)
+        or _INTERRUPTED_POLAR_ACCEPT_RE.search(clean)
+    ):
+        # A qualified yes/no ("Yes, I have a bike and a licence.", "No, my
+        # family is here in Chennai.") answers the yes/no question even when
+        # the qualifier shares no word with it.
+        return True
     if _INTERRUPTED_TARGETS_OBJECTIVE_RE.search(objective) and not (
         _INTERRUPTED_TARGETS_REPLY_RE.search(clean)
     ):
         # An introduction ("I have worked in operations for six years") is
         # not a targets answer; any target/quota/deal/amount wording is.
         return False
+    if _INTERRUPTED_LOCATION_OBJECTIVE_RE.search(objective) and (
+        _INTERRUPTED_LOCATION_REPLY_RE.search(clean)
+    ):
+        # "I stay in Whitefield, Bangalore." answers a which-city question
+        # even though the place name shares no word with it.
+        return True
     if dims["topic_relation"] == "unrelated":
         # An off-topic full sentence is not an answer; a short fragment with
         # real content ("Salesforce and Zoho mostly.") is.
