@@ -1139,7 +1139,8 @@ class TestWiring(unittest.TestCase):
                       "tests.test_m036_stale_reply_sdk", quality)
         source = (_VL / "phone_stale_cancel.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r'os\.getenv\("([A-Z0-9_]+)"\)', source)),
-                         {"PHONE_M036_BUNDLE", "PHONE_STALE_REPLY_CANCEL"})
+                         {"PHONE_STALE_REPLY_CANCEL"})
+        self.assertIn("master_on = phone_m036_bundle.master_on()", source)  # M036 S11: the one master reader
         self.assertNotIn("import agent", source)
         self.assertNotIn("livekit", source.split('"""', 2)[2])
 

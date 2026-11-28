@@ -407,7 +407,7 @@ async function runAssessmentImpl(
       // S09 has no verified server profile on this base. Never promote role
       // rubrics, candidate parses or stored questions to verified role facts.
       deliveryEvidence,
-    }, { master: 'on', sttAware: 'on' }) : undefined;
+    }, { master: 'on', sttAware: 'on', datedFacts: 'on' }) : undefined;
     // ── SCHEMA v2: role-configured scorecard scoring ────────────────────
     let scored: Awaited<ReturnType<typeof scoreWithScorecard>>;
     try {

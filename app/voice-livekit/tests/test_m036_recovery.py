@@ -1073,8 +1073,9 @@ class TestWiring(unittest.TestCase):
         source = (_VL / "phone_recovery.py").read_text(encoding="utf-8")
         self.assertEqual(
             set(re.findall(r'os\.getenv\("([A-Z0-9_]+)"\)', source)),
-            {"PHONE_M036_BUNDLE", "PHONE_WATCHDOG_SPEECH_PAUSE"},
+            {"PHONE_WATCHDOG_SPEECH_PAUSE"},
         )
+        self.assertIn("master_on = phone_m036_bundle.master_on()", source)  # M036 S11: the one master reader
         self.assertNotIn("import agent", source)
         self.assertNotIn("livekit", source.split('"""', 2)[2])
 

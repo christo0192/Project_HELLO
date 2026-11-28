@@ -195,7 +195,9 @@ class TestPlacement(unittest.TestCase):
                                  {"requiredInProduction": False, "secret": False})
                 self.assertEqual(example.count(flag + "=off"), 1)
                 self.assertEqual(manifest.count(flag + ' = "off"'), 1)
-                self.assertIn('os.getenv("' + flag + '")', source)
+                reader = ((VOICE / "phone_m036_bundle.py").read_text(encoding="utf-8")
+                          if flag == "PHONE_M036_BUNDLE" else source)  # M036 S11: the one master reader
+                self.assertIn('os.getenv("' + flag + '")', reader)
                 self.assertNotIn(flag, browser)
 
     def test_adapter_is_packaged_compiled_and_required_sdk_cannot_skip_in_ci(self):

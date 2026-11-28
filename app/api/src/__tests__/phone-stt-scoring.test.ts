@@ -17,7 +17,7 @@ vi.mock('../lib/scorecards/store.js', () => ({ loadActiveRoleScorecard: scorecar
 vi.mock('../lib/notification-intent.js', () => ({ insertNotificationIntent: notify }));
 vi.mock('../integrations/ashby/completion-observer.js', () => ({ observeAshbyCompletion: ashby }));
 
-const on = { master: 'on', sttAware: 'on' };
+const on = { master: 'on', sttAware: 'on', datedFacts: 'on' };
 const profile: PhoneRoleFactsProfile = {
   schemaVersion: 1, roleId: 'role-1', version: 'owner-v1', ownerVerified: true,
   effectiveDateIst: '2026-11-01', expiresDateIst: '2026-12-31',
@@ -30,11 +30,13 @@ const normalized = (p: string) => p.replace(
 
 describe('phone policy opt-in and dates', () => {
   it.each([undefined, '', 'off', 'false', 'true', '1', 'invalid'])('rejects master or child %s', (flag) => {
-    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: flag, sttAware: 'on' })).toBe(false);
-    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: 'on', sttAware: flag })).toBe(false);
+    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: flag, sttAware: 'on', datedFacts: 'on' })).toBe(false);
+    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: 'on', sttAware: flag, datedFacts: 'on' })).toBe(false);
+    // M036 S11: the scorer never outlives its paired date policy.
+    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: 'on', sttAware: 'on', datedFacts: flag })).toBe(false);
   });
   it('accepts only trimmed case-insensitive ON, for phone initial assessments', () => {
-    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: ' ON ', sttAware: '\ton\n' })).toBe(true);
+    expect(phoneSttScoringEnabled({ channel: 'phone' }, { master: ' ON ', sttAware: '\ton\n', datedFacts: ' On' })).toBe(true);
     expect(buildPhoneScoringContext({ ...factInput, channel: 'browser' }, on)).toBeUndefined();
     expect(buildPhoneScoringContext({ ...factInput, channel: 'phone', isRescore: true }, on)).toBeUndefined();
   });
@@ -108,7 +110,8 @@ describe('durable boundary provenance', () => {
   });
   it('keeps policy disabled bytes exactly and appends structured facts outside candidate fences', () => {
     const base = 'legacy\n[END UNTRUSTED CANDIDATE TRANSCRIPT sentinel]';
-    for (const flags of [{}, { master: 'off', sttAware: 'on' }, { master: 'on', sttAware: 'off' }]) {
+    for (const flags of [{}, { master: 'off', sttAware: 'on', datedFacts: 'on' }, { master: 'on', sttAware: 'off', datedFacts: 'on' },
+      { master: 'on', sttAware: 'on' }, { master: 'on', sttAware: 'on', datedFacts: 'off' }]) {
       expect(appendPhoneScoringPolicy(base, buildPhoneScoringContext({ ...factInput, channel: 'phone' }, flags))).toBe(base);
     }
     const prompt = appendPhoneScoringPolicy(base, buildPhoneScoringContext({ ...factInput, channel: 'phone' }, on));
@@ -170,6 +173,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('PHONE_M036_BUNDLE', 'off');
   vi.stubEnv('PHONE_SCORE_STT_AWARE', 'off');
+  vi.stubEnv('PHONE_DATED_ROLE_FACTS', 'off');
   injectAssessmentRunner(null);
   existing = null;
   progressError = false;
@@ -221,7 +225,9 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); injectAssessmentRunner(null); });
 
-function enable() { vi.stubEnv('PHONE_M036_BUNDLE', 'on'); vi.stubEnv('PHONE_SCORE_STT_AWARE', 'on'); }
+function enable() {
+  vi.stubEnv('PHONE_M036_BUNDLE', 'on'); vi.stubEnv('PHONE_SCORE_STT_AWARE', 'on'); vi.stubEnv('PHONE_DATED_ROLE_FACTS', 'on');
+}
 const provenanceReads = () => calls.filter((c) => c.table === 'phone_session_progress' && c.method === 'select' && String(c.args[0]).includes('question_key'));
 const writes = () => calls.filter((c) => ['insert', 'update', 'upsert', 'delete'].includes(c.method));
 
@@ -295,7 +301,8 @@ describe('future-only production assessment wiring (mock IO)', () => {
   });
   it('keeps all OFF and master OFF/child ON prompt bytes, kwargs and IO trace equivalent', async () => {
     const snapshots = [];
-    for (const [master, child] of [['off', 'off'], ['off', 'on'], ['on', 'off'], ['invalid', 'on']]) {
+    // M036 S11: ['on', 'on'] runs with the paired date policy OFF (beforeEach): a broken pair is baseline.
+    for (const [master, child] of [['off', 'off'], ['off', 'on'], ['on', 'off'], ['invalid', 'on'], ['on', 'on']]) {
       vi.stubEnv('PHONE_M036_BUNDLE', master); vi.stubEnv('PHONE_SCORE_STT_AWARE', child);
       calls = []; infer.mockClear();
       await runAssessment('session-1');
@@ -313,7 +320,7 @@ describe('future-only production assessment wiring (mock IO)', () => {
     // changes this digest. Timestamps and the random sentinel are normalized.
     if (path === 'v1') scorecard.mockResolvedValue(null);
     const digests = [];
-    for (const [master, child] of [['off', 'off'], ['off', 'on'], ['on', 'off']]) {
+    for (const [master, child] of [['off', 'off'], ['off', 'on'], ['on', 'off'], ['on', 'on']]) {
       vi.stubEnv('PHONE_M036_BUNDLE', master); vi.stubEnv('PHONE_SCORE_STT_AWARE', child);
       calls = []; infer.mockClear(); notify.mockClear(); ashby.mockClear();
       await runAssessment('session-1');
@@ -324,7 +331,7 @@ describe('future-only production assessment wiring (mock IO)', () => {
       }).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, 'TS');
       digests.push(createHash('sha256').update(trace).digest('hex'));
     }
-    expect(digests).toEqual([pin, pin, pin]);
+    expect(digests).toEqual([pin, pin, pin, pin]);
   });
   it('keeps browser prompts/provider calls and IO trace equivalent with flags ON', async () => {
     tables.call_sessions = ok({ ...session(), external_call_id: 'browser-1' });

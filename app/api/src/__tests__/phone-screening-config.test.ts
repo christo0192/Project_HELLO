@@ -94,10 +94,11 @@ const PLIVO_CONFIG_SOURCE = readFileSync(
 
 // M036's API-only scoring switches are read at the scoring boundary. Keep the
 // same declared/exampled/read bijection across that fifth source as well.
-const SCORING_CONFIG_SOURCE = readFileSync(
-  fileURLToPath(new URL('../lib/scorecards/phone-policy.ts', import.meta.url)),
-  'utf8',
-);
+const SCORING_CONFIG_SOURCE = [
+  '../lib/scorecards/phone-policy.ts',
+  // M036 S11: the one API reader of the bundle master.
+  '../lib/scorecards/phone-bundle.ts',
+].map((relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8')).join('\n');
 
 const ALL_CONFIG_SOURCE =
   `${CONFIG_SOURCE}\n${DIAL_CONFIG_SOURCE}\n${RUNTIME_CONFIG_SOURCE}\n${PLIVO_CONFIG_SOURCE}\n${SCORING_CONFIG_SOURCE}`;
@@ -345,6 +346,8 @@ describe('the env contract holds in BOTH directions', () => {
   const NAMES = [
     'PHONE_M036_BUNDLE',
     'PHONE_SCORE_STT_AWARE',
+    // M036 S11: the API mirror of the voice date policy, paired with the scorer.
+    'PHONE_DATED_ROLE_FACTS',
     'PHONE_SCREENING_ENABLED',
     'PHONE_RUNTIME_ENABLED',
     'PHONE_DIAL_MODE',

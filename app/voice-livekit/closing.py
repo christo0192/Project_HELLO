@@ -5,6 +5,8 @@ import re
 from enum import Enum
 from typing import Any
 
+import phone_m036_bundle
+
 
 class ClosingState(str, Enum):
     SCREENING = "screening"
@@ -80,7 +82,7 @@ class ClosingStateMachine:
 
 def delivered_qna_close_enabled() -> bool:
     """S15 is phone-only and dark unless both literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_DELIVERED_QNA_CLOSE") or "").strip().lower() == "on"
     return master_on and child_on
 

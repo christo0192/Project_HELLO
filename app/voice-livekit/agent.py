@@ -30,6 +30,7 @@ import noise_suppression
 import persistence
 import phone
 import phone_canary
+import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
 import phone_recovery
 import phone_stale_cancel
@@ -3923,6 +3924,81 @@ def _worker_handles_room(room_name: str, room_metadata: Any) -> bool:
     return is_phone if _phone_agent_name() else not is_phone
 
 
+def _m036_effective_children() -> dict[str, bool]:
+    """M036 S11: what the worker's REAL readers make effective, per child.
+
+    Built from the same predicates the call path uses, including the in-code
+    prerequisites (S04 needs S01, S02 and the continuation router; S07 / S13
+    read S06 themselves). Master OFF makes every entry False."""
+    credit_guard = phone.phone_interrupted_credit_guard_enabled()
+    recovery = phone_recovery.watchdog_speech_pause_enabled()
+    router_active = bool(
+        phone.phone_turn_mode() == phone.PHONE_TURN_MODE_TOOLLESS
+        and not phone.phone_objective_preemptive_enabled()
+    )
+    return {
+        "PHONE_SAARAS_V4": phone.phone_saaras_v4_enabled(),
+        "PHONE_STT_FINAL_METRICS": phone.phone_stt_final_metrics_enabled(),
+        "PHONE_BULBUL_V4": phone.phone_bulbul_v4_enabled(),
+        "PHONE_CARRIER_CALLBACK_GUARD": phone.phone_carrier_callback_guard_enabled(),
+        "PHONE_INTERRUPTED_CREDIT_GUARD": credit_guard,
+        "PHONE_WATCHDOG_SPEECH_PAUSE": recovery,
+        "PHONE_STALE_REPLY_CANCEL": bool(
+            phone_stale_cancel.stale_reply_cancel_enabled()
+            and phone_stale_cancel.inert_reason(
+                credit_guard=credit_guard, recovery=recovery, router_active=router_active,
+            ) is None
+        ),
+        "PHONE_STREAMED_TAIL_RECOVERY": phone.phone_streamed_tail_recovery_enabled(),
+        "PHONE_REPEAT_PRESENCE_REPAIR": phone.phone_repeat_presence_repair_enabled(),
+        "PHONE_ESSENTIAL_ANSWER_REPAIR": phone.phone_essential_answer_repair_enabled(),
+        "PHONE_GENERAL_FOLLOWUPS": phone.phone_general_followups_enabled(),
+        "PHONE_WARM_FACTUAL_REPLIES": phone_warm_facts.phone_warm_factual_replies_enabled(),
+        "PHONE_DATED_ROLE_FACTS": phone_warm_facts.phone_dated_role_facts_enabled(),
+        "PHONE_NATURAL_RECONNECT": phone.phone_natural_reconnect_enabled(),
+        "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled(),
+        "PHONE_DELIVERED_QNA_CLOSE": _closing_s15.delivered_qna_close_enabled(),
+    }
+
+
+def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport":
+    """M036 S11: one content-free start-up line for the phone bundle profile.
+
+    Flag names never leave the worker: the line carries the status, the
+    master state, the effective-child count and a short non-secret
+    fingerprint (`scripts/m036-release-profile.mjs fingerprint` prints the
+    expected value for a profile file). A broken dependency adds one
+    error line per rule id; nothing changes behaviour here (each child keeps
+    its own in-code prerequisites), so the operator release transaction must
+    see ``bundle_on`` / ``bundle_off`` before lifting the halt."""
+    report = phone_m036_bundle.startup_report(_m036_effective_children())
+    log_method = _log.error if report.status == "unsupported_profile" else _log.info
+    log_method(
+        "unknown_event",
+        error_type="phone_m036_bundle_profile",
+        error_category=report.status,
+        phase="master_on" if report.master else "master_off",
+        schema=report.fingerprint,
+        option_count=report.effective_count,
+    )
+    for rule in report.violations:
+        _log.error(
+            "unknown_event",
+            error_type="phone_m036_bundle_profile",
+            error_category="dependency_violation",
+            rejection_reason=rule,
+        )
+    if not report.master and report.requested_count:
+        # Master OFF overrides: children left ON are recorded only as a count.
+        _log.info(
+            "unknown_event",
+            error_type="phone_m036_bundle_profile",
+            error_category="children_requested_master_off",
+            option_count=report.requested_count,
+        )
+    return report
+
+
 def build_worker_options() -> WorkerOptions:
     """Construct WorkerOptions, naming the worker ONLY when configured.
 
@@ -4030,6 +4106,8 @@ def build_worker_options() -> WorkerOptions:
         return WorkerOptions(**options)
     agent_name = _phone_agent_name()
     if agent_name:
+        # M036 S11: the phone bundle profile, checked once at worker start.
+        _log_m036_bundle_profile()
         if phone.phone_coverage_judge_enabled():
             judge_config = phone.phone_judge_runtime_config()
             log_method = _log.info if judge_config.ok else _log.error

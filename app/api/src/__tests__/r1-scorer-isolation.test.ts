@@ -44,7 +44,9 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
     'lib/scorecards/domain.ts': 'c76bf48f4a937e20face72cc626a61b448caddd0a0fd2bc3cf0a8717d82ffdef',
     'lib/scorecards/evidence.ts': 'f60697bcb4921363404aa824b17ceb5ea630cf7a9c719afb1c65cabe5b7873f8',
     'lib/scorecards/integrity.ts': '44909631044957e406bd657dbbdd03443c2276be3e0ea918a56d02b628a1a94b',
-    'lib/scorecards/phone-policy.ts': '1234206403e43f3ec31a20445d85f10c43eda087bd8d90d279b3a29585b69a42',
+    // M036 S11: the scorer needs its paired date policy; the master moved to phone-bundle.ts.
+    'lib/scorecards/phone-policy.ts': '50aa394139a9e1edc59f91d96a18753ab1927b3a0bcd0dda1e1a8d0ff232f785',
+    'lib/scorecards/phone-bundle.ts': 'e8934a7dab7b2ccf95614eae1e1ae218793644aa57ac387d08aee577894de082',
     'lib/prompts.ts': '639765ed9b4a1ae8cfbfc40541ae916609b4cd6b8e2016c070f43d5f35475a2c',
   };
 

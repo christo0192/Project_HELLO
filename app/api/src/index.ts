@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { env } from './lib/env.js';
 import { createShutdownController } from './lib/shutdown.js';
 import { createLogger } from './lib/logger.js';
+import { logPhoneBundleApiProfile } from './lib/scorecards/phone-bundle.js';
 import { supabase } from './lib/supabase.js';
 import { createAshbyRuntime } from './integrations/ashby/runtime.js';
 import { createAshbyWorkers, type AshbyWorkers } from './integrations/ashby/runtime-workers.js';
@@ -243,6 +244,8 @@ server.listen(env.port, () => {
     model: env.deepseekModel,
     schema: env.supabaseSchema,
   });
+  // M036 S11: the phone bundle profile of this process (content-free; no behaviour change).
+  logPhoneBundleApiProfile(startupLogger);
 });
 
 // REL-08: register SIGTERM/SIGINT handler; exit with code from drain result.

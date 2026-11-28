@@ -1,0 +1,354 @@
+# Phone M036 bundle: release, rollback and release gate (S11)
+
+Operator runbook for the complete M036 phone bundle. It is ONE release: every
+child is enabled together, under one logical master, after every gate below
+has passed. No child is ever rolled out to candidates on its own.
+
+Nothing in this runbook is run by CI or by the bundle's builders. Every Fly,
+API and phone action below is an operator action, at zero live calls, with
+admissions halted. Never deploy, restart or change configuration over a live
+call. Never rerun, rescore or rewrite a historical assessment or candidate
+record; a rollback only changes what FUTURE calls and assessments do.
+
+## 1. What the switch is
+
+- `PHONE_M036_BUNDLE` is the master in BOTH apps: the phone worker
+  (`project-hello-phone-voice`) and the API (`project-hello-api`). Every child is
+  effective only with its own app's master `on` AND its own switch `on`.
+  Unset, empty, `off`, `false`, `true`, `1` and any other value read as OFF.
+- One reader per app: `app/voice-livekit/phone_m036_bundle.py`
+  (`master_on()`) and `app/api/src/lib/scorecards/phone-bundle.ts`
+  (`phoneM036BundleOn()`). Every child reader calls it, then reads its own
+  name literally.
+- There is no atomic cross-app variable. The master is one LOGICAL kill
+  switch, applied by the transaction in section 4 while admissions are halted
+  and both apps are quiet. A Fly secret update does not change two running
+  services at the same instant.
+- Committed, non-secret list of every switch, value and rule:
+  `config/m036-bundle-profile.json`. The tool
+  `scripts/m036-release-profile.mjs` reads it (offline: it never calls Fly,
+  the API, a database or a provider). `node scripts/m036-release-profile.mjs table`
+  prints the table below.
+- Manifests pin every child `"off"` (`app/voice-livekit/fly.phone.toml`
+  `[env]`); the API manifest lists none (code default OFF). The browser worker
+  (`app/voice-livekit/fly.toml`) never carries a phone flag. Fly secrets
+  override `[env]`, so the effective profile is whatever the secrets say: always
+  verify it with the fingerprints in section 4, never from the manifest.
+
+### Child flags and dependency rules
+
+| App | Child | Slice | Requires, enforced in code | Requires, enforced by the profile |
+|---|---|---|---|---|
+| voice | `PHONE_SAARAS_V4` | S03 | - | - |
+| voice | `PHONE_STT_FINAL_METRICS` | S03 | - | - |
+| voice | `PHONE_BULBUL_V4` | S10 | - | - |
+| voice | `PHONE_CARRIER_CALLBACK_GUARD` | S08 | - | - |
+| voice | `PHONE_INTERRUPTED_CREDIT_GUARD` | S01 | - | - |
+| voice | `PHONE_WATCHDOG_SPEECH_PAUSE` | S02 | - | - |
+| voice | `PHONE_STALE_REPLY_CANCEL` | S04 | S01, S02 (and the continuation router: `PHONE_TURN_MODE=toolless`, `PHONE_OBJECTIVE_PREEMPTIVE=off`) | - |
+| voice | `PHONE_STREAMED_TAIL_RECOVERY` | S14 | S02 for its owed ask (`owner_disabled` otherwise) | S02 |
+| voice | `PHONE_REPEAT_PRESENCE_REPAIR` | S06 | - | - |
+| voice | `PHONE_ESSENTIAL_ANSWER_REPAIR` | S07 | S06 | - |
+| voice | `PHONE_GENERAL_FOLLOWUPS` | S13 | S06 | - |
+| voice | `PHONE_WARM_FACTUAL_REPLIES` | S09 | - | - |
+| voice | `PHONE_DATED_ROLE_FACTS` | S09 | - | cross-app pair with the API scorer |
+| voice | `PHONE_NATURAL_RECONNECT` | S16 | - | - |
+| voice | `PHONE_OPENING_SEAM` | S16 | - | - |
+| voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
+| api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
+| api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
+| both | voice `PHONE_DATED_ROLE_FACTS` == API `PHONE_SCORE_STT_AWARE` (effective) | pair | - | `s09_s05_pair` |
+
+Child configuration values (owner-pinned; the tool refuses any other value):
+`PHONE_BULBUL_V4_VOICE=simran_en_conversation` (model `bulbul:v4-flash`),
+`PHONE_ROLE_FACTS_PROFILE=UNKNOWN`, `PHONE_ROLE_JOINING_DATE=UNKNOWN`,
+`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely). Known role facts
+stay off on both sides (`PHONE_ROLE_FACTS_SCORER_PAIRED=False` in the voice
+worker; the API resolves no profile) until a later change wires one shared,
+owner-verified profile into both readers.
+
+`PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
+never part of a target profile (the tool refuses it).
+
+### Supported surgical-OFF states
+
+Per-child OFF is incident containment, never a staged rollout. Only these
+states are supported, and each was tested (`tests.test_m036_bundle`,
+`scripts/m036-release-profile.test.mjs`): turning a child off turns off every
+child that depends on it.
+
+| Turn off | Also turns off |
+|---|---|
+| S01 `PHONE_INTERRUPTED_CREDIT_GUARD` | S04 |
+| S02 `PHONE_WATCHDOG_SPEECH_PAUSE` | S04, S14, S15 |
+| S06 `PHONE_REPEAT_PRESENCE_REPAIR` | S07, S13 |
+| voice or API `PHONE_DATED_ROLE_FACTS`, or API `PHONE_SCORE_STT_AWARE` | the whole pair: voice `PHONE_DATED_ROLE_FACTS`, API `PHONE_DATED_ROLE_FACTS` and `PHONE_SCORE_STT_AWARE` |
+| any other single child | nothing else |
+
+Anything else is not a supported state: use the master rollback (section 5).
+
+### Start-up check (content-free)
+
+Each app logs ONE line at start-up, `error_type=phone_m036_bundle_profile`:
+
+- `error_category`: `bundle_off`, `bundle_on` or `unsupported_profile`;
+  `phase`: `master_on` / `master_off`; `schema`: the profile fingerprint
+  (`xxxx-xxxx-xxxx-xxxx`); phone worker only: `option_count` = effective children.
+- One extra `error` line per broken rule, `error_category=dependency_violation`,
+  `rejection_reason=<rule id>` (for example `s04_requires_s02`,
+  `s15_requires_s02`, `s05_requires_s09`, `s04_inert`).
+- Phone worker, master OFF with children left on:
+  `error_category=children_requested_master_off`, `option_count` = how many.
+
+No flag name, value, candidate data or secret is logged. The line changes no
+behaviour: each child keeps its own in-code prerequisites. The transaction in
+section 4 must see `bundle_on` (release) or `bundle_off` (rollback) with the
+expected fingerprint before the halt is lifted.
+
+Expected fingerprints for the two complete profiles:
+
+| Profile | Phone worker | API |
+|---|---|---|
+| complete bundle ON (`all-on`) | `6d7e-7b53-4aed-edb6` | `6551-89e0-9d44-c4c3` |
+| baseline / rollback (`all-off`, and an unset profile) | `ed55-ad57-a8f8-7d54` | `4feb-b362-94fe-b826` |
+
+For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
+
+## 2. Profile files for the test rigs
+
+Generated outside the repository (non-secret `PHONE_X=on` lines only):
+
+```powershell
+node scripts/m036-release-profile.mjs generate --app voice --target all-on --out C:\tmp\m036\rig-baseline\bundle-children.env
+node scripts/m036-release-profile.mjs generate --app api   --target all-on --out C:\tmp\m036\rig-baseline\bundle-children.api.env
+```
+
+- S17 audio rig, new arm: `--profile-env C:\tmp\m036\rig-baseline\bundle-children.env`
+  (the rig owns the master, model and voice keys per arm and ignores them in the
+  file; the `today` arm forces the master OFF, so the same file also proves
+  master-OFF/children-ON equals baseline).
+- S12 simulator: its ON and `master-off-children-on` arms are derived from the
+  schema automatically (`declared_children()`). Its own `--surgical-off` turns
+  ONE child off alone, which for S01, S02 and S06 is not a supported state; for
+  the supported states pass the tool's arms instead:
+  `node scripts/m036-release-profile.mjs sim-profiles --out C:\tmp\m036\rig-baseline\bundle-sim-profiles.json`
+  then `--profiles C:\tmp\m036\rig-baseline\bundle-sim-profiles.json`
+  (baseline, complete bundle, master OFF with every child ON, and one arm per
+  supported surgical-OFF state).
+- S05 scorer replay (API): the `stt-aware` policy needs the pair on; the
+  replay passes it explicitly (`app/api/scripts/m036-score-replay.ts`).
+
+## 3. Pre-checks: the live-call gate (before EVERY change, merge or deploy)
+
+All four must hold; anything missing fails closed.
+
+```powershell
+$gate = "C:\tmp\m036\gate"   # outside the repository
+New-Item -ItemType Directory -Force $gate | Out-Null
+# 1. Fresh AUTHENTICATED health from an admin session, saved as JSON
+#    (GET /api/phone/health). A 401, an error page or a missing file fails.
+#    Required: ok=true, admission.halted=true (operator_pause raised),
+#    concurrency.live == 0 and concurrency.live_with_unexpired_lease == 0.
+# 2. Both voice apps, every machine stopped:
+fly machines list -a project-hello-phone-voice --json | Out-File -Encoding utf8 "$gate\phone-machines.json"
+fly machines list -a project-hello-voice --json       | Out-File -Encoding utf8 "$gate\voice-machines.json"
+# 3. Assessments: every queued and in-flight assessment job finished (check the
+#    owner-test candidates' assessments through the existing authorized pages;
+#    no database query from this runbook). Only then attest with --assessments-idle yes.
+node scripts/m036-release-profile.mjs gate --health "$gate\health.json" `
+  --phone-machines "$gate\phone-machines.json" --voice-machines "$gate\voice-machines.json" --assessments-idle yes
+```
+
+Exit 0 is required. The quiet window outside 09:00-21:00 IST is preferred, but
+the clock never replaces these checks. Main can auto-deploy and restart: wait
+for each deployment to finish and re-run the gate before the next step.
+
+## 4. Release transaction (complete bundle, both apps)
+
+Precondition: the release gate in section 7 is complete (every row measured,
+none regressed, zero critical failures), the bundle code is merged and
+deployed dark, and the dark posture was verified (`bundle_off` with the
+`all-off` fingerprints in both apps).
+
+1. Keep `operator_pause` raised (`POST /api/phone/halt` if it is not). Run the
+   section 3 gate. Exit 0 or stop.
+2. Generate and validate BOTH profiles together; refuse anything but the
+   complete bundle:
+
+   ```powershell
+   $p = "C:\tmp\m036\release"
+   node scripts/m036-release-profile.mjs generate --app voice --target all-on --out "$p\voice.env"
+   node scripts/m036-release-profile.mjs generate --app api   --target all-on --out "$p\api.env"
+   node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\api.env" --expect all-on
+   ```
+
+3. Apply, API last (so no future assessment runs the new policy before the
+   voice profile is live), staging each app's complete profile and deploying it
+   once:
+
+   ```powershell
+   node scripts/m036-release-profile.mjs commands --target all-on
+   # prints, for each app:
+   #   fly secrets set --stage PHONE_M036_BUNDLE=on <every child>=on -a <app>
+   #   fly secrets deploy -a <app>
+   ```
+
+   Run the two phone-worker commands, wait for the deployment to finish, then
+   the two API commands. If your flyctl has no `secrets deploy`, use the same
+   `fly secrets set` line without `--stage` (it restarts the app's machines).
+4. Verify, without reading any secret value:
+   - `fly secrets list -a project-hello-phone-voice` and `-a project-hello-api`
+     show every bundle name (digests only) and no stray M036 name.
+   - Start one phone machine (`fly machine start <id> -a project-hello-phone-voice`)
+     and read its start-up line:
+     `fly logs -a project-hello-phone-voice --no-tail | Select-String phone_m036_bundle_profile`
+     must show `bundle_on`, `schema=6d7e-7b53-4aed-edb6`, `option_count=16`, no
+     `dependency_violation`. The API line must show `bundle_on`,
+     `schema=6551-89e0-9d44-c4c3`.
+   - The first owner call's `phone_stt_profile` line is `selected_v4` and its
+     `phone_tts_profile` line `selected_v4` with `simran_en_conversation`; any
+     `release_blocked_*` row is a release failure.
+5. Only now run the owner's fifteen-scenario production battery, still under
+   `operator_pause` and through the owner test gate
+   (`docs/runbooks/phone-owner-test-gate.md`). Wait for each call AND its
+   assessment to finish before the next configuration change. Ordinary
+   admissions stay halted until the owner accepts the battery.
+6. Partial failure at any step (a command failed, a fingerprint differs, a
+   `dependency_violation`, an `unsupported_profile`, a `release_blocked` row):
+   keep the halt raised and restore BOTH apps to the baseline (section 5,
+   steps 3-5). Never leave one app on the new profile.
+
+## 5. Rollback
+
+Emergency (any first-day halt trigger in section 6):
+
+1. Halt new admissions first: `POST /api/phone/halt`. A halt does not end a
+   connected call: only if an active call itself must end, use the existing
+   room / worker abort card.
+2. Drain: wait for live calls to end and for queued and in-flight assessment
+   jobs to finish (a dialing halt does not stop assessments). Run the section 3
+   gate.
+3. Master OFF in both apps, phone worker first, with the complete baseline
+   profile (every switch named, so a stale secret cannot keep a child on):
+
+   ```powershell
+   node scripts/m036-release-profile.mjs commands --target all-off
+   ```
+
+4. Verify `bundle_off` with `schema=ed55-ad57-a8f8-7d54` (phone worker) and
+   `schema=4feb-b362-94fe-b826` (API); the next call's `phone_stt_profile` /
+   `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
+   v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
+5. Resume admissions only when healthy. Later, to return to the manifests'
+   own pins, `fly secrets unset <names> -a <app>` at zero live calls; verify the
+   same `all-off` fingerprints.
+
+Assessments produced before the rollback are never rerun or edited.
+
+Surgical containment (only a state from section 1's table, after the same
+halt / drain / gate):
+
+```powershell
+node scripts/m036-release-profile.mjs generate --app voice --target surgical-off:PHONE_WATCHDOG_SPEECH_PAUSE --out "$p\voice.env"
+node scripts/m036-release-profile.mjs generate --app api   --target surgical-off:PHONE_WATCHDOG_SPEECH_PAUSE --out "$p\api.env"
+node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\api.env"
+node scripts/m036-release-profile.mjs commands --target surgical-off:PHONE_WATCHDOG_SPEECH_PAUSE
+node scripts/m036-release-profile.mjs fingerprint --app voice --profile "$p\voice.env"
+```
+
+The start-up line must then be `bundle_on` with the printed fingerprint; an
+`unsupported_profile` means the state is not supported: roll the master back.
+
+## 6. First-day watch
+
+Watch until at least 30 scored calls AND 100 eligible non-gate response turns
+(not one calendar day). Low volume is insufficient evidence, never a pass.
+Comparisons are observational (no concurrent randomised control) and
+stratified by time of day, retry and reconnect.
+
+| Signal | Threshold | Response |
+|---|---|---|
+| False consent grant, new false human termination, lost correction or wrong-key credit, duplicate audio, confirmed recovery over the candidate's speech | 1 confirmed event | Halt immediately, investigate, normally master rollback after drain |
+| Invalid model/voice (`release_blocked_*`), empty or failed fixed disclosure, unrecovered provider socket, unsafe cancellation drain | 1 event | Halt and roll back unless an externally verified transient cause and safe recovery are established; do not keep admitting to build a denominator |
+| Recovery quiet gap > 7 s, or no safe output by 10 s, on a healthy provider | 1 unexplained event | Gate failure: incident review (provider fault vs speech-state uncertainty) |
+| Normal speech-end-to-output latency p50/p90 vs the qualified baseline | > +0.3 s sustained in two consecutive 50-turn windows | Halt; before 100 turns, manually review every excessive gap; never compare a pooled p90 with historical medians of p95s |
+| Bot-initiated essential repair (S07) | any per-question / per-call cap breach | Halt |
+| Essential repair rate | > 0.10 per call over the first 30 relevant calls, or any repeated false repair on a clear answer | Pause and audit every trigger |
+| General follow-ups (S13) | mean > 1.0 per call, precision < 95%, a repeated slot or an added-time breach | Pause and audit |
+| Watchdog / fallback | three consecutive screening fallbacks, or any repeated recovery in one episode | Halt; report counts and reasons per 100 eligible responses |
+| Salary, selection, guaranteed next step or expired-date promise | 1 occurrence | Immediate review; pause if reproduced |
+| Consent re-asks, missing short answers, early endings, provider errors, carrier vetoes | 1 new lost clear consent/yes/no answer or 1 false carrier hit | Blocks continued rollout; review every changed case grouped by gate / reconnect phase |
+
+Listen to the first 10 complete calls, every early repair / fallback / cap
+breach, and a stratified sample through call 30 (numbers-only logs cannot
+judge warmth). General telemetry stays content-free; listening uses the
+existing authorized access paths.
+
+## 7. Release gate checklist (every RCA item -> the measurement that proves it)
+
+The release is authorized only when EVERY row below is measured on the exact
+integrated release tree, OFF vs ON, with a numerator and denominator, and no
+row regresses; zero critical failures; at least one demonstrated benefit in
+answer ownership, missing-slot evidence or unsupported claims, plus S04's
+effect on real streamed patterns. A missing or zero denominator is
+INSUFFICIENT, never PASS. RCA source: `C:\tmp\rca-spa\stage\report_final.md`
+(executive summary items 1-7 and the themes).
+
+Evidence sources:
+
+- **SIM** = S12 simulator `report.json` (`requirements` rows by name,
+  `release_gate`), provider mode on the release tree (deterministic mode is
+  plumbing evidence only) - `docs/runbooks/phone-m036-s12.md`.
+- **RIG** = S17 audio rig `compare` rows (`latency` p50/p90, `dead_air_4`,
+  `dead_air_7`, `talk_over_seconds`, `bot_lines_cut`, `lost_answers`,
+  `wrong_question`, `repeated_questions`, `followups`, `unjustified_followups`,
+  `unsupported_claims`, `legal_exact`, `goodbye`, `provider_errors`), today arm
+  vs new arm with `bundle-children.env` - `docs/runbooks/phone-m036-s17.md`.
+- **SCORE** = S05 non-writing scorer replay (`app/api/scripts/m036-score-replay.ts`:
+  `paired`, `changedVerdicts`, `changedAssessments`, `policyPromptPairsChanged`)
+  plus manual review of every changed verdict - `docs/runbooks/phone-m036-s05.md`.
+- **STT** / **TTS** = S03 three-arm streamed STT rehearsal and S10 v3/v4 TTS
+  rehearsal - `phone-m036-s03.md`, `phone-m036-s10.md`.
+- **OWNER** = the fifteen-scenario production battery (section 4 step 5).
+- **CI** = Linux CI: quality, required real-SDK suites with zero skips,
+  env / worker / container contracts, API typecheck and tests.
+
+| RCA item | What must be shown | Measurement (pass rule) |
+|---|---|---|
+| Exec 1: protect the answer and the question; 244 cut-marked lines in 94/115 calls | No unheard question credited; split answers and corrections kept; fewer stale collisions; useful cancellation | SIM `Protect unheard questions, Executive1` (A=0), `Preserve split answers and corrections` (A=0), `Fewer stale collisions` (A<=B), `Effective cancellation` (>=2 streamed patterns, <=2 cancels/exchange); RIG `lost_answers`, `wrong_question`, `bot_lines_cut`, `talk_over_seconds` (new<=today); OWNER calls 3, 4, 11, 12 |
+| Exec 2: missing or corrupted evidence treated as failure; 14 insufficient-evidence verdicts | No unsupported low score, fabricated number or cleared real contradiction | SCORE all 115 copied calls + controls (unsupported low scores / fabricated numbers A=0; every changed verdict reviewed by a person); SIM `Scoring evidence, Executive2`, `Incomplete cases / metric weights` |
+| Exec 3: clarify essential answers; weak probes in 94 calls | Narrow essential repair, bounded follow-ups, shared budgets | SIM `Essential repairs, Executive3` (>=95% precision; mean<=0.10/call), `General follow-ups` (>=95% precision), `All clarification bounds` (1/key, 3/call, essential<=2; duplicate debits A=0), `Mandatory current-question evidence`; RIG `followups`, `unjustified_followups`; OWNER calls 5, 6, 7 |
+| Exec 4: gate, carrier phrases, stop / call later | Carrier text never books a callback; human negatives still route; callbacks and withdrawals honoured | SIM `Carrier callbacks, Executive4` (A=0 targeted carriers and human false positives), `Callback and withdrawal agency` (100% routed), `Gate/early-drop/remaining Later surfaces`; OWNER calls 8, 9, 10, 14, 15 |
+| Exec 5: degraded replies; 123 fallback events, unfinished streamed lines | Bounded speech-aware recovery, no dead air, tails recovered once | SIM `Dead air / bounded recovery, Executive5` (A=0 >7 s gaps), `Fallback bursts / reason attribution`, `Unfinished streamed lines` (A=0); RIG `dead_air_4`, `dead_air_7` (new<=today), `provider_errors`; OWNER call 12 |
+| Exec 6: unsupported reassurance; fixed November 10 date in 88 plans | No unsupported claim; dates and pay UNKNOWN deferred honestly; scorer aligned | SIM `Unsupported factual claims, Executive6` (>=50% reduction, zero critical), `Dates/pay/next steps` (A=0); RIG `unsupported_claims`; SCORE date-policy controls; OWNER call 13 |
+| Exec 7: Saaras v4 behind a flag | Streamed accuracy, short answers, segmentation, wire parity | STT three-arm rehearsal (material errors A<=B; no new lost short consent/yes/no; empty finals / fragments not higher; required URL fields present ON); SIM `STT material accuracy, Executive7`, `Short consent/yes/no preservation`, `STT segmentation`, `STT wire parity`; CI Saaras v4 real-SDK contract |
+| Theme: turn-taking and interruptions | Same as Exec 1, plus latency not worse | SIM `Reply latency / no added normal pause`; RIG `latency` p50/p90 (no point regression; provider ceiling +0.3 s) |
+| Theme: latency, silence and cut-off lines | Same as Exec 5 | SIM / RIG rows above; first-day watch latency row |
+| Theme: conversation flow and question quality | No ignored input, no repeated answered question, bounded brevity | SIM `Repetition and ignored input` (A=0), `Repetition and brevity`, `Total call length and probe overhead` (total A<=B; probe p50<=20 s, p90<=60 s); RIG `repeated_questions` |
+| Theme: candidate questions and factual claims | Q&A answered from facts or deferred once; invite delivered | SIM `Candidate Q&A` (loops A=0), `Delivered questions invite` (100% healthy eligible); OWNER call 13 |
+| Theme: opening, consent and closing | Legal bytes unchanged; no invalid grant; clean opening seam; delivered goodbye | SIM `Consent/opening protection` (A=0), `Opening seam` (duplicates A=0), `Goodbye and Q&A degradation` (100% delivery); RIG `legal_exact`, `goodbye`; CI `test_phone_disclosure_pinned` |
+| Theme: scoring and verdict alignment | Same as Exec 2 | SCORE rows above |
+| Theme: frustration and experience (reader mean 2.58, not satisfaction) | Not worse on blind paired judgement | SIM `Warmth/naturalness` (means>=baseline, lower 95% bound > -0.25), `Experience`; human listening of the worst new outputs; OWNER battery |
+| Theme: early drop-offs | No new early failures; unknown causes labelled | SIM `Gate/early-drop/remaining Later surfaces`; `Reconnect continuity` (A=0 on supported resumes); OWNER call 11 |
+| Voice (S10, owner choice `simran_en_conversation`) | Valid, intelligible audio; first output not slower | TTS rehearsal (errors / empty / clipped A=0; first output p50/p90 <= v3 + 0.3 s; consent intelligibility >= v3); SIM `TTS validity/intelligibility` |
+| Isolation and rollback (this slice) | All OFF and master OFF with every child ON equal the baseline; rollback restores v3 / v3 Simran / old scorer | SIM `Isolation / rollback`, `Master-OFF isolation (byte-identical)` (A=0); RIG today arm with `bundle-children.env`; `tests.test_m036_bundle`, every slice's dark-arm tests, `scripts/m036-release-profile.test.mjs`, API `phone-bundle` / `phone-stt-scoring` tests; section 5 fingerprints |
+| Persistence and observability honesty | No log leaks; fixed copy captured; no historical writes | SIM `Persistence/observability honesty` (A=0); CI log-allowlist tests |
+
+Not fixed by this bundle (report them, never relabel them as passes): broad
+post-playout recovery, generic numeric confirmation, phone acknowledgement
+hold, general missing-question sweeps, same-day callback scheduling, consent
+rewording, SDK upgrades, a distinct incomplete/callback outcome in scoring and
+integrations.
+
+## 8. Tests that own this runbook
+
+- `app/voice-livekit/tests/test_m036_bundle.py`: contract mirror, one master
+  reader, master-OFF overrides for every child (readers, worker map,
+  coordinator), dependency rules, every supported surgical state, start-up
+  line, whole-bundle coordinator invariants.
+- `scripts/m036-release-profile.test.mjs` (+ `check-repo`, in the quality
+  workflow's node job): profiles, fingerprints, surgical closures, cross-app
+  pair, malformed / partial profiles, the live-call gate, Fly commands.
+- `app/api/src/__tests__/phone-bundle.test.ts`, `phone-stt-scoring.test.ts`,
+  `phone-score-flags.test.ts`: the API master, the scorer / date-policy pair
+  and its OFF equivalence.

@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+// Tests for scripts/m036-release-profile.mjs (M036 S11). Offline; temp files only.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  checkRepo, evaluate, fingerprint, flyCommands, gateCheck, loadContract, main, parseProfile,
+  renderProfile, simulatorProfiles, surgicalClosure, targetProfiles, validatePair,
+} from './m036-release-profile.mjs';
+
+const contract = loadContract();
+let failures = 0;
+function check(name, fn) {
+  try { fn(); console.log(`ok - ${name}`); } catch (error) { failures += 1; console.error(`not ok - ${name}\n${error.stack}`); }
+}
+
+// Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
+const VOICE_ALL_ON = '6d7e-7b53-4aed-edb6';
+const VOICE_ALL_OFF = 'ed55-ad57-a8f8-7d54';
+const API_ALL_ON = '6551-89e0-9d44-c4c3';
+const API_ALL_OFF = '4feb-b362-94fe-b826';
+
+const profile = (target, app) => renderProfile(targetProfiles(target, contract)[app]);
+const voiceChildren = contract.apps.voice.children.map((c) => c.name);
+
+check('the repository mirrors the committed contract', () => {
+  const result = checkRepo();
+  assert.deepEqual(result.errors, []);
+});
+
+check('all-on / all-off profiles name every switch and pin the shared fingerprints', () => {
+  const voiceOn = profile('all-on', 'voice');
+  assert.equal(voiceOn.trim().split('\n').length, 1 + voiceChildren.length);
+  assert.ok(voiceOn.trim().split('\n').every((line) => /^PHONE_[A-Z0-9_]+=on$/.test(line)));
+  const fp = (text, app) => fingerprint(parseProfile(text, { app, contract }).values, { app, contract });
+  assert.equal(fp(voiceOn, 'voice'), VOICE_ALL_ON);
+  assert.equal(fp(profile('all-off', 'voice'), 'voice'), VOICE_ALL_OFF);
+  assert.equal(fp('', 'voice'), VOICE_ALL_OFF, 'unset = off, defaults pinned');
+  assert.equal(fp(profile('all-on', 'api'), 'api'), API_ALL_ON);
+  assert.equal(fp(profile('all-off', 'api'), 'api'), API_ALL_OFF);
+  assert.equal(fp('PHONE_M036_BUNDLE= ON \n', 'api'), fp('PHONE_M036_BUNDLE=on\n', 'api'));
+});
+
+check('the complete bundle validates as all-on; all-off validates as all-off', () => {
+  const on = validatePair(profile('all-on', 'voice'), profile('all-on', 'api'), { contract, expect: 'all-on' });
+  assert.deepEqual(on.errors, []);
+  assert.ok(Object.values(on.voice.effective).every(Boolean));
+  assert.ok(Object.values(on.api.effective).every(Boolean));
+  const off = validatePair(profile('all-off', 'voice'), profile('all-off', 'api'), { contract, expect: 'all-off' });
+  assert.deepEqual(off.errors, []);
+  assert.ok(!Object.values(off.voice.effective).some(Boolean));
+});
+
+check('master OFF overrides every child ON in both apps', () => {
+  const voice = parseProfile(profile('all-on', 'voice').replace('PHONE_M036_BUNDLE=on', 'PHONE_M036_BUNDLE=off'), { app: 'voice', contract });
+  const result = evaluate(voice.values, { app: 'voice', contract });
+  assert.equal(result.master, false);
+  assert.ok(!Object.values(result.effective).some(Boolean));
+  assert.deepEqual(result.violations, []);
+  const api = parseProfile('PHONE_M036_BUNDLE=off\nPHONE_SCORE_STT_AWARE=on\nPHONE_DATED_ROLE_FACTS=on\n', { app: 'api', contract });
+  assert.ok(!Object.values(evaluate(api.values, { app: 'api', contract }).effective).some(Boolean));
+});
+
+check('every supported surgical-OFF state is valid, closed over dependents and the cross-app pair', () => {
+  const expected = {
+    PHONE_INTERRUPTED_CREDIT_GUARD: ['PHONE_INTERRUPTED_CREDIT_GUARD', 'PHONE_STALE_REPLY_CANCEL'],
+    PHONE_WATCHDOG_SPEECH_PAUSE: ['PHONE_WATCHDOG_SPEECH_PAUSE', 'PHONE_STALE_REPLY_CANCEL',
+      'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE'],
+    PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS'],
+  };
+  for (const name of voiceChildren) {
+    assert.deepEqual(surgicalClosure(name, { app: 'voice', contract }), expected[name] ?? [name], name);
+    const target = `surgical-off:${name}`;
+    const result = validatePair(profile(target, 'voice'), profile(target, 'api'), { contract });
+    assert.deepEqual(result.errors, [], name);
+    const off = Object.entries(result.voice.effective).filter(([, on]) => !on).map(([n]) => n);
+    if (name === 'PHONE_DATED_ROLE_FACTS') {
+      assert.deepEqual(off, ['PHONE_DATED_ROLE_FACTS']);
+      assert.ok(!Object.values(result.api.effective).some(Boolean), 'the scorer pair reverts with the date policy');
+    } else {
+      assert.deepEqual(off.sort(), [...(expected[name] ?? [name])].sort(), name);
+      assert.ok(Object.values(result.api.effective).every(Boolean), `${name} leaves the scorer pair on`);
+    }
+  }
+  for (const name of ['PHONE_SCORE_STT_AWARE', 'PHONE_DATED_ROLE_FACTS']) {
+    const target = `surgical-off:${name}`;
+    const result = validatePair(profile(target, 'voice'), profile(target, 'api'), { contract });
+    assert.deepEqual(result.errors, [], name);
+    assert.equal(result.voice.effective.PHONE_DATED_ROLE_FACTS, false, `${name}: voice date policy follows`);
+    assert.equal(result.api.effective.PHONE_SCORE_STT_AWARE, false);
+  }
+});
+
+check('a dependency left on, a broken pair and partial or mismatched profiles are refused', () => {
+  const allOnVoice = profile('all-on', 'voice');
+  const allOnApi = profile('all-on', 'api');
+  const s02Off = allOnVoice.replace('PHONE_WATCHDOG_SPEECH_PAUSE=on', 'PHONE_WATCHDOG_SPEECH_PAUSE=off');
+  const refused = validatePair(s02Off, allOnApi, { contract });
+  assert.deepEqual(refused.errors, ['voice: dependency s04_requires_s02', 'voice: dependency s14_requires_s02',
+    'voice: dependency s15_requires_s02']);
+  // Scorer on with the date policy off in the voice app: the pair is broken.
+  const datedOff = allOnVoice.replace('PHONE_DATED_ROLE_FACTS=on', 'PHONE_DATED_ROLE_FACTS=off');
+  assert.deepEqual(validatePair(datedOff, allOnApi, { contract }).errors, ['cross-app: s09_s05_pair broken']);
+  // API master off (a partial apply) while the voice bundle runs dated facts.
+  const apiMasterOff = allOnApi.replace('PHONE_M036_BUNDLE=on', 'PHONE_M036_BUNDLE=off');
+  assert.deepEqual(validatePair(allOnVoice, apiMasterOff, { contract }).errors, ['cross-app: s09_s05_pair broken']);
+  // API mirror on, scorer off.
+  const scorerOff = allOnApi.replace('PHONE_SCORE_STT_AWARE=on', 'PHONE_SCORE_STT_AWARE=off');
+  assert.ok(validatePair(datedOff, scorerOff, { contract }).errors.includes('api: dependency s09_requires_s05'));
+  // A profile that leaves a switch to the manifest is incomplete.
+  const missing = allOnVoice.replace('PHONE_OPENING_SEAM=on\n', '');
+  assert.ok(validatePair(missing, allOnApi, { contract }).errors
+    .includes('voice: PHONE_OPENING_SEAM missing (a complete profile names every switch)'));
+  // all-on expected but one surgical state applied.
+  assert.ok(validatePair(profile('surgical-off:PHONE_OPENING_SEAM', 'voice'), allOnApi, { contract, expect: 'all-on' })
+    .errors.includes('expected the complete bundle ON in both apps'));
+});
+
+check('malformed, duplicate, unknown, test-only and owner-pinned values fail closed', () => {
+  const parse = (text, app = 'voice') => parseProfile(text, { app, contract }).errors;
+  assert.deepEqual(parse('PHONE_SAARAS_V4=true\n'), ['PHONE_SAARAS_V4: must be on or off']);
+  assert.deepEqual(parse('PHONE_SAARAS_V4=on\nPHONE_SAARAS_V4=off\n'), ['PHONE_SAARAS_V4: duplicate']);
+  assert.deepEqual(parse('PHONE_SCORE_STT_AWARE=on\n'), ['PHONE_SCORE_STT_AWARE: not a voice bundle variable']);
+  assert.deepEqual(parse('PHONE_SAARAS_V4=on\n', 'api'), ['PHONE_SAARAS_V4: not a api bundle variable']);
+  assert.deepEqual(parse('SARVAM_API_KEY=x\n'), ['SARVAM_API_KEY: not a voice bundle variable']);
+  assert.deepEqual(parse('PHONE_M036_SIMULATION=on\n'), ['PHONE_M036_SIMULATION: test-only switch is never part of a target profile']);
+  assert.deepEqual(parse('PHONE_ROLE_JOINING_DATE=2026-12-01\n'), ['PHONE_ROLE_JOINING_DATE: owner-pinned value changed']);
+  assert.deepEqual(parse('PHONE_BULBUL_V4_VOICE=roopa_en_conversational\n'), ['PHONE_BULBUL_V4_VOICE: owner-pinned value changed']);
+  assert.deepEqual(parse('export PHONE_SAARAS_V4=on\n'), ['line 1: not a NAME=value assignment']);
+  assert.deepEqual(parse('﻿# comment\n\nPHONE_SAARAS_V4="on"\r\n'), []);
+});
+
+check('the live-call gate fails closed on anything but a fresh zero-live halted health and stopped machines', () => {
+  const health = (patch = {}) => JSON.stringify({ ok: true, enabled: true, admission: { halted: true, halt_reason: 'operator_pause' },
+    concurrency: { live: 0, live_with_unexpired_lease: 0 }, ...patch });
+  const stopped = JSON.stringify([{ id: 'm1', state: 'stopped' }, { id: 'm2', state: 'stopped' }]);
+  const good = { healthText: health(), phoneMachinesText: stopped, voiceMachinesText: stopped, assessmentsIdle: 'yes' };
+  assert.deepEqual(gateCheck(good).errors, []);
+  const cases = [
+    [{ healthText: '' }, 'health: not a JSON health body (missing or 401 fails closed)'],
+    [{ healthText: '{"error":"unauthorized"}' }, 'health: ok is not true'],
+    [{ healthText: health({ concurrency: null }) }, 'health: concurrency.live is not exactly 0'],
+    [{ healthText: health({ concurrency: { live: 1, live_with_unexpired_lease: 1 } }) }, 'health: concurrency.live is not exactly 0'],
+    [{ healthText: health({ concurrency: { live: '0', live_with_unexpired_lease: 0 } }) }, 'health: concurrency.live is not exactly 0'],
+    [{ healthText: health({ admission: { halted: false } }) }, 'health: admissions are not halted'],
+    [{ phoneMachinesText: JSON.stringify([{ state: 'started' }]) }, 'project-hello-phone-voice: 1 machine(s) not stopped'],
+    [{ voiceMachinesText: '[]' }, 'project-hello-voice: no machines listed'],
+    [{ voiceMachinesText: 'Error: not authorized' }, 'project-hello-voice: not a machines JSON list'],
+    [{ assessmentsIdle: undefined }, 'assessments: queued and in-flight assessment jobs not attested idle (--assessments-idle yes)'],
+  ];
+  for (const [patch, error] of cases) assert.ok(gateCheck({ ...good, ...patch }).errors.includes(error), error);
+});
+
+check('Fly commands stage both apps then deploy each once, with complete profiles', () => {
+  const commands = flyCommands('all-off', contract);
+  assert.equal(commands.length, 4);
+  assert.match(commands[0], /^fly secrets set --stage PHONE_M036_BUNDLE=off .* -a project-hello-phone-voice$/);
+  assert.equal(commands[1], 'fly secrets deploy -a project-hello-phone-voice');
+  assert.equal(commands[2], 'fly secrets set --stage PHONE_M036_BUNDLE=off PHONE_SCORE_STT_AWARE=off PHONE_DATED_ROLE_FACTS=off -a project-hello-api');
+  assert.equal(commands[3], 'fly secrets deploy -a project-hello-api');
+  for (const name of voiceChildren) assert.ok(commands[0].includes(` ${name}=off`), name);
+  assert.ok(!commands.join('\n').includes('PHONE_M036_SIMULATION'));
+});
+
+check('simulator arms are the baseline, the bundle, master-off and only SUPPORTED surgical states', () => {
+  const arms = simulatorProfiles(contract);
+  assert.deepEqual(arms.off, { PHONE_M036_BUNDLE: 'off' });
+  assert.equal(Object.keys(arms).length, 3 + voiceChildren.length);
+  assert.ok(Object.values(arms.on).every((v) => v === 'on'));
+  assert.equal(arms['master-off-children-on'].PHONE_M036_BUNDLE, 'off');
+  const s02 = arms['surgical-off-phone-watchdog-speech-pause'];
+  for (const name of ['PHONE_WATCHDOG_SPEECH_PAUSE', 'PHONE_STALE_REPLY_CANCEL', 'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE']) {
+    assert.equal(s02[name], 'off', name);
+  }
+  assert.equal(s02.PHONE_REPEAT_PRESENCE_REPAIR, 'on');
+  for (const [label, arm] of Object.entries(arms)) {
+    assert.ok(Object.values(arm).every((v) => v === 'on' || v === 'off'), label);
+    assert.ok(!('PHONE_M036_SIMULATION' in arm), label);
+  }
+});
+
+check('the CLI writes profiles outside the repository and exits by contract', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'm036-profile-'));
+  try {
+    const out = [];
+    const stdout = { write: (text) => out.push(text) };
+    assert.equal(main(['generate', '--app', 'voice', '--target', 'all-on', '--out', path.join(dir, 'v.env')], { stdout }), 0);
+    assert.equal(main(['generate', '--app', 'api', '--target', 'all-on', '--out', path.join(dir, 'a.env')], { stdout }), 0);
+    assert.equal(readFileSync(path.join(dir, 'v.env'), 'utf8'), profile('all-on', 'voice'));
+    assert.equal(main(['validate', '--voice', path.join(dir, 'v.env'), '--api', path.join(dir, 'a.env'), '--expect', 'all-on'], { stdout }), 0);
+    writeFileSync(path.join(dir, 'bad.env'), 'PHONE_M036_BUNDLE=on\n');
+    assert.equal(main(['validate', '--voice', path.join(dir, 'bad.env'), '--api', path.join(dir, 'a.env')], { stdout }), 1);
+    assert.equal(main(['gate', '--health', path.join(dir, 'absent.json'), '--phone-machines', path.join(dir, 'absent.json'),
+      '--voice-machines', path.join(dir, 'absent.json')], { stdout }), 1);
+    assert.throws(() => main(['generate', '--app', 'voice'], { stdout }), /--target is required/);
+    assert.throws(() => main(['nope'], { stdout }), /command must be/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+if (failures) {
+  console.error(`${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log('m036-release-profile: all checks passed');

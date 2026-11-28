@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
+import phone_m036_bundle
+
 ROLE_FACTS_SCHEMA_VERSION = 1
 
 _IST = timezone(timedelta(hours=5, minutes=30))
@@ -57,14 +59,14 @@ PHONE_ROLE_FACTS_SCORER_PAIRED = False
 
 def phone_warm_factual_replies_enabled() -> bool:
     """S09 warm-factual copy: dark unless BOTH literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_WARM_FACTUAL_REPLIES") or "").strip().lower() == "on"
     return master_on and child_on
 
 
 def phone_dated_role_facts_enabled() -> bool:
     """S09 dated role facts: dark unless BOTH literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_DATED_ROLE_FACTS") or "").strip().lower() == "on"
     return master_on and child_on
 

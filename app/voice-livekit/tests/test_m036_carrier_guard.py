@@ -907,7 +907,9 @@ class Placement(unittest.TestCase):
         self.assertNotIn(FLAG, browser)
         source = (VOICE / "phone.py").read_text(encoding="utf-8")
         self.assertIn(f'(os.getenv("{FLAG}") or "").strip().lower() == "on"', source)
-        self.assertIn('(os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"', source)
+        self.assertIn("master_on = phone_m036_bundle.master_on()", source)  # M036 S11: the one master reader
+        self.assertIn('(os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"',
+                      (VOICE / "phone_m036_bundle.py").read_text(encoding="utf-8"))
 
     def test_browser_and_r1_never_read_the_flag(self):
         for path in list(VOICE.glob("r1_*.py")) + [VOICE / "prompting.py", VOICE / "worker.py"]:

@@ -1,4 +1,6 @@
 /** Phone-only input policy. No database, provider, clock or scoring decisions. */
+import { bundleSwitchOn, phoneM036BundleOn } from './phone-bundle.js';
+
 export const PHONE_ROLE_FACTS_SCHEMA_VERSION = 1 as const;
 
 export interface PhoneRoleFactsProfile {
@@ -148,16 +150,24 @@ export interface PhoneScoringContext {
 export interface PhoneScoringFlags {
   readonly master?: string;
   readonly sttAware?: string;
+  /** M036 S11: the date policy this scorer is paired with (mirrors the voice worker). */
+  readonly datedFacts?: string;
 }
 
+/**
+ * Master (the one reader in phone-bundle.ts) AND the scorer child AND its
+ * paired date policy (S09 `PHONE_DATED_ROLE_FACTS`, mirrored in the API): the
+ * facts and scorer policies revert together (M036 risk plan D3).
+ */
 export function phoneSttScoringEnabled(
   input: { readonly channel: 'phone' | 'browser'; readonly isRescore?: boolean },
   flags?: PhoneScoringFlags,
 ): boolean {
-  const master = flags ? flags.master : process.env.PHONE_M036_BUNDLE;
+  const master = flags ? bundleSwitchOn(flags.master) : phoneM036BundleOn();
   const child = flags ? flags.sttAware : process.env.PHONE_SCORE_STT_AWARE;
+  const paired = flags ? flags.datedFacts : process.env.PHONE_DATED_ROLE_FACTS;
   return input.channel === 'phone' && input.isRescore !== true &&
-    (master ?? '').trim().toLowerCase() === 'on' && (child ?? '').trim().toLowerCase() === 'on';
+    master && bundleSwitchOn(child) && bundleSwitchOn(paired);
 }
 
 /** Resolve once per future phone assessment, and share across both prompts. */

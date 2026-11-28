@@ -145,8 +145,12 @@ class TestFlagsAndWiring(unittest.TestCase):
         for name, value in pins.items():
             with self.subTest(name=name):
                 self.assertEqual(voice[name], {"requiredInProduction": False, "secret": False})
-                # This slice adds no API reader, so no API declaration.
-                self.assertNotIn(name, api)
+                if name == "PHONE_DATED_ROLE_FACTS":
+                    # M036 S11: the API mirrors the date policy it pairs with the scorer.
+                    self.assertEqual(api[name], {"requiredInProduction": False, "secret": False})
+                else:
+                    # This slice adds no API reader, so no API declaration.
+                    self.assertNotIn(name, api)
                 self.assertIn(f"\n{name}={value}\n", example)
                 self.assertEqual(phone_toml.count(f'  {name} = "{value}"\n'), 1)
                 self.assertNotIn(name, browser_toml)
@@ -161,16 +165,18 @@ class TestFlagsAndWiring(unittest.TestCase):
         source = (_WORKER / "phone_warm_facts.py").read_text(encoding="utf-8")
         self.assertEqual(
             set(re.findall(r'os\.getenv\("([A-Z0-9_]+)"\)', source)),
-            {"PHONE_M036_BUNDLE", *CHILDREN, *VALUE_VARS},
+            {*CHILDREN, *VALUE_VARS},
         )
+        self.assertEqual(source.count("master_on = phone_m036_bundle.master_on()"), 2)  # M036 S11: the one master reader
         tree = ast.parse(source)
         imported = {alias.name.split(".")[0] for node in ast.walk(tree)
                     if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree)
                      if isinstance(node, ast.ImportFrom) and node.module}
-        # Pure stdlib: no worker module, so no import cycle with phone.py.
+        # Pure stdlib plus the stdlib-only master leaf (M036 S11): no worker
+        # module, so no import cycle with phone.py.
         self.assertTrue(imported <= {"__future__", "json", "os", "re", "dataclasses",
-                                     "datetime", "typing"}, imported)
+                                     "datetime", "typing", "phone_m036_bundle"}, imported)
 
 
 class TestRoleLogAllowlist(overlap_tests.TestNewLogCallsUseOnlyAllowlistedKeys):

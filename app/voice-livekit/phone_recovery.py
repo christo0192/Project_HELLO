@@ -52,10 +52,12 @@ import inspect
 import os
 from typing import Any, Awaitable, Callable
 
+import phone_m036_bundle
+
 
 def watchdog_speech_pause_enabled() -> bool:
     """S02 is phone-only and dark unless both literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_WATCHDOG_SPEECH_PAUSE") or "").strip().lower() == "on"
     return master_on and child_on
 

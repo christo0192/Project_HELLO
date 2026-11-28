@@ -204,14 +204,14 @@ describe('M036 integrity policy remains supplementary', () => {
     expect(createHash('sha256').update(prompt).digest('hex')).toBe('dac136d4a993f49327bf77f07a9d002ee280a882b077ccc4ce90f361ab8ed1d2');
   });
   it.each([
-    { master: 'off', sttAware: 'off' }, { master: 'off', sttAware: 'on' }, { master: 'on', sttAware: 'off' },
+    { master: 'off', sttAware: 'off' }, { master: 'off', sttAware: 'on' }, { master: 'on', sttAware: 'off' }, { master: 'on', sttAware: 'on' }, { master: 'on', sttAware: 'on', datedFacts: 'off' },
   ])('keeps all legacy bytes when gated off: %j', (flags) => {
     const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, flags);
     expect(normalizePrompt(buildResumeIntegrityPrompt(input({ phoneScoring }))))
       .toBe(normalizePrompt(buildResumeIntegrityPrompt(input())));
   });
   it('passes genuine conflicts through without letting the supplementary result decide a verdict', async () => {
-    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, { master: 'on', sttAware: 'on' });
+    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, { master: 'on', sttAware: 'on', datedFacts: 'on' });
     const conflict = { topic: 'Experience', resume_says: 'Two years', candidate_said: 'Five years', resolved: false, note: 'Not clarified.' };
     const infer = inferReturning({ role_fit: { score: 1, matched_skills: [], gaps: [], red_flags: [], notes: '' }, resume_conflicts: [conflict] });
     const result = await analyzeResumeIntegrity({ infer }, input({ phoneScoring }));
@@ -224,7 +224,7 @@ describe('M036 integrity policy remains supplementary', () => {
     expect(prompt).toContain('Missing or garbled answers do not contradict a resume');
   });
   it('retains fail-soft behavior with the phone policy ON', async () => {
-    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, { master: 'on', sttAware: 'on' });
+    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, { master: 'on', sttAware: 'on', datedFacts: 'on' });
     const infer = vi.fn(async () => { throw new Error('injected failure'); });
     expect(await analyzeResumeIntegrity({ infer }, input({ phoneScoring }))).toEqual({ roleFit: null, resumeConflicts: [] });
     expect(infer).toHaveBeenCalledTimes(1);

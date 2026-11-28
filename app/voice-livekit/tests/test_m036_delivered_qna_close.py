@@ -82,7 +82,9 @@ class TestFlagsAndPackaging(unittest.TestCase):
         # Scanner-visible literal reads, in a module the image already copies.
         source = (worker / "closing.py").read_text(encoding="utf-8")
         self.assertIn('os.getenv("PHONE_DELIVERED_QNA_CLOSE")', source)
-        self.assertIn('os.getenv("PHONE_M036_BUNDLE")', source)
+        self.assertIn("master_on = phone_m036_bundle.master_on()", source)  # M036 S11: the one master reader
+        self.assertIn('os.getenv("PHONE_M036_BUNDLE")',
+                      (worker / "phone_m036_bundle.py").read_text(encoding="utf-8"))
         self.assertIn(" closing.py ", (worker / "Dockerfile").read_text(encoding="utf-8"))
 
 

@@ -67,10 +67,12 @@ import os
 import re
 from typing import Any, Callable
 
+import phone_m036_bundle
+
 
 def stale_reply_cancel_enabled() -> bool:
     """S04 is phone-only and dark unless both literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_STALE_REPLY_CANCEL") or "").strip().lower() == "on"
     return master_on and child_on
 

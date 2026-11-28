@@ -104,7 +104,9 @@ class TestFlagsAndWiring(unittest.TestCase):
     def test_literal_reads_are_scanner_visible(self):
         source = (Path(phone.__file__)).read_text(encoding="utf-8")
         self.assertIn('os.getenv("PHONE_REPEAT_PRESENCE_REPAIR")', source)
-        self.assertIn('os.getenv("PHONE_M036_BUNDLE")', source)
+        self.assertIn("master_on = phone_m036_bundle.master_on()", source)  # M036 S11: the one master reader
+        self.assertIn('os.getenv("PHONE_M036_BUNDLE")',
+                      Path(phone.__file__).with_name("phone_m036_bundle.py").read_text(encoding="utf-8"))
 
     def test_voice_only_dark_wiring(self):
         worker = Path(__file__).resolve().parents[1]

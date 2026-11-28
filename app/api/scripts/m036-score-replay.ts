@@ -44,7 +44,7 @@ export async function replayScorePairs(cases: readonly ReplayCase[], adapter: Re
     const outputs = [];
     for (const policy of ['baseline', 'stt-aware'] as const) {
       const context = buildPhoneScoringContext({ ...item.context, channel: 'phone', isRescore: false },
-        { master: policy === 'stt-aware' ? 'on' : 'off', sttAware: 'on' });
+        { master: policy === 'stt-aware' ? 'on' : 'off', sttAware: 'on', datedFacts: 'on' });
       const promptHashes: string[] = [];
       const diagnostics: Array<{ kind: string; code: string }> = [];
       const inferenceCalls = { scorecard: 0, integrity: 0 };

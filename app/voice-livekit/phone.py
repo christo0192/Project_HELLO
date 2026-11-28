@@ -55,6 +55,7 @@ from typing import Any, Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo
 
 import gate_judge
+import phone_m036_bundle
 import phone_stt_shadow
 import phone_warm_facts
 from observability import StructuredLogger, get_correlation_id
@@ -2234,20 +2235,20 @@ def phone_objective_preemptive_enabled() -> bool:
 
 # M036 S03: literal master/child readers, kept local for bundle stacking.
 def phone_saaras_v4_enabled() -> bool:
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_SAARAS_V4") or "").strip().lower() == "on"
     return master_on and child_on
 
 
 # M036 S10: literal master/child reader for the atomic Bulbul v4 phone voice.
 def phone_bulbul_v4_enabled() -> bool:
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_BULBUL_V4") or "").strip().lower() == "on"
     return master_on and child_on
 
 
 def phone_stt_final_metrics_enabled() -> bool:
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_STT_FINAL_METRICS") or "").strip().lower() == "on"
     return master_on and child_on
 
@@ -7266,7 +7267,7 @@ def phone_preconsent_end_requested(text: Any) -> bool:
 
 # M036 S08: literal master/child reader for the carrier callback veto.
 def phone_carrier_callback_guard_enabled() -> bool:
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_CARRIER_CALLBACK_GUARD") or "").strip().lower() == "on"
     return master_on and child_on
 
@@ -11609,14 +11610,14 @@ async def phone_take_q1_prefetch(
 
 def phone_natural_reconnect_enabled() -> bool:
     """S16 reconnect switch: both literal flags trimmed and ``on``."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_NATURAL_RECONNECT") or "").strip().lower() == "on"
     return master_on and child_on
 
 
 def phone_opening_seam_enabled() -> bool:
     """S16 opening-seam switch: both literal flags trimmed and ``on``."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_OPENING_SEAM") or "").strip().lower() == "on"
     return master_on and child_on
 
@@ -12547,7 +12548,7 @@ class PhoneInterruptedCreditDecision:
 
 def phone_interrupted_credit_guard_enabled() -> bool:
     """S01 is phone-only and dark unless both literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_INTERRUPTED_CREDIT_GUARD") or "").strip().lower() == "on"
     return master_on and child_on
 
@@ -14278,7 +14279,7 @@ PHONE_STREAMED_TAIL_ACTIONS = frozenset({
 
 def phone_streamed_tail_recovery_enabled() -> bool:
     """S14 is phone-only and dark unless both literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_STREAMED_TAIL_RECOVERY") or "").strip().lower() == "on"
     return master_on and child_on
 
@@ -16667,7 +16668,7 @@ class PhoneClarificationDecision:
 
 def phone_repeat_presence_repair_enabled() -> bool:
     """S06 is phone-only and dark unless both literal switches are ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
     return master_on and child_on
 
@@ -16918,7 +16919,7 @@ i um uh umm also actually basically if when with for in at on as about from
 def phone_essential_answer_repair_enabled() -> bool:
     """S07 is phone-only and dark unless the master, its own switch AND its
     S06 prerequisite (the arbiter and commit consumer) are all ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_ESSENTIAL_ANSWER_REPAIR") or "").strip().lower() == "on"
     prerequisite_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
     return master_on and child_on and prerequisite_on
@@ -17089,7 +17090,7 @@ PHONE_CLARIFY_GENERAL_EXHAUSTED = "general_exhausted"
 def phone_general_followups_enabled() -> bool:
     """S13 is phone-only and dark unless the master, its own switch AND its
     S06 prerequisite (the arbiter and commit consumer) are all ON."""
-    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    master_on = phone_m036_bundle.master_on()
     child_on = (os.getenv("PHONE_GENERAL_FOLLOWUPS") or "").strip().lower() == "on"
     prerequisite_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
     return master_on and child_on and prerequisite_on
