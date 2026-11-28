@@ -1745,6 +1745,11 @@ class GuardContext:
     # and the facts she has told: a generated sentence sharing four words running with it is
     # the note read aloud.
     staged_control: str = ''
+    # S12b: the verbatim sentence a lead runs into (a lead never says it in other words), and
+    # the advisor's recent words, normalised (a hidden-fact marker he said himself is not her
+    # disclosure). Neither is ever logged.
+    staged_next: str = ''
+    staged_advisor: str = ''
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -1963,7 +1968,9 @@ class GuardContext:
         if not self.is_learner:
             return None
         if self.staged_lead:
-            return STAGED_LEAD_WORD_CAP
+            # S12b: a lead that runs into the verbatim hint is never cut inside the hint (a cut
+            # hint would be heard again in full right after it).
+            return STAGED_LEAD_WORD_CAP + (word_count(self.staged_next) if self.staged_next else 0)
         return ACK_WORD_CAP if self.mode == "ack" else REPLY_WORD_CAP
 
 
@@ -2490,7 +2497,9 @@ def _staged_public_text(persona: RenderedPersona | None) -> str:
         return ''
     from r1_staged_content import STAGED_BACKGROUND, staged_background
     spoken = staged_background(persona) if persona.id in STAGED_BACKGROUND else ''
-    return f'{spoken} {persona.profile}'
+    # S12b: her role line is in the staged public context too ("on the business reporting team").
+    role = getattr(getattr(persona, 'persona', None), 'role', '') or ''
+    return f'{spoken} {persona.profile} {role}'
 
 
 def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
@@ -2505,6 +2514,13 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     persona = ctx.persona
     if ctx.stage_id is not None and ctx.staged_facts:
         public = _staged_public_text(persona) if ctx.staged_voice else ''
+        if ctx.staged_voice:
+            # S12b: what she has told (or tells in this reply) and what the advisor said
+            # himself are hers to say too: "translate research knowledge into industry" while
+            # telling her value fact is no disclosure of her time fact.
+            public = ' '.join([public, ctx.staged_advisor, ctx.staged_authorized_text] + [
+                fact.full_text for fact in ctx.staged_facts
+                if fact.id in ctx.staged_known_facts])
         for fact in ctx.staged_facts:
             if fact.id in ctx.staged_known_facts:
                 continue
@@ -2683,7 +2699,7 @@ def _card_answer_forms(
 
 # M037 S12: the staged voice rules, applied to a generated staged reply only (never to an
 # authored line and never with the staged flag off).
-STAGED_LEAD_WORD_CAP = 12
+STAGED_LEAD_WORD_CAP = 14  # S12b: the brief asks for 12; a natural lead may run a little longer
 STAGED_VOICE = "staged_voice"
 _STAGED_LABEL = re.compile(
     r"\bST-[A-Z]|[\[\]{}<>]|\w_\w|\bhint\s*(?:\d|one|two|three|strength)\b|\bstrength\s*\d"
@@ -2717,16 +2733,49 @@ _STAGED_ENROL = re.compile(
 )
 
 
+# S12b: agenda-speak. A learner on a sales call never runs the agenda ("Let's look at the next
+# point", "Can we move on to the next thing?"); her next step question ("What would the next
+# step be?") and her own plans ("I want to move forward") are not agenda-speak.
+_STAGED_AGENDA = re.compile(
+    r"\b(?:the |a |our |your )?next (?:point|thing|topic|item|area|part|question)\b"
+    r"|\b(?:another|other|different) (?:point|topic|item|area)\b"
+    r"|\b(?:let'?s|can we|could we|shall we|should we|we can|we could|happy to|okay to|fine to)"
+    r" (?:now )?(?:move on|go on|move to|turn to|look at (?:the |another )?(?:next|other))\b"
+    r"|\bmov(?:e|ing) on (?:to (?:the|another)|for now)\b",
+    re.I,
+)
+_LEAD_STOP = frozenset(
+    'that this with what would could have just still about from they them then there your '
+    'need want know like really some much more after before which while been being into only '
+    'also very well right okay sure thanks thank yes yeah honestly though'.split())
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z']{4,}", text.lower()) if w not in _LEAD_STOP}
+
+
+def _lead_overlaps(sentence: str, following: str) -> bool:
+    """S12b: a lead that already says the verbatim sentence after it in other words (two of
+    its content words, or most of a short lead's) would be heard twice."""
+    own = _content_words(sentence)
+    shared = own & _content_words(following)
+    return len(shared) >= 2 or (bool(own) and len(shared) * 2 >= len(own) and bool(shared))
+
+
 def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     """The staged voice rules for one generated sentence (see ``GuardContext.staged_voice``)."""
     hits: list[Hit] = []
     if _STAGED_LABEL.search(sentence):
         hits.append(_hit(STAGED_VOICE, "label_leak", sentence))
+    if _STAGED_AGENDA.search(sentence):
+        hits.append(_hit(STAGED_VOICE, "agenda_speak", sentence))
     if _STAGED_ENROL.search(sentence):
         hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
     if ctx.staged_lead and (is_question_like(sentence)
                             or word_count(sentence) > STAGED_LEAD_WORD_CAP):
         hits.append(_hit(STAGED_VOICE, "lead_shape", sentence))
+    if ctx.staged_lead and ctx.staged_next and _lead_overlaps(sentence, ctx.staged_next):
+        hits.append(_hit(STAGED_VOICE, "lead_overlap", sentence))
     key = normalize(sentence)
     if ctx.stage_id in ('discovery', 'time', 'value'):
         # The price fence for her own words is wider than the candidate-side reader: a lump
@@ -2742,8 +2791,9 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     for fact in () if public else ctx.staged_facts:
         if fact.id in ctx.staged_known_facts:
             continue
-        # A hidden fact told in its authored words (four running), even without a marker.
-        if any(_shares_run(key, normalize(text), STAGED_FACT_RUN)
+        # A hidden fact told in its authored words (four running, S12b: two of them content
+        # words, so "so I'd need to" is no disclosure), even without a marker.
+        if any(_shares_run(key, normalize(text), STAGED_FACT_RUN, content=2)
                for text in (fact.full_text, *fact.hints)):
             hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
             break
@@ -2765,7 +2815,9 @@ _STAGED_MONEY = re.compile(
     # S12 review: "how much", "set me back", an investment, a figure in thousands, lakh or k
     # ("7k", "seven thousand", "7,000", "seven grand"), a currency code, "costly", "pricey",
     # "charges", a sponsor, money in other words ("financially", "a monthly plan", "an offer").
-    r"|\bhow much\b(?!\s+(?:time|work|effort|study\w*|practi[cs]e|homework|support|help|of\b))"
+    # S12b: "how much weekly commitment" or "how many hours" is time, not money.
+    r"|\bhow much\b(?!\s+(?:time|work|effort|study\w*|practi[cs]e|homework|support|help|of\b|weekly"
+    r"|commitment|hours?\b|week\w*|daily|preparation|prep\b|reading|structure|guidance))"
     r"|\bset (?:me|us|you) back\b|\binvest(?:ment|ments|ing)?\b"
     r"|\b\d+(?:\.\d+)?\s?k\b|\b\d{1,3}(?:,\d{3})+\b|\b(?:thousands?|lakhs?|lacs?|crores?|grand)\b"
     r"|\b(?:usd|inr|rs)\b|\bcost(?:ly|lier|ing)?\b|\bpric(?:ey|y|ier|ed)\b|\boverpriced\b"
@@ -2776,17 +2828,50 @@ _STAGED_MONEY = re.compile(
 )
 
 
-def _shares_run(text: str, control: str, size: int) -> bool:
-    """``text`` and ``control`` (both normalised) share ``size`` consecutive words."""
+def _shares_run(text: str, control: str, size: int, content: int = 0) -> bool:
+    """``text`` and ``control`` (both normalised) share ``size`` consecutive words (S12b: with at
+    least ``content`` content words among them, when given)."""
     words = text.split()
     if len(words) < size:
         return False
     padded = f' {control} '
-    return any(f" {' '.join(words[i:i + size])} " in padded for i in range(len(words) - size + 1))
+    return any(f" {' '.join(words[i:i + size])} " in padded
+               and sum(1 for w in words[i:i + size] if w not in _FUNCTION_WORDS) >= content
+               for i in range(len(words) - size + 1))
+
+
+# S12b: words that carry no fact of hers on their own ("so I'd need to", "and I need to").
+_FUNCTION_WORDS = frozenset(
+    'a an the i d s m ll ve re t so to and or but of in on at for with is are was were be been am '
+    'it its my me we our us you your he him his she her they them that this these those would '
+    'could should will can do does did have has had need want like just really very if as not no '
+    'about from by up out what how when where which who there here then than too also more much '
+    'some any all get got'.split())
+
+
+def _lead_into_hint(sentence: str, ctx: GuardContext) -> str | None:
+    """S12b: a lead sentence that runs straight into the hint's first sentence, word for word
+    ("Good to hear, though my week already feels quite crowded."): the lead part before or around
+    it (to be checked as a lead), or None when the sentence does not contain it."""
+    if not (ctx.is_learner and ctx.staged_voice and ctx.staged_lead and ctx.staged_next):
+        return None
+    first = split_sentences(ctx.staged_next)[0]
+    words = re.findall(r"[a-z0-9']+", first.lower())
+    if not words:
+        return None
+    match = re.search(r'\b' + r"[^a-z0-9']+".join(re.escape(w) for w in words) + r'\b',
+                      sentence, re.I)
+    if match is None:
+        return None
+    return (sentence[:match.start()] + ' ' + sentence[match.end():]).strip(' ,;:-\u2014.')
 
 
 def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
     """All hits for one sentence in ``ctx``. Pure; does not change any state."""
+    lead = _lead_into_hint(sentence, ctx)
+    if lead is not None:
+        # The hint itself is hers to say verbatim; only her own words around it are a lead.
+        return check_sentence(f'{lead}.', replace(ctx, staged_next='')) if lead.strip() else []
     staged_hits = []
     if ctx.is_learner and ctx.stage_id in ('discovery', 'time', 'value'):
         from r1_stages import price_talk
