@@ -56,6 +56,7 @@ from zoneinfo import ZoneInfo
 
 import gate_judge
 import phone_stt_shadow
+import phone_warm_facts
 from observability import StructuredLogger, get_correlation_id
 from provider_resilience import (
     BusinessError,
@@ -3902,17 +3903,28 @@ def phone_spoken_question(text: Any) -> str | None:
 class PhonePlanQuestion:
     """One question in the immutable plan, with topic and speech separated."""
 
-    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint")
+    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint", "objective_text")
 
     def __init__(self, key: str, text: str, mandatory: bool, hint: str | None) -> None:
         spoken_text = phone_spoken_question(text)
         if spoken_text is None:
             raise ValueError("phone_question_not_candidate_facing")
+        # M036 S09 (PHONE_DATED_ROLE_FACTS): a notice/availability-only
+        # question with a dated start deadline is spoken as an open
+        # availability question; `text` and `key` stay as stored.
+        stored_spoken = spoken_text
+        spoken_text = phone_warm_facts.phone_dated_objective(
+            spoken_text, raw_text=text, is_compensation=phone_is_compensation_objective,
+        )
+        rewritten = spoken_text is not stored_spoken
         self.key = key
         self.text = text
         self.spoken_text = spoken_text
         self.mandatory = mandatory
-        self.hint = hint
+        self.hint = phone_warm_facts.phone_dated_hint(hint, rewritten=rewritten)
+        # The objective that answer/coverage matching judges: the stored text,
+        # or the rewritten question when S09 reworded it (same object when OFF).
+        self.objective_text = spoken_text if rewritten else text
 
 
 def phone_resume_evidence(facts: Any) -> dict[str, Any]:
@@ -13560,7 +13572,8 @@ def phone_expressive_fallback(
     if sensitive:
         ack = (acknowledgement or "").strip()
         return f"{ack} {spoken}".strip()
-    openers = _PHONE_EXPRESSIVE_FALLBACK_OPENERS
+    # M036 S09 (PHONE_WARM_FACTUAL_REPLIES): non-evaluative rotation when ON.
+    openers = phone_warm_facts.phone_warm_fallback_openers(_PHONE_EXPRESSIVE_FALLBACK_OPENERS)
     try:
         index = int(cursor_index)
     except (TypeError, ValueError):
@@ -17260,6 +17273,24 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
         def set_turn_policy(self, policy: str) -> None:
             self._turn_policy = policy if policy in {"pre_consent", "opening", "substantive", "clarification", "callback", "closing"} else "substantive"
 
+        def _m036_audit_reply_claims(self, speech: Any) -> None:
+            """M036 S09: LOG-ONLY unsupported-claim audit of a generated reply.
+
+            A fixed category only (never the words). No-op unless
+            PHONE_WARM_FACTUAL_REPLIES is effective; never raises, never gates.
+            """
+            try:
+                category = phone_warm_facts.phone_audit_reply_claims(
+                    speech, getattr(self, "_m036_role_facts", None),
+                )
+            except Exception:  # noqa: BLE001
+                return
+            if category is not None:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_claim_audit",
+                    error_category=category,
+                )
+
         @staticmethod
         def _tool_name(tool: Any) -> str:
             return str(getattr(tool, "name", None) or getattr(tool, "__name__", ""))
@@ -17945,6 +17976,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             "unknown_event", error_type="phone_reply_soft_flag",
                             error_category="streamed_reply_advisory",
                         )
+                    self._m036_audit_reply_claims(speech)  # M036 S09, log-only
                     return
 
             async def _collect(stream: Any) -> tuple[list[Any], str]:
@@ -18011,6 +18043,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             if rejection_reason is None:
                 for chunk in held:
                     yield chunk
+                self._m036_audit_reply_claims(speech)  # M036 S09, log-only, after speech
                 return
 
             # Do not spend a second provider call repairing a response that the

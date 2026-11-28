@@ -80,6 +80,7 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.ok(compile.includes('app/voice-livekit/phone_recovery.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_stale_cancel.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_question_slots.py'));
+  assert.ok(compile.includes('app/voice-livekit/phone_warm_facts.py'));
   for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk', 'test_m036_bulbul_v4_sdk', 'test_m036_stale_reply_sdk', 'test_m036_tail_sdk_contract']) {
     assert.ok(graph['voice-worker'].includes(`tests.${test}`));
     assert.ok(!graph['voice-r1'].includes(`tests.${test}`));

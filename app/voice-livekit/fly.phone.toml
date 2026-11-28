@@ -80,6 +80,12 @@ kill_timeout = 300
   PHONE_REPEAT_PRESENCE_REPAIR = "off"
   PHONE_ESSENTIAL_ANSWER_REPAIR = "off"
   PHONE_GENERAL_FOLLOWUPS = "off"
+  # S09 (rollback: "off"; the facts stay UNKNOWN until owner-verified).
+  PHONE_WARM_FACTUAL_REPLIES = "off"
+  PHONE_DATED_ROLE_FACTS = "off"
+  PHONE_ROLE_FACTS_PROFILE = "UNKNOWN"
+  PHONE_ROLE_JOINING_DATE = "UNKNOWN"
+  PHONE_ROLE_PAY_CEILING = "UNKNOWN"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

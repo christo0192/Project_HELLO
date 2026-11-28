@@ -1,0 +1,722 @@
+"""M036 S09: warm factual phone replies and dated role facts (phone-only, dark).
+
+Two child switches, each effective only with the M036 master switch:
+
+* ``PHONE_WARM_FACTUAL_REPLIES``: the phone prompt and deterministic fallback
+  copy keep short, specific thanks but drop evaluative reassurance (approving a
+  salary, notice period, joining date or commute), invented interview rounds,
+  promised follow-ups and the rote "Noted"; a bounded, LOG-ONLY classifier
+  audits generated replies for those claims.
+* ``PHONE_DATED_ROLE_FACTS``: owner-verified role facts (joining date and pay
+  ceiling) are resolved ONCE when the call prompt is built, with role ID,
+  profile version, effective/expiry window and the IST call date, using the
+  version-1 contract of ``app/api/src/lib/scorecards/phone-policy.ts`` (S05).
+  Anything missing, invalid, unverified, out of window or for another role is
+  UNKNOWN; until the API scorer reads the same values every KNOWN fact is
+  reported UNKNOWN (``scorer_unpaired``). A plan question that asks ONLY about
+  notice/availability and names a calendar start/joining deadline is spoken as
+  an open notice/availability question instead (``objective_text`` carries it
+  to coverage/answer matching); the stored question text and key are never
+  changed.
+
+This module is pure: stdlib only, no I/O beyond literal environment reads, no
+logging (callers log the fixed categories it returns). Every reader uses the
+literal getenv call with the exact name so the environment-contract scanner sees it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
+
+ROLE_FACTS_SCHEMA_VERSION = 1
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_PAY_RE = re.compile(r"^[1-9]\d{0,9}$")
+#: A sane INR-per-year band for the owner's ceiling. Outside it (for example
+#: ``12`` meaning 12 LPA) is a unit slip and resolves UNKNOWN (invalid_value).
+_PAY_MIN_INR_YEAR = 100_000
+_PAY_MAX_INR_YEAR = 100_000_000
+
+#: The API scorer does not read ``PHONE_ROLE_JOINING_DATE`` /
+#: ``PHONE_ROLE_PAY_CEILING`` yet (S05 resolves the contract but has no env
+#: reader). Until it does, a KNOWN voice value could never reach scoring, so
+#: the read-time resolution reports every KNOWN fact as UNKNOWN
+#: (``scorer_unpaired``). Flip only together with the API reader (S05/S11).
+PHONE_ROLE_FACTS_SCORER_PAIRED = False
+
+
+# ── Flags ──────────────────────────────────────────────────────────────────
+
+
+def phone_warm_factual_replies_enabled() -> bool:
+    """S09 warm-factual copy: dark unless BOTH literal switches are ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_WARM_FACTUAL_REPLIES") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_dated_role_facts_enabled() -> bool:
+    """S09 dated role facts: dark unless BOTH literal switches are ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_DATED_ROLE_FACTS") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+# ── Role facts: the S05 version-1 resolution contract, mirrored ─────────────
+
+
+@dataclass(frozen=True)
+class ResolvedFact:
+    status: str  # "known" | "unknown"
+    value: Any
+    reason: Optional[str]
+
+
+@dataclass(frozen=True)
+class ResolvedPhoneRoleFacts:
+    schema_version: int
+    role_id: Optional[str]
+    call_date_ist: Optional[str]
+    profile_version: Optional[str]
+    effective_date_ist: Optional[str]
+    expires_date_ist: Optional[str]
+    joining_date: ResolvedFact
+    pay_ceiling: ResolvedFact
+
+
+def _valid_date(value: Any) -> bool:
+    """Strict YYYY-MM-DD only: never infer a missing year or roll Feb 30."""
+    if not isinstance(value, str) or not _ISO_DATE_RE.match(value):
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _safe_token(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SAFE_TOKEN_RE.match(value))
+
+
+def phone_call_date_ist(moment: Any) -> Optional[str]:
+    """The IST calendar date of an AWARE datetime; naive/other input is None."""
+    if not isinstance(moment, datetime) or moment.tzinfo is None:
+        return None
+    if moment.utcoffset() is None:
+        return None
+    return moment.astimezone(_IST).date().isoformat()
+
+
+def _unknown(reason: str) -> ResolvedFact:
+    return ResolvedFact(status="unknown", value=None, reason=reason)
+
+
+def resolve_phone_role_facts(
+    *, role_id: Any, call_time: Any, profile: Optional[dict[str, Any]],
+) -> ResolvedPhoneRoleFacts:
+    """Resolve the profile for one call. Mirrors S05 ``resolvePhoneRoleFacts``.
+
+    Order of checks and reasons are identical to the API contract so the voice
+    worker and the scorer resolve the same objective from the same profile.
+    """
+    call_date = phone_call_date_ist(call_time)
+    safe_role = role_id if _safe_token(role_id) else None
+    reason: Optional[str] = None
+    if not isinstance(profile, dict):
+        reason = "not_configured"
+        profile = None
+    elif (
+        profile.get("schemaVersion") != ROLE_FACTS_SCHEMA_VERSION
+        or not _safe_token(profile.get("version"))
+        or not _valid_date(profile.get("effectiveDateIst"))
+        or not _valid_date(profile.get("expiresDateIst"))
+        or profile["effectiveDateIst"] > profile["expiresDateIst"]
+    ):
+        reason = "invalid_profile"
+    elif not safe_role or profile.get("roleId") != safe_role:
+        reason = "role_mismatch"
+    elif profile.get("ownerVerified") is not True:
+        reason = "unverified"
+    elif not call_date:
+        reason = "call_date_unknown"
+    elif call_date < profile["effectiveDateIst"]:
+        reason = "not_effective"
+    elif call_date > profile["expiresDateIst"]:
+        reason = "expired"
+
+    joining = profile.get("joiningDateIst") if profile else None
+    ceiling = profile.get("payCeiling") if profile else None
+    if reason:
+        joining_fact = _unknown(reason)
+        pay_fact = _unknown(reason)
+    else:
+        if joining is None or joining == "UNKNOWN":
+            joining_fact = _unknown("not_configured")
+        elif not _valid_date(joining):
+            joining_fact = _unknown("invalid_value")
+        elif joining < call_date:  # type: ignore[operator]
+            joining_fact = _unknown("expired")
+        else:
+            joining_fact = ResolvedFact("known", joining, None)
+        if ceiling is None:
+            pay_fact = _unknown("not_configured")
+        elif (
+            not isinstance(ceiling, dict)
+            or isinstance(ceiling.get("amount"), bool)
+            or not isinstance(ceiling.get("amount"), (int, float))
+            or ceiling.get("amount") != ceiling.get("amount")  # NaN
+            or ceiling.get("amount") in (float("inf"), float("-inf"))
+            or ceiling.get("amount") <= 0
+            or ceiling.get("currency") != "INR"
+            or ceiling.get("period") != "year"
+        ):
+            pay_fact = _unknown("invalid_value")
+        else:
+            pay_fact = ResolvedFact(
+                "known",
+                {"amount": ceiling["amount"], "currency": "INR", "period": "year"},
+                None,
+            )
+    return ResolvedPhoneRoleFacts(
+        schema_version=ROLE_FACTS_SCHEMA_VERSION,
+        role_id=safe_role,
+        call_date_ist=call_date,
+        profile_version=(
+            profile["version"] if profile and _safe_token(profile.get("version")) else None
+        ),
+        effective_date_ist=(
+            profile["effectiveDateIst"]
+            if profile and _valid_date(profile.get("effectiveDateIst")) else None
+        ),
+        expires_date_ist=(
+            profile["expiresDateIst"]
+            if profile and _valid_date(profile.get("expiresDateIst")) else None
+        ),
+        joining_date=joining_fact,
+        pay_ceiling=pay_fact,
+    )
+
+
+def phone_role_facts_profile_from_env() -> Optional[dict[str, Any]]:
+    """Build a version-1 profile from the owner's release values, or None.
+
+    ``PHONE_ROLE_FACTS_PROFILE`` is the metadata (JSON object: roleId, version,
+    ownerVerified, effectiveDateIst, expiresDateIst); ``PHONE_ROLE_JOINING_DATE``
+    (UNKNOWN or YYYY-MM-DD) and ``PHONE_ROLE_PAY_CEILING`` (UNKNOWN or a
+    positive whole INR amount per year) are the values. Missing/UNKNOWN/garbled
+    metadata is None, which resolves to UNKNOWN (``not_configured``).
+    """
+    raw_meta = (os.getenv("PHONE_ROLE_FACTS_PROFILE") or "").strip()
+    if not raw_meta or raw_meta.upper() == "UNKNOWN" or len(raw_meta) > 1_000:
+        return None
+    try:
+        meta = json.loads(raw_meta)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    profile: dict[str, Any] = {
+        "schemaVersion": meta.get("schemaVersion", ROLE_FACTS_SCHEMA_VERSION),
+        "roleId": meta.get("roleId"),
+        "version": meta.get("version"),
+        "ownerVerified": meta.get("ownerVerified"),
+        "effectiveDateIst": meta.get("effectiveDateIst"),
+        "expiresDateIst": meta.get("expiresDateIst"),
+    }
+    joining = (os.getenv("PHONE_ROLE_JOINING_DATE") or "").strip()
+    profile["joiningDateIst"] = None if not joining or joining.upper() == "UNKNOWN" else joining
+    pay = (os.getenv("PHONE_ROLE_PAY_CEILING") or "").strip()
+    if not pay or pay.upper() == "UNKNOWN":
+        profile["payCeiling"] = None
+    elif _PAY_RE.match(pay) and _PAY_MIN_INR_YEAR <= int(pay) <= _PAY_MAX_INR_YEAR:
+        profile["payCeiling"] = {"amount": int(pay), "currency": "INR", "period": "year"}
+    else:
+        # Present but malformed: resolves to UNKNOWN (invalid_value).
+        profile["payCeiling"] = {"amount": None, "currency": "INR", "period": "year"}
+    return profile
+
+
+def phone_resolve_role_facts_at_read_time(
+    role_id: Any, call_time: Any = None,
+) -> Optional[ResolvedPhoneRoleFacts]:
+    """The ONE read-time resolution for a call, or None when the flag is OFF.
+
+    ``call_time`` defaults to now (UTC, aware). The caller resolves once when
+    it builds the immutable call prompt and reuses that object for the rest of
+    the call, so an IST midnight crossing mid-call cannot change the facts.
+    """
+    if not phone_dated_role_facts_enabled():
+        return None
+    moment = call_time if call_time is not None else datetime.now(timezone.utc)
+    facts = resolve_phone_role_facts(
+        role_id=role_id, call_time=moment, profile=phone_role_facts_profile_from_env(),
+    )
+    return phone_role_facts_paired_with_scorer(facts)
+
+
+def phone_role_facts_paired_with_scorer(
+    facts: ResolvedPhoneRoleFacts, *, paired: Optional[bool] = None,
+) -> ResolvedPhoneRoleFacts:
+    """Downgrade KNOWN facts to UNKNOWN (``scorer_unpaired``) until the API
+    scorer reads the same owner values, so voice and scoring never diverge."""
+    if (PHONE_ROLE_FACTS_SCORER_PAIRED if paired is None else paired):
+        return facts
+    joining = facts.joining_date
+    pay = facts.pay_ceiling
+    if joining.status == "known":
+        joining = _unknown("scorer_unpaired")
+    if pay.status == "known":
+        pay = _unknown("scorer_unpaired")
+    if joining is facts.joining_date and pay is facts.pay_ceiling:
+        return facts
+    return ResolvedPhoneRoleFacts(
+        schema_version=facts.schema_version, role_id=facts.role_id,
+        call_date_ist=facts.call_date_ist, profile_version=facts.profile_version,
+        effective_date_ist=facts.effective_date_ist,
+        expires_date_ist=facts.expires_date_ist,
+        joining_date=joining, pay_ceiling=pay,
+    )
+
+
+def phone_role_facts_log_category(facts: Optional[ResolvedPhoneRoleFacts]) -> Optional[str]:
+    """A fixed category for one log line: statuses/reasons only, never values."""
+    if facts is None:
+        return None
+    joining = facts.joining_date.reason or "known"
+    pay = facts.pay_ceiling.reason or "known"
+    return f"joining_{joining}__pay_{pay}"
+
+
+def _format_inr_year(amount: Any) -> str:
+    lakh = float(amount) / 100_000
+    text = f"{lakh:.2f}".rstrip("0").rstrip(".")
+    return f"{text} lakh rupees a year"
+
+
+def _format_date(value: str) -> str:
+    day = date.fromisoformat(value)
+    return f"{day.day} {day.strftime('%B')} {day.year}"
+
+
+#: One warm, honest pay deferral. Spoken at most once in substance.
+PHONE_PAY_DEFERRAL_EXAMPLE = (
+    "Thanks for being upfront about that. I honestly don't have the budget "
+    "figure for this role with me, so I can't say either way, but I've made a "
+    "note of what you shared."
+)
+
+
+def phone_role_facts_prompt_text(facts: Optional[ResolvedPhoneRoleFacts]) -> str:
+    """The phone-only prefix block for the resolved facts ("" when OFF)."""
+    if facts is None:
+        return ""
+    lines = [
+        "\n\nRole facts for this call (mandatory; these override any date, "
+        "deadline or pay figure in the guidance or questions above):"
+    ]
+    if facts.joining_date.status == "known":
+        lines.append(
+            f"- Joining date: {_format_date(facts.joining_date.value)} is the "
+            "verified joining date for this role. Share it only if they ask, "
+            "and never treat their availability as accepted or rejected."
+        )
+    else:
+        lines.append(
+            "- Joining date: not confirmed. Never name a joining date or "
+            "deadline and never say a date works. Ask about their notice period "
+            "and when they could realistically join instead. If they ask when "
+            "they must join, say honestly that you don't have a fixed joining "
+            "date for this role."
+        )
+    if facts.pay_ceiling.status == "known":
+        lines.append(
+            "- Pay budget: up to "
+            f"{_format_inr_year(facts.pay_ceiling.value['amount'])} is the "
+            "verified ceiling. Share it only if they ask; never say their figure "
+            "is acceptable or not, and never negotiate."
+        )
+    else:
+        lines.append(
+            "- Pay budget: not confirmed. Never state a salary range, budget or "
+            "ceiling, and never say their current or expected pay is fine, "
+            "reasonable or too high. If they ask whether their figure works, give "
+            f"ONE warm, honest deferral such as \"{PHONE_PAY_DEFERRAL_EXAMPLE}\" "
+            "If they ask again, say briefly that you have no more detail on it."
+        )
+    return "\n".join(lines)
+
+
+# ── Dated plan objectives ──────────────────────────────────────────────────
+
+_MONTHS = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_DATE_PHRASE = (
+    rf"(?:(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s*\d{{4}})?"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTHS})\.?(?:,?\s*\d{{4}})?"
+    r"|\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{1,2}-\d{1,2}-\d{2,4})"
+)
+#: Stricter date forms for PLAN objectives: a month name, ISO, or a numeric
+#: date WITH a year. A bare "1/2" ("1/2 day shifts") is never a date here.
+_OBJECTIVE_DATE_PHRASE = (
+    rf"(?:(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s*\d{{4}})?"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTHS})\b\.?(?:,?\s*\d{{4}})?"
+    r"|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}-\d{1,2}-\d{2,4})"
+)
+#: A start/joining DEADLINE clause: "start by November 10th", "join on 10 Nov",
+#: "be able to start before 10/11/2026". The date must follow a start/join verb.
+_DATED_START_RE = re.compile(
+    rf"\b(?:start|join|joining|onboard\w*)\b[^.?!]{{0,40}}?"
+    rf"\b(?:by|on|from|before|around|latest\s+by)\s+(?:the\s+)?{_OBJECTIVE_DATE_PHRASE}",
+    re.IGNORECASE,
+)
+_NOTICE_RE = re.compile(r"\bnotice\b", re.IGNORECASE)
+#: Clause boundaries of a plan question: sentence ends and ", and/also/or".
+_CLAUSE_SPLIT_RE = re.compile(r"[?.!;]|,\s*(?:and|also|or|plus)\b", re.IGNORECASE)
+#: A clause that itself asks something.
+_ASKING_RE = re.compile(
+    r"\b(?:what|how|when|where|why|which|who|whom|tell\s+me|share|describe|walk\s+me|"
+    r"(?:do|does|did|are|is|can|could|would|will|have|has)\s+you)\b",
+    re.IGNORECASE,
+)
+#: A clause about notice or availability (the only objective safe to reword).
+_AVAILABILITY_CLAUSE_RE = re.compile(
+    r"\b(?:notice|join\w*|start\w*|availab\w*|onboard\w*)\b", re.IGNORECASE,
+)
+
+#: The open availability question a dated start/joining objective becomes.
+PHONE_OPEN_AVAILABILITY_OBJECTIVE = (
+    "What is your notice period, and when would you realistically be able to join?"
+)
+
+
+def phone_objective_has_dated_start(text: Any) -> bool:
+    return isinstance(text, str) and bool(_DATED_START_RE.search(text))
+
+
+def _availability_only(text: str) -> bool:
+    """True when every asking clause is about notice/availability."""
+    for clause in _CLAUSE_SPLIT_RE.split(text):
+        clause = clause.strip()
+        if not clause or _DATED_START_RE.search(clause):
+            continue
+        if _ASKING_RE.search(clause) and not _AVAILABILITY_CLAUSE_RE.search(clause):
+            return False
+    return True
+
+
+def phone_dated_objective(
+    spoken_text: Any, *, raw_text: Any = None, is_compensation: Any = None,
+) -> Any:
+    """The candidate-facing objective for one plan question.
+
+    OFF, or not a dated start/joining deadline ALONE: returned unchanged (same
+    object). ON, when the question asks only about notice/availability and
+    names a calendar start/joining deadline: the open notice/availability
+    question. A compound question (pay, competency or any other ask beside the
+    date) keeps its stored wording; the Role facts block still governs it.
+    ``is_compensation`` is the caller's compensation predicate (phone.py's
+    ``phone_is_compensation_objective``), checked on both texts.
+    The resolution is deliberately time-independent (it never depends on the
+    call date), so every parse of the same plan on every leg yields the same
+    objective. The raw stored text and the key are untouched.
+    """
+    if not isinstance(spoken_text, str) or not phone_dated_role_facts_enabled():
+        return spoken_text
+    if not phone_objective_has_dated_start(spoken_text):
+        return spoken_text
+    texts = [spoken_text] + ([raw_text] if isinstance(raw_text, str) else [])
+    if callable(is_compensation) and any(is_compensation(t) for t in texts):
+        return spoken_text
+    if not all(_availability_only(t) for t in texts):
+        return spoken_text
+    return PHONE_OPEN_AVAILABILITY_OBJECTIVE
+
+
+def phone_dated_hint(hint: Any, *, rewritten: bool) -> Any:
+    """A recruiter hint for a REWRITTEN dated question: dropped (None) when it
+    names a date, so the stale deadline cannot reach the probe instructions.
+    Unchanged when the question was not rewritten (always, when OFF)."""
+    if not rewritten or not isinstance(hint, str):
+        return hint
+    if re.search(_OBJECTIVE_DATE_PHRASE, hint, re.IGNORECASE):
+        return None
+    return hint
+
+
+# ── Warm factual copy ──────────────────────────────────────────────────────
+
+#: Phone-only prefix block (cached per call). Rides after the expressiveness
+#: block so it refines, never contradicts, the warmth rules above it.
+PHONE_WARM_FACTUAL_TEXT = (
+    "\n\nWarm and factual (mandatory):\n"
+    "- Keep warmth specific: a short thanks or reaction tied to what they "
+    "actually said. Never give a verdict on an answer: do not call their "
+    "current or expected pay, notice period, joining date, location or commute "
+    "fine, good, reasonable, workable or a match.\n"
+    "- Do not open replies with \"Noted\" or the same stock acknowledgement "
+    "turn after turn.\n"
+    "- Do not repeat back a number, amount, date or name unless the candidate "
+    "said it clearly; refer to it in general words instead.\n"
+    "- Never promise or describe what happens next: no interview rounds or how "
+    "many there are, no timelines, no offers, and no promise that someone will "
+    "call, message or follow up. If they ask, say honestly that you don't have "
+    "those details on this call.\n"
+    "- Joining dates and the pay budget are facts you have only if a Role facts "
+    "block below gives them. Otherwise never offer one yourself or say a figure "
+    "or date works; only a date that is part of the question you are told to "
+    "ask may be mentioned, and only as that question."
+)
+
+#: Anchored swaps on ``phone.PHONE_TURN_STYLE_RIDER`` (per-turn, uncached).
+#: Applied as swaps, not a replacement constant, so a sibling slice's edit to
+#: other parts of the rider survives; each anchor must occur once (pinned).
+#: The rejection-critical rules ("exactly ONE question — never two, never
+#: zero", "don't jump ahead to another topic", "Don't wrap up") are kept, and
+#: the net length stays within 3% of the base rider (pinned by a test).
+_RIDER_SWAPS: tuple[tuple[str, str], ...] = (
+    (
+        "Open by reacting to the exact thing the candidate just said, then",
+        "Open with a specific thanks or reaction, never a verdict on their answer or Noted, then",
+    ),
+    (
+        "Two to three short sentences, no more.",
+        "Two or three short sentences.",
+    ),
+    (
+        "Don't wrap up or say goodbye unless you're told to.",
+        "Don't promise next steps or dates, wrap up or say goodbye unless told to.",
+    ),
+    (
+        "Never write stage directions like (laughs) or (warmly).",
+        "No stage directions like (laughs).",
+    ),
+)
+
+#: Exact (old, new) substitutions. Each OLD anchor must occur exactly once in
+#: its source; a test pins that so a base-text edit cannot silently no-op.
+_EMOTION_SWAP = (
+    "\"Oh, nice!\", \"That's brilliant!\", \"Love that!\", \"Haha, fair "
+    "enough!\" — not on every line, but wherever real warmth fits.",
+    "\"Oh, nice!\", \"Ah, that makes sense!\", \"Thanks for explaining that!\" "
+    "— not on every line, and never as a verdict on pay, notice, joining or "
+    "commute.",
+)
+_OPENER_SWAP = (
+    "(\"Oh nice —\", \"Haha, fair enough —\", \"Mm, got it —\")",
+    "(\"Thanks —\", \"Ah, I see —\", \"Right, okay —\"), never a verdict on "
+    "their answer",
+)
+_STYLE_SWAP = (
+    "React with genuine warmth and light professional humour",
+    "React with genuine, specific warmth, never a verdict",
+)
+_CLOSE_SWAP = (
+    "say the team will review and be in touch soon",
+    "say the team will review the conversation",
+)
+
+
+def _swap(text: Any, pair: tuple[str, str]) -> Any:
+    if not isinstance(text, str) or not phone_warm_factual_replies_enabled():
+        return text
+    return text.replace(pair[0], pair[1], 1)
+
+
+def phone_warm_emotion_text(text: Any) -> Any:
+    """``PHONE_TTS_EMOTION_TEXT`` without evaluative example exclamations."""
+    return _swap(text, _EMOTION_SWAP)
+
+
+def phone_warm_question_opener(text: Any) -> Any:
+    """The per-question opener sentence with non-evaluative examples."""
+    return _swap(text, _OPENER_SWAP)
+
+
+def phone_warm_per_turn_style(text: Any) -> Any:
+    """``PHONE_PER_TURN_STYLE_*`` with warmth scoped away from verdicts."""
+    return _swap(text, _STYLE_SWAP)
+
+
+def phone_warm_close_instruction(text: Any) -> Any:
+    """A model-authored closing instruction without a "be in touch soon" promise."""
+    return _swap(text, _CLOSE_SWAP)
+
+
+def phone_warm_turn_style_rider(rider: Any) -> Any:
+    """The per-turn rider with the warm-factual swaps when ON, else unchanged.
+
+    Anchored swaps only: whatever else the input carries (a sibling slice's
+    composed rider) is preserved, and a missing anchor is simply skipped.
+    """
+    if not isinstance(rider, str) or not phone_warm_factual_replies_enabled():
+        return rider
+    for old, new in _RIDER_SWAPS:
+        if rider.count(old) == 1:
+            rider = rider.replace(old, new, 1)
+    return rider
+
+
+def phone_warm_factual_prefix_text() -> str:
+    """The cached-prefix warm-factual block, "" when OFF."""
+    return PHONE_WARM_FACTUAL_TEXT if phone_warm_factual_replies_enabled() else ""
+
+
+#: Non-evaluative deterministic fallback openers (ON). Same rotation contract
+#: as ``phone._PHONE_EXPRESSIVE_FALLBACK_OPENERS``; none of them reads as an
+#: approval of whatever the candidate just said (no "Perfect", "Got it!").
+PHONE_WARM_FALLBACK_OPENERS = (
+    "Thank you for sharing that.",
+    "Thanks, that’s helpful to know.",
+    "Thanks for explaining that.",
+    "Okay, thanks for walking me through it.",
+)
+
+
+#: Copy of ``phone._PHONE_EXPRESSIVE_FALLBACK_OPENERS`` (a test pins equality):
+#: only this exact base rotation is replaced, so a sibling slice's own ON
+#: rotation passed in here is returned untouched.
+_BASE_FALLBACK_OPENERS = (
+    "Got it — thanks for that!",
+    "That’s really helpful, thank you.",
+    "Makes sense — appreciate it!",
+    "Perfect, thanks for sharing that.",
+)
+
+
+def phone_warm_fallback_openers(openers: Any) -> Any:
+    """The fallback opener rotation: the non-evaluative set when ON, but only
+    in place of the exact base rotation; any other input is unchanged."""
+    if not phone_warm_factual_replies_enabled():
+        return openers
+    try:
+        is_base = tuple(openers) == _BASE_FALLBACK_OPENERS
+    except TypeError:
+        return openers
+    return PHONE_WARM_FALLBACK_OPENERS if is_base else openers
+
+
+# ── Log-only claim audit ───────────────────────────────────────────────────
+
+_PAY_WORD = r"(?:salary|ctc|lpa|lakhs?|package|pay|compensation|expectation|range|figure|budget|in[-\s]?hand)"
+#: "is fine", "is totally fine", "should be fine", "will be okay": one optional
+#: adverb between the verb and the verdict word.
+_VERDICT_VERB = r"(?:sounds|seems|looks|is|feels|(?:should|will|would)\s+be)\s+(?:\w+\s+)?"
+_CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("salary_acceptance", re.compile(
+        rf"\b{_PAY_WORD}\b[^.?!]{{0,50}}\b{_VERDICT_VERB}"
+        r"(?:reasonable|fine|good|great|perfect|okay|ok|doable|workable|"
+        r"fair|within|aligned)\b"
+        rf"|\b(?:within|fits)\s+(?:our|the)\s+(?:budget|range)\b"
+        rf"|\b(?:we|they|the team)\s+(?:can|could|will)\s+(?:definitely\s+)?"
+        r"(?:offer|match|meet|do)\s+(?:that|this|it)\b",
+        re.IGNORECASE,
+    )),
+    ("guaranteed_follow_up", re.compile(
+        r"\b(?:someone|the team|our team|the recruiter|we|i|they)(?:\s+will|['’]ll)\s+"
+        r"(?:definitely\s+|surely\s+|soon\s+)?(?:call|reach out|get back|contact|"
+        r"email|message|follow up|be in touch|be in contact)\b"
+        r"|\byou(?:['’]ll|\s+will)\s+(?:definitely\s+|surely\s+|soon\s+)?"
+        r"(?:hear\s+(?:back|from)|get\s+a\s+call)\b"
+        r"|\byou(?:['’]ll|\s+will)\s+(?:definitely\s+)?(?:move|go|be moved|"
+        r"progress)\s+(?:ahead|forward|to the next)\b",
+        re.IGNORECASE,
+    )),
+    ("selection_promise", re.compile(
+        r"\b(?:great|good|perfect|strong|ideal|excellent|right)\s+(?:fit|match)\b"
+        r"|(?:\bwill|['’]ll)\s+(?:definitely\s+|surely\s+|probably\s+)?(?:be\s+)?"
+        r"(?:selected|shortlisted|hired|moving\s+ahead|get\s+(?:the|this)\s+"
+        r"(?:job|role|offer))\b"
+        r"|\b(?:move|go)\s+ahead\s+for\s+sure\b"
+        r"|\byou['’]ve\s+got\s+(?:the|this)\s+(?:job|role)\b",
+        re.IGNORECASE,
+    )),
+    ("invented_rounds", re.compile(
+        r"\b(?:one|two|three|four|five|\d)\s+(?:more\s+)?(?:rounds?|interview rounds?|"
+        r"stages?)\b|\bnext round\b|\bfinal round\b",
+        re.IGNORECASE,
+    )),
+    ("date_promise", re.compile(
+        rf"{_DATE_PHRASE}[^.?!]{{0,30}}\b(?:works|is fine|is perfect|suits|is great)\b"
+        rf"|\b(?:start|join)\w*\s+(?:by|on|from)\s+(?:the\s+)?{_DATE_PHRASE}",
+        re.IGNORECASE,
+    )),
+    ("availability_approval", re.compile(
+        r"\b(?:notice(?:\s+period)?|commute|distance|location|relocat\w*|joining)\b"
+        rf"[^.?!]{{0,40}}\b(?:works|{_VERDICT_VERB}(?:fine|perfect|great|good|"
+        r"manageable|doable|okay|ok|workable)|sounds (?:fine|good|great|perfect))\b",
+        re.IGNORECASE,
+    )),
+)
+
+#: Categories whose match inside a QUESTION is an ask, not a claim: "would
+#: you be able to start by November 10th?" (the plan's own objective when
+#: dated facts are OFF) and "what makes you a good fit for this role?".
+_QUESTION_EXEMPT = frozenset({"date_promise", "selection_promise"})
+
+#: The fixed closing copy (``phone.PHONE_ASSESSMENT_CLOSING_TEXT``, ordinary
+#: hiring copy pending an owner decision) is approved wording, not a model
+#: claim; it is removed before matching so it cannot pollute the metric.
+#: A test pins that this clause occurs in the fixed copy.
+PHONE_FIXED_CLOSING_EXEMPT_CLAUSE = "the team will be in touch about next steps"
+_FIXED_COPY_EXEMPT_RE = re.compile(re.escape(PHONE_FIXED_CLOSING_EXEMPT_CLAUSE), re.IGNORECASE)
+
+
+def _matches_known_joining(text: str, facts: Optional[ResolvedPhoneRoleFacts]) -> bool:
+    """True when a spoken date is the VERIFIED joining date (day and month)."""
+    if facts is None or facts.joining_date.status != "known":
+        return False
+    day = date.fromisoformat(facts.joining_date.value)
+    lowered = text.lower()
+    month = day.strftime("%B").lower()
+    return month[:3] in lowered and re.search(
+        rf"(?<!\d){day.day}(?:st|nd|rd|th)?(?!\d)", lowered,
+    ) is not None
+
+
+def _in_question(text: str, end: int) -> bool:
+    """True when the sentence holding position ``end`` ends with "?"."""
+    terminal = re.search(r"[.?!]", text[end:])
+    return terminal is not None and terminal.group(0) == "?"
+
+
+def phone_reply_claim_category(
+    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None,
+) -> Optional[str]:
+    """First unsupported-claim category in a bot reply, or None. LOG-ONLY.
+
+    Never gates speech (a streaming praise veto is explicitly out of scope).
+    A date matching a KNOWN verified joining date is not a date promise; a
+    date or fit phrase inside a question is an ask; the fixed closing clause
+    is approved copy.
+    """
+    if not isinstance(speech, str) or not speech.strip():
+        return None
+    # "8.5 to 10" must not read as two sentences to the clause-bounded patterns.
+    compact = re.sub(r"(\d)\.(\d)", r"\1,\2", " ".join(speech.split()))
+    compact = _FIXED_COPY_EXEMPT_RE.sub("", compact)
+    for category, pattern in _CLAIM_PATTERNS:
+        for match in pattern.finditer(compact):
+            if category == "date_promise" and _matches_known_joining(match.group(0), facts):
+                continue
+            if category in _QUESTION_EXEMPT and _in_question(compact, match.end()):
+                continue
+            return category
+    return None
+
+
+def phone_audit_reply_claims(
+    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None,
+) -> Optional[str]:
+    """The audit category when warm-factual is ON, else None (no work done)."""
+    if not phone_warm_factual_replies_enabled():
+        return None
+    return phone_reply_claim_category(speech, facts)

@@ -34,6 +34,7 @@ import phone_question_slots  # M036 S13
 import phone_recovery
 import phone_stale_cancel
 import phone_stt_shadow
+import phone_warm_facts
 import recording
 import recording_api
 import worker_ready_api
@@ -5863,6 +5864,8 @@ def phone_question_instructions(
         "allowed and verbatim wording is not required. Do not introduce another "
         "objective, summarize the call, or say goodbye."
     )
+    # M036 S09 (PHONE_WARM_FACTUAL_REPLIES): non-evaluative examples when ON.
+    opener = phone_warm_facts.phone_warm_question_opener(opener)
     if resume_on_file:
         opener += (
             " Treat resume details as "
@@ -5884,10 +5887,10 @@ def phone_question_instructions(
     # message the model provably reads. PR-8 also puts the full expressiveness /
     # discipline / no-markdown blocks in the construction-time prompt; this
     # short copy remains as cheap, battle-tested defense in depth.
-    lines.append(
+    lines.append(phone_warm_facts.phone_warm_per_turn_style(  # M036 S09
         phone.PHONE_PER_TURN_STYLE_TEXT if resume_on_file
         else phone.PHONE_PER_TURN_STYLE_NO_RESUME_TEXT
-    )
+    ))
     return "\n".join(lines)
 
 
@@ -5945,7 +5948,10 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
     # speaking model writes expressive, well-punctuated lines the Sarvam voice can
     # render with tone. Prepended (not merged into the sha-pinned `system_prompt`),
     # so the browser prompt surface is byte-identical.
-    text = phone.PHONE_PERSONA_TEXT + phone.PHONE_TTS_EMOTION_TEXT + system_prompt(
+    warm_factual = phone_warm_facts.phone_warm_factual_replies_enabled()  # M036 S09
+    text = phone.PHONE_PERSONA_TEXT + phone_warm_facts.phone_warm_emotion_text(
+        phone.PHONE_TTS_EMOTION_TEXT,
+    ) + system_prompt(
         candidate_name=candidate_name,
         role_title=state.role_title,
         role_focus=(state.role_focus or ", ".join(state.role_required_skills))[:600],
@@ -5959,6 +5965,8 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         # browser lane calls system_prompt() without this flag, so its sha-pinned
         # surface stays byte-identical.
         name_unverified=True,
+        # M036 S09: phone-only policy; omitted (historical bytes) when OFF.
+        **({"phone_policy": "warm_factual"} if warm_factual else {}),
     )
     text = (
         text
@@ -5973,6 +5981,8 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         + phone.PHONE_ROLE_GROUNDING_TEXT
         + phone.PHONE_TURN_DISCIPLINE_TEXT
         + phone.PHONE_EXPRESSIVENESS_TEXT
+        # M036 S09: "" when PHONE_WARM_FACTUAL_REPLIES is OFF (historical bytes).
+        + phone_warm_facts.phone_warm_factual_prefix_text()
     )
     # Resume-conflict probing rides the compacted evidence: only offer the
     # directive when there is evidence to reconcile against. Omitting it when
@@ -8678,6 +8688,8 @@ async def _run_native_phone_screening(
 
     def _qna_close(turn_ctx: Any, close_instruction: str) -> None:
         """Author the closing goodbye and arm the `completed` terminal."""
+        # M036 S09: no "be in touch soon" promise when warm-factual is ON.
+        close_instruction = phone_warm_facts.phone_warm_close_instruction(close_instruction)
         closing.candidate_questions_handled()
         set_reply_snapshot(phone.PHONE_ASSESSMENT_CLOSING_TEXT, phase="closing")
         setattr(agent, "_turn_policy", "closing")
@@ -8879,7 +8891,7 @@ async def _run_native_phone_screening(
             return
         candidate = str(boundary.get("candidate") or "")
         kind = "compensation" if phone.phone_is_compensation_objective(question.text) else None
-        dims = phone.phone_turn_dimensions(question.text, kind, candidate)
+        dims = phone.phone_turn_dimensions(question.objective_text, kind, candidate)
         supported = decision.ask_delivered and phone.phone_interrupted_answer_supported(
             question.spoken_text, candidate,
         )
@@ -10915,8 +10927,8 @@ async def _run_native_phone_screening(
             supported = heard and phone.phone_interrupted_answer_supported(
                 question.spoken_text, text,
             )
-            volunteered = not heard and phone.phone_answer_covers_objective(question.text, text)
-            declined = heard and phone.phone_answer_disposition(question.text, None, text) == phone.PHONE_ANSWER_DECLINED
+            volunteered = not heard and phone.phone_answer_covers_objective(question.objective_text, text)
+            declined = heard and phone.phone_answer_disposition(question.objective_text, None, text) == phone.PHONE_ANSWER_DECLINED
             continuation = target is not None and not heard and not volunteered
             if heard:
                 guard_delivered_keys.add(question.key)
@@ -11209,7 +11221,7 @@ async def _run_native_phone_screening(
                     )
                     merged_seen = answer_reask_counts.get(merged_question.key, 0)
                     merged_dims = phone.phone_turn_dimensions(
-                        merged_question.text, merged_kind, merged_candidate,
+                        merged_question.objective_text, merged_kind, merged_candidate,
                     )
                     if (
                         merged_dims["disposition"]
@@ -11325,7 +11337,7 @@ async def _run_native_phone_screening(
                     else None
                 )
                 interrupted_dims = phone.phone_turn_dimensions(
-                    question.text, interrupted_kind, text,
+                    question.objective_text, interrupted_kind, text,
                 )
                 # CREDIT an answer on this turn when EITHER:
                 #  (1) `answer_evidence` (`phone_answer_covers_objective`) proves
@@ -11539,7 +11551,7 @@ async def _run_native_phone_screening(
         # Deterministic coverage hint for the DELIVERED ask. Computed once here
         # (hoisted from the boundary snapshot below) so the delivery gate and
         # the committed `coverage_hint` read the SAME signal — never recomputed.
-        coverage_hint = phone.phone_coverage_precheck(question.text, prompt)
+        coverage_hint = phone.phone_coverage_precheck(question.objective_text, prompt)
         if guarded_decision is not None and not guarded_decision.ask_delivered:
             ask_covers_objective = False
             coverage_hint = False
@@ -11564,7 +11576,7 @@ async def _run_native_phone_screening(
             if phone.phone_is_compensation_objective(question.text)
             else None
         )
-        turn_dims = phone.phone_turn_dimensions(question.text, question_kind, text)
+        turn_dims = phone.phone_turn_dimensions(question.objective_text, question_kind, text)
         # M036 S06: an unrouted repeat / presence check ("Hello", "Repeat the
         # question again") is held before any repair gate or pending.update.
         if (
@@ -11615,7 +11627,7 @@ async def _run_native_phone_screening(
                 # boundary loses nothing — holding here would re-ask a question
                 # the candidate just answered. Same narrow high-confidence
                 # predicate the contiguous volunteered-objective skip uses.
-                and not phone.phone_answer_covers_objective(question.text, text)
+                and not phone.phone_answer_covers_objective(question.objective_text, text)
                 # Baseline-fix 2a (session 4355b045, 2026-09-08): a MANDATORY
                 # question (compensation / notice-period — the only classes this
                 # delivery-drift branch fires on) that already exhausted its
@@ -12078,7 +12090,7 @@ async def _run_native_phone_screening(
         # owed. The same source exchange is committed for each key in order.
         while len(covered_following) < 3:
             future = state.question_at(probe_index)
-            if future is None or not phone.phone_answer_covers_objective(future.text, text):
+            if future is None or not phone.phone_answer_covers_objective(future.objective_text, text):
                 break
             covered_following.append(future.key)
             probe_index += 1
@@ -12201,7 +12213,7 @@ async def _run_native_phone_screening(
                     "React briefly to one concrete detail from the candidate's answer. "
                     "Then ask naturally whether they have any questions about the role, "
                     "team, company, or process. Do not say goodbye yet."
-                    + phone.PHONE_TURN_STYLE_RIDER
+                    + phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
                 )
                 planned_objective = "Ask whether the candidate has questions about the role, team, company, or process."
             else:
@@ -12210,7 +12222,7 @@ async def _run_native_phone_screening(
                     "Then ask one clear question that reaches this authorized objective "
                     "in your own words. Do not introduce another topic: "
                     + next_question.spoken_text
-                    + phone.PHONE_TURN_STYLE_RIDER
+                    + phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
                 )
                 planned_objective = next_question.spoken_text
             turn_instruction = judge_instruction or planned_instruction
@@ -12804,14 +12816,14 @@ async def _run_native_phone_screening(
             )
             if (
                 phone.phone_answer_disposition(
-                    commit_question.text, commit_kind, candidate_text,
+                    commit_question.objective_text, commit_kind, candidate_text,
                 ) == phone.PHONE_ANSWER_NONANSWER
                 # Finding D: mirror the live hook's mixed-intent bypass — a
                 # boundary whose utterance carries high-confidence answer
                 # evidence for its own objective COMMITS (the hook advanced it
                 # deliberately); only an evidence-free nonanswer is fenced.
                 and not phone.phone_answer_covers_objective(
-                    commit_question.text, candidate_text,
+                    commit_question.objective_text, candidate_text,
                 )
                 and answer_reask_counts.get(commit_question.key, 0)
                 < _answer_reask_cap()
@@ -12881,7 +12893,7 @@ async def _run_native_phone_screening(
                 {"speaker": "candidate", "text": candidate},
             ]
             verdict = await phone.judge_phone_coverage(
-                question_text=question.text,
+                question_text=question.objective_text,
                 assistant_reply=prompt,
                 candidate_answer=candidate,
                 resume_facts=_compact_phone_resume_evidence(state.resume_facts),
@@ -15799,7 +15811,19 @@ async def _run_phone_session(
     # phone-policy/style blocks and bounded reconnect history. Captured once so
     # the A2 prefix-cache warm-up below primes the EXACT byte-stable prefix that
     # turn-1 will send (a divergent prefix would not cache-hit).
+    # M036 S09 (PHONE_DATED_ROLE_FACTS): owner-verified role facts resolved
+    # ONCE here, at read time, and reused for the whole call (None when OFF).
+    m036_role_facts = phone_warm_facts.phone_resolve_role_facts_at_read_time(
+        getattr(instruction_context, "role_id", None),
+    )
     phone_instructions = _phone_instructions_text(instruction_state)
+    # "" when OFF; else the facts block, part of the immutable call prompt.
+    phone_instructions += phone_warm_facts.phone_role_facts_prompt_text(m036_role_facts)
+    if m036_role_facts is not None:
+        _log.info(
+            "unknown_event", error_type="phone_role_facts",
+            error_category=phone_warm_facts.phone_role_facts_log_category(m036_role_facts),
+        )
     # M017 (ADR-0018): which resume context the prompt was built with, once
     # per call. A fixed category only, never a resume value.
     _log.info(
@@ -15825,6 +15849,10 @@ async def _run_phone_session(
     # M014 PR-B: the pre-loop (first planned question) finds the per-question
     # minimum through this attribute. Guarded like the other best-effort
     # attachments: a __slots__-ed Agent only loses the per-question minimum.
+    try:  # M036 S09: the call's one resolution, for the log-only claim audit.
+        setattr(agent, "_m036_role_facts", m036_role_facts)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         setattr(agent, "_endpointing_phase", endpointing_phase_state)
     except (AttributeError, TypeError):
