@@ -421,11 +421,16 @@ class HumanSpeechLatch:
     voicemail.
     """
 
-    __slots__ = ("_source", "_weak_source")
+    __slots__ = ("_source", "_weak_source", "_carrier_owned")
 
     def __init__(self) -> None:
         self._source: Optional[str] = None
         self._weak_source: Optional[str] = None
+        #: M036 S08: the confirmed latch was set by a reply that read as a
+        #: carrier message (`note_carrier_reply`). It latches exactly as
+        #: before (machine semantics unchanged), but it is not a PERSON for
+        #: the carrier callback veto. Always False with the slice OFF.
+        self._carrier_owned = False
 
     @property
     def spoke(self) -> bool:
@@ -438,12 +443,30 @@ class HumanSpeechLatch:
         return self._source is not None
 
     @property
+    def person_confirmed(self) -> bool:
+        """M036 S08: confirmed by a reply that was not itself a carrier message."""
+        return self._source is not None and not self._carrier_owned
+
+    @property
     def source(self) -> Optional[str]:
         return self._source if self._source is not None else self._weak_source
+
+    def note_carrier_reply(self, *, person_before: bool) -> None:
+        """M036 S08: the reply just latched read as a carrier message.
+
+        ``person_before`` is `person_confirmed` as it stood BEFORE that reply:
+        a person already confirmed stays confirmed. Otherwise the latch stays
+        set (no new machine path) but owned by the carrier, so the callback
+        veto stays armed for the carrier's next words. Any later accepted
+        reply that is not a carrier message (`mark`) makes it a person again.
+        """
+        if not person_before and self._source is not None:
+            self._carrier_owned = True
 
     def mark(self, source: str) -> bool:
         """Latch it. True only for the call that set it (the first one)."""
         if self._source is not None:
+            self._carrier_owned = False
             return False
         self._source = str(source or "unknown")
         self._weak_source = None
@@ -1262,6 +1285,9 @@ class GateJudgeRequest:
     first_name: str = ""
     now_ist: Optional[datetime] = None
     recording_anchor_ms: Optional[int] = None
+    #: M036 S08: PHONE_CARRIER_CALLBACK_GUARD (with the master) for this call.
+    #: Selects the carrier-aware prompt at the pre-human phases only.
+    carrier_guard: bool = False
 
 
 # ── the prompt ───────────────────────────────────────────────────────────
@@ -1350,6 +1376,85 @@ PROMPT_VERSION = hashlib.sha256(
 ).hexdigest()[:12]
 
 
+# ── M036 S08: the carrier-aware prompt (PHONE_CARRIER_CALLBACK_GUARD) ─────
+#
+# The OFF prompt above is byte-identical (the recorded bank pins it). With the
+# slice ON, the pre-human phases (identity, consent, consent_retry) get a copy
+# whose not_now_busy rule is limited to a LIVE person and which says a
+# recorded carrier message is never not_now_busy (the RCA: "This person is not
+# available" was read as busy and a callback was offered to a machine). Words
+# that only say the person is not available are `unclear`, exactly what the
+# deterministic twin (`carrier_guard_failure` below) makes of a busy verdict on
+# them, so the ON prompt adds no machine hang-up a relative could trigger; only
+# a greeting or recording instruction is voicemail_machine, as the OFF prompt
+# already says. Every other phase keeps the OFF bytes.
+_CARRIER_BUSY_RULE_OFF = (
+    '- not_now_busy: busy, driving, in a meeting, not now, later, call back, '
+    'reschedule ("abhi nahi", "baad mein call karo"), or another person says '
+    'the candidate is unavailable.\n'
+)
+_CARRIER_BUSY_RULE_ON = (
+    '- not_now_busy: busy, driving, in a meeting, not now, later, call back, '
+    'reschedule ("abhi nahi", "baad mein call karo"), or another live person '
+    '(a relative, a colleague) says the candidate is unavailable. A recorded '
+    'carrier, network or voicemail-system message is never not_now_busy, even '
+    'when it says the person is not available. Words that only say the person '
+    'is not available ("The person you are calling is not available", "I\'m '
+    'sorry, this person is not available") are unclear, because a relative can '
+    'say them too. Only a voicemail greeting or a recording instruction ("Your '
+    'call has been forwarded", "When you have finished recording, you may hang '
+    'up", "please reply after the tone") is voicemail_machine.\n'
+)
+_CARRIER_EXAMPLE_ANCHOR = (
+    '{"intent":"voicemail_machine","evidence":"please leave a message after the '
+    'tone","confidence":0.96}\n'
+)
+_CARRIER_EXAMPLES_ON = (
+    'DATA {"phase":"consent_retry","utterances":[{"order":1,"tag":"post_question",'
+    '"text":"I\'m sorry, this person is not available."}]}\n'
+    '{"intent":"unclear","evidence":"","confidence":0.85}\n'
+    'DATA {"phase":"consent","utterances":[{"order":1,"tag":"post_question",'
+    '"text":"Sorry, I\'m not available right now, call me in the evening."}]}\n'
+    '{"intent":"not_now_busy","evidence":"I\'m not available right now, call me '
+    'in the evening","confidence":0.92,"callback":{"day_text":"","time_text":'
+    '"in the evening","resolved_ist":null}}\n'
+)
+
+
+def _carrier_prompt(base: str) -> str:
+    if base.count(_CARRIER_BUSY_RULE_OFF) != 1 or base.count(_CARRIER_EXAMPLE_ANCHOR) != 1:
+        raise RuntimeError("gate judge prompt drifted: re-anchor the M036 S08 carrier rule")
+    return base.replace(_CARRIER_BUSY_RULE_OFF, _CARRIER_BUSY_RULE_ON).replace(
+        _CARRIER_EXAMPLE_ANCHOR, _CARRIER_EXAMPLE_ANCHOR + _CARRIER_EXAMPLES_ON)
+
+
+_JUDGE_SYSTEM_PROMPT_CARRIER = _carrier_prompt(_JUDGE_SYSTEM_PROMPT)
+PROMPT_VERSION_CARRIER = hashlib.sha256(
+    (_JUDGE_SYSTEM_PROMPT_CARRIER + "\x00" + _JUDGE_USER_TEMPLATE).encode("utf-8")
+).hexdigest()[:12]
+#: The phases the carrier prompt and the carrier callback veto apply to: before
+#: a person can have been confirmed. callback_time, post_consent and qna_close
+#: keep the OFF behaviour whatever the flag says.
+CARRIER_GUARD_PHASES = frozenset({PHASE_IDENTITY, PHASE_CONSENT, PHASE_CONSENT_RETRY})
+
+
+def _carrier_prompt_applies(request: "GateJudgeRequest") -> bool:
+    return bool(getattr(request, "carrier_guard", False)) and (
+        getattr(request, "phase", None) in CARRIER_GUARD_PHASES)
+
+
+def judge_system_prompt(request: "GateJudgeRequest") -> str:
+    """The system prompt one request is judged with (OFF bytes unless S08 ON)."""
+    if _carrier_prompt_applies(request):
+        return _JUDGE_SYSTEM_PROMPT_CARRIER
+    return _JUDGE_SYSTEM_PROMPT
+
+
+def prompt_version_for(request: "GateJudgeRequest") -> str:
+    """The version of the prompt `judge_system_prompt` picks for ``request``."""
+    return PROMPT_VERSION_CARRIER if _carrier_prompt_applies(request) else PROMPT_VERSION
+
+
 def first_name_only(name: Any) -> str:
     """The first whitespace-separated token, bounded. Never a surname."""
     if not isinstance(name, str):
@@ -1390,7 +1495,7 @@ def build_judge_messages(request: GateJudgeRequest) -> list[dict[str, str]]:
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return [
-        {"role": "system", "content": _JUDGE_SYSTEM_PROMPT},
+        {"role": "system", "content": judge_system_prompt(request)},
         {"role": "user", "content": _JUDGE_USER_TEMPLATE.format(payload=data)},
     ]
 
@@ -1674,6 +1779,67 @@ def voicemail_guard_failure(
     return None
 
 
+#: M036 S08: a ``not_now_busy`` verdict whose words read as a carrier or
+#: voicemail-system message (the caller's ``carrier_shape``) may not route a
+#: callback at the pre-human phases; it is ``unclear`` instead.
+GUARD_CARRIER_CALLBACK_VETO = "carrier_callback_veto"
+
+
+def carrier_guard_failure(
+    verdict: "JudgeVerdict", utterances: Iterable[GateUtterance],
+    *,
+    phase: Optional[str] = None,
+    carrier_shape: Optional[Callable[[str, str], bool]] = None,
+) -> Optional[str]:
+    """Why a ``not_now_busy`` verdict may NOT route a callback (``None`` = it may).
+
+    M036 S08. Only with a ``carrier_shape`` predicate (the caller passes one
+    only with PHONE_CARRIER_CALLBACK_GUARD on and before a person was
+    confirmed), only at `CARRIER_GUARD_PHASES`, only for ``not_now_busy``.
+    Read like `voicemail_guard_failure`: the cited utterances plus every
+    post-question utterance (every utterance when none is tagged), joined in
+    spoken order with a newline, so a carrier message split across finals is
+    one message. The predicate's second argument is EVERY utterance shown:
+    any person marker anywhere keeps the callback (human evidence wins).
+    Blocking direction only: a veto is ``unclear``, never machine.
+    """
+    if (verdict.intent != INTENT_NOT_NOW_BUSY or carrier_shape is None
+            or phase not in CARRIER_GUARD_PHASES):
+        return None
+    shaped = carrier_window_shaped(
+        utterances, evidence=verdict.evidence, carrier_shape=carrier_shape)
+    return GUARD_CARRIER_CALLBACK_VETO if shaped else None
+
+
+def carrier_window_shaped(
+    utterances: Iterable[GateUtterance], *, evidence: Any = "",
+    carrier_shape: Optional[Callable[[str, str], bool]] = None,
+) -> bool:
+    """M036 S08: do the window's relevant words read as a carrier message?
+
+    The reading `carrier_guard_failure` uses (cited + post-question
+    utterances, joined in spoken order; every utterance is the context).
+    False without a predicate, without utterances, or when it raises.
+    """
+    if carrier_shape is None:
+        return False
+    shown = tuple(sorted(utterances, key=lambda u: u.idx))
+    if not shown:
+        return False
+    cited = {u.idx for u in evidence_utterances(evidence, shown)} if (
+        isinstance(evidence, str) and normalize_gate_text(evidence)) else set()
+    untagged = all(u.tag is None for u in shown)
+    relevant = [u.text for u in shown
+                if u.idx in cited or untagged or u.tag == TAG_POST_QUESTION]
+    if not relevant:
+        relevant = [u.text for u in shown]
+    context = "\n".join(u.text for u in shown)
+    try:
+        return bool(carrier_shape("\n".join(relevant), context))
+    except Exception:  # noqa: BLE001 — an unknown shape never vetoes
+        return False
+
+
 def check_grant(
     verdict: JudgeVerdict,
     utterances: Iterable[GateUtterance],
@@ -1895,6 +2061,7 @@ async def judge_gate(
     log: Optional[Callable[..., None]] = None,
     clock: Callable[[], float] = time.monotonic,
     voicemail_shape: Optional[Callable[[str], bool]] = None,
+    carrier_shape: Optional[Callable[[str, str], bool]] = None,
 ) -> GateDecision:
     """Judge one reply window and return what the gate acts on. Never raises.
 
@@ -1915,6 +2082,9 @@ async def judge_gate(
 
     ``voicemail_shape`` (round-3 review fix): the caller's machine-wording
     predicate; see `voicemail_guard_failure`.
+
+    ``carrier_shape`` (M036 S08): the caller's carrier-message predicate, or
+    None (OFF, or a person already confirmed); see `carrier_guard_failure`.
     """
     started = clock()
     min_speech = grant_min_speech_ms() if min_speech_ms is None else int(min_speech_ms)
@@ -1943,7 +2113,8 @@ async def judge_gate(
                         started=started, clock=clock, rejudges=rejudges, log=log,
                     )
                     _log_decision(decision, phase=request.phase, model=model,
-                                  utterances=shown, evidence="", log=log)
+                                  utterances=shown, evidence="", log=log,
+                                  prompt_version=prompt_version_for(current))
                     return decision
                 verdict = raw
             if verdict.intent != INTENT_CONSENT_GRANTED:
@@ -1951,7 +2122,33 @@ async def judge_gate(
                 suppressive = (suppressive_guard_failure(verdict, shown)
                                or voicemail_guard_failure(
                                    verdict, shown, phase=request.phase,
-                                   voicemail_shape=voicemail_shape))
+                                   voicemail_shape=voicemail_shape)
+                               or carrier_guard_failure(
+                                   verdict, shown, phase=request.phase,
+                                   carrier_shape=carrier_shape))
+                if (suppressive in (None, GUARD_CARRIER_CALLBACK_VETO)
+                        and carrier_shape is not None
+                        and verdict.intent == INTENT_NOT_NOW_BUSY
+                        and request.phase in CARRIER_GUARD_PHASES and pending is not None):
+                    # M036 S08: a carrier message split across finals ("I'm
+                    # sorry, this person is" + "not available.") may be judged
+                    # busy on its first half. While more speech is pending, wait
+                    # (bounded, like a grant) and re-judge the fuller window; a
+                    # verdict whose window stays open past the bound still acts.
+                    # The veto waits too (review fix): a person who speaks right
+                    # after a carrier prompt on the same leg ("…please hold." then
+                    # "baad mein") is still pending when the carrier line alone
+                    # is judged, and a marker in their final keeps the callback.
+                    # The veto applies only once the line is quiet or the wait
+                    # budget is spent, so it is never re-asked over a person.
+                    why = _safe_pending(pending, _max_idx(shown))
+                    if (why is not None and wait_for_more is not None
+                            and waits < max(0, int(max_rejudges))):
+                        waits += 1
+                        more = await _safe_wait(wait_for_more, why)
+                        if more is not None:
+                            current = replace(current, utterances=tuple(more))
+                        continue
                 if suppressive is not None:
                     # A verdict that ends the call or suppresses the candidate
                     # must rest on their own words after the question, like a
@@ -2003,7 +2200,7 @@ async def judge_gate(
             break
         _log_decision(decision, phase=request.phase, model=model,
                       utterances=prompt_utterances(current), evidence=verdict.evidence,
-                      log=log)
+                      log=log, prompt_version=prompt_version_for(current))
         return decision
     except asyncio.CancelledError:
         raise
@@ -2013,7 +2210,8 @@ async def judge_gate(
             clock=clock, rejudges=0, log=log,
         )
         _log_decision(decision, phase=request.phase, model=model,
-                      utterances=prompt_utterances(request), evidence="", log=log)
+                      utterances=prompt_utterances(request), evidence="", log=log,
+                      prompt_version=prompt_version_for(request))
         return decision
 
 
@@ -2102,7 +2300,7 @@ def _log_disabled_once(reason: Optional[str], *, log: Optional[Callable[..., Non
 
 def decision_schema(
     *, evidence_len: int, n_tagged: int, acoustic_ms: Optional[int],
-    confidence: Optional[float], rejudges: int,
+    confidence: Optional[float], rejudges: int, prompt_version: Optional[str] = None,
 ) -> str:
     """The decision's extra numbers as one log-safe identifier (≤ 64 chars).
 
@@ -2116,7 +2314,7 @@ def decision_schema(
     acoustic = "na" if acoustic_ms is None else str(_clamp(acoustic_ms, 99_999))
     conf = "na" if confidence is None else f"{max(0.0, min(1.0, confidence)):.2f}"
     return (
-        f"pv:{PROMPT_VERSION}_el:{_clamp(evidence_len, 9_999)}"
+        f"pv:{prompt_version or PROMPT_VERSION}_el:{_clamp(evidence_len, 9_999)}"
         f"_nt:{_clamp(n_tagged, 99)}_ac:{acoustic}_cf:{conf}_rj:{_clamp(rejudges, 9)}"
     )
 
@@ -2124,7 +2322,7 @@ def decision_schema(
 def _log_decision(
     decision: GateDecision, *, phase: str, model: str,
     utterances: Iterable[GateUtterance], evidence: str,
-    log: Optional[Callable[..., None]],
+    log: Optional[Callable[..., None]], prompt_version: Optional[str] = None,
 ) -> None:
     """One ``phone_gate_decision`` line per decision. Categories only."""
     items = tuple(utterances)
@@ -2137,7 +2335,7 @@ def _log_decision(
     log_decision(
         decision, phase=phase, model=model, n_utterances=len(items), n_tagged=n_tagged,
         acoustic_ms=acoustic, evidence_len=len(evidence or ""), rejection_reason=rejection,
-        log=log,
+        log=log, prompt_version=prompt_version,
     )
 
 
@@ -2145,6 +2343,7 @@ def log_decision(
     decision: GateDecision, *, phase: str, model: str = "", n_utterances: int = 0,
     n_tagged: int = 0, acoustic_ms: Optional[int] = None, evidence_len: int = 0,
     rejection_reason: Optional[str] = None, log: Optional[Callable[..., None]] = None,
+    prompt_version: Optional[str] = None,
 ) -> None:
     """Emit ``phone_gate_decision``. Public so a legacy-mode decision (T05)
     is audited on the same line shape.
@@ -2168,6 +2367,7 @@ def log_decision(
         schema=decision_schema(
             evidence_len=evidence_len, n_tagged=n_tagged, acoustic_ms=acoustic_ms,
             confidence=decision.confidence, rejudges=decision.rejudges,
+            prompt_version=prompt_version,
         ),
     )
 
