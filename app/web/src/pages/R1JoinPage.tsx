@@ -13,6 +13,8 @@ import {
   r1Api,
   r1BusyOwnSessionLive,
   r1BusySlotsFull,
+  r1InterviewMinutes,
+  R1_LEGACY_MINUTES,
   type R1AttemptGrant,
   type R1ConsentTemplate,
   type R1ErrorKind,
@@ -83,7 +85,6 @@ type Stage =
   | { name: 'ended'; kind: R1EndedKind };
 
 const DEFAULT_ROLE_TITLE = 'Sales Program Advisor';
-const DEFAULT_MINUTES = 30;
 /** A cold worker takes 15-25 s to boot; poll the exchange for at most about 36 s. */
 const PREPARING_ATTEMPTS = 12;
 const PREPARING_RETRY_MS = 3_000;
@@ -153,7 +154,12 @@ function closedKindFor(kind: R1ErrorKind): R1ClosedKind {
   return 'unavailable';
 }
 
-function joinErrorMessage(kind: R1ErrorKind, liveElsewhere: boolean, slotsFull: boolean): string {
+function joinErrorMessage(
+  kind: R1ErrorKind,
+  liveElsewhere: boolean,
+  slotsFull: boolean,
+  minutes: number | null = R1_LEGACY_MINUTES,
+): string {
   switch (kind) {
     case 'busy':
       // The link's own interview is live and this tab holds no nonce for it: it is the
@@ -165,7 +171,9 @@ function joinErrorMessage(kind: R1ErrorKind, liveElsewhere: boolean, slotsFull: 
         return 'All interview slots are in use. Please try again in about 5 minutes. '
           + 'Your link stays valid.';
       }
-      return 'Another interview is finishing. Please try again in about 30 minutes. '
+      // An interview's length is how long another one can take to finish.
+      if (minutes === null) return 'Another interview is finishing. Please try again later. Your link stays valid.';
+      return `Another interview is finishing. Please try again in about ${minutes} minutes. `
         + 'Your link stays valid.';
     case 'rate_limited':
       return 'Too many tries in a short time. Please wait a minute and try again.';
@@ -550,6 +558,8 @@ export function R1JoinPage() {
         kind,
         liveElsewhere || r1BusyOwnSessionLive(error),
         r1BusySlotsFull(error),
+        // A legacy round keeps today's wording (30); a staged one waits as long as its interview runs.
+        status?.format.roleplay_mode === 'staged_v1' ? r1InterviewMinutes(status) : R1_LEGACY_MINUTES,
       ));
       setStage({ name: 'landing' });
     }
@@ -629,12 +639,15 @@ export function R1JoinPage() {
   }
 
   const roleTitle = status?.role_title ?? DEFAULT_ROLE_TITLE;
-  const minutes = status?.format.duration_minutes ?? DEFAULT_MINUTES;
-  const pills = [`About ${minutes} minutes`, 'Camera and microphone on', 'Private and secure'];
+  const minutes = r1InterviewMinutes(status);
+  const roleplayMinutes = status?.format.roleplay_mode === 'staged_v1' ? status.format.roleplay_minutes ?? null : null;
+  const pills = [minutes === null ? 'Duration unavailable' : `About ${minutes} minutes`, 'Camera and microphone on', 'Private and secure'];
   const facts = [
-    `About ${minutes} minutes with an AI interviewer`,
+    minutes === null ? 'With an AI interviewer (duration unavailable)' : `About ${minutes} minutes with an AI interviewer`,
     'Your camera and microphone stay on throughout',
-    'Includes a short sales role-play in which the interviewer plays a prospective learner',
+    roleplayMinutes === null
+      ? 'Includes a short sales role-play in which the interviewer plays a prospective learner'
+      : `Includes a sales role-play of up to ${roleplayMinutes} minutes in which the interviewer plays a prospective learner`,
   ];
   const retryable = stage.name === 'closed'
     && (stage.kind === 'paused' || stage.kind === 'unavailable');

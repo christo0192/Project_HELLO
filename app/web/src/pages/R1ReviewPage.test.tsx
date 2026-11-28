@@ -2495,3 +2495,139 @@ describe('a round held over Google Meet', () => {
     await expect(container.querySelector('header') as HTMLElement).toHaveNoViolations();
   });
 });
+
+/* ── M037 S07: the staged role-play's call map and second score ─────── */
+
+describe('Staged role-play (M037)', () => {
+  const stagedMap = () => ({
+    schema: 1, mode: 'staged_v1', content_version: 'r1-content-v59+f589e504a536', complete: true, truncated: false,
+    events: [
+      { seq: 1, kind: 'stage_entered', stage_id: 'discovery', r_sec: 0, s_sec: 120, turn_index: 2 },
+      { seq: 2, kind: 'fact_probed', stage_id: 'discovery', r_sec: 5, s_sec: 125, turn_index: 3, fact_id: 'time', evidence_span: [0, 9] },
+      { seq: 3, kind: 'red_flag', stage_id: 'discovery', r_sec: 5, s_sec: 125, turn_index: 3, code: 'job_guarantee', source: 'rule', certainty: 'deck_conflict' },
+      { seq: 4, kind: 'stage_exited', stage_id: 'discovery', r_sec: 80, s_sec: 200, turn_index: 4, exit_reason: 'evidence' },
+      { seq: 5, kind: 'stage_entered', stage_id: 'time', r_sec: 80, s_sec: 200, turn_index: 4 },
+      { seq: 6, kind: 'enrolment_outcome', stage_id: 'time', r_sec: 90, s_sec: 210, turn_index: 4, outcome: 'conditional_enrolment', condition_ids: ['payment_schedule'] },
+    ],
+    overflow_counts: {},
+  });
+  // One `call_maps` entry as the API's projection sends it (`R1ReviewCallMap`, app/api/src/lib/r1/call-map.ts).
+  const stagedEntry = (over: Record<string, unknown> = {}) => ({
+    session_id: 's1', mode: 'staged_v1', status: 'complete', withheld: false, map: stagedMap(),
+    quotes: [{ seq: 2, turn_index: 3, quote: 'look at it now', clipped: false, whole_turn: false }], ...over,
+  });
+  const part = (earned: number | null, max: number, turns: number[] = []) => ({ earned, max, evidence_turn_indices: turns });
+  const STAGED_SCORE = {
+    version: 'm037-v1', status: 'complete', overall: 71,
+    components: { discovery: part(18.75, 25, [3]), objection_fit: part(25, 40), pricing_fit: part(10, 20), next_step: part(10, 15) },
+    coverage: { facts: 3, answers: 4 }, calibrated: false, affects_decision: false, reason_codes: [],
+  };
+  const stagedReview = (over: Partial<R1ReviewResponse> = {}) => {
+    const base = assessment();
+    return review({
+      assessment: { ...base, r1: { ...base.r1, staged_score: STAGED_SCORE } },
+      call_maps: [stagedEntry()],
+      ...over,
+    });
+  };
+  const strip = () => screen.getByRole('group', { name: 'Call strip' });
+
+  it('leaves a legacy attempt exactly as it was: no second score, no call map, the 14:00 and 20:00 briefing', async () => {
+    await opened();
+    expect(screen.queryByText('Current score')).not.toBeInTheDocument();
+    expect(screen.queryByText('Staged score · uncalibrated')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Role-play call map' })).not.toBeInTheDocument();
+    await userEvent.click(tab('Briefing'));
+    expect(panel('Briefing')).toHaveTextContent('From 14:00 Lexy may offer to wrap up.');
+    await userEvent.click(tab('Recording'));
+    expect(within(strip()).queryByText('Role-play stages')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('[data-stage]')).toHaveLength(0);
+  });
+
+  it('draws the staged score beside the current one, and the recommendation is unchanged', async () => {
+    await opened(stagedReview());
+    const result = screen.getByRole('region', { name: 'AI recommendation' });
+    expect(within(result).getByText('Current score')).toBeInTheDocument();
+    expect(within(result).getByText('Staged score · uncalibrated')).toBeInTheDocument();
+    expect(result).toHaveTextContent('Borderline');
+    expect(result).toHaveTextContent('58');
+    expect(result.querySelector('[data-verdict-mark]')).toHaveAttribute('data-verdict-mark', 'half');
+    expect(result.querySelector('[data-staged-score="complete"]')).toHaveTextContent('71');
+    // The outcome is its own line, not a verdict, with the red flag beside the yes.
+    expect(within(result).getByText('Enrolment: conditional yes')).toBeInTheDocument();
+    expect(within(result).getByText('1 red flag for HR to check')).toBeInTheDocument();
+  });
+
+  it('shows the call map inside Overview, with no fifth tab', async () => {
+    await opened(stagedReview());
+    expect(within(screen.getByRole('tablist', { name: 'R1 review sections' })).getAllByRole('tab')).toHaveLength(4);
+    const map = screen.getByRole('region', { name: 'Role-play call map' });
+    expect(map).toHaveTextContent('Discovery');
+    expect(map).toHaveTextContent('Ended on what was said.');
+    expect(map).toHaveTextContent('Red flags for HR');
+  });
+
+  it('opens the recording at the turn from a call-map button, by keyboard', async () => {
+    await opened(stagedReview());
+    const fact = screen.getByRole('button', { name: /Study time: Asked before any cue/ });
+    expect(fact).toHaveTextContent('look at it now');
+    fact.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(tab('Recording')).toHaveAttribute('aria-selected', 'true');
+    expect(address).toContain('t=125');
+    expect(lit()).toEqual(['3']);
+    expect(mockApi.getR1Recording).not.toHaveBeenCalled();
+  });
+
+  it('never prints a quote that belongs to another session', async () => {
+    await opened(stagedReview({ call_maps: [stagedEntry({ quotes: [{ seq: 2, turn_index: 3, quote: 'from elsewhere', clipped: false, whole_turn: false, session_id: 's2' }] })] }));
+    expect(screen.getByRole('button', { name: /Study time: Asked before any cue/ })).not.toHaveTextContent('from elsewhere');
+    expect(screen.queryByText(/from elsewhere/)).not.toBeInTheDocument();
+  });
+
+  it('says an unreadable map is unavailable, and ignores a malformed call_maps field', async () => {
+    const { unmount } = await opened(stagedReview({ call_maps: [stagedEntry({ map: 7 })] }));
+    expect(screen.getByRole('region', { name: 'Role-play call map' })).toHaveTextContent('missing or could not be read');
+    unmount();
+    await opened(review({ call_maps: 'garbage' as unknown as R1ReviewResponse['call_maps'] }));
+    expect(screen.queryByRole('region', { name: 'Role-play call map' })).not.toBeInTheDocument();
+  });
+
+  it('says a staged attempt with no map yet is incomplete, not unreadable', async () => {
+    await opened(stagedReview({ call_maps: [stagedEntry({ status: 'incomplete', map: null, quotes: [] })] }));
+    const map = screen.getByRole('region', { name: 'Role-play call map' });
+    expect(map).toHaveTextContent('This call map is incomplete');
+    expect(map).not.toHaveTextContent('missing or could not be read');
+  });
+
+  it('reads a malformed staged score as absent: the current score renders as today', async () => {
+    const base = assessment();
+    await opened(review({ assessment: { ...base, r1: { ...base.r1, staged_score: { ...STAGED_SCORE, calibrated: true } } } }));
+    expect(screen.queryByText('Staged score · uncalibrated')).not.toBeInTheDocument();
+    expect(screen.queryByText('Current score')).not.toBeInTheDocument();
+  });
+
+  it('keeps only the stage timings while an appeal withholds the result', async () => {
+    await opened(stagedReview({ assessment: null, round: { ...review().round, recommendation: null, overall: null, scores_withheld: true } }));
+    const map = screen.getByRole('region', { name: 'Role-play call map' });
+    expect(map).toHaveTextContent('only the stage timings are shown');
+    expect(map).not.toHaveTextContent('Red flags for HR');
+    expect(map).not.toHaveTextContent('look at it now');
+    expect(screen.queryByText('Staged score · uncalibrated')).not.toBeInTheDocument();
+  });
+
+  it('says the staged plan in Briefing for the staged attempt only', async () => {
+    await opened(stagedReview(), '?tab=briefing');
+    expect(panel('Briefing')).toHaveTextContent('It runs up to 25:00 on its own clock');
+    expect(panel('Briefing')).not.toHaveTextContent('From 14:00');
+  });
+
+  it('draws the actual stages on the recording strip, from the map’s turns', async () => {
+    await opened(stagedReview(), '?tab=recording');
+    expect(within(strip()).getByText('Role-play stages')).toBeInTheDocument();
+    expect([...document.querySelectorAll('[data-stage]')].map((stage) => stage.getAttribute('title'))).toEqual(['Discovery', 'Time worry']);
+    expect(within(strip()).getByText(/Role-play stages: Discovery from 2:00, Time worry from 3:20\./)).toBeInTheDocument();
+    // The red flag is a named moment: a button the keyboard reaches.
+    expect(within(strip()).getByRole('button', { name: 'Red flag: A job or placement guarantee, 2:05' })).toBeInTheDocument();
+  });
+});

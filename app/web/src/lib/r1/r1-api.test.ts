@@ -22,6 +22,7 @@ import {
   r1Api,
   r1BusyOwnSessionLive,
   r1BusySlotsFull,
+  r1InterviewMinutes,
 } from './r1-api';
 
 const LINK = 'a'.repeat(64);
@@ -548,6 +549,25 @@ describe('response validation (fail closed)', () => {
       expect(read({ can_start: bad }).can_start, String(bad)).toBeNull();
       expect(read({ live_attempt: bad }).live_attempt, String(bad)).toBeNull();
     }
+  });
+
+  it('reads the staged role-play format (M037), and keeps a legacy format exactly as it was', () => {
+    const staged = parseStatus({ ...STATUS, format: { duration_minutes: 35, roleplay_minutes: 25, roleplay_mode: 'staged_v1' } });
+    expect(staged.format).toEqual({ duration_minutes: 35, roleplay_minutes: 25, roleplay_mode: 'staged_v1' });
+    expect(r1InterviewMinutes(staged)).toBe(35);
+    // A legacy response, and a mode this build does not know, add no keys.
+    expect(parseStatus(STATUS).format).toEqual({ duration_minutes: 20 });
+    expect(parseStatus({ ...STATUS, format: { duration_minutes: 20, roleplay_mode: 'legacy' } }).format).toEqual({ duration_minutes: 20 });
+    expect(parseStatus({ ...STATUS, format: { duration_minutes: 20, roleplay_mode: 7 } }).format).toEqual({ duration_minutes: 20 });
+  });
+
+  it('never guesses 30 minutes for a staged round the server gave no length for', () => {
+    const missing = parseStatus({ ...STATUS, format: { roleplay_mode: 'staged_v1' } });
+    expect(missing.format).toEqual({ duration_minutes: null, roleplay_minutes: null, roleplay_mode: 'staged_v1' });
+    expect(r1InterviewMinutes(missing)).toBeNull();
+    // Legacy keeps today's fallback.
+    expect(r1InterviewMinutes(parseStatus({ ...STATUS, format: {} }))).toBe(30);
+    expect(r1InterviewMinutes(null)).toBe(30);
   });
 
   it.each(['paused', 'disabled'])('reads availability %s', (availability) => {

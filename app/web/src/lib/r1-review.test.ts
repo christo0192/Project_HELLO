@@ -28,6 +28,7 @@ import {
   attemptParam,
   reviewTabFrom,
   rolePlayMarks,
+  STAGED_ROLE_PLAY_MARKS,
   trustChecks,
   verdictOf,
 } from './r1-review';
@@ -291,6 +292,17 @@ describe('the role-play clock', () => {
 
   it('draws no marker a role-play never reached', () => {
     expect(rolePlayMarks([{ phase: 'roleplay', label: 'Role-play', startSec: 0, endSec: 600 }])).toEqual([]);
+  });
+
+  it('draws one 25:00 line for a staged attempt (M037), on the same paused clock', () => {
+    const segments = [
+      { phase: 'roleplay' as const, label: 'Role-play', startSec: 100, endSec: 700 },
+      { phase: 'aside' as const, label: 'Aside', startSec: 700, endSec: 760 },
+      { phase: 'roleplay' as const, label: 'Role-play', startSec: 760, endSec: 1700 },
+    ];
+    expect(rolePlayMarks(segments, STAGED_ROLE_PLAY_MARKS)).toEqual([{ sec: 1660, label: '25:00', detail: 'End of the role-play' }]);
+    // The legacy plan is the default, so an attempt with no call map keeps 14:00 and 20:00.
+    expect(rolePlayMarks(segments).map((mark) => mark.label)).toEqual(['14:00', '20:00']);
   });
 });
 

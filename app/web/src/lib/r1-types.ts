@@ -150,6 +150,12 @@ export interface R1ReviewAssessment {
     administration_quality: { status?: string; failures?: string[] } | null;
     agreement: { runs_agree?: boolean; disagreement?: number | null } | null;
     thresholds: { advance?: number; hold?: number } | null;
+    /**
+     * M037: the staged role-play's second, uncalibrated score (`raw.r1.staged_score`). Absent on a
+     * legacy attempt and from an older API. It is read through `stagedScoreOf` (`lib/r1-staged-review.ts`):
+     * anything malformed is read as absent, so the page renders exactly as it does today.
+     */
+    staged_score?: unknown;
   };
 }
 
@@ -235,6 +241,51 @@ export interface R1ReviewResponse {
     scoring_status: string | null;
   } | null;
   rubric: R1ReviewRubricMetric[];
+  /**
+   * M037: one entry per staged attempt, keyed by session. Absent (or no entry for an attempt) means that
+   * attempt is legacy. Read only through `stagedCallMapFor` (`lib/r1-staged-review.ts`), which checks every
+   * field and reads anything it does not understand as "unavailable", never as a crash.
+   */
+  call_maps?: unknown;
+}
+
+/**
+ * One `call_maps` entry, exactly as the API's review projection sends it (`R1ReviewCallMap` and
+ * `R1CallMapQuote` in app/api/src/lib/r1/call-map.ts, built by `projectR1CallMap`). The API is the
+ * contract; the web reads it only through `stagedCallMapFor`, which checks every field and reads anything
+ * it does not understand as "unavailable" or skips it, never as a crash.
+ * - `status`: `complete` (a finalized map), `incomplete` (no final map yet: the startup map, or `map`
+ *   null when only the API's marker exists) or `invalid` (the authenticated rows disagree; `map` null).
+ * - `withheld`: an appeal blocks decision use. `map` then keeps only the stage events, `budget`,
+ *   `unreached_stages` and `moves`, and `quotes` is empty.
+ * - `map`: the parsed `R1CallMap` (schema 1): `events` (each `{seq, kind, stage_id, r_sec, s_sec,
+ *   turn_index}` plus its kind's fields; `turn_index` is the transcript row, a learner row for her cues,
+ *   hints, reveals and outcome line, a candidate row otherwise), and on a finalized map `budget`,
+ *   `unreached_stages`, `moves`, `fact_summary`, `objection_summary`, `score_evidence`, `enrolment`,
+ *   `judge` and `overflow_counts`. Clocks are seconds on the role-play clock (`r_sec`).
+ * - `quotes`: candidate words resolved on the server for `fact_probed`, `answer_classified`, `red_flag`
+ *   and `enrol_asked` events, keyed by the event's `seq`.
+ * The second score is `assessment.r1.staged_score` (`R1StagedScore` in staged-score.ts, version
+ * `m037-v1`). The join page's staged length (`format.roleplay_mode`, `format.roleplay_minutes`) is not
+ * sent by the API yet: until it is, every round reads as legacy there.
+ */
+export interface R1ReviewCallMapEntry {
+  session_id: string;
+  mode: 'staged_v1';
+  status: 'complete' | 'incomplete' | 'invalid';
+  withheld: boolean;
+  /** The worker's call map, or null when it was invalid or never posted. */
+  map: unknown;
+  quotes: Array<{
+    /** The `seq` of the map event this quote evidences. */
+    seq: number;
+    turn_index: number;
+    /** Verbatim, at most 240 code points cut on a word boundary, with a trailing ellipsis when clipped. */
+    quote: string;
+    clipped: boolean;
+    /** No span was recorded: the bounded whole candidate turn, never a made-up excerpt. */
+    whole_turn: boolean;
+  }>;
 }
 
 /** 200 body of `POST /api/interview-rounds/:id/cancel-pending-reject`. */
