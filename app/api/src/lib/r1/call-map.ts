@@ -91,8 +91,13 @@ function validEvent(v: unknown, previous: number): v is R1CallMapEvent {
   if (Object.keys(v).some(k => !base.includes(k) && !own(extra, k))) return false;
   if (!Object.entries(extra).every(([k, check]) => !own(v, k) ? optional.has(k) : check(v[k]))) return false;
   if (v.kind === 'answer_classified' && (v.fit === 'unknown') !== own(v, 'status')) return false;
+  if (v.kind === 'answer_classified' && v.fit === 'unknown' && v.behavior_applied !== false) return false;
   if (v.kind === 'price_parked' && v.parking_spoken === true && v.reply_turn_index === null) return false;
   return true;
+}
+function atOrAfter(event: R1CallMapEvent, boundary: R1CallMapEvent): boolean {
+  return event.r_sec >= boundary.r_sec && event.s_sec >= boundary.s_sec
+    && (event.turn_index === null || boundary.turn_index === null || event.turn_index >= boundary.turn_index);
 }
 function parseMap(v: unknown): R1CallMap | null {
   if (!object(v)) return null;
@@ -103,32 +108,57 @@ function parseMap(v: unknown): R1CallMap | null {
   let previous = 0;
   let lastStage = -1;
   let openStage: R1StageId | null = null;
+  let lastExit: R1CallMapEvent | null = null;
+  const intervals = new Map<R1StageId, { entered: R1CallMapEvent; exited?: R1CallMapEvent }>();
   for (const event of v.events) {
     if (!validEvent(event, previous)) return null;
     if (event.kind === 'stage_entered') {
       const position = R1_STAGE_IDS.indexOf(event.stage_id);
-      if (openStage !== null || position !== lastStage + 1) return null;
+      if (openStage !== null || position !== lastStage + 1 || (lastExit && !atOrAfter(event, lastExit))) return null;
       lastStage = position;
       openStage = event.stage_id;
+      intervals.set(event.stage_id, { entered: event });
     } else if (event.kind === 'stage_exited') {
       if (openStage !== event.stage_id) return null;
+      intervals.get(event.stage_id)!.exited = event;
+      lastExit = event;
       openStage = null;
     }
+    if (!intervals.has(event.stage_id)) return null;
     previous = event.seq;
+  }
+  // Async judge observations may arrive after their stage exits. Validate their
+  // source clocks/index against that interval, rather than the current stage.
+  for (const event of v.events as R1CallMapEvent[]) {
+    const interval = intervals.get(event.stage_id)!;
+    if (!atOrAfter(event, interval.entered) || (interval.exited && !atOrAfter(interval.exited, event))) return null;
   }
   return v as unknown as R1CallMap;
 }
 
+function sameEvent(a: R1CallMapEvent, b: R1CallMapEvent): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => own(b, k) && JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+
 /** Invalid mode evidence is never silently reinterpreted as a legacy session. */
 export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string): R1ParsedCallMap {
-  let marked = false;
+  // Inspect identity before filtering envelope rows: a lost mode field must not
+  // turn a known staged runtime into legacy, nor hide conflicting later pins.
+  let marked = rows.some(row => row.event_type === 'session_facts' && object(row.payload)
+    && (own(row.payload, 'call_map') || (own(row.payload, 'roleplay_mode') && row.payload.roleplay_mode !== 'legacy')
+      || (object(row.payload.pins) && (row.payload.pins.content_sha256 === STAGED_CONTENT_SHA256
+        || (typeof row.payload.pins.content_version === 'string' && row.payload.pins.content_version.startsWith('r1-content-v56+'))))));
   let invalid = false;
   let legacy = false;
   let map: R1CallMap | null = null;
   for (const row of rows) {
     if (row.event_type !== 'session_facts' || !object(row.payload)) continue;
     const p = row.payload;
-    if (!own(p, 'roleplay_mode') && !own(p, 'call_map')) continue;
+    if (!own(p, 'roleplay_mode') && !own(p, 'call_map')) {
+      if (marked && own(p, 'pins')) invalid = true;
+      continue;
+    }
     if (p.roleplay_mode === 'legacy' && !own(p, 'call_map')) {
       legacy = true;
       if (row.session_id !== sessionId) invalid = true;
@@ -141,7 +171,17 @@ export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string): R
       || p.pins.content_version !== STAGED_CONTENT_VERSION) { invalid = true; continue; }
     const parsed = parseMap(p.call_map);
     if (!parsed) invalid = true;
-    else map = parsed;
+    else if (!map) map = parsed;
+    else {
+      // Retries can append an older startup/snapshot after a newer one. Preserve
+      // the longest compatible history; different evidence for a seq is invalid.
+      const shared = Math.min(map.events.length, parsed.events.length);
+      if (!map.events.slice(0, shared).every((event, i) => sameEvent(event, parsed.events[i]))) invalid = true;
+      else {
+        const selected = parsed.events.length > map.events.length ? parsed : map;
+        map = { ...selected, truncated: map.truncated || parsed.truncated };
+      }
+    }
   }
   if (invalid || (marked && legacy)) return { mode: 'staged_v1', status: 'invalid', map: null };
   return marked ? { mode: 'staged_v1', status: 'incomplete', map }
@@ -159,8 +199,10 @@ export interface R1ModeStore {
 export async function persistR1ExpectedMode(store: R1ModeStore, sessionId: string): Promise<{ roleplay_mode: 'staged_v1' }> {
   const rows = await store.read();
   const parsed = parseR1CallMap(rows, sessionId);
-  const explicitLegacy = rows.some(r => object(r.payload) && r.payload.roleplay_mode === 'legacy');
-  if (parsed.status === 'invalid' || explicitLegacy) throw new Error('r1_mode_conflict');
+  const legacyRuntime = rows.some(r => r.event_type === 'session_facts' && object(r.payload)
+    && (r.payload.roleplay_mode === 'legacy'
+      || (!own(r.payload, 'roleplay_mode') && !own(r.payload, 'call_map') && own(r.payload, 'pins'))));
+  if (parsed.status === 'invalid' || legacyRuntime) throw new Error('r1_mode_conflict');
   if (!rows.some(r => r.session_id === sessionId && r.event_type === 'session_facts'
     && object(r.payload) && r.payload.roleplay_mode === 'staged_v1' && r.payload.origin === 'api_context')) {
     await store.append({ roleplay_mode: 'staged_v1', origin: 'api_context' });

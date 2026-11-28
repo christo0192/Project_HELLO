@@ -24,6 +24,89 @@ def canonical(value):
 
 
 class DarkContracts(unittest.TestCase):
+    def parse_maps(self, payload_sets, *, persist=False):
+        # Execute the real dependency-free API parser, without vitest or a TS build.
+        # Node 22+ is already installed by quality.yml before both voice test lists.
+        api = Path(__file__).resolve().parents[2] / 'api/src/lib/r1/call-map.ts'
+        script = """
+            import { parseR1CallMap, persistR1ExpectedMode } from %s;
+            let input = '';
+            for await (const chunk of process.stdin) input += chunk;
+            const results = [];
+            for (const payloads of JSON.parse(input)) {
+                const rows = payloads.map(payload => ({session_id: 's02', event_type: 'session_facts', payload}));
+                if (%s) {
+                    const appended = [];
+                    try {
+                        await persistR1ExpectedMode({read: async () => rows, append: async p => { appended.push(p); }}, 's02');
+                        results.push({error: null, appended});
+                    } catch (error) { results.push({error: error.message, appended}); }
+                } else results.push(parseR1CallMap(rows, 's02'));
+            }
+            process.stdout.write(JSON.stringify(results));
+        """ % (json.dumps(api.as_uri()), json.dumps(persist))
+        result = subprocess.run(['node', '--experimental-strip-types', '--input-type=module', '-e', script],
+                                input=json.dumps(payload_sets), text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def staged_payload(self, events=()):
+        pins = fidelity_pins(choose_persona({}, seed='s02-golden'), staged=True)
+        payload = staged_mode_event(pins)['payload']
+        payload['call_map']['events'] = list(events)
+        return payload
+
+    def test_api_rejects_missing_mode_and_conflicting_runtime_pins(self):
+        initial = self.staged_payload()
+        staged_pins = initial['pins']
+        legacy_pins = fidelity_pins(choose_persona({}, seed='s02-golden'))
+        cases = [[{'pins': staged_pins}],
+                 [initial, {'pins': legacy_pins}],
+                 [initial, {'pins': {**staged_pins, 'content_sha256': '0' * 64}}],
+                 [initial, {'pins': staged_pins}]]
+        for parsed in self.parse_maps(cases):
+            self.assertEqual((parsed['mode'], parsed['status']), ('staged_v1', 'invalid'))
+        # Ordinary historical legacy facts must retain their original interpretation.
+        self.assertEqual(self.parse_maps([[{'pins': legacy_pins}]])[0]['status'], 'legacy')
+
+    def test_api_expected_mode_cannot_upgrade_existing_legacy_runtime(self):
+        pins = fidelity_pins(choose_persona({}, seed='s02-golden'))
+        result = self.parse_maps([[{'pins': pins, 'roleplay_seconds': 700}]], persist=True)[0]
+        self.assertEqual(result, {'error': 'r1_mode_conflict', 'appended': []})
+        self.assertEqual(self.parse_maps([[]], persist=True)[0], {'error': None,
+                         'appended': [{'roleplay_mode': 'staged_v1', 'origin': 'api_context'}]})
+
+    def test_api_rejects_unentered_or_wrong_source_stage(self):
+        entry = dict(seq=1, kind='stage_entered', stage_id='discovery', r_sec=0, s_sec=280, turn_index=12)
+        parked = dict(seq=2, kind='price_parked', stage_id='discovery', r_sec=10, s_sec=290,
+                      turn_index=13, reply_turn_index=None, parking_spoken=False)
+        exit_event = dict(entry, seq=3, kind='stage_exited', r_sec=20, s_sec=300, turn_index=14, exit_reason='clock')
+        time_entry = dict(entry, seq=4, stage_id='time', r_sec=21, s_sec=301, turn_index=15)
+        cases = [[parked], [entry, dict(parked, stage_id='pricing')],
+                 [entry, dict(parked, s_sec=279, turn_index=11)],
+                 [entry, exit_event, time_entry, dict(parked, seq=5, r_sec=22, s_sec=302, turn_index=16)],
+                 [entry, dict(exit_event, r_sec=0, s_sec=279, turn_index=11)]]
+        for parsed in self.parse_maps([[self.staged_payload(events)] for events in cases]):
+            self.assertEqual(parsed['status'], 'invalid')
+        # A late observation of an earlier source turn belongs to that earlier stage.
+        events = [entry, exit_event, time_entry, dict(parked, seq=5)]
+        self.assertEqual(self.parse_maps([[self.staged_payload(events)]])[0]['status'], 'incomplete')
+
+    def test_api_preserves_progress_across_retried_startup_rows(self):
+        entry = dict(seq=1, kind='stage_entered', stage_id='discovery', r_sec=0, s_sec=280, turn_index=12)
+        initial, progress = self.staged_payload(), self.staged_payload([entry])
+        for rows in ([initial, progress, initial], [progress, initial]):
+            self.assertEqual(self.parse_maps([rows])[0]['map']['events'], [entry])
+        conflicting = self.staged_payload([dict(entry, turn_index=99)])
+        self.assertEqual(self.parse_maps([[progress, conflicting]])[0]['status'], 'invalid')
+
+    def test_api_rejects_behavior_credit_for_unknown_judge_answers(self):
+        events = [dict(seq=1, kind='stage_entered', stage_id='discovery', r_sec=0, s_sec=280, turn_index=12),
+                  dict(seq=2, kind='answer_classified', stage_id='discovery', r_sec=10, s_sec=290,
+                       turn_index=13, family_id='F2', fact_id='time', fit='unknown', source='judge',
+                       status='timeout', behavior_applied=True)]
+        self.assertEqual(self.parse_maps([[self.staged_payload(events)]])[0]['status'], 'invalid')
+
     def test_legacy_bytes_frozen_before_implementation(self):
         expected = Path(__file__).with_name('fixtures').joinpath('r1_s02_legacy.json').read_text().strip()
         for value in (None, '0', 'false', 'off'):

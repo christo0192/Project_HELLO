@@ -50,6 +50,25 @@ describe('S02 authenticated historical mode and bounded call-map parsing', () =>
     expect(parsed).toMatchObject({ mode: 'staged_v1', status: 'incomplete', map: initial() });
   });
 
+  it('detects staged pins without mode and conflicting unmarked runtime rows', () => {
+    expect(parseR1CallMap([row({ pins })], session).status).toBe('invalid');
+    for (const runtimePins of [pins, { ...pins, content_sha256: '0'.repeat(64) },
+      { content_sha256: 'legacy', content_version: 'r1-content-v55+legacy' }]) {
+      expect(parseR1CallMap([worker(), row({ pins: runtimePins })], session).status).toBe('invalid');
+    }
+    expect(parseR1CallMap([row({ pins: { content_version: 'r1-content-v55+legacy' } })], session).status).toBe('legacy');
+  });
+
+  it('keeps the longest consistent snapshot when startup is retried and rejects rewritten evidence', () => {
+    const event = { seq: 1, kind: 'stage_entered', stage_id: 'discovery', r_sec: 0, s_sec: 280, turn_index: 12 };
+    const progress = worker({ ...initial(), events: [event] });
+    for (const rows of [[worker(), progress, worker()], [progress, worker()]]) {
+      expect(parseR1CallMap(rows, session).map?.events).toEqual([event]);
+    }
+    expect(parseR1CallMap([progress, worker({ ...initial(), events: [{ ...event, turn_index: 99 }] })], session).status).toBe('invalid');
+    expect(parseR1CallMap([worker({ ...initial(), truncated: true }), progress], session).map?.truncated).toBe(true);
+  });
+
   it('requires monotonic sequence, finite clocks, closed labels and safe integer indexes', () => {
     const event = { seq: 1, kind: 'stage_entered', stage_id: 'discovery', r_sec: 0, s_sec: 280, turn_index: 12 };
     for (const events of [
@@ -57,11 +76,33 @@ describe('S02 authenticated historical mode and bounded call-map parsing', () =>
       [{ ...event, turn_index: 1.5 }], [{ ...event, stage_id: 'other' }],
       [{ ...event, text: 'must never be stored' }],
     ]) expect(parseR1CallMap([worker({ ...initial(), events })], session).status).toBe('invalid');
-    // An asynchronous observation can carry an earlier source clock; seq owns append order.
+    // Earlier source clocks are permitted only inside the source stage.
     expect(parseR1CallMap([worker({ ...initial(), events: [event,
       { seq: 2, kind: 'price_parked', stage_id: 'discovery', r_sec: 0, s_sec: 279,
         turn_index: 11, reply_turn_index: null, parking_spoken: false },
-    ] })], session).status).toBe('incomplete');
+    ] })], session).status).toBe('invalid');
+  });
+
+  it('validates source stage membership without rejecting late observations of earlier turns', () => {
+    const entry = { seq: 1, kind: 'stage_entered', stage_id: 'discovery', r_sec: 0, s_sec: 280, turn_index: 12 };
+    const parked = { seq: 2, kind: 'price_parked', stage_id: 'discovery', r_sec: 10, s_sec: 290,
+      turn_index: 13, reply_turn_index: null, parking_spoken: false };
+    const exit = { ...entry, seq: 3, kind: 'stage_exited', r_sec: 20, s_sec: 300, turn_index: 14, exit_reason: 'clock' };
+    const time = { ...entry, seq: 4, stage_id: 'time', r_sec: 21, s_sec: 301, turn_index: 15 };
+    for (const events of [[parked], [entry, { ...parked, stage_id: 'pricing' }],
+      [entry, exit, time, { ...parked, seq: 5, r_sec: 22, s_sec: 302, turn_index: 16 }],
+      [entry, { ...exit, s_sec: 279, turn_index: 11 }]]) {
+      expect(parseR1CallMap([worker({ ...initial(), events })], session).status).toBe('invalid');
+    }
+    expect(parseR1CallMap([worker({ ...initial(), events: [entry, exit, time, { ...parked, seq: 5 }] })], session).status).toBe('incomplete');
+  });
+
+  it('cannot claim that an unknown or timed-out answer changed behavior', () => {
+    const entry = { seq: 1, kind: 'stage_entered', stage_id: 'discovery', r_sec: 0, s_sec: 280, turn_index: 12 };
+    const answer = { ...entry, seq: 2, kind: 'answer_classified', family_id: 'F2', fact_id: 'time',
+      fit: 'unknown', source: 'judge', status: 'timeout', behavior_applied: true };
+    expect(parseR1CallMap([worker({ ...initial(), events: [entry, answer] })], session).status).toBe('invalid');
+    expect(parseR1CallMap([worker({ ...initial(), events: [entry, { ...answer, behavior_applied: false }] })], session).status).toBe('incomplete');
   });
 
   it('rejects stages entered out of order and unclosed or repeated stages', () => {
@@ -101,6 +142,10 @@ describe('S02 authenticated historical mode and bounded call-map parsing', () =>
     expect(rows).toHaveLength(1);
     rows.push(row({ roleplay_mode: 'legacy' }));
     await expect(persistR1ExpectedMode(store, session)).rejects.toThrow('r1_mode_conflict');
+    const legacyRows = [row({ pins: { content_version: 'r1-content-v55+legacy' }, roleplay_seconds: 700 })];
+    await expect(persistR1ExpectedMode({ read: async () => legacyRows,
+      append: async payload => { legacyRows.push(row(payload)); } }, session)).rejects.toThrow('r1_mode_conflict');
+    expect(legacyRows).toHaveLength(1);
     await expect(persistR1ExpectedMode({ read: async () => [], append: async () => { throw Error('offline'); } }, session)).rejects.toThrow();
   });
 });
