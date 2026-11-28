@@ -517,10 +517,16 @@ class Audibility(unittest.TestCase):
         c, out = full_call()
         admin = c.e.admin_log(final=True, r_end=c.r)
         pins = fidelity_pins(choose_persona({}, seed='s05'), staged=True)
-        rows = [session_facts_event(admin, pins, roleplay_seconds=c.r), *fidelity_events(admin, pins)]
+        facts = session_facts_event(admin, pins, roleplay_seconds=c.r)
+        # S06: the outcome travels only inside the separately parsed HR call map, which the
+        # API never hands to the current scorer (call-map.ts / r1-assessment.ts).
+        call_map = facts['payload'].pop('call_map')
+        self.assertEqual(call_map['enrolment']['outcome'], out['outcome'])
+        rows = [facts, *fidelity_events(admin, pins)]
         blob = json.dumps(rows)
         for word in ('staged_enrolment', 'enrolled', 'conditional_enrolment', 'ST-ENROL'):
             self.assertNotIn(word, blob)
+        self.assertNotIn('ST-ENROL', json.dumps(call_map))
 
 
 class Masks(unittest.TestCase):

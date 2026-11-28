@@ -9784,7 +9784,7 @@ class R1Interview:
             voice=voice,
             played_ms=round(slot.played_seconds * 1000) if played else None,
         )
-        self._record_learner_speech(slot, text, interrupted)
+        self._record_learner_speech(slot, text, interrupted, index=index)
 
     def _note_wrapup_answer(
         self, phase: str | None, slot: _SpeechSlot | None, interrupted: bool
@@ -9832,7 +9832,7 @@ class R1Interview:
         return bound
 
     def _record_learner_speech(
-        self, slot: _SpeechSlot | None, text: str, interrupted: bool
+        self, slot: _SpeechSlot | None, text: str, interrupted: bool, *, index: int | None = None
     ) -> None:
         """Tell the engine what the learner actually said, so deliveries and reveals are exact."""
         reply = None if slot is None else slot.reply
@@ -9844,6 +9844,9 @@ class R1Interview:
             return
         reply.recorded = True
         try:
+            if self._staged_roleplay and index is not None:
+                # S06: the transcript row of this learner line, for the call map's references.
+                self.engine.note_learner_row(reply.plan.turn, index)
             self.engine.record_spoken(
                 reply.plan,
                 text,

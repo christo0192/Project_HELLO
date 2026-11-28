@@ -1857,6 +1857,13 @@ class RolePlayEngine:
                 rescue_turn=None, rescue_fact=None, rescue_responses=0, next_step_turn=None,
                 confirm_turn=None, after_turn=None, cut_turn=None, red_flags=[], history=[])
             self._staged_proposals: dict[int, dict] = {}
+            # S06 call map: per engine turn its R clock, the stage its candidate evidence
+            # belongs to and the stage its spoken reply belonged to; the learner rows the
+            # session wrote for each reply; the two deterministic score readers' hits.
+            self._staged_turn_clock: dict[int, list] = {}
+            self._staged_learner_rows: dict[int, int] = {}
+            self._staged_score_reads: dict[str, list[int]] = {
+                'pricing_feasibility': [], 'follow_through': []}
         self.keep_excerpts = keep_excerpts
         self.candidate_first_name = candidate_first_name
         self.seed = seed or "r1"
@@ -3807,6 +3814,9 @@ class RolePlayEngine:
             ask = ask_acts(text).get(AskKind.CALL)
         director = self.director
         director.tick(r_sec, turn=self.turn)
+        if len(self._staged_turn_clock) < 400:
+            self._staged_turn_clock[self.turn] = [r_sec, director.stage_id, None]
+        self._staged_read_score(text, substantive=substantive)
         facts = self.staged_facts
         facts.observe_candidate(text, turn=self.turn, stage_id=director.stage_id,
                                 substantive=substantive and not (
@@ -4167,6 +4177,57 @@ class RolePlayEngine:
         s.update(outcome=decision.outcome, reason=decision.reason,
                  condition_ids=list(decision.condition_ids), condition_id=decision.condition_id,
                  decided_turn=self.turn, ask_turn=self.director.pending_enrol_ask_turn)
+
+    def _staged_read_score(self, text: str, *, substantive: bool) -> None:
+        """S06 deterministic score readers (rules only, candidate text never stored)."""
+        from r1_stages import follow_through_read, pricing_feasibility_read
+        if not substantive:
+            return
+        stage = self.director.stage_id
+        reads = self._staged_score_reads
+        if stage == 'pricing' and pricing_feasibility_read(text):
+            if len(reads['pricing_feasibility']) < 16:
+                reads['pricing_feasibility'].append(self.turn)
+        if stage in ('decision_close', 'finish') and follow_through_read(text):
+            if len(reads['follow_through']) < 16:
+                reads['follow_through'].append(self.turn)
+
+    def note_learner_row(self, turn: int, transcript_index: int) -> None:
+        """S06: the transcript row the session wrote for the reply to engine ``turn``.
+
+        Staged only; the first row of a reply is its reference (a split reply's later rows
+        never move an event already recorded against the first). No-op in legacy mode.
+        """
+        if not self._staged_roleplay or turn is None or transcript_index is None:
+            return
+        if turn not in self._staged_learner_rows and len(self._staged_learner_rows) < 400:
+            self._staged_learner_rows[turn] = transcript_index
+
+    def _staged_end_reason(self, r_end: float) -> str:
+        s = self._staged_enrol
+        if s['outcome'] is not None and s['spoken_turn'] is not None:
+            return 'evidence'
+        if r_end >= self.director.budget_sec:
+            return 'clock'
+        if self.exit_requested or self._bye_heard:
+            return 'candidate_end'
+        return 'system_end'
+
+    def staged_trace(self, *, r_end: float | None = None) -> dict[str, Any]:
+        """S06: engine-turn clocks and transcript rows the call-map serializer needs.
+
+        Indices, clocks and labels only; never candidate or learner text.
+        """
+        end = self.last_r if r_end is None else r_end
+        return {
+            'turns': [[turn, clock[0], clock[1], clock[2]]
+                      for turn, clock in sorted(self._staged_turn_clock.items())],
+            'learner_rows': [[turn, index]
+                             for turn, index in sorted(self._staged_learner_rows.items())],
+            'score_reads': {key: list(value) for key, value in self._staged_score_reads.items()},
+            'r_end': end,
+            'end_reason': self._staged_end_reason(end),
+        }
 
     def staged_enrolment(self, *, final: bool = False) -> dict[str, Any]:
         if final:
@@ -8121,6 +8182,9 @@ class RolePlayEngine:
             when = self.last_r if r_sec is None else r_sec
             if ('staged:' + self.director.stage_id) not in plan.reasons:
                 return  # an abandoned stage's late audio cannot settle this stage
+            clock = self._staged_turn_clock.get(plan.turn)
+            if clock is not None and spoken_text.strip():
+                clock[2] = self.director.stage_id  # the stage this reply's events belong to
             complete = (
                 bool(plan.scripted_text)
                 and normalize(plan.scripted_text) in normalize(spoken_text)
@@ -8718,7 +8782,7 @@ class RolePlayEngine:
                 turn = record[f"{key}_turn"]
                 entry[f"{key}_transcript_turn"] = None if turn is None else self._turn_map.get(turn)
             needs.append(entry)
-        return {
+        log = {
             **({"move_conditions": [
                 {**item, "named": item in self.negotiation.condition_named}
                 for item in self._condition_planned
@@ -8743,7 +8807,8 @@ class RolePlayEngine:
             }} if self._close_evidence else {}),
             **({"staged_schedule": self.director.snapshot()} if self.director is not None else {}),
             **({"staged_facts": self.staged_facts.snapshot(final=final),
-                "staged_enrolment": self.staged_enrolment(final=final)}
+                "staged_enrolment": self.staged_enrolment(final=final),
+                "staged_trace": {**self.staged_trace(r_end=r_end), "final": final}}
                if self._staged_roleplay else {}),
             "content_version": identity.version,
             "content_sha256": identity.sha256,
@@ -8902,6 +8967,16 @@ class RolePlayEngine:
             "exclusion_reasons": schedule["exclusion_reasons"],
             "fidelity": fidelity,
         }
+        if final and self._staged_roleplay and fidelity is not None:
+            # S06: the worker mirrors the API's map-only staged administration checks.
+            from r1_stages import staged_call_map, staged_map_failures
+            try:
+                failures = staged_map_failures(staged_call_map(log, identity.version))
+            except Exception:  # noqa: BLE001 - the session posts the startup map instead
+                failures = ['staged_map_missing']
+            fidelity['staged_failures'] = failures
+            fidelity['passes'] = fidelity['passes'] and not failures
+        return log
 
 
 # "it works out to 200 a month" / "about 150 per month": a bare number next to a monthly cue.
