@@ -225,9 +225,16 @@ class DarkContracts(unittest.TestCase):
         self.assertEqual(call_map['events'], [])
         final = session_facts_event(None, pins, roleplay_seconds=700, call_map=call_map)
         self.assertEqual(final['payload']['call_map'], call_map)
-        legacy = session_facts_event(None, pins, roleplay_seconds=700)
+        # A legacy row comes from legacy pins.  Staged pins with no engine record say staged and
+        # incomplete on their own (S06 review), so they are not the legacy baseline.
+        legacy_pins = fidelity_pins(choose_persona({}, seed='s02-golden'), staged=False)
+        legacy = session_facts_event(None, legacy_pins, roleplay_seconds=700)
         self.assertEqual(set(final['payload']) - set(legacy['payload']), {'roleplay_mode', 'call_map'})
         self.assertNotIn('call_map', legacy['payload'])
+        self.assertNotIn('roleplay_mode', legacy['payload'])
+        bare_staged = session_facts_event(None, pins, roleplay_seconds=700)
+        self.assertEqual(bare_staged['payload']['roleplay_mode'], 'staged_v1')
+        self.assertFalse(bare_staged['payload']['call_map']['complete'])
 
     def test_staged_envelopes_reject_conflicting_identity(self):
         choice = choose_persona({}, seed='s02-golden')
