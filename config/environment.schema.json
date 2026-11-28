@@ -244,6 +244,7 @@
         "PHONE_BULBUL_V4": { "requiredInProduction": false, "secret": false },
         "PHONE_BULBUL_V4_VOICE": { "requiredInProduction": false, "secret": false },
         "PHONE_STT_FINAL_METRICS": { "requiredInProduction": false, "secret": false },
+        "PHONE_CARRIER_CALLBACK_GUARD": { "requiredInProduction": false, "secret": false },
         "PHONE_LLM_SDK": { "requiredInProduction": false, "secret": false },
         "PHONE_JUDGE_SDK": { "requiredInProduction": false, "secret": false },
         "PHONE_LLM_BASE_URL": { "requiredInProduction": false, "secret": false, "external": true },
