@@ -9932,9 +9932,12 @@ async def _run_native_phone_screening(
     # (`_s15_on_delivery`), and otherwise resolved exactly once by a candidate
     # turn (`_s15_wind_down_turn`), the silence loop (`_s15_invite_silence`)
     # or the one fixed re-invite. A failed attempt never sets a delivered bit.
-    # SEAM (integrator): `_s15_schedule_reinvite` / `_s15_speak_reinvite` are
-    # the recovery owner for this slice; point them at the shared S02/S14
-    # recovery controller when those land.
+    # Bundle wiring (S02/S14): with S02's recovery owner enabled, the settle
+    # path waits until the shared watchdog slot (S02 monitor or S14 tail
+    # recovery) is idle, and a say-based re-invite yields while an S02/S14
+    # episode owns the output (`reinvite_yielded_to_recovery`); the silence
+    # ladder or the next turn resolves the invite afterwards. S14's tail
+    # fallback uses the same no-re-ask-prefix wording in these phases.
 
     def _s15_note(category: str, phase: str | None = None) -> None:
         _log.info(
@@ -10115,11 +10118,22 @@ async def _run_native_phone_screening(
         """
         scheduled = _monotonic()
         await asyncio.sleep(_closing_s15.REINVITE_SETTLE_SEC)
-        watchdog = speech_watchdog_task[0]
-        if watchdog is not None and not watchdog.done():
-            await asyncio.wait(
-                {watchdog}, timeout=PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + 2.0,
-            )
+        if m036_recovery.enabled:
+            # M036 S02/S14: S14's tail recovery takes over the same slot, so
+            # re-read it until idle, within the same overall bound.
+            settle_deadline = _monotonic() + PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + 2.0
+            while True:
+                watchdog = speech_watchdog_task[0]
+                remaining = settle_deadline - _monotonic()
+                if watchdog is None or watchdog.done() or remaining <= 0:
+                    break
+                await asyncio.wait({watchdog}, timeout=remaining)
+        else:
+            watchdog = speech_watchdog_task[0]
+            if watchdog is not None and not watchdog.done():
+                await asyncio.wait(
+                    {watchdog}, timeout=PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + 2.0,
+                )
         if speech_sequence[0] != failed_seq or native_turn_seq[0] != turn_seq:
             return
         ended = candidate_speaking.get("ended_mono")
@@ -10135,6 +10149,12 @@ async def _run_native_phone_screening(
     async def _s15_speak_reinvite(origin: str) -> None:
         """The one fixed re-invite through `session.say`, proven by its handle."""
         if not _s15_may_reinvite():
+            return
+        if m036_recovery.enabled and m036_recovery.active is not None:
+            # M036 S02/S14: one owner of the output. The recovery episode's
+            # own fallback (or, after it, the silence ladder / next turn)
+            # resolves the invite; the re-invite allowance stays unspent.
+            _s15_note("reinvite_yielded_to_recovery", origin)
             return
         inv = s15_invite
         inv.update(
@@ -13961,6 +13981,14 @@ async def _run_native_phone_screening(
             spoken_fallback = phone.phone_vary_repeated_fallback(
                 fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
             )
+            if s15_on and live.get("phase") in _closing_s15.QNA_NO_REASK_PREFIX_PHASES:
+                # M036 S15 x S14: the same invite/Q&A/closing wording rule as
+                # the first-audio fallback (no screening re-ask prefix).
+                spoken_fallback = _closing_s15.qna_fallback_without_reask_prefix(
+                    fallback, last_fallback_text.get("s15_spoken", prev_fallback),
+                    live.get("phase"),
+                )
+                last_fallback_text["s15_spoken"] = spoken_fallback
             if (
                 isinstance(prev_fallback, str)
                 and " ".join(fallback.split()) == " ".join(prev_fallback.split())

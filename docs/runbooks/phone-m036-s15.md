@@ -63,6 +63,25 @@ room is already closed it is not spoken and is logged undelivered. A failed
 goodbye never moves the state to `CLOSING_PLAYED`. Callback, withdrawal and
 candidate-end terminal semantics are unchanged.
 
+## Bundle wiring with S02 / S14
+
+When S02's recovery owner is enabled (`PHONE_WATCHDOG_SPEECH_PAUSE`), the
+re-invite follows its single-owner rule:
+
+- the drifted/empty settle path waits until the shared first-audio watchdog
+  slot is idle, re-reading it because S14's tail recovery takes over the same
+  slot (one overall bound: first-audio timeout + 2 s); a newer handle (S02
+  fallback or S14 owed ask) then owns the invite;
+- a `session.say` re-invite (settle or silence path) is not spoken while an
+  S02/S14 episode is active (`reinvite_yielded_to_recovery`); the re-invite
+  allowance stays unspent, and the next candidate turn or the silence ladder
+  (which already defers to the episode) resolves the invite;
+- S14's tail fallback in `wind_down` / `candidate_qna` / `closing` uses the
+  same no-screening-re-ask-prefix rule as the first-audio fallback.
+
+With S02 off the reviewed S15-alone settle path is unchanged. Tests:
+`tests.test_m036_closing_recovery_wiring`.
+
 ## Observability
 
 Content-free categories only (no text, names or numbers):
@@ -73,7 +92,8 @@ Content-free categories only (no text, names or numbers):
   (`phase` = `turn` / `drifted` / `silence`), `reinvite_delivered`,
   `reinvite_undelivered`, `reinvite_interrupted`, `reinvite_empty`,
   `invite_callback_wait_timeout`, `invite_silence_unresolved`,
-  `invite_unresolved_turn`, `reinvite_yielded_to_candidate`.
+  `invite_unresolved_turn`, `reinvite_yielded_to_candidate`,
+  `reinvite_yielded_to_recovery` (bundle wiring, below).
 - `phone_qna_close`: `deterministic_stop`, `deterministic_decline`,
   `elliptical_question`, `repeat_question_rider`.
 - `phone_terminal_reply`: `goodbye_handle_wait_failed`,
