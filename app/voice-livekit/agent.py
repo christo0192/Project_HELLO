@@ -30,6 +30,7 @@ import noise_suppression
 import persistence
 import phone
 import phone_canary
+import phone_question_slots  # M036 S13
 import phone_stt_shadow
 import recording
 import recording_api
@@ -2943,6 +2944,17 @@ PHONE_ESSENTIAL_REPAIR_INSTRUCTION = (
 PHONE_ESSENTIAL_REPAIR_CONTROL = (
     "Say the short line, ask only this required detail once, and wait. Do "
     "not advance, do not close, and do not guess or restate any number."
+)
+#: M036 S13 (PHONE_GENERAL_FOLLOWUPS only): one warm follow-up for the ONE
+#: part of a compound question the candidate's answer definitely left out.
+PHONE_GENERAL_FOLLOWUP_INSTRUCTION = (
+    "The candidate answered part of this question. Say this, in these words, "
+    "and nothing else, then wait. Do not comment on or judge what they said, "
+    "do not restate any figure, and do not ask about any other part:\n"
+)
+PHONE_GENERAL_FOLLOWUP_CONTROL = (
+    "Say the short line, ask only this one missing part once, and wait. Do "
+    "not advance, do not close, and do not repeat a part already answered."
 )
 
 _CUT_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
@@ -6570,10 +6582,19 @@ async def _run_native_phone_screening(
             "phase": phase,
         })
 
+    #: M036 S13: key -> (line, ask) of a held general follow-up (empty when off).
+    general_followup_snapshot: dict[str, tuple[str, str]] = {}
+
     def set_question_reply_snapshot(question: Any, answer: Any = None) -> None:
         """Snapshot both ordinary and acknowledgement-free recovery paths."""
         if question is None:
             set_reply_snapshot(phone.PHONE_ASSESSMENT_CLOSING_TEXT, phase="closing")
+            return
+        if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
+            held_line, held_ask = general_followup_snapshot[question.key]
+            set_reply_snapshot(
+                held_line, objective=question.spoken_text, fallback_without_prefix=held_ask,
+            )
             return
         set_reply_snapshot(
             phone.phone_fallback_reply(question, answer, cursor_index=cursor),
@@ -6946,6 +6967,21 @@ async def _run_native_phone_screening(
     essential_answer_repair = phone.phone_essential_answer_repair_enabled()
     spontaneous_probe_ledger = phone.PhoneSpontaneousProbeLedger()
     probe_clock: dict[str, Any] = {"started_mono": _monotonic(), "episode_mono": {}}
+    # M036 S13: bounded general missing-slot follow-ups (dark; requires S06).
+    # Read once per call. `general_followup` holds the uncommitted words of
+    # the key whose ONE missing part was asked; a coordinator that starts on
+    # restored progress cannot know the spent allowance and asks none.
+    general_followups = phone.phone_general_followups_enabled()
+    general_followup: dict[str, Any] = {
+        "key": None, "exchange_id": None, "fragments": [], "slot": None,
+        "line": None, "ask": None, "response": None, "prompt": None,
+        "unsettled_exchange": None,
+        # The held first answer's boundary (committed once by the terminal
+        # flush if the call ends before the reply), and the exchange whose
+        # reply was accepted (its boundary keeps the answer's disposition).
+        "staged": None, "accepted": None,
+    }
+    general_followup_restored = bool(cursor or completed)
 
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
@@ -8720,11 +8756,14 @@ async def _run_native_phone_screening(
     def _author_repeat_presence(turn_ctx: Any, question: Any, kind: str) -> None:
         """M036 S06: the fixed lead plus the SAME owed question, verbatim."""
         line = phone.phone_repeat_presence_reply(kind, question.spoken_text)
+        line = _general_followup_repeat_line(question, kind) or line  # M036 S13
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(
             line, objective=question.spoken_text,
             fallback_without_prefix=question.spoken_text,
         )
+        if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
+            reply_snapshot["fallback_without_prefix"] = general_followup_snapshot[question.key][1]
         authorize_generated_reply(
             question.spoken_text, control_text=PHONE_REPEAT_PRESENCE_CONTROL,
         )
@@ -9076,6 +9115,373 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_essential_repair",
                 error_category="essential_hold_commit_skipped",
             )
+            return False
+        return True
+
+    def _general_followup_log(category: str, **fields: Any) -> None:
+        """M036 S13: content-free category (never words, slots or values)."""
+        _log.info(
+            "unknown_event", error_type="phone_general_followup",
+            error_category=category, **fields,
+        )
+
+    def _general_followup_reset() -> None:
+        general_followup.update(
+            key=None, exchange_id=None, fragments=[], slot=None, line=None, ask=None,
+            response=None, prompt=None, staged=None,
+        )
+        general_followup_snapshot.clear()
+
+    def _author_general_followup(turn_ctx: Any, question: Any) -> None:
+        """M036 S13: the short thanks plus ONLY the one missing part."""
+        line = general_followup["line"]
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(
+            line, objective=question.spoken_text,
+            fallback_without_prefix=general_followup["ask"],
+        )
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
+        )
+        if turn_ctx is not None:
+            add_turn_instruction(turn_ctx, PHONE_GENERAL_FOLLOWUP_INSTRUCTION + line)
+
+    def _general_followup_repeat_line(question: Any, kind: str) -> str | None:
+        """M036 S13: a candidate-requested repeat of the held follow-up repeats
+        that one missing-part ask, never the whole (partly answered) question."""
+        if not general_followups or general_followup["key"] != getattr(question, "key", None):
+            return None
+        ask = general_followup["ask"]
+        if not isinstance(ask, str) or not ask:
+            return None
+        return phone.phone_repeat_presence_reply(kind, ask)
+
+    async def _general_followup_prepare(
+        text: str, message: Any, question: Any,
+    ) -> str:
+        """M036 S13: the candidate words this exchange is judged on.
+
+        Records whether the previous answer's commit is still in flight (the
+        cursor may then name the answered key: no probe this turn). When the
+        owed key's ONE follow-up was asked, the held (uncommitted) words of its
+        first answer are joined in front of this reply, so the single boundary
+        keeps every part and correction. A further final while the held line
+        is still pre-audio is the same logical turn: if the merged words still
+        miss that part the line is kept (StopResponse, nothing commits);
+        otherwise the unplayed line is cut and the merged answer goes on.
+        """
+        probe_clock["episode_mono"].setdefault(question.key, _monotonic())
+        general_followup["unsettled_exchange"] = (
+            exchange_state["id"] if any(not task.done() for task in commit_tasks) else None
+        )
+        held_key = general_followup["key"]
+        if held_key is None:
+            return text
+        if held_key != question.key:
+            # Another path moved the cursor; the words stay in the transcript.
+            _general_followup_log("general_held_dropped")
+            _general_followup_reset()
+            return text
+        prior = clarification_decision[0]
+        fragment = bool(
+            exchange_state["revision"] > 1
+            and general_followup["exchange_id"] == exchange_state["id"]
+            and isinstance(prior, phone.PhoneClarificationDecision)
+            and prior.action == phone.PHONE_CLARIFY_GENERAL_HOLD
+            and prior.exchange_id == exchange_state["id"]
+            and prior.question_key == question.key
+        )
+        fragments = list(general_followup["fragments"]) + [text]
+        merged = " ".join(f.strip() for f in fragments if f and f.strip())[:8000]
+        general_followup["response"] = text
+        if not fragment:
+            return merged
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        still = phone_question_slots.select_missing_slot(
+            resolved, fragments, general_followup["prompt"] or "",
+        )
+        if still == general_followup["slot"] and _repeat_presence_protected() is None:
+            general_followup["fragments"] = fragments
+            general_followup["response"] = None
+            _uncount_continuation_fragment()
+            _author_general_followup(None, question)
+            _general_followup_log("general_fragment_kept")
+            try:
+                await on_reply_expected(rearm_only=True)
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="coalesce_rearm_failed",
+                )
+            persist_candidate_text(
+                text, _turn_anchor_ms(message) if message is not None else None,
+            )
+            _stop_turn("split_final_coalesced")
+        # The continuation supplied (or changed) the missing part: the unplayed
+        # follow-up must not be heard. The spent allowance is not refunded.
+        stale_handle = reply_handle[0]
+        interrupt = getattr(stale_handle, "interrupt", None)
+        if callable(interrupt):
+            interrupt(force=True)
+        _general_followup_log("general_fragment_resolved")
+        return merged
+
+    def _general_followup_staged(
+        text: str, question: Any, prompt: Any, message: Any, dims: dict[str, Any],
+    ) -> dict[str, Any]:
+        """M036 S13: the boundary the held first answer would have committed
+        (baseline commits it at once), kept for the terminal flush only."""
+        return {
+            "question": question, "prompt": prompt if isinstance(prompt, str) else "",
+            "prompt_anchor_ms": latest_assistant_anchor[0], "candidate": text,
+            "message": message, "source_event_id": phone.plan_source_event_id(question.key),
+            "expected_index": cursor, "ask_delivered": True, "covered_following_keys": [],
+            "answer_disposition": dims.get("disposition", phone.PHONE_ANSWER_ANSWERED),
+            "answer_evidence": dims.get("answer_evidence"),
+            "candidate_question": dims.get("candidate_question", False),
+            "topic_relation": dims.get("topic_relation"), "bounded_skip": False,
+            "revision": 1, "turn_seq": native_turn_seq[0],
+            "exchange_id": exchange_state["id"], "input_revision": exchange_state["revision"],
+        }
+
+    async def _general_followup_terminal_flush() -> None:
+        """M036 S13: a call that ends while the follow-up is held (hang-up,
+        silence halt, deadline, withdrawal or candidate end) still records the
+        held first answer ONCE, as baseline committed it before any probe.
+
+        Durable write only: the leg is ending, so no reply, no next ask, no
+        closing and no terminal-reason change. Skipped when the cursor moved
+        (stale) or persistence already halted the call."""
+        nonlocal cursor
+        staged = general_followup.get("staged")
+        fragments = list(general_followup.get("fragments") or [])
+        if general_followup["key"] is None or not isinstance(staged, dict):
+            return
+        _general_followup_reset()
+        question = staged.get("question")
+        if (
+            staged.get("expected_index") != cursor
+            or getattr(state.question_at(cursor), "key", None) != getattr(question, "key", None)
+            or terminal_reason.get("reason") == phone.HALT_PERSISTENCE
+        ):
+            _general_followup_log("general_terminal_flush_skipped")
+            return
+        candidate = " ".join(f.strip() for f in fragments if f and f.strip())[:8000]
+        boundary = dict(staged, candidate=candidate or staged.get("candidate"))
+        message = boundary.get("message")
+        turns = [
+            {"speaker": "bot", "text": boundary["prompt"] or question.spoken_text,
+             "turn_started_at_ms": boundary.get("prompt_anchor_ms")},
+            {"speaker": "candidate", "text": boundary["candidate"],
+             "turn_started_at_ms": _turn_anchor_ms(message) if message is not None else None},
+        ]
+        commit_kwargs: dict[str, Any] = {}
+        disposition = _phone_boundary_disposition(boundary)
+        if disposition is not None:
+            try:
+                params = inspect.signature(events.commit_boundary).parameters
+            except (TypeError, ValueError):  # pragma: no cover - exotic client
+                params = {}
+            if "disposition" in params:
+                commit_kwargs["disposition"] = disposition
+        try:
+            outcome = await asyncio.wait_for(
+                events.commit_boundary(
+                    session_id, question.key, cursor, boundary["source_event_id"], turns, [],
+                    **commit_kwargs,
+                ),
+                timeout=PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
+            )
+        except Exception:  # noqa: BLE001 - the server stays the resume authority
+            _general_followup_log("general_terminal_flush_failed")
+            return
+        if not getattr(outcome, "ok", False):
+            _general_followup_log("general_terminal_flush_failed")
+            return
+        if question.key not in completed:
+            completed.append(question.key)
+        if isinstance(getattr(outcome, "cursor", None), int):
+            cursor = outcome.cursor
+        _general_followup_log("general_terminal_flush")
+
+    def _general_followup_boundary(boundary: dict[str, Any], question: Any, dims: Any) -> None:
+        """M036 S13: the boundary of an accepted reply to a held follow-up.
+
+        It carries the planned question line the candidate first answered (the
+        ask was delivered: a precondition of the hold), and a spent S06 repeat
+        allowance on the reply never turns the merged, answered words into an
+        unanswered key: the disposition stays the merged turn's own."""
+        accepted = general_followup.get("accepted")
+        general_followup["accepted"] = None
+        if not (
+            isinstance(accepted, tuple)
+            and accepted[:2] == (exchange_state["id"], getattr(question, "key", None))
+        ):
+            return
+        if isinstance(accepted[2], str) and accepted[2].strip():
+            boundary["prompt"] = accepted[2]
+        boundary["ask_delivered"] = True
+        decision = boundary.get("clarification_decision")
+        if (
+            isinstance(decision, phone.PhoneClarificationDecision)
+            and decision.action == phone.PHONE_CLARIFY_REPEAT_EXHAUSTED
+            and isinstance(dims, dict)
+        ):
+            boundary["answer_disposition"] = dims["disposition"]
+            boundary["answer_evidence"] = dims["answer_evidence"]
+            _general_followup_log("general_repeat_exhausted_kept")
+
+    def _general_followup_barge_in_answer(question: Any, text: str, *, control: bool) -> bool:
+        """M036 S13: a barge-in over the held follow-up that supplies (or
+        declines) its one missing part is the reply, never a reason to ask
+        that same part again."""
+        if control or general_followup["key"] != getattr(question, "key", None):
+            return False
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        if not (
+            phone_question_slots.response_declines(text)
+            or phone_question_slots.response_answers_slot(
+                resolved, general_followup["slot"], general_followup["fragments"], text,
+            )
+        ):
+            return False
+        _general_followup_log("general_barge_in_answered")
+        return True
+
+    def _general_followup_turn(
+        turn_ctx: Any, text: str, question: Any, prompt: Any, *, eligible: bool,
+        delivered: bool, message: Any = None, dims: dict[str, Any] | None = None,
+    ) -> bool:
+        """M036 S13: register the missing-slot predicate in the arbiter (rank 5).
+
+        True: the ONE missing part was asked (the hook returns before
+        pending.update; nothing commits; the words are held for that key).
+        False: the inherited path runs. A reply to an asked follow-up is
+        always accepted here (never a second probe on the key). Budgets: one
+        existing answer re-ask (cap 2) under the combined per-key cap (3), and
+        the shared ledger (one per key, three per call across S07 + S13),
+        reserved once per logical exchange and never refunded.
+        """
+        if general_followup["key"] == question.key:
+            # `text` already carries the held words (joined in front); the
+            # reply is accepted either way. Only the log says whether the one
+            # asked part arrived (no candidate words or slot values logged).
+            supplied = phone_question_slots.response_answers_slot(
+                phone_question_slots.resolve_question_spec(question.text),
+                general_followup["slot"], general_followup["fragments"],
+                general_followup["response"],
+            )
+            _general_followup_log(
+                "general_response_accepted" if supplied else "general_slot_unresolved",
+            )
+            general_followup["accepted"] = (
+                exchange_state["id"], question.key, general_followup["prompt"],
+            )
+            _general_followup_reset()
+            return False
+        if not eligible:
+            return False
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        if resolved is None:
+            return False  # unsupported (candidate-specific) question: baseline
+        # Only a part the delivered line actually asked can have been missed.
+        slot = phone_question_slots.select_missing_slot(resolved, [text], prompt or "")
+        if slot is None:
+            return False
+        if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
+            return False  # continuation / protected ownership outranks a probe
+        reason = None
+        if general_followup["unsettled_exchange"] == exchange_state["id"]:
+            reason = "general_owner_unsettled"
+        elif not delivered or not phone_question_slots.delivery_contract_met(resolved, prompt):
+            reason = "general_not_delivered"
+        elif general_followup_restored:
+            reason = "general_budget_unknown"
+        else:
+            time_gate = _probe_time_gate(question.key)
+            if time_gate != "admissible":
+                reason = "general_" + time_gate
+        ask = phone_question_slots.followup_ask(resolved, slot)
+        if reason is None and (
+            ask is None or not phone.phone_generated_objective_covered(ask[0], question.spoken_text)
+        ):
+            reason = "general_objective_guard"
+        if reason is not None:
+            _general_followup_log(reason)
+            return False
+        exchange_id = exchange_state["id"]
+        seen = answer_reask_counts.get(question.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(question.key, 0)
+            + interrupted_reask_counts.get(question.key, 0)
+        )
+        action_id = "general:%d:%s" % (exchange_id, question.key)
+        budget = (
+            seen < _answer_reask_cap() and holds < combined_reask_cap
+            and spontaneous_probe_ledger.check(action_id, question.key, essential=False)
+            == "admissible"
+        )
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange_state["revision"],
+            question_key=question.key, missing_slot=slot,
+            general_budget_available=budget,
+            reask_index=seen + 1 if budget else seen,
+        )
+        clarification_decision[0] = decision
+        if decision.action != phone.PHONE_CLARIFY_GENERAL_HOLD:
+            _general_followup_log("general_exhausted", turn_index=seen)
+            return False
+        spontaneous_probe_ledger.reserve(action_id, question.key, essential=False)
+        answer_reask_counts[question.key] = seen + 1
+        general_followup.update(
+            key=question.key, exchange_id=exchange_id, fragments=[text], slot=slot,
+            line=ask[0], ask=ask[1], prompt=prompt if isinstance(prompt, str) else "",
+            staged=_general_followup_staged(text, question, prompt, message, dims or {}),
+        )
+        general_followup_snapshot[question.key] = (ask[0], ask[1])
+        _author_general_followup(turn_ctx, question)
+        _general_followup_log("general_hold", turn_index=decision.reask_index)
+        return True
+
+    def _general_followup_interrupted_reask(
+        turn_ctx: Any, text: str, question: Any, *, control: bool,
+    ) -> bool:
+        """M036 S13: the one inherited interrupted re-ask (same counter, same
+        cap of one) of a key whose follow-up was cut or not yet heard asks
+        ONLY that missing part again, never the partly answered question. The
+        candidate's words (unless a repeat / presence control) stay held for
+        the key's single boundary. False: not this slice's key (baseline)."""
+        if general_followup["key"] != question.key or not general_followup["ask"]:
+            return False
+        interrupted_reask_counts[question.key] = interrupted_reask_counts.get(question.key, 0) + 1
+        prior_turn_interrupted["value"] = False
+        if not control and isinstance(text, str) and text.strip():
+            general_followup["fragments"] = list(general_followup["fragments"]) + [text]
+        ask = general_followup["ask"]
+        setattr(agent, "_turn_policy", "interrupted_reask")
+        set_reply_snapshot(ask, objective=question.spoken_text, fallback_without_prefix=ask)
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
+        )
+        add_turn_instruction(
+            turn_ctx,
+            "The previous line was cut off. Ask only this one missing part again, "
+            "in these words, and wait; do not repeat a part already answered:\n" + ask,
+        )
+        _general_followup_log(
+            "general_interrupted_reask", turn_index=interrupted_reask_counts[question.key],
+        )
+        return True
+
+    def _consume_general_decision(boundary: dict[str, Any]) -> bool:
+        """M036 S13: a held follow-up never becomes an answer (defense in
+        depth: the hook never builds such a boundary)."""
+        decision = boundary.get("clarification_decision")
+        if (
+            isinstance(decision, phone.PhoneClarificationDecision)
+            and decision.action == phone.PHONE_CLARIFY_GENERAL_HOLD
+        ):
+            _general_followup_log("general_hold_commit_skipped")
             return False
         return True
 
@@ -10593,6 +10999,10 @@ async def _run_native_phone_screening(
                 if s06_kind is not None:
                     # M036 S06: a repeat / presence control is never an answer.
                     answer_present = False
+                if general_followups and not answer_present and _general_followup_barge_in_answer(
+                    question, text, control=s06_kind is not None,
+                ):
+                    answer_present = True  # M036 S13: the barge-in supplied the held part
                 interrupted_seen = interrupted_reask_counts.get(question.key, 0)
                 if answer_present or interrupted_seen >= INTERRUPTED_REASK_CAP:
                     # (b) real answer on this turn, or (c) the one interrupted
@@ -10618,6 +11028,10 @@ async def _run_native_phone_screening(
                         turn_index=interrupted_seen,
                     )
                 else:
+                    if general_followups and _general_followup_interrupted_reask(
+                        turn_ctx, text, question, control=s06_kind is not None,
+                    ):
+                        return  # M036 S13: re-ask only the held missing part
                     # (a) under the cap: owe ONE interrupted re-ask of the SAME
                     # topic and clear the latch (its owed re-ask is being issued).
                     # Explicitly authorize the generation so the model actually
@@ -10788,6 +11202,8 @@ async def _run_native_phone_screening(
         # NOTE: the `candidate_question` route block above still owns turns
         # that are PURE questions/clarifications (no evidence rides them);
         # widening that block is a noted follow-up, not this change.
+        if general_followups:  # M036 S13: held words of an asked follow-up
+            text = await _general_followup_prepare(text, message, question)
         question_kind = (
             "compensation"
             if phone.phone_is_compensation_objective(question.text)
@@ -11275,6 +11691,29 @@ async def _run_native_phone_screening(
                     if confirm_instruction is not None:
                         _record_identity_signal(name_mismatch, "unresolved")
 
+        # M036 S13: ONE missing part of a compound answer gets one warm
+        # follow-up before pending.update (dark).
+        if general_followups and _general_followup_turn(
+            turn_ctx, text, question, prompt,
+            eligible=bool(
+                turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and phone.phone_answer_gate_enabled()
+                and not conflict_reply_pending["value"]
+                and guarded_decision is None and not identity_response
+                and s06_kind is None and judge_instruction is None
+                and turn_dims["disposition"] == phone.PHONE_ANSWER_ANSWERED
+                and not turn_dims["directed_question"]
+                and not turn_dims["clarification"]
+            ),
+            delivered=bool(
+                (ask_covers_objective or coverage_hint is True)
+                and prior_delivery_complete and not prior_interrupted
+                and not overlap and not delivery_cap_exhausted
+                and not interrupted_cap_forced_advance
+            ),
+            message=message, dims=turn_dims,
+        ):
+            return
         # `coverage_hint` was computed once above (delivery gate hoist); the
         # boundary commits that same value.
         covered_following: list[str] = []
@@ -11388,6 +11827,8 @@ async def _run_native_phone_screening(
                 # honestly as unanswered, never as an answer to the key.
                 pending["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
                 pending["answer_evidence"] = False
+        if general_followups:  # M036 S13: the boundary of an accepted follow-up reply
+            _general_followup_boundary(pending, question, turn_dims)
         last_advance["text"] = None
         latest_candidate_anchor[0] = None
         setattr(agent, "_turn_policy", "substantive")
@@ -11865,6 +12306,8 @@ async def _run_native_phone_screening(
             return
         if essential_answer_repair and not _consume_essential_decision(boundary):
             return  # M036 S07
+        if general_followups and not _consume_general_decision(boundary):
+            return  # M036 S13
         # F-Q3c: `ask_delivered` is now HONEST (derived from the coverage
         # signals), so it no longer doubles as the populated-boundary marker.
         # The skip guards only an UNPOPULATED boundary (no question captured) —
@@ -12818,6 +13261,7 @@ async def _run_native_phone_screening(
     setattr(agent, "_clarification_decision", clarification_decision)
     setattr(agent, "_clarification_consumed", clarification_consumed)
     setattr(agent, "_spontaneous_probe_ledger", spontaneous_probe_ledger)
+    setattr(agent, "_general_followup", general_followup)
     setattr(agent, "_probe_clock", probe_clock)
     setattr(agent, "_commit_tasks", commit_tasks)
     setattr(agent, "_ask_drift_reask_counts", ask_drift_reask_counts)
@@ -13098,6 +13542,8 @@ async def _run_native_phone_screening(
                     for t in pending_commits:
                         t.cancel()
                     await asyncio.gather(*pending_commits, return_exceptions=True)
+        if general_followups:  # M036 S13: a held first answer is never lost
+            await _general_followup_terminal_flush()
 
     reason = terminal_reason.get("reason")
     # M009 PR-C (C7): a leg that ends while the withdrawal confirmation is

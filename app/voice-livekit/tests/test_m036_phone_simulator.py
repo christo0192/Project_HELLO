@@ -401,6 +401,17 @@ class TestCliBoundaries(unittest.TestCase):
         self.assertEqual(off["PHONE_M036_BUNDLE"], "off")
         self.assertEqual(off["PHONE_M036_SIMULATION"], "off")
 
+    def test_profile_never_inherits_the_s13_child_switch(self):
+        # M036 S13: a general follow-up switch set in the parent environment
+        # never reaches a simulated worker; the harness pins only the master.
+        for variant in ("off", "on"):
+            with patch.dict(os.environ, {"PHONE_GENERAL_FOLLOWUPS": "on",
+                                         "PHONE_REPEAT_PRESENCE_REPAIR": "on"}):
+                env = sim.profile_environment(variant)
+            self.assertNotIn("PHONE_GENERAL_FOLLOWUPS", env)
+            self.assertNotIn("PHONE_REPEAT_PRESENCE_REPAIR", env)
+            self.assertEqual(env["PHONE_M036_BUNDLE"], variant)
+
     def test_external_modes_fail_before_importing_stub_sdk_or_reading_credentials(self):
         for mode in ("provider", "sdk", "audio"):
             code = ("import sys; from tools import m036_phone_simulator as s; "

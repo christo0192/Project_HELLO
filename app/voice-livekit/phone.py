@@ -16070,6 +16070,8 @@ class PhoneClarificationDecision:
     action: str
     priority: str
     reask_index: int = 0
+    #: M036 S13: the ONE missing slot a general follow-up asks (rank 5).
+    missing_slot: str | None = None
 
 
 def phone_repeat_presence_repair_enabled() -> bool:
@@ -16085,12 +16087,15 @@ def phone_clarification_decision(
     repeat_kind: str | None = None, repeat_budget_available: bool = False,
     reask_index: int = 0,
     essential_kind: str | None = None, essential_budget_available: bool = False,
+    missing_slot: str | None = None, general_budget_available: bool = False,
 ) -> PhoneClarificationDecision:
     """The single clarification arbiter (priority order above)."""
-    def _decide(predicate: str, action: str, priority: str) -> PhoneClarificationDecision:
+    def _decide(
+        predicate: str, action: str, priority: str, slot: str | None = None,
+    ) -> PhoneClarificationDecision:
         return PhoneClarificationDecision(
             int(exchange_id), int(revision), question_key, predicate, action,
-            priority, int(reask_index),
+            priority, int(reask_index), slot,
         )
 
     if protected in {"withdrawal", "stop", "end_call"}:
@@ -16112,6 +16117,14 @@ def phone_clarification_decision(
             PHONE_CLARIFY_ESSENTIAL_HOLD if essential_budget_available
             else PHONE_CLARIFY_ESSENTIAL_EXHAUSTED,
             PHONE_CLARIFICATION_PRIORITY[4],
+        )
+    if isinstance(missing_slot, str) and missing_slot:
+        # M036 S13: one missing-slot general follow-up (rank 5).
+        return _decide(
+            "missing_slot",
+            PHONE_CLARIFY_GENERAL_HOLD if general_budget_available
+            else PHONE_CLARIFY_GENERAL_EXHAUSTED,
+            PHONE_CLARIFICATION_PRIORITY[5], missing_slot,
         )
     return _decide("none", PHONE_CLARIFY_ADVANCE, PHONE_CLARIFICATION_PRIORITY[6])
 
@@ -16468,6 +16481,27 @@ class PhoneSpontaneousProbeLedger:
     @property
     def essential_total(self) -> int:
         return sum(1 for _, e in self._actions.values() if e)
+
+
+# ── M036 S13: bounded general missing-slot follow-ups (dark) ──────────
+#
+# Rank 5 of the S06 arbiter. The slot evidence comes from the pure
+# phone_question_slots module; this side only names the decision. Budgets
+# are the shared PhoneSpontaneousProbeLedger above (one per key, three per
+# call across S07 + S13) plus the existing answer / combined re-ask caps;
+# time admission is phone_spontaneous_probe_time_gate. No new constants.
+
+PHONE_CLARIFY_GENERAL_HOLD = "general_hold"
+PHONE_CLARIFY_GENERAL_EXHAUSTED = "general_exhausted"
+
+
+def phone_general_followups_enabled() -> bool:
+    """S13 is phone-only and dark unless the master, its own switch AND its
+    S06 prerequisite (the arbiter and commit consumer) are all ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_GENERAL_FOLLOWUPS") or "").strip().lower() == "on"
+    prerequisite_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    return master_on and child_on and prerequisite_on
 
 
 # ── The patience gate (X10, live call 23, 2026-08-29) ─────────────────
