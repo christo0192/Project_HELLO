@@ -3,8 +3,8 @@
  * final summaries/administration: this foundation deliberately cannot certify
  * a complete map before those contracts exist.
  */
-export const STAGED_CONTENT_SHA256 = '89c4bc2ad0fa85c6c05ee29583c30bd996ca05522a35e356c75ee347cd3b03c3';
-export const STAGED_CONTENT_VERSION = 'r1-content-v58+89c4bc2ad0fa';
+export const STAGED_CONTENT_SHA256 = 'f589e504a53632dad5848ba293e9fa4b34e1849ef2da2ea12d8bf3df6cfa667a';
+export const STAGED_CONTENT_VERSION = 'r1-content-v59+f589e504a536';
 export type R1RoleplayMode = 'legacy' | 'staged_v1';
 export const R1_STAGE_IDS = ['discovery', 'time', 'value', 'pricing', 'decision_close', 'finish'] as const;
 export type R1StageId = typeof R1_STAGE_IDS[number];
