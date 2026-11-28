@@ -769,7 +769,19 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
         import ast
         import textwrap
         tree = ast.parse(textwrap.dedent(src))
-        gated, ungated = 0, 0
+        # M036 S07's delivery proof is the `delivered=` argument of its
+        # essential-repair call (the repair may only run on a fully heard,
+        # uninterrupted ask). It is not a suppression either; its own suite
+        # owns it (test_m036_essential_repair delivery-proof cases).
+        s07_delivery = {
+            id(node)
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == "_essential_repair_turn"
+            for kw in call.keywords if kw.arg == "delivered"
+            for node in ast.walk(kw.value)
+        }
+        gated, ungated, s07 = 0, 0, 0
         for node in ast.walk(tree):
             if not isinstance(node, ast.BoolOp) or not isinstance(node.op, ast.And):
                 continue
@@ -781,8 +793,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             )
             if not reads:
                 continue
-            if any(isinstance(operand, ast.Name) and operand.id == "interrupted_credit_guard"
-                   for operand in node.values):
+            if id(node) in s07_delivery:
+                s07 += reads
+            elif any(isinstance(operand, ast.Name) and operand.id == "interrupted_credit_guard"
+                     for operand in node.values):
                 gated += reads
             else:
                 ungated += reads
@@ -791,9 +805,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             f"a patience suppression still swallows an interrupted turn:\n{code}",
         )
         self.assertEqual(
-            code.count("not prior_interrupted"), ungated + gated,
+            code.count("not prior_interrupted"), ungated + gated + s07,
             f"a latch read sits outside a recognised condition:\n{code}",
         )
+        self.assertEqual(s07, 1, "M036 S07's delivery proof reads the latch once")
         # And the sibling coalesce guard still reads the raw signals.
         self.assertIn('not prior_turn_interrupted["value"]', src)
 
