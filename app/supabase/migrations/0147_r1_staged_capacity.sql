@@ -36,7 +36,8 @@ set local lock_timeout = '10s';
 --       (they release held_minutes and call the refund) and are not re-declared.
 --   §4. r1_set_admission_hold(expected, target, now): the one reversible activation (65 -> 85) and
 --       rollback (85 -> 65). One transaction, in the lock order of every capacity writer (settings,
---       then the hold months, then the rounds): it requires paused admission, no live R1 session
+--       then the hold months, then the rounds): it requires paused admission, no live R1 session,
+--       no attempt ended in the last 15 minutes and still unsettled (the worker may yet count it),
 --       and no Meet booking with a bot joining or in a call; it re-prices every outstanding Send
 --       hold (minutes_reserved) and every uncounted charge kept for a link (minutes_used) by the
 --       actual difference in the month that booked it (the 0128 precedent), leaves counted charges,
@@ -44,6 +45,8 @@ set local lock_timeout = '10s';
 --       one more Send still fits. Asking again for the hold already in force is a no-op answer
 --       (`changed: false`), never a second +/-20. Owner/operator only: no API role may call it.
 --       The consent notice selection is S09's (its own migration), not this function's.
+--   §5. A guard trigger: the hold changes only through r1_set_admission_hold, never by a direct
+--       UPDATE (which the widened CHECK would otherwise let through without re-pricing).
 --
 -- Additive: nothing is re-priced by the migration itself, so like 0131 it may run while an R1
 -- session is live. Re-runnable: every constraint is dropped by name before it is re-added.
@@ -723,7 +726,8 @@ $$;
 --       monthly_cap_minutes, admits, capacity_exhausted, r1_headroom)
 --   ok (+changed false, hold_minutes)     the target is already in force: nothing changes
 --   hold_conflict (+hold_minutes)         the current hold is neither expected nor target
---   not_paused | sessions_live (+live_sessions) | meet_live (+live_bookings)
+--   not_paused | sessions_live (+live_sessions) | attempts_unsettled (+unsettled_attempts)
+--   | meet_live (+live_bookings)
 --   settings_missing | invalid_request
 -- `capacity_exhausted` reports, for p_now's month, that one more Send at the new hold no longer
 -- fits after the re-pricing. It is reported, never fixed: the allocation is not raised.
@@ -741,6 +745,7 @@ declare
   v_settings screening_v2.r1_settings%rowtype;
   v_delta integer;
   v_live integer;
+  v_unsettled integer;
   v_meet_live integer;
   v_holds integer;
   v_charges integer;
@@ -773,6 +778,22 @@ begin
    where s.interview_round_id is not null and s.status in ('created', 'waiting', 'in_progress');
   if v_live > 0 then
     return jsonb_build_object('status', 'sessions_live', 'live_sessions', v_live);
+  end if;
+  -- A session that has just ended may not be settled yet: its charge looks uncounted, but the
+  -- worker's r1_settle_attempt may still count it. Re-priced now, a session that ran at the old
+  -- hold would stay booked at the new one once counted (-20 on rollback: a silent allocation
+  -- increase). Refuse until it is settled; an attempt that ended more than 15 minutes ago is
+  -- left to the re-pricing (an orphan whose outcome was never recorded is uncounted for good).
+  select count(*) into v_unsettled
+    from screening_v2.interview_round_attempts a
+    join screening_v2.interview_rounds r on r.id = a.round_id
+    join screening_v2.call_sessions s on s.id = a.session_id
+   where a.outcome is null
+     and r.held_minutes = 0 and r.charged_attempt_number > r.attempts_counted
+     and a.attempt_number > r.attempts_counted
+     and coalesce(s.ended_at, s.updated_at) > p_now - interval '15 minutes';
+  if v_unsettled > 0 then
+    return jsonb_build_object('status', 'attempts_unsettled', 'unsettled_attempts', v_unsettled);
   end if;
   -- A Meet bot that is joining, or a call in progress, may be about to open a session.
   select count(*) into v_meet_live
@@ -820,10 +841,13 @@ begin
    where b.month_start = u.hold_month;
 
   -- The hold itself. updated_by is cleared so the settings audit records the system, not the
-  -- last HR editor, as the actor of this change.
+  -- last HR editor, as the actor of this change. The guard trigger (below) refuses any other
+  -- change of the hold; this transaction-local marker is the one way past it, cleared at once.
+  perform set_config('screening_v2.r1_hold_change', 'on', true);
   update screening_v2.r1_settings
      set admission_hold_minutes = p_target_hold, updated_by = null, updated_at = p_now
    where singleton;
+  perform set_config('screening_v2.r1_hold_change', 'off', true);
 
   v_snapshot := screening_v2.r1_capacity_snapshot(p_now, p_target_hold);
   v_admits := coalesce((v_snapshot->>'admits')::boolean, false);
@@ -841,6 +865,33 @@ begin
   );
 end;
 $$;
+
+-- §5. Before 0147 the CHECK allowed only 65, so no hand-made UPDATE could change the hold. Now that
+-- it allows 85, a direct `update r1_settings set admission_hold_minutes = 85` would leave every
+-- outstanding hold and uncounted charge priced at 65. This trigger refuses any change of the hold
+-- to a CHECK-valid value unless r1_set_admission_hold makes it (an invalid value still meets the
+-- named CHECK, as before). It is a guard against accidents, not a privilege boundary: only the
+-- owner and service_role can write r1_settings at all.
+create or replace function screening_v2.r1_guard_admission_hold_change()
+returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $$
+begin
+  if coalesce(current_setting('screening_v2.r1_hold_change', true), '') <> 'on' then
+    raise exception 'r1_settings.admission_hold_minutes changes only through screening_v2.r1_set_admission_hold'
+      using errcode = '55000';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_r1_settings_hold_guarded on screening_v2.r1_settings;
+create trigger trg_r1_settings_hold_guarded
+  before update of admission_hold_minutes on screening_v2.r1_settings
+  for each row
+  when (new.admission_hold_minutes is distinct from old.admission_hold_minutes
+        and new.admission_hold_minutes in (65, 85))
+  execute function screening_v2.r1_guard_admission_hold_change();
 
 comment on function screening_v2.r1_current_hold_minutes() is
   'M037 internal: the selected admission hold (r1_settings.admission_hold_minutes; 65 when the row '
@@ -864,6 +915,7 @@ revoke all on function screening_v2.r1_usage_max_seconds() from public, anon, au
 grant execute on function screening_v2.r1_usage_max_seconds() to service_role;
 revoke all on function screening_v2.r1_set_admission_hold(integer, integer, timestamptz)
   from public, anon, authenticated, service_role;
+revoke all on function screening_v2.r1_guard_admission_hold_change() from public, anon, authenticated;
 revoke all on function screening_v2.r1_record_usage(uuid,uuid,text,text,numeric,text,timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.r1_record_usage(uuid,uuid,text,text,numeric,text,timestamptz) to service_role;
 revoke all on function screening_v2.r1_capacity_snapshot(timestamptz,numeric,numeric,numeric) from public, anon, authenticated;

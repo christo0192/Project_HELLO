@@ -149,7 +149,7 @@ do $$
 declare
   a constant timestamptz := '2045-03-15T12:00:00Z';
   b constant timestamptz := '2045-04-15T12:00:00Z';
-  res jsonb; v_round uuid; v_session uuid;
+  res jsonb; v_round uuid; v_session uuid; refused text;
 begin
   -- H_A: a Send hold booked in 2045-03.
   res := _r1_s08.send(10, a);
@@ -178,6 +178,27 @@ begin
     coalesce(res->>'status' = 'sessions_live' and (res->>'live_sessions')::int = 1, false)
       and _r1_s08.hold() = 65 and _r1_s08.reserved('2045-03-01') = 65 and _r1_s08.used('2045-04-01') = 65, res::text);
   perform _r1_s08.end_session(v_session);
+  -- (S08 review) The session ended a minute ago and the worker has not settled it yet: the charge
+  -- looks uncounted, but a settle may still count it, so nothing may be re-priced until it lands.
+  update screening_v2.call_sessions set ended_at = b - interval '1 minute' where id = v_session;
+  res := screening_v2.r1_set_admission_hold(65, 85, b);
+  perform _r1_s08.assert('0147: activation refuses while a just-ended attempt is unsettled, and changes nothing',
+    coalesce(res->>'status' = 'attempts_unsettled' and (res->>'unsettled_attempts')::int = 1, false)
+      and _r1_s08.hold() = 65 and _r1_s08.reserved('2045-03-01') = 65 and _r1_s08.used('2045-04-01') = 65, res::text);
+  res := screening_v2.r1_settle_attempt(v_session, 'configuration_failed', b);
+  perform _r1_s08.assert('0147: the settle records it uncounted, so the link keeps its charge',
+    coalesce(res->>'status' = 'ok' and (res->>'counted')::boolean = false, false)
+      and (select charged_attempt_number > attempts_counted from screening_v2.interview_rounds where id = v_round), res::text);
+  -- (S08 review) The widened CHECK would let a hand-made UPDATE change the hold without re-pricing.
+  refused := null;
+  begin
+    update screening_v2.r1_settings set admission_hold_minutes = 85 where singleton;
+    raise exception '0147 guard unexpectedly let a direct UPDATE change the hold';
+  exception when object_not_in_prerequisite_state then get stacked diagnostics refused = message_text;
+  end;
+  perform _r1_s08.assert('0147: a direct UPDATE of the hold is refused by the guard, and the hold stays 65',
+    coalesce(refused like '%only through screening_v2.r1_set_admission_hold%', false) and _r1_s08.hold() = 65,
+    coalesce(refused, '<none>'));
   res := screening_v2.r1_set_admission_hold(85, 85, b);
   perform _r1_s08.assert('0147: a hold that is neither expected nor target is a conflict',
     coalesce(res->>'status' = 'hold_conflict' and (res->>'hold_minutes')::int = 65, false), res::text);

@@ -500,12 +500,15 @@ now read the hold from `r1_settings` instead of a 65 literal: `r1_send_round`, `
 2191 s. While the hold is 65 every answer, charge, refund and estimate is exactly what it was.
 
 **Activation (final cutover only, M037 S10).** Never set the column by hand: that would leave every
-outstanding hold and uncounted charge priced at 65. Use the one transaction, from the SQL console as
-the database owner (no API role may call it):
+outstanding hold and uncounted charge priced at 65, and a guard trigger refuses it (`changes only
+through screening_v2.r1_set_admission_hold`). Use the one transaction, from the SQL console as the
+database owner (no API role may call it):
 
 1. Pause R1 admission (`r1_settings.paused = true`) and wait until no R1 session is `created`,
-   `waiting` or `in_progress` and no Meet booking is `bot_joining`, `human_present` or `in_call`
-   (the function refuses otherwise: `not_paused`, `sessions_live`, `meet_live`).
+   `waiting` or `in_progress`, every attempt that ended in the last 15 minutes has been settled by
+   its worker, and no Meet booking is `bot_joining`, `human_present` or `in_call` (the function
+   refuses otherwise: `not_paused`, `sessions_live`, `attempts_unsettled`, `meet_live`; on
+   `attempts_unsettled` wait a minute and call it again).
 2. `select screening_v2.r1_set_admission_hold(65, 85);` Record the answer. It re-prices each
    outstanding Send hold (+20 to `minutes_reserved`) and each uncounted charge kept for a link (+20 to
    `minutes_used`) in the month that booked it, leaves counted charges and `monthly_cap_minutes`

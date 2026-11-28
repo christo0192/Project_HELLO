@@ -139,12 +139,13 @@ describe('migration 0147: frame', () => {
     expect(M0147.endsWith("notify pgrst, 'reload schema';\n")).toBe(true);
   });
 
-  it('declares exactly the lifted functions, two helpers and the activation, nothing else', () => {
+  it('declares exactly the lifted functions, two helpers, the activation and its guard, nothing else', () => {
     const declared = [...stripComments(M0147).matchAll(/create or replace function screening_v2\.([a-z0-9_]+)\(/g)].map((m) => m[1]);
     expect(declared).toEqual([
       'r1_current_hold_minutes', 'r1_usage_max_seconds',
       ...LIFTED.filter((l) => l.kind === 'function').map((l) => l.name),
       'r1_set_admission_hold',
+      'r1_guard_admission_hold_change',
     ]);
     expect([...stripComments(M0147).matchAll(/create or replace view screening_v2\.([a-z0-9_]+)/g)].map((m) => m[1]))
       .toEqual(['v_webrtc_minutes_estimate']);
@@ -156,7 +157,11 @@ describe('migration 0147: frame', () => {
     const topLevel = stripComments(M0147).replace(/\$\$[\s\S]*?\$\$/g, '$$$$');
     expect(topLevel).not.toMatch(/^\s*(insert|update|delete|truncate|do)\b/im);
     expect(topLevel).not.toMatch(/alter\s+column/i);
-    expect(topLevel).not.toMatch(/\bdrop\s+(table|column|view|function|index|trigger|policy|type)\b/i);
+    expect(topLevel).not.toMatch(/\bdrop\s+(table|column|view|function|index|policy|type)\b/i);
+    // The one trigger drop is the guard's own drop-and-create (re-runnable).
+    expect([...topLevel.matchAll(/drop trigger [^;]*;/gi)].map((m) => m[0])).toEqual([
+      'drop trigger if exists trg_r1_settings_hold_guarded on screening_v2.r1_settings;',
+    ]);
     const drops = [...topLevel.matchAll(/drop constraint (if exists )?([a-z0-9_]+)/g)].map((m) => `${m[1] ?? ''}${m[2]}`);
     expect(drops).toEqual([
       'if exists chk_r1_usage_event_bounds',
@@ -221,6 +226,7 @@ describe('migration 0147: r1_set_admission_hold', () => {
       "return jsonb_build_object('status', 'hold_conflict'",
       "if not v_settings.paused then return jsonb_build_object('status', 'not_paused'",
       "return jsonb_build_object('status', 'sessions_live'",
+      "return jsonb_build_object('status', 'attempts_unsettled'",
       "return jsonb_build_object('status', 'meet_live'",
       'v_delta := p_target_hold - p_expected_hold;',
     ].map((needle) => {
@@ -231,6 +237,32 @@ describe('migration 0147: r1_set_admission_hold', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(body).toContain("s.status in ('created', 'waiting', 'in_progress')");
     expect(body).toContain("b.status in ('bot_joining', 'human_present', 'in_call')");
+  });
+
+  it('S08 review: refuses while a just-ended attempt holding an uncounted charge is unsettled', () => {
+    // Re-priced before the worker's settle counts it, a session booked at the old hold would stay
+    // at the new one (-20 per session on rollback). Only a recent end blocks: an orphan whose
+    // outcome was never recorded is uncounted for good and must not block activation forever.
+    expect(body).toContain('where a.outcome is null and r.held_minutes = 0 and r.charged_attempt_number > r.attempts_counted '
+      + "and a.attempt_number > r.attempts_counted and coalesce(s.ended_at, s.updated_at) > p_now - interval '15 minutes';");
+  });
+
+  it('S08 review: the hold changes only through the activation; a direct UPDATE is refused by a guard trigger', () => {
+    const sql = flat(M0147);
+    expect(sql).toContain('create trigger trg_r1_settings_hold_guarded before update of admission_hold_minutes on screening_v2.r1_settings '
+      + 'for each row when (new.admission_hold_minutes is distinct from old.admission_hold_minutes '
+      + 'and new.admission_hold_minutes in (65, 85)) execute function screening_v2.r1_guard_admission_hold_change();');
+    expect(flat(declaration(M0147, 'r1_guard_admission_hold_change'))).toContain(
+      "if coalesce(current_setting('screening_v2.r1_hold_change', true), '') <> 'on' then raise exception");
+    // The marker is set for the one settings UPDATE and cleared straight after it.
+    const on = body.indexOf("perform set_config('screening_v2.r1_hold_change', 'on', true);");
+    const update = body.indexOf('update screening_v2.r1_settings set admission_hold_minutes = p_target_hold');
+    const off = body.indexOf("perform set_config('screening_v2.r1_hold_change', 'off', true);");
+    expect(on).toBeGreaterThan(-1);
+    expect(update).toBeGreaterThan(on);
+    expect(off).toBeGreaterThan(update);
+    expect(body.split("'screening_v2.r1_hold_change', 'on', true").length - 1).toBe(1);
+    expect(sql).toContain('revoke all on function screening_v2.r1_guard_admission_hold_change() from public, anon, authenticated;');
   });
 
   it('re-prices holds and uncounted charges in their own month, never a counted charge or the allocation', () => {
@@ -263,6 +295,8 @@ describe('migration 0147: behavioural assertions are wired into CI', () => {
       '0147 staged: a Send is refused when 85 does not fit, though 65 would',
       '0147 rollback: the uncounted charge in 2045-04 is back to its 65 price exactly',
       '0147 activate: exhaustion after re-pricing is reported, the allocation is not raised',
+      '0147: activation refuses while a just-ended attempt is unsettled, and changes nothing',
+      '0147: a direct UPDATE of the hold is refused by the guard, and the hold stays 65',
     ]) expect(assertions, label).toContain(label);
   });
 
