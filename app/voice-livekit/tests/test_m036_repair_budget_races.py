@@ -323,5 +323,174 @@ class TestProtectedAndWait(_S06Coordinator):
         self.assertEqual(keys, ["k1"])
 
 
+# ── M036 S07: essential-repair races (same S12 virtual clock) ─────────────
+
+from tests import test_m036_essential_repair as s07  # noqa: E402
+
+
+class TestEssentialRepairRaces(s07._S07Coordinator):
+    """Split finals, interrupted repairs, in-flight commits and the commit
+    fence: one decision per exchange revision, one spend per logical turn."""
+
+    def test_unrelated_split_final_during_held_repair_is_same_turn(self):
+        off, on = self.case([s07.UNRELATED, "Thirty days."], fragment=(0, s07.GARBLE))
+        held = on["trace"][0]
+        self.assertEqual(held["keys"], [])
+        self.assertEqual(held["answer_reasks"], {"k1": 1}, "no second count")
+        self.assertEqual(held["objective"], on["questions"][0])
+        self.assertEqual(held["fallback"], s07.NOTICE_LINE)
+        self.assertEqual(on["s07"], ["essential_hold", "essential_fragment_kept"])
+        self.assertEqual(on["ledger"], (1, 1), "no second spend")
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertEqual(on["outcomes"], ["asked_answered"])
+        self.assertIn("Thirty days.", on["boundaries"][0][3][-1][1])
+
+    def test_answer_split_final_during_held_repair_is_never_miscredited(self):
+        # A short answer during the repair's pre-audio takes the inherited
+        # not-yet-delivered path (one interrupted re-ask of the SAME key);
+        # S07 never spends twice and nothing is credited to the wrong key.
+        off, on = self.case([s07.UNRELATED, "Thirty days."], fragment=(0, "Thirty days."))
+        self.assertEqual(on["trace"][0]["keys"], [])
+        self.assertEqual(on["trace"][0]["objective"], on["questions"][0])
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertEqual(on["outcomes"], ["asked_answered"])
+        self.assertIn("Thirty days.", on["boundaries"][0][3][-1][1])
+        self.assertNotIn(s07.UNRELATED, on["boundaries"][0][3][-1][1])
+        self.assertEqual(on["answer_reasks"], {"k1": 1})
+        self.assertLessEqual(on["interrupt_reasks"].get("k1", 0), 1)
+        self.assertEqual(on["s07"], ["essential_hold"])
+        self.assertEqual(on["ledger"], (1, 1))
+        # A substantive answer fragment is credited directly.
+        answer = "I am serving my notice and can join in thirty days."
+        off, on = self.case([s07.UNRELATED], fragment=(0, answer))
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertIn(answer, on["boundaries"][0][3][-1][1])
+
+    def test_interrupted_unheard_repair_is_spent_not_refunded(self):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, s07.UNRELATED)
+                await asyncio.sleep(.05)
+                # The repair line is cut before the candidate heard it.
+                hooks["speech_sequence"][0] += 1
+                hooks["reply_started"].set()
+                hooks["speech_first_audio"].set()
+                hooks["reply_handle"][0] = _FakeSpeech(interrupted=True)
+                hooks["assistant_delivery_complete"].clear()
+                agent._prior_turn_interrupted_snapshot()["value"] = True
+                await self.turn(hooks, s07.GARBLE)
+                await asyncio.sleep(.8)
+                ledger = agent._spontaneous_probe_ledger
+                return (s07._categories(hooks), (ledger.total, ledger.essential_total),
+                        dict(agent._answer_reask_counts), list(client.committed_keys))
+            finally:
+                await self.close(hooks)
+        for preemptive in ("off", "on"):
+            with self.subTest(preemptive=preemptive), \
+                    patch.dict(os.environ, {"PHONE_OBJECTIVE_PREEMPTIVE": preemptive}):
+                categories, ledger, reasks, keys = self.run_virtual(scenario, s07.ON)
+                self.assertEqual(categories.count("essential_hold"), 1, "one repair only")
+                self.assertEqual(ledger, (1, 1), "an unheard repair is not refunded")
+                self.assertLessEqual(reasks.get("k1", 0), 2)
+                self.assertLessEqual(keys.count("k1"), 1)
+
+    def test_previous_commit_in_flight_never_repairs_a_stale_key(self):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            original = client.commit_boundary
+
+            async def slow(*args, **kwargs):
+                key = kwargs.get("question_key", args[1] if len(args) > 1 else None)
+                if key == "k1":
+                    await asyncio.sleep(2.0)
+                return await original(*args, **kwargs)
+            client.commit_boundary = slow
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, "Thirty days.")
+                await asyncio.sleep(.05)
+                self.deliver(hooks, agent._endpointing_reply_snapshot.get("fallback"))
+                await self.turn(hooks, s07.UNRELATED)
+                counts = dict(agent._answer_reask_counts)
+                await asyncio.sleep(3)
+                return (s07._categories(hooks), counts, list(client.committed_keys))
+            finally:
+                await self.close(hooks)
+        off = self.run_virtual(scenario, s07.OFF)
+        on = self.run_virtual(scenario, s07.ON)
+        self.assertNotIn("essential_hold", on[0])
+        self.assertEqual(on[1], off[1])
+        self.assertEqual(on[2], off[2])
+        self.assertEqual(on[2].count("k1"), 1)
+
+    def test_in_flight_commit_makes_the_repair_abstain(self):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            blocker = asyncio.get_running_loop().create_task(asyncio.sleep(.5))
+            agent._commit_tasks.add(blocker)
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, s07.UNRELATED)
+                counts = dict(agent._answer_reask_counts)
+                await asyncio.sleep(1.5)
+                ledger = agent._spontaneous_probe_ledger
+                return (s07._categories(hooks), counts, list(client.committed_keys),
+                        ledger.total)
+            finally:
+                await asyncio.gather(blocker, return_exceptions=True)
+                await self.close(hooks)
+        off = self.run_virtual(scenario, s07.OFF)
+        on = self.run_virtual(scenario, s07.ON)
+        self.assertEqual(on[0], ["essential_owner_unsettled"])
+        self.assertEqual((on[1], on[2]), (off[1], off[2]))
+        self.assertEqual(on[3], 0)
+
+    def test_held_essential_decision_never_commits(self):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, s07.UNRELATED)
+                held = agent._clarification_decision[0]
+                boundary = {
+                    "question": state.question_at(0), "prompt": state.question_at(0).spoken_text,
+                    "candidate": s07.UNRELATED, "expected_index": 0, "ask_delivered": True,
+                    "source_event_id": phone.plan_source_event_id("k1"),
+                    "exchange_id": held.exchange_id, "input_revision": held.revision,
+                    "clarification_decision": held,
+                    "answer_disposition": phone.PHONE_ANSWER_ANSWERED,
+                }
+                await agent._commit_after_reply(boundary)
+                await asyncio.sleep(.2)
+                return held, list(client.committed_keys), s07._categories(hooks)
+            finally:
+                await self.close(hooks)
+        held, keys, categories = self.run_virtual(scenario, s07.ON)
+        self.assertEqual(held.action, "essential_hold")
+        self.assertEqual(keys, [])
+        self.assertIn("essential_hold_commit_skipped", categories)
+
+    def test_commit_consumes_the_routed_decision_not_the_counter(self):
+        # The exhausted decision routed at the turn is the very object the
+        # commit consumed; the hold of the earlier exchange is never consumed.
+        _, on = self.case([s07.UNRELATED, s07.GARBLE])
+        self.assertEqual([d.action for d in on["consumed"]], ["essential_exhausted"])
+        self.assertIs(on["consumed"][0], on["decision"])
+        self.assertEqual(on["consumed"][0].question_key, "k1")
+        _, on = self.case([s07.UNRELATED, "Thirty days."])
+        self.assertEqual([(d.action, d.question_key) for d in on["consumed"]], [("advance", "k1")])
+
+    def test_counters_do_not_reset_on_later_finals(self):
+        # Hold, answer, then an unrelated reply to the next essential ask:
+        # the k1 spend stays, k2 gets its own single repair.
+        _, on = self.case([s07.UNRELATED, "Thirty days.", s07.GARBLE, s07.UNRELATED])
+        self.assertEqual(on["answer_reasks"], {"k1": 1, "k2": 1})
+        self.assertEqual(on["ledger"], (2, 2))
+        self.assertEqual(on["keys"], ["k1", "k2"])
+        self.assertEqual(on["outcomes"], ["asked_answered", "asked_unanswered"])
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

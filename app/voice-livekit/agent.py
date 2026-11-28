@@ -2931,6 +2931,19 @@ PHONE_REPEAT_PRESENCE_CONTROL = (
 #: before answering a repeat / presence check. Kept well under the inherited
 #: overlap wait: on timeout the key owed after that exchange is asked.
 PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC = 1.0
+#: M036 S07 (PHONE_ESSENTIAL_ANSWER_REPAIR only): one warm repair of a
+#: delivered compensation / notice ask whose reply was clearly unrelated.
+PHONE_ESSENTIAL_REPAIR_INSTRUCTION = (
+    "The candidate's reply did not answer this required question; it may "
+    "have been unrelated or the line may have garbled it. Say this, in these "
+    "words, and nothing else, then wait. Do not comment on or judge what they "
+    "said, do not guess or restate any figure, and do not add another "
+    "question:\n"
+)
+PHONE_ESSENTIAL_REPAIR_CONTROL = (
+    "Say the short line, ask only this required detail once, and wait. Do "
+    "not advance, do not close, and do not guess or restate any number."
+)
 
 _CUT_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 
@@ -6387,6 +6400,10 @@ async def _run_native_phone_screening(
     # final. (text, turn_started_at_ms). Defaulted to a no-op so a
     # direct-coordinator test harness stays valid.
     persist_candidate_text: "Callable[[str, int | None], None] | None" = None,
+    # M036 S07: the session's answered anchor (wall-clock ms) for the shared
+    # probe time admission. None (direct-coordinator tests): the coordinator
+    # start is used as the connected-time origin.
+    connected_anchor_ms: list[int | None] | None = None,
 ) -> phone.PhoneGateResult:
     """Run post-consent screening through LiveKit's native turn lifecycle.
 
@@ -6923,6 +6940,12 @@ async def _run_native_phone_screening(
     clarification_decision: list[Any] = [None]
     clarification_consumed: list[Any] = []
     repeat_counted_exchanges: set[int] = set()
+    # M036 S07: narrow essential-answer repair (dark; requires S06). Read once
+    # per call. The shared bot-initiated probe allowance (one per key, three
+    # per call, essential subset two) lives in one idempotent ledger.
+    essential_answer_repair = phone.phone_essential_answer_repair_enabled()
+    spontaneous_probe_ledger = phone.PhoneSpontaneousProbeLedger()
+    probe_clock: dict[str, Any] = {"started_mono": _monotonic(), "episode_mono": {}}
 
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
@@ -8899,6 +8922,163 @@ async def _run_native_phone_screening(
             )
         return True
 
+    def _author_essential_repair(turn_ctx: Any, question: Any, kind: str) -> None:
+        """M036 S07: the warm lead plus ONLY the authorized essential ask."""
+        line = phone.phone_essential_repair_line(kind, question.spoken_text)
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(
+            line, objective=question.spoken_text,
+            fallback_without_prefix=question.spoken_text,
+        )
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_ESSENTIAL_REPAIR_CONTROL,
+        )
+        if turn_ctx is not None:
+            add_turn_instruction(turn_ctx, PHONE_ESSENTIAL_REPAIR_INSTRUCTION + line)
+
+    def _probe_time_gate(key: str) -> str:
+        """M036 S07: shared time admission for a NEW bot-initiated probe.
+
+        Connected time comes from the session's answered anchor (wall ms; it
+        covers the consent leg); an unset anchor is unknown time and refuses.
+        Without a threaded anchor (direct coordinator) the coordinator start is
+        the origin. The key's episode starts at its first candidate final seen
+        here; the known session limit is SESSION_MAX_RESIDENCY_SEC.
+        """
+        connected: float | None = None
+        if connected_anchor_ms is not None:
+            anchor = connected_anchor_ms[0]
+            if isinstance(anchor, (int, float)) and not isinstance(anchor, bool):
+                connected = max(0.0, time.time() - float(anchor) / 1000.0)
+        else:
+            connected = max(0.0, _monotonic() - float(probe_clock["started_mono"]))
+        episode_start = probe_clock["episode_mono"].get(key)
+        episode = (
+            max(0.0, _monotonic() - float(episode_start))
+            if episode_start is not None else None
+        )
+        remaining = (
+            SESSION_MAX_RESIDENCY_SEC - connected if connected is not None else None
+        )
+        return phone.phone_spontaneous_probe_time_gate(
+            connected, episode_sec=episode, remaining_sec=remaining,
+        )
+
+    async def _essential_repair_turn(
+        turn_ctx: Any, text: str, message: Any, question: Any, *, delivered: bool,
+    ) -> bool:
+        """M036 S07: register the narrow essential predicate in the arbiter.
+
+        True: the repair line was authored (the hook returns before any gate
+        or pending.update; nothing commits). False: the inherited path runs;
+        when the predicate matched but the allowance is spent, the decision
+        left in `clarification_decision` is `essential_exhausted` and the
+        boundary records the reply honestly as unanswered (raw words kept).
+        Budgets: the existing answer re-ask (cap 2) under the combined per-key
+        cap (3), plus the shared ledger (one per key, three per call,
+        essential two per call), reserved once per logical exchange.
+        """
+        probe_clock["episode_mono"].setdefault(question.key, _monotonic())
+        kind = phone.phone_essential_repair_kind(question.text, text)
+        if kind is None or _repeat_presence_protected() is not None:
+            return False
+        exchange_id = exchange_state["id"]
+        prior = clarification_decision[0]
+        if exchange_state["revision"] > 1:
+            if not (
+                isinstance(prior, phone.PhoneClarificationDecision)
+                and prior.action == phone.PHONE_CLARIFY_ESSENTIAL_HOLD
+                and prior.exchange_id == exchange_id
+                and prior.question_key == question.key
+            ):
+                return False  # continuation ownership outranks the repair
+            # A further unrelated final while the held repair line is still
+            # pre-audio is the same logical turn: keep that line, no second
+            # count, no second ask, no commit (StopResponse).
+            _uncount_continuation_fragment()
+            _author_essential_repair(None, question, kind)
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_fragment_kept",
+            )
+            try:
+                await on_reply_expected(rearm_only=True)
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="coalesce_rearm_failed",
+                )
+            persist_candidate_text(
+                text, _turn_anchor_ms(message) if message is not None else None,
+            )
+            _stop_turn("split_final_coalesced")
+        if any(not task.done() for task in commit_tasks):
+            # The previous answer's commit is still in flight, so the cursor
+            # may still name the answered key: never repair a key that may not
+            # be the one the latest line asked. Abstain (baseline path).
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_owner_unsettled",
+            )
+            return False
+        if not delivered:
+            return False  # an unheard / drifted ask belongs to its own gates
+        time_gate = _probe_time_gate(question.key)
+        if time_gate != "admissible":
+            # Late in the call (or time unknown): no NEW probe; baseline path.
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_" + time_gate,
+            )
+            return False
+        seen = answer_reask_counts.get(question.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(question.key, 0)
+            + interrupted_reask_counts.get(question.key, 0)
+        )
+        action_id = "essential:%d:%s" % (exchange_id, question.key)
+        budget = (
+            seen < _answer_reask_cap() and holds < combined_reask_cap
+            and spontaneous_probe_ledger.check(action_id, question.key, essential=True)
+            == "admissible"
+        )
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange_state["revision"],
+            question_key=question.key, essential_kind=kind,
+            essential_budget_available=budget,
+            reask_index=seen + 1 if budget else seen,
+        )
+        clarification_decision[0] = decision
+        if decision.action != phone.PHONE_CLARIFY_ESSENTIAL_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_exhausted", turn_index=seen,
+            )
+            return False
+        spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
+        answer_reask_counts[question.key] = seen + 1
+        _author_essential_repair(turn_ctx, question, kind)
+        _log.info(
+            "unknown_event", error_type="phone_essential_repair",
+            error_category="essential_hold", turn_index=decision.reask_index,
+        )
+        return True
+
+    def _consume_essential_decision(boundary: dict[str, Any]) -> bool:
+        """M036 S07: a held essential repair never becomes an answer (defense
+        in depth: the hook never builds such a boundary)."""
+        decision = boundary.get("clarification_decision")
+        if (
+            isinstance(decision, phone.PhoneClarificationDecision)
+            and decision.action == phone.PHONE_CLARIFY_ESSENTIAL_HOLD
+        ):
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_hold_commit_skipped",
+            )
+            return False
+        return True
+
     async def on_native_turn(
         text: str, message: Any = None, turn_ctx: Any = None,
     ) -> None:
@@ -10725,6 +10905,26 @@ async def _run_native_phone_screening(
                     turn_index=drift_seen,
                 )
                 delivery_cap_exhausted = True
+        # M036 S07: a delivered compensation / notice ask answered with clearly
+        # unrelated content gets one warm repair before pending.update (dark).
+        if (
+            essential_answer_repair
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and guarded_decision is None and not identity_response
+            and s06_kind is None
+            and await _essential_repair_turn(
+                turn_ctx, text, message, question,
+                delivered=bool(
+                    (ask_covers_objective or coverage_hint is True)
+                    and prior_delivery_complete and not prior_interrupted
+                    and not overlap and not delivery_cap_exhausted
+                    and not interrupted_cap_forced_advance
+                ),
+            )
+        ):
+            return
         # ── ANSWER-GATE (owner directive, 2026-09-05) ─────────────────────────
         # The cursor may advance ONLY when the candidate ANSWERED the owed
         # question or explicitly DECLINED it. A merely-substantive non-answer (a
@@ -11663,6 +11863,8 @@ async def _run_native_phone_screening(
                 )
         if repeat_presence_repair and not _consume_clarification_decision(boundary):
             return
+        if essential_answer_repair and not _consume_essential_decision(boundary):
+            return  # M036 S07
         # F-Q3c: `ask_delivered` is now HONEST (derived from the coverage
         # signals), so it no longer doubles as the populated-boundary marker.
         # The skip guards only an UNPOPULATED boundary (no question captured) —
@@ -12615,6 +12817,9 @@ async def _run_native_phone_screening(
     setattr(agent, "_guard_delivered_keys", guard_delivered_keys)
     setattr(agent, "_clarification_decision", clarification_decision)
     setattr(agent, "_clarification_consumed", clarification_consumed)
+    setattr(agent, "_spontaneous_probe_ledger", spontaneous_probe_ledger)
+    setattr(agent, "_probe_clock", probe_clock)
+    setattr(agent, "_commit_tasks", commit_tasks)
     setattr(agent, "_ask_drift_reask_counts", ask_drift_reask_counts)
     setattr(agent, "_screening_anchor", screening_anchor)
     setattr(agent, "_qna_carry", qna_carry)
@@ -16862,6 +17067,7 @@ async def _run_phone_session(
                 before_terminal=_finish_recording,
                 persist_candidate_text=_persist_kept_candidate_text,
                 on_withdrawal=(stt_shadow.close_nowait if stt_shadow is not None else None),
+                connected_anchor_ms=answered_anchor,  # M036 S07
             )
 
         async def _post_consent_exception(exc: BaseException) -> None:
