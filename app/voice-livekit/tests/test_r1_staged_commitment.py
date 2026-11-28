@@ -19,8 +19,8 @@ from r1_commitment import (
     staged_conditions, staged_outcome, staged_outcome_line_id,
 )
 from r1_personas import PERSONAS, resolve_persona
-from r1_roleplay import RolePlayEngine
-from r1_staged_content import STAGED_CONFIRM_LINES, STAGED_OUTCOME_LINES
+from r1_roleplay import RolePlayEngine, TurnMode, normalize
+from r1_staged_content import STAGED_AFTER_OUTCOME, STAGED_CONFIRM_LINES, STAGED_OUTCOME_LINES
 
 FIXTURE = (Path(__file__).resolve().parents[2] / 'api' / 'src' / '__tests__' / 'fixtures'
            / 'r1-staged-outcome-masks.json')
@@ -617,7 +617,15 @@ class ReviewFixes(unittest.TestCase):
         c.say('Great, I will send it.')
         c.say('Anything else you want to know?')
         c.r = 590  # an unusually fast call: never an earned finish before R = 10:00
-        self.assertEqual(c.say('The batch starts on Monday.').line_id, 'ST-AFTER-OUTCOME')
+        # D4/S12: short of the floor she replies in her own words (a generated reply that
+        # cannot change the decision), never her closing line again; its authored fallback is
+        # an after-outcome line she has not just said.
+        plan = c.say('The batch starts on Monday.')
+        self.assertTrue(plan.line_id.startswith('ST-AFTER-OUTCOME'), plan.line_id)
+        self.assertEqual((plan.mode, plan.intent.kind), (TurnMode.INTENT, 'staged_free'))
+        self.assertFalse(plan.exit_roleplay)
+        self.assertEqual(plan.guard_ctx.commitment_cap, Level.WEAK)
+        self.assertNotEqual(normalize(plan.intent.fallback), normalize(STAGED_AFTER_OUTCOME))
         c.r = 610
         self.assertTrue(c.say('Okay.').exit_roleplay)
 
@@ -678,7 +686,7 @@ class FlagOff(unittest.TestCase):
     def test_content_identity_moves_only_the_staged_pin(self):
         from r1_content import content_identity
         self.assertEqual(content_identity(False).revision, 55)
-        self.assertEqual(content_identity(True).revision, 59)
+        self.assertEqual(content_identity(True).revision, 60)
 
 
 if __name__ == '__main__':

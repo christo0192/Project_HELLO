@@ -1734,6 +1734,17 @@ class GuardContext:
     staged_facts: tuple = ()
     staged_known_facts: tuple[str, ...] = ()
     staged_authorized_text: str = ''
+    # M037 S12: a generated staged reply. ``staged_voice`` turns on the staged voice rules
+    # (internal labels, a learner enrolment ask, a sentence heard in the repeat window);
+    # ``staged_lead`` is the short reaction before a verbatim hint (one short statement);
+    # ``staged_recent`` holds her recently heard sentences, normalised.
+    staged_voice: bool = False
+    staged_lead: bool = False
+    staged_recent: tuple[str, ...] = ()
+    # The reminder's own instruction prose, normalised, without the authored text it quotes
+    # and the facts she has told: a generated sentence sharing four words running with it is
+    # the note read aloud.
+    staged_control: str = ''
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -1951,6 +1962,8 @@ class GuardContext:
     def word_cap(self) -> int | None:
         if not self.is_learner:
             return None
+        if self.staged_lead:
+            return STAGED_LEAD_WORD_CAP
         return ACK_WORD_CAP if self.mode == "ack" else REPLY_WORD_CAP
 
 
@@ -2471,6 +2484,15 @@ def _iteration_three_misreads(sentence: str, ctx: GuardContext) -> list[Hit]:
     return hits
 
 
+def _staged_public_text(persona: RenderedPersona | None) -> str:
+    """M037 S12: her public background, as the staged prefix and discovery answer give it."""
+    if persona is None:
+        return ''
+    from r1_staged_content import STAGED_BACKGROUND, staged_background
+    spoken = staged_background(persona) if persona.id in STAGED_BACKGROUND else ''
+    return f'{spoken} {persona.profile}'
+
+
 def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     hits: list[Hit] = []
     if _LEARNER_META.search(sentence):
@@ -2482,10 +2504,15 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         hits.append(_hit(MISREAD, "reaction_leave_taking", sentence))
     persona = ctx.persona
     if ctx.stage_id is not None and ctx.staged_facts:
+        public = _staged_public_text(persona) if ctx.staged_voice else ''
         for fact in ctx.staged_facts:
             if fact.id in ctx.staged_known_facts:
                 continue
-            if any(re.search(pattern, sentence, re.I) for pattern in fact.markers):
+            # M037 S12: a marker that her public background itself contains ("a contract
+            # reporting analyst") is hers to say in her own words; it proves no hidden fact.
+            if any(re.search(pattern, sentence, re.I)
+                   and not (public and re.search(pattern, public, re.I))
+                   for pattern in fact.markers):
                 hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
     elif persona is not None:
         for topic in H_TOPICS:
@@ -2654,6 +2681,80 @@ def _card_answer_forms(
     return tuple(forms)
 
 
+# M037 S12: the staged voice rules, applied to a generated staged reply only (never to an
+# authored line and never with the staged flag off).
+STAGED_LEAD_WORD_CAP = 12
+STAGED_VOICE = "staged_voice"
+_STAGED_LABEL = re.compile(
+    r"\bST-[A-Z]|[\[\]{}<>]|\w_\w|\bhint\s*(?:\d|one|two|three|strength)\b|\bstrength\s*\d"
+    r"|\b(?:discovery|pricing|decision|objection|finish)\s+stage\b|\bstage\s+(?:\d|one|two|three"
+    r"|four|five)\b|\b(?:reply note|stage director|role-?play|my (?:brief|instructions?|script)"
+    r"|never read it out|what you have told the advisor|your private life|spoken sentences)\b",
+    re.I,
+)
+_STAGED_ENROL = re.compile(
+    r"\b(?:enrol\w*|enroll\w*|sign (?:me )?up|signing up|register\w*|registration|admission"
+    r"|payment link|pay (?:now|today|the (?:full )?(?:fee|amount)|upfront today)|book (?:my|a) "
+    r"(?:seat|place|spot)|reserve (?:my|a) (?:seat|place|spot)|count me in\b|sign me\b"
+    r"|let'?s do it|go ahead with (?:it|the course|the program\w*))",
+    re.I,
+)
+
+
+def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
+    """The staged voice rules for one generated sentence (see ``GuardContext.staged_voice``)."""
+    hits: list[Hit] = []
+    if _STAGED_LABEL.search(sentence):
+        hits.append(_hit(STAGED_VOICE, "label_leak", sentence))
+    if _STAGED_ENROL.search(sentence):
+        hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
+    if ctx.staged_lead and (is_question_like(sentence)
+                            or word_count(sentence) > STAGED_LEAD_WORD_CAP):
+        hits.append(_hit(STAGED_VOICE, "lead_shape", sentence))
+    key = normalize(sentence)
+    if ctx.stage_id in ('discovery', 'time', 'value') and _STAGED_MONEY.search(sentence):
+        # The price fence for her own words is wider than the candidate-side reader: a lump
+        # sum, her savings or a household expense is money talk before pricing too.
+        hits.append(_hit('staged_price_leak', 'pre_pricing_money', sentence))
+    # Words her public background shares with a hidden fact ("Python, R and statistics") are
+    # hers to say; the markers still catch the hidden part of such a sentence.
+    public = _shares_run(key, normalize(_staged_public_text(ctx.persona)), STAGED_FACT_RUN)
+    for fact in () if public else ctx.staged_facts:
+        if fact.id in ctx.staged_known_facts:
+            continue
+        # A hidden fact told in its authored words (four running), even without a marker.
+        if any(_shares_run(key, normalize(text), STAGED_FACT_RUN)
+               for text in (fact.full_text, *fact.hints)):
+            hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
+            break
+    if key and (key in ctx.staged_recent or any(
+            len(heard.split()) >= 4 and (heard in key or key in heard)
+            for heard in ctx.staged_recent)):
+        hits.append(_hit(STAGED_VOICE, "recent_repeat", sentence))
+    if ctx.staged_control and _shares_run(key, ctx.staged_control, STAGED_ECHO_RUN):
+        hits.append(_hit(STAGED_VOICE, "instruction_echo", sentence))
+    return hits
+
+
+STAGED_ECHO_RUN = 6
+STAGED_FACT_RUN = 4
+_STAGED_MONEY = re.compile(
+    r"\b(?:lump sum|one-?time (?:payment|expense|cost|decision)|savings|money|expenses?"
+    r"|household (?:budget|finances?)|finances?|monthly (?:amount|payments?|instal\w*)"
+    r"|(?:a|per|each) month)\b",
+    re.I,
+)
+
+
+def _shares_run(text: str, control: str, size: int) -> bool:
+    """``text`` and ``control`` (both normalised) share ``size`` consecutive words."""
+    words = text.split()
+    if len(words) < size:
+        return False
+    padded = f' {control} '
+    return any(f" {' '.join(words[i:i + size])} " in padded for i in range(len(words) - size + 1))
+
+
 def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
     """All hits for one sentence in ``ctx``. Pure; does not change any state."""
     staged_hits = []
@@ -2672,6 +2773,8 @@ def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
     # H-topic (time and funding both H3) never authorizes another fact.
     authorized = (ctx.stage_id is not None and ctx.staged_authorized_text
                   and normalize(sentence) in normalize(ctx.staged_authorized_text))
+    if ctx.is_learner and ctx.staged_voice and not authorized:
+        staged_hits += _staged_voice_hits(sentence, ctx)
     hits = staged_hits + [
         hit for hit in _shared_hits(folded, ctx)
         # An authored staged line that matches her own card is not an echoed instruction.

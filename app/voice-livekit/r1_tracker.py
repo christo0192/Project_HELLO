@@ -106,6 +106,12 @@ def _staged_span(value, text):
     return tuple(value)
 
 
+def _markers_hit(markers, text):
+    """Every marker group has a regex that hits ``text`` (as ``r1_scheduler.markers_match``)."""
+    return bool(markers) and all(
+        any(re.search(pattern, str(text or ''), re.I) for pattern in group) for group in markers)
+
+
 def _staged_question(text):
     return bool(re.search(
         r"\?|(?:^|[.!]\s*)"
@@ -163,7 +169,7 @@ _STAGED_FILLER = frozenset(
 
 
 def _staged_stem(word):
-    word = word.strip("'’")
+    word = word.strip("'\u2019")
     for suffix in ('ings', 'ing', 'ies', 'es', 's', 'ed'):
         if len(word) > len(suffix) + 3 and word.endswith(suffix):
             return word[:-len(suffix)]
@@ -534,15 +540,18 @@ class StagedFactTracker:
                 return f'ST-HINT-{fact}-{strength}', self.facts[fact].hints[strength - 1]
         return None
 
-    def record_spoken(self, intent_id, spoken_text, *, turn):
+    def record_spoken(self, intent_id, spoken_text, *, turn, markers=(), proven=False):
+        """Spend what was audible. ``markers`` (M037 S12) prove a full fact the model told in
+        her own words; a hint is only ever proven by its own authored words (a generated lead
+        before it is allowed: the hint is read from where its identifying text starts)."""
         if intent_id.startswith('ST-HINT-'):
             _, _, fact, strength = intent_id.split('-')
             strength = int(strength)
-            expected = self.facts[fact].hints[strength - 1]
-            identifying = self.facts[fact].hint_identifiers[strength - 1]
-            if (normalize(identifying) not in normalize(spoken_text)
-                    or not (normalize(expected).startswith(normalize(spoken_text))
-                            or normalize(expected) in normalize(spoken_text))):
+            expected = normalize(self.facts[fact].hints[strength - 1])
+            identifying = normalize(self.facts[fact].hint_identifiers[strength - 1])
+            heard = normalize(spoken_text)
+            at = heard.find(identifying)
+            if at < 0 or not (expected.startswith(heard[at:]) or expected in heard):
                 return False
             r = self.records[fact]
             if strength <= r['max_hint_strength']:
@@ -565,8 +574,11 @@ class StagedFactTracker:
         elif intent_id.startswith('ST-FACT-'):
             fact = intent_id[len('ST-FACT-'):]
             expected = self.facts[fact].full_text
-            if normalize(expected) not in normalize(spoken_text):
+            told = normalize(expected) in normalize(spoken_text)
+            if not told and not proven and not (markers and _markers_hit(markers, spoken_text)):
                 return
+            if not told:
+                expected = str(spoken_text)  # what she actually said is the audible rubric
             r = self.records[fact]
             if r['first_probe_turn'] is None:
                 r['discovery_source'] = 'volunteered'
