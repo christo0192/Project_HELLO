@@ -4,6 +4,8 @@
  "mask_token": "<MASK>",
  "cases": [
   {"id": "ST-ENROL", "text": "Yes, I'd like to enrol. Please send me the enrolment link and the next steps.", "staged": "<MASK> <MASK>", "worker": true},
+  {"id": "ST-ENROL@3", "text": "Yes, I'd like", "staged": "<MASK>", "worker": true},
+  {"id": "ST-ENROL@4", "text": "Yes, I'd like to", "staged": "<MASK>", "worker": true},
   {"id": "ST-ENROL-CONDITIONAL-PAYMENT", "text": "Yes, I'd like to enrol, provided the payment schedule fits the monthly budget we discussed. Please send me the enrolment link and that schedule.", "staged": "<MASK> <MASK>", "worker": true},
   {"id": "ST-ENROL-CONDITIONAL-PAYMENT@5", "text": "Yes, I'd like to enrol,", "staged": "<MASK>", "worker": true},
   {"id": "ST-ENROL-CONDITIONAL-PAYMENT@6", "text": "Yes, I'd like to enrol, provided", "staged": "<MASK>", "worker": true},
@@ -68,6 +70,9 @@
   {"id": "ST-ENROL-CONDITIONAL-OFFER-DETAILS@13", "text": "Yes, I'd like to enrol, provided the offer and remaining details are confirmed", "staged": "<MASK>", "worker": true},
   {"id": "ST-ENROL-CONDITIONAL-OFFER-DETAILS@14", "text": "Yes, I'd like to enrol, provided the offer and remaining details are confirmed in", "staged": "<MASK>", "worker": true},
   {"id": "ST-NO-ENGAGEMENT", "text": "I still don't see how this would work for my situation, so I'm not ready to enrol today.", "staged": "<MASK>", "worker": true},
+  {"id": "ST-NO-ENGAGEMENT@8", "text": "I still don't see how this would work", "staged": "<MASK>", "worker": true},
+  {"id": "ST-NO-ENGAGEMENT@9", "text": "I still don't see how this would work for", "staged": "<MASK>", "worker": true},
+  {"id": "ST-NO-ENGAGEMENT@10", "text": "I still don't see how this would work for my", "staged": "<MASK>", "worker": true},
   {"id": "ST-NO-ENGAGEMENT@11", "text": "I still don't see how this would work for my situation,", "staged": "<MASK>", "worker": true},
   {"id": "ST-NO-ENGAGEMENT@12", "text": "I still don't see how this would work for my situation, so", "staged": "<MASK>", "worker": true},
   {"id": "ST-NO-ENGAGEMENT@13", "text": "I still don't see how this would work for my situation, so I'm", "staged": "<MASK>", "worker": true},

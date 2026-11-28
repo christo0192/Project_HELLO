@@ -1532,16 +1532,21 @@ def staged_confirm_key(condition_id: str | None, condition_ids: tuple[str, ...])
 # STAGED_COMMITMENT_PATTERNS in app/api/src/lib/r1/transcript.ts (the shared fixture
 # app/api/src/__tests__/fixtures/r1-staged-outcome-masks.json pins both).  A cut from
 # "Yes, I'd like to enrol" onwards is still hidden: a missing map cannot expose it.
-STAGED_OUTCOME_PATTERNS = _compile(
+# S05 review: a line cut at "Yes, I'd like (to)" or "I still don't see how this would work..."
+# already tells the scorer the outcome, so those whole cut fragments are hidden too.
+_STAGED_STRONG = _compile(
     r"^yes,? i['\u2019]?d like to enrol+\b",
     r"^please send me the enrol+ment link\b",
+    r"^great,? i['\u2019]?ll look out for the\b",
+    r"^yes,? i['\u2019]?d like(?: to)?[.!?,]?$",
+)
+_STAGED_WEAK = _compile(
     r"^i still don['\u2019]?t see how this would work for my situation\b",
     r"^thanks for explaining it[.!]?$",
     r"^i['\u2019]?ll leave it there for now[.!]?$",
-    r"^great,? i['\u2019]?ll look out for the\b",
+    r"^i still don['\u2019]?t see how this would work(?: for(?: my)?)?[.!?,]?$",
 )
-_STAGED_STRONG = STAGED_OUTCOME_PATTERNS[:2] + STAGED_OUTCOME_PATTERNS[5:]
-_STAGED_WEAK = STAGED_OUTCOME_PATTERNS[2:5]
+STAGED_OUTCOME_PATTERNS = _STAGED_STRONG + _STAGED_WEAK
 
 
 def _staged_sentences(text: object) -> list[str]:

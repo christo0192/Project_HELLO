@@ -1855,7 +1855,7 @@ class RolePlayEngine:
                 outcome=None, reason=None, condition_ids=[], condition_id=None, line_id=None,
                 ask_turn=None, spoken_turn=None, decided_turn=None, call_ask_turn=None,
                 rescue_turn=None, rescue_fact=None, rescue_responses=0, next_step_turn=None,
-                confirm_turn=None, cut_turn=None, red_flags=[], history=[])
+                confirm_turn=None, after_turn=None, cut_turn=None, red_flags=[], history=[])
             self._staged_proposals: dict[int, dict] = {}
         self.keep_excerpts = keep_excerpts
         self.candidate_first_name = candidate_first_name
@@ -3800,6 +3800,11 @@ class RolePlayEngine:
         if candidate_seconds is not None:
             self._longest_turn_sec = max(self._longest_turn_sec, candidate_seconds)
         ask = detect_ask(text)
+        if ask is not None and ask.kind is AskKind.ENROL and not enrol_ask_voiced(text):
+            # S05 review: the voiced-ask protection (D5-HF-UNEARNED1) holds in staged calls
+            # too, latched rather than flag-read: "it's worth moving soon to lock in a place"
+            # is urgency, never her enrolment ask; a call proposal in the same turn stands.
+            ask = ask_acts(text).get(AskKind.CALL)
         director = self.director
         director.tick(r_sec, turn=self.turn)
         facts = self.staged_facts
@@ -3839,6 +3844,9 @@ class RolePlayEngine:
         self._staged_observe_enrolment(text, r_sec, ask=ask, offers=read.offers,
                                        substantive=substantive)
         closing = self._negotiate_staged(r_sec)
+        if closing is not None and closing[0] == 'EXIT':
+            self.exit_requested = True
+            return self._plan(TurnMode.EXIT, ['staged_outcome_settled'])
         if closing is not None:
             return self._staged_turn_plan(*closing, move=None, probe_family=None)
         intent = director.next_intent(r_sec, turn=self.turn)
@@ -3943,9 +3951,11 @@ class RolePlayEngine:
         from r1_commitment import StagedDecision
         return StagedDecision('final', outcome).level
 
+    # Explicit retractions only. "You don't need to decide today" is reassurance after an ask,
+    # not a withdrawal of it (S05 review): the ask stays valid until it is taken back.
     _STAGED_WITHDRAW = re.compile(
-        r"\b(?:no need to (?:enrol+|sign up|decide)|(?:you )?don'?t (?:have|need) to "
-        r"(?:enrol+|sign up|decide)(?: (?:now|today|yet))?|forget (?:about )?(?:the )?"
+        r"\b(?:no need to (?:enrol+|sign up)|(?:you )?don'?t (?:have|need) to "
+        r"(?:enrol+|sign up)(?: (?:now|today|yet))?|forget (?:about )?(?:the )?"
         r"(?:enrol+ment|link|sign-?up)|never ?mind (?:the )?(?:enrol+ment|link|sign-?up)"
         r"|let'?s not (?:enrol+|sign you up)|i'?ll hold off on (?:the )?(?:enrol+ment|link))\b",
         re.I)
@@ -4061,6 +4071,12 @@ class RolePlayEngine:
             key = staged_confirm_key(s['condition_id'], tuple(s['condition_ids']))
             return 'ST-CONFIRM', STAGED_CONFIRM_LINES[key].format(decision_maker=dm)
         if current is not None:
+            # S05 review: once her closing line was heard and the advisor answered it, the
+            # settled call ends (never the same line again until the cap), but not before the
+            # administration floor and never ahead of an upgrade decided above.
+            if (s['after_turn'] is not None and self.turn > s['after_turn']
+                    and r_sec >= FIDELITY_MIN_R_SEC):
+                return 'EXIT', ''
             return 'ST-AFTER-OUTCOME', STAGED_AFTER_OUTCOME
         return None
 
@@ -4113,7 +4129,7 @@ class RolePlayEngine:
                          condition_ids=list(proposal['condition_ids']),
                          condition_id=proposal['condition_id'], line_id=line_id,
                          ask_turn=proposal['ask_turn'], spoken_turn=plan.turn,
-                         decided_turn=plan.turn, cut_turn=None)
+                         decided_turn=plan.turn, cut_turn=None, after_turn=None)
                 if len(s['history']) < 8:
                     s['history'].append(dict(outcome=proposal['outcome'], turn=plan.turn,
                                              previous=previous))
@@ -4136,6 +4152,8 @@ class RolePlayEngine:
             s.update(rescue_turn=plan.turn, rescue_fact=fact, rescue_responses=0)
         elif line_id == 'ST-CONFIRM' and complete:
             s['confirm_turn'] = plan.turn
+        elif line_id == 'ST-AFTER-OUTCOME' and complete:
+            s['after_turn'] = plan.turn
         elif line_id in ('ST-FINISH', 'ST-TIME-CUE') and complete and self._staged_close_ready():
             s['next_step_turn'] = plan.turn
 

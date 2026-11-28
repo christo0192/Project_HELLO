@@ -134,6 +134,9 @@ const STAGED_COMMITMENT_PATTERNS: readonly RegExp[] = [
   /^thanks for explaining it[.!]?$/i,
   /^i['’]?ll leave it there for now[.!]?$/i,
   /^great,? i['’]?ll look out for the\b/i,
+  // S05 review: whole cut fragments that already tell the scorer the outcome.
+  /^yes,? i['’]?d like(?: to)?[.!?,]?$/i,
+  /^i still don['’]?t see how this would work(?: for(?: my)?)?[.!?,]?$/i,
 ];
 
 const SENTENCE_BOUNDARY = /(?<=[.!?])\s+/;

@@ -552,6 +552,81 @@ class Masks(unittest.TestCase):
         self.assertFalse(is_commitment_line(STAGED_CONFIRM_LINES['none'], dm))
 
 
+class ReviewFixes(unittest.TestCase):
+    """S05 review: settled calls end, genuine asks only, reassurance is no retraction, cut masks."""
+
+    def ready(self, answers=ALL):
+        c = Call()
+        c.discovery()
+        c.objections(answers)
+        c.decision(answers)
+        return c
+
+    def test_settled_outcome_ends_the_roleplay_instead_of_repeating_a_line(self):
+        c = self.ready()
+        c.say(ASK)
+        self.assertEqual(c.say('Great, I will send it.').line_id, 'ST-CONFIRM')
+        self.assertEqual(c.say('Anything else you want to know?').line_id, 'ST-AFTER-OUTCOME')
+        plan = c.say('The batch starts on Monday.')
+        self.assertTrue(plan.exit_roleplay, plan.line_id)
+        self.assertTrue(c.e.exit_requested)
+        self.assertEqual(c.final()['outcome'], 'enrolled')
+
+    def test_settled_outcome_waits_for_the_administration_floor(self):
+        c = self.ready()
+        c.say(ASK)
+        c.say('Great, I will send it.')
+        c.say('Anything else you want to know?')
+        c.r = 590  # an unusually fast call: never an earned finish before R = 10:00
+        self.assertEqual(c.say('The batch starts on Monday.').line_id, 'ST-AFTER-OUTCOME')
+        c.r = 610
+        self.assertTrue(c.say('Okay.').exit_roleplay)
+
+    def test_a_late_ask_after_a_settled_no_still_upgrades_instead_of_ending(self):
+        c = self.ready()
+        while c.outcome is None and c.r < 1490:
+            c.say(GENERIC)
+        self.assertEqual(c.outcome, 'not_enrolled')
+        c.r = min(c.r, 1480)
+        self.assertEqual(c.say('Okay.').line_id, 'ST-AFTER-OUTCOME')
+        plan = c.say(ASK)
+        self.assertFalse(plan.exit_roleplay)
+        self.assertEqual(plan.line_id, 'ST-ENROL')
+
+    def test_an_unvoiced_urgency_remark_is_not_an_enrolment_ask(self):
+        urgency = "It's worth moving soon to lock in your place in the batch."
+        c = self.ready()
+        plan = c.say(urgency)
+        self.assertIsNone(c.e.director.pending_enrol_ask_turn)
+        self.assertFalse(plan.line_id.startswith('ST-ENROL'), plan.line_id)
+        self.assertEqual(c.say(ASK).line_id, 'ST-ENROL')
+        c = Call()
+        c.say(urgency)
+        self.assertIsNone(c.e.director.pending_enrol_ask_turn)
+
+    def test_reassurance_after_an_ask_is_not_a_retraction(self):
+        c = Call()
+        c.say(ASK)
+        for text in ("Take your time, you don't need to decide today, but the link is ready.",
+                     'No pressure, you do not have to decide yet.'):
+            c.say(text)
+            self.assertEqual(c.e.director.pending_enrol_ask_turn, 1, text)
+        c.say('Actually, forget the link for now.')
+        self.assertIsNone(c.e.director.pending_enrol_ask_turn)
+
+    def test_cut_yes_and_no_openings_are_masked_in_staged_sessions_only(self):
+        dm = 'husband'
+        for text in ("Yes, I'd like", "Yes, I'd like to", "I still don't see how this would work",
+                     "I still don't see how this would work for my"):
+            self.assertEqual(mask_staged_outcome_lines(text), MASK_PLACEHOLDER, text)
+            self.assertTrue(is_commitment_line(text, dm, staged=True), text)
+            self.assertEqual(mask_for_scorer(text, dm), text)  # legacy unchanged
+        self.assertEqual(classify_learner_commitment("Yes, I'd like to", staged=True), Level.STRONG)
+        for text in ("Yes, I'd like to understand the schedule first.",
+                     "I still don't know how many hours I need."):
+            self.assertEqual(mask_staged_outcome_lines(text), text)
+
+
 class FlagOff(unittest.TestCase):
     def test_flag_off_engine_has_no_staged_enrolment(self):
         for flag in (None, '0', 'off'):
