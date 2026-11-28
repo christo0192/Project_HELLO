@@ -72,6 +72,7 @@ import sys
 import time
 import unicodedata
 import wave
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Sequence, TextIO
 
@@ -177,7 +178,7 @@ def read_wav(path: Path) -> tuple[bytes, int]:
             rate, frames = handle.getframerate(), handle.getnframes()
             compression = handle.getcomptype()
             data = handle.readframes(frames)
-    except (wave.Error, EOFError, OSError) as exc:
+    except (wave.Error, EOFError, OSError, RuntimeError) as exc:
         raise UsageError(f"{path.name}: not a readable WAV ({type(exc).__name__})") from None
     if width != 2 or compression != "NONE":
         raise UsageError(f"{path.name}: must be 16-bit PCM (got {width * 8}-bit {compression})")
@@ -767,9 +768,19 @@ def main(
     if args.phone:
         for index, clip in enumerate(clips, start=1):
             clip["name"] = f"clip-{index:04d}"
-    padding = LEAD_SECONDS + TAIL_SECONDS if args.transport != "rest" else 0.0
-    per_model = sum(clip["seconds"] + padding for clip in clips)
-    total = per_model * len(models)
+    if args.transport == "stream":
+        # Count exactly what the feeder sends, including the last padded frame.
+        # Keep sample/rate fractions exact until all clips and arms are summed.
+        framed_duration = sum(
+            (Fraction(sum(len(chunk) for chunk in frames(clip["pcm"], clip["rate"])),
+                      2 * clip["rate"]) for clip in clips), Fraction()
+        )
+        per_model = float(framed_duration)
+        total = float(framed_duration * len(models))
+    else:
+        padding = LEAD_SECONDS + TAIL_SECONDS if args.transport != "rest" else 0.0
+        per_model = sum(clip["seconds"] + padding for clip in clips)
+        total = per_model * len(models)
     print(
         f"budget: {per_model:.1f} s of audio x {len(models)} model(s) = {total:.1f} s "
         f"(limit {args.max_audio_seconds:.1f} s, transport {args.transport})",

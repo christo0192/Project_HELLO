@@ -12,8 +12,10 @@ import importlib.util
 import io
 import json
 import logging
+import math
 import os
 import re
+import struct
 import sys
 import tempfile
 import types
@@ -52,6 +54,17 @@ def fold_speech():
     import r1_session
 
     return r1_session.fold_speech
+
+
+def write_wav_with_junk(path: Path, *, oversized: bool) -> Path:
+    """Synthetic unknown RIFF chunk, optionally claiming bytes outside its container."""
+    original = write_wav(path, seconds=0.01).read_bytes()
+    payload = b"private-payload"
+    chunk = (b"JUNK" + struct.pack("<I", 0x7fffffff if oversized else len(payload))
+             + payload + b"\0" * (len(payload) % 2))
+    body = original[8:12] + chunk + original[12:]
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    return path
 
 
 class TestAudio(unittest.TestCase):
@@ -106,6 +119,13 @@ class TestAudio(unittest.TestCase):
         chunks = list(ab.frames(b"\x00\x00" * 1600, 16000, frame_ms=100))
         self.assertEqual(len(chunks[0]), 3200)
         self.assertEqual(len(chunks), 5 + 1 + 25)
+
+    def test_unknown_riff_chunk_is_skipped_but_oversized_chunk_is_usage_error(self):
+        valid = write_wav_with_junk(self.dir / "valid-junk.wav", oversized=False)
+        self.assertEqual(ab.read_wav(valid), ((1000).to_bytes(2, "little") * 160, 16000))
+        invalid = write_wav_with_junk(self.dir / "invalid-junk.wav", oversized=True)
+        with self.assertRaisesRegex(ab.UsageError, r"not a readable WAV \(RuntimeError\)"):
+            ab.read_wav(invalid)
 
 
 class TestScoring(unittest.TestCase):
@@ -309,6 +329,15 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(code, 0)  # one model: 5 s fits
         self.assertEqual(len(transport.calls), 1)
 
+    def test_ordinary_stream_budget_includes_last_frame_padding(self):
+        write_wav(self.clip, rate=16000, seconds=1 / 16000)
+        for limit, expected in ((6, ab.EXIT_USAGE), (6.02, ab.EXIT_OK)):
+            with self.subTest(limit=limit):
+                transport = FakeTransport(self.answers)
+                code, _, error = self.run_tool("--max-audio-seconds", str(limit), transport=transport)
+                self.assertEqual(code, expected, error)
+                self.assertEqual(len(transport.calls), 0 if expected == ab.EXIT_USAGE else 2)
+
     def test_a_missing_key_or_bad_input_exits_2(self) -> None:
         os.environ.pop("SARVAM_API_KEY")
         transport = FakeTransport(self.answers)
@@ -459,6 +488,49 @@ class TestPhoneRehearsal(unittest.TestCase):
                 with self.subTest(args=args):
                     code, _, _ = self.run_phone(*args, transports={})
                     self.assertEqual(code, ab.EXIT_USAGE)
+
+    def test_budget_matches_framed_samples_at_and_around_boundary(self):
+        for rate, samples in ((16000, 1), (16000, 160), (16000, 161), (22050, 1)):
+            write_wav(self.clip, rate=rate, seconds=samples / rate)
+            pcm, _ = ab.read_wav(self.clip)
+            framed_bytes = sum(len(chunk) for chunk in ab.frames(pcm, rate))
+            total = framed_bytes * len(ab.PHONE_ARMS) / (2 * rate)
+            limits = [(math.nextafter(total, 0), ab.EXIT_USAGE),
+                      (total, ab.EXIT_OK), (math.nextafter(total, math.inf), ab.EXIT_OK)]
+            if rate == 16000 and samples == 1:
+                self.assertEqual(total, 9.03)
+                limits.insert(0, (9, ab.EXIT_USAGE))
+            for limit, expected in limits:
+                with self.subTest(rate=rate, samples=samples, limit=limit):
+                    calls = []
+
+                    async def transport(arm, audio, audio_rate, **kwargs):
+                        calls.append((arm, sum(len(chunk) for chunk in ab.frames(audio, audio_rate))))
+                        return {"finals": ["yes"], "final_latency_s": 0.1}
+
+                    code, _, error = self.run_phone("--max-audio-seconds", str(limit),
+                                                    transports={"phone-stream": transport})
+                    self.assertEqual(code, expected, error)
+                    if expected == ab.EXIT_USAGE:
+                        self.assertEqual(calls, [])
+                        self.assertIn("over the audio budget", error)
+                    else:
+                        self.assertEqual(calls, [(arm, framed_bytes) for arm in ab.PHONE_ARMS])
+                        self.assertLessEqual(sum(size for _, size in calls) / (2 * rate), limit)
+
+    def test_oversized_riff_chunk_returns_sanitized_input_error_before_provider(self):
+        write_wav_with_junk(self.clip, oversized=True)
+        transport = FakeTransport(lambda *_: {"finals": ["yes"]})
+        report = self.directory / "phone.json"
+        code, output, error = self.run_phone("--json", str(report),
+                                            transports={"phone-stream": transport})
+        self.assertEqual(code, ab.EXIT_USAGE)
+        self.assertEqual(transport.calls, [])
+        self.assertFalse(report.exists())
+        self.assertEqual(output, "")
+        self.assertEqual(error, "error: invalid phone laboratory input\n")
+        for private in (str(self.directory), self.clip.name, "private-payload", KEY, "RuntimeError"):
+            self.assertNotIn(private, output + error)
 
     def test_phone_input_and_output_failures_do_not_disclose_paths_or_payloads(self):
         transport = FakeTransport(lambda *_: {"finals": ["yes"], "final_latency_s": 0.1})

@@ -143,3 +143,47 @@ quality/secret-scan/evidence CI, stacked S12/S11 integration and the authorized
 roughly-200-clip three-arm human-labelled rehearsal remain required. No local
 result proves zero false grants/material errors, provider-side empty-final
 rate, or the production p50/p90 latency gate. Keep the complete bundle dark.
+
+## Review-fix verification (2026-11-28)
+
+The supplied `s03-review.last.md` identified two further minor rehearsal-tool
+findings. Both were verified and fixed; neither was rejected:
+
+- Audio budget: stream preflight now sums the actual framed PCM sample counts,
+  including lead/tail silence and the final padded frame, across all arms.
+  Exact fractions are summed before conversion for the budget comparison.
+  Regression tests cover one sample (9.030 seconds across the phone arms),
+  whole/partial frames, 22050 Hz, and limits immediately below, at and above
+  the transmitted duration. Ordinary stream mode has a boundary control too.
+- Malformed RIFF: `read_wav` converts the parser's `RuntimeError` for an oversized
+  unknown chunk to `UsageError`. Synthetic oversized-JUNK coverage checks both
+  direct parsing and the fixed phone input-error category, with no provider
+  calls, report file, identifying path or payload. A valid JUNK chunk still reads.
+
+The four new test methods reproduced five failing subtests and two uncaught
+errors against the unfixed implementation. After the fixes, the following
+commands passed from `app/voice-livekit` (small groups, no full discovery):
+
+| Interpreter / command | Result |
+| --- | --- |
+| `C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_saaras_v4 tests.test_m036_phone_stt_wiring -v` | 28 passed |
+| `C:\tmp\m017-py\Scripts\python.exe ..\..\tmp\run_unittest.py tests.test_r1_stt_ab -q` | 33 passed, zero skips |
+| `C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_phone_disclosure_pinned tests.test_phone_gate_turn_barrier -v` | 101 passed |
+| `PHONE_SAARAS_V4_SDK_REQUIRED=1`, then `C:\tmp\r1v\Scripts\python.exe -m unittest tests.test_m036_saaras_v4_sdk -v` | 8 passed, zero skips |
+
+The rehearsal command uses the existing ignored local runner described above
+for Windows temp-directory ACLs. Node 22.11.0 direct environment/worker validators
+passed. Their direct fixture suites failed under the sandbox's child-process
+stdio restriction, then passed using `node --require ./tmp/node-file-stdio.cjs`
+with `scripts/check-env-contract.test.mjs` (three negative fixtures) and
+`scripts/validate-voice-worker-apps.test.mjs` (92 negative cases plus the region,
+agreement and orchestration controls). These runners are local only.
+`node scripts/quality-workflow.test.mjs` passed nine checks and
+`node scripts/ci-voice-test-scope.test.mjs` passed 16 checks.
+`python scripts/docker_import_closure.py app/voice-livekit`, compilation and
+`git diff --check` passed. No second adversarial review was scheduled.
+
+These changes remain uncommitted for the orchestrator. Linux CI, container/hosting
+checks, complete-bundle integration and the authorized roughly-200-clip labelled
+provider rehearsal remain outstanding. No provider/database calls, candidate-data
+edits, Legal wording changes, pushes, PRs, merges or deployments were performed.
