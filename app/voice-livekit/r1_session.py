@@ -1219,9 +1219,29 @@ def bare_yes_settle_seconds() -> float:
     return _env_seconds(os.getenv("R1_BARE_YES_SETTLE_SEC"), BARE_YES_SETTLE_SECONDS, 0.0, 3.0)
 
 
-def residency_seconds() -> float:
-    """Return the configured cap, never exceeding the plan's 36-minute residency."""
+def residency_seconds(staged: bool = False) -> float:
+    """Return the configured cap, never exceeding the plan's 36-minute residency.
+
+    ``staged`` (M037 S09) is the staged role-play's own default and clamp, 2460 s (41 minutes:
+    120 s no-show + 2220 s forced close + 15 s close + 90 s rejoin).  The legacy call is unchanged:
+    a configured 2460 still reads 2160 there.
+    """
+    if staged:
+        return bounded_seconds("R1_SESSION_MAX_RESIDENCY_SEC", 2460.0, 60.0, 2460.0)
     return bounded_seconds("R1_SESSION_MAX_RESIDENCY_SEC", 2160.0, 60.0, 2160.0)
+
+
+def staged_start_check() -> None:
+    """Refuse a staged session before it speaks unless the worker can hold it to its end (S09).
+
+    The configured residency must reach the staged profile's 2460 s: a worker deployed with the
+    legacy 2160 s would cut a 25-minute role-play short, so it refuses with a retryable
+    configuration error instead of starting.  (The API's readiness, hold 85 and the 35-minute
+    notice, is checked before it hands the worker ``roleplay_mode: "staged_v1"``.)
+    """
+    from r1_stages import STAGED_TIMING
+    if residency_seconds(staged=True) < STAGED_TIMING.residency_sec:
+        raise R1ContextError("r1_staged_residency_short")
 
 
 def rejoin_grace_seconds() -> float:
@@ -4653,7 +4673,7 @@ class R1Interview:
             return
         loop = asyncio.get_running_loop()
         self._residency_handle = loop.call_at(
-            loop.time() + max(0.0, (self._timing_profile.residency_sec if self._staged_roleplay
+            loop.time() + max(0.0, (residency_seconds(staged=True) if self._staged_roleplay
                                   else residency_seconds()) - self.machine.session_elapsed),
             self._on_residency_deadline,
         )
@@ -11884,10 +11904,11 @@ class R1Interview:
             await asyncio.sleep(0.05)
 
     async def _persist_staged_mode(self) -> None:
-        """Acknowledged startup seam for staged harnesses; never a reply-path write.
+        """Acknowledged startup marker of a staged session; never a reply-path write.
 
-        Admission remains closed in S02. The readiness slice will enable this
-        seam before opening only after capacity, consent and timing are ready.
+        ``run`` awaits it (S09) after ``staged_start_check`` and before anything is spoken, so
+        the session's persisted mode exists even if the final snapshot is lost; the API selects
+        the staged orphan bound by it.  A failure or a 10 s timeout is a configuration error.
         """
         validate_roleplay_mode(self.context, staged=self._staged_roleplay)
         if not self._staged_roleplay:
@@ -11907,9 +11928,11 @@ class R1Interview:
         try:
             try:
                 validate_roleplay_mode(self.context, staged=self._staged_roleplay)
-                # S02 provides contracts, not a candidate-ready staged interview.
                 if self._staged_roleplay:
-                    raise R1ContextError("r1_staged_not_ready")
+                    # S09 readiness: a worker that can hold the whole staged session, then the
+                    # acknowledged mode marker, both before anything is spoken.
+                    staged_start_check()
+                    await self._persist_staged_mode()
             except R1ContextError:
                 outcome = await self._finish("configuration_failed", system=True)
                 return outcome

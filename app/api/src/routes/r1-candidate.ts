@@ -130,7 +130,8 @@ import { browserOrchestrationGate, type BrowserWorkerGate } from '../lib/browser
 import { env } from '../lib/env.js';
 import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.js';
 import { BROWSER_FLY_APP } from '../lib/worker-orchestration-runtime.js';
-import { getR1Config } from '../lib/r1/config.js';
+import { getR1Config, r1StagedRoleplayEnabled } from '../lib/r1/config.js';
+import { readR1StagedReadiness } from '../lib/r1/staged-readiness.js';
 import {
   generateNonce,
   hashNonce,
@@ -220,6 +221,12 @@ export const PREFLIGHT_POLICY = {
  */
 export const BUSY_RETRY_AFTER_SEC = 30 * 60;
 /**
+ * The same single-slot busy answer for the staged role-play (M037 S09): the interview is about 35
+ * minutes (a 25-minute role-play), so the candidate is told about 35. Only while
+ * R1_STAGED_ROLEPLAY_ENABLED is on; off, the answer is exactly BUSY_RETRY_AFTER_SEC.
+ */
+export const STAGED_BUSY_RETRY_AFTER_SEC = 35 * 60;
+/**
  * The busy answer once admission runs several live R1 sessions at once (0131,
  * `max_concurrent_sessions` above 1 on the self-hosted target): one of many slots frees far
  * sooner than one interview's length, so the candidate is told about 5 minutes.
@@ -268,6 +275,20 @@ export const R1_FORMAT = {
   microphone_required: true,
   interviewer: 'ai',
   includes_role_play: true,
+} as const;
+
+/**
+ * The staged role-play's format (M037 S09): the interview is about 35 minutes, the role-play up to
+ * 25 (owner 2026-11-28: "25 min role play or more is fine."). Answered only while
+ * R1_STAGED_ROLEPLAY_ENABLED is on AND the database is ready (lib/r1/staged-readiness.ts); the two
+ * extra fields are optional for the page, which falls back to `duration_minutes`. Off, the status
+ * carries R1_FORMAT exactly (no new keys).
+ */
+export const R1_STAGED_FORMAT = {
+  ...R1_FORMAT,
+  duration_minutes: 35,
+  roleplay_minutes: 25,
+  roleplay_mode: 'staged_v1',
 } as const;
 
 /** `r1_admit_attempt` refusals, mapped to the stable codes the page switches on. */
@@ -560,6 +581,21 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     return false;
   }
 
+  /**
+   * The staged role-play's start fence (M037 S09), before any admission: with
+   * R1_STAGED_ROLEPLAY_ENABLED on, a NEW attempt starts only once the database is ready for it
+   * (lib/r1/staged-readiness.ts). Not ready is admission's own `paused` answer (409 r1_paused); an
+   * unreadable answer is 503. A rejoin of a live attempt and the flag-off path never ask.
+   */
+  async function stagedReadyOr409(res: Response): Promise<boolean> {
+    if (!r1StagedRoleplayEnabled()) return true;
+    const staged = await readR1StagedReadiness(db);
+    if (staged.ready) return true;
+    if (staged.reason === 'unreadable') refuse(res, 503, 'service_unavailable');
+    else refuse(res, ADMISSION_REFUSALS.paused!.status, ADMISSION_REFUSALS.paused!.error);
+    return false;
+  }
+
   async function roundFor(req: Request, res: Response): Promise<RoundRow | null> {
     const found = await loadRoundByLink(db, (req.body as { token: string }).token);
     if (!found.ok) {
@@ -704,9 +740,13 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
       return;
     }
     const config = getR1Config();
+    // The staged role-play (M037 S09): with its flag on, the interview is open only once the
+    // database is ready for it (hold 85, the 35-minute notice in force); until then it reads as
+    // paused, and the format stays the one the notice in force describes. Off: no read at all.
+    const staged = r1StagedRoleplayEnabled() ? await readR1StagedReadiness(db) : null;
     const availability = !config.enabled || !settings.value?.enabled
       ? 'disabled'
-      : settings.value.paused ? 'paused' : 'open';
+      : settings.value.paused || (staged !== null && !staged.ready) ? 'paused' : 'open';
     const attemptsRemaining = Math.max(0, round.attempts_allowed - round.attempts_counted);
     const startsRemaining = Math.max(0, STARTS_PER_LINK - round.starts_used);
     const hasLive = live.value !== null;
@@ -726,7 +766,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
         && consent.value.state === 'granted'
         && !hasLive,
       role_title: roleTitle,
-      format: R1_FORMAT,
+      format: staged?.ready ? R1_STAGED_FORMAT : R1_FORMAT,
       // Whom the page is talking to: it words the closing screens for the project team
       // (staff dry run) or the hiring team (candidate). Anything but the staff notice
       // reads `candidate`, the stricter wording.
@@ -1247,6 +1287,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
 
     if (!(await maintenanceClear(res))) return;
     if (!(await laneForNewWork(res))) return;
+    if (!(await stagedReadyOr409(res))) return;
     // Admission spends one of the link's three starts and moves 65 minutes into
     // the month's used capacity for good, and the orphan `created` session it
     // makes holds an R1 slot (with the default limit of one, all of R1) until it lapses. The exchange refuses the same way
@@ -1281,7 +1322,9 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
         // the candidate's own live session, not a full pool, and says so.
         const ownLive = admitted.data.status === 'round_live';
         const slots = ownLive || (await admitsSeveralLive());
-        const retryAfter = slots ? BUSY_SLOTS_RETRY_AFTER_SEC : BUSY_RETRY_AFTER_SEC;
+        const retryAfter = slots
+          ? BUSY_SLOTS_RETRY_AFTER_SEC
+          : r1StagedRoleplayEnabled() ? STAGED_BUSY_RETRY_AFTER_SEC : BUSY_RETRY_AFTER_SEC;
         res.setHeader('Retry-After', String(retryAfter));
         const reason = ownLive ? R1_BUSY_OWN_SESSION_LIVE : slots ? R1_BUSY_SLOTS_FULL : null;
         refuse(res, refusal.status, refusal.error, {
@@ -1804,6 +1847,11 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     const live = await meetLiveSession(round);
     if (live) return meetContinue(res, binding, live);
 
+    // M037 S09: a fresh Meet admission waits for the staged readiness exactly like the browser's.
+    if (!(await stagedReadyOr409(res))) {
+      log.error('unknown_event', { error_category: 'r1_meet_admission_refused', error_type: 'staged_not_ready' });
+      return null;
+    }
     const { status, sessionId, attemptNumber } = await meetAdmit(round);
     if (status === 'ok') {
       const bound = await meetBind(res, binding.bookingId, sessionId);
