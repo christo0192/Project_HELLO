@@ -1,0 +1,684 @@
+"""M036 S02: bounded, speech-aware first-audio recovery for the phone lane.
+
+Behind ``PHONE_WATCHDOG_SPEECH_PAUSE`` and the M036 master ``PHONE_M036_BUNDLE``
+(both default OFF; master OFF always wins). When OFF, nothing here changes what
+the candidate hears: the coordinator keeps its inherited watchdog path.
+
+When ON, the existing 4.0 s first-audio watchdog still decides WHEN a reply has
+stalled. What happens next is owned by one recovery episode:
+
+* The exact stale handle is force-cancelled once and its drain is awaited for
+  at most 1.0 s. A drain timeout is not proof the handle stopped: the episode
+  keeps observing the SDK completion and never speaks over it.
+* The fallback waits for REAL quiet: 1.5 s after the latest confirmed
+  end-of-speech. There is no "speak regardless" ceiling over a monologue. When
+  fresh speech arrived after the watchdog fired, the episode holds until 4.0 s
+  after that speech ended so the new turn (which supersedes this episode) can
+  take over first.
+* While the candidate's turn hook is running (a new turn is being processed
+  but its reply generation has not been armed yet) the episode holds silently:
+  the new turn owns the next action. The hold ends when that turn's arm
+  supersedes or adopts the episode, when the hook ends without a reply (the
+  episode resumes from the live snapshot), or at a named 10 s exit.
+* A lost VAD end-of-speech is reconciled only from a fresh VAD inference that
+  reports not-speaking with at least 1.5 s of silence. A missing inference
+  heartbeat while the speaking latch is set is a fault, not silence: it is
+  detected after 2.0 s and resolves within 10 s of detection.
+* VAD "speaking" with no transcribed words for 6.0 s (measured from the later of
+  the fire, the latest VAD start and the latest transcript) is not trusted as
+  speech (background noise or a stuck latch): it releases the one interruptible
+  fallback. The same single fallback is released when missing evidence or the
+  60 s speech cap would otherwise end the episode silently.
+* The fallback text is resolved from the CURRENT authorized reply snapshot
+  immediately before speaking. A missing objective is an explicit failure,
+  never an old captured question or a generic goodbye.
+* One fallback per episode, two pre-output cancellations per logical exchange,
+  a 2.0 s fallback-to-first-output alert bound and a hard 10 s exit after
+  qualifying quiet. Every exit has a fixed name. While an episode is active the
+  silence ladder defers to it; the episode ends as soon as the fallback's first
+  output is confirmed, so a wedged playout never holds the ladder.
+
+Everything logged is a fixed identifier or a number (logger allowlist fields
+``error_type``, ``error_category``, ``rejection_reason``, ``phase``,
+``duration_sec`` and ``option_count``). No text, names or identifiers leave.
+Pure stdlib; the coordinator injects every clock, event and callable.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import inspect
+import os
+from typing import Any, Awaitable, Callable
+
+
+def watchdog_speech_pause_enabled() -> bool:
+    """S02 is phone-only and dark unless both literal switches are ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_WATCHDOG_SPEECH_PAUSE") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+#: Quiet needed after the latest confirmed end-of-speech before recovery speaks.
+QUIET_GRACE_SEC = 1.5
+#: Recovery is due at most this long after the latest trustworthy speech end.
+ACTION_BUDGET_SEC = 4.0
+#: Exact-handle drain wait before the drain is treated as unconfirmed.
+DRAIN_WAIT_SEC = 1.0
+#: Fallback say() to first worker output; past this the episode logs a fault.
+FALLBACK_FIRST_OUTPUT_SEC = 2.0
+#: Healthy recovery first output, measured from the quiet anchor.
+HEALTHY_TARGET_SEC = 7.0
+#: No safe recovery by this long after qualifying quiet: named exit.
+HARD_EXIT_SEC = 10.0
+#: A VAD inference older than this (while one was seen before) is missing.
+INFERENCE_STALE_SEC = 2.0
+#: Missing evidence must resolve within this long of its detection.
+MISSING_EVIDENCE_EXIT_SEC = 10.0
+#: Absolute cap on waiting through genuine, continuously observed speech. A
+#: final for that speech normally supersedes the episode long before this.
+SPEECH_WAIT_CAP_SEC = 60.0
+#: VAD-only "speaking" with no transcribed words for this long is not speech.
+NO_WORDS_SEC = 6.0
+#: Stale-handle cancellations allowed per logical exchange before any output.
+MAX_PRE_OUTPUT_CANCELS = 2
+#: Poll step for the quiet loop; any end-of-speech wakes it immediately.
+POLL_SEC = 0.25
+
+LOG_TYPE = "phone_m036_recovery"
+
+#: Every named way an episode ends (fixed set, used as ``rejection_reason``).
+EXITS = frozenset({
+    "first_audio", "superseded", "cancelled", "fallback_spoken",
+    "fallback_failed", "fallback_no_output", "interrupt_refused",
+    "drain_failed", "drain_unconfirmed", "cancel_cap", "missing_objective",
+    "missing_evidence", "speech_cap", "turn_unresolved",
+})
+
+
+def note_vad_event(speaking: dict, event_type: Any, event: Any, now: float) -> None:
+    """Stamp content-free VAD timing on the shared speech-state dict.
+
+    Called for every VAD event whatever the flag says; it only writes keys the
+    inherited code never reads (``started_mono`` and ``inference_*``).
+    """
+    try:
+        if event_type == "start_of_speech":
+            speaking["started_mono"] = now
+        elif event_type == "inference_done":
+            raw = getattr(event, "speaking", None)
+            silence = float(getattr(event, "silence_duration", 0.0) or 0.0)
+            # All three together, so a malformed event leaves no partial stamp.
+            speaking["inference_speaking"] = raw if isinstance(raw, bool) else None
+            speaking["inference_silence"] = silence
+            speaking["inference_mono"] = now
+    except Exception:  # noqa: BLE001 - observation never breaks the VAD hook
+        pass
+
+
+def note_transcript_activity(speaking: dict, now: float) -> None:
+    """Stamp WHEN words were last transcribed (no text) on the speech dict.
+
+    Called for every non-empty transcript whatever the flag says; it only
+    writes ``transcript_mono``, a key the inherited code never reads.
+    """
+    try:
+        speaking["transcript_mono"] = now
+    except Exception:  # noqa: BLE001 - observation never breaks the STT hook
+        pass
+
+
+def _words_stale(state: dict, now: float, since: float | None) -> bool:
+    """True when the speaking latch has carried no transcribed words for
+    ``NO_WORDS_SEC``, measured from the latest of ``since`` (the fire), the
+    latest VAD start and the latest transcript."""
+    marks = [float(since)] if isinstance(since, (int, float)) else []
+    for key in ("started_mono", "transcript_mono"):
+        value = state.get(key)
+        if isinstance(value, (int, float)):
+            marks.append(float(value))
+    if not marks:
+        return False
+    return now - max(marks) >= NO_WORDS_SEC
+
+
+def assess_quiet(state: dict, now: float,
+                 since: float | None = None) -> tuple[str, float | None]:
+    """Classify the candidate's speech state from the shared dict.
+
+    Returns ``(verdict, anchor)``: ``speaking``; ``missing_evidence`` (speaking
+    latch set, inference heartbeat stale, words still recent); ``quiet_inferred``
+    (speaking latch set but a fresh inference proves >= grace of silence: a lost
+    VAD end); ``no_words`` (speaking latch set but no transcribed words for
+    ``NO_WORDS_SEC``: noise or a stuck latch; only when ``since`` is given); or
+    ``quiet`` (latch clear). ``anchor`` is the trustworthy speech-end time.
+    """
+    ended = state.get("ended_mono")
+    ended = float(ended) if isinstance(ended, (int, float)) else None
+    if not state.get("value"):
+        return "quiet", ended
+    no_words = since is not None and _words_stale(state, now, since)
+    seen = state.get("inference_mono")
+    if not isinstance(seen, (int, float)):
+        # No heartbeat source on this call: the latch and words are the evidence.
+        return ("no_words" if no_words else "speaking"), None
+    if now - float(seen) > INFERENCE_STALE_SEC:
+        return ("no_words" if no_words else "missing_evidence"), None
+    silence = state.get("inference_silence")
+    if (
+        state.get("inference_speaking") is False
+        and isinstance(silence, (int, float))
+        and float(silence) >= QUIET_GRACE_SEC
+    ):
+        return "quiet_inferred", float(seen) - float(silence)
+    return ("no_words" if no_words else "speaking"), None
+
+
+class Episode:
+    """One recovery episode: the record of a fired watchdog for one reply."""
+
+    __slots__ = (
+        "token", "generation", "exchange", "revision", "phase", "has_objective",
+        "cause", "handle_id", "fired_mono", "quiet_anchor", "quiet_mono",
+        "said_mono", "first_output_mono", "exit", "inferred", "fresh_speech",
+        "fallback_said", "drain_task", "cancelled", "anchor_seen", "held_mono",
+    )
+
+    def __init__(self, token: int, generation: int, exchange: int, revision: int,
+                 phase: Any, has_objective: bool, fired_mono: float) -> None:
+        self.token = token
+        self.generation = generation
+        self.exchange = exchange
+        self.revision = revision
+        self.phase = phase if isinstance(phase, str) else None
+        self.has_objective = has_objective
+        self.cause: str | None = None
+        self.handle_id: int | None = None
+        self.fired_mono = fired_mono
+        self.quiet_anchor: float | None = None
+        self.quiet_mono: float | None = None
+        self.said_mono: float | None = None
+        self.first_output_mono: float | None = None
+        self.exit: str | None = None
+        self.inferred = False
+        self.fresh_speech = False
+        self.fallback_said = False
+        self.drain_task: asyncio.Future | None = None
+        self.cancelled: set[int] = set()
+        self.anchor_seen: float | None = None
+        self.held_mono: float | None = None
+
+
+class RecoveryController:
+    """Single owner of every S02 recovery episode on one call."""
+
+    def __init__(self, *, enabled: bool, clock: Callable[[], float],
+                 log: Callable[..., None]) -> None:
+        self.enabled = bool(enabled)
+        self._clock = clock
+        self._log = log
+        self._token = 0
+        self._armed: int | None = None
+        self.active: Episode | None = None
+        self.cancels: dict[int, int] = {}
+        self.counters: dict[str, int] = {}
+        self.exits: list[str] = []
+        #: Candidate turn hooks currently running (see ``track_turn``).
+        self.turns_in_flight = 0
+
+    def track_turn(self, hook: Callable[..., Any]) -> Callable[..., Any]:
+        """Wrap the candidate turn hook so recovery knows a turn is in flight.
+
+        Disabled: the hook itself is returned (byte-identical wiring). Enabled:
+        the wrapper counts the hook as running until it returns or raises; the
+        SDK arms the next reply synchronously right after it returns, so there
+        is no gap between "hook done" and "generation bumped".
+        """
+        if not self.enabled:
+            return hook
+
+        @functools.wraps(hook)
+        async def tracked(*args: Any, **kwargs: Any) -> Any:
+            self.turns_in_flight += 1
+            try:
+                result = hook(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
+                return result
+            finally:
+                self.turns_in_flight -= 1
+
+        return tracked
+
+    # ── bookkeeping ────────────────────────────────────────────────────────
+    def count(self, name: str) -> None:
+        if self.enabled:
+            self.counters[name] = self.counters.get(name, 0) + 1
+
+    def _emit(self, category: str, *, level: str = "info", episode: Episode | None = None,
+              reason: str | None = None, duration: float | None = None,
+              count: int | None = None) -> None:
+        fields: dict[str, Any] = {"error_type": LOG_TYPE, "error_category": category}
+        if reason is not None:
+            fields["rejection_reason"] = reason
+        if episode is not None and episode.phase is not None:
+            fields["phase"] = episode.phase
+        if duration is not None:
+            fields["duration_sec"] = round(max(0.0, float(duration)), 3)
+        if count is not None:
+            fields["option_count"] = int(count)
+        try:
+            self._log(level, **fields)
+        except Exception:  # noqa: BLE001 - logging never breaks recovery
+            pass
+
+    # ── ownership ──────────────────────────────────────────────────────────
+    def arm(self, generation: int, *, rearm: bool) -> int | None:
+        """Transfer ownership to a new watchdog BEFORE the old one is cancelled.
+
+        A rearm keeps the same generation, so an active episode stays the owner
+        (the silence ladder keeps deferring) until the new monitor resolves it.
+        A new generation supersedes any active episode.
+        """
+        if not self.enabled:
+            return None
+        self._token += 1
+        self._armed = self._token
+        active = self.active
+        if active is not None and active.fallback_said:
+            # Its one fallback already went out: never adopted for a second.
+            self._finish(active, "fallback_spoken")
+        elif active is not None and not (rearm and active.generation == generation):
+            self._finish(active, "superseded")
+        elif active is not None:
+            active.token = self._token
+            self._emit("ownership_transferred", episode=active, reason="rearmed")
+        return self._token
+
+    def fire(self, token: int | None, *, generation: int, exchange: int, revision: int,
+             snapshot: dict, cause: str) -> Episode | None:
+        """The watchdog fired: open (or adopt) this token's episode."""
+        if not self.enabled or token is None or token != self._armed:
+            return None
+        active = self.active
+        if active is not None and active.generation == generation:
+            active.token = token
+            active.cause = cause
+            self._emit("eligible_adopted", episode=active, reason=cause)
+            return active
+        episode = Episode(
+            token, generation, exchange, revision, snapshot.get("phase"),
+            _usable_fallback(snapshot), self._clock(),
+        )
+        episode.cause = cause
+        self.active = episode
+        self.count("eligible")
+        self._emit("eligible", episode=episode, reason=cause)
+        return episode
+
+    def resolved_by_audio(self, token: int | None) -> None:
+        """Audio arrived for this token's reply: any adopted episode is done."""
+        active = self.active
+        if active is not None and token is not None and active.token == token:
+            self._finish(active, "first_audio")
+
+    def release(self, token: int | None) -> None:
+        """A monitor task ended. Only the current owner's token retires it."""
+        active = self.active
+        if active is None or token is None or active.token != token:
+            return
+        if active.exit is None:
+            self._finish(active, "fallback_spoken" if active.fallback_said else "cancelled")
+
+    def blocks_silence(self) -> bool:
+        """The silence ladder consults the owner: no prompt while recovering."""
+        if not self.enabled or self.active is None:
+            return False
+        self.count("silence_deferred")
+        self._emit("silence_deferred_to_recovery", episode=self.active)
+        return True
+
+    def _finish(self, episode: Episode, reason: str) -> None:
+        reason = reason if reason in EXITS else "unlisted"
+        if episode.exit is None:
+            episode.exit = reason
+            self.exits.append(reason)
+            self.count(f"exit_{reason}")
+            level = "info" if reason in {
+                "first_audio", "superseded", "cancelled", "fallback_spoken",
+            } else "warn"
+            self._emit("episode_exit", level=level, episode=episode, reason=reason,
+                       duration=self._clock() - episode.fired_mono)
+        drain = episode.drain_task
+        if drain is not None and not drain.done():
+            drain.cancel()
+        elif drain is not None and not drain.cancelled():
+            drain.exception()  # retrieved: never an unhandled-task warning
+        episode.drain_task = None
+        if self.active is episode:
+            self.active = None
+
+    def fail(self, episode: Episode, reason: str) -> None:
+        self._finish(episode, reason)
+
+    # ── the recovery itself ────────────────────────────────────────────────
+    async def prepare(
+        self, episode: Episode, *, current_handle: Callable[[], Any],
+        is_current: Callable[[], bool], speech_state: dict, speech_ended: asyncio.Event,
+        live_snapshot: Callable[[], dict], first_output: asyncio.Event,
+    ) -> dict | None:
+        """Cancel the stale handle, wait for real quiet, resolve the action.
+
+        Returns the CURRENT authorized snapshot to speak from, or ``None`` when
+        the episode ended with a named exit (nothing may be spoken).
+        """
+        handle = current_handle()
+        if handle is not None and not await self._cancel_handle(episode, handle):
+            return None
+        while True:
+            verdict = await self._await_quiet(
+                episode, is_current=is_current, speech_state=speech_state,
+                speech_ended=speech_ended,
+            )
+            if verdict is None:
+                return None
+            if not is_current():
+                self._finish(episode, "superseded")
+                return None
+            if self.turns_in_flight > 0:
+                continue  # a new turn is being processed: hold (bounded) in the wait
+            handle = current_handle()
+            if handle is None or id(handle) in episode.cancelled:
+                break
+            # The reply's speech was created AFTER the watchdog fired.
+            if first_output.is_set():
+                # It is playing: the authorized reply reached the line late.
+                self._finish(episode, "first_audio")
+                return None
+            if not await self._cancel_handle(episode, handle):
+                return None
+        snapshot = live_snapshot()
+        if not _usable_fallback(snapshot):
+            self.count("missing_objective")
+            self._finish(episode, "missing_objective")
+            return None
+        episode.phase = snapshot.get("phase") if isinstance(snapshot.get("phase"), str) else episode.phase
+        if first_output.is_set():
+            # The cancelled reply's audio surfaced after the watchdog fired: a
+            # late old-generation output. It cannot vouch for the fallback.
+            self.count("late_stale_output")
+            self._emit("late_stale_output_cleared", episode=episode)
+            first_output.clear()
+        return snapshot
+
+    async def _cancel_handle(self, episode: Episode, handle: Any) -> bool:
+        episode.handle_id = id(handle)
+        if id(handle) in episode.cancelled:
+            # Adopted after a rearm: the same exact handle is not re-cancelled
+            # (or re-counted); its drain, if still pending, is still observed.
+            return True
+        spent = self.cancels.get(episode.exchange, 0)
+        if spent >= MAX_PRE_OUTPUT_CANCELS:
+            self.count("cap_cancellations")
+            self._finish(episode, "cancel_cap")
+            return False
+        interrupt = getattr(handle, "interrupt", None)
+        if not callable(interrupt):
+            self._finish(episode, "interrupt_refused")
+            return False
+        self.cancels[episode.exchange] = spent + 1
+        episode.cancelled.add(id(handle))
+        started = self._clock()
+        try:
+            interrupt(force=True)
+            wait = getattr(handle, "wait_for_playout", None)
+            value = wait() if callable(wait) else None
+        except Exception:  # noqa: BLE001
+            self._finish(episode, "interrupt_refused")
+            return False
+        if not inspect.isawaitable(value):
+            self._emit("drain_confirmed", episode=episode, duration=0.0)
+            return True
+        drain = asyncio.ensure_future(value)
+        episode.drain_task = drain
+        done, _ = await asyncio.wait({drain}, timeout=DRAIN_WAIT_SEC)
+        if done:
+            if drain.cancelled() or drain.exception() is not None:
+                self._finish(episode, "drain_failed")
+                return False
+            self._emit("drain_confirmed", episode=episode, duration=self._clock() - started)
+            episode.drain_task = None
+            return True
+        # Not proof the handle stopped: keep observing completion while the
+        # quiet wait runs; nothing is spoken until it completes.
+        self.count("drain_timeout")
+        self._emit("drain_timeout_observing", level="warn", episode=episode,
+                   duration=self._clock() - started)
+        return True
+
+    async def _await_quiet(
+        self, episode: Episode, *, is_current: Callable[[], bool],
+        speech_state: dict, speech_ended: asyncio.Event,
+    ) -> str | None:
+        fired = episode.fired_mono
+        ended_at_fire = speech_state.get("ended_mono")
+        started_at_fire = speech_state.get("started_mono")
+        if speech_state.get("value"):
+            episode.fresh_speech = True
+        missing_since: float | None = None
+        deferred_logged = False
+        no_words_logged = False
+        while True:
+            if not is_current():
+                self._finish(episode, "superseded")
+                return None
+            now = self._clock()
+            drain = episode.drain_task
+            if drain is not None and drain.done():
+                if drain.cancelled() or drain.exception() is not None:
+                    self._finish(episode, "drain_failed")
+                    return None
+                self._emit("drain_completed_late", episode=episode, duration=now - fired)
+                episode.drain_task = None
+                drain = None
+            if self.turns_in_flight > 0:
+                # A new candidate turn is being processed: its own arm decides
+                # the next action (supersede or adopt). Hold silently, bounded.
+                if episode.held_mono is None:
+                    episode.held_mono = now
+                    self.count("turn_hold")
+                    self._emit("held_for_turn_in_flight", episode=episode)
+                if now - episode.held_mono >= HARD_EXIT_SEC:
+                    self._finish(episode, "turn_unresolved")
+                    return None
+                episode.quiet_mono = None
+                await self._poll(speech_ended, drain)
+                continue
+            if episode.held_mono is not None:
+                # The hook ended without arming a new reply: resume.
+                self._emit("turn_hold_released", episode=episode,
+                           duration=now - episode.held_mono)
+                episode.held_mono = None
+            if (
+                speech_state.get("ended_mono") != ended_at_fire
+                or speech_state.get("started_mono") != started_at_fire
+            ):
+                episode.fresh_speech = True
+            verdict, anchor = assess_quiet(speech_state, now, fired)
+            if anchor is not None and (
+                episode.anchor_seen is None
+                or abs(anchor - episode.anchor_seen) > POLL_SEC
+            ):
+                # A new trustworthy speech end (not inference-delivery jitter on
+                # an inferred one): the quiet clock restarts.
+                episode.anchor_seen = anchor
+                episode.quiet_mono = None
+            if verdict == "missing_evidence":
+                if missing_since is None:
+                    missing_since = now
+                    self.count("missing_observation")
+                    self._emit("missing_inference_detected", level="warn", episode=episode)
+                if now - missing_since >= MISSING_EVIDENCE_EXIT_SEC:
+                    if drain is None:
+                        return self._forced_release(episode, "missing_evidence", now)
+                    self._finish(episode, "missing_evidence")
+                    return None
+                episode.quiet_mono = None
+            else:
+                if missing_since is not None and verdict != "no_words":
+                    self._emit("missing_inference_resolved", episode=episode,
+                               duration=now - missing_since)
+                missing_since = None
+            if verdict == "speaking":
+                episode.quiet_mono = None
+                no_words_logged = False
+                if not deferred_logged:
+                    deferred_logged = True
+                    self.count("deferred_speaking")
+                    self._emit("deferred_candidate_speaking", episode=episode)
+                if now - fired >= SPEECH_WAIT_CAP_SEC:
+                    if drain is None:
+                        return self._forced_release(episode, "speech_cap", now)
+                    self._finish(episode, "speech_cap")
+                    return None
+            elif verdict in {"quiet", "quiet_inferred", "no_words"}:
+                if verdict == "no_words" and not no_words_logged:
+                    # VAD says speaking, but no words for NO_WORDS_SEC: noise or
+                    # a stuck latch, not speech. The bounded path owns it now.
+                    no_words_logged = True
+                    self.count("no_words_speech")
+                    self._emit("no_words_treated_as_quiet", level="warn", episode=episode)
+                hold = ACTION_BUDGET_SEC if episode.fresh_speech else QUIET_GRACE_SEC
+                due = now if anchor is None else anchor + hold
+                if anchor is not None and anchor + QUIET_GRACE_SEC <= now:
+                    # Qualifying quiet reached: the hard exit clock starts here.
+                    if episode.quiet_mono is None:
+                        episode.quiet_mono = now
+                elif anchor is None and episode.quiet_mono is None:
+                    episode.quiet_mono = now
+                if now >= due and drain is None:
+                    if verdict == "quiet_inferred" and not episode.inferred:
+                        episode.inferred = True
+                        self.count("inferred_boundary")
+                        self._emit("inferred_speech_end", episode=episode)
+                    episode.quiet_anchor = anchor
+                    if deferred_logged or episode.fresh_speech:
+                        self._emit("defer_released", episode=episode, duration=now - fired)
+                    return verdict
+                if (
+                    episode.quiet_mono is not None
+                    and now - episode.quiet_mono >= HARD_EXIT_SEC
+                ):
+                    self.count("exit_10s")
+                    self._finish(episode, "drain_unconfirmed")
+                    return None
+            await self._poll(speech_ended, drain)
+
+    def _forced_release(self, episode: Episode, reason: str, now: float) -> str:
+        """Missing evidence / the speech cap: speak the ONE interruptible
+        fallback instead of leaving the call silent with the ladder held."""
+        self.count(f"forced_{reason}")
+        self._emit("forced_release", level="warn", episode=episode, reason=reason,
+                   duration=now - episode.fired_mono)
+        episode.quiet_anchor = None
+        if episode.quiet_mono is None:
+            episode.quiet_mono = now
+        return "forced"
+
+    @staticmethod
+    async def _poll(speech_ended: asyncio.Event, drain: asyncio.Future | None) -> None:
+        waiters: list[asyncio.Future] = []
+        ended_wait = asyncio.ensure_future(speech_ended.wait())
+        waiters.append(ended_wait)
+        if drain is not None:
+            waiters.append(drain)
+        speech_ended.clear()
+        try:
+            await asyncio.wait(waiters, timeout=POLL_SEC, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not ended_wait.done():
+                ended_wait.cancel()
+            await asyncio.gather(ended_wait, return_exceptions=True)
+
+    async def after_say(self, episode: Episode, speech: Any,
+                        first_output: asyncio.Event) -> bool:
+        """Bound fallback-to-first-output; False means stop (fault handled)."""
+        episode.fallback_said = True
+        now = self._clock()
+        episode.said_mono = now
+        self.count("fallback")
+        self._emit("fallback_spoken", episode=episode,
+                   duration=now - (episode.quiet_anchor if episode.quiet_anchor is not None
+                                   else episode.fired_mono))
+        output = asyncio.ensure_future(first_output.wait())
+        try:
+            done, _ = await asyncio.wait({output}, timeout=FALLBACK_FIRST_OUTPUT_SEC)
+            if not done:
+                self.count("fallback_output_late")
+                self._emit("fallback_first_output_late", level="warn", episode=episode,
+                           duration=FALLBACK_FIRST_OUTPUT_SEC)
+                quiet = episode.quiet_mono if episode.quiet_mono is not None else now
+                remaining = max(0.0, quiet + HARD_EXIT_SEC - self._clock())
+                done, _ = await asyncio.wait({output}, timeout=remaining)
+        finally:
+            if not output.done():
+                output.cancel()
+            await asyncio.gather(output, return_exceptions=True)
+        if not first_output.is_set():
+            interrupt = getattr(speech, "interrupt", None)
+            if callable(interrupt):
+                try:
+                    interrupt(force=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.count("exit_10s")
+            self._finish(episode, "fallback_no_output")
+            return False
+        episode.first_output_mono = self._clock()
+        latency = episode.first_output_mono - episode.said_mono
+        self._emit("fallback_first_output", episode=episode, duration=latency)
+        anchor = episode.quiet_anchor if episode.quiet_anchor is not None else episode.fired_mono
+        gap = episode.first_output_mono - anchor
+        self._emit("recovery_output_gap", episode=episode, duration=gap)
+        if gap > HEALTHY_TARGET_SEC:
+            self.count("gap_over_7s")
+            self._emit("recovery_gap_over_target", level="warn", episode=episode, duration=gap)
+        else:
+            self.count("success")
+        # Output confirmed: the episode is done. The silence ladder owns
+        # inactivity again even if this playout later wedges; the
+        # fallback_generation guard still allows no second fallback.
+        self._finish(episode, "fallback_spoken")
+        return True
+
+    def fallback_failed(self, episode: Episode) -> None:
+        if episode.first_output_mono is not None or episode.exit is not None:
+            # The candidate already heard it (or the episode ended another
+            # way): a later playout error is not a fallback failure.
+            self._finish(episode, "fallback_spoken")
+            return
+        self.count("fallback_error")
+        self._finish(episode, "fallback_failed")
+
+
+def _usable_fallback(snapshot: Any) -> bool:
+    if not isinstance(snapshot, dict):
+        return False
+    fallback = snapshot.get("fallback")
+    return isinstance(fallback, str) and bool(fallback.strip())
+
+
+async def supervise(coro: Awaitable[None], controller: RecoveryController,
+                    token: int | None, first_output: asyncio.Event) -> None:
+    """Run one watchdog monitor; its exit (any reason) retires its episode."""
+    try:
+        await coro
+    finally:
+        active = controller.active
+        if (
+            active is not None and active.token == token
+            and not active.fallback_said and first_output.is_set()
+        ):
+            controller.resolved_by_audio(token)
+        controller.release(token)
