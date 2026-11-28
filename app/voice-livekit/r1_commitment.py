@@ -1077,7 +1077,14 @@ def ask_acts(text: object) -> dict[AskKind, Ask]:
 # sessions") and the "what's the next step?" question as call asks.
 _STAGED_TALK_CUE = re.compile(
     r"\b(?:call|calls|ring|phone|chat|meeting|consultation|conversation|talk|speak|"
-    r"touch base|get back to you|reach out|demo)\b", re.IGNORECASE)
+    r"touch base|get back to you|reach out|demo"
+    # S12 review: talking again in other words ("reconnect", "a check-in", "a follow-up",
+    # "a slot with you", "go over it", "discuss your plan", "with you and your husband").
+    r"|re-?connect|connect with|check[- ]?in|follow[- ]?up|pick (?:this|it|that) up|meet\w*"
+    r"|discuss\w*"
+    r"|go (?:over|through) (?:it|this|that|everything|the plan|your plan)"
+    r"|(?:slot|time|session|appointment) with (?:you|me|us|him|her|them)|appointment)\b",
+    re.IGNORECASE)
 _STAGED_STUDY_CUE = re.compile(
     r"\b(?:study\w*|learn\w*|lessons?|class(?:es)?|recordings?|catch[- ]?ups?|catch up|plan|"
     r"plans|routine|blocks?|evenings?|weekends?|crunch\w*|sessions?|modules?|practi[cs]e|"

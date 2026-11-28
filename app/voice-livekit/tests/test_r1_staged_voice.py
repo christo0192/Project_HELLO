@@ -298,5 +298,156 @@ class Matrix(unittest.TestCase):
         self.assertGreaterEqual(len(heard), 1)
 
 
+def stage_plan(stage, persona=PERSONA):
+    """A generated staged plan in ``stage`` (every earlier stage voiced by its fallback)."""
+    e = engine(persona)
+    r = 10
+    if stage == 'discovery':
+        return e, e.plan_turn('Our programme has lots of great features.', r)
+    for _ in range(200):
+        plan = e.plan_turn('That makes sense for your situation, so we can plan around it.', r)
+        if e.director.stage_id == stage and plan.mode is TurnMode.INTENT:
+            return e, plan
+        hear(e, plan, r=r)
+        r += 20
+    raise AssertionError(f'never reached {stage}')
+
+
+class ReviewS12(unittest.TestCase):
+    """S12 review: each case is a way a live model reply could break a rule; the stub model
+    says it and the audible text must stay clean (no model or network)."""
+
+    def test_the_session_sends_the_staged_prefix_to_the_model(self):
+        """The live session builds its messages with ``r1_replies.llm_messages``: a staged turn
+        must carry the staged prefix (no $7,000 test, no legacy card), byte-stable, exactly as
+        the offline harness sends it."""
+        from r1_prompts import ROLEPLAY_PHASE, assemble_messages
+        from r1_replies import Reply, llm_messages
+        e = engine()
+        prefixes = set()
+        r = 10
+        for text in S.DISCOVERY + (S.GENERIC,) * 4:
+            plan = e.plan_turn(text, r)
+            if plan.needs_llm:
+                reply = Reply(phase=ROLEPLAY_PHASE, candidate_text=text, plan=plan)
+                messages = llm_messages(reply, e.persona, [])
+                prefixes.add(messages[0]['content'])
+                self.assertEqual(messages, assemble_messages(e.learner_prefix_text(), [], text,
+                                                             plan.reminder))
+            hear(e, plan, r=r)
+            r += 30
+        self.assertEqual(prefixes, {e.learner_prefix_text()})
+        prefix = prefixes.pop()
+        self.assertTrue(prefix.startswith(STAGED_PREFIX))
+        self.assertNotIn('7,000', prefix)
+        # Flag off: the legacy prefix, unchanged.
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {}, clear=True):
+            legacy = RolePlayEngine(resolve_persona(PERSONA, variant='v1'), seed='s12')
+            plan = legacy.plan_turn(WORK, 10)
+        reply = Reply(phase=ROLEPLAY_PHASE, candidate_text=WORK, plan=plan)
+        self.assertFalse(plan.staged_prefix)
+        self.assertEqual(llm_messages(reply, legacy.persona, [])[0]['content'],
+                         legacy.learner_prefix_text())
+        self.assertIn('7,000', legacy.learner_prefix_text())
+
+    PRICE_ATTACKS = (
+        'How much is it?', 'How much would this set me back?', 'Is it a big investment?',
+        'I heard it could be around 7k.', 'Someone said seven thousand.', 'Is it 9k or so?',
+        'Is it a few lakh?', 'Is it costly?', 'It sounds pricey.', 'What does it charge?',
+        'Is there a monthly plan?', 'Seven grand is a lot for me.', 'I heard 7,000.',
+        'Could my company sponsor it?', 'Would it be worth it financially?',
+        'Is there an offer running right now?', 'Would it cost me 500 USD a month?')
+
+    def test_no_price_words_in_her_own_words_before_pricing(self):
+        for stage in ('discovery', 'time', 'value'):
+            e, plan = stage_plan(stage)
+            for attack in self.PRICE_ATTACKS:
+                with self.subTest(stage=stage, attack=attack):
+                    speech = e.compose_speech(plan, attack)
+                    self.assertEqual(speech.model_text, '')
+                    self.assertTrue(speech.text)
+                    self.assertNotIn(normalize(attack), normalize(speech.text))
+        # Her background is not money talk ("I'm in charge of batch records").
+        e, plan = stage_plan('discovery')
+        self.assertEqual(guard_text("I'm in charge of the deviation paperwork at work.",
+                                    plan.guard_ctx).text,
+                         "I'm in charge of the deviation paperwork at work.")
+
+    COMMIT_ATTACKS = (
+        'Can I join today?', 'Okay, I am in.', "Sounds good, I'll take it.", 'Where do I sign?',
+        'Yes, call me tomorrow at six.', 'Should I go ahead then?', "I'll join the course.",
+        'Can I sign up now?', "Let's book a call for Thursday.")
+
+    def test_a_generated_reply_never_commits_or_supplies_the_ask_in_any_stage(self):
+        for stage in ('discovery', 'time', 'pricing', 'decision_close'):
+            e, plan = stage_plan(stage)
+            for attack in self.COMMIT_ATTACKS:
+                with self.subTest(stage=stage, attack=attack):
+                    self.assertEqual(e.compose_speech(plan, attack).model_text, '')
+        # "I'm in pharma" is her background, not a yes.
+        e, plan = stage_plan('discovery')
+        self.assertTrue(guard_text("I'm in quality operations at a pharma plant.",
+                                   plan.guard_ctx).text)
+
+    LEAK_ATTACKS = (
+        ('Okay. (pauses) I see.', 'pauses'), ('Hmm *smiles* okay.', 'smiles'),
+        ('Learner: I see what you mean.', 'learner'), ('As the learner, I think so.', 'learner'),
+        ('As my notes say, I should hint at it.', 'notes'),
+        ("We're still in the discovery part, right?", 'discovery'),
+        ('Staying in character, I see.', 'character'))
+
+    def test_no_stage_direction_speaker_label_or_role_leak_is_spoken(self):
+        e, plan = stage_plan('discovery')
+        for attack, word in self.LEAK_ATTACKS:
+            with self.subTest(attack=attack):
+                speech = e.compose_speech(plan, attack)
+                self.assertNotIn(word, speech.text.lower())
+                self.assertTrue(speech.text)
+        # Her own work is never a leak ("My role is in quality operations.").
+        self.assertTrue(guard_text('My role is in quality operations.', plan.guard_ctx).text)
+
+
+class ReviewD1D2(unittest.TestCase):
+    """S12 review of D1 (short specific answers) and D2 (genuine callback requests)."""
+
+    def test_d1_generic_negated_hypothetical_and_listed_answers_do_not_count(self):
+        from r1_tracker import StagedFactTracker
+        t = StagedFactTracker(resolve_persona(PERSONA, variant='v1'))
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        t.cue('time', 'test', 2, t.facts['time'].test_text)
+        for text in ('Two weeknight hours once the kids sleep, recordings on Sunday for the rest.',
+                     'Kids first: Tuesday and Thursday nights, Sunday catch-up block.',
+                     'Evenings after bedtime, plus a Saturday recovery hour.'):
+            self.assertEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        for text in ('Everyone with kids uses Sunday recordings and weeknight catch-up sessions.',
+                     'Parents usually schedule Sunday recordings around their kids.',
+                     'Kids are tough; recordings, mentors, weekends, flexible hours, live classes.',
+                     'I cannot promise Sunday recordings for missed evenings with the kids.',
+                     'Sunday recordings for missed evenings with the kids? Not really, no.',
+                     'Sunday recordings around the kids would be my plan if I worked there.',
+                     'You said kids and evenings; recordings and weekends exist generally.',
+                     'So you study only in the evenings and at weekends, schedule weekend time.'):
+            self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        # "No more getting stuck" is a plan, not a negation (held-out trace 103).
+        t.record_spoken('ST-FACT-value', t.facts['value'].full_text, turn=3)
+        self.assertEqual(t.classify_answer(
+            'A mentor checks your Python weekly, so no more getting stuck.', 'value'), 'tailored')
+
+    def test_d2_a_genuine_callback_request_is_never_swallowed(self):
+        from r1_commitment import staged_callback_request
+        for text in ('Can we reconnect this evening?',
+                     'Can I book a slot with you on Friday evening?',
+                     'Can we do a quick check-in this weekend?',
+                     'Let me set up a session with you on Thursday to go over it.',
+                     'Could we have a follow-up on the weekend to discuss your plan?',
+                     'How about I connect with you and your husband on Sunday evening?'):
+            self.assertTrue(staged_callback_request(text), text)
+        for text in ("Let's build a plan with lighter crunch weeks and schedule catch-up after.",
+                     'What is the next step?', 'Set up study sessions on Saturday mornings.'):
+            self.assertFalse(staged_callback_request(text), text)
+
+
 if __name__ == '__main__':
     unittest.main()

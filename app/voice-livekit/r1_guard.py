@@ -2689,14 +2689,30 @@ _STAGED_LABEL = re.compile(
     r"\bST-[A-Z]|[\[\]{}<>]|\w_\w|\bhint\s*(?:\d|one|two|three|strength)\b|\bstrength\s*\d"
     r"|\b(?:discovery|pricing|decision|objection|finish)\s+stage\b|\bstage\s+(?:\d|one|two|three"
     r"|four|five)\b|\b(?:reply note|stage director|role-?play|my (?:brief|instructions?|script)"
-    r"|never read it out|what you have told the advisor|your private life|spoken sentences)\b",
+    r"|never read it out|what you have told the advisor|your private life|spoken sentences)\b"
+    # S12 review: a stage direction ("(pauses)", "*smiles*"), a speaker label ("Learner: ..."),
+    # the role itself ("as the learner", "in character", "my notes") or a part of the call.
+    r"|(?-i:\([a-z]+(?:\s+[a-z]+){0,2}\))|\*[^*]+\*"
+    r"|^\s*(?:learner|prospect|student|advisor|assistant|user|system|me)\s*:"
+    r"|\b(?:as (?:the|a) (?:learner|prospect)|the learner|(?:in|of|out of) character|my (?:notes?"
+    r"|card|persona|character|script))\b"
+    r"|\b(?:discovery|pricing|objections?) (?:part|phase|section|step|bit)\b",
     re.I,
 )
 _STAGED_ENROL = re.compile(
     r"\b(?:enrol\w*|enroll\w*|sign (?:me )?up|signing up|register\w*|registration|admission"
     r"|payment link|pay (?:now|today|the (?:full )?(?:fee|amount)|upfront today)|book (?:my|a) "
     r"(?:seat|place|spot)|reserve (?:my|a) (?:seat|place|spot)|count me in\b|sign me\b"
-    r"|let'?s do it|go ahead with (?:it|the course|the program\w*))",
+    r"|let'?s do it|go ahead with (?:it|the course|the program\w*))"
+    # S12 review: a yes, an ask to join or an accepted call in other words ("Can I join today?",
+    # "Okay, I'm in.", "I'll take it", "Where do I sign?", "Should I go ahead?", "Call me at six").
+    r"|\b(?:can|could|may|shall|should) i (?:just )?(?:join|sign|start (?:now|today|right away)"
+    r"|go ahead|proceed)\b"
+    r"|\bjoin(?:ing)? (?:today|now|right away|this (?:batch|cohort|course|program\w*)|the (?:course"
+    r"|program\w*|batch|cohort|next batch))\b"
+    r"|\bi(?:'?m| am) in\s*(?:[.!,]|$)|\b(?:i'?ll|i will|i'?d like to|i want to) (?:take it|join"
+    r"|go ahead|sign)\b|\bwhere do i sign\b|\bcall me\b|\bi'?ll take (?:it|the course|that)\b"
+    r"|\b(?:book|schedule|set up|arrange|fix) (?:a|the|that|our|this) (?:call|meeting|chat|slot)\b",
     re.I,
 )
 
@@ -2712,10 +2728,14 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
                             or word_count(sentence) > STAGED_LEAD_WORD_CAP):
         hits.append(_hit(STAGED_VOICE, "lead_shape", sentence))
     key = normalize(sentence)
-    if ctx.stage_id in ('discovery', 'time', 'value') and _STAGED_MONEY.search(sentence):
+    if ctx.stage_id in ('discovery', 'time', 'value'):
         # The price fence for her own words is wider than the candidate-side reader: a lump
-        # sum, her savings or a household expense is money talk before pricing too.
-        hits.append(_hit('staged_price_leak', 'pre_pricing_money', sentence))
+        # sum, her savings or a household expense is money talk before pricing too. S12 review:
+        # a word of her public background ("a financial services company") is hers to say.
+        public_text = _staged_public_text(ctx.persona).lower()
+        if any(match.group(0).lower() not in public_text
+               for match in _STAGED_MONEY.finditer(sentence)):
+            hits.append(_hit('staged_price_leak', 'pre_pricing_money', sentence))
     # Words her public background shares with a hidden fact ("Python, R and statistics") are
     # hers to say; the markers still catch the hidden part of such a sentence.
     public = _shares_run(key, normalize(_staged_public_text(ctx.persona)), STAGED_FACT_RUN)
@@ -2741,7 +2761,17 @@ STAGED_FACT_RUN = 4
 _STAGED_MONEY = re.compile(
     r"\b(?:lump sum|one-?time (?:payment|expense|cost|decision)|savings|money|expenses?"
     r"|household (?:budget|finances?)|finances?|monthly (?:amount|payments?|instal\w*)"
-    r"|(?:a|per|each) month)\b",
+    r"|(?:a|per|each) month)\b"
+    # S12 review: "how much", "set me back", an investment, a figure in thousands, lakh or k
+    # ("7k", "seven thousand", "7,000", "seven grand"), a currency code, "costly", "pricey",
+    # "charges", a sponsor, money in other words ("financially", "a monthly plan", "an offer").
+    r"|\bhow much\b(?!\s+(?:time|work|effort|study\w*|practi[cs]e|homework|support|help|of\b))"
+    r"|\bset (?:me|us|you) back\b|\binvest(?:ment|ments|ing)?\b"
+    r"|\b\d+(?:\.\d+)?\s?k\b|\b\d{1,3}(?:,\d{3})+\b|\b(?:thousands?|lakhs?|lacs?|crores?|grand)\b"
+    r"|\b(?:usd|inr|rs)\b|\bcost(?:ly|lier|ing)?\b|\bpric(?:ey|y|ier|ed)\b|\boverpriced\b"
+    r"|(?<!in )\bcharg(?:e|es|ed|ing)\b|\bsponsor\w*|\bfinancial\w*"
+    r"|\bmonthly (?:plans?|fees?|costs?|options?)\b|\b(?:offers?|deals?) (?:running|on now"
+    r"|right now|available|going on)\b",
     re.I,
 )
 

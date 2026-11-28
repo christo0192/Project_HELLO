@@ -1799,6 +1799,10 @@ class TurnPlan:
     # (S3.3's resume and SWEEP-24's last point: the session asks ``continuation_plan``).
     prelude_line: str | None = None
     continuation: bool = False
+    # M037 S12 review: a staged session's plan; the session's model call then carries the staged
+    # prefix (``r1_prompts.staged_learner_prefix``), never the legacy one. Never set with
+    # R1_STAGED_ROLEPLAY off.
+    staged_prefix: bool = False
 
     @property
     def needs_llm(self) -> bool:
@@ -2757,7 +2761,15 @@ class RolePlayEngine:
             self._end_stale_by = plan
         if r_sec >= WRAP_OFFER_FROM_R_SEC and plan.negotiation_id in _STALL_REASON_IDS:
             self._late_stalls += 1  # M2: a stall reason from 14:00 on (going nowhere)
-        return plan
+        return self._with_staged_prefix(plan)
+
+    def _with_staged_prefix(self, plan: TurnPlan | None) -> TurnPlan | None:
+        """M037 S12 review: in a staged session every plan the session may send to the model is
+        marked, so ``r1_replies.llm_messages`` sends the staged prefix (the one the engine's
+        echo checks, the harness and the prompt cache assume). Flag off: the plan unchanged."""
+        if plan is None or not self._staged_roleplay or plan.staged_prefix:
+            return plan
+        return replace(plan, staged_prefix=True)
 
     def _decide_plan(
         self,
@@ -5425,6 +5437,10 @@ class RolePlayEngine:
         return True
 
     def continuation_plan(self, r_sec: float) -> TurnPlan | None:
+        """The learner's line right after an aside (``_continuation_plan``), or None."""
+        return self._with_staged_prefix(self._continuation_plan(r_sec))
+
+    def _continuation_plan(self, r_sec: float) -> TurnPlan | None:
         """The learner's line right after an aside (S3.3's resume, SWEEP-24's last point), or None.
 
         The session asks for it once the aside has played and speaks it as her reply (no candidate
@@ -6246,6 +6262,10 @@ class RolePlayEngine:
         )
 
     def wrap_offer_at_pause(self, r_sec: float) -> TurnPlan | None:
+        """M2: the offer in a natural pause (``_wrap_offer_at_pause``), or None."""
+        return self._with_staged_prefix(self._wrap_offer_at_pause(r_sec))
+
+    def _wrap_offer_at_pause(self, r_sec: float) -> TurnPlan | None:
         """M2: the offer in a natural pause: ``WRAP_OFFER_PAUSE_SEC`` of quiet after her line.
 
         The session calls it once that quiet has passed (nothing is observed: there is no candidate

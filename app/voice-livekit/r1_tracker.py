@@ -183,6 +183,41 @@ def _staged_novel_words(text, heard_lines):
             if w not in _STAGED_FILLER and _staged_stem(w) not in heard]
 
 
+# S12 review of D1: the clipped-plan reading (no offer phrase) is for a plan of the advisor's
+# own for her. What a group usually does, any negation, a hypothetical, a bare list of features
+# or her own words back with one action word added do not count there.
+_STAGED_GROUP = re.compile(
+    r"\b(?:everyone|everybody|anyone|anybody|parents|families|folks|mums|moms|mothers|fathers"
+    r"|learners|students|people|professionals)\b", re.I)
+_STAGED_SHORT_NEGATION = re.compile(
+    r"\bno\b(?!\s+(?:more|longer|matter)\b)|\b(?:not|never|nothing|cannot|without"
+    r"|can['\u2019]?t|won['\u2019]?t|don['\u2019]?t|doesn['\u2019]?t|isn['\u2019]?t"
+    r"|aren['\u2019]?t|wouldn['\u2019]?t|shouldn['\u2019]?t)\b",
+    re.I)
+_STAGED_SHORT_HYPOTHETICAL = re.compile(
+    r"\bif (?:i|we|you|they|she|he) (?:were|was|worked|had|did|could|ran)\b"
+    r"|\bwould be (?:my|the|a|an) (?:plan|idea|approach|suggestion)\b"
+    # A general claim ("recordings exist generally"), not a plan for her.
+    r"|\b(?:generally|in general|typically|usually|exists?)\b", re.I)
+
+
+def _staged_short_plan(text, heard_lines):
+    """D1 (design section 6 rule 3, "Very short specific responses count"): a clipped plan
+    with no offer phrase counts when it brings two specifics of its own (words she has not
+    said for this fact), and is not a group's habit, a negation, a hypothetical, a feature
+    list or her own words back."""
+    if (_STAGED_OTHERS.search(text) or _STAGED_GROUP.search(text)
+            or _STAGED_SHORT_NEGATION.search(text) or _STAGED_SHORT_HYPOTHETICAL.search(text)):
+        return False
+    if len([part for part in re.split(r'[,;]', text) if part.strip()]) >= 4:
+        return False  # a list of features, not a plan
+    heard = ' '.join(normalize(line) for line in heard_lines)
+    words = normalize(text).split()
+    if any(f" {' '.join(words[i:i + 4])} " in f" {heard} " for i in range(len(words) - 3)):
+        return False  # her own words back (four running), with an action word added
+    return len(_staged_novel_words(text, heard_lines)) >= 2
+
+
 def _staged_overlap(a, b):
     a, b = set(a), set(b)
     return len(a & b) / max(1, min(len(a), len(b)))
@@ -388,9 +423,7 @@ class StagedFactTracker:
         # D1 (design section 6 rule 3, "Very short specific responses count"): a clipped plan
         # with no offer phrase still counts when it brings its own specifics; restating her
         # words ("Your kids need a plan.") or a bare noun phrase does not.
-        specific = offered or (
-            len(_staged_novel_words(text, self.audible.get(fact, ()))) >= 2
-            and not _STAGED_OTHERS.search(text))
+        specific = offered or _staged_short_plan(text, self.audible.get(fact, ()))
         if references and actions and specific and not negative and not echo and not hypothetical:
             return 'tailored'
         return 'generic'
