@@ -181,6 +181,11 @@ class StageDirector:
         self._exit_spoken_turn = None
         self._event('stage_entered', r_sec, turn)
 
+    def exit_on_outcome(self, r_sec: float, *, turn: int):
+        """S05: a spoken enrolment outcome plus the candidate's reply ends the decision stage."""
+        if self.index == 4:
+            self._advance(r_sec, turn, 'semantic')
+
     def tick(self, r_sec: float, *, turn: int):
         """Evaluate clocks on a safe reply opportunity, without emitting a backlog."""
         if not self._entered:

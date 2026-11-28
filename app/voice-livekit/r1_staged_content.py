@@ -7,7 +7,7 @@ LINES/PLAN collections or the exact-text audio-cache key algorithm.
 from dataclasses import asdict, dataclass
 from r1_stages import STAGED_TIMING, STAGES, CALL_MAP_SCHEMA, CALL_MAP_EVENT_KINDS, DEPTH_LIMITS
 
-STAGED_CONTENT_REVISION = 58
+STAGED_CONTENT_REVISION = 59
 LEGACY_BASE_SHA256 = '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc'
 
 # Separate collections: never append to the legacy LINES or scheduler PLAN.
@@ -32,6 +32,60 @@ STAGED_MOVES = {
     'F4-PRIMARY': "I'm still thinking about whether I'm ready to take this on. What would starting involve for me?",
     'F4-PUSH': "I'd talk it over with my {decision_maker} first. What would the next step be for us specifically?",
 }
+# S05 enrolment outcomes (design section 6). Scripted, never generated; the first
+# sentence is the audible proof (a cut before the condition clause is not success).
+STAGED_OUTCOME_LINES = {
+    'ST-ENROL': "Yes, I'd like to enrol. Please send me the enrolment link and the next steps.",
+    'ST-ENROL-CONDITIONAL-PAYMENT': (
+        "Yes, I'd like to enrol, provided the payment schedule fits the monthly budget we discussed. "
+        "Please send me the enrolment link and that schedule."),
+    'ST-ENROL-CONDITIONAL-OFFER': (
+        "Yes, I'd like to enrol, provided the offer you've described is confirmed in writing. "
+        "Please send me the enrolment link and the confirmed terms."),
+    'ST-ENROL-CONDITIONAL-STUDY': (
+        "Yes, I'd like to enrol, provided we confirm a study plan that works around my commitments. "
+        "Please send me the enrolment link and the plan."),
+    'ST-ENROL-CONDITIONAL-DECISION': (
+        "Yes, I'd like to enrol, provided I can confirm the plan with my {decision_maker}. "
+        "Please send me the enrolment link and a summary to discuss."),
+    'ST-ENROL-CONDITIONAL-DETAILS': (
+        "Yes, I'd like to enrol, provided the remaining details are confirmed in writing. "
+        "Please send me the enrolment link and those details."),
+    'ST-ENROL-CONDITIONAL-OFFER-DETAILS': (
+        "Yes, I'd like to enrol, provided the offer and remaining details are confirmed in writing. "
+        "Please send me the enrolment link and confirmed details."),
+    'ST-NO-ENGAGEMENT': (
+        "I still don't see how this would work for my situation, so I'm not ready to enrol today."),
+    'ST-NO-ASK': "Thanks for explaining it. I'll leave it there for now.",
+}
+# Spoken condition -> line. Several unrelated conditions use details; an unsupported
+# offer among them is still named (the pinned offer-and-details variant).
+STAGED_CONDITION_LINES = {
+    'payment_schedule': 'ST-ENROL-CONDITIONAL-PAYMENT',
+    'offer_confirmation': 'ST-ENROL-CONDITIONAL-OFFER',
+    'study_plan': 'ST-ENROL-CONDITIONAL-STUDY',
+    'decision_discussion': 'ST-ENROL-CONDITIONAL-DECISION',
+    'details_confirmation': 'ST-ENROL-CONDITIONAL-DETAILS',
+}
+# Post-yes confirmations keep the recorded condition; a free reply never may drop it.
+STAGED_CONFIRM_LINES = {
+    'none': "Great, I'll look out for the enrolment link and the next steps.",
+    'payment_schedule': ("Great, I'll look out for the link, and I'll go ahead once the payment "
+                         "schedule fits our monthly budget."),
+    'offer_confirmation': ("Great, I'll look out for the link, and I'll go ahead once the offer "
+                           "is confirmed in writing."),
+    'study_plan': ("Great, I'll look out for the link, and I'll go ahead once we've confirmed "
+                   "a study plan around my commitments."),
+    'decision_discussion': ("Great, I'll look out for the link, and I'll go ahead once I've "
+                            "confirmed the plan with my {decision_maker}."),
+    'details_confirmation': ("Great, I'll look out for the link, and I'll go ahead once the "
+                             "remaining details are confirmed in writing."),
+    'offer_details': ("Great, I'll look out for the link, and I'll go ahead once the offer and "
+                      "remaining details are confirmed in writing."),
+}
+STAGED_AFTER_OUTCOME = "Thanks, that's everything from me for now."
+# Rescue = strongest remaining hint (or this lead when none is left) + one last personal test.
+STAGED_RESCUE_PREFIX = "Before we finish, can I come back to one thing?"
 STAGED_COUNTER_MENTIONED = (
     "You mentioned seven thousand dollars earlier. I'm not sure that offer is available; "
     "can you confirm it in writing?"
@@ -331,6 +385,11 @@ def staged_manifest() -> dict:
         'background': STAGED_BACKGROUND,
         'fee_question': STAGED_MOVES_FEE_QUESTION,
         'pricing_openers': STAGED_PRICING_OPENERS,
+        'outcome_lines': STAGED_OUTCOME_LINES,
+        'condition_lines': STAGED_CONDITION_LINES,
+        'confirm_lines': STAGED_CONFIRM_LINES,
+        'after_outcome': STAGED_AFTER_OUTCOME,
+        'rescue_prefix': STAGED_RESCUE_PREFIX,
     }
 
 

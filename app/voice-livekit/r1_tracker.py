@@ -122,6 +122,34 @@ def _staged_negative_action(text):
         r"|\bif you (?:had|were)\b", text, re.I))
 
 
+# S05 meaningful engagement (design section 6 rule 3). Quoted, hypothetical or negated
+# advice is not an offered plan; a personal question needs her situation as its object.
+_STAGED_NOT_A_PLAN = re.compile(
+    r"\b(?:hypothetical\w*|in theory|imagine|suppose|supposing|if i were you"
+    r"|(?:someone|people|they|he|she|my (?:manager|boss|friend)) (?:said|says|told|tells)"
+    r"|they say)\b|[\"\u201c\u201d]", re.I)
+_STAGED_PERSONAL = re.compile(r"\b(?:you|your|you're|you've|you'd)\b", re.I)
+_STAGED_SITUATION = re.compile(
+    r"\b(?:work\w*|job|role|day|family|kids?|children|husband|wife|father|partner|time"
+    r"|schedule|week\w*|evenings?|mornings?|hours?|goals?|plans?|worr\w*|concern\w*"
+    r"|situation|background|experience|tried|stuck|learn\w*|budget|monthly|afford\w*"
+    r"|savings|decid\w*|decision|start\w*|ready|commitments?|funding|contract|renewal)\b",
+    re.I)
+_STAGED_STOP = frozenset(
+    "a an and are as at be but by can could do for from have how i i'd i'll i'm if in is it "
+    "its it's just let let's me my of on or our so that the then this to us we we'll we can "
+    "what when will with would you your you're yes okay ok right".split())
+
+
+def _staged_words(text):
+    return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
+
+
+def _staged_overlap(a, b):
+    a, b = set(a), set(b)
+    return len(a & b) / max(1, min(len(a), len(b)))
+
+
 def parse_staged_judge_output(raw, candidate_text: str, fact_ids: tuple[str, ...],
                               active_fact: str | None) -> StagedJudgeResult | None:
     """Strict, bounded schema; offsets always slice the captured raw candidate text."""
@@ -214,6 +242,7 @@ class StagedFactTracker:
         self._cue_boundary = {}
         self._reveal_boundary = {}
         self._hint_boundary = {}
+        self.engagement: list[dict] = []
 
     def _append(self, table, entry, maximum=160):
         if len(table) < maximum:
@@ -353,6 +382,64 @@ class StagedFactTracker:
 
     def tailored_at(self, turn, fact):
         return self._behavior_fit.get((turn, fact)) == 'tailored'
+
+    def answered_tailored(self, fact):
+        """A rule or behaviour-applied judge reading found a tailored answer for ``fact``."""
+        return fact in self.resolutions or any(
+            a['fact_id'] == fact and a['fit'] == 'tailored' and a['behavior_applied']
+            for a in self.answers)
+
+    def _names_constraint(self, text, fact):
+        """``text`` names a marker of ``fact`` that she has already said aloud."""
+        audible = ' '.join(self.audible.get(fact, ()))
+        return bool(audible) and any(re.search(p, audible, re.I) and re.search(p, text, re.I)
+                                     for p in self.facts[fact].markers)
+
+    def observe_engagement(self, text, *, turn):
+        """Record one distinct meaningful act for committed candidate ``turn`` (or nothing).
+
+        (a) a relevant personal question, or (b) a revealed constraint plus an offered
+        action/check. Repeats and hint echoes count once; length never counts.
+        """
+        if turn != self._turn or not self._substantive_now or not text.strip():
+            return None
+        if any(entry['turn'] == turn for entry in self.engagement):
+            return None
+        words = _staged_words(text)
+        heard = [w for lines in self.audible.values() for line in lines
+                 for w in _staged_words(line)]
+        act = None
+        if not _STAGED_NOT_A_PLAN.search(text):
+            for fact in self.audible:
+                if self.tailored_at(turn, fact) or self.classify_answer(text, fact) == 'tailored':
+                    act = ('plan', fact)
+                    break
+        if act is None and _staged_question(text) and not re.search(
+                r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
+            if self._asked_now:
+                act = ('ask', self._asked_now[0])
+            elif _STAGED_PERSONAL.search(text) and _STAGED_SITUATION.search(text):
+                act = ('ask', None)
+        if act is None:
+            return None
+        kind, fact = act
+        for prior in self.engagement:
+            # The same question/action again, or the same hint echoed back, counts once.
+            if prior['kind'] == kind and prior['fact_id'] == fact and (
+                    _staged_overlap(prior['words'], words) >= 0.6):
+                return None
+        if kind == 'ask' and heard and words and _staged_overlap(words, heard) >= 0.9 and any(
+                p['kind'] == 'ask' and _staged_overlap(p['words'], heard) >= 0.9
+                for p in self.engagement):
+            return None
+        # A clarifying question or check that names a constraint she has already voiced
+        # ("Would two evenings work with the kids?") addresses it too (rule 3b); a generic
+        # personal question does not.
+        constraint = kind == 'plan' or any(
+            self._names_constraint(text, f) for f in ((fact,) if fact else tuple(self.audible)))
+        entry = dict(turn=turn, kind=kind, fact_id=fact, words=words, constraint=constraint)
+        self._append(self.engagement, entry, 32)
+        return entry
 
     def next_disclosure(self, stage_id, *, turn):
         if not self._substantive_now:
@@ -514,7 +601,10 @@ class StagedFactTracker:
             self._finalized = True
         return copy.deepcopy(dict(facts=self.records, answers=self.answers, events=self.events,
                                   judge=self.judge_observations, pricing_branch=self.pricing_branch,
-                                  resolutions=self.resolutions))
+                                  resolutions=self.resolutions,
+                                  engagement=[
+                                      {k: e[k] for k in ('turn', 'kind', 'fact_id', 'constraint')}
+                                      for e in self.engagement]))
 
 
 class NeedState(str, Enum):

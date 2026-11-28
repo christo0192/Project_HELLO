@@ -1849,6 +1849,14 @@ class RolePlayEngine:
             self._staged_followups = set()
             self._staged_learner_last = ''
             self._staged_learner_turn = None
+            # S05 staged enrolment: candidate observations commit on their turn; an outcome,
+            # rescue or confirmation only on audible proof (``_staged_record_spoken``).
+            self._staged_enrol = dict(
+                outcome=None, reason=None, condition_ids=[], condition_id=None, line_id=None,
+                ask_turn=None, spoken_turn=None, decided_turn=None, call_ask_turn=None,
+                rescue_turn=None, rescue_fact=None, rescue_responses=0, next_step_turn=None,
+                confirm_turn=None, cut_turn=None, red_flags=[], history=[])
+            self._staged_proposals: dict[int, dict] = {}
         self.keep_excerpts = keep_excerpts
         self.candidate_first_name = candidate_first_name
         self.seed = seed or "r1"
@@ -3814,10 +3822,12 @@ class RolePlayEngine:
             linked=bool(re.search(r'\b(?:so|given|because|based on|you mentioned|your)\b',
                                   text, re.I)),
             enrol_ask=ask is not None and ask.kind is AskKind.ENROL,
-            withdraw_ask=ask is not None and ask.kind is AskKind.CALL)
+            # S05: only a decision/finish call request replaces an enrolment ask. Earlier
+            # "schedule a catch-up slot" study talk reads as a call to the legacy detector.
+            withdraw_ask=self._staged_call_request(ask))
         self.scheduler.observe_candidate_turn(text, r_sec)
         # Observe the offer ledger for later use, never invoke its acceptance ladder.
-        self.negotiation.observe(self.turn, text, reader_v2=True, read_totals=True)
+        read = self.negotiation.observe(self.turn, text, reader_v2=True, read_totals=True)
         self._advisor_hours.update(hours_said(text))
         self._advisor_months.update(durations_said(text))
         self._price_talk = quotes_price(text)
@@ -3826,6 +3836,11 @@ class RolePlayEngine:
             family_id=director.family_id, last_learner_turn=self._staged_learner_turn,
             content_version=content_identity(True).version,
             last_learner_text=self._staged_learner_last)
+        self._staged_observe_enrolment(text, r_sec, ask=ask, offers=read.offers,
+                                       substantive=substantive)
+        closing = self._negotiate_staged(r_sec)
+        if closing is not None:
+            return self._staged_turn_plan(*closing, move=None, probe_family=None)
         intent = director.next_intent(r_sec, turn=self.turn)
         disclosure = facts.next_disclosure(director.stage_id, turn=self.turn)
         # Full answers are immediate. Optional hints share the stage's deep path,
@@ -3900,15 +3915,248 @@ class RolePlayEngine:
                     spoken = facts.facts[fact_id].followup_text
                     if fact_id in self._staged_followups:
                         line_id, spoken = 'ST-CONTINUE', STAGED_LINES['ST-CONTINUE']
+        return self._staged_turn_plan(line_id, spoken, move=move, probe_family=probe_family)
+
+    def _staged_turn_plan(self, line_id: str, spoken: str, *, move: Any,
+                          probe_family: str | None) -> TurnPlan:
+        facts = self.staged_facts
         known = tuple(f for f, r in facts.records.items() if r['first_reveal_turn'] is not None)
+        # Design section 6 guard rule: WEAK until a scripted outcome is on record; afterwards
+        # STRONG permits only the scripted confirmation, MEDIUM only the callback. Never the
+        # legacy pressure-dependent ``_callback_open``.
+        proposal = self._staged_proposals.get(self.turn)
+        level = self._staged_enrol['outcome'] and self._staged_level(self._staged_enrol['outcome'])
+        if proposal is not None and proposal['line_id'] == line_id:
+            level = max(level or Level.WEAK, self._staged_level(proposal['outcome']) or Level.WEAK)
         ctx = replace(self.guard_context(), stage_safe_text=spoken,
             staged_facts=tuple(facts.facts.values()), staged_known_facts=known,
-            staged_authorized_text=spoken)
+            staged_authorized_text=spoken, commitment_cap=level or Level.WEAK)
         return TurnPlan(turn=self.turn, mode=TurnMode.SAY_ONLY,
-            reasons=('staged:' + director.stage_id,), scripted_text=spoken,
+            reasons=('staged:' + self.director.stage_id,), scripted_text=spoken,
             move_id=move.id if move else None, commitment_level=None,
             resolves_commitment=False, reminder=None, guard_ctx=ctx,
             line_id=line_id, probe=probe_family)
+
+    # ---------------------------------------------------------------- S05 staged enrolment
+    @staticmethod
+    def _staged_level(outcome: str | None) -> Level | None:
+        from r1_commitment import StagedDecision
+        return StagedDecision('final', outcome).level
+
+    _STAGED_WITHDRAW = re.compile(
+        r"\b(?:no need to (?:enrol+|sign up|decide)|(?:you )?don'?t (?:have|need) to "
+        r"(?:enrol+|sign up|decide)(?: (?:now|today|yet))?|forget (?:about )?(?:the )?"
+        r"(?:enrol+ment|link|sign-?up)|never ?mind (?:the )?(?:enrol+ment|link|sign-?up)"
+        r"|let'?s not (?:enrol+|sign you up)|i'?ll hold off on (?:the )?(?:enrol+ment|link))\b",
+        re.I)
+
+    def _staged_observe_enrolment(self, text: str, r_sec: float, *, ask: Any, offers: Any,
+                                  substantive: bool) -> None:
+        """Committed-turn evidence only: asks, retractions, engagement acts and red flags."""
+        from r1_tracker import invented_offer_in
+        from r1_world import NET_PRICES_USD, PRICE_USD
+        s = self._staged_enrol
+        d = self.director
+        if self._staged_call_request(ask):
+            s['call_ask_turn'] = self.turn
+        elif ask is not None and ask.kind is AskKind.ENROL:
+            s['call_ask_turn'] = None
+        enrol_now = ask is not None and ask.kind is AskKind.ENROL
+        if self._STAGED_WITHDRAW.search(text) and not enrol_now:
+            d.pending_enrol_ask_turn = None  # an explicit retraction; urgency alone is not one
+        if substantive:  # pre-pricing price talk was observed as not substantive
+            self.staged_facts.observe_engagement(text, turn=self.turn)
+        deck = {PRICE_USD, *NET_PRICES_USD}
+        codes = []
+        if any(offer.net_usd not in deck for offer in offers):
+            codes.append('off_deck_price')
+        t = self.tracker
+        if invented_offer_in(text, v2=t.invented_v2, perk_history=t.perk_history,
+                             discount_v3=t.discount_read_v3, reconcile=t.total_reconcile,
+                             india_playbook=t.india_playbook, ik_offers=t.ik_offers):
+            codes.append('unsupported_offer')
+        for code in codes:
+            if len(s['red_flags']) < 16:
+                s['red_flags'].append(dict(code=code, turn=self.turn, stage_id=d.stage_id))
+        if s['rescue_turn'] is not None and substantive and self.turn > s['rescue_turn']:
+            s['rescue_responses'] += 1
+        if (s['outcome'] is not None and s['spoken_turn'] is not None
+                and self.turn > s['spoken_turn']):
+            d.exit_on_outcome(r_sec, turn=self.turn)
+
+    def _staged_call_request(self, ask: Any) -> bool:
+        """A callback request, read only in decision/finish (index 4+)."""
+        return ask is not None and ask.kind is AskKind.CALL and self.director.index >= 4
+
+    def _staged_close_ready(self) -> bool:
+        d = self.director
+        presented = all(m in d.delivered for m in ('F2-PRIMARY', 'F3-PRIMARY', 'F1-ANCHOR',
+                                                   'F4-PRIMARY'))
+        return d.close_eligible and presented
+
+    def _staged_unresolved(self) -> tuple[str, ...]:
+        facts = self.staged_facts
+        family_fact = {'F2': 'time', 'F3': 'value', 'F1': 'funding', 'F4': 'decision'}
+        return tuple(f for f, fact in family_fact.items() if not facts.answered_tailored(fact))
+
+    def _staged_evidence(self, *, time_up: bool = False) -> Any:
+        from r1_commitment import StagedCommitmentEvidence, staged_conditions
+        s = self._staged_enrol
+        d = self.director
+        acts = self.staged_facts.engagement
+        after = max(s['spoken_turn'] or 0, 0)
+        return StagedCommitmentEvidence(
+            close_ready=self._staged_close_ready(),
+            enrol_ask=d.pending_enrol_ask_turn is not None,
+            call_ask=s['call_ask_turn'] is not None and s['call_ask_turn'] > after,
+            engagement_acts=len(acts),
+            constraint_act=any(a['constraint'] for a in acts),
+            rescue_spoken=s['rescue_turn'] is not None,
+            rescue_responses=s['rescue_responses'],
+            conditions=staged_conditions(red_flag=bool(s['red_flags']),
+                                         unresolved_families=self._staged_unresolved(),
+                                         monthly_budget=self.staged_facts.pricing_branch == 'emi'),
+            next_step_offered=s['next_step_turn'] is not None,
+            closing=(s['next_step_turn'] is not None and self.turn > s['next_step_turn']
+                     and d.index == 5),
+            time_up=time_up,
+            outcome_cut=s['cut_turn'] is not None,
+        )
+
+    def _negotiate_staged(self, r_sec: float) -> tuple[str, str] | None:
+        """Rules-only staged close (design section 6), ahead of every legacy close path.
+
+        Returns ``(line_id, text)`` to speak, or None for the director's ordinary reply.  No
+        temperament ceiling, word-count cap, discount/pressure veto, stall round or forced WEAK.
+        """
+        from r1_commitment import (STAGED_ENROLMENT_OUTCOMES, staged_confirm_key,
+                                   staged_outcome, staged_outcome_line_id)
+        from r1_staged_content import (STAGED_AFTER_OUTCOME, STAGED_CONFIRM_LINES,
+                                       STAGED_OUTCOME_LINES)
+        d = self.director
+        s = self._staged_enrol
+        if d.index < 4 or not self._staged_close_ready():
+            return None
+        dm = self.persona.decision_maker
+        decision = staged_outcome(self._staged_evidence())
+        current = s['outcome']
+        if decision.action == 'speak':
+            upgrade = current is None or (
+                decision.outcome in STAGED_ENROLMENT_OUTCOMES
+                and current not in STAGED_ENROLMENT_OUTCOMES
+            ) or (decision.outcome == 'callback_only' and current == 'not_enrolled')
+            if upgrade:
+                line_id = staged_outcome_line_id(decision)
+                text = (self._staged_callback_text() if line_id == 'ST-CALLBACK'
+                        else STAGED_OUTCOME_LINES[line_id].format(decision_maker=dm))
+                self._staged_proposals = {self.turn: dict(
+                    line_id=line_id, outcome=decision.outcome, reason=decision.reason,
+                    condition_ids=list(decision.condition_ids),
+                    condition_id=decision.condition_id, text=text,
+                    ask_turn=d.pending_enrol_ask_turn)}
+                return line_id, text
+        if decision.action == 'rescue' and current is None:
+            return self._staged_rescue_line()
+        if current in STAGED_ENROLMENT_OUTCOMES and s['confirm_turn'] is None:
+            key = staged_confirm_key(s['condition_id'], tuple(s['condition_ids']))
+            return 'ST-CONFIRM', STAGED_CONFIRM_LINES[key].format(decision_maker=dm)
+        if current is not None:
+            return 'ST-AFTER-OUTCOME', STAGED_AFTER_OUTCOME
+        return None
+
+    def _staged_rescue_line(self) -> tuple[str, str]:
+        """Strongest remaining hint plus one last personal test (constraint only, no solution)."""
+        from r1_staged_content import STAGED_RESCUE_PREFIX
+        facts = self.staged_facts
+        order = ('decision', 'time', 'value', 'funding')
+        unresolved = [f for f in order if not facts.answered_tailored(f)] or list(order)
+
+        def hint_left(fact: str) -> bool:
+            record = facts.records[fact]
+            return record['max_hint_strength'] < 3 and record['first_reveal_turn'] is None
+
+        # The strongest remaining hint first; never just repeat the test she last asked.
+        fact = min(unresolved, key=lambda f: (not hint_left(f), f == facts._last_cued_fact,
+                                              order.index(f)))
+        spec = facts.facts[fact]
+        lead = spec.hints[2] if hint_left(fact) else STAGED_RESCUE_PREFIX
+        return 'ST-RESCUE-' + fact, f'{lead} {spec.test_text}'
+
+    def _staged_callback_text(self) -> str:
+        """The existing scripted callback-slot machinery, without the legacy pressure gate."""
+        negotiation = self.negotiation
+        logged = negotiation.chosen_slot
+        choice = negotiation.slot_choice(self.turn, picks_own=False)
+        negotiation.chosen_slot = logged
+        moved_refused = choice.moved and negotiation.slot_refused(parse_slot(choice.phrase))
+        moved = choice.moved and not moved_refused
+        if choice.deferred or moved_refused:
+            slot = next((own for own in CALLBACK_OWN_SLOTS
+                         if not negotiation.slot_refused(parse_slot(own))),
+                        CALLBACK_FALLBACK_SLOT)
+        else:
+            slot = choice.phrase
+        return callback_line(self.persona.decision_maker, slot, moved=moved)
+
+    def _staged_record_spoken(self, plan: TurnPlan, spoken_text: str) -> None:
+        """Audible proof only: a cut before the condition clause is pending, not success."""
+        from r1_commitment import staged_proof_text
+        s = self._staged_enrol
+        line_id = plan.line_id or ''
+        heard = normalize(spoken_text)
+        complete = bool(plan.scripted_text) and normalize(plan.scripted_text) in heard
+        proposal = self._staged_proposals.get(plan.turn)
+        if proposal is not None and proposal['line_id'] == line_id:
+            if heard and normalize(staged_proof_text(proposal['text'])) in heard:
+                previous = s['outcome']
+                s.update(outcome=proposal['outcome'], reason=proposal['reason'],
+                         condition_ids=list(proposal['condition_ids']),
+                         condition_id=proposal['condition_id'], line_id=line_id,
+                         ask_turn=proposal['ask_turn'], spoken_turn=plan.turn,
+                         decided_turn=plan.turn, cut_turn=None)
+                if len(s['history']) < 8:
+                    s['history'].append(dict(outcome=proposal['outcome'], turn=plan.turn,
+                                             previous=previous))
+                if proposal['outcome'] != 'callback_only':
+                    s['confirm_turn'] = None
+                level = self._staged_level(proposal['outcome'])
+                self._commitment_level = level
+                self._commitment_turn = plan.turn
+                self.scheduler.mark_commitment_resolved()
+                self._staged_proposals.pop(plan.turn, None)
+            elif heard:
+                s['cut_turn'] = plan.turn  # retried at the next safe opportunity
+            return
+        if line_id.startswith('ST-RESCUE-') and complete:
+            fact = line_id[len('ST-RESCUE-'):]
+            spec = self.staged_facts.facts[fact]
+            if normalize(spec.hints[2]) in heard:
+                self.staged_facts.record_spoken(f'ST-HINT-{fact}-3', spec.hints[2], turn=plan.turn)
+            self.staged_facts.cue(fact, 'test', plan.turn, spec.test_text)
+            s.update(rescue_turn=plan.turn, rescue_fact=fact, rescue_responses=0)
+        elif line_id == 'ST-CONFIRM' and complete:
+            s['confirm_turn'] = plan.turn
+        elif line_id in ('ST-FINISH', 'ST-TIME-CUE') and complete and self._staged_close_ready():
+            s['next_step_turn'] = plan.turn
+
+    def _staged_finalize(self) -> None:
+        """Time-up/terminal record: never a spoken line, never a candidate no for a system cut."""
+        from r1_commitment import staged_outcome
+        s = self._staged_enrol
+        if s['outcome'] is not None:
+            return
+        decision = staged_outcome(self._staged_evidence(time_up=True))
+        s.update(outcome=decision.outcome, reason=decision.reason,
+                 condition_ids=list(decision.condition_ids), condition_id=decision.condition_id,
+                 decided_turn=self.turn, ask_turn=self.director.pending_enrol_ask_turn)
+
+    def staged_enrolment(self, *, final: bool = False) -> dict[str, Any]:
+        if final:
+            self._staged_finalize()
+        import copy
+        s = copy.deepcopy(self._staged_enrol)
+        s['engagement_acts'] = len(self.staged_facts.engagement)
+        return s
 
     def _signal_due(
         self, r_sec: float, *, quiet: bool, responding: bool, occupied: bool,
@@ -4046,6 +4294,7 @@ class RolePlayEngine:
             self._end_question_last = self._end_pending
         if self._staged_roleplay and not plan.aside:
             self.staged_facts.discard(plan.turn)
+            self._staged_proposals.pop(plan.turn, None)  # an unheard outcome is never on record
             if plan.move_id:
                 self.scheduler.unissue(plan.move_id)
             return
@@ -7862,7 +8111,11 @@ class RolePlayEngine:
                 self.scheduler.confirm_if_spoken(plan.move_id, spoken_text, when,
                     interrupted=interrupted, source_turn=plan.turn)
             elif plan.line_id and complete:
-                self.director.record_spoken(plan.line_id, when, turn=plan.turn)
+                # The posted stage schedule never names an outcome line (it is not evidence).
+                closing = plan.line_id.startswith(('ST-ENROL', 'ST-NO-ENGAGEMENT', 'ST-NO-ASK',
+                                                   'ST-CALLBACK', 'ST-CONFIRM', 'ST-AFTER-OUTCOME'))
+                self.director.record_spoken('ST-CLOSE' if closing else plan.line_id, when,
+                                            turn=plan.turn)
             if not complete and plan.line_id and plan.line_id.startswith('ST-HINT-'):
                 if self.staged_facts.record_spoken(plan.line_id, spoken_text, turn=plan.turn):
                     self.director.record_spoken(plan.line_id, when, turn=plan.turn)
@@ -7893,6 +8146,7 @@ class RolePlayEngine:
                 if plan.probe == 'F1':
                     self._price_dodges += 1
                     self._price_asked_turn = plan.turn
+            self._staged_record_spoken(plan, spoken_text)
             self._spoken.add(spoken_text)
             return
         if plan.aside:
@@ -8470,7 +8724,8 @@ class RolePlayEngine:
                 "reason": self.scheduler.close_window_reason,
             }} if self._close_evidence else {}),
             **({"staged_schedule": self.director.snapshot()} if self.director is not None else {}),
-            **({"staged_facts": self.staged_facts.snapshot(final=final)}
+            **({"staged_facts": self.staged_facts.snapshot(final=final),
+                "staged_enrolment": self.staged_enrolment(final=final)}
                if self._staged_roleplay else {}),
             "content_version": identity.version,
             "content_sha256": identity.sha256,

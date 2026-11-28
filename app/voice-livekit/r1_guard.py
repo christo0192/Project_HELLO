@@ -2508,7 +2508,9 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
             if matches:
                 hits.append(_hit(VOLUNTEERED_NEED, topic, sentence))
                 break
-    level = classify_learner_commitment(sentence)
+    # M037 S05: in a staged session the staged outcome/confirmation sentences are commitments
+    # too, so a free reply can never speak (or turn conditional into) an unscripted yes.
+    level = classify_learner_commitment(sentence, staged=ctx.stage_id is not None)
     if level > ctx.commitment_cap:
         hits.append(_hit(COMMITMENT, f"level_{level.name.lower()}", sentence))
     if has_concession(sentence) and (
