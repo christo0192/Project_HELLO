@@ -506,6 +506,7 @@ class RecoveryController:
             ):
                 episode.fresh_speech = True
             verdict, anchor = assess_quiet(speech_state, now, fired)
+            anchor = _tail_anchor(episode, verdict, anchor)  # M036 S14
             if anchor is not None and (
                 episode.anchor_seen is None
                 or abs(anchor - episode.anchor_seen) > POLL_SEC
@@ -682,3 +683,169 @@ async def supervise(coro: Awaitable[None], controller: RecoveryController,
         ):
             controller.resolved_by_audio(token)
         controller.release(token)
+
+
+# ── M036 S14: streamed-tail recovery through this single owner ──────────────
+#
+# A0 streams a screening reply; when a hard veto truncates its tail AFTER a
+# clean prefix was released, the reply's first audio already arrived and no
+# watchdog episode exists. S14 (flag read in ``phone.py``) opens ONE tail
+# episode on this same controller: the released prefix is left to drain on its
+# exact handle (or is stopped through ``_cancel_handle`` if its playout stalls),
+# then the ordinary quiet wait runs with the prefix-output end as a quiet
+# anchor floor, and the live authorized snapshot is resolved. The coordinator
+# speaks at most the one fallback this episode allows, sharing the watchdog's
+# per-generation fallback claim. Nothing here speaks.
+
+#: Named exits added by S14 (the inherited exits stay valid).
+EXITS = EXITS | frozenset({
+    "tail_no_handle", "tail_prefix_interrupted", "tail_superseded",
+    "tail_already_recovered",
+})
+#: Prefix playout bound: a base allowance plus a reading-rate allowance for the
+#: released characters, capped. Past it the exact handle is stopped.
+TAIL_DRAIN_BASE_SEC = 4.0
+TAIL_DRAIN_CHARS_PER_SEC = 8.0
+TAIL_DRAIN_MAX_SEC = 30.0
+
+
+class TailEpisode(Episode):
+    """A recovery episode opened by a truncated streamed tail."""
+
+    __slots__ = ("output_end", "reason", "action")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.output_end: float | None = None
+        self.reason: str | None = None
+        self.action: str | None = None
+
+
+def _tail_anchor(episode: Episode, verdict: str, anchor: float | None) -> float | None:
+    """The later of the trustworthy speech end and the prefix-output end.
+
+    Only a tail episode carries a prefix-output end; every other episode gets
+    ``anchor`` back unchanged. Applied only to quiet verdicts, so it can never
+    turn speech into quiet."""
+    floor = getattr(episode, "output_end", None)
+    if not isinstance(floor, (int, float)) or verdict not in {"quiet", "quiet_inferred", "no_words"}:
+        return anchor
+    return float(floor) if anchor is None or anchor < floor else anchor
+
+
+def tail_drain_bound(prefix_chars: Any) -> float:
+    chars = prefix_chars if isinstance(prefix_chars, int) and prefix_chars > 0 else 0
+    return min(TAIL_DRAIN_MAX_SEC, TAIL_DRAIN_BASE_SEC + chars / TAIL_DRAIN_CHARS_PER_SEC)
+
+
+def open_tail(controller: RecoveryController, *, generation: int, exchange: int,
+              revision: int, snapshot: dict, reason: Any,
+              action: Any) -> tuple[TailEpisode | None, int | None]:
+    """Open the one tail episode for a truncated generation.
+
+    Returns ``(episode, token)``, or ``(None, None)`` when disabled or another
+    episode already owns the call (it keeps ownership; no second path)."""
+    if not controller.enabled:
+        return None, None
+    if controller.active is not None:
+        controller.count("tail_owned_by_active")
+        controller._emit("tail_owned_by_active", episode=controller.active)
+        return None, None
+    controller._token += 1
+    token = controller._token
+    controller._armed = token
+    episode = TailEpisode(
+        token, generation, exchange, revision, snapshot.get("phase"),
+        _usable_fallback(snapshot), controller._clock(),
+    )
+    episode.cause = "streamed_tail_truncated"
+    episode.reason = reason if isinstance(reason, str) else None
+    episode.action = action if isinstance(action, str) else None
+    controller.active = episode
+    controller.count("tail_eligible")
+    controller._emit("tail_eligible", episode=episode, reason=episode.reason)
+    return episode, token
+
+
+async def prepare_tail(
+    controller: RecoveryController, episode: TailEpisode, *, handle: Any,
+    drain_bound: float, is_current: Callable[[], bool], speech_state: dict,
+    speech_ended: asyncio.Event, live_snapshot: Callable[[], dict],
+) -> dict | None:
+    """Drain the released prefix, wait for real quiet, resolve the live action.
+
+    Returns the CURRENT authorized snapshot, or ``None`` after a named exit."""
+    started = controller._clock()
+    wait = getattr(handle, "wait_for_playout", None)
+    value = None
+    try:
+        value = wait() if callable(wait) else None
+    except Exception:  # noqa: BLE001
+        controller._finish(episode, "drain_failed")
+        return None
+    stopped = False
+    if inspect.isawaitable(value):
+        playout = asyncio.ensure_future(value)
+        try:
+            done, _ = await asyncio.wait({playout}, timeout=max(0.0, float(drain_bound)))
+        finally:
+            if not playout.done():
+                playout.cancel()
+            await asyncio.gather(playout, return_exceptions=True)
+        if done:
+            if playout.cancelled() or playout.exception() is not None:
+                controller._finish(episode, "drain_failed")
+                return None
+        else:
+            # The prefix playout stalled: stop that exact handle through the
+            # established lifecycle (bounded, observed, counted per exchange).
+            controller.count("tail_drain_timeout")
+            controller._emit("tail_prefix_drain_timeout", level="warn", episode=episode,
+                             duration=controller._clock() - started)
+            if not is_current():
+                controller._finish(episode, "superseded")
+                return None
+            if not await controller._cancel_handle(episode, handle):
+                return None
+            stopped = True
+    if not is_current():
+        controller._finish(episode, "superseded")
+        return None
+    if not stopped and getattr(handle, "interrupted", False) is True:
+        # The candidate barged into the prefix: their turn owns what comes next.
+        controller._finish(episode, "tail_prefix_interrupted")
+        return None
+    now = controller._clock()
+    episode.output_end = now
+    episode.fired_mono = now
+    controller._emit("tail_prefix_drained", episode=episode, duration=now - started)
+    verdict = await controller._await_quiet(
+        episode, is_current=is_current, speech_state=speech_state,
+        speech_ended=speech_ended,
+    )
+    if verdict is None:
+        return None
+    if not is_current():
+        controller._finish(episode, "superseded")
+        return None
+    snapshot = live_snapshot()
+    if not _usable_fallback(snapshot):
+        controller.count("missing_objective")
+        controller._finish(episode, "missing_objective")
+        return None
+    return snapshot
+
+
+def report_tail_output(controller: RecoveryController, episode: Episode) -> None:
+    """Tail-only output contract, logged apart from watchdog recovery.
+
+    ``after_say`` emits the shared ``recovery_output_gap``/``success`` record
+    for every episode; this adds the ``tail_`` record so dashboards can split
+    tail recovery from watchdog recovery. Call it after ``after_say`` confirmed
+    first output."""
+    if not isinstance(episode, TailEpisode) or episode.first_output_mono is None:
+        return
+    anchor = episode.quiet_anchor if episode.quiet_anchor is not None else episode.fired_mono
+    gap = episode.first_output_mono - anchor
+    controller._emit("tail_recovery_output_gap", episode=episode, duration=gap)
+    controller.count("tail_gap_over_7s" if gap > HEALTHY_TARGET_SEC else "tail_success")

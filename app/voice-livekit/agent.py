@@ -11970,6 +11970,182 @@ async def _run_native_phone_screening(
             else phone_recovery.supervise(monitor(), m036_recovery, m036_token, speech_first_audio)
         )
 
+    # ── M036 S14 (PHONE_STREAMED_TAIL_RECOVERY): streamed-tail recovery ──────
+    # The phone agent reports (ON only) when a hard veto truncated an A0 tail
+    # after a clean prefix was released. One record per generation; a stale leg
+    # or generation is rejected. `ask_owed` hands the exchange to S02's single
+    # recovery owner (one tail episode, sharing the watchdog's per-generation
+    # fallback claim); a complete delivered question is never re-asked.
+    m036_tail: dict[str, Any] = {
+        "records": [], "counters": {}, "seen": set(),
+        # Read-only views of the coordinator state the pre-speak re-check uses
+        # (tests drive the exchange/claim races through them).
+        "exchange_state": exchange_state, "fallback_generation": fallback_generation,
+    }
+
+    def _m036_tail_count(name: str) -> None:
+        counters = m036_tail["counters"]
+        counters[name] = counters.get(name, 0) + 1
+
+    def _m036_tail_log(category: str, *, level: str = "info", **fields: Any) -> None:
+        getattr(_log, level)(
+            "unknown_event", error_type="phone_m036_tail", error_category=category,
+            **{key: value for key, value in fields.items() if value is not None},
+        )
+
+    def on_streamed_tail_truncated(record: Any) -> None:
+        if not phone.phone_streamed_tail_recovery_enabled() or not isinstance(record, dict):
+            return
+        generation = record.get("generation")
+        action = record.get("action")
+        if (
+            record.get("leg") != id(agent)
+            or not isinstance(generation, int)
+            or generation != expected_reply_generation[0]
+            or action not in phone.PHONE_STREAMED_TAIL_ACTIONS
+        ):
+            _m036_tail_count("stale_rejected")
+            _m036_tail_log("tail_stale_rejected")
+            return
+        if generation in m036_tail["seen"]:
+            _m036_tail_count("duplicate_rejected")
+            _m036_tail_log("tail_duplicate_rejected")
+            return
+        m036_tail["seen"].add(generation)
+        # The exact handle whose released prefix this is (bound now, not later).
+        prefix_handle = reply_handle[0]
+        entry = dict(
+            record, exchange=exchange_state["id"], revision=exchange_state["revision"],
+            snapshot=dict(reply_snapshot), exit=None,
+            handle_id=id(prefix_handle) if prefix_handle is not None else None,
+            sequence=speech_sequence[0],
+        )
+        m036_tail["records"].append(entry)
+        _m036_tail_count(f"truncated_{action}")
+        reason = record.get("reason")
+        chars = record.get("prefix_chars")
+        _m036_tail_log(
+            f"tail_truncated_{action}", level="warn",
+            rejection_reason=reason if isinstance(reason, str) else None,
+            phase=entry["snapshot"].get("phase"),
+            option_count=chars if isinstance(chars, int) else None,
+        )
+        if action != "ask_owed":
+            # A complete question already reached the line: nothing is owed now.
+            entry["exit"] = "no_owed_recovery"
+            return
+        if not m036_recovery.enabled:
+            # S02's owner is off: nothing speaks; the next turn's re-ask applies.
+            entry["exit"] = "owner_disabled"
+            _m036_tail_count("owner_disabled")
+            return
+        # The recovery takes the watchdog slot: a new arm or the teardown
+        # cancels it exactly as it cancels a watchdog (no orphaned task).
+        previous = speech_watchdog_task[0]
+        speech_watchdog_task[0] = asyncio.create_task(
+            _m036_tail_recover(entry, previous, prefix_handle),
+        )
+
+    async def _m036_tail_recover(entry: dict[str, Any], previous: Any, handle: Any) -> None:
+        generation = entry["generation"]
+        token: int | None = None
+        episode: Any = None
+        try:
+            if previous is not None and not previous.done():
+                # The reply's own first-audio monitor resolves first. If it
+                # fired (no first audio), it owns this reply's recovery.
+                await asyncio.gather(previous, return_exceptions=True)
+            if generation != expected_reply_generation[0]:
+                entry["exit"] = "superseded"
+                return
+            if fallback_generation[0] == generation or not speech_first_audio.is_set():
+                entry["exit"] = "watchdog_owned"
+                _m036_tail_count("watchdog_owned")
+                return
+            episode, token = phone_recovery.open_tail(
+                m036_recovery, generation=generation, exchange=entry["exchange"],
+                revision=entry["revision"], snapshot=entry["snapshot"],
+                reason=entry.get("reason"), action=entry.get("action"),
+            )
+            if episode is None:
+                entry["exit"] = "owned_elsewhere"
+                return
+            if handle is None:
+                m036_recovery.fail(episode, "tail_no_handle")
+                return
+            live = await phone_recovery.prepare_tail(
+                m036_recovery, episode, handle=handle,
+                drain_bound=phone_recovery.tail_drain_bound(entry.get("prefix_chars")),
+                is_current=lambda: generation == expected_reply_generation[0],
+                speech_state=candidate_speaking, speech_ended=candidate_speech_ended,
+                live_snapshot=lambda: dict(reply_snapshot),
+            )
+            if live is None:
+                return
+            cut = entry["snapshot"]
+            if (
+                pending_terminal_reason.get("value") is not None
+                or goodbye_latched.get("value")
+                or finished.is_set()
+                or (exchange_state["id"], exchange_state["revision"])
+                != (entry["exchange"], entry["revision"])
+                # The prefix must still be the latest speech: never ask after
+                # an unrelated newer line.
+                or reply_handle[0] is not handle
+                or speech_sequence[0] != entry["sequence"]
+                or live.get("phase") != cut.get("phase")
+                or " ".join(str(live.get("objective") or "").split())
+                != " ".join(str(cut.get("objective") or "").split())
+            ):
+                # Callback/withdrawal/close, a new exchange, a newer speech or a
+                # moved objective: the truncated reply's owed ask is obsolete.
+                m036_recovery.fail(episode, "tail_superseded")
+                return
+            if fallback_generation[0] == generation:
+                m036_recovery.fail(episode, "tail_already_recovered")
+                return
+            fallback_generation[0] = generation
+            call_metrics["deterministic_fallback_count"] += 1
+            # The prefix already spoke: never repeat its acknowledgement.
+            fallback = phone.phone_recovery_fallback(live, prefix_released=True)
+            prev_fallback = last_fallback_text.get("text")
+            spoken_fallback = phone.phone_vary_repeated_fallback(
+                fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
+            )
+            if (
+                isinstance(prev_fallback, str)
+                and " ".join(fallback.split()) == " ".join(prev_fallback.split())
+            ):
+                last_fallback_text["repeats"] = int(last_fallback_text.get("repeats") or 0) + 1
+            else:
+                last_fallback_text["repeats"] = 0
+            last_fallback_text["text"] = fallback
+            # The prefix's first frame cannot vouch for the recovery's output.
+            speech_first_audio.clear()
+            try:
+                speech = session.say(spoken_fallback, allow_interruptions=True)
+                if not await m036_recovery.after_say(episode, speech, speech_first_audio):
+                    return
+                phone_recovery.report_tail_output(m036_recovery, episode)
+                wait = getattr(speech, "wait_for_playout", None)
+                if callable(wait):
+                    value = wait()
+                    if inspect.isawaitable(value):
+                        await value
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="fallback_failed",
+                )
+                m036_recovery.fallback_failed(episode)
+        finally:
+            if token is not None:
+                m036_recovery.release(token)
+            if entry["exit"] is None:
+                entry["exit"] = getattr(episode, "exit", None) or "cancelled"
+
+    setattr(agent, "_m036_tail_state", m036_tail)
+
     def _on_tts_first_frame(
         generation: int | None, first_audio_mono: float, first_audio_wall: float,
     ) -> None:
@@ -12308,6 +12484,7 @@ async def _run_native_phone_screening(
         generation_empty.set()
 
     setattr(agent, "_on_generation_empty", on_generation_empty)
+    setattr(agent, "_on_streamed_tail_truncated", on_streamed_tail_truncated)  # M036 S14
     setattr(agent, "_on_reply_delivered", on_reply_delivered)
     setattr(agent, "_on_probe", on_probe)
     setattr(agent, "_on_advance", on_advance)
