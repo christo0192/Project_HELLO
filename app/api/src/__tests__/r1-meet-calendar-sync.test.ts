@@ -98,6 +98,13 @@ const invited = (b: SeededPublicBooking, w: CalendarWorld) => ({
   attendees: (w.fake.events.get(b.eventId)!.fields.attendees as Array<{ email: string }>).map((a) => a.email),
 });
 
+function delivered(w: CalendarWorld, b: SeededPublicBooking) {
+  const token = Buffer.alloc(32, 7).toString('base64url');
+  w.fake.events.get(b.eventId)!.fields.attendees = [{ email: ASHBY_EMAIL }];
+  w.fake.events.get(b.eventId)!.fields.description = `Manage: https://hello.example.test/book/manage#m=${token}`;
+  row(w, b.bookingId).manage_token_digest = r1MeetManageTokenDigest(token, BRIDGE_SOURCE);
+}
+
 describe('invite', () => {
   it('reads the event, reads Ashby, stores the digest, sends once, then sets the state (D-S05-2)', async () => {
     const { w, b } = await setup();
@@ -154,14 +161,14 @@ describe('invite', () => {
   it('an applied invite whose answer was lost only repairs the state: no token, no send, no Ashby read', async () => {
     const { w, b } = await setup();
     // Google has the attendee (the send landed), the row still says `created`.
-    w.fake.events.get(b.eventId)!.fields.attendees = [{ email: ASHBY_EMAIL }];
+    delivered(w, b);
     expect(await w.run('invite', b.bookingId)).toEqual(expect.objectContaining({ receipt: 'processed', code: 'invite_confirmed' }));
     expect(w.steps()).toEqual(['google:calendar.get', 'db:public_set_calendar_state']);
     expect(w.writes()).toEqual([]);
     expect(w.ashby.calls).toEqual([]);
     const booking = row(w, b.bookingId);
     expect(booking.calendar_state).toBe('invited');
-    expect(booking.manage_token_digest).toBeNull();
+    expect(booking.manage_token_digest).toBe(r1MeetManageTokenDigest(Buffer.alloc(32, 7).toString('base64url'), BRIDGE_SOURCE));
   });
 
   it('sends again when the row says invited but the event has no attendee', async () => {
@@ -278,7 +285,7 @@ describe('invite', () => {
     w.ashby.onCall = () => {
       Object.assign(row(w, b.bookingId), { status: 'blocked', reason: 'paused' });
     };
-    expect(await w.run('invite', b.bookingId)).toEqual(expect.objectContaining({ code: 'invite_undeliverable' }));
+    expect(await w.run('invite', b.bookingId)).toEqual(expect.objectContaining({ code: 'calendar_stale' }));
     expect(row(w, b.bookingId)).toMatchObject({ status: 'blocked' });
     expect(errorLines(w)).toEqual([]);
   });
@@ -300,7 +307,7 @@ describe('invite', () => {
 
     it('an applied invite is still confirmed after the deadline', async () => {
       const { w, b } = await setup({ startAt: new Date(Date.parse(HARNESS_NOW) + 5 * MINUTE).toISOString() });
-      w.fake.events.get(b.eventId)!.fields.attendees = [{ email: ASHBY_EMAIL }];
+      delivered(w, b);
       expect(await w.run('invite', b.bookingId)).toEqual(expect.objectContaining({ code: 'invite_confirmed' }));
       expect(row(w, b.bookingId).status).toBe('pending');
     });
@@ -523,7 +530,7 @@ describe('invite', () => {
       w.ashby.onCall = () => {
         Object.assign(row(w, b.bookingId), { status: 'cancelled', reason: 'candidate_cancelled' });
       };
-      expect(await w.run('invite', b.bookingId)).toEqual(expect.objectContaining({ receipt: 'ignored', code: 'booking_terminal' }));
+      expect(await w.run('invite', b.bookingId)).toEqual(expect.objectContaining({ outcome: 'defer', code: 'calendar_stale' }));
       expect(w.writes()).toEqual([]);
       expect(row(w, b.bookingId).manage_token_digest).toBeNull();
     });
@@ -542,7 +549,7 @@ describe('invite', () => {
       w.afterGoogle = (call) => {
         if (call === 'calendar.patch') row(w, b.bookingId).calendar_state = 'cancelled';
       };
-      expect(await w.run('invite', b.bookingId)).toEqual({ outcome: 'done', receipt: 'processed', code: 'invited_state_conflict' });
+      expect(await w.run('invite', b.bookingId)).toEqual({ outcome: 'defer', delaySeconds: 5, code: 'calendar_stale' });
       expect(row(w, b.bookingId).calendar_state).toBe('cancelled');
       expect(w.writes()).toHaveLength(1);
       expect(errorLines(w)).toEqual([]);
@@ -822,7 +829,7 @@ describe('move', () => {
   describe('the state repair (an invite whose answer was lost)', () => {
     it('after the send: the event lists an attendee and the row says created -> invited', async () => {
       const { w, b } = await setup();
-      w.fake.events.get(b.eventId)!.fields.attendees = [{ email: ASHBY_EMAIL }];
+      delivered(w, b);
       moveBooking(w, b.bookingId, Date.parse(b.startAt) + 24 * HOUR);
       expect(await w.run('move', b.bookingId)).toEqual(expect.objectContaining({ code: 'moved' }));
       expect(w.steps()).toEqual([
@@ -837,11 +844,11 @@ describe('move', () => {
 
     it('already moved: the state is repaired with no write to Google', async () => {
       const { w, b } = await setup();
-      w.fake.events.get(b.eventId)!.fields.attendees = [{ email: ASHBY_EMAIL }];
+      delivered(w, b);
       expect(await w.run('move', b.bookingId)).toEqual(expect.objectContaining({ receipt: 'processed', code: 'already_moved' }));
       expect(w.steps()).toEqual(['google:calendar.get', 'db:public_set_calendar_state']);
       expect(w.writes()).toEqual([]);
-      expect(row(w, b.bookingId)).toMatchObject({ calendar_state: 'invited', manage_token_digest: null });
+      expect(row(w, b.bookingId)).toMatchObject({ calendar_state: 'invited', manage_token_digest: expect.any(String) });
     });
   });
 
@@ -995,7 +1002,7 @@ describe('move', () => {
       w.afterGoogle = (call) => {
         if (call === 'calendar.get') endBooking(w, b.bookingId, 'cancelled');
       };
-      expect(await w.run('move', b.bookingId)).toEqual(expect.objectContaining({ receipt: 'ignored', code: 'booking_terminal' }));
+      expect(await w.run('move', b.bookingId)).toEqual(expect.objectContaining({ outcome: 'defer', code: 'calendar_stale' }));
       expect(w.writes()).toEqual([]);
     });
   });
@@ -1170,20 +1177,20 @@ describe('cancel', () => {
 
     it('answers the outcome words and makes the one delete', async () => {
       const { w, b } = await ended('invited');
-      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), b.bookingId, w.h.now())).toBe('cancelled');
-      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), b.bookingId, w.h.now())).toBe('not_owed');
+      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), b.bookingId, w.h.now)).toBe('cancelled');
+      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), b.bookingId, w.h.now)).toBe('not_owed');
       const live = await w.seed();
-      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), live.bookingId, w.h.now())).toBe('booking_live');
+      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), live.bookingId, w.h.now)).toBe('booking_live');
       const late = await w.seed();
       endBooking(w, late.bookingId, 'failed');
-      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), late.bookingId, Date.parse(late.startAt))).toBe('after_start');
+      expect(await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), late.bookingId, () => Date.parse(late.startAt))).toBe('after_start');
       expect(deletes(w)).toHaveLength(1);
     });
 
     it('throws the GoogleError of a failed delete (no alert: the caller decides) and leaves the state', async () => {
       const { w, b } = await ended('created');
       w.interceptGoogle('calendar.delete', { status: 503 });
-      const error = await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), b.bookingId, w.h.now()).then(
+      const error = await cancelR1MeetPublicCalendarEvent(w.calendar, settings(w), b.bookingId, w.h.now).then(
         () => null,
         (thrown: unknown) => thrown,
       );

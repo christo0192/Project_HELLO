@@ -202,6 +202,7 @@ describe('Google Calendar: insertEvent request snapshots', () => {
 
     // The answer: Dex is the organizer, the conference is still pending.
     expect(event).toStrictEqual({
+      etag: '"3000000000000"', manageToken: null,
       id: EVENT_ID,
       status: 'confirmed',
       organizerEmail: FAKE_GOOGLE_DEX_EMAIL,
@@ -437,6 +438,8 @@ describe('Google Calendar: the parsed event is closed', () => {
     expect(event).not.toBeNull();
     expect(Object.keys(event!)).toEqual([
       'id',
+      'etag',
+      'manageToken',
       'status',
       'organizerEmail',
       'hangoutLink',

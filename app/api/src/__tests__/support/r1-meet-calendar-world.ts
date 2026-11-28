@@ -397,7 +397,8 @@ export function createR1MeetCalendarWorld(options: CalendarWorldOptions = {}): C
     apiCalls: () => requests.filter((request) => !isToken(request)),
     writes: () => requests.filter((request) => !isToken(request) && request.method !== 'GET'),
     tokenCalls: () => requests.filter(isToken),
-    steps: () => h.timeline.filter((step) => step !== 'google:token'),
+    // High-level calendar timeline; the fence's exact RPC calls remain in h.db.calls.
+    steps: () => h.timeline.filter((step) => step !== 'google:token' && step !== 'db:public_calendar_fence'),
     run(op, bookingId, meta) {
       return runR1MeetCalendarSync(deps, { kind: 'calendar_sync', op, bookingId }, meta ?? h.meta());
     },

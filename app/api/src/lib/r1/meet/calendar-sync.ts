@@ -93,6 +93,7 @@
  * Loading this module performs no I/O: every port arrives in `R1MeetFlowDeps.calendar`.
  */
 
+import { randomUUID } from 'node:crypto';
 import type { AshbyClient } from '../../../integrations/ashby/client.js';
 import { extractApplicationInfo } from '../../../integrations/ashby/extractors.js';
 import type {
@@ -127,7 +128,7 @@ import type {
   R1MeetSetCalendarStateAnswer,
 } from './public/calendar-store.js';
 import { buildR1MeetPublicInviteDescription } from './public/invite-copy.js';
-import { R1_MEET_MANAGE_DOMAIN, mintR1MeetManageToken, r1MeetPublicManageLink } from './public/manage-token.js';
+import { R1_MEET_MANAGE_DOMAIN, mintR1MeetManageToken, r1MeetPublicManageLink, r1MeetManageTokenDigest } from './public/manage-token.js';
 import { resolveR1PublicOnFileEmail } from './public/match.js';
 import {
   R1_MEET_ALERTS,
@@ -187,6 +188,8 @@ export type R1MeetCalendarAshby = Pick<AshbyClient, 'candidateInfo' | 'applicati
 
 /** The ports of the calendar job (`R1MeetFlowDeps.calendar`). Production builds them in `runtime.ts`. */
 export interface R1MeetCalendarDeps {
+  /** Internal lease capability; installed only by withCalendarFence. Never queued or logged. */
+  readonly owner?: string;
   readonly store: R1MeetCalendarStore;
   /** Asked per job (D-S05-1): the public settings when `on`, else the drain's; null without either. */
   readonly google: () => R1MeetCalendarGoogle | null;
@@ -271,6 +274,7 @@ interface GoogleFailureContext {
  */
 function googleFailure(error: unknown, context: GoogleFailureContext): R1MeetJobResult {
   if (!isGoogleError(error)) throw error;
+  if (error.httpStatus === 412) return deferOrThrow(context.meta, context.nowMs, 'calendar_stale', 5, 'r1_meet_calendar_stale');
   const thrown = `r1_meet_calendar_google_${error.code}`;
   const wait = (code: string, seconds: number): R1MeetJobResult => deferOrThrow(context.meta, context.nowMs, code, seconds, thrown);
   switch (error.code) {
@@ -330,22 +334,18 @@ function eventGone(event: GoogleCalendarEvent | null): boolean {
  * A live, undispatched public booking whose invite cannot be delivered (no on-file email, its event
  * gone, or the deadline passed with no attendee) -> `failed/invite_undeliverable`, one alert, and a
  * held bot queued for release (the `maintenance.ts` overdue pattern). The terminal trigger (0143) then
- * queues the calendar cancel and the Ashby tag removal. Answers false when the booking moved meanwhile
- * (`status_conflict`) or is gone: nothing was written then.
+ * queues the calendar cancel and the Ashby tag removal. Throws the closed stale code when the
+ * booking moved meanwhile or its lease was lost: nothing was written then.
  */
 export async function failR1MeetPublicInvite(
-  deps: Pick<R1MeetFlowDeps, 'store' | 'enqueue' | 'now' | 'log'>,
-  booking: Pick<R1MeetCalendarBooking, 'id' | 'status'>,
+  deps: R1MeetFlowDeps,
+  booking: R1MeetCalendarBooking,
   why: 'no_email' | 'event_gone' | 'invite_deadline',
 ): Promise<boolean> {
-  const answer = await deps.store.transition({
-    bookingId: booking.id,
-    from: booking.status,
-    to: 'failed',
-    reason: 'invite_undeliverable',
-    nowIso: toIso(deps.now()),
-  });
-  if (answer.status === 'status_conflict' || answer.status === 'not_found') return false;
+  const calendar = requireCalendar(deps);
+  if (calendar.owner === undefined) throw new R1MeetJobError('r1_meet_calendar_unfenced');
+  const answer = await calendar.store.fence({ bookingId: booking.id, owner: calendar.owner, action: 'fail', booking, nowIso: toIso(deps.now()) });
+  if (answer.status === 'stale' || answer.status === 'not_found') throw new R1MeetJobError('r1_meet_calendar_stale');
   if (answer.status !== 'ok') throw new R1MeetJobError(R1_MEET_RPC_UNEXPECTED);
   // The move is made: alert before anything else can fail (maintenance re-drives an owed release).
   alert(deps.log, R1_MEET_PUBLIC_CALENDAR_ALERTS.inviteUndeliverable, why);
@@ -488,17 +488,51 @@ async function storeFreshManageLink(
   const manageLink = r1MeetPublicManageLink(deps.config.bridgePageUrl, minted.token);
   const description = manageLink === null ? null : buildR1MeetPublicInviteDescription({ interviewerName: name, manageLink });
   if (description === null) throw new R1MeetJobError(COPY_INVALID);
-  const stored = await store.setManageDigest({ bookingId: booking.id, digest: minted.digest, nowIso: toIso(deps.now()) });
-  switch (stored) {
+  const owner = requireCalendar(deps).owner;
+  if (owner === undefined) throw new R1MeetJobError('r1_meet_calendar_unfenced');
+  const stored = await store.fence({ bookingId: booking.id, owner, action: 'digest', booking, digest: minted.digest, nowIso: toIso(deps.now()) });
+  switch (stored.status) {
     case 'ok':
       return { kind: 'ready', description };
-    case 'booking_terminal':
-      return { kind: 'refused', result: r1MeetIgnored('booking_terminal') };
+    case 'stale':
+      return { kind: 'refused', result: r1MeetDefer('calendar_stale', 5) };
     case 'not_found':
       return { kind: 'refused', result: r1MeetIgnored('booking_gone') };
     default:
       return { kind: 'refused', result: r1MeetIgnored('not_public') };
   }
+}
+
+/** Shared by queue, deadline maintenance and inline drain: one booking across all API machines. */
+async function withCalendarFence(
+  calendar: R1MeetCalendarDeps, bookingId: string, now: () => number,
+  run: (locked: R1MeetCalendarDeps) => Promise<R1MeetJobResult>,
+): Promise<R1MeetJobResult> {
+  const owner = randomUUID();
+  const claim = await calendar.store.fence({ bookingId, owner, action: 'claim', nowIso: toIso(now()) });
+  if (claim.status === 'busy') return r1MeetDefer('calendar_busy', 5);
+  if (claim.status === 'not_public') return r1MeetIgnored('ashby_booking');
+  if (claim.status !== 'ok' && claim.status !== 'not_found') throw new R1MeetJobError(R1_MEET_RPC_UNEXPECTED);
+  try {
+    return await run({ ...calendar, owner });
+  } finally {
+    if (claim.status === 'ok') await calendar.store.fence({ bookingId, owner, action: 'release', nowIso: toIso(now()) });
+  }
+}
+
+async function verifyCalendarSend(deps: R1MeetFlowDeps, booking: R1MeetCalendarBooking, sent?: GoogleCalendarEvent): Promise<void> {
+  const calendar = requireCalendar(deps);
+  const result = await calendar.store.fence({ bookingId: booking.id, owner: calendar.owner!, action: 'check', booking, nowIso: toIso(deps.now()) });
+  if (result.status !== 'ok') throw new R1MeetJobError('r1_meet_calendar_stale');
+  if (sent !== undefined && (!sameSlot(sent, booking) || !await validEventToken(deps, booking, sent))) {
+    throw new R1MeetJobError('r1_meet_calendar_stale');
+  }
+}
+
+async function validEventToken(deps: R1MeetFlowDeps, booking: R1MeetCalendarBooking, event: GoogleCalendarEvent): Promise<boolean> {
+  if (!event.manageToken) return false;
+  const digest = r1MeetManageTokenDigest(event.manageToken, deps.ticketSource);
+  return digest !== null && digest === await requireCalendar(deps).store.getManageDigest(booking.id);
 }
 
 /** Calendar mode only (D-S05-12): the sent event's Meet link must still be the booking's. Alerts only. */
@@ -576,7 +610,8 @@ async function runInvite(
   if (eventGone(event)) return undeliverable(deps, booking, 'event_gone');
 
   // 5. Already applied: only the state may be behind.
-  if (event !== null && event.attendeeEmails.length > 0) {
+  if (event !== null && event.attendeeEmails.length > 0 && await validEventToken(deps, booking, event)) {
+    await verifyCalendarSend(deps, booking);
     if (state === 'invited') return r1MeetIgnored('already_invited');
     return invitedState(
       await store.setCalendarState({ bookingId: booking.id, from: EVENT_EXISTS, to: 'invited', nowIso: toIso(deps.now()) }),
@@ -585,7 +620,7 @@ async function runInvite(
   }
 
   // 6. Too late to invite anyone.
-  if (deps.now() >= Date.parse(booking.startAt) - R1_MEET_CALENDAR_SYNC.inviteDeadlineMs) {
+  if (deps.now() >= Date.parse(booking.startAt) - R1_MEET_CALENDAR_SYNC.inviteDeadlineMs && event?.attendeeEmails.length === 0) {
     return undeliverable(deps, booking, 'invite_deadline');
   }
 
@@ -604,17 +639,23 @@ async function runInvite(
   // 10. A fresh manage token and the words, in memory; then its digest, BEFORE the send.
   const link = await storeFreshManageLink(deps, store, booking, name);
   if (link.kind === 'refused') return link.result;
+  await verifyCalendarSend(deps, booking);
 
   // 11. The send: exactly the on-file attendee and the description; Google mails the invite.
   let sent: GoogleCalendarEvent;
   try {
-    sent = await google.calendar.patchEvent(eventId, { attendeeEmail: onFile.email, description: link.description }, 'all');
+    if (!event?.etag) throw new R1MeetJobError('r1_meet_calendar_version_missing');
+    sent = await google.calendar.patchEvent(eventId, {
+      ...(sameSlot(event, booking) ? {} : { startAt: booking.startAt, endAt: booking.endAt }),
+      attendeeEmail: onFile.email, description: link.description,
+    }, 'all', event.etag);
   } catch (error) {
     if (isGoogleError(error) && error.code === 'not_found') return undeliverable(deps, booking, 'event_gone');
     return googleFailure(error, { meta, nowMs: deps.now(), log: deps.log, call: 'calendar.patch' });
   }
 
   // 12. The state.
+  await verifyCalendarSend(deps, booking, sent);
   const moved = await store.setCalendarState({ bookingId: booking.id, from: EVENT_EXISTS, to: 'invited', nowIso: toIso(deps.now()) });
   // 13. The Meet link, in calendar mode.
   checkMeetLink(deps.log, google, sent, booking, 'invite');
@@ -689,7 +730,8 @@ async function runMove(
   if (event === null || eventGone(event)) return moveEventGone(deps, booking);
 
   // Already on Google (a lost answer, or an earlier job of a later move): no token, no write.
-  if (sameSlot(event, booking)) {
+  if (sameSlot(event, booking) && await validEventToken(deps, booking, event)) {
+    await verifyCalendarSend(deps, booking);
     await repairInvited(deps, store, booking, event);
     return r1MeetProcessed('already_moved');
   }
@@ -699,20 +741,24 @@ async function runMove(
   const name = interviewerName(deps, booking);
   const link = await storeFreshManageLink(deps, store, booking, name);
   if (link.kind === 'refused') return link.result;
+  await verifyCalendarSend(deps, booking);
 
   // The send: the new slot and the description with the new link. NEVER the attendees: Google keeps them.
   let sent: GoogleCalendarEvent;
   try {
+    if (!event.etag) throw new R1MeetJobError('r1_meet_calendar_version_missing');
     sent = await google.calendar.patchEvent(
       eventId,
       { startAt: booking.startAt, endAt: booking.endAt, description: link.description },
       'all',
+      event.etag,
     );
   } catch (error) {
     if (isGoogleError(error) && error.code === 'not_found') return moveEventGone(deps, booking);
     return googleFailure(error, { meta, nowMs: deps.now(), log: deps.log, call: 'calendar.patch' });
   }
   checkMeetLink(deps.log, google, sent, booking, 'move');
+  await verifyCalendarSend(deps, booking, sent);
   await repairInvited(deps, store, booking, sent);
   return r1MeetProcessed('moved');
 }
@@ -742,7 +788,7 @@ async function cancelEvent(
   store: R1MeetCalendarStore,
   google: () => R1MeetCalendarGoogle | null,
   bookingId: string,
-  nowMs: number,
+  now: () => number,
 ): Promise<R1MeetCalendarCancelOutcome | 'google_unconfigured'> {
   const booking = await store.getBooking(bookingId);
   if (booking === null) return 'booking_gone';
@@ -750,14 +796,15 @@ async function cancelEvent(
   if (!TERMINAL.has(booking.status)) return 'booking_live';
   const state = booking.calendarState;
   if (state === null || !EVENT_EXISTS.includes(state)) return 'not_owed';
-  if (nowMs >= Date.parse(booking.startAt)) return 'after_start';
+  if (now() >= Date.parse(booking.startAt)) return 'after_start';
 
   const settings = google();
   if (settings === null) return 'google_unconfigured';
+  if (now() >= Date.parse(booking.startAt)) return 'after_start';
   // `all` for `created` too: with no attendee Google mails nobody; with one whose invite answer was
   // lost, the candidate still hears of the cancel.
   const deleted = await settings.calendar.deleteEvent(r1MeetCalendarEventId(booking.id), 'all');
-  const answer = await store.setCalendarState({ bookingId: booking.id, from: EVENT_EXISTS, to: 'cancelled', nowIso: toIso(nowMs) });
+  const answer = await store.setCalendarState({ bookingId: booking.id, from: EVENT_EXISTS, to: 'cancelled', nowIso: toIso(now()) });
   switch (answer.status) {
     case 'ok':
       return deleted === 'deleted' ? 'cancelled' : 'cancelled_gone';
@@ -781,9 +828,20 @@ export async function cancelR1MeetPublicCalendarEvent(
   calendar: Pick<R1MeetCalendarDeps, 'store'>,
   google: R1MeetCalendarGoogle,
   bookingId: string,
-  nowMs: number,
+  now: () => number,
 ): Promise<R1MeetCalendarCancelOutcome> {
-  const outcome = await cancelEvent(calendar.store, () => google ?? null, bookingId, nowMs);
+  const owner = randomUUID();
+  const claim = await calendar.store.fence({ bookingId, owner, action: 'claim', nowIso: toIso(now()) });
+  if (claim.status === 'busy') throw new R1MeetJobError('r1_meet_calendar_busy');
+  if (claim.status === 'not_found') return 'booking_gone';
+  if (claim.status === 'not_public') return 'not_public';
+  if (claim.status !== 'ok') throw new R1MeetJobError(R1_MEET_RPC_UNEXPECTED);
+  let outcome: R1MeetCalendarCancelOutcome | 'google_unconfigured';
+  try {
+    outcome = await cancelEvent(calendar.store, () => google ?? null, bookingId, now);
+  } finally {
+    await calendar.store.fence({ bookingId, owner, action: 'release', nowIso: toIso(now()) });
+  }
   // Only reachable when a caller hands in no settings at all.
   if (outcome === 'google_unconfigured') throw new R1MeetJobError(GOOGLE_UNCONFIGURED);
   return outcome;
@@ -801,7 +859,7 @@ async function runCancel(
 ): Promise<R1MeetJobResult> {
   let outcome: R1MeetCalendarCancelOutcome | 'google_unconfigured';
   try {
-    outcome = await cancelEvent(calendar.store, () => googleOf(calendar), bookingId, deps.now());
+    outcome = await cancelEvent(calendar.store, () => googleOf(calendar), bookingId, deps.now);
   } catch (error) {
     return googleFailure(error, { meta, nowMs: deps.now(), log: deps.log, call: 'calendar.delete' });
   }
@@ -816,12 +874,13 @@ async function runPurge(
   calendar: R1MeetCalendarDeps,
   bookingId: string,
   meta: R1MeetJobMeta,
+  knownGone = false,
 ): Promise<R1MeetJobResult> {
   const store = calendar.store;
   // Derived, never read: after a delete there is no row to read it from.
   const eventId = r1MeetCalendarEventId(bookingId);
 
-  const booking = await store.getBooking(bookingId);
+  const booking = knownGone ? null : await store.getBooking(bookingId);
   let sendUpdates: GoogleCalendarSendUpdates = 'none';
   if (booking !== null) {
     if (booking.source !== 'public_page') return r1MeetIgnored('ashby_booking');
@@ -865,19 +924,38 @@ export async function runR1MeetCalendarSync(
 ): Promise<R1MeetJobResult> {
   // 1. Wiring, before anything is read.
   const calendar = requireCalendar(deps);
-  switch (job.op) {
-    case 'invite':
-      return runInvite(deps, calendar, job.bookingId, meta);
-    case 'move':
-      return runMove(deps, calendar, job.bookingId, meta);
-    case 'cancel':
-      return runCancel(deps, calendar, job.bookingId, meta);
-    case 'purge':
-      return runPurge(deps, calendar, job.bookingId, meta);
-    default:
-      // The parser admits the four ops only.
-      throw new R1MeetJobError(R1_MEET_MALFORMED_PAYLOAD);
+  const initial = await calendar.store.getBooking(job.bookingId);
+  if (initial?.source === 'ashby') return r1MeetIgnored(job.op === 'cancel' ? 'not_public' : 'ashby_booking');
+  if (initial === null && job.op !== 'purge') return r1MeetIgnored('booking_gone');
+  const execute = async (locked: R1MeetCalendarDeps): Promise<R1MeetJobResult> => {
+    const fencedDeps = { ...deps, calendar: locked };
+    try {
+      switch (job.op) {
+        case 'invite':
+          return await runInvite(fencedDeps, locked, job.bookingId, meta);
+        case 'move':
+          return await runMove(fencedDeps, locked, job.bookingId, meta);
+        case 'cancel':
+          return await runCancel(fencedDeps, locked, job.bookingId, meta);
+        case 'purge':
+          return await runPurge(fencedDeps, locked, job.bookingId, meta, initial === null);
+        default:
+          throw new R1MeetJobError(R1_MEET_MALFORMED_PAYLOAD);
+      }
+    } catch (error) {
+      if (error instanceof R1MeetJobError && error.code === 'r1_meet_calendar_stale') {
+        return deferOrThrow(meta, deps.now(), 'calendar_stale', 5, error.code);
+      }
+      throw error;
+    }
+  };
+  const result = initial === null || googleOf(calendar) === null
+    ? await execute(calendar)
+    : await withCalendarFence(calendar, job.bookingId, deps.now, execute);
+  if (result.outcome === 'defer' && (result.code === 'calendar_busy' || result.code === 'calendar_stale')) {
+    return deferOrThrow(meta, deps.now(), result.code, 5, 'r1_meet_calendar_stale');
   }
+  return result;
 }
 
 /** `calendar_sync` (M035 S05): Lexy's calendar event of one public booking, in step with it. */

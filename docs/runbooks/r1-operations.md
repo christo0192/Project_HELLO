@@ -5201,8 +5201,8 @@ only `{kind, op, booking_id}`; moves add their count to the dedup key, never to 
 
 | Operation | What happens |
 | --- | --- |
-| `invite` | Read the event first. An existing attendee proves delivery and repairs `calendar_state` without another send. Otherwise resolve the on-file email from fresh Ashby `candidate.info` (link candidate id, else `application.info`), falling back to `candidates.email`. Store the new manage-token digest before sending the description and sole attendee with `sendUpdates=all`, then mark `invited`. |
-| `move` | Read the current booking and event. Matching start/end times mean it is already moved. Otherwise rotate the manage digest and send the current times and description with `sendUpdates=all`; attendees are preserved. A stale move job converges to the latest slot. |
+| `invite` | Read the event first. An attendee with a valid manage link proves delivery and repairs `calendar_state` without another send. Otherwise resolve the on-file email from fresh Ashby `candidate.info` (link candidate id, else `application.info`), falling back to `candidates.email`. Store the new manage-token digest before sending the description and sole attendee with `sendUpdates=all`, then mark `invited`. |
+| `move` | Read the current booking and event. Matching start/end times and a valid manage link mean it is already moved. Otherwise rotate the manage digest and send the current times and description with `sendUpdates=all`; attendees are preserved. A stale move job retries against the latest slot. |
 | `cancel` | Only terminal public bookings, `created` or `invited`, strictly before `start_at`: DELETE with `sendUpdates=all`, then mark `cancelled`. This also notifies an attendee whose earlier invite succeeded but whose state update was lost. After start, leave the event for retention. |
 | `purge` | Never delete a live booking's event. Derive the event id from the booking UUID without dashes, even after the row is gone. A present terminal row before start uses `all`; otherwise `none`. Mark a remaining row `purged`; 404/410 are done. |
 
@@ -5212,6 +5212,13 @@ or no attendee by 15 minutes before start ends an undispatched booking `failed/i
 A held bot is queued for release. Dispatched or in-call bookings are never cut by this deadline.
 Quota, timeout, malformed response and service failures wait 5..300 seconds; auth/setup failures
 wait an hour and alert, with bounded deferrals and no tight retry loop.
+
+Migration 0146 adds a 120-second database lease per public booking, shared by jobs, deadline
+maintenance and inline cancellation across API machines. Digest rotation and failure compare the
+lease, slot, move count, status and calendar state atomically. Google updates carry `If-Match`;
+an expired worker cannot overwrite a newer event version. Each send verifies the current booking
+and the returned slot/manage digest before acknowledgement. Contention or a stale version retries
+after five seconds within the existing job bounds. A crashed worker's lease expires automatically.
 
 The personal manage link is `<web origin>/book/manage#m=<token>`, in the event description only.
 The 43-character token comes from 32 random bytes. Only its HMAC-SHA256 digest, domain
@@ -5228,7 +5235,7 @@ by `:` (at most 59 characters); the existing maintenance warning is unchanged.
 | Step | Predicate and action |
 | --- | --- |
 | `invite` | Undispatched live `created` bookings older than 2 minutes, start more than 15 minutes away: enqueue the deduplicated invite. |
-| `undeliverable` | Undispatched live `created` bookings starting within 15 minutes: fail the invite and release any held bot. |
+| `undeliverable` | Undispatched live `created` bookings starting within 15 minutes: reconcile the current Google event under the calendar lease. Repair delivered invites; only confirmed non-delivery fails the booking and releases its bot. A read failure or concurrent change leaves it live for retry. |
 | `drift` | `cancelled`, `failed` or `drained`, `created`/`invited`, future start and unchanged for more than 10 minutes: enqueue cancel; one `queued_<n>` drift alert per pass. |
 | `retention` | Terminal `created`/`invited` events with end older than `calendarRetentionDays`: enqueue purge. Use the configured days while public booking is on, otherwise 30. |
 | `recheck` | Public config on and `preSlotRecheck`: live undispatched starts in [105, 120) minutes. Read `application.info`; a readable non-Active status cancels with reason `cancelled`. Any error or missing status cancels nothing. One attempt, 5 seconds per call, no new call after the 20-second step budget. |
@@ -5244,7 +5251,11 @@ Both drain doors cancel future public events inline after a winning terminal mov
 job while Meet is on, and the existing flag-off backstop (Meet exactly disabled, usable Recall key).
 The backstop keeps its 10-booking/40-second bound and five-minute untouched guard. With Google
 settings available it also reads one bounded drift page and retries cancellations inside the same
-budget. A full page or exhausted budget sets `more`; failed calendar work raises one drift alert
+budget. A stable UUID cursor advances past failed bookings and wraps at a short page. Vendor failures
+hold calendar work for at least Retry-After, with exponential waits from 30 seconds to one hour;
+auth/setup failures hold one hour. Cursor and hold persist per process; a restart resets them.
+No calendar list or delete runs during a hold. A full page sets `more` only while work can proceed;
+an exhausted budget also sets it. Failed calendar work raises one drift alert
 but does not fail the Recall drain. The trigger's queued cancel then finds `not_owed` if the inline
 delete already succeeded. S05 never explicitly queues from the drain. When merging S11, preserve
 its remove-only `tags(bucket)` immediately after `drain(bucket)` under its existing gate.

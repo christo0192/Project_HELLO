@@ -2485,7 +2485,7 @@ begin
     'T2-H the screening_v2 functions named r1_meet_public_* are exactly these thirteen, one overload each',
     (select array_agg(x.oid order by x.oid) from pg_proc x
       where x.pronamespace = 'screening_v2'::regnamespace
-        and x.proname not in ('r1_meet_public_local_rows', 'r1_meet_public_import_application', 'r1_meet_public_person_r1_check')
+        and x.proname not in ('r1_meet_public_local_rows', 'r1_meet_public_import_application', 'r1_meet_public_person_r1_check', 'r1_meet_public_calendar_fence')
         and x.proname like 'r1\_meet\_public\_%')
     = (select array_agg(f::regprocedure::oid order by f::regprocedure::oid) from unnest(array[
          'screening_v2.r1_meet_public_slot_count(timestamptz, timestamptz, uuid)',
@@ -5038,10 +5038,57 @@ begin
 end;
 $$;
 
+-- 0146 S05 fix: lease ownership, expiry, generation/state fencing and the terminal trigger.
+do $$
+declare
+  b uuid;
+  owner1 uuid := gen_random_uuid();
+  owner2 uuid := gen_random_uuid();
+  t timestamptz := '2026-12-01 04:00:00+00';
+  slot timestamptz := '2026-12-02 05:00:00+00';
+  sig text := 'screening_v2.r1_meet_public_calendar_fence(uuid,uuid,text,timestamptz,timestamptz,integer,text,text,text)';
+  res jsonb;
+begin
+  perform _r1_meet_public_tests.candidate(990001);
+  perform _r1_meet_public_tests.round(990001);
+  b := _r1_meet_public_tests.public_booking(990001);
+  perform _r1_meet_public_tests.assert('0146 service role only',
+    has_function_privilege('service_role', sig, 'execute')
+    and not has_function_privilege('anon', sig, 'execute')
+    and not has_function_privilege('authenticated', sig, 'execute')
+    and not has_function_privilege('public', sig, 'execute'));
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner1, 'claim', t);
+  perform _r1_meet_public_tests.assert('0146 first owner claims', res->>'status' = 'ok', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner2, 'claim', t);
+  perform _r1_meet_public_tests.assert('0146 second owner waits', res->>'status' = 'busy', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner1, 'digest', t, slot, 0, 'pending', 'created',
+    _r1_meet_public_tests.digest('fenced'));
+  perform _r1_meet_public_tests.assert('0146 owner rotates digest', res->>'status' = 'ok', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner1, 'fail', t, slot, 1, 'pending', 'created');
+  perform _r1_meet_public_tests.assert('0146 changed generation refuses failure', res->>'status' = 'stale', res::text);
+  perform screening_v2.r1_meet_public_set_calendar_state(b, '{created}', 'invited', t);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner1, 'fail', t, slot, 0, 'pending', 'created');
+  perform _r1_meet_public_tests.assert('0146 delivery refuses stale deadline failure', res->>'status' = 'stale', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner2, 'claim', t + interval '120 seconds');
+  perform _r1_meet_public_tests.assert('0146 expired lease recovered', res->>'status' = 'ok', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner1, 'release', t + interval '121 seconds');
+  perform _r1_meet_public_tests.assert('0146 old owner cannot release successor', res->>'status' = 'stale', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner1, 'digest', t + interval '121 seconds', slot, 0, 'pending', 'invited',
+    _r1_meet_public_tests.digest('stale'));
+  perform _r1_meet_public_tests.assert('0146 old owner cannot rotate digest', res->>'status' = 'stale', res::text);
+  res := screening_v2.r1_meet_public_calendar_fence(b, owner2, 'fail', t + interval '121 seconds', slot, 0, 'pending', 'invited');
+  perform _r1_meet_public_tests.assert('0146 guarded terminal transition', res->>'status' = 'ok'
+    and (select x.status = 'failed' and x.reason = 'invite_undeliverable' from screening_v2.r1_meet_bookings x where x.id = b), res::text);
+  perform _r1_meet_public_tests.assert('0146 failure preserves calendar cancel trigger',
+    _r1_meet_public_tests.jobs_of(b) @> _r1_meet_public_tests.terminal_jobs(b, true));
+end;
+$$;
+
 do $$
 declare
   n integer;
 begin
+  -- The 0146 fencing assertions run below in this same rolled-back fixture world.
   select count(*) into n from _r1_meet_public_tests.passed;
   raise notice 'R1 MEET PUBLIC: % assertions passed', n;
 end;
