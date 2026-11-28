@@ -107,6 +107,12 @@ def telephone(pcm, rate, *, noise=0., gain=1., seed=17):
     return resample(pcm_bytes(output), 8000, RATE)
 
 
+def silence_noise(seconds, noise):
+    """Seeded line noise (or digital silence) for a no-speech caller line."""
+    rng = random.Random(17)
+    return pcm_bytes(rng.gauss(0, noise * 32767) for _ in range(round(RATE * seconds)))
+
+
 def read_clip(path):
     with wave.open(str(path), "rb") as handle:
         if handle.getnchannels() != 1 or handle.getsampwidth() != 2:
@@ -180,6 +186,21 @@ class Recorder:
 
     def render(self, channel):
         length = max((at + len(pcm) // 2 for at, pcm in self.frames[channel]), default=0)
+        try:
+            import numpy as np
+        except ImportError:
+            np = None
+        if np is not None:
+            # Vectorised: the per-sample loop took ~5 s for a 7-minute call.
+            mixed = np.zeros(length, dtype=np.int32)
+            for at, pcm in self.frames[channel]:
+                data = np.frombuffer(pcm, dtype="<i2")
+                mixed[at:at + len(data)] += data
+            result = array("h")
+            result.frombytes(np.clip(mixed, -32768, 32767).astype("<i2").tobytes())
+            if sys.byteorder != "little":
+                result.byteswap()
+            return result
         result = array("h", [0]) * length
         for at, pcm in self.frames[channel]:
             for index, value in enumerate(samples(pcm)):
@@ -265,12 +286,12 @@ class Caller:
         self.feed, self.sleep = feed, sleep
 
     async def prepare(self, text, behaviour):
+        # The DSP is CPU-bound (~0.7 s per 10 s clip): run it OFF the event
+        # loop, which other concurrent calls share for real-time audio.
         if not text:
-            rng = random.Random(17)
-            return pcm_bytes(rng.gauss(0, behaviour.noise * 32767)
-                             for _ in range(round(RATE * behaviour.silence)))
+            return await asyncio.to_thread(silence_noise, behaviour.silence, behaviour.noise)
         pcm, rate = await self.cache.get(text, rate=behaviour.pace)
-        pcm = telephone(pcm, rate, noise=behaviour.noise, gain=behaviour.gain)
+        pcm = await asyncio.to_thread(telephone, pcm, rate, noise=behaviour.noise, gain=behaviour.gain)
         if behaviour.mid_pause:
             split = round(len(pcm) // 2 * behaviour.mid_fraction) * 2
             pcm = pcm[:split] + b"\0\0" * round(behaviour.mid_pause * RATE) + pcm[split:]

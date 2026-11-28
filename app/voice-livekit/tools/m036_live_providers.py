@@ -256,6 +256,34 @@ def energy_vad():
     return Energy()
 
 
+EOU_BOUNDS = ("min", "max")
+
+
+class ConstantEOU:
+    """Non-streaming turn detector with a fixed end-of-turn probability.
+
+    Test-only bracket for hosts that cannot load turn-detector-v1-mini. The SDK
+    waits the endpointing MAX delay when the probability is below the unlikely
+    threshold (audio_recognition._run_eou_detection), so 0.0 reproduces "v1-mini
+    scored this turn incomplete" on every turn, through the SDK's own path.
+    """
+
+    model = "rig-constant-eou"
+    provider = "test-only"
+
+    def __init__(self, probability):
+        self.probability = float(probability)
+
+    async def unlikely_threshold(self, language):
+        return .5
+
+    async def supports_language(self, language):
+        return True
+
+    async def predict_end_of_turn(self, chat_ctx, *, timeout=None):
+        return self.probability
+
+
 SILERO_ONNX_NOTE = ("VAD is the Silero model on onnxruntime (livekit-plugins-silero 1.6.4, its bundled "
                     "silero_vad.onnx) with production's inference.VAD(model='silero') defaults; production "
                     "runs the same model and state machine in livekit-local-inference's native runtime.")
@@ -482,10 +510,14 @@ class RealProviders:
     Agent class, the gate, the native coordinator) is production code.
     """
 
-    def __init__(self, values, arm, out, *, environment=None, fakes=None, cache_dir=None, verify="all"):
+    def __init__(self, values, arm, out, *, environment=None, fakes=None, cache_dir=None, verify="all",
+                 eou_bound="min"):
         if verify not in {"all", "fixed", "none"}:
             raise ValueError("verify must be all, fixed or none")
+        if eou_bound not in EOU_BOUNDS:
+            raise ValueError("eou_bound must be min or max")
         self.verify_mode = verify
+        self.eou_bound = eou_bound
         self.values, self.arm, self.out = values, arm, Path(out)
         self.cache_dir = Path(cache_dir) if cache_dir else self.out / "caller-cache"
         self.environment = environment or {}
@@ -586,7 +618,17 @@ class RealProviders:
         fake_eou = self.fakes is not None and getattr(self.fakes, "eou_fallback", False)
         fake_vad = self.fakes is not None and getattr(self.fakes, "energy_vad", False)
         local = True if (fake_eou and fake_vad) else local_inference_available()
-        if fake_eou or not local:
+        if (fake_eou or not local) and self.eou_bound == "max":
+            # The other side of the bracket: production's v1-mini scoring EVERY
+            # turn incomplete, so the SDK waits the phase's MAX delay each time.
+            self.public["eou"] = "bracket-max (every turn scored incomplete)"
+            if not fake_eou:
+                self.warnings.append("EOU BRACKET MAX: livekit-local-inference unavailable on this host; "
+                                     "turn-detector-v1-mini replaced by a constant 'incomplete' score. Every "
+                                     "turn waits the phase's max endpointing delay, so reply latency is an "
+                                     "upper bound and cut-ins at mid-answer pauses a lower bound.")
+            patches.append(patch("livekit.agents.inference.TurnDetector", lambda *a, **k: ConstantEOU(0.)))
+        elif fake_eou or not local:
             # End of turn = VAD silence + production's min/max endpointing
             # delays. Production's audio EOU can only WAIT LONGER than this, so
             # latencies measured this way are a lower bound (labelled).
@@ -1156,7 +1198,8 @@ class RealProviders:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            recorder.save(Path(folder) / "audio.wav")
+            # Off the shared event loop: a concurrent call is still live.
+            await asyncio.to_thread(recorder.save, Path(folder) / "audio.wav")
         try:
             verified = await asyncio.wait_for(self.verify(output_audio.segments, fixed), max(30., max_seconds))
         except Exception as exc:

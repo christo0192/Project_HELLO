@@ -178,6 +178,10 @@ def parser():
     result.add_argument("--partial-budget", action="store_true",
                         help="start a selection whose reservation exceeds --max-audio-minutes; calls run in "
                              "order while they fit, the rest are written NOT RUN for a later --resume")
+    result.add_argument("--eou-bound", choices=("min", "max"), default="min",
+                        help="only where turn-detector-v1-mini cannot load: min = VAD endpointing (commits at the "
+                             "min delay; latency lower bound), max = every turn scored incomplete (waits the max "
+                             "delay; latency upper bound). Production lies between.")
     result.add_argument("--resume", action="store_true")
     result.add_argument("--self-check", action="store_true")
     result.add_argument("--preflight-only", action="store_true", help="offline estimate, no SDK/key needed")
@@ -232,7 +236,9 @@ async def execute(args):
     public, fingerprint = configuration(values, args.arm)
     profile_digest = hashlib.sha256(json.dumps(
         {k: v for k, v in runtime_profile.items() if v not in secrets}, sort_keys=True).encode()).hexdigest()
-    fingerprint = hashlib.sha256((fingerprint + profile_digest + source_fingerprint()).encode()).hexdigest()
+    # The EOU bracket changes turn timing, so its results never mix with the default's.
+    bound = "" if args.eou_bound == "min" else "eou-bound:" + args.eou_bound
+    fingerprint = hashlib.sha256((fingerprint + profile_digest + source_fingerprint() + bound).encode()).hexdigest()
     if ignored:
         # Key NAMES only: the deployed profile pins these, the env file cannot move them.
         print("env-file keys ignored (production profile or arm owns them): " + ", ".join(ignored),
@@ -252,7 +258,8 @@ async def execute(args):
             from livekit.agents.utils import http_context
             await stack.enter_async_context(http_context.open())
             if args.self_check:
-                provider = RealProviders(values, args.arm, out, environment=runtime_profile)
+                provider = RealProviders(values, args.arm, out, environment=runtime_profile,
+                                         eou_bound=args.eou_bound)
                 provider.initialize()
                 try:
                     report = await asyncio.wait_for(provider.self_check(), 45)
@@ -264,7 +271,7 @@ async def execute(args):
 
             def factory(scenario):
                 provider = RealProviders(values, args.arm, out, environment=runtime_profile,
-                                         verify=args.verify, cache_dir=evidence.safe_output(args.cache_dir) if args.cache_dir else None)
+                                         verify=args.verify, eou_bound=args.eou_bound, cache_dir=evidence.safe_output(args.cache_dir) if args.cache_dir else None)
                 provider.initialize()
                 return provider
 

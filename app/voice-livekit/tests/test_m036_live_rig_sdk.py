@@ -208,16 +208,18 @@ class LiveRigOnRealSession(unittest.IsolatedAsyncioTestCase):
         self.root = Path(tempfile.mkdtemp(prefix="s17-sdk-"))
         self.addCleanup(shutil.rmtree, self.root, True)
 
-    async def run_scenario(self, scenario, arm="today", overrides=None, seconds_per_char=.012):
+    async def run_scenario(self, scenario, arm="today", overrides=None, seconds_per_char=.012, eou_bound="min"):
         from tools import m036_live_evidence as evidence
         from tools.m036_phone_simulator import network_forbidden
         profile, _ = self.providers.arm_environment(ENV, arm, self.providers.production_profile(), overrides)
         fakes = Fakes(seconds_per_char=seconds_per_char)
         with patch.dict(os.environ, profile, clear=False), network_forbidden():
             async with agents_utils.http_context.open() if hasattr(agents_utils, "http_context") else _null():
-                provider = self.providers.RealProviders(ENV, arm, self.root, environment=profile, fakes=fakes)
+                provider = self.providers.RealProviders(ENV, arm, self.root, environment=profile, fakes=fakes,
+                                                        eou_bound=eou_bound)
+                self.last_provider = provider
                 provider.initialize()
-                folder = self.root / scenario.name
+                folder = self.root / (scenario.name if eou_bound == "min" else f"{scenario.name}-{eou_bound}")
                 folder.mkdir()
                 try:
                     raw = await asyncio.wait_for(provider.run(scenario, folder, max_seconds=150), 160)
@@ -255,6 +257,23 @@ class LiveRigOnRealSession(unittest.IsolatedAsyncioTestCase):
             for key in ("caller_end", "stt_final", "llm_first_token", "tts_first_frame",
                         "bot_audio_start", "bot_audio_end"):
                 self.assertIsNotNone(row.get(key), (key, row))
+
+    async def test_eou_bracket_max_waits_the_max_delay_through_the_sdk_path(self):
+        from tools import m036_live_scenarios as scenarios
+        scenario = scenarios.load("clean")[0]
+        _, low, _, _, _ = await self.run_scenario(scenario)
+        raw, high, _, _, _ = await self.run_scenario(scenario, eou_bound="max")
+        self.assertEqual(raw["errors"], [], raw["errors"])
+        self.assertEqual(raw["effective_configuration"]["eou"], "bracket-max (every turn scored incomplete)")
+        self.assertEqual(raw["checks"]["lost_answers"], 0)
+        waits = [row["ms"] for row in raw["call_metrics"]["turn_segments"]
+                 if row["schema"] == "local_vad_end_to_turn_callback"]
+        # Screening turns wait the deployed 2.0 s screening max from the last
+        # speaking frame, i.e. 2.0 - 0.25 s (Silero's min silence) after the VAD
+        # end event: production's own local_vad_end_to_turn_callback reads
+        # ~1748 ms on calls where v1-mini scored the turns incomplete.
+        self.assertTrue(waits and min(waits) >= 1700, waits)
+        self.assertGreater(high["latency"]["p50"], low["latency"]["p50"] + .5)
 
     async def test_barge_in_lands_on_actual_bot_audio_and_cuts_it(self):
         from tools import m036_live_scenarios as scenarios

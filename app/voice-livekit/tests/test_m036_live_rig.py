@@ -260,6 +260,41 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(voiced), 50)
         self.assertEqual(len({round(t / .02) for t in voiced}), 50)  # one 20 ms bin each
 
+    async def test_caller_dsp_runs_off_the_shared_event_loop(self):
+        # Concurrent calls share one event loop for real-time audio; a 0.7 s
+        # synchronous resample per clip stalled the OTHER call's playout.
+        import threading
+        from unittest.mock import patch
+        loop_thread = threading.current_thread()
+        seen = []
+
+        def telephone(pcm, rate, **kwargs):
+            seen.append(threading.current_thread() is not loop_thread)
+            return pcm
+
+        def silence_noise(seconds, noise):
+            seen.append(threading.current_thread() is not loop_thread)
+            return b"\0\0"
+
+        async def synthesize(text, pace):
+            return b"\1\0" * 160, 16000
+        with temporary_directory() as directory, patch.object(audio, "telephone", telephone), \
+                patch.object(audio, "silence_noise", silence_noise):
+            caller = audio.Caller(audio.ClipCache(directory, synthesize), audio.Timeline(), audio.Recorder(),
+                                  lambda pcm: None)
+            await caller.prepare("Example.", audio.Behaviour())
+            await caller.prepare("", audio.Behaviour(silence=.1))
+        self.assertEqual(seen, [True, True])
+
+    def test_render_matches_the_reference_mix(self):
+        recorder = audio.Recorder()
+        recorder.add("caller", 0., audio.pcm_bytes([1000, -2000, 30000]))
+        recorder.add("caller", 2 / audio.RATE, audio.pcm_bytes([10000, 5, -32768]))
+        recorder.add("caller", 10 / audio.RATE, audio.pcm_bytes([7]))
+        expected = [1000, -2000, 32767, 5, -32768] + [0] * 5 + [7]
+        self.assertEqual(list(recorder.render("caller")), expected)  # summed and clipped
+        self.assertEqual(list(recorder.render("bot")), [])
+
     async def test_synthesis_cache_hashes_full_voice_profile(self):
         calls = []
 
@@ -366,6 +401,22 @@ class ScenarioTests(unittest.TestCase):
             path.write_text(json.dumps([asdict(bank[0])] * 2), encoding="utf-8")
             with self.assertRaises(ValueError):
                 scenarios.load(str(path))
+
+
+class EouBracketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_constant_detector_scores_below_the_unlikely_threshold(self):
+        from tools.m036_live_providers import ConstantEOU, RealProviders
+        detector = ConstantEOU(0.)
+        self.assertTrue(await detector.supports_language("en"))
+        self.assertLess(await detector.predict_end_of_turn(None), await detector.unlikely_threshold("en"))
+        self.assertFalse(hasattr(detector, "stream"))  # non-streaming: the SDK's predict path
+        with self.assertRaises(ValueError):
+            RealProviders({}, "today", ".", eou_bound="median")
+
+    def test_cli_default_is_the_min_bound(self):
+        from tools.m036_live_rig import parser
+        self.assertEqual(parser().parse_args(["--out", "x"]).eou_bound, "min")
+        self.assertEqual(parser().parse_args(["--out", "x", "--eou-bound", "max"]).eou_bound, "max")
 
 
 class SileroOnnxTests(unittest.TestCase):
