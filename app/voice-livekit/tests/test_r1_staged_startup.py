@@ -57,7 +57,10 @@ class Startup(unittest.IsolatedAsyncioTestCase):
             self.assertIn('come back to cost', spoken)
             spoken = await rig.converse('How could this fit your needs?', advance=350)
             self.assertTrue(rig.engine.scheduler.is_delivered('F2-PRIMARY'))
-            self.assertIn('schedule', spoken)
+            self.assertEqual(spoken, rig.engine.staged_facts.facts['time'].surface_text)
+            spoken = await rig.converse('The programme is flexible for everyone.', advance=10)
+            self.assertEqual(spoken, rig.engine.staged_facts.facts['time'].hints[0])
+            self.assertEqual(rig.engine.staged_facts.records['time']['max_hint_strength'], 1)
             rig.clock.advance(70)
             self.assertEqual(rig.engine.director.stage_id, 'time')
             await rig.flush()
@@ -159,6 +162,52 @@ class Startup(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await interview.run(), 'configuration_failed')
             interview._run_opening.assert_not_awaited()
             interview._activate.assert_not_awaited()
+
+
+class SessionJudge(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_uses_existing_deadline_and_changes_no_behavior(self):
+        from tests.test_r1_integration import Rig
+        with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
+            rig = Rig()
+        p = rig.engine.plan_turn('When can you study?', 10)
+        before = rig.engine.staged_facts.snapshot()['facts']
+        async def runner(messages):
+            await asyncio.Event().wait()
+        envelope = rig.engine.staged_facts.contexts[p.turn]
+        with mock.patch('r1_session.JUDGE_DEADLINE_SECONDS', 0.01):
+            await rig.interview._run_judge(runner, rig.engine.judge_messages('', '', turn=p.turn), p.turn, envelope=envelope)
+        self.assertEqual(rig.engine.staged_facts.snapshot()['facts'], before)
+        self.assertEqual(rig.engine.staged_facts.judge_observations[-1]['status'], 'unavailable')
+        await rig.flush()
+
+    async def test_one_inflight_request_and_terminal_cleanup(self):
+        from tests.test_r1_integration import Rig
+        with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
+            rig = Rig()
+        event = asyncio.Event()
+        calls = []
+        async def runner(messages):
+            calls.append(messages)
+            await event.wait()
+            return None
+        rig.interview._judge_runner = runner
+        p = rig.engine.plan_turn('Please explain the programme.', 10)
+        rig.interview._spawn_judge('Please explain the programme.', p)
+        await asyncio.sleep(0)
+        q = rig.engine.plan_turn('What time could you study?', 20)
+        rig.interview._spawn_judge('What time could you study?', q)
+        await asyncio.sleep(0)
+        self.assertEqual(len(calls), 1)
+        # The occupied slot skips the second turn as unknown, never a queued backlog.
+        skipped = rig.engine.staged_facts.judge_observations[-1]
+        self.assertEqual((skipped['turn'], skipped['status'], skipped['behavior_applied']),
+                         (q.turn, 'not_requested', False))
+        task = rig.interview._staged_judge_task
+        self.assertIn(task, rig.interview._background)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        await rig.flush()
 
 
 if __name__ == '__main__':

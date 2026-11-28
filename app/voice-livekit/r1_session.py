@@ -366,7 +366,7 @@ from r1_speculate import (
 )
 from r1_sarvam import current_speech_id
 from r1_text import is_question_like, normalize, pick_variant, split_sentences
-from r1_tracker import explicit_end_request
+from r1_tracker import STAGED_JUDGE_MAX_CHARS, explicit_end_request
 from r1_turn_reader import (
     MODE_OFF,
     READER_PHASES,
@@ -3978,6 +3978,7 @@ class R1Interview:
         self._fidelity_queued = False
         self._judge_runner = judge_runner
         self._judge_llm: Any = None
+        self._staged_judge_task: asyncio.Future[Any] | None = None
         # Owner decisions 2026-10-30.  How many acknowledgements were held back from the SDK
         # (``hold_ack_transcript``), and whether one arrived while the candidate was still speaking
         # (its monologue clock is judged when the speech stops, as a held-back fragment's is).
@@ -7480,8 +7481,18 @@ class R1Interview:
             runner = self._default_judge
         if runner is None:
             return
+        if self._staged_roleplay and self._staged_judge_task is not None and not self._staged_judge_task.done():
+            # Unknown, not a queued backlog; deadline/exit cleanup owns the task.
+            self.engine.staged_facts.note_judge_skipped(plan.turn)
+            return
         messages = self.engine.judge_messages(text, self._learner_last(), turn=plan.turn)
-        self._spawn(self._run_judge(runner, messages, plan.turn))
+        if self._staged_roleplay:
+            envelope = self.engine.staged_facts.contexts.get(plan.turn)
+            if envelope is None:
+                return
+            self._staged_judge_task = self._spawn(self._run_judge(runner, messages, plan.turn, envelope=envelope))
+        else:
+            self._spawn(self._run_judge(runner, messages, plan.turn))
 
     def _learner_last(self) -> str:
         """The learner's last line in the history (the judge's and the classifier's context)."""
@@ -7507,9 +7518,13 @@ class R1Interview:
         if self._judge_llm is None:
             self._judge_llm = build_r1_judge_llm()
         parts: list[str] = []
+        size = 0
         async with self._judge_llm.chat(chat_ctx=_chat_context_from(messages)) as stream:
             async for chunk in stream:
                 parts.append(delta_text(chunk))
+                size += len(parts[-1])
+                if self._staged_roleplay and size > STAGED_JUDGE_MAX_CHARS:
+                    break  # clipped: the staged parser rejects it, no repair call
         return "".join(parts)
 
     async def _run_judge(
@@ -7517,6 +7532,7 @@ class R1Interview:
         runner: Callable[[list[dict[str, str]]], Awaitable[Any]],
         messages: list[dict[str, str]],
         turn: int,
+        *, envelope=None,
     ) -> None:
         """Apply the judge's verdict to ``turn``; any failure leaves the tracker unchanged."""
         try:
@@ -7530,7 +7546,10 @@ class R1Interview:
                 error_category=_error_type_of(exc),
             )
             raw = None
-        self.engine.apply_judge(raw, turn)
+        if envelope is not None:
+            self.engine.apply_judge(raw, turn, envelope=envelope)
+        else:
+            self.engine.apply_judge(raw, turn)
 
     # ------------------------------------------------------- end-intent classifier
 

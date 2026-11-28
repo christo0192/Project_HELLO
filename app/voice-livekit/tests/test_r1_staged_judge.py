@@ -1,5 +1,4 @@
 """S04 fenced, one-turn-late, bounded advisory evidence; no remote calls."""
-import asyncio
 import copy
 import json
 import os
@@ -92,32 +91,67 @@ class Judge(unittest.TestCase):
         self.assertLessEqual(len(e.staged_facts.mailbox), 4)
         self.assertLessEqual(len(e.staged_facts.contexts), 8)
 
+    def test_generic_judge_cannot_erase_rule_fit_and_echo_positive_cannot_add_it(self):
+        e = self.engine()
+        p = e.plan_turn('When can you study?', 10)
+        e.record_spoken(p, p.scripted_text)
+        text = "Let's build a weekend catch-up plan around your evenings."
+        p = e.plan_turn(text, 360)
+        e.apply_judge(verdict(text, fit='generic'), p.turn)
+        e.plan_turn('Please continue.', 370)
+        self.assertTrue(e.staged_facts.tailored_at(p.turn, 'time'))
+        e = self.engine()
+        p = e.plan_turn('When can you study?', 10)
+        e.record_spoken(p, p.scripted_text)
+        text = p.scripted_text
+        p = e.plan_turn(text, 360)
+        e.apply_judge(verdict(text), p.turn)
+        e.plan_turn('Please continue.', 370)
+        self.assertFalse(e.staged_facts.tailored_at(p.turn, 'time'))
 
-class SessionJudge(unittest.IsolatedAsyncioTestCase):
-    async def test_one_inflight_request_and_terminal_cleanup(self):
-        from tests.test_r1_integration import Rig
-        with patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
-            rig = Rig()
-        event = asyncio.Event()
-        calls = []
-        async def runner(messages):
-            calls.append(messages)
-            await event.wait()
-            return None
-        rig.interview._judge_runner = runner
-        p = rig.engine.plan_turn('Please explain the programme.', 10)
-        rig.interview._spawn_judge('Please explain the programme.', p)
-        await asyncio.sleep(0)
-        q = rig.engine.plan_turn('What time could you study?', 20)
-        rig.interview._spawn_judge('What time could you study?', q)
-        await asyncio.sleep(0)
-        self.assertEqual(len(calls), 1)
-        task = rig.interview._staged_judge_task
-        self.assertIn(task, rig.interview._background)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        self.assertTrue(task.cancelled())
-        await rig.flush()
+    def test_near_cap_four_probe_spans_bool_offsets_and_final_snapshot_are_safe(self):
+        text = '🙂 What time can you study? What learning have you tried? What is your budget? Who decides?'
+        probes = {fact: {'value': 'yes', 'span': [2, len(text)]}
+                  for fact in ('time', 'value', 'funding', 'decision')}
+        raw = {'schema': 1, 'asked_fact': probes}
+        self.assertIsNotNone(parse_staged_judge_output(json.dumps(raw), text, tuple(probes), None))
+        for span in ([True, 4], [-1, 4], [4, 3], [0, len(text) + 1], [0.0, 4]):
+            raw['asked_fact']['time']['span'] = span
+            self.assertIsNone(parse_staged_judge_output(raw, text, tuple(probes), None))
+        # Near the cap: four probes plus one answer still fit the 300-token budget;
+        # anything longer is treated as clipped/oversize, with no repair call.
+        from r1_tracker import STAGED_JUDGE_MAX_CHARS
+        raw['asked_fact']['time']['span'] = [2, len(text)]
+        full = dict(raw, answer={'fit': 'unsure'})
+        self.assertLess(len(json.dumps(full)), STAGED_JUDGE_MAX_CHARS)
+        self.assertIsNotNone(parse_staged_judge_output(json.dumps(full), text, tuple(probes), None))
+        padded = json.dumps(full) + ' ' * STAGED_JUDGE_MAX_CHARS
+        self.assertIsNone(parse_staged_judge_output(padded, text, tuple(probes), None))
+        e = self.engine()
+        p = e.plan_turn('When can you study?', 10)
+        frozen = e.staged_facts.snapshot(final=True)
+        self.assertFalse(e.apply_judge({'schema': 1}, p.turn))
+        self.assertEqual(e.staged_facts.snapshot(), frozen)
+
+    def test_unsure_mailbox_observation_never_claims_behavior_credit(self):
+        e = self.engine()
+        p = e.plan_turn('Please explain your concern.', 360)
+        e.apply_judge({'schema': 1, 'asked_fact': {}, 'answer': {'fit': 'unsure'}}, p.turn)
+        e.plan_turn('Please continue.', 370)
+        self.assertFalse(e.staged_facts.judge_observations[-1]['behavior_applied'])
+
+    def test_delayed_probe_is_not_assisted_by_its_own_reply_hint(self):
+        e = self.engine()
+        p = e.plan_turn('The programme has useful features.', 10)
+        e.record_spoken(p, p.scripted_text)
+        text = 'Which responsibilities leave room for a new commitment?'
+        p = e.plan_turn(text, 20)
+        self.assertEqual(p.line_id, 'ST-HINT-time-1')
+        e.record_spoken(p, p.scripted_text)
+        raw = {'schema': 1, 'asked_fact': {'time': {'value': 'yes', 'span': [0, len(text)]}}}
+        e.apply_judge(raw, p.turn)
+        e.plan_turn('Please continue with your concern.', 30)
+        self.assertEqual(e.staged_facts.records['time']['discovery_source'], 'unprompted')
 
 
 if __name__ == '__main__':

@@ -129,6 +129,77 @@ class Facts(unittest.TestCase):
         self.assertEqual([a['fit'] for a in t.answers], ['generic', 'tailored'])
         self.assertTrue(all(a['source'] == 'rule' for a in t.answers))
 
+    def test_surface_alone_cannot_make_an_unheard_constraint_part_of_fit(self):
+        t = self.tracker()
+        t.cue('time', 'surface', 1, t.facts['time'].surface_text)
+        self.assertNotEqual(t.classify_answer("Let's build a weekend catch-up plan.", 'time'), 'tailored')
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=2)
+        for echo in ('Your evening schedule.', 'Your kids need a plan.', 'A weekend catch-up.'):
+            self.assertNotEqual(t.classify_answer(echo, 'time'), 'tailored')
+
+    def test_every_persona_supports_short_tailored_repairs(self):
+        replies = {
+            'p1_career_switcher': ("Let's plan evening slots and a weekend catch-up.", "We can use a Python project routine with a help review when stuck."),
+            'p2_recent_grad': ("We can split evenings between reporting, interviews and study.", "Let's practice applied ML cases to connect those videos."),
+            'p3_data_analyst': ("We can reserve a catch-up slot after quarter-end reporting.", "Let's review an advanced ML project beyond SQL basics."),
+            'p4_research_scholar': ("We can plan catch-up slots around research and supervision.", "Let's practice an industry case using your statistics background."),
+        }
+        for ident, (time, value) in replies.items():
+            t = self.tracker(ident)
+            for fact, reply in (('time', time), ('value', value)):
+                t.record_spoken('ST-FACT-' + fact, t.facts[fact].full_text, turn=1)
+                self.assertEqual(t.classify_answer(reply, fact), 'tailored', (ident, reply))
+
+    def test_multiple_questions_queue_full_answers_and_statements_never_invent_probes(self):
+        t = self.tracker()
+        t.observe_candidate('What time can you study and what learning have you tried?', turn=1, stage_id='discovery')
+        p = t.next_disclosure('discovery', turn=1)
+        t.record_spoken(*p, turn=1)
+        t.observe_candidate('That helps me understand.', turn=2, stage_id='discovery')
+        self.assertEqual(t.next_disclosure('discovery', turn=2)[0], 'ST-FACT-value')
+        u = self.tracker()
+        u.observe_candidate('Let me explain how learning works and how study time is managed.', turn=1, stage_id='discovery')
+        self.assertTrue(all(r['first_probe_turn'] is None for r in u.records.values()))
+
+    def test_pricing_branch_uses_actual_disclosure_and_p3_never_gets_monthly_card(self):
+        e = RolePlayEngine(resolve_persona('p3_data_analyst', variant='v1'), staged=True)
+        p = e.plan_turn('What is your budget?', 10)
+        self.assertNotIn('hundred', p.scripted_text)
+        self.assertIsNone(e.staged_facts.records['funding']['first_probe_turn'])
+        p = e.plan_turn('What is your budget?', 840)
+        self.assertEqual(e.staged_facts.pricing_branch, 'clarify')
+        self.assertIn('savings', p.scripted_text)
+        self.assertNotIn('hundred', p.scripted_text)
+        e.record_spoken(p, p.scripted_text)
+        p = e.plan_turn('We can discuss the eligible upfront option.', 850)
+        self.assertEqual(e.staged_facts.pricing_branch, 'upfront_reassurance')
+
+    def test_cuts_at_every_word_do_not_grant_unheard_hint_strength(self):
+        t = self.tracker()
+        for fact in t.facts.values():
+            for strength, hint in enumerate(fact.hints, 1):
+                for cut in range(1, len(hint.split())):
+                    u = self.tracker()
+                    spoken = ' '.join(hint.split()[:cut])
+                    u.record_spoken(f'ST-HINT-{fact.id}-{strength}', spoken, turn=1)
+                    identity = hint.split('. ', 1)[0].rstrip('.')
+                    self.assertEqual(u.records[fact.id]['max_hint_strength'],
+                                     strength if identity in spoken else 0)
+
+    def test_partial_hint_counts_after_identity_without_crediting_unheard_tail(self):
+        with patch.dict(os.environ, {'R1_PROBE_FIRST': '0'}):
+            e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        for r in (360, 370, 380):
+            p = e.plan_turn('The course has many features.', r)
+            e.record_spoken(p, p.scripted_text)
+        p = e.plan_turn('The programme is flexible.', 390)
+        self.assertEqual(p.line_id, 'ST-HINT-time-3')
+        prefix = p.scripted_text.split('. ', 1)[0] + '.'
+        e.record_spoken(p, prefix, interrupted=True)
+        self.assertEqual(e.staged_facts.records['time']['max_hint_strength'], 3)
+        self.assertEqual(e.staged_facts.audible['time'][-1], prefix)
+        self.assertNotIn('fixed daily routine', ' '.join(e.staged_facts.audible['time']))
+
     def test_guard_authorizes_only_the_assigned_fact_and_strength(self):
         from r1_guard import guard_text
         e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
@@ -155,6 +226,43 @@ class Facts(unittest.TestCase):
         self.assertTrue(any(x['exit_reason'] == 'budget' for x in e.director.events if x['kind'] == 'stage_exited'))
         self.assertEqual(e.director.stage_id, 'value')
         self.assertFalse(any(x['kind'] == 'objection_resolved' for x in e.staged_facts.events))
+
+    def test_cancelled_audio_never_spends_multiple_depth_opportunities(self):
+        with patch.dict(os.environ, {'R1_PROBE_FIRST': '0'}):
+            e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        p = e.plan_turn('Please explain your concern.', 360)
+        e.record_spoken(p, p.scripted_text)
+        for r in range(370, 440, 10):
+            p = e.plan_turn('The course has many interesting features.', r)
+            e.reply_lost(p)
+        self.assertEqual(e.director.opportunities, 1)
+        self.assertEqual(e.director.stage_id, 'time')
+        self.assertEqual(e.staged_facts.records['time']['max_hint_strength'], 0)
+
+    def test_diagnostic_overflow_never_disables_a_later_tailored_repair(self):
+        t = self.tracker()
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        for turn in range(1, 190):
+            t.observe_candidate('The course has interesting features.', turn=turn, stage_id='time')
+        t.observe_candidate("Let's build a weekend catch-up plan around your evenings.", turn=190, stage_id='time')
+        self.assertTrue(t.tailored_at(190, 'time'))
+        self.assertLessEqual(len(t.answers), 160)
+
+    def test_generic_answer_repair_resolves_only_after_audible_acknowledgement(self):
+        with patch.dict(os.environ, {'R1_PROBE_FIRST': '0'}):
+            e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        for r, text in ((10, 'When can you study?'), (360, 'Please explain your concern.'),
+                        (370, 'We have a flexible programme.'), (380, 'Trust me, the features are great.')):
+            p = e.plan_turn(text, r)
+            e.record_spoken(p, p.scripted_text)
+        p = e.plan_turn("Let's build a weekend catch-up plan around your evenings.", 390)
+        self.assertEqual(p.line_id, 'ST-ACK')
+        self.assertFalse(any(v['kind'] == 'objection_resolved' for v in e.staged_facts.events))
+        e.record_spoken(p, 'That helps', interrupted=True)
+        self.assertFalse(any(v['kind'] == 'objection_resolved' for v in e.staged_facts.events))
+        e.record_spoken(p, p.scripted_text)
+        resolved = [v for v in e.staged_facts.events if v['kind'] == 'objection_resolved']
+        self.assertEqual(resolved[0]['answer_turn'], p.turn)
 
 
 if __name__ == '__main__':

@@ -207,6 +207,8 @@ class DirectorTests(unittest.TestCase):
         d.record_spoken('F2-PUSH', 370, turn=6)
         for turn in range(7, 13):
             d.observe_candidate('Trust us; it is flexible.', 370+turn, turn=turn)
+            if turn < 12:
+                d.record_spoken('ST-CONTINUE', 370+turn, turn=turn)
         self.assertEqual(d.next_intent(390, turn=13).line_id, 'ST-UNRESOLVED')
         d.record_spoken('ST-UNRESOLVED', 391, turn=13)
         d.next_intent(400, turn=14)
@@ -394,8 +396,12 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(p.move_id, 'F2-PRIMARY')
         e.record_spoken(p, p.scripted_text, r_sec=381)
         p = e.plan_turn('We can build a study plan for that.', 400)
-        self.assertEqual(p.move_id, 'F2-PUSH')
+        self.assertEqual(p.line_id, 'ST-HINT-time-1')
         self.assertEqual([m.move_id for m in e.scheduler.deliveries()], ['F2-PRIMARY'])
+        e.record_spoken(p, p.scripted_text, r_sec=401)
+        # Optional personal hints yield to the frozen test reserve.
+        p = e.plan_turn('The course has a flexible schedule.', 540)
+        self.assertEqual(p.move_id, 'F2-PUSH')
         # Discovery never uses a fee probe even when the candidate asks for one.
         self.assertIsNone(self.engine().plan_turn('What is your course budget?', 20).probe)
 
@@ -404,6 +410,9 @@ class EngineTests(unittest.TestCase):
         p = e.plan_turn('You would need ten hours a week for the course.', 340)
         e.record_spoken(p, p.scripted_text, r_sec=341)
         p = e.plan_turn('What concerns you about the schedule?', 360)
+        self.assertEqual(p.line_id, 'ST-FACT-time')
+        e.record_spoken(p, p.scripted_text, r_sec=361)
+        p = e.plan_turn('We can build a plan around those constraints.', 380)
         self.assertEqual(p.move_id, 'F2-PRIMARY')
         self.assertIsNone(p.probe)
 
@@ -416,6 +425,9 @@ class EngineTests(unittest.TestCase):
         p = e.plan_turn('What else would you like to know?', 840)
         e.record_spoken(p, p.scripted_text, r_sec=841)
         p = e.plan_turn('I can confirm that price in writing.', 880)
+        self.assertEqual(p.line_id, 'ST-HINT-funding-1')
+        e.record_spoken(p, p.scripted_text, r_sec=881)
+        p = e.plan_turn('Let us confirm the payment schedule.', 1080)
         self.assertEqual(p.move_id, 'F1-COUNTER')
         self.assertIn('You mentioned seven thousand', p.scripted_text)
         self.assertFalse(e.commitment_resolved)

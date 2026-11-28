@@ -1843,6 +1843,12 @@ class RolePlayEngine:
         )
         self._staged_pickup_frozen = False
         self.persona = persona
+        if self._staged_roleplay:
+            from r1_tracker import StagedFactTracker
+            self.staged_facts = StagedFactTracker(persona)
+            self._staged_followups = set()
+            self._staged_learner_last = ''
+            self._staged_learner_turn = None
         self.keep_excerpts = keep_excerpts
         self.candidate_first_name = candidate_first_name
         self.seed = seed or "r1"
@@ -2518,6 +2524,9 @@ class RolePlayEngine:
         return GuardContext(
             phase=phase,
             stage_id=self.director.stage_id if self.director is not None else None,
+            staged_facts=tuple(self.staged_facts.facts.values()) if self._staged_roleplay else (),
+            staged_known_facts=tuple(f for f, r in self.staged_facts.records.items()
+                if r['first_reveal_turn'] is not None) if self._staged_roleplay else (),
             persona=self.persona,
             candidate_first_name=self.candidate_first_name,
             released_topics=released_topics,
@@ -3767,10 +3776,11 @@ class RolePlayEngine:
                      substantive: bool = True, candidate_seconds: float | None = None) -> TurnPlan:
         """Small staged adapter: rules own selection, the existing scheduler owns delivery.
 
-        Persona depth/fit and enrolment are separate later slices. No legacy
+        Persona depth/fit stays in the audible fact ledger. Enrolment is S05. No legacy
         negotiation, buying signal, curiosity or timer shortcut runs here.
         """
-        from r1_staged_content import STAGED_LINES, STAGED_COUNTER_MENTIONED
+        from r1_staged_content import (STAGED_LINES, STAGED_COUNTER_MENTIONED,
+                                       STAGED_MOVES_FEE_QUESTION, STAGED_PRICING_OPENERS)
         from r1_stages import price_talk
         self.turn += 1
         self.last_r = r_sec
@@ -3783,7 +3793,26 @@ class RolePlayEngine:
             self._longest_turn_sec = max(self._longest_turn_sec, candidate_seconds)
         ask = detect_ask(text)
         director = self.director
+        director.tick(r_sec, turn=self.turn)
+        facts = self.staged_facts
+        facts.observe_candidate(text, turn=self.turn, stage_id=director.stage_id,
+                                substantive=substantive and not (
+                                    not director.price_allowed and price_talk(text)))
+        facts.drain_judge(next_turn=self.turn, stage_id=director.stage_id)
+        fact_id = facts.STAGE_FACT.get(director.stage_id)
+        if director.stage_id == 'pricing':
+            facts.select_pricing_branch(self.turn)
+        tailored = bool(fact_id and facts.tailored_at(self.turn, fact_id))
+        if fact_id and not tailored:
+            test_id = director.schedule[director.index].move_deadlines[-1][0]
+            delivery = director.delivered.get(test_id)
+            tailored = bool(delivery and delivery['response_after_turn'] < self.turn - 1
+                            and facts.tailored_at(self.turn - 1, fact_id))
         director.observe_candidate(text, r_sec, turn=self.turn, substantive=substantive,
+            tailored=tailored, explored_facts=tuple(f for f, r in facts.records.items()
+                if r['first_probe_turn'] is not None),
+            linked=bool(re.search(r'\b(?:so|given|because|based on|you mentioned|your)\b',
+                                  text, re.I)),
             enrol_ask=ask is not None and ask.kind is AskKind.ENROL,
             withdraw_ask=ask is not None and ask.kind is AskKind.CALL)
         self.scheduler.observe_candidate_turn(text, r_sec)
@@ -3792,7 +3821,26 @@ class RolePlayEngine:
         self._advisor_hours.update(hours_said(text))
         self._advisor_months.update(durations_said(text))
         self._price_talk = quotes_price(text)
+        from r1_content import content_identity
+        facts.capture_judge(text, turn=self.turn, stage_id=director.stage_id,
+            family_id=director.family_id, last_learner_turn=self._staged_learner_turn,
+            content_version=content_identity(True).version,
+            last_learner_text=self._staged_learner_last)
         intent = director.next_intent(r_sec, turn=self.turn)
+        disclosure = facts.next_disclosure(director.stage_id, turn=self.turn)
+        # Full answers are immediate. Optional hints share the stage's deep path,
+        # yielding to the reserved test slot instead of extending the stage.
+        requested = bool(disclosure and disclosure[0].startswith('ST-FACT-'))
+        reserved = ('ST-PRICE-PARK', 'ST-PRICE-PARK-AGAIN', 'ST-ACK', 'ST-UNRESOLVED')
+        if (disclosure and (requested or not director.depth_exhausted)
+                and intent.line_id not in reserved):
+            moves = director.schedule[director.index].move_deadlines if director.family_id else ()
+            primary_heard = bool(moves and moves[0][0] in director.delivered)
+            test_due = bool(intent.move_id and primary_heard and
+                            r_sec >= director.deadlines[intent.move_id] - 30)
+            if not test_due and (requested or director.stage_id == 'discovery' or primary_heard):
+                from r1_stages import StageIntent
+                intent = StageIntent(director.stage_id, line_id=disclosure[0])
         move = self.scheduler.select(r_sec) if intent.move_id else None
         line_id = intent.line_id
         probe_family = None
@@ -3811,11 +3859,29 @@ class RolePlayEngine:
                     state.text = STAGED_COUNTER_MENTIONED
                     state.variants = (state.text,)
                     move = self.scheduler._owed(state, r_sec, move.forced)
+                elif fact_id:
+                    spec = facts.facts[fact_id]
+                    primary = move.id == director.schedule[director.index].move_deadlines[0][0]
+                    # F1 counter remains the mandatory $7,000 verification test.
+                    if move.id != F1_COUNTER:
+                        text_for_move = spec.surface_text if primary else spec.test_text
+                        unrevealed = facts.records['funding']['first_reveal_turn'] is None
+                        if move.id == F1_ANCHOR and unrevealed:
+                            text_for_move = STAGED_MOVES_FEE_QUESTION
+                        elif move.id == F1_ANCHOR:
+                            text_for_move = STAGED_PRICING_OPENERS[facts.pricing_branch]
+                        state = self.scheduler._states[move.id]
+                        state.text = text_for_move
+                        state.variants = (text_for_move,)
+                        move = self.scheduler._owed(state, r_sec, move.forced)
                 self.scheduler.issue(move)
                 spoken = move.text
         else:
             line_id = line_id or 'ST-CONTINUE'
-            spoken = STAGED_LINES.get(line_id, STAGED_LINES['ST-CONTINUE'])
+            if disclosure and line_id == disclosure[0]:
+                spoken = disclosure[1]
+            else:
+                spoken = STAGED_LINES.get(line_id, STAGED_LINES['ST-CONTINUE'])
             if director.stage_id == 'discovery' and line_id == 'ST-INVITE' and not price_talk(text):
                 folded = text.lower()
                 if re.search(r'\b(work|job|domain|background|role)\b', folded):
@@ -3827,7 +3893,16 @@ class RolePlayEngine:
                     line_id, spoken = 'ST-ASK-PARK', STAGED_LINES['ST-ASK-PARK']
             elif line_id == 'ST-INVITE' and director.stage_id != 'discovery':
                 line_id, spoken = 'ST-CONTINUE', STAGED_LINES['ST-CONTINUE']
-        ctx = replace(self.guard_context(), stage_safe_text=spoken)
+                moves = director.schedule[director.index].move_deadlines if fact_id else ()
+                if moves and director.response_after(moves[-1][0]):
+                    line_id = 'ST-FOLLOWUP-' + fact_id
+                    spoken = facts.facts[fact_id].followup_text
+                    if fact_id in self._staged_followups:
+                        line_id, spoken = 'ST-CONTINUE', STAGED_LINES['ST-CONTINUE']
+        known = tuple(f for f, r in facts.records.items() if r['first_reveal_turn'] is not None)
+        ctx = replace(self.guard_context(), stage_safe_text=spoken,
+            staged_facts=tuple(facts.facts.values()), staged_known_facts=known,
+            staged_authorized_text=spoken)
         return TurnPlan(turn=self.turn, mode=TurnMode.SAY_ONLY,
             reasons=('staged:' + director.stage_id,), scripted_text=spoken,
             move_id=move.id if move else None, commitment_level=None,
@@ -3969,6 +4044,7 @@ class RolePlayEngine:
             self._end_stale_by = None
             self._end_question_last = self._end_pending
         if self._staged_roleplay and not plan.aside:
+            self.staged_facts.discard(plan.turn)
             if plan.move_id:
                 self.scheduler.unissue(plan.move_id)
             return
@@ -7786,6 +7862,31 @@ class RolePlayEngine:
                     interrupted=interrupted, source_turn=plan.turn)
             elif plan.line_id and complete:
                 self.director.record_spoken(plan.line_id, when, turn=plan.turn)
+            if not complete and plan.line_id and plan.line_id.startswith('ST-HINT-'):
+                if self.staged_facts.record_spoken(plan.line_id, spoken_text, turn=plan.turn):
+                    self.director.record_spoken(plan.line_id, when, turn=plan.turn)
+                    self._staged_learner_last = spoken_text
+                    self._staged_learner_turn = plan.turn
+            if complete:
+                self._staged_learner_last = spoken_text
+                self._staged_learner_turn = plan.turn
+                if plan.line_id:
+                    self.staged_facts.record_spoken(plan.line_id, spoken_text, turn=plan.turn)
+                    if plan.line_id == 'ST-FACT-decision':
+                        self.director.discovery_spoken.add('motivation')
+                    if plan.line_id.startswith('ST-FOLLOWUP-'):
+                        self._staged_followups.add(plan.line_id[len('ST-FOLLOWUP-'):])
+                    if plan.line_id == 'ST-ACK' and self.director._exit_pending == 'semantic':
+                        fact = self.staged_facts.STAGE_FACT.get(self.director.stage_id)
+                        if fact:
+                            self.staged_facts.record_resolution(fact, plan.turn)
+                if plan.move_id and plan.move_id in self.director.delivered:
+                    fact = self.staged_facts.STAGE_FACT.get(self.director.stage_id)
+                    if fact:
+                        schedule = self.director.schedule[self.director.index]
+                        primary = plan.move_id == schedule.move_deadlines[0][0]
+                        self.staged_facts.cue(fact, 'surface' if primary else 'test',
+                                              plan.turn, spoken_text)
             if plan.probe and complete:
                 self._probes[plan.probe] = self._probes.get(plan.probe, 0) + 1
                 if plan.probe == 'F1':
@@ -8220,6 +8321,14 @@ class RolePlayEngine:
         fence sentinel, and defaults to the latest turn.  The caller must keep it and hand
         it back to ``apply_judge``, because the verdict arrives after the next turn began.
         """
+        if self._staged_roleplay:
+            import json
+            from r1_staged_content import STAGED_JUDGE_SYSTEM
+            context = self.staged_facts.contexts.get(self.turn if turn is None else turn)
+            if context is None:
+                return []
+            return [{'role': 'system', 'content': STAGED_JUDGE_SYSTEM},
+                    {'role': 'user', 'content': json.dumps(context)}]
         return build_judge_messages(
             candidate_text,
             learner_last,
@@ -8229,7 +8338,7 @@ class RolePlayEngine:
             playbook=self._india_playbook, ik_offers=self._ik_offers,
         )
 
-    def apply_judge(self, raw: Any, judged_turn: int) -> bool:
+    def apply_judge(self, raw: Any, judged_turn: int, *, envelope=None) -> bool:
         """Apply the judge's raw output (text or dict) to ``judged_turn``.
 
         ``judged_turn`` is required: the shadow judge runs off the speech path and its
@@ -8238,6 +8347,8 @@ class RolePlayEngine:
         turn for a question (``had_question``) and the wrong turn for deduplication.
         Invalid output changes nothing.
         """
+        if self._staged_roleplay:
+            return self.staged_facts.enqueue_judge(raw, judged_turn, envelope=envelope)
         result = parse_judge_output(raw)
         return self.tracker.apply_judge(result, judged_turn)
 
@@ -8358,6 +8469,8 @@ class RolePlayEngine:
                 "reason": self.scheduler.close_window_reason,
             }} if self._close_evidence else {}),
             **({"staged_schedule": self.director.snapshot()} if self.director is not None else {}),
+            **({"staged_facts": self.staged_facts.snapshot(final=final)}
+               if self._staged_roleplay else {}),
             "content_version": identity.version,
             "content_sha256": identity.sha256,
             "world_version": WORLD_VERSION,

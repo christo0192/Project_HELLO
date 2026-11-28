@@ -1731,6 +1731,9 @@ class GuardContext:
     control_texts: tuple[str, ...] = ()
     stage_id: str | None = None
     stage_safe_text: str = "What would you like to understand about my work and background?"
+    staged_facts: tuple = ()
+    staged_known_facts: tuple[str, ...] = ()
+    staged_authorized_text: str = ''
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -2478,7 +2481,13 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         # dropped; an emptied reaction leaves the WEAK line alone (``quiet_empty``).
         hits.append(_hit(MISREAD, "reaction_leave_taking", sentence))
     persona = ctx.persona
-    if persona is not None:
+    if ctx.stage_id is not None and ctx.staged_facts:
+        for fact in ctx.staged_facts:
+            if fact.id in ctx.staged_known_facts:
+                continue
+            if any(re.search(pattern, sentence, re.I) for pattern in fact.markers):
+                hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
+    elif persona is not None:
         for topic in H_TOPICS:
             # A need that was already told is told: saying it again discloses nothing (R1-Q final
             # review round 1: the sentence about the kids was blocked at ex9 after it had been
@@ -2658,8 +2667,13 @@ def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
             staged_hits.append(_hit('staged_price_leak', 'pre_pricing', sentence))
     folded = fold(sentence)
     hits = staged_hits + _shared_hits(folded, ctx)
+    # Only this exact authored fact/strength is authorized. Sharing a legacy
+    # H-topic (time and funding both H3) never authorizes another fact.
+    authorized = (ctx.stage_id is not None and ctx.staged_authorized_text
+                  and normalize(sentence) in normalize(ctx.staged_authorized_text))
     if ctx.is_learner:
-        hits.extend(_learner_hits(folded, ctx))
+        if not authorized:
+            hits.extend(_learner_hits(folded, ctx))
     else:
         hits.extend(_interviewer_hits(folded, ctx))
     if not hits:
@@ -2693,7 +2707,7 @@ def _replacement(hits: list[Hit], ctx: GuardContext, sentence: str = "") -> str:
     Anything else is simply dropped.
     """
     categories = {hit.category for hit in hits}
-    if ctx.is_learner and ctx.stage_id in ('discovery', 'time', 'value'):
+    if ctx.is_learner and ctx.stage_id is not None:
         return ctx.stage_safe_text
     if ctx.is_learner and ctx.mode == "ack":
         # An acknowledgement is a few neutral words: a blocked sentence is just dropped.
@@ -3456,7 +3470,7 @@ class StreamGuard:
     def _is_surface(self, out: str, hits: list[Hit]) -> bool:
         """D5-GUARD-GARBLE1: ``out`` is the persona's surface line for a blocked need."""
         persona = self.ctx.persona
-        if persona is None or not self.ctx.is_learner:
+        if persona is None or not self.ctx.is_learner or self.ctx.stage_id is not None:
             return False
         return any(
             hit.category == VOLUNTEERED_NEED and out == persona.surface(hit.rule) for hit in hits
