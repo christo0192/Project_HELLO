@@ -13,6 +13,12 @@ import {
   buildResumeIntegrityPrompt,
 } from '../lib/scorecards/integrity.js';
 import type { TranscriptTurn } from '../lib/types.js';
+import { createHash } from 'node:crypto';
+import { buildPhoneScoringContext } from '../lib/scorecards/phone-policy.js';
+
+const normalizePrompt = (p: string) => p.replace(
+  /(\[(?:BEGIN|END) UNTRUSTED CANDIDATE (?:TRANSCRIPT|RESUME FACTS) )[0-9a-f]+\]/g, '$1SENTINEL]',
+);
 
 const transcript: TranscriptTurn[] = [
   { speaker: 'bot', text: 'Tell me about your experience.' },
@@ -188,5 +194,39 @@ describe('buildResumeIntegrityPrompt — injection hardening', () => {
     // The output contract asks for the two supplementary signals, not metrics.
     expect(prompt).toContain('"resume_conflicts"');
     expect(prompt).toContain('"role_fit"');
+  });
+});
+
+describe('M036 integrity policy remains supplementary', () => {
+  it('pins the legacy prompt with only the random sentinel normalized', () => {
+    const prompt = normalizePrompt(buildResumeIntegrityPrompt(input()));
+    // Verified against 2886e2ad^ before the optional phone policy was added.
+    expect(createHash('sha256').update(prompt).digest('hex')).toBe('dac136d4a993f49327bf77f07a9d002ee280a882b077ccc4ce90f361ab8ed1d2');
+  });
+  it.each([
+    { master: 'off', sttAware: 'off' }, { master: 'off', sttAware: 'on' }, { master: 'on', sttAware: 'off' },
+  ])('keeps all legacy bytes when gated off: %j', (flags) => {
+    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, flags);
+    expect(normalizePrompt(buildResumeIntegrityPrompt(input({ phoneScoring }))))
+      .toBe(normalizePrompt(buildResumeIntegrityPrompt(input())));
+  });
+  it('passes genuine conflicts through without letting the supplementary result decide a verdict', async () => {
+    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, { master: 'on', sttAware: 'on' });
+    const conflict = { topic: 'Experience', resume_says: 'Two years', candidate_said: 'Five years', resolved: false, note: 'Not clarified.' };
+    const infer = inferReturning({ role_fit: { score: 1, matched_skills: [], gaps: [], red_flags: [], notes: '' }, resume_conflicts: [conflict] });
+    const result = await analyzeResumeIntegrity({ infer }, input({ phoneScoring }));
+    expect(result.resumeConflicts).toEqual([conflict]);
+    expect(Object.keys(result).sort()).toEqual(['resumeConflicts', 'roleFit']);
+    const prompt = infer.mock.calls[0][0];
+    const token = prompt.match(/BEGIN UNTRUSTED CANDIDATE TRANSCRIPT ([0-9a-f]{18})/)![1];
+    expect(prompt.indexOf('PHONE EVIDENCE POLICY')).toBeGreaterThan(prompt.indexOf(`END UNTRUSTED CANDIDATE TRANSCRIPT ${token}`));
+    expect(prompt).toContain('Integrity remains supplementary and cannot decide the v2 verdict');
+    expect(prompt).toContain('Missing or garbled answers do not contradict a resume');
+  });
+  it('retains fail-soft behavior with the phone policy ON', async () => {
+    const phoneScoring = buildPhoneScoringContext({ channel: 'phone', roleId: 'role-1' }, { master: 'on', sttAware: 'on' });
+    const infer = vi.fn(async () => { throw new Error('injected failure'); });
+    expect(await analyzeResumeIntegrity({ infer }, input({ phoneScoring }))).toEqual({ roleFit: null, resumeConflicts: [] });
+    expect(infer).toHaveBeenCalledTimes(1);
   });
 });

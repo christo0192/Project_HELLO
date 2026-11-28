@@ -27,6 +27,7 @@ import { env } from '../env.js';
 import { runClaudeJSONWithProvenance } from '../claude.js';
 import { createLogger } from '../logger.js';
 import type { TranscriptTurn } from '../types.js';
+import { appendPhoneScoringPolicy, type PhoneScoringContext } from './phone-policy.js';
 
 const integrityLog = createLogger('scorecard-integrity');
 
@@ -72,6 +73,8 @@ export interface AnalyzeResumeIntegrityInput {
   readonly transcript: readonly TranscriptTurn[];
   readonly resumeFacts?: string;
   readonly callTimestampIso?: string;
+  /** Shared with the metric prompt only for an opted-in future phone call. */
+  readonly phoneScoring?: PhoneScoringContext;
 }
 
 /** A FRESH empty result each call — never a shared mutable singleton. */
@@ -105,7 +108,7 @@ export function buildResumeIntegrityPrompt(input: AnalyzeResumeIntegrityInput): 
   const RESUME_BEGIN = `[BEGIN UNTRUSTED CANDIDATE RESUME FACTS ${sentinel}]`;
   const RESUME_END = `[END UNTRUSTED CANDIDATE RESUME FACTS ${sentinel}]`;
 
-  return `You are a recruiter reviewing a FIRST-ROUND phone-screening transcript for the role of "${sanitizeInline(input.roleTitle)}" for two things ONLY: (1) how the candidate's background fits the role, and (2) any conflicts between what the candidate SAID on the call and the RESUME FACTS.
+  const prompt = `You are a recruiter reviewing a FIRST-ROUND phone-screening transcript for the role of "${sanitizeInline(input.roleTitle)}" for two things ONLY: (1) how the candidate's background fits the role, and (2) any conflicts between what the candidate SAID on the call and the RESUME FACTS.
 Candidate: ${sanitizeInline(input.candidateName) || 'the candidate'}.
 Judge ONLY the candidate's own statements and the resume facts — nothing else. Do not infer or penalise protected characteristics, accent, identity, background, or demographics.
 
@@ -141,6 +144,7 @@ RULES:
 ${TRANSCRIPT_BEGIN}
 ${transcriptStr}
 ${TRANSCRIPT_END}`;
+  return appendPhoneScoringPolicy(prompt, input.phoneScoring);
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

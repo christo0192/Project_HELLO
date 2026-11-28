@@ -92,8 +92,15 @@ const PLIVO_CONFIG_SOURCE = readFileSync(
   'utf8',
 );
 
+// M036's API-only scoring switches are read at the scoring boundary. Keep the
+// same declared/exampled/read bijection across that fifth source as well.
+const SCORING_CONFIG_SOURCE = readFileSync(
+  fileURLToPath(new URL('../lib/scorecards/phone-policy.ts', import.meta.url)),
+  'utf8',
+);
+
 const ALL_CONFIG_SOURCE =
-  `${CONFIG_SOURCE}\n${DIAL_CONFIG_SOURCE}\n${RUNTIME_CONFIG_SOURCE}\n${PLIVO_CONFIG_SOURCE}`;
+  `${CONFIG_SOURCE}\n${DIAL_CONFIG_SOURCE}\n${RUNTIME_CONFIG_SOURCE}\n${PLIVO_CONFIG_SOURCE}\n${SCORING_CONFIG_SOURCE}`;
 
 const SCHEMA = JSON.parse(
   readFileSync(fileURLToPath(new URL('../../../../config/environment.schema.json', import.meta.url)), 'utf8'),
@@ -336,6 +343,8 @@ describe('importing the module does nothing at all', () => {
 
 describe('the env contract holds in BOTH directions', () => {
   const NAMES = [
+    'PHONE_M036_BUNDLE',
+    'PHONE_SCORE_STT_AWARE',
     'PHONE_SCREENING_ENABLED',
     'PHONE_RUNTIME_ENABLED',
     'PHONE_DIAL_MODE',
