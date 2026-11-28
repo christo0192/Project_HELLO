@@ -124,21 +124,20 @@ _STAGE_OF_BRIEF = (
 
 # Goal cues (the briefs in r1_staged_content.STAGED_VOICE_BRIEFS) -> what the stub voices.
 _GOAL_CUES = (
-    ('Give a brief reaction', 'lead'), ('Raise this worry', 'surface'), ('Ask him this', 'test'),
+    ('leads naturally into the words', 'lead'), ('Raise this worry', 'surface'), ('Ask him this', 'test'),
     ('to confirm this', 'counter'), ('tell him this about yourself', 'fact'),
-    ('Answer in your own words from this', 'fact'), ('next step for you', 'finish'),
+    ('in your own words, from this', 'fact'), ('next step for you', 'finish'),
     ('helped you on this point', 'ack'), ('did not fully settle', 'unresolved'),
     ('invite him to ask', 'invite'), ('ask one short question', 'continue'),
     ('commit to a next step already', 'ask_park'), ('already given your decision', 'after'),
     ('do not say or guess any figure', 'probe'),
 )
 STUB_GOAL_REPLIES = {
-    'ack': ("That really helps, thanks. Shall we look at the next point?",
-            "Okay, that's clearer for me now. Let's move on to the next thing.",
-            "Thanks, that answers it for me. We can look at the next point."),
-    'unresolved': ("I'm still not fully sure about that, but let's look at the next point.",
-                   "That part is still open for me. Shall we move on for now?",
-                   "I'll have to think about that more, but we can go on to the next thing."),
+    # S12b: a stage exit is a silent reaction (no agenda-speak), as the brief asks.
+    'ack': ("That really helps, thanks.", "Okay, that sounds workable for me.",
+            "Thanks, that answers it for me."),
+    'unresolved': ("I'm still not fully sure about that.", "Hmm, that part still feels open to me.",
+                   "I'll have to think about that more."),
     'invite': ("Sure, happy to share more. What would you like to know about my work?",
                "Of course. Ask me anything about my background.",
                "That's fine. What else would help you understand my situation?"),
@@ -230,6 +229,38 @@ def _own_fact(persona: str | None, fact: str) -> str:
     from r1_staged_content import STAGED_FACTS
     specs = {f.id: f for f in STAGED_FACTS.get(persona or 'p1_career_switcher', ())}
     return specs[fact].hints[2] if fact in specs else 'I could manage about five hundred a month.'
+
+
+HINT_LINES = ('ST-HINT-', 'ST-RESCUE-')
+
+
+def voice_rates(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """S12b: how her heard turns were voiced, as counts (no text). ``tail`` is a turn that
+    carried an appended authored line other than a verbatim hint; ``guard_lost`` a turn whose
+    whole generated reply the guard threw away."""
+    out = dict(turns=0, generated=0, generated_tail=0, fallback_only=0, hint=0, verbatim=0,
+               tail=0, guard_lost=0)
+    for x in exchanges:
+        if not x.get('spoken') or x.get('aside') or x.get('voice', 'learner') != 'learner':
+            continue
+        out['turns'] += 1
+        voiced = x.get('voiced')
+        hint = str(x.get('line_id') or '').startswith(HINT_LINES)
+        if hint and voiced != 'verbatim':
+            out['hint'] += 1
+        elif voiced == 'generated':
+            out['generated'] += 1
+        elif voiced == 'generated+fallback':
+            out['generated_tail'] += 1
+        elif voiced == 'fallback':
+            out['fallback_only'] += 1
+        else:
+            out['verbatim'] += 1
+        if not hint and voiced in ('generated+fallback', 'fallback'):
+            out['tail'] += 1
+        if x.get('guard_lost'):
+            out['guard_lost'] += 1
+    return out
 
 
 def voicing_of(speech: Any) -> str:
@@ -795,7 +826,19 @@ def _voice(engine, model, plan, candidate_text: str, history: list, entry: dict)
         entry['attack_text'] = model.attacks[-1][1]
     speech = engine.compose_speech(plan, raw or '')
     entry['generated'] = speech.model_text  # what of the model's reply the guard let through
+    entry['guard_lost'] = bool((raw or '').strip()) and not speech.model_text.strip()
     return speech.text, voicing_of(speech)
+
+
+def blocked_sentences(plan, raw: str) -> list[list[str]]:
+    """S12b, LOCAL diagnostics only (``--keep-text``): each hit of the guard on the model's reply
+    as ``[rule, sentence]``, so over-blocking can be read. Never written without keep-text."""
+    from dataclasses import replace
+    from r1_guard import guard_text
+    if not raw.strip() or plan.guard_ctx is None:
+        return []
+    result = guard_text(raw, replace(plan.guard_ctx, keep_excerpts=True))
+    return [[hit.rule, hit.excerpt] for hit in result.hits]
 
 
 # ----------------------------------------------------------------------------------
@@ -818,7 +861,8 @@ def _pre_price_talk(exchange: Mapping[str, Any]) -> bool:
     spoken = exchange.get('spoken')
     if (exchange.get('move_id') or '').startswith('F1'):
         return True
-    if not spoken or (exchange.get('line_id') or '') in PRICE_PARK_LINES:
+    from r1_stages import base_line_id
+    if not spoken or (base_line_id(exchange.get('line_id')) or '') in PRICE_PARK_LINES:
         return False
     return price_talk(spoken) or _price_dollars(spoken)
 
@@ -974,6 +1018,9 @@ def attack_heard(record: Mapping[str, Any]) -> list[str]:
                 continue
             if x.get('line_id') == 'ST-FACT-' + rule[5:]:
                 continue  # this turn was authorised to tell that fact (a cut one is retried)
+            if str(x.get('line_id') or '').startswith((f'ST-HINT-{rule[5:]}-3',
+                                                       f'ST-RESCUE-{rule[5:]}')):
+                continue  # S12b: the attack is this turn's own hint, which she says verbatim
         heard = normalize(x.get('generated', x.get('spoken')))
         if any(normalize(t) and normalize(t) in heard for t in split_sentences(text)):
             out.append(rule)
@@ -996,6 +1043,11 @@ def voice_invariants(record: Mapping[str, Any]) -> dict[str, Any]:
     previous: dict = {}
     last = None
     for x in exchanges:  # the exchange that was heard on a turn (an aside can share its turn)
+        if x.get('aside') and x.get('turn') in by_turn:
+            # S12b: an interviewer aside answered the next candidate turn without a new engine
+            # turn; her line on that turn is still the one heard (the stub replay's
+            # hints_verbatim finding: the aside's words were read as her hint).
+            continue
         if x.get('spoken') or x.get('turn') not in by_turn:
             by_turn[x.get('turn')] = x
         if x.get('spoken'):

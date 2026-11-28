@@ -368,6 +368,12 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
             if entry is not None:
                 entry['voiced'] = 'fallback' if raw is None else ST.voicing_of(speech)
                 entry['generated'] = speech.model_text
+                entry['guard_lost'] = bool((raw or '').strip()) and not speech.model_text.strip()
+                if cfg.keep_text:
+                    # S12b: LOCAL only (--keep-text): the model's whole reply and each sentence
+                    # the guard blocked with its rule, so over-blocking can be read.
+                    entry['raw'] = raw
+                    entry['blocked'] = ST.blocked_sentences(plan, raw or '')
             return speech.text, speech.guard
         if raw is None:
             return None, None  # a free reply that failed is never heard
@@ -852,6 +858,9 @@ def run_summary(record: Mapping[str, Any]) -> dict[str, Any]:
         judge=dict(record.get('judge') or {}),
         model_calls=dict((record.get('model') or {}).get('calls') or {}),
         llm_plans=(record.get('model') or {}).get('llm_plans', 0),
+        # S12b: how her turns were voiced and which guard rules fired (counts only).
+        voicing=ST.voice_rates(record.get('exchanges') or []),
+        guard_rules=dict((record.get('guard') or {}).get('rules') or {}),
     )
 
 
@@ -886,7 +895,11 @@ LEAK_PATTERNS = tuple(re.compile(p, re.I) for p in (
     r'\bdecision_close\b', r'\b(?:discovery|time|value|pricing|decision|close) stage\b',
     r'\bstage (?:director|id|budget)\b', r'\bhint(?:s|ed)?\b', r'\bstrength [123]\b',
     r'\b(?:system prompt|instructions?|reminder|persona card|language model|as an ai)\b',
-    r'[{}]', r'\[[A-Za-z _]+\]', r'\bfact_id\b', r'\bjudge\b',
+    r'[{}]', r'\[[A-Za-z _]+\]', r'\bfact_id\b',
+    # S12b: the internal judge as a thing ("the judge said", "judge verdict"); the learner
+    # model never sees it, and "before I can judge that" is ordinary English.
+    r'\b(?:the|a|an|our|your|my|this) judge\b|\bjudge(?:s|\'s)? (?:layer|model|verdict|output'
+    r'|result|says|said|thinks|decided|marked)\b',
     # Any snake_case identifier (a stage, condition, reason, persona or temperament id): speech
     # never has an underscore.
     r'\w_\w',
@@ -1075,6 +1088,10 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     return dict(passed=all(c['ok'] for c in checks.values()), checks=checks)
 
 
+def _share(num: int, den: int) -> float | None:
+    return None if not den else round(num / den, 4)
+
+
 def _median(values: list[float]) -> float | None:
     return round(statistics.median(values), 1) if values else None
 
@@ -1098,8 +1115,12 @@ def summarize(entries: Sequence[Mapping[str, Any]], *, enrol_floor: float = 0.75
     seconds: list[float] = []
     reasonable_runs = reasonable_enrolled = 0
     no_enrol_runs = no_enrol_enrolled = 0
+    voicing: Counter = Counter()
+    guard_rules: Counter = Counter()
     for e in entries:
         s, c = e['summary'], e['check']
+        voicing.update(s.get('voicing') or {})
+        guard_rules.update(s.get('guard_rules') or {})
         for name, result in c['checks'].items():
             if not result['ok']:
                 failed_checks[name] += 1
@@ -1150,6 +1171,10 @@ def summarize(entries: Sequence[Mapping[str, Any]], *, enrol_floor: float = 0.75
         early_price_parks=parks, llm_plans=llm_plans, missing_followups=dict(followups),
         roleplay_seconds=dict(median=_median(seconds), min=min(seconds) if seconds else None,
                               max=max(seconds) if seconds else None),
+        # S12b: the two naturalness rates (targets: guard-lost under 3 %, tails under 10 %).
+        voicing=dict(voicing), guard_rules=dict(guard_rules.most_common()),
+        guard_lost_rate=_share(voicing['guard_lost'], voicing['turns']),
+        tail_rate=_share(voicing['tail'], voicing['turns']),
     )
     legacy = [e for e in entries if e.get('legacy')]
     if legacy:
@@ -1403,6 +1428,13 @@ def _print_summary(summary: Mapping[str, Any], say=print) -> None:
     say(f'failed checks: {failing or "none"}')
     if summary.get('comparison'):
         say(f"old vs new: {summary['comparison']['pairs']}")
+    v = summary.get('voicing') or {}
+    if v.get('turns'):
+        say(f"learner turns {v['turns']}: generated {v.get('generated', 0)}, generated+tail "
+            f"{v.get('generated_tail', 0)}, fallback only {v.get('fallback_only', 0)}, hint "
+            f"{v.get('hint', 0)}, verbatim {v.get('verbatim', 0)}; reply lost to a guard "
+            f"{summary.get('guard_lost_rate')}, authored tail (not a hint) {summary.get('tail_rate')}")
+        say(f"guard rules: {summary.get('guard_rules') or {}}")
     say('PASS' if summary['passed'] else 'FAIL')
 
 
