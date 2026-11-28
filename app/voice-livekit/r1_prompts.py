@@ -1503,6 +1503,15 @@ PREFIX_CORRECT_CLAUSE = "and never correct the advisor."
 PREFIX_CORRECT_CLAUSE_V2 = "and never correct the advisor unless a note asks you to check a price."
 
 
+def staged_learner_prefix(persona: RenderedPersona) -> str:
+    """Immutable staged public context; no money test or mixed H3 disclosure."""
+    from r1_staged_content import STAGED_PREFIX, STAGED_PUBLIC_CONTEXT
+    return STAGED_PREFIX + STAGED_PUBLIC_CONTEXT.format(
+        lead_name=persona.lead_name, lead_city=persona.lead_city,
+        profile=persona.profile, role=persona.persona.role,
+    )
+
+
 def learner_prefix(
     persona: RenderedPersona,
     *,

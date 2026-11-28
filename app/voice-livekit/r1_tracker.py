@@ -38,7 +38,8 @@ usd``, ``$1.5k``, ``fifteen hundred``, ``ten percent``).  NOT YET CONFIRMED: how
 saaras:v3 writes numbers.  The grammar accepts every form above, but before Stage A one
 recorded sample should be checked and the result noted here.
 
-No candidate text is stored.  Every log value is a turn index, a count or a boolean.
+No candidate text is logged. The staged mailbox keeps at most eight raw source
+turns in memory to validate Unicode spans; snapshots contain labels and references.
 """
 from __future__ import annotations
 
@@ -82,6 +83,528 @@ from r1_text import (
 from r1_world import DISCOUNTS_USD, NET_PRICES_USD, PRICE_USD, URGENCY_LEVER_IDS, claims_guarantee
 
 SENTINEL_PREFIX = "CANDIDATE"
+
+
+# 300 output tokens at roughly four characters each. Longer output is treated
+# as clipped/oversize and rejected without a repair call.
+STAGED_JUDGE_MAX_CHARS = 1200
+
+
+@dataclass(frozen=True)
+class StagedJudgeResult:
+    asked_fact: dict[str, tuple[int, int]]
+    fit: str = 'unknown'
+    fact_id: str | None = None
+    span: tuple[int, int] | None = None
+
+
+def _staged_span(value, text):
+    if (not isinstance(value, list) or len(value) != 2
+            or any(type(n) is not int for n in value)
+            or not 0 <= value[0] < value[1] <= len(text)):
+        raise ValueError('invalid candidate span')
+    return tuple(value)
+
+
+def _staged_question(text):
+    return bool(re.search(
+        r"\?|(?:^|[.!]\s*)"
+        r"(?:what|when|how|why|who|which|tell me|could you|can you|do you|are you)\b",
+        text.strip(), re.I))
+
+
+def _staged_negative_action(text):
+    return bool(re.search(
+        r"\b(?:cannot|can['\u2019]t|won['\u2019]t|wouldn['\u2019]t|don['\u2019]t|not|never)\s+"
+        r"(?:(?:be|really|ever|actually|able|to|going)\s+){0,3}"
+        r"(?:build|plan|schedule|help|provide|offer|use|support|practice|review|confirm|send"
+        r"|work|catch|fit|make|give|reserve|do)\b"
+        r"|\bif you (?:had|were)\b", text, re.I))
+
+
+# S05 meaningful engagement (design section 6 rule 3). Quoted, hypothetical or negated
+# advice is not an offered plan; a personal question needs her situation as its object.
+_STAGED_NOT_A_PLAN = re.compile(
+    r"\b(?:hypothetical\w*|in theory|imagine|suppose|supposing|if i were you"
+    r"|(?:someone|people|they|he|she|my (?:manager|boss|friend)) (?:said|says|told|tells)"
+    r"|they say)\b|[\"\u201c\u201d]", re.I)
+_STAGED_PERSONAL = re.compile(r"\b(?:you|your|you're|you've|you'd)\b", re.I)
+_STAGED_SITUATION = re.compile(
+    r"\b(?:work\w*|job|role|day|family|kids?|children|husband|wife|father|partner|time"
+    r"|schedule|week\w*|evenings?|mornings?|hours?|goals?|plans?|worr\w*|concern\w*"
+    r"|situation|background|experience|tried|stuck|learn\w*|budget|monthly|afford\w*"
+    r"|savings|decid\w*|decision|start\w*|ready|commitments?|funding|contract|renewal)\b",
+    re.I)
+_STAGED_STOP = frozenset(
+    "a an and are as at be but by can could do for from have how i i'd i'll i'm if in is it "
+    "its it's just let let's me my of on or our so that the then this to us we we'll we can "
+    "what when will with would you your you're yes okay ok right".split())
+
+
+def _staged_words(text):
+    return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
+
+
+def _staged_overlap(a, b):
+    a, b = set(a), set(b)
+    return len(a & b) / max(1, min(len(a), len(b)))
+
+
+def parse_staged_judge_output(raw, candidate_text: str, fact_ids: tuple[str, ...],
+                              active_fact: str | None) -> StagedJudgeResult | None:
+    """Strict, bounded schema; offsets always slice the captured raw candidate text."""
+    try:
+        if isinstance(raw, str):
+            if len(raw) > STAGED_JUDGE_MAX_CHARS:
+                return None
+            raw = json.loads(raw)
+        if not isinstance(raw, dict) or len(json.dumps(raw)) > STAGED_JUDGE_MAX_CHARS:
+            return None
+        if type(raw.get('schema')) is not int or raw['schema'] != 1:
+            return None
+        if set(raw) - {'schema', 'asked_fact', 'answer'}:
+            return None
+        probes = raw.get('asked_fact', {})
+        if not isinstance(probes, dict) or len(probes) > 4:
+            return None
+        asked = {}
+        for fact, entry in probes.items():
+            if (fact not in fact_ids or not isinstance(entry, dict)
+                    or set(entry) - {'value', 'span'}):
+                return None
+            if entry.get('value') not in ('yes', 'no', 'unsure'):
+                return None
+            if entry['value'] == 'yes':
+                span = _staged_span(entry.get('span'), candidate_text)
+                if not _staged_question(candidate_text[slice(*span)]):
+                    return None
+                asked[fact] = span
+        answer = raw.get('answer', {})
+        if not isinstance(answer, dict) or set(answer) - {'fit', 'fact_id', 'span'}:
+            return None
+        fit = answer.get('fit', 'unsure')
+        if fit not in ('tailored', 'generic', 'not_answered', 'unsure'):
+            return None
+        span = None
+        fact = answer.get('fact_id')
+        if active_fact is None and fit != 'tailored':
+            # No active objection (discovery): the answer is unknown, while the
+            # separately evidenced probes above still stand.
+            fit, fact = 'unsure', None
+        if fit != 'unsure':
+            if fact != active_fact or fact is None:
+                return None
+            span = _staged_span(answer.get('span'), candidate_text)
+        return StagedJudgeResult(asked, 'unknown' if fit == 'unsure' else fit, fact, span)
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+class StagedFactTracker:
+    """Audible fact ledger and bounded advisory mailbox, with no resources/futures.
+
+    Candidate observation, proposal, and audio acknowledgement are separate. Only
+    record_spoken can spend hint strength or publish a disclosure to the fit rubric.
+    Deepcopy therefore gives speculation and split replanning isolated ledgers.
+    """
+    FACT_ORDER = ('time', 'value', 'decision')
+
+    STAGE_FACT = {'time': 'time', 'value': 'value', 'pricing': 'funding',
+                  'decision_close': 'decision'}
+
+    def __init__(self, persona):
+        from r1_staged_content import staged_facts
+        self.facts = staged_facts(persona)
+        self.records = {fact: dict(first_cue_turn=None, cue_kind=None, first_probe_turn=None,
+            first_reveal_turn=None, max_hint_strength=0, hinted_before_probe=False,
+            discovery_source='not_reached', probe_source=None) for fact in self.facts}
+        self.audible: dict[str, list[str]] = {}
+        self.answers: list[dict] = []
+        self._behavior_fit: dict[tuple[int, str], str] = {}
+        self.events: list[dict] = []
+        self.contexts: dict[int, dict] = {}
+        self.mailbox: list[tuple[dict, StagedJudgeResult]] = []
+        self._received: set[int] = set()
+        self._substantive = 0
+        self._last_hint_at = 0
+        self._round_robin = 0
+        self._turn = 0
+        self._substantive_now = False
+        self._asked_now: list[str] = []
+        self._pending_reveals: list[str] = []
+        # Full facts already audible: a later relevant question never repeats them.
+        self._told: set[str] = set()
+        self._last_cued_fact: str | None = None
+        self._finalized = False
+        self.judge_observations = []
+        self.pricing_branch = None
+        self.resolutions = {}
+        self._cue_boundary = {}
+        self._reveal_boundary = {}
+        self._hint_boundary = {}
+        self.engagement: list[dict] = []
+
+    def _append(self, table, entry, maximum=160):
+        if len(table) < maximum:
+            table.append(entry)
+
+    def _note_fit(self, turn, fact, fit):
+        identity = (turn, fact)
+        if self._behavior_fit.get(identity) != 'tailored':
+            self._behavior_fit[identity] = fit
+        for old in list(self._behavior_fit):
+            if old[0] < self._turn - 7:
+                del self._behavior_fit[old]
+
+    def eligible(self, stage_id):
+        return tuple(f for f in self.facts
+                     if f != 'funding' or stage_id in ('pricing', 'decision_close', 'finish'))
+
+    def cue(self, fact, kind, turn, text):
+        r = self.records[fact]
+        if r['first_cue_turn'] is None:
+            r.update(first_cue_turn=turn, cue_kind=kind)
+            self._cue_boundary[fact] = max(turn, self._turn)
+        self._last_cued_fact = fact
+        texts = self.audible.setdefault(fact, [])
+        if text not in texts and len(texts) < 8:
+            texts.append(text)
+        if kind in ('surface', 'test'):
+            self._append(self.events, dict(kind='objection_' + kind, fact_id=fact,
+                family_id=self.facts[fact].family_id, turn=turn))
+
+    def select_pricing_branch(self, turn):
+        revealed = self.records['funding']['first_reveal_turn']
+        branch = self.facts['funding'].pricing_branch if revealed is not None else 'clarify'
+        if self.pricing_branch is None or self.pricing_branch == 'clarify' and branch != 'clarify':
+            self.pricing_branch = branch
+            self._append(self.events, dict(kind='pricing_branch_selected', turn=turn,
+                pricing_branch=branch, fact_ids=['funding'] if revealed is not None else [],
+                reveal_turn=revealed))
+        return self.pricing_branch
+
+    def _probe(self, fact, turn, source='rule', span=None):
+        r = self.records[fact]
+        if fact not in self._pending_reveals and fact not in self._told:
+            self._pending_reveals.append(fact)
+        if r['first_probe_turn'] is None:
+            provenance = ('after_reveal' if self._reveal_boundary.get(fact, turn) < turn else
+                          'after_hint' if self._cue_boundary.get(fact, turn) < turn else
+                          'unprompted')
+            r.update(first_probe_turn=turn, discovery_source=provenance, probe_source=source,
+                     hinted_before_probe=self._hint_boundary.get(fact, turn) < turn)
+            self._append(self.events, dict(kind='fact_probed', fact_id=fact, turn=turn,
+                                          source=source, evidence_span=span))
+
+    def record_resolution(self, fact, turn):
+        if fact in self.resolutions:
+            return
+        evidence = [t for (t, f), fit in self._behavior_fit.items()
+                    if f == fact and fit == 'tailored' and t <= turn]
+        if not evidence:
+            return
+        entry = dict(kind='objection_resolved', fact_id=fact, family_id=self.facts[fact].family_id,
+                     turn=turn, answer_turn=max(evidence))
+        self.resolutions[fact] = entry
+        self._append(self.events, entry)
+
+    def classify_answer(self, text, fact):
+        audible = ' '.join(self.audible.get(fact, ())).lower()
+        if not audible:
+            return 'unknown'
+        folded = text.lower()
+        if not text.strip():
+            return 'not_answered'
+        negative = _staged_negative_action(text)
+        references = [p for p in self.facts[fact].markers
+                      if re.search(p, audible, re.I) and re.search(p, text, re.I)]
+        action = any(re.search(p, text, re.I) for p in self.facts[fact].fit_actions)
+        # Copying the disclosure is acknowledgement, not a candidate action plan.
+        echo = any(normalize(text) == normalize(heard) for heard in self.audible.get(fact, ()))
+        offered = re.search(
+            r"\b(?:let['\u2019]?s|we can|we could|we will|i can|i will|you can|you could"
+            r"|we['\u2019]ll|i['\u2019]ll|you['\u2019]ll|we would|we['\u2019]d|i would"
+            r"|i['\u2019]d suggest|i suggest|i recommend|how about|what if we)\b|"
+            r"(?:^|[.!?]\s*)(?:build|reserve|schedule|try|confirm|practice|send|review|use)\b",
+            folded)
+        if references and action and offered and not negative and not echo:
+            return 'tailored'
+        return 'generic'
+
+    def observe_candidate(self, text, *, turn, stage_id, substantive=True):
+        if turn <= self._turn:
+            return
+        self._turn = turn
+        self._substantive_now = substantive
+        self._asked_now = []
+        if not substantive:
+            return
+        self._substantive += 1
+        patterns = {
+            'time': (r'\b(?:time|schedule|hours|study|availability|evenings?|weekends?|family'
+                     r'|kids|children|supervision)\b'),
+            'value': (r'\b(?:tried|learning|learned|course before|courses before|stuck|skills?'
+                      r'|python|ml|basics|held you back|interview rounds?)\b'),
+            'funding': r'\b(?:budget|afford|savings|pay|payment|finance|funds?|monthly|loans?)\b',
+            'decision': (r'\b(?:motivation|goals?|decid\w*|decision|husband|father|partner'
+                         r'|renewal|urgency|why now)\b'),
+        }
+        question = _staged_question(text)
+        if question and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
+            for fact in self.eligible(stage_id):
+                if re.search(patterns[fact], text, re.I):
+                    self._asked_now.append(fact)
+                    self._probe(fact, turn, span=(0, len(text)))
+            vague = re.search(r'\b(?:tell me more|elaborate|what do you mean)\b', text, re.I)
+            why = re.search(r'\bwhy\b', text, re.I)
+            # A bare "why" asks about the worry she just voiced; a "why" about the
+            # move itself (wanting, switching, why now) is the decision/motivation fact.
+            motive = why and re.search(
+                r'\b(?:want\w*|interest\w*|looking|switch\w*|chang\w*|move|moving|career'
+                r'|data science|this course|this program\w*|why now)\b', text, re.I)
+            target = None
+            if not self._asked_now:
+                if motive and 'decision' in self.eligible(stage_id):
+                    target = 'decision'
+                elif (vague or why) and self._last_cued_fact:
+                    target = self._last_cued_fact
+                elif why and 'decision' in self.eligible(stage_id):
+                    target = 'decision'
+            if target is not None:
+                self._asked_now = [target]
+                self._probe(target, turn, span=(0, len(text)))
+        fact = self.STAGE_FACT.get(stage_id)
+        if fact:
+            fit = self.classify_answer(text, fact)
+            self._note_fit(turn, fact, fit)
+            self._append(self.answers, dict(turn=turn, fact_id=fact, fit=fit, source='rule',
+                                           behavior_applied=fit == 'tailored'))
+
+    def tailored_at(self, turn, fact):
+        return self._behavior_fit.get((turn, fact)) == 'tailored'
+
+    def answered_tailored(self, fact):
+        """A rule or behaviour-applied judge reading found a tailored answer for ``fact``."""
+        return fact in self.resolutions or any(
+            a['fact_id'] == fact and a['fit'] == 'tailored' and a['behavior_applied']
+            for a in self.answers)
+
+    def _names_constraint(self, text, fact):
+        """``text`` names a marker of ``fact`` that she has already said aloud."""
+        audible = ' '.join(self.audible.get(fact, ()))
+        return bool(audible) and any(re.search(p, audible, re.I) and re.search(p, text, re.I)
+                                     for p in self.facts[fact].markers)
+
+    def observe_engagement(self, text, *, turn):
+        """Record one distinct meaningful act for committed candidate ``turn`` (or nothing).
+
+        (a) a relevant personal question, or (b) a revealed constraint plus an offered
+        action/check. Repeats and hint echoes count once; length never counts.
+        """
+        if turn != self._turn or not self._substantive_now or not text.strip():
+            return None
+        if any(entry['turn'] == turn for entry in self.engagement):
+            return None
+        words = _staged_words(text)
+        heard = [w for lines in self.audible.values() for line in lines
+                 for w in _staged_words(line)]
+        act = None
+        if not _STAGED_NOT_A_PLAN.search(text):
+            for fact in self.audible:
+                if self.tailored_at(turn, fact) or self.classify_answer(text, fact) == 'tailored':
+                    act = ('plan', fact)
+                    break
+        if act is None and _staged_question(text) and not re.search(
+                r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
+            if self._asked_now:
+                act = ('ask', self._asked_now[0])
+            elif _STAGED_PERSONAL.search(text) and _STAGED_SITUATION.search(text):
+                act = ('ask', None)
+        if act is None:
+            return None
+        kind, fact = act
+        for prior in self.engagement:
+            # The same question/action again, or the same hint echoed back, counts once.
+            if prior['kind'] == kind and prior['fact_id'] == fact and (
+                    _staged_overlap(prior['words'], words) >= 0.6):
+                return None
+        if kind == 'ask' and heard and words and _staged_overlap(words, heard) >= 0.9 and any(
+                p['kind'] == 'ask' and _staged_overlap(p['words'], heard) >= 0.9
+                for p in self.engagement):
+            return None
+        # A clarifying question or check that names a constraint she has already voiced
+        # ("Would two evenings work with the kids?") addresses it too (rule 3b); a generic
+        # personal question does not.
+        constraint = kind == 'plan' or any(
+            self._names_constraint(text, f) for f in ((fact,) if fact else tuple(self.audible)))
+        entry = dict(turn=turn, kind=kind, fact_id=fact, words=words, constraint=constraint)
+        self._append(self.engagement, entry, 32)
+        return entry
+
+    def next_disclosure(self, stage_id, *, turn):
+        if not self._substantive_now:
+            return None
+        requested = [f for f in dict.fromkeys(self._asked_now + self._pending_reveals)
+                     if f in self.eligible(stage_id) and f not in self._told]
+        if requested:
+            fact = requested[0]
+            return 'ST-FACT-' + fact, self.facts[fact].full_text
+        if stage_id == 'discovery':
+            if self._substantive - self._last_hint_at < 2:
+                return None
+            order = self.FACT_ORDER[self._round_robin:] + self.FACT_ORDER[:self._round_robin]
+        else:
+            fact = self.STAGE_FACT.get(stage_id)
+            if fact is None or fact not in self.audible:
+                return None  # the surface must first be spoken
+            order = (fact,)
+        for fact in order:
+            r = self.records[fact]
+            if r['first_reveal_turn'] is not None or r['first_probe_turn'] is not None:
+                continue
+            strength = r['max_hint_strength'] + 1
+            if strength <= 3:
+                return f'ST-HINT-{fact}-{strength}', self.facts[fact].hints[strength - 1]
+        return None
+
+    def record_spoken(self, intent_id, spoken_text, *, turn):
+        if intent_id.startswith('ST-HINT-'):
+            _, _, fact, strength = intent_id.split('-')
+            strength = int(strength)
+            expected = self.facts[fact].hints[strength - 1]
+            identifying = self.facts[fact].hint_identifiers[strength - 1]
+            if (normalize(identifying) not in normalize(spoken_text)
+                    or not (normalize(expected).startswith(normalize(spoken_text))
+                            or normalize(expected) in normalize(spoken_text))):
+                return False
+            r = self.records[fact]
+            if strength <= r['max_hint_strength']:
+                self.cue(fact, 'hint', turn, spoken_text)
+                return True
+            r['max_hint_strength'] = strength
+            self._hint_boundary.setdefault(fact, max(turn, self._turn))
+            if r['first_probe_turn'] is None:
+                r.update(hinted_before_probe=True, discovery_source='volunteered')
+            self.cue(fact, 'hint', turn, spoken_text)
+            self._last_hint_at = self._substantive
+            if fact in self.FACT_ORDER:
+                self._round_robin = (self.FACT_ORDER.index(fact) + 1) % 3
+            self._append(self.events, dict(kind='hint_delivered', fact_id=fact, turn=turn,
+                                          hint_strength=strength))
+            if strength == 3 and r['first_reveal_turn'] is None:
+                r['first_reveal_turn'] = turn
+                self._reveal_boundary[fact] = max(turn, self._turn)
+            return True
+        elif intent_id.startswith('ST-FACT-'):
+            fact = intent_id[len('ST-FACT-'):]
+            expected = self.facts[fact].full_text
+            if normalize(expected) not in normalize(spoken_text):
+                return
+            r = self.records[fact]
+            if r['first_probe_turn'] is None:
+                r['discovery_source'] = 'volunteered'
+            self.cue(fact, 'reveal', turn, expected)
+            self._told.add(fact)
+            if fact in self._pending_reveals:
+                self._pending_reveals.remove(fact)
+            if r['first_reveal_turn'] is None:
+                r['first_reveal_turn'] = turn
+                self._reveal_boundary[fact] = max(turn, self._turn)
+                self._append(self.events, dict(kind='fact_revealed', fact_id=fact, turn=turn,
+                                              discovery_source=r['discovery_source']))
+
+    def capture_judge(self, text, *, turn, stage_id, family_id, last_learner_turn, content_version,
+                      last_learner_text=''):
+        import uuid
+        active = self.STAGE_FACT.get(stage_id)
+        context = dict(judged_turn=turn, proposal_id=uuid.uuid4().hex, stage_id=stage_id,
+            family_id=family_id, fact_ids=self.eligible(stage_id),
+            last_learner_turn=last_learner_turn,
+            content_version=content_version, candidate_text=text,
+            last_learner_text=last_learner_text,
+            audible_facts={f: list(lines) for f, lines in self.audible.items()},
+            active_fact=active if self.audible.get(active) else None)
+        self.contexts[turn] = context
+        while len(self.contexts) > 8:
+            del self.contexts[next(iter(self.contexts))]
+        return context
+
+    def drain_judge(self, *, next_turn, stage_id):
+        for item in self.mailbox:
+            context, result = item
+            turn = context['judged_turn']
+            applies = turn == next_turn - 1 and context['stage_id'] == stage_id
+            positive = bool(result.asked_fact or result.fit == 'tailored')
+            self._append(self.judge_observations, dict(turn=turn, status='received',
+                                                       behavior_applied=applies and positive))
+            if applies:
+                for fact in result.asked_fact:
+                    self._probe(fact, turn, 'judge', span=result.asked_fact[fact])
+                    if fact not in self._asked_now:
+                        self._asked_now.append(fact)
+            if result.fit != 'unknown':
+                if applies and result.fit == 'tailored':
+                    self._note_fit(turn, result.fact_id, result.fit)
+                self._append(self.answers, dict(turn=turn, fact_id=result.fact_id,
+                    fit=result.fit, source='judge', span=result.span,
+                    behavior_applied=applies and result.fit == 'tailored'))
+        self.mailbox = []
+
+    def enqueue_judge(self, raw, turn, *, envelope=None):
+        if self._finalized or turn in self._received:
+            return False
+        context = self.contexts.get(turn)
+        if context is None or (envelope is not None and envelope != context):
+            return False
+        result = parse_staged_judge_output(raw, context['candidate_text'],
+            context['fact_ids'], context['active_fact'])
+        if result is None:
+            self._append(self.judge_observations, dict(turn=turn,
+                status='unavailable' if raw is None else 'malformed', behavior_applied=False))
+            return False
+        if result.fit == 'tailored':
+            quote = context['candidate_text'][slice(*result.span)]
+            heard = context['audible_facts'].get(result.fact_id, ())
+            if (_staged_negative_action(quote)
+                    or any(normalize(quote) == normalize(line) for line in heard)):
+                self._append(self.judge_observations, dict(turn=turn, status='unsupported_positive',
+                                                           behavior_applied=False))
+                return False
+        self._received.add(turn)
+        if len(self._received) > 16:
+            self._received.intersection_update(self.contexts)
+        # Already past N+1: retain report evidence without leaving behavior work
+        # for a later boundary. Unknowns are observational only, never a zero.
+        if self._turn > turn or len(self.mailbox) >= 4:
+            self._append(self.judge_observations, dict(turn=turn,
+                status='late' if self._turn > turn else 'overflow', behavior_applied=False))
+            if result.fit != 'unknown':
+                self._append(self.answers, dict(turn=turn, fact_id=result.fact_id,
+                    fit=result.fit, source='judge', span=result.span, behavior_applied=False))
+            return True
+        self.mailbox.append((context, result))
+        return True
+
+    def note_judge_skipped(self, turn):
+        """An occupied slot skips this turn as unknown; nothing is queued."""
+        if not self._finalized:
+            self._append(self.judge_observations, dict(turn=turn, status='not_requested',
+                                                       behavior_applied=False))
+
+    def discard(self, turn):
+        self.contexts.pop(turn, None)
+        self.mailbox = [i for i in self.mailbox if i[0]['judged_turn'] != turn]
+
+    def snapshot(self, *, final=False):
+        import copy
+        if final:
+            self._finalized = True
+        return copy.deepcopy(dict(facts=self.records, answers=self.answers, events=self.events,
+                                  judge=self.judge_observations, pricing_branch=self.pricing_branch,
+                                  resolutions=self.resolutions,
+                                  engagement=[
+                                      {k: e[k] for k in ('turn', 'kind', 'fact_id', 'constraint')}
+                                      for e in self.engagement]))
 
 
 class NeedState(str, Enum):

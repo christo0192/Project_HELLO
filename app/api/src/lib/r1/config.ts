@@ -21,6 +21,12 @@ export function getR1Config(source: NodeJS.ProcessEnv = process.env): R1Config {
   return { enabled: false, status: 'invalid', reason };
 }
 
+/** Dark until staged admission prerequisites ship. Unknown values stay off. */
+export function r1StagedRoleplayEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = source === process.env ? process.env.R1_STAGED_ROLEPLAY_ENABLED : source.R1_STAGED_ROLEPLAY_ENABLED;
+  return raw === 'true';
+}
+
 const R1_INDIA_PLAYBOOK_OFF = new Set(['0', 'off', 'false', 'no']);
 
 /**

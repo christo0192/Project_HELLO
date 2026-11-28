@@ -472,6 +472,8 @@ describe('R1 source fences', () => {
       // IK offers): declared in config/environment.schema.json (api) and read ONLY by
       // lib/r1/config.ts, like R1_INDIA_PLAYBOOK.
       'R1_IK_OFFERS',
+      // S02 dark staged contracts; read only by the isolated R1 config module.
+      'R1_STAGED_ROLEPLAY_ENABLED',
       // M034 Meet surface, declared in config/environment.schema.json (api) and read ONLY by
       // lib/r1/meet/config.ts (pinned by the next test).
       ...MEET_ENV_NAMES,

@@ -1157,7 +1157,7 @@ NAME_FREE_LINES = tuple(line_id for line_id in LINES if not placeholders(line_id
 CANDIDATE_FREE_LINES = tuple(line_id for line_id in LINES if is_candidate_free(line_id))
 
 
-def line(line_id: str, **values: Any) -> str:
+def line(line_id: str, *, staged: bool = False, **values: Any) -> str:
     """Render a reviewed line.  ``first_name`` is sanitised; unknown ids raise KeyError.
 
     The active interviewer persona supplies the spoken name.
@@ -1171,6 +1171,9 @@ def line(line_id: str, **values: Any) -> str:
     programming error and raises KeyError rather than speaking a literal ``{lead_name}``.
     """
     text = persona_text(line_id)
+    if staged:
+        from r1_staged_content import staged_script_text
+        text = staged_script_text(line_id, text)
     needed = placeholders(line_id)
     fields: dict[str, str] = {}
     if "first_name" in needed:

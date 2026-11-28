@@ -120,16 +120,44 @@ const COMMITMENT_PATTERNS: readonly RegExp[] = [
   /^I['’]?ll read through the e-?mail and get back to you[.!]?$/i,
 ];
 
+/**
+ * M037 S05: staged sessions only (`maskR1Turns(..., 'staged_v1')`). Every staged outcome
+ * sentence (yes, conditional yes, both no lines, confirmations) is hidden, including any cut from
+ * "Yes, I'd like to enrol" onwards, so a missing call map cannot expose the first sentence. The
+ * worker mirror is `STAGED_OUTCOME_PATTERNS` (app/voice-livekit/r1_commitment.py); both are
+ * pinned by __tests__/fixtures/r1-staged-outcome-masks.json. Legacy masking is untouched.
+ */
+const STAGED_COMMITMENT_PATTERNS: readonly RegExp[] = [
+  /^yes,? i['’]?d like to enrol+\b/i,
+  /^please send me the enrol+ment link\b/i,
+  /^i still don['’]?t see how this would work for my situation\b/i,
+  /^thanks for explaining it[.!]?$/i,
+  /^i['’]?ll leave it there for now[.!]?$/i,
+  /^great,? i['’]?ll look out for the\b/i,
+  // S05 review: whole cut fragments that already tell the scorer the outcome.
+  /^yes,? i['’]?d like(?: to)?[.!?,]?$/i,
+  /^i still don['’]?t see how this would work(?: for(?: my)?)?[.!?,]?$/i,
+];
+
 const SENTENCE_BOUNDARY = /(?<=[.!?])\s+/;
 
-export function maskCommitmentLines(text: string): string {
+function maskSentences(text: string, patterns: readonly RegExp[]): string {
   return text
     .split(SENTENCE_BOUNDARY)
     .map((sentence) => {
       const trimmed = sentence.trim();
-      return COMMITMENT_PATTERNS.some((pattern) => pattern.test(trimmed)) ? R1_COMMITMENT_MASK : sentence;
+      return patterns.some((pattern) => pattern.test(trimmed)) ? R1_COMMITMENT_MASK : sentence;
     })
     .join(' ');
+}
+
+export function maskCommitmentLines(text: string): string {
+  return maskSentences(text, COMMITMENT_PATTERNS);
+}
+
+/** Staged-only: the legacy frames plus every staged outcome sentence and cut form. */
+export function maskStagedCommitmentLines(text: string): string {
+  return maskSentences(text, [...COMMITMENT_PATTERNS, ...STAGED_COMMITMENT_PATTERNS]);
 }
 
 function escapeRegExp(value: string): string {
@@ -156,10 +184,16 @@ export function maskCandidateName(text: string, candidateName: string | null): s
 export function maskR1Turns(
   turns: readonly R1Turn[],
   candidateName: string | null,
+  mode: 'legacy' | 'staged_v1' = 'legacy',
+  spokenOutcomeTurns: readonly number[] = [],
 ): R1Turn[] {
+  const outcomeTurns = new Set(mode === 'staged_v1' ? spokenOutcomeTurns : []);
   return turns.map((turn) => {
     let text = turn.text;
-    if (turn.speaker === 'bot' && turn.phase === 'roleplay') text = maskCommitmentLines(text);
+    if (turn.speaker === 'bot' && turn.phase === 'roleplay') {
+      if (outcomeTurns.has(turn.index)) text = R1_COMMITMENT_MASK;
+      else text = mode === 'staged_v1' ? maskStagedCommitmentLines(text) : maskCommitmentLines(text);
+    }
     text = maskCandidateName(text, candidateName);
     return { ...turn, text };
   });

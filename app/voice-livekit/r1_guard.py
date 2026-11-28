@@ -1729,6 +1729,11 @@ class GuardContext:
     commitment_cap: Level = Level.WEAK
     turn: int = 0
     control_texts: tuple[str, ...] = ()
+    stage_id: str | None = None
+    stage_safe_text: str = "What would you like to understand about my work and background?"
+    staged_facts: tuple = ()
+    staged_known_facts: tuple[str, ...] = ()
+    staged_authorized_text: str = ''
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -2476,7 +2481,13 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         # dropped; an emptied reaction leaves the WEAK line alone (``quiet_empty``).
         hits.append(_hit(MISREAD, "reaction_leave_taking", sentence))
     persona = ctx.persona
-    if persona is not None:
+    if ctx.stage_id is not None and ctx.staged_facts:
+        for fact in ctx.staged_facts:
+            if fact.id in ctx.staged_known_facts:
+                continue
+            if any(re.search(pattern, sentence, re.I) for pattern in fact.markers):
+                hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
+    elif persona is not None:
         for topic in H_TOPICS:
             # A need that was already told is told: saying it again discloses nothing (R1-Q final
             # review round 1: the sentence about the kids was blocked at ex9 after it had been
@@ -2497,7 +2508,9 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
             if matches:
                 hits.append(_hit(VOLUNTEERED_NEED, topic, sentence))
                 break
-    level = classify_learner_commitment(sentence)
+    # M037 S05: in a staged session the staged outcome/confirmation sentences are commitments
+    # too, so a free reply can never speak (or turn conditional into) an unscripted yes.
+    level = classify_learner_commitment(sentence, staged=ctx.stage_id is not None)
     if level > ctx.commitment_cap:
         hits.append(_hit(COMMITMENT, f"level_{level.name.lower()}", sentence))
     if has_concession(sentence) and (
@@ -2642,11 +2655,31 @@ def _card_answer_forms(
 
 
 def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
-    """All hits for one sentence in ``ctx``.  Pure; does not change any state."""
+    """All hits for one sentence in ``ctx``. Pure; does not change any state."""
+    staged_hits = []
+    if ctx.is_learner and ctx.stage_id in ('discovery', 'time', 'value'):
+        from r1_stages import price_talk
+        from r1_staged_content import STAGED_LINES
+        parking = (STAGED_LINES['ST-PRICE-PARK'], STAGED_LINES['ST-PRICE-PARK-AGAIN'])
+        allowed = (
+            ctx.stage_safe_text in parking
+            and sentence.strip() in split_sentences(ctx.stage_safe_text)
+        )
+        if price_talk(sentence) and not allowed:
+            staged_hits.append(_hit('staged_price_leak', 'pre_pricing', sentence))
     folded = fold(sentence)
-    hits = _shared_hits(folded, ctx)
+    # Only this exact authored fact/strength is authorized. Sharing a legacy
+    # H-topic (time and funding both H3) never authorizes another fact.
+    authorized = (ctx.stage_id is not None and ctx.staged_authorized_text
+                  and normalize(sentence) in normalize(ctx.staged_authorized_text))
+    hits = staged_hits + [
+        hit for hit in _shared_hits(folded, ctx)
+        # An authored staged line that matches her own card is not an echoed instruction.
+        if not (authorized and hit.rule == "instruction_echo")
+    ]
     if ctx.is_learner:
-        hits.extend(_learner_hits(folded, ctx))
+        if not authorized:
+            hits.extend(_learner_hits(folded, ctx))
     else:
         hits.extend(_interviewer_hits(folded, ctx))
     if not hits:
@@ -2680,6 +2713,12 @@ def _replacement(hits: list[Hit], ctx: GuardContext, sentence: str = "") -> str:
     Anything else is simply dropped.
     """
     categories = {hit.category for hit in hits}
+    if ctx.is_learner and ctx.stage_id is not None:
+        # The staged safe text is usually the authored reply itself: substituting it
+        # for one of its own sentences would speak that reply twice, so drop instead.
+        if sentence and normalize(sentence) in normalize(ctx.stage_safe_text):
+            return ""
+        return ctx.stage_safe_text
     if ctx.is_learner and ctx.mode == "ack":
         # An acknowledgement is a few neutral words: a blocked sentence is just dropped.
         return ""
@@ -2739,6 +2778,8 @@ def _fallback(ctx: GuardContext, *, only_repeats: bool = False) -> str:
     from a point seeded by the attempt id, skipping any variant it already said, so the same
     apology is never spoken twice in a row.
     """
+    if ctx.is_learner and ctx.stage_id is not None:
+        return ctx.stage_safe_text
     if ctx.is_learner and (ctx.mode == "ack" or only_repeats):
         return NEUTRAL_ACKS[ctx.turn % len(NEUTRAL_ACKS)]
     if ctx.is_learner and ctx.confirm:
@@ -3439,7 +3480,7 @@ class StreamGuard:
     def _is_surface(self, out: str, hits: list[Hit]) -> bool:
         """D5-GUARD-GARBLE1: ``out`` is the persona's surface line for a blocked need."""
         persona = self.ctx.persona
-        if persona is None or not self.ctx.is_learner:
+        if persona is None or not self.ctx.is_learner or self.ctx.stage_id is not None:
             return False
         return any(
             hit.category == VOLUNTEERED_NEED and out == persona.surface(hit.rule) for hit in hits
