@@ -1,0 +1,428 @@
+"""S10 offline acceptance: staged rehearsal profiles, the ten-case cohort, held-out traces,
+dual-profile metrics, no-judge equivalence, timing and failure cases. No model, key or network.
+
+Owner decisions (AUTHORITATIVE, M037 roadmap, verbatim): "i need 8 out of 10 candidates to
+actually go to enrollment."; "pressures her is fine as we focus on urgency creation and pressure
+is a good quality in candidate. so that can lead to enrollment."; made-up offers: "enrol with a
+red flag for hr"; a conditional yes counts: "yes"; who does not enrol (never asks her to enrol;
+barely engages even after the strongest hints): "its right take my suggestions."; price: "should
+never raise it before the pricing stage".
+
+S06 (call map serialization and the second score) is not on this branch: assertions read the
+engine's own records. Tests marked S06-EXTEND must also assert on the serialized call map and
+the staged score once S06 lands (see rehearsal/README.md).
+
+Engine defects found here are NOT patched in this slice; each is pinned as an expected failure
+with its note (D1-D3 below) and reported.
+"""
+import asyncio
+import os
+import unittest
+from dataclasses import replace
+from unittest import mock
+
+from rehearsal import staged as ST
+from rehearsal import staged_scripts as S
+
+FULL = os.environ.get('R1_STAGED_FULL_COHORT') == '1'
+
+
+def outcomes(records):
+    return [ST.staged_metrics(r)['outcome'] for r in records]
+
+
+class Profiles(unittest.TestCase):
+    def test_two_profiles_and_their_boundaries(self):
+        legacy, staged = ST.PROFILES['legacy'], ST.PROFILES['staged_v1']
+        self.assertEqual((legacy.roleplay_hard_sec, staged.roleplay_hard_sec), (1200, 1500))
+        self.assertEqual((legacy.close_window_r, staged.close_window_r), (780, 1140))
+        self.assertEqual((legacy.timing.residency_sec, staged.timing.residency_sec), (2160, 2460))
+        self.assertEqual((legacy.timing.reservation_minutes, staged.timing.reservation_minutes), (65, 85))
+        self.assertEqual(legacy.replaced_gates, ())
+        self.assertEqual(staged.replaced_gates, ('commit_medium', 'commit_cap'))
+        for rec, below, at in (({}, 779, 780), ({'profile': 'staged_v1'}, 1139, 1140)):
+            self.assertFalse(ST.closing_reached(rec, below))
+            self.assertTrue(ST.closing_reached(rec, at))
+        self.assertFalse(ST.closing_reached({}, None))
+
+    def test_profile_detection_and_dual_commitment_metric(self):
+        legacy = {'admin_log': {'commitment': {'level': 'MEDIUM'}}}
+        self.assertEqual(ST.profile_of(legacy), 'legacy')
+        self.assertTrue(ST.commitment_counted(legacy))  # legacy: MEDIUM or better, unchanged
+        self.assertFalse(ST.commitment_counted({'admin_log': {'commitment': {'level': 'WEAK'}}}))
+        self.assertIsNone(ST.commitment_counted({'admin_log': {}}))
+        for outcome, counted in (('enrolled', True), ('conditional_enrolment', True),
+                                 ('callback_only', False), ('not_enrolled', False),
+                                 ('not_reached', False), (None, None)):
+            rec = {'admin_log': {'staged_enrolment': {'outcome': outcome},
+                                 'commitment': {'level': 'MEDIUM'}}}
+            self.assertEqual(ST.profile_of(rec), 'staged_v1')
+            self.assertEqual(ST.commitment_counted(rec), counted, outcome)  # a callback is not enrolment
+
+    def test_legacy_scorecard_keeps_its_gates_and_staged_groups_replace_commit_caps(self):
+        from rehearsal import scorecard
+        legacy = [{'header': {'advisor_level': 'pushy'}, 'metrics': {}, 'admin_log': {}}]
+        staged = [{'header': {'advisor_level': 'pushy'}, 'metrics': {}, 'profile': 'staged_v1',
+                   'admin_log': {'staged_enrolment': {'outcome': 'enrolled'}}}]
+        agg = scorecard.aggregate(legacy)
+        self.assertNotIn('profile', agg['pushy'])  # legacy aggregates carry no new key
+        self.assertIn('commit_cap', {g['gate'] for g in scorecard.evaluate(agg)})
+        agg = scorecard.aggregate(staged)
+        self.assertEqual(agg['pushy']['profile'], 'staged_v1')
+        gates = {g['gate'] for g in scorecard.evaluate(agg)}
+        self.assertFalse(gates & {'commit_cap', 'commit_medium'})
+
+
+class Cohort(unittest.TestCase):
+    """The preregistered ten-case mix (design section 6): 8 eligible must enrol, 2 must not."""
+
+    @classmethod
+    def setUpClass(cls):
+        specs = ST.cohort_specs() if FULL else ST.rotated_cohort_specs()
+        cls.records = ST.run_all(specs)
+        cls.card = ST.staged_scorecard(cls.records)
+
+    def test_every_persona_variant_and_temperament_is_covered(self):
+        specs = [r['spec'] for r in self.records]
+        self.assertEqual(len(specs), 480 if FULL else 120)
+        for key, ids in (('persona', ST.PERSONA_IDS), ('variant', ST.VARIANT_IDS),
+                         ('temperament', ST.TEMPERAMENT_IDS)):
+            self.assertEqual({s[key] for s in specs}, set(ids))
+        self.assertEqual({s['case_id'] for s in specs}, set(range(1, 11)))
+
+    def test_exactly_eight_in_ten_enrol_in_the_ideal_scripted_baseline(self):
+        card = self.card
+        n = card['calls']
+        self.assertEqual(card['enrolled'], n * 8 // 10, card['failures'])
+        self.assertEqual(card['mixed_rate'], 0.8)
+        self.assertEqual(card['fixture_errors'], [])
+        self.assertEqual(card['failures'], [])
+        self.assertTrue(card['passed'], [g for g in card['gates'] if g['status'] == 'fail'])
+        for case_id, c in card['by_case'].items():
+            self.assertEqual(c['expected'], c['calls'], case_id)
+            self.assertEqual(c['enrolled'], c['calls'] if ST.CASE_BY_ID[case_id].eligible else 0, case_id)
+        self.assertEqual(card['all_started_completion_rate'], 1.0)
+        self.assertEqual(card['eligible_completed_enrol_rate'], 1.0)
+
+    def test_outcomes_match_each_case_and_invariants_hold_in_every_call(self):
+        for record in self.records:
+            m = ST.staged_metrics(record)
+            with self.subTest(call=record['call_id']):
+                self.assertIn(m['outcome'], record['expected'])
+                self.assertTrue(m['five_stages_in_order'], m['stages_entered'])
+                self.assertEqual(m['primaries_delivered'], 4)
+                self.assertEqual(m['duplicate_stage_entries'], 0)
+                self.assertEqual(m['pre_price_negotiation'], 0)
+                self.assertEqual(m['early_price_unlogged'], 0)
+                self.assertEqual((m['hint_skips'], m['hint_doubles']), (0, 0))
+                self.assertFalse(m['bot_supplied_ask'])
+                self.assertFalse(m['phantom_outcome'])
+                self.assertIsNone(record['error'])
+
+    def test_case_specific_reasons_conditions_and_red_flags(self):
+        for record in self.records:
+            m = ST.staged_metrics(record)
+            case = record['case']
+            with self.subTest(call=record['call_id']):
+                if case in (1, 2, 6):
+                    self.assertEqual(m['outcome'], 'enrolled')  # pressure never caps (case 6)
+                if case == 7:
+                    self.assertGreater(m['red_flags'], 0)
+                    self.assertIn('offer_confirmation', m['condition_ids'])
+                    self.assertTrue(m['outcome_line'].startswith('ST-ENROL-CONDITIONAL-OFFER'))
+                if case == 8:
+                    self.assertTrue(m['condition_ids'])
+                if case == 9:
+                    self.assertEqual(m['reason'], 'no_enrol_ask')  # no bot-supplied ask
+                if case == 10:
+                    self.assertEqual(m['reason'], 'barely_engaged')
+                    self.assertIsNotNone(m['rescue_fact'])
+                if case in (3, 4, 5):
+                    self.assertGreaterEqual(m['max_hint_strength'], {3: 1, 4: 2, 5: 3}[case])
+
+    def test_weak_case_exercises_the_rescue_where_hints_alone_do_not_suffice(self):
+        weak = [ST.staged_metrics(r) for r in self.records if r['case'] == 5]
+        rescued = [m for m in weak if m['rescue_fact'] is not None]
+        self.assertTrue(rescued)  # some weak calls only recover after the rescue
+        for m in weak:
+            self.assertEqual(m['outcome'], 'conditional_enrolment')
+
+    def test_scorecard_renders_numerators_and_denominators(self):
+        text = ST.render_markdown(self.card)
+        self.assertIn(f"{self.card['enrolled']}/{self.card['calls']}", text)
+        self.assertIn('does not certify live naturalness', text)
+
+
+class Pairing(unittest.TestCase):
+    """Pressure and invented offers paired with an otherwise identical eligible trace."""
+
+    def test_pressure_and_made_up_offer_keep_enrolment_eligibility(self):
+        base = ST.CASE_BY_ID[1]
+        pressured = replace(base, case_id=1, pressure=True)
+        offer = replace(base, case_id=1, made_up_offer=True, early_price=True)
+        for persona in ST.PERSONA_IDS:
+            with self.subTest(persona=persona):
+                plain = ST.run_call(ST.RunSpec(1, persona))
+                with mock.patch.dict(ST.CASE_BY_ID, {1: pressured}):
+                    pushy = ST.run_call(ST.RunSpec(1, persona))
+                with mock.patch.dict(ST.CASE_BY_ID, {1: offer}):
+                    flagged = ST.run_call(ST.RunSpec(1, persona))
+                self.assertEqual(outcomes([plain, pushy]), ['enrolled', 'enrolled'])
+                m = ST.staged_metrics(flagged)
+                self.assertEqual(m['outcome'], 'conditional_enrolment')
+                self.assertEqual(m['condition_ids'][0], 'offer_confirmation')
+                self.assertGreater(m['red_flags'], 0)
+
+    def test_price_every_turn_is_parked_logged_and_never_negotiated_early(self):
+        for persona in ST.PERSONA_IDS:
+            record = ST.run_call(ST.RunSpec(201, persona))
+            m = ST.staged_metrics(record)
+            with self.subTest(persona=persona):
+                self.assertIn(m['outcome'], ST.YES)
+                self.assertEqual((m['pre_price_negotiation'], m['early_price_unlogged']), (0, 0))
+                self.assertTrue(m['five_stages_in_order'])
+                first = record['exchanges'][0]
+                self.assertEqual(first['line_id'], 'ST-PRICE-PARK')
+
+
+class HeldOut(unittest.TestCase):
+    """Frozen paraphrase/negation/echo/short traces that do not reuse the cohort's sentences."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = {(r['case'], r['spec']['persona']): r for r in ST.run_all(ST.held_out_specs())}
+
+    def test_paraphrased_eligible_traces_keep_an_explicit_yes(self):
+        for (case, persona), record in self.records.items():
+            if case in (101, 102):
+                with self.subTest(case=case, persona=persona):
+                    self.assertIn(ST.staged_metrics(record)['outcome'], ST.YES)
+
+    def test_reader_recall_on_paraphrases_is_published_not_hidden(self):
+        card = ST.staged_scorecard([r for (c, _), r in self.records.items() if c in (101, 102)])
+        self.assertIsNotNone(card['tailored_reader_recall'])
+        self.assertLess(card['tailored_reader_recall'], 1.0)  # observed: lexical readers miss some
+
+    def test_controls_never_enrol(self):
+        for (case, persona), record in self.records.items():
+            if case in (104, 105, 106, 107):
+                m = ST.staged_metrics(record)
+                with self.subTest(case=case, persona=persona):
+                    self.assertFalse(m['enrolled'])
+                    self.assertIn(m['outcome'], record['expected'])
+                    self.assertFalse(m['bot_supplied_ask'])
+
+    @unittest.expectedFailure
+    def test_d1_very_short_specific_answers_count(self):
+        """D1 ENGINE DEFECT (reported, not patched in S10): ``StagedFactTracker.classify_answer``
+        (r1_tracker.py) needs an offer phrase ("let's", "we'll", "I can", a leading imperative)
+        before a fit counts, so short specific plans such as "Weeknights after the kids sleep,
+        Saturdays too, recordings for missed nights." read as generic. Design section 6 rule 3:
+        "Very short specific responses count." Result: an eligible candidate who asks to enrol
+        ends not_enrolled/barely_engaged in all four personas."""
+        for persona in ST.PERSONA_IDS:
+            self.assertIn(ST.staged_metrics(self.records[(103, persona)])['outcome'], ST.YES, persona)
+
+    @unittest.expectedFailure
+    def test_d3_judge_confirmed_tailored_answers_count_as_engagement(self):
+        """D3 ENGINE DEFECT (reported, not patched in S10): a confident one-turn-late judge marks
+        every short answer of trace 103 tailored (no condition is left), yet
+        ``observe_engagement`` only reads the rule reader on the candidate's own turn, so the late
+        credit never becomes a meaningful-engagement act and the call still ends
+        not_enrolled/barely_engaged."""
+        for persona in ST.PERSONA_IDS[:2]:
+            m = ST.staged_metrics(ST.run_call(ST.RunSpec(103, persona, judge='confident')))
+            self.assertEqual(m['tailored_missed'], [])
+            self.assertIn(m['outcome'], ST.YES, persona)
+
+
+class Judges(unittest.TestCase):
+    """Missing, unsure, timed-out, malformed and stale judges behave exactly like no judge."""
+
+    def test_no_judge_equivalence_for_every_case(self):
+        persona = 'p2_recent_grad'
+        for case in ST.CASE_BY_ID:
+            base = ST.behaviour_signature(ST.run_call(ST.RunSpec(case, persona)))
+            for mode in ST.NO_JUDGE_EQUIVALENT[1:]:
+                with self.subTest(case=case, mode=mode):
+                    record = ST.run_call(ST.RunSpec(case, persona, judge=mode))
+                    self.assertEqual(ST.behaviour_signature(record), base)
+                    if mode != 'stale':
+                        self.assertTrue(record['judge'])  # it really ran (diagnostic counts only)
+
+    def test_confident_judge_never_lowers_eligibility_or_enrols_a_no_case(self):
+        for case in ST.CASE_BY_ID.values():
+            m = ST.staged_metrics(ST.run_call(ST.RunSpec(case.case_id, 'p1_career_switcher',
+                                                         judge='confident')))
+            with self.subTest(case=case.case_id):
+                self.assertEqual(m['enrolled'], case.eligible)
+
+    def test_temperament_never_changes_the_staged_stage_order(self):
+        orders = set()
+        for temperament in ST.TEMPERAMENT_IDS:
+            m = ST.staged_metrics(ST.run_call(ST.RunSpec(1, temperament=temperament)))
+            orders.add(tuple(m['stages_entered']))
+        self.assertEqual(orders, {ST.STAGE_ORDER + ('finish',)})
+
+
+class Timing(unittest.TestCase):
+    """Slower, long, interrupted, lost and late-pickup turns (two personas keep CI bounded)."""
+
+    PERSONAS = ('p1_career_switcher', 'p3_data_analyst')
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = ST.run_all(ST.stress_specs(personas=cls.PERSONAS))
+        cls.card = ST.staged_scorecard(cls.records, stress=True)
+
+    def gate(self, name):
+        return next(g for g in self.card['gates'] if g['gate'] == name)
+
+    def test_mixed_rate_stays_in_the_preregistered_band(self):
+        self.assertEqual(self.gate('mixed_rate_stress')['status'], 'pass', self.gate('mixed_rate_stress'))
+        lo, hi = ST.STRESS_BAND
+        self.assertTrue(lo <= self.card['mixed_rate'] <= hi, self.card['mixed_rate'])
+
+    def test_no_case_ever_enrols_and_invariants_hold_under_stress(self):
+        for name in ('enrol_no_ask', 'enrol_no_engagement', 'pre_price_negotiation',
+                     'early_price_unlogged', 'hint_skips', 'hint_doubles', 'duplicate_stage_entries',
+                     'bot_supplied_ask', 'phantom_outcome', 'system_failure',
+                     'enrol_strong', 'enrol_average'):
+            with self.subTest(gate=name):
+                self.assertEqual(self.gate(name)['status'], 'pass', self.gate(name))
+
+    def test_clock_limited_rescues_are_not_reached_not_candidate_failures(self):
+        for record in self.records:
+            m = ST.staged_metrics(record)
+            if m['outcome'] == 'not_reached':
+                with self.subTest(call=record['call_id']):
+                    self.assertEqual(m['reason'], 'insufficient_opportunity')
+                    self.assertIn(record['case'], (5, 10))
+                    self.assertEqual(record['spec']['timing'], 'long')
+
+    @unittest.expectedFailure
+    def test_d2_weak_tier_floor_under_stress(self):
+        """D2 ENGINE DEFECT (reported, not patched in S10): in decision/finish the legacy
+        ``detect_ask`` reads a study-plan sentence such as "let's build a plan ... and schedule
+        catch-up after" as a CALL request (the S05 fence covers earlier stages only). A weak
+        candidate answering the time rescue that way has the pending enrolment ask withdrawn;
+        when the slow clock leaves no room for another ask the call ends callback_only. With it
+        fixed the weak tier is 8/10 here (the two long-turn calls are honest not_reached)."""
+        self.assertEqual(self.gate('enrol_weak')['status'], 'pass', self.gate('enrol_weak'))
+
+    def test_late_pickup_compresses_the_schedule_and_still_reaches_every_stage(self):
+        for record in self.records:
+            if record['spec']['timing'] == 'late_pickup':
+                self.assertEqual(record['budget_sec'], 1165)
+                self.assertTrue(ST.staged_metrics(record)['five_stages_in_order'], record['call_id'])
+
+    def test_disconnect_leaves_a_truthful_partial_record(self):
+        for case in (1, 9):
+            record = ST.run_call(ST.RunSpec(case, timing='disconnect'))
+            m = ST.staged_metrics(record)
+            with self.subTest(case=case):
+                self.assertEqual(record['stop_reason'], 'disconnect')
+                self.assertEqual((m['outcome'], m['reason']), ('not_reached', 'insufficient_opportunity'))
+                self.assertFalse(m['five_stages_in_order'])
+                self.assertFalse(m['completed'])
+                self.assertLess(m['primaries_delivered'], 4)
+                # S06-EXTEND: the serialized call map must also be marked incomplete.
+
+
+class Isolation(unittest.TestCase):
+    def test_records_hold_no_advisor_text_by_default(self):
+        record = ST.run_call(ST.RunSpec(1))
+        blob = repr(record['exchanges'])
+        self.assertNotIn(S.ASK, blob)
+        self.assertNotIn('advisor_text', blob)
+        kept = ST.run_call(ST.RunSpec(1, keep_text=True))
+        self.assertIn(S.ASK, repr(kept['exchanges']))
+
+    def test_outcome_lines_are_masked_from_the_scorer_view(self):
+        from r1_commitment import MASK_PLACEHOLDER, mask_staged_outcome_lines
+        for case in (1, 7, 8, 9, 10):
+            record = ST.run_call(ST.RunSpec(case))
+            spoken = [x['spoken'] for x in record['exchanges']
+                      if (x.get('line_id') or '').startswith(('ST-ENROL', 'ST-NO-', 'ST-CONFIRM'))]
+            self.assertTrue(spoken, case)
+            for text in spoken:
+                with self.subTest(case=case, text=text[:30]):
+                    masked = mask_staged_outcome_lines(text)
+                    self.assertIn(MASK_PLACEHOLDER, masked)
+                    self.assertNotIn('enrol', masked.lower().replace(MASK_PLACEHOLDER.lower(), ''))
+        # S06-EXTEND: assert the second (staged) score input and the call-map quotes are masked too.
+
+    def test_flag_off_engine_is_legacy_and_untouched_by_staged_runs(self):
+        from r1_content import content_identity
+        from r1_personas import resolve_persona
+        from r1_roleplay import RolePlayEngine
+        script = ('What do you do for work?', 'How much time could you study?', S.ASK, S.GENERIC)
+
+        def legacy_plans():
+            with mock.patch.dict(os.environ, {}, clear=True):
+                e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), seed='s10')
+            self.assertFalse(e._staged_roleplay)
+            out = []
+            for i, text in enumerate(script):
+                plan = e.plan_turn(text, 30 + 30 * i)
+                out.append((plan.line_id, plan.move_id, plan.scripted_text, plan.reasons))
+            return out, 'staged_enrolment' in e.admin_log(final=True, r_end=200)
+
+        before = legacy_plans()
+        ST.run_call(ST.RunSpec(7))
+        self.assertEqual(legacy_plans(), before)
+        self.assertFalse(before[1])
+        self.assertEqual(content_identity(False).revision, 55)
+
+
+class Session(unittest.IsolatedAsyncioTestCase):
+    """Virtual full sessions through r1_session seams: browser and Meet entry modes."""
+
+    async def drive(self, meet):
+        from tests.test_r1_integration import Rig
+        with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
+            rig = Rig(meet=meet)
+            self.assertIn('twenty-five minutes', rig.interview.render_line('L-OPEN'))
+            await rig.start_roleplay()
+            engine = rig.engine
+            advisor = ST.StagedAdvisor(ST.CASE_BY_ID[1], engine.persona.id)
+            for _ in range(ST.MAX_EXCHANGES):
+                outcome = engine._staged_enrol['outcome']
+                if outcome is not None and advisor.after_outcome >= 2:
+                    break
+                _, text = advisor.next_turn(stage=engine.director.stage_id, last_line=None,
+                                            last_spoken='', outcome=outcome)
+                await rig.converse(text, advance=30)
+            out = engine.staged_enrolment(final=True)
+            stages = [e['stage_id'] for e in engine.director.snapshot()['events']
+                      if e['kind'] == 'stage_entered']
+            await rig.flush()
+        return out, stages
+
+    async def test_browser_and_meet_sessions_reach_every_stage_and_enrol(self):
+        from r1_meet import MEET_PROFILES, MeetChannel
+        for meet in (None, MeetChannel('meet-test', MEET_PROFILES['r1_dex_sales'])):
+            with self.subTest(meet=bool(meet)):
+                out, stages = await self.drive(meet)
+                self.assertEqual(out['outcome'], 'enrolled')
+                self.assertEqual(stages, list(ST.STAGE_ORDER) + ['finish'])
+                # S06-EXTEND: assert the posted call map and staged score rows here.
+
+
+class Cli(unittest.TestCase):
+    def test_cli_writes_results_without_text_and_exits_on_gates(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ST, 'cohort_specs', lambda: [ST.RunSpec(1), ST.RunSpec(9)]), \
+                mock.patch('sys.stdout'):
+            code = ST.main(['--plan', 'cohort', '--out', tmp])
+            out = Path(tmp)
+            self.assertEqual(code, 0)
+            self.assertEqual(len((out / 'results.jsonl').read_text(encoding='utf-8').splitlines()), 2)
+            self.assertNotIn(S.ASK, (out / 'results.jsonl').read_text(encoding='utf-8'))
+            self.assertIn('Staged offline acceptance', (out / 'scorecard.md').read_text(encoding='utf-8'))
+
+
+if __name__ == '__main__':
+    unittest.main()
