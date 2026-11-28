@@ -783,6 +783,29 @@ class TestProfiles(unittest.TestCase):
         self.assertEqual(on.get("PHONE_SAARAS_V4", "off"), "off")  # not declared in the patched schema
         self.assertEqual(bounded["on"]["PHONE_QNA_MAX_ROUNDS"], "2")
 
+    def test_profile_never_inherits_the_s13_child_switch(self):
+        # M036 S13 (ported to the S12 profile API): a general follow-up or
+        # repeat switch set in the parent environment never reaches a
+        # simulated worker. Only the arm's own explicit values count.
+        parent = {"PHONE_GENERAL_FOLLOWUPS": "on", "PHONE_REPEAT_PRESENCE_REPAIR": "on"}
+        names = {"PHONE_M036_BUNDLE", "PHONE_M036_SIMULATION", "PHONE_GENERAL_FOLLOWUPS",
+                 "PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_TURN_MODE"}
+        # Also with an empty production baseline, so the parent's value could
+        # only be stopped by the isolation itself, not masked by fly's "off".
+        with patch.object(sim, "_schema_voice_names", return_value=names),                 patch.object(sim, "production_baseline_env", return_value={}), patch.dict(os.environ, parent):
+            off = sim.profile_environment("off")
+            pinned = sim.profile_environment("on", {
+                "off": {}, "on": {"PHONE_M036_BUNDLE": "on", "PHONE_GENERAL_FOLLOWUPS": "off",
+                                  "PHONE_REPEAT_PRESENCE_REPAIR": "off"}})
+            master_only = sim.profile_environment("on", {"off": {}, "on": {"PHONE_M036_BUNDLE": "on"}})
+        # The parent's "on" must never survive into any arm.
+        for env in (off, pinned, master_only):
+            for name in parent:
+                self.assertEqual(env.get(name, "off"), "off", name)
+        self.assertEqual(off["PHONE_M036_BUNDLE"], "off")
+        self.assertEqual(pinned["PHONE_M036_BUNDLE"], "on")
+        self.assertEqual(master_only["PHONE_M036_BUNDLE"], "on")
+
 
 class TestCliBoundaries(unittest.TestCase):
     def test_mode_argument_rules(self):

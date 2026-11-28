@@ -492,5 +492,47 @@ class TestEssentialRepairRaces(s07._S07Coordinator):
         self.assertEqual(on["outcomes"], ["asked_answered", "asked_unanswered"])
 
 
+# ── M036 S13: general follow-up races (same S12 virtual clock) ────────────
+
+from tests import test_m036_general_followups as s13  # noqa: E402
+
+
+class TestGeneralFollowupBudgetRaces(s13._S13Coordinator):
+    """One decision per exchange revision; the commit consumes it; spent or
+    unheard follow-ups never reset on a later final."""
+
+    def test_commit_consumes_the_routed_general_decision_not_the_counter(self):
+        _, on = self.case(["Around 120 calls daily."], seed={"_answer_reask_counts": {"k1": 2}})
+        self.assertEqual([d.action for d in on["consumed"]], ["general_exhausted"])
+        self.assertIs(on["consumed"][0], on["decision"])
+        self.assertEqual((on["consumed"][0].question_key, on["consumed"][0].missing_slot),
+                         ("k1", "q3.talk_time"))
+        _, on = self.case(["Around 120 calls daily.", "Three hours."])
+        # The held follow-up's decision is never consumed; the reply commits
+        # under its own advance decision.
+        self.assertEqual([(d.action, d.question_key) for d in on["consumed"]], [("advance", "k1")])
+
+    def test_empty_final_during_held_follow_up_starts_no_second_loop(self):
+        _, on = self.case(["Around 120 calls daily."], fragment=(0, ""))
+        self.assertEqual(on["s13"].count("general_hold"), 1)
+        self.assertEqual(on["ledger"], (1, 0))
+        self.assertEqual(on["answer_reasks"], {"k1": 1})
+        self.assertLessEqual(on["keys"].count("k1"), 1)
+
+    def test_s07_and_s13_share_one_allowance_per_key_and_three_per_call(self):
+        self.QUESTIONS = (("k1", s13.Q["q8"]), ("k2", s13.Q["q7"]), ("k3", s13.Q["q3"]),
+                          ("k4", s13.Q["q10"]), ("k5", s13.NEXT_Q))
+        turns = [s07.UNRELATED, "Thirty days.",            # S07 on k1
+                 "Negotiable.", "Around nine lakhs.",      # S13 on k2
+                 "Around 120 calls daily.", "Three hours.",  # S13 on k3
+                 "I handled UPSC courses."]                # pool spent: no probe
+        _, on = self.case(turns, s06_controls=True)
+        self.assertEqual(on["ledger"], (3, 1))
+        self.assertEqual(on["s07"], ["essential_hold"])
+        self.assertEqual(on["s13"].count("general_hold"), 2)
+        self.assertEqual(on["s13"][-1], "general_exhausted")
+        self.assertEqual(on["keys"], ["k1", "k2", "k3", "k4"])
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
