@@ -63,7 +63,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v59+f589e504a536",
+     "content_version": "r1-content-v60+11a976285e93",
      "complete": true,
      "truncated": false,
      "budget": {"pickup_s": 0, "usable_r": 1500},
@@ -210,7 +210,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v59+f589e504a536",
+     "content_version": "r1-content-v60+11a976285e93",
      "complete": true,
      "truncated": false,
      "budget": {"pickup_s": 0, "usable_r": 1500},
@@ -303,30 +303,30 @@
     "status": "complete",
     "withheld": false,
     "quotes": [
-     {"seq": 3, "turn_index": 43, "quote": "Why are you looking at data science now?", "clipped": false, "whole_turn": false},
-     {"seq": 6, "turn_index": 45, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 7, "turn_index": 45, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 8, "turn_index": 47, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false},
-     {"seq": 13, "turn_index": 53, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 14, "turn_index": 55, "quote": "How much time could you study each week around your work and family?", "clipped": false, "whole_turn": false},
-     {"seq": 18, "turn_index": 61, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 21, "turn_index": 69, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 26, "turn_index": 77, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 33, "turn_index": 85, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 41, "turn_index": 93, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 48, "turn_index": 101, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 51, "turn_index": 109, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true}
+     {"seq": 5, "turn_index": 45, "quote": "How much time could you study each week around your work and family?", "clipped": false, "whole_turn": false},
+     {"seq": 8, "turn_index": 47, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 9, "turn_index": 47, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 14, "turn_index": 53, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 16, "turn_index": 55, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 18, "turn_index": 57, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false},
+     {"seq": 22, "turn_index": 61, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 24, "turn_index": 63, "quote": "Why are you looking at data science now?", "clipped": false, "whole_turn": false},
+     {"seq": 31, "turn_index": 71, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 37, "turn_index": 77, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 39, "turn_index": 79, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 47, "turn_index": 85, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 54, "turn_index": 95, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true}
     ]
    },
    "staged_score": {
     "version": "m037-v1",
     "status": "complete",
-    "overall": 92,
+    "overall": 78,
     "components": {
-     "discovery": {"earned": 17.19, "max": 25, "evidence_turn_indices": [43,47,55]},
-     "objection_fit": {"earned": 40, "max": 40, "evidence_turn_indices": [91,111,121,133]},
-     "pricing_fit": {"earned": 20, "max": 20, "evidence_turn_indices": [113,121]},
-     "next_step": {"earned": 15, "max": 15, "evidence_turn_indices": [131,133,135]}
+     "discovery": {"earned": 10.94, "max": 25, "evidence_turn_indices": [45,57,63]},
+     "objection_fit": {"earned": 32.5, "max": 40, "evidence_turn_indices": [81,87,101,111]},
+     "pricing_fit": {"earned": 20, "max": 20, "evidence_turn_indices": [101]},
+     "next_step": {"earned": 15, "max": 15, "evidence_turn_indices": [111,113,115]}
     },
     "coverage": {"facts": 4, "answers": 4},
     "calibrated": false,
@@ -343,7 +343,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v59+f589e504a536",
+     "content_version": "r1-content-v60+11a976285e93",
      "complete": true,
      "truncated": false,
      "events": [
@@ -387,7 +387,7 @@
     "mode": "staged_v1",
     "status": "incomplete",
     "withheld": false,
-    "map": {"schema": 1, "mode": "staged_v1", "content_version": "r1-content-v59+f589e504a536", "complete": false, "truncated": false, "events": []},
+    "map": {"schema": 1, "mode": "staged_v1", "content_version": "r1-content-v60+11a976285e93", "complete": false, "truncated": false, "events": []},
     "quotes": []
    }
   },
