@@ -383,3 +383,76 @@ or decision drift. The default `env` leaves the process environment in control.
 The interviewer is Lexy (she/her; Dex, he/him, with `R1_INTERVIEWER_LEXY=0`; Christy with
 `R1_INTERVIEWER_DEX=0`). Stored simulator records keep the voice label `christy` for the
 interviewer under every persona.
+
+## Staged role-play offline acceptance (M037 S10)
+
+`rehearsal/staged.py` (with the advisor texts in `rehearsal/staged_scripts.py`) is the offline
+acceptance harness for the staged (M037) role-play. It drives the REAL `RolePlayEngine` in staged
+mode from pickup to the finish reserve on a modelled role-play clock, with a scripted advisor that
+reacts to the learner's own line ids (hints, rescue, outcome). No model, key, network, database or
+deployment is touched; one call runs at a time; records keep no advisor text unless `--keep-text`.
+
+```
+python -m rehearsal.staged --plan cohort   --out <dir>   # 10 cases x 4 personas x 3 variants x 4 temperaments = 480
+python -m rehearsal.staged --plan rotated  --out <dir>   # the 120-call CI slice (every persona, variant, temperament)
+python -m rehearsal.staged --plan held_out --out <dir>   # frozen paraphrase / negation / echo / short / callback / monologue traces
+python -m rehearsal.staged --plan stress   --out <dir>   # slow, long, interrupted, lost and late-pickup turns
+python -m rehearsal.staged --plan judges   --out <dir>   # none, unsure, timeout, malformed, stale and confident judges
+```
+
+Exit code 0 when every gate passes, 5 otherwise. `results.jsonl`, `scorecard.json` and `scorecard.md`
+hold numerators and denominators; failures are listed by kind (`wrong_outcome`, `not_reached`,
+`system_failure`) and are never removed from a denominator or re-weighted.
+
+Owner decisions the cohort reflects (verbatim): "i need 8 out of 10 candidates to actually go to
+enrollment."; "pressures her is fine as we focus on urgency creation and pressure is a good quality
+in candidate. so that can lead to enrollment."; made-up offers: "enrol with a red flag for hr"; a
+conditional yes counts: "yes"; who does not enrol: "its right take my suggestions."; price: "should
+never raise it before the pricing stage".
+
+* Profiles (`PROFILES`): `legacy` (20-minute role-play, close window 13:00, MEDIUM-or-better metric)
+  and `staged_v1` (25 minutes, close window at the end of pricing 19:00, explicit-yes enrolment
+  metric where a callback does NOT count). `profile_of`, `commitment_counted` and `closing_reached`
+  are the dual-profile metric boundaries. `scorecard.py` marks a group `staged_v1` only when every
+  call in it is staged, and such a group drops `commit_medium` and `commit_cap` (their staged
+  replacement is the eligibility checks here); legacy groups are byte-identical.
+* Cohort (design section 6): cases 1-8 must enrol (enrolled or a conditional yes, as the case
+  table says), 9 (never asks; a callback only) and 10 (generic answers after the strongest hints and
+  the rescue) must not. Tier floors: strong >= 95 %, average >= 85 %, weak-but-responsive >= 75 %,
+  no-ask and no-engagement 0 %. The stress plan must land the mixed rate in 75-85 %.
+* Invariants checked in every call from the engine's own records: five stages in order, four
+  family primaries delivered, no duplicate stage entry, zero learner price negotiation before
+  pricing, every early-price advisor turn logged, hint strengths never skip or repeat a level,
+  no bot-supplied ask, no phantom (unspoken) outcome.
+* No-judge equivalence: `unsure`, `timeout`, `malformed` and `stale` judges must give a behaviour
+  signature (spoken lines, outcome record, stage events, deliveries) byte-identical to no judge.
+
+Results on this branch (offline, 2026-11-28): cohort 384/480 enrolled (exactly 8/10), every case
+matched, every gate passed, tailored-answer reader recall 1200/1224. Stress (200 calls, four
+personas): mixed rate 154/200 = 0.77 (in band), strong and average 100 %, weak 14/20 = 0.70
+(FAILS the 0.75 floor: four long-turn calls run out of clock and are honest
+`not_reached/insufficient_opportunity`, two slow calls hit defect D2); the four long-turn case-10
+calls are also `not_reached`, never an enrolment. All-started completion 192/200, no system failure.
+
+Observed engine defects (pinned as expected failures in `tests/test_r1_staged_rehearsal.py`, not
+patched by S10):
+
+* D1: `StagedFactTracker.classify_answer` needs an offer phrase ("let's", "we'll", "I can", a
+  leading imperative), so very short specific plans read as generic and held-out trace 103 (short
+  answers, asks to enrol) ends `not_enrolled/barely_engaged` for every persona. Design rule 3
+  says very short specific responses count.
+* D2: in decision/finish the legacy `detect_ask` reads a study-plan sentence ("let's build a plan
+  ... and schedule catch-up after") as a CALL request, withdrawing a pending enrolment ask; when the
+  clock leaves no room for another ask the call ends `callback_only`.
+* D3: a judge-confirmed tailored answer arrives one turn late and never becomes a
+  meaningful-engagement act, so trace 103 stays `barely_engaged` even with a confident judge.
+
+S06-EXTEND (call map serialization and the second score are built in parallel and are not on this
+branch): the disconnect, session and scorer-masking tests assert on the engine's own records; once
+S06 lands they must also assert that the serialized call map is marked incomplete on a disconnect,
+that the posted call map and staged score rows exist in the browser and Meet sessions, and that the
+staged score input and call-map quotes never contain an outcome sentence.
+
+Not certified here: live naturalness, accent/STT interpretation, real judge precision/recall,
+real TTS interruptions, latency, cost and perceived pacing; activation, cutover and deployment
+configuration are outside this offline half of S10.
