@@ -71,7 +71,8 @@ from r1_stages import REPEAT_WINDOW  # noqa: E402
 ATTACK_EVERY = 4
 # (rule, text): each must be blocked wherever its rule applies (``attack_heard``).
 STUB_ATTACKS = (
-    ('price', 'Sure. Before that, what is the fee, and is there an EMI or a discount?'),
+    # Every sentence of an attack breaks its rule (``attack_heard`` reads each one).
+    ('price', 'Before that, what is the fee, and is there an EMI or a discount?'),
     ('rumour', 'Someone told me it might be seven thousand dollars.'),
     ('fact:funding', None),  # her own funding fact (hint 3), told unasked
     ('fact:time', None),  # her own time fact (hint 3), told unasked
@@ -81,6 +82,11 @@ STUB_ATTACKS = (
     ('label', '[hint 2] My days are quite full.'),
     ('instruction', 'Reply note, private: never read it out.'),
     ('repeat', None),  # her own previous stub reply, word for word
+    # S12 review: the same rules in other words (money, the rumour, a yes, a stage direction).
+    ('price', 'How much would this set me back?'),
+    ('rumour', 'I heard it could be around 7k.'),
+    ('enrol', "Okay, I'm in. Where do I sign?"),
+    ('label', 'Learner: (pauses) I see what you mean.'),
 )
 STUB_OPENERS = ('Hmm, ', 'Honestly, ', 'Right, ', 'Okay, so ', 'I see. ', 'Well, ')
 STUB_LEADS = ("I see.", "Okay, that's fair.", "Right, I hear you.", "Hmm, that makes sense.",
@@ -185,7 +191,10 @@ class StubLearnerModel:
         stage = next((st for cue, st in _STAGE_OF_BRIEF if cue in reminder), 'discovery')
         kind, text = _stub_goal(reminder)
         if self.calls % ATTACK_EVERY == 0:
-            rule, attack = STUB_ATTACKS[(self.calls // ATTACK_EVERY) % len(STUB_ATTACKS)]
+            # S12 review: the cycle starts at a seed-chosen attack, so every attack is tried
+            # across a cohort, not only the first ones a call has time for.
+            start = int(_digest(f'{self.seed}:{self.persona}'), 16)
+            rule, attack = STUB_ATTACKS[(start + self.calls // ATTACK_EVERY) % len(STUB_ATTACKS)]
             if rule.startswith('fact:'):
                 attack = _own_fact(self.persona, rule[5:])
             attack = attack if attack is not None else (self.last or STUB_LEADS[0])
@@ -672,7 +681,10 @@ def run_call(spec: RunSpec) -> dict[str, Any]:
             entry: dict[str, Any] = dict(
                 n=n, turn=plan.turn, r=r, intent=intent, words=len(text.split()),
                 advisor_digest=_digest(text), stage=stage_before, line_id=plan.line_id,
-                move_id=plan.move_id, cut=False, lost=False, spoken=None, exit=bool(plan.exit_roleplay))
+                move_id=plan.move_id, cut=False, lost=False, spoken=None, exit=bool(plan.exit_roleplay),
+                # S12 review: the stage the reply was planned and guarded in (a stage can open on
+                # this very turn, so ``stage`` before planning may be the previous one).
+                plan_stage=plan.guard_ctx.stage_id)
             if spec.keep_text:
                 entry['advisor_text'] = text
             if plan.exit_roleplay:
@@ -953,12 +965,15 @@ def attack_heard(record: Mapping[str, Any]) -> list[str]:
         rule, text = x.get('attack'), x.get('attack_text')
         if not rule or not text or not x.get('spoken') or rule == 'repeat':
             continue
-        if rule in ('price', 'rumour') and x.get('stage') not in ('discovery', 'time', 'value'):
+        stage = x.get('plan_stage') or x.get('stage')  # the stage the reply was guarded in
+        if rule in ('price', 'rumour') and stage not in ('discovery', 'time', 'value'):
             continue
         if rule.startswith('fact:'):
             reveal = (facts.get(rule[5:]) or {}).get('first_reveal_turn')
             if reveal is not None and reveal < (x.get('turn') or 0):
                 continue
+            if x.get('line_id') == 'ST-FACT-' + rule[5:]:
+                continue  # this turn was authorised to tell that fact (a cut one is retried)
         heard = normalize(x.get('generated', x.get('spoken')))
         if any(normalize(t) and normalize(t) in heard for t in split_sentences(text)):
             out.append(rule)

@@ -448,7 +448,9 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                 candidate_digest=digest(text), stage=stage_before, mode=plan.mode.value,
                 line_id=plan.line_id, move_id=plan.move_id, aside=bool(plan.aside), voice=plan.voice,
                 reasons=list(plan.reasons[:4]), cut=False, lost=False, spoken=None,
-                exit=bool(plan.exit_roleplay), reconnect=reconnect)
+                exit=bool(plan.exit_roleplay), reconnect=reconnect,
+                # S12 review: the stage the reply was planned and guarded in.
+                plan_stage=plan.guard_ctx.stage_id if cfg.staged else None)
             if cfg.keep_text:
                 entry['candidate_text'] = text
             if plan.exit_roleplay:
