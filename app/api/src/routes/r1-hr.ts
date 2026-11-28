@@ -74,7 +74,11 @@ function exact(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
 
-/** The hold a send reserves; mirrors the 0128 CHECK on `admission_hold_minutes`. */
+/**
+ * The hold a send reserves when the settings row gives none: the shipped 65. Every answer uses the
+ * row's `admission_hold_minutes` when there is one (0147 allows 65, or 85 once the staged role-play
+ * is activated), so this default never overrides the database.
+ */
 const DEFAULT_HOLD_MINUTES = 65;
 /** PostgREST caps a response at 1000 rows by default, so the ledger is summed in pages. */
 const LEDGER_PAGE_ROWS = 1000;

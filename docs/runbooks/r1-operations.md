@@ -478,6 +478,52 @@ behavior is evidenced. (implemented in PR-2)
 - **Allocation.** `monthly_cap_minutes` is sessions x 65 from now on; re-save it for the same
   number of sessions (for example 1,100 -> 1,300 for 20 sessions).
 
+### Deploying 0147 and activating the staged hold (M037 S08, the 25-minute role-play)
+
+The staged role-play (owner 2026-11-28: "25 min role play or more is fine.") makes the interview
+about 35 minutes. A staged session is typically 66-70 participant-minutes and at most 83 (two
+participants x 2490 s), so it needs a larger admission hold and usage bound than today's:
+
+| | Legacy (shipped) | Staged |
+|---|---:|---:|
+| Admission hold (`r1_settings.admission_hold_minutes`) | 65 | 85 |
+| Usage-ledger bound (`r1_record_usage`, API clamp) | 2190 s | 2490 s |
+| Worker residency (`R1_SESSION_MAX_RESIDENCY_SEC`) | 2160 | 2460 |
+
+**0147 ships dark and may be applied at any time** (it re-prices nothing, so unlike 0128 it does not
+need a pause). It widens three CHECKs under their existing names (ledger rows up to 2490 s,
+`held_minutes` 0, 65 or 85, the hold 65 or 85), and every capacity function and the estimate view
+now read the hold from `r1_settings` instead of a 65 literal: `r1_send_round`, `r1_admit_attempt`
+(0131's concurrency limit unchanged), `r1_transition_round` (reissue), `r1_refund_uncounted_charge`,
+`r1_capacity_snapshot`, `v_webrtc_minutes_estimate`, and M035's `r1_meet_public_refusal` and
+`r1_meet_public_capacity`. `r1_record_usage` accepts 2490 s only at hold 85; at 65 it still refuses
+2191 s. While the hold is 65 every answer, charge, refund and estimate is exactly what it was.
+
+**Activation (final cutover only, M037 S10).** Never set the column by hand: that would leave every
+outstanding hold and uncounted charge priced at 65. Use the one transaction, from the SQL console as
+the database owner (no API role may call it):
+
+1. Pause R1 admission (`r1_settings.paused = true`) and wait until no R1 session is `created`,
+   `waiting` or `in_progress` and no Meet booking is `bot_joining`, `human_present` or `in_call`
+   (the function refuses otherwise: `not_paused`, `sessions_live`, `meet_live`).
+2. `select screening_v2.r1_set_admission_hold(65, 85);` Record the answer. It re-prices each
+   outstanding Send hold (+20 to `minutes_reserved`) and each uncounted charge kept for a link (+20 to
+   `minutes_used`) in the month that booked it, leaves counted charges and `monthly_cap_minutes`
+   alone, and changes the hold. `repriced_holds` and `repriced_charges` say how many; expect
+   `outstanding_holds` and `r1_committed` to rise by 20 per open link. `capacity_exhausted: true`
+   means one more Send no longer fits this month: it is reported, never fixed by raising the
+   allocation. Re-save `monthly_cap_minutes` as sessions x 85 for the same number of sessions (for
+   example 1,300 -> 1,700 for 20 sessions) only if the owner approves that spend.
+3. Repeating the call is safe: when the target is already in force it answers `ok` with
+   `changed: false` and changes nothing (never a second +20). A hold that is neither the expected
+   nor the target answers `hold_conflict`.
+4. Then the flags, residency, consent notice and Meet checks of S09/S10, still paused; unpause last.
+
+**Rollback** is the same transaction the other way, under the same pause and quiet checks:
+`select screening_v2.r1_set_admission_hold(85, 65);` (-20 per outstanding hold and uncounted charge,
+in their own months). Turn the staged flags off and restore residency 2160 in the same quiet window.
+Counted charges, history and the schema stay; nothing is deleted.
+
 ### Deploying 0119
 
 0119 backfills `charged_attempt_number` from the latest attempt of every existing
