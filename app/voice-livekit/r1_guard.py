@@ -1729,6 +1729,8 @@ class GuardContext:
     commitment_cap: Level = Level.WEAK
     turn: int = 0
     control_texts: tuple[str, ...] = ()
+    stage_id: str | None = None
+    stage_safe_text: str = "What would you like to understand about my work and background?"
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -2642,9 +2644,20 @@ def _card_answer_forms(
 
 
 def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
-    """All hits for one sentence in ``ctx``.  Pure; does not change any state."""
+    """All hits for one sentence in ``ctx``. Pure; does not change any state."""
+    staged_hits = []
+    if ctx.is_learner and ctx.stage_id in ('discovery', 'time', 'value'):
+        from r1_stages import price_talk
+        from r1_staged_content import STAGED_LINES
+        parking = (STAGED_LINES['ST-PRICE-PARK'], STAGED_LINES['ST-PRICE-PARK-AGAIN'])
+        allowed = (
+            ctx.stage_safe_text in parking
+            and sentence.strip() in split_sentences(ctx.stage_safe_text)
+        )
+        if price_talk(sentence) and not allowed:
+            staged_hits.append(_hit('staged_price_leak', 'pre_pricing', sentence))
     folded = fold(sentence)
-    hits = _shared_hits(folded, ctx)
+    hits = staged_hits + _shared_hits(folded, ctx)
     if ctx.is_learner:
         hits.extend(_learner_hits(folded, ctx))
     else:
@@ -2680,6 +2693,8 @@ def _replacement(hits: list[Hit], ctx: GuardContext, sentence: str = "") -> str:
     Anything else is simply dropped.
     """
     categories = {hit.category for hit in hits}
+    if ctx.is_learner and ctx.stage_id in ('discovery', 'time', 'value'):
+        return ctx.stage_safe_text
     if ctx.is_learner and ctx.mode == "ack":
         # An acknowledgement is a few neutral words: a blocked sentence is just dropped.
         return ""
@@ -2739,6 +2754,8 @@ def _fallback(ctx: GuardContext, *, only_repeats: bool = False) -> str:
     from a point seeded by the attempt id, skipping any variant it already said, so the same
     apology is never spoken twice in a row.
     """
+    if ctx.is_learner and ctx.stage_id is not None:
+        return ctx.stage_safe_text
     if ctx.is_learner and (ctx.mode == "ack" or only_repeats):
         return NEUTRAL_ACKS[ctx.turn % len(NEUTRAL_ACKS)]
     if ctx.is_learner and ctx.confirm:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from enum import Enum
+from r1_stages import LEGACY_TIMING, TimingProfile
 
 
 class R1Phase(str, Enum):
@@ -153,7 +154,8 @@ class R1PhaseMachine:
         R1Phase.FINISHING: set(),
     }
 
-    def __init__(self, clock=time.monotonic) -> None:
+    def __init__(self, clock=time.monotonic, *, timing_profile: TimingProfile = LEGACY_TIMING) -> None:
+        self.timing_profile = timing_profile
         self._clock = clock
         self.started_at = clock()
         self.phase = R1Phase.PRE_JOIN
@@ -299,8 +301,9 @@ class R1PhaseMachine:
         else:
             base = self.started_at if self._activated_at is None else self._activated_at
             origin = max(0.0, self._roleplay_started - base)
-        span = origin + ROLEPLAY_HARD_R_SEC + ROLEPLAY_PAUSE_ALLOWANCE_SEC
-        return min(ROLEPLAY_CAP_CEILING_SEC, max(ROLEPLAY_RESUME_CAP_SEC, span))
+        profile = self.timing_profile
+        span = origin + profile.roleplay_hard_sec + profile.pause_allowance_sec
+        return min(float(profile.cap_ceiling_sec), max(float(profile.cap_floor_sec), span))
 
     def remaining_roleplay_cap_seconds(self) -> float:
         """Return the time to the role-play's S cap (``roleplay_cap_sec``); S never pauses."""
@@ -310,12 +313,12 @@ class R1PhaseMachine:
         """Return min(R budget, S cap); R excludes deliberate pauses, S never pauses."""
         return max(
             0.0,
-            min(ROLEPLAY_HARD_R_SEC - self.roleplay_elapsed, self.remaining_roleplay_cap_seconds()),
+            min(self.timing_profile.roleplay_hard_sec - self.roleplay_elapsed, self.remaining_roleplay_cap_seconds()),
         )
 
     def remaining_forced_close_seconds(self) -> float:
         """Return the time left until the S=30:00 forced close."""
-        return max(0.0, FORCED_CLOSE_SEC - self.session_clock)
+        return max(0.0, float(self.timing_profile.forced_close_sec) - self.session_clock)
 
     def remaining_wrapup_seconds(self) -> float:
         """Return wrap-up's fixed hard budget from its phase entry."""
@@ -330,13 +333,15 @@ class R1PhaseMachine:
         """Apply role-play's soft, earned-early, and hard phase exits."""
         return (
             self.session_clock >= self.roleplay_cap_sec
-            or self.roleplay_elapsed >= ROLEPLAY_HARD_R_SEC
-            or (self.roleplay_elapsed >= ROLEPLAY_SOFT_R_SEC and commitment_resolved)
+            or self.roleplay_elapsed >= self.timing_profile.roleplay_hard_sec
+            or (self.roleplay_elapsed >= self.timing_profile.roleplay_soft_sec and commitment_resolved)
         )
 
-    def forced_close_due(self, residency_cap_sec: float = 2160) -> bool:
+    def forced_close_due(self, residency_cap_sec: float | None = None) -> bool:
         """Retain the pure predicate for tests; production uses a scheduled deadline instead."""
-        return self.session_clock >= min(FORCED_CLOSE_SEC, residency_cap_sec)
+        if residency_cap_sec is None:
+            residency_cap_sec = self.timing_profile.residency_sec
+        return self.session_clock >= min(self.timing_profile.forced_close_sec, residency_cap_sec)
 
     def transcript_phase(self) -> str:
         """Return the ``transcript_turns.phase`` label for the current moment.

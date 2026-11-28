@@ -1415,10 +1415,12 @@ _FINAL_PRICE_QUESTION = re.compile(
 )
 _FLAG_OFF_VALUES = frozenset({"0", "off", "false", "no"})
 # The flags that are OFF unless set (every other flag is on unless set to 0/off/false/no).
-_FLAG_DEFAULT_OFF = frozenset({FLAG_WRAPUP_NEXT_ROUND})
+FLAG_STAGED_ROLEPLAY = "R1_STAGED_ROLEPLAY"
+_FLAG_DEFAULT_OFF = frozenset({FLAG_WRAPUP_NEXT_ROUND, FLAG_STAGED_ROLEPLAY})
 # One literal read per flag, so the repository's env-contract scanner (and
 # config/environment.schema.json) sees every one of them (review S1R-7).
 _FLAG_READS = {
+    FLAG_STAGED_ROLEPLAY: lambda: os.getenv("R1_STAGED_ROLEPLAY"),
     FLAG_NATURAL_TIMING: lambda: os.getenv("R1_NATURAL_TIMING"),
     FLAG_RESPOND_FIRST: lambda: os.getenv("R1_RESPOND_FIRST"),
     FLAG_CONCERN_LEDGER: lambda: os.getenv("R1_CONCERN_LEDGER"),
@@ -1829,7 +1831,17 @@ class RolePlayEngine:
         candidate_first_name: str = "",
         seed: str = "",
         keep_excerpts: bool = False,
+        staged: bool | None = None,
+        pickup_s: float = 0,
+        roleplay_cap_sec: float = 2055,
     ) -> None:
+        from r1_stages import StageDirector
+        self._staged_roleplay = flag_on(FLAG_STAGED_ROLEPLAY) if staged is None else staged
+        self.director = (
+            StageDirector(pickup_s=pickup_s, roleplay_cap_sec=roleplay_cap_sec)
+            if self._staged_roleplay else None
+        )
+        self._staged_pickup_frozen = False
         self.persona = persona
         self.keep_excerpts = keep_excerpts
         self.candidate_first_name = candidate_first_name
@@ -1878,9 +1890,12 @@ class RolePlayEngine:
             dict(pick_themes(persona.temperament, self.seed, families or FAMILIES))
             if persona.temperament is not None and flag_on(FLAG_TEMPERAMENT_THEMES) else None
         )
+        if self._staged_roleplay:
+            families, themes = ("F2", "F3", "F1", "F4"), None
         self.scheduler = OwedMoveScheduler(
             persona.decision_maker, markers_v2=self._markers_v2,
             evidence_window=self._close_evidence, families=families, themes=themes,
+            stage_policy=self.director,
         )
         self.tracker = CoverageTracker(
             persona, seed=self.seed, invented_v2=self._invented_v2,
@@ -2325,8 +2340,25 @@ class RolePlayEngine:
         self._how_spent = False
 
     # ------------------------------------------------------------------- properties
+    def start_staged_roleplay(self, pickup_s: float, roleplay_cap_sec: float) -> None:
+        """Freeze the effective schedule once, even if transition code built the engine."""
+        if not self._staged_roleplay or self._staged_pickup_frozen:
+            return
+        if self.turn:
+            raise ValueError('staged_schedule_already_started')
+        from r1_stages import StageDirector
+        self.director = StageDirector(pickup_s=pickup_s, roleplay_cap_sec=roleplay_cap_sec)
+        self.scheduler.stage_policy = self.director
+        for move_id, deadline in self.director.deadlines.items():
+            state = self.scheduler._states[move_id]
+            state.spec = replace(state.spec, deadline_sec=deadline)
+        self._staged_pickup_frozen = True
+
     def learner_prefix_text(self) -> str:
         """The session's learner prefix, with the session's latched S2 and S2P sentences."""
+        if self._staged_roleplay:
+            from r1_prompts import staged_learner_prefix
+            return staged_learner_prefix(self.persona)
         return learner_prefix(
             self.persona,
             offer_realism=self._offer_realism,
@@ -2485,6 +2517,7 @@ class RolePlayEngine:
             extra_amounts, extra_months = self._guard_extras(must_say)
         return GuardContext(
             phase=phase,
+            stage_id=self.director.stage_id if self.director is not None else None,
             persona=self.persona,
             candidate_first_name=self.candidate_first_name,
             released_topics=released_topics,
@@ -2843,7 +2876,7 @@ class RolePlayEngine:
         # closing the sale's call in role, so it is a farewell, never the out-of-role stop (reviewed
         # fix: after a declined aside it ended the session).
         out_of_role = (
-            r_sec < EARLY_CLOSE_BEFORE_SEC
+            (self._staged_roleplay or r_sec < EARLY_CLOSE_BEFORE_SEC)
             and not self.commitment_resolved
             and not promises_call_back(candidate_text)
         )
@@ -2913,6 +2946,15 @@ class RolePlayEngine:
             split = kept_half
         if self._wants_aside(break_kind) and not self._inrole_first(break_kind):
             return self._aside_plan(break_kind or "ai", r_sec, turn_index)
+        if self._staged_roleplay:
+            if self._abuse_hangs_up(candidate_text):
+                return self._hangup_plan(r_sec, turn_index, ["abuse"])
+            if ends_on_farewell(candidate_text, wide=True):
+                self.exit_requested = True
+                return self._plan(TurnMode.EXIT, ["staged_farewell"])
+            return self._staged_plan(candidate_text, r_sec, turn_index=turn_index,
+                substantive=not (backchannel or repair or answers_nothing),
+                candidate_seconds=candidate_seconds)
         # M032 S2 item 7: the first turn after the coach aside (its turn is not in her context).
         self._turn_s2_undo = (
             self._after_coach,
@@ -3721,6 +3763,77 @@ class RolePlayEngine:
             curiosity=curiosity,
         )
 
+    def _staged_plan(self, text: str, r_sec: float, *, turn_index: int | None,
+                     substantive: bool = True, candidate_seconds: float | None = None) -> TurnPlan:
+        """Small staged adapter: rules own selection, the existing scheduler owns delivery.
+
+        Persona depth/fit and enrolment are separate later slices. No legacy
+        negotiation, buying signal, curiosity or timer shortcut runs here.
+        """
+        from r1_staged_content import STAGED_LINES, STAGED_COUNTER_MENTIONED
+        from r1_stages import price_talk
+        self.turn += 1
+        self.last_r = r_sec
+        if turn_index is not None:
+            self._turn_map[self.turn] = turn_index
+        self._word_counts.append(word_count(text))
+        if substantive:
+            self._stt_word_counts.append(word_count(text))
+        if candidate_seconds is not None:
+            self._longest_turn_sec = max(self._longest_turn_sec, candidate_seconds)
+        ask = detect_ask(text)
+        director = self.director
+        director.observe_candidate(text, r_sec, turn=self.turn, substantive=substantive,
+            enrol_ask=ask is not None and ask.kind is AskKind.ENROL,
+            withdraw_ask=ask is not None and ask.kind is AskKind.CALL)
+        self.scheduler.observe_candidate_turn(text, r_sec)
+        # Observe the offer ledger for later use, never invoke its acceptance ladder.
+        self.negotiation.observe(self.turn, text, reader_v2=True, read_totals=True)
+        self._advisor_hours.update(hours_said(text))
+        self._advisor_months.update(durations_said(text))
+        self._price_talk = quotes_price(text)
+        intent = director.next_intent(r_sec, turn=self.turn)
+        move = self.scheduler.select(r_sec) if intent.move_id else None
+        line_id = intent.line_id
+        probe_family = None
+        if move is not None:
+            probe = self._probe_step(move, r_sec) if self._probe_first else None
+            if probe is not None:
+                spoken = probe.variants[0]
+                probe_family = probe.family
+                line_id = 'ST-PROBE-' + probe.family
+                move = None
+            else:
+                mentioned = (any(o.net_usd == 7000 for o in self.negotiation.offers)
+                             or any(usd == 7000 for _, usd, _ in self.negotiation.quotes))
+                if move.id == F1_COUNTER and mentioned:
+                    state = self.scheduler._states[F1_COUNTER]
+                    state.text = STAGED_COUNTER_MENTIONED
+                    state.variants = (state.text,)
+                    move = self.scheduler._owed(state, r_sec, move.forced)
+                self.scheduler.issue(move)
+                spoken = move.text
+        else:
+            line_id = line_id or 'ST-CONTINUE'
+            spoken = STAGED_LINES.get(line_id, STAGED_LINES['ST-CONTINUE'])
+            if director.stage_id == 'discovery' and line_id == 'ST-INVITE' and not price_talk(text):
+                folded = text.lower()
+                if re.search(r'\b(work|job|domain|background|role)\b', folded):
+                    line_id = 'ST-DOMAIN'
+                    spoken = self.persona.persona.role + ' ' + self.persona.profile
+                elif re.search(r'\b(why|motivat\w*|goal\w*)\b', folded):
+                    line_id, spoken = 'ST-MOTIVATION', self.persona.surface('H1')
+                elif ask is not None:
+                    line_id, spoken = 'ST-ASK-PARK', STAGED_LINES['ST-ASK-PARK']
+            elif line_id == 'ST-INVITE' and director.stage_id != 'discovery':
+                line_id, spoken = 'ST-CONTINUE', STAGED_LINES['ST-CONTINUE']
+        ctx = replace(self.guard_context(), stage_safe_text=spoken)
+        return TurnPlan(turn=self.turn, mode=TurnMode.SAY_ONLY,
+            reasons=('staged:' + director.stage_id,), scripted_text=spoken,
+            move_id=move.id if move else None, commitment_level=None,
+            resolves_commitment=False, reminder=None, guard_ctx=ctx,
+            line_id=line_id, probe=probe_family)
+
     def _signal_due(
         self, r_sec: float, *, quiet: bool, responding: bool, occupied: bool,
     ) -> str | None:
@@ -3855,6 +3968,10 @@ class RolePlayEngine:
         if plan is self._end_stale_by:
             self._end_stale_by = None
             self._end_question_last = self._end_pending
+        if self._staged_roleplay and not plan.aside:
+            if plan.move_id:
+                self.scheduler.unissue(plan.move_id)
+            return
         if plan.aside or plan.mode is TurnMode.EXIT or plan.turn != self.turn:
             return
         self._lost_plan = plan
@@ -5374,6 +5491,8 @@ class RolePlayEngine:
 
         The session then waits ``WRAP_OFFER_PAUSE_SEC`` of quiet instead of the silence window.
         """
+        if self._staged_roleplay:
+            return False
         return (
             self.turn > 0
             and self._wrap_trigger(r_sec) is not None
@@ -6510,6 +6629,9 @@ class RolePlayEngine:
         moves (``rehearsal/bunching_grid.py --compare-s2p``, ``probe_table``).
         """
         pace = self.scheduler.cautious_lookahead_sec
+        if self.director is not None:
+            moves = self.director.schedule[self.director.index].move_deadlines
+            return bool(moves) and r_sec + 3 * pace < moves[-1][1]
         owed = 0
         for deadline, move_ids in self.scheduler.pacing_map:
             left = sum(1 for move_id in move_ids if not self.scheduler.is_delivered(move_id))
@@ -6528,6 +6650,8 @@ class RolePlayEngine:
         no longer presumes the cohort).
         """
         if move.id == F1_ANCHOR:
+            if self.director is not None and not self.director.price_allowed:
+                return None
             if (
                 self._price_named()
                 or self._price_dodges >= MAX_PRICE_DODGES
@@ -7649,6 +7773,26 @@ class RolePlayEngine:
         itself (a hung generation past its deadline): only a cut by the candidate is answered as one
         on the next turn, while what was not heard stays owed either way.
         """
+        if self._staged_roleplay and not plan.aside:
+            when = self.last_r if r_sec is None else r_sec
+            if ('staged:' + self.director.stage_id) not in plan.reasons:
+                return  # an abandoned stage's late audio cannot settle this stage
+            complete = (
+                bool(plan.scripted_text)
+                and normalize(plan.scripted_text) in normalize(spoken_text)
+            )
+            if plan.move_id:
+                self.scheduler.confirm_if_spoken(plan.move_id, spoken_text, when,
+                    interrupted=interrupted, source_turn=plan.turn)
+            elif plan.line_id and complete:
+                self.director.record_spoken(plan.line_id, when, turn=plan.turn)
+            if plan.probe and complete:
+                self._probes[plan.probe] = self._probes.get(plan.probe, 0) + 1
+                if plan.probe == 'F1':
+                    self._price_dodges += 1
+                    self._price_asked_turn = plan.turn
+            self._spoken.add(spoken_text)
+            return
         if plan.aside:
             return  # the interviewer's aside is scripted and excluded from evidence
         if self._restate_trim and _RESTATEMENT.search(spoken_text):
@@ -8176,6 +8320,8 @@ class RolePlayEngine:
 
     def admin_log(self, *, final: bool = False, r_end: float | None = None) -> dict[str, Any]:
         """The trusted administration log (turn indices, counts and booleans only)."""
+        from r1_content import content_identity
+        identity = content_identity(self._staged_roleplay)
         schedule = self.scheduler.summary(final=final)
         tracker = self.tracker.admin_view()
         fidelity = self.fidelity(r_end) if final else None
@@ -8211,8 +8357,9 @@ class RolePlayEngine:
                 "open_r": self.scheduler.close_window_open_r,
                 "reason": self.scheduler.close_window_reason,
             }} if self._close_evidence else {}),
-            "content_version": CONTENT_VERSION,
-            "content_sha256": CONTENT_SHA256,
+            **({"staged_schedule": self.director.snapshot()} if self.director is not None else {}),
+            "content_version": identity.version,
+            "content_sha256": identity.sha256,
             "world_version": WORLD_VERSION,
             "persona": {
                 "id": self.persona.id,

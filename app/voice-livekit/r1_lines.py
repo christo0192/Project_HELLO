@@ -109,7 +109,7 @@ def known_first_name(value: object) -> str:
     return name if sum(char.isalpha() for char in name) >= 2 else ""
 
 
-def line(line_id: str, **values: object) -> str:
+def line(line_id: str, *, staged: bool = False, **values: object) -> str:
     """Render a reviewed line while sanitising the only candidate-derived field.
 
     An unknown first name is not spoken: the slot is deleted with its comma ("Thank you,
@@ -120,6 +120,9 @@ def line(line_id: str, **values: object) -> str:
     text = (
         r1_script.persona_text(line_id) if line_id in r1_script.NAMED_LINE_IDS else LINES[line_id]
     )
+    if staged:
+        from r1_staged_content import staged_script_text
+        text = staged_script_text(line_id, text)
     first_name = known_first_name(values.get("first_name"))
     if not first_name:
         text = _NAME_SLOT.sub("", text)

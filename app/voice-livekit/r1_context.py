@@ -18,6 +18,19 @@ class R1ContextError(RuntimeError):
     """Raised when the R1 context cannot be securely fetched and validated."""
 
 
+def validate_roleplay_mode(context: dict[str, Any], *, staged: bool) -> str:
+    """Validate the authenticated API envelope against the worker's latched mode.
+
+    Absence alone means legacy. A malformed/unknown value must never downgrade a
+    staged attempt. This does not mutate the attempt's preassigned content pin.
+    """
+    mode = context.get("roleplay_mode", "legacy")
+    expected = "staged_v1" if staged else "legacy"
+    if mode != expected:
+        raise R1ContextError("r1_roleplay_mode_mismatch")
+    return expected
+
+
 def _endpoint(path: str) -> str:
     """Build the internal API URL without accepting an endpoint from room metadata."""
     return (os.getenv("API_BASE") or "http://localhost:8787").rstrip("/") + path

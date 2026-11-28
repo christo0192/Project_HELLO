@@ -218,7 +218,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from observability import StructuredLogger
 from r1_content import CONTENT_SHA256
-from r1_context import fetch_context
+from r1_context import R1ContextError, fetch_context, validate_roleplay_mode
 from r1_end_intent import (
     build_end_intent_messages,
     end_intent_enabled,
@@ -300,6 +300,7 @@ from r1_replies import (
     delta_text,
     fidelity_events,
     fidelity_pins,
+    staged_mode_event,
     llm_messages,
     session_facts_event,
 )
@@ -318,6 +319,7 @@ from r1_prompts import (
 )
 from r1_roleplay import (
     FLAG_TEMPERAMENT,
+    FLAG_STAGED_ROLEPLAY,
     IN_ROLE_ASIDE_REASONS,
     FLAG_WRAPUP_ANSWERS,
     FLAG_WRAPUP_DECLINE_V2,
@@ -3708,10 +3710,14 @@ class R1Interview:
     ) -> None:
         self.ctx = ctx
         self.context = context
+        self._staged_roleplay = flag_on(FLAG_STAGED_ROLEPLAY)
+        from r1_stages import LEGACY_TIMING, STAGED_TIMING
+        self._timing_profile = STAGED_TIMING if self._staged_roleplay else LEGACY_TIMING
         self.session = session
         self.writer = writer
         self._clock = clock
-        self.machine = R1PhaseMachine(clock)
+        self.machine = (R1PhaseMachine(clock, timing_profile=self._timing_profile)
+                        if self._staged_roleplay else R1PhaseMachine(clock))
         self._close_room = close_room or self._close_room_once
         self._recorder_finish = recorder_finish or self._recording_finish_stub
         # Recording seams (``r1_recorder.R1Recorder``).  ``start`` runs right after the SDK session
@@ -4137,6 +4143,9 @@ class R1Interview:
                 self.persona,
                 candidate_first_name=self._first_name(),
                 seed=self._seed(),
+                staged=self._staged_roleplay,
+                pickup_s=self.machine.session_clock,
+                roleplay_cap_sec=self.machine.roleplay_cap_sec,
             )
         return self._engine
 
@@ -4205,6 +4214,7 @@ class R1Interview:
             spoken = meet_line_id(spoken)
         return line(
             spoken,
+            staged=self._staged_roleplay,
             first_name=self._first_name(),
             **self.persona.line_values,
         )
@@ -4248,6 +4258,8 @@ class R1Interview:
         self._turn_finals = []
         self._cancel_end_intent_call()
         self.machine.transition(phase)
+        if phase is R1Phase.ROLEPLAY and self._staged_roleplay:
+            self.engine.start_staged_roleplay(self.machine.session_clock, self.machine.roleplay_cap_sec)
         if phase is R1Phase.TRANSITION:
             # L-TRANSITION starts right after this: the clock of the transition's ceiling.
             with contextlib.suppress(RuntimeError):
@@ -4640,7 +4652,8 @@ class R1Interview:
             return
         loop = asyncio.get_running_loop()
         self._residency_handle = loop.call_at(
-            loop.time() + max(0.0, residency_seconds() - self.machine.session_elapsed),
+            loop.time() + max(0.0, (self._timing_profile.residency_sec if self._staged_roleplay
+                                  else residency_seconds()) - self.machine.session_elapsed),
             self._on_residency_deadline,
         )
 
@@ -4772,7 +4785,7 @@ class R1Interview:
         if not has_record and not self.machine.roleplay_entered:
             return
         try:
-            pins = fidelity_pins(self.persona_choice)
+            pins = fidelity_pins(self.persona_choice, staged=self._staged_roleplay)
             admin: dict[str, Any] | None = None
             events: list[dict[str, Any]] = []
             if has_record and engine is not None:
@@ -10681,6 +10694,10 @@ class R1Interview:
             return None
         if kind == SILENCE:
             if self._engine is not None:
+                if self._staged_roleplay:
+                    # Timer wakeups record clock abandonment, but never start a
+                    # competing speaker or manufacture candidate participation.
+                    self._engine.director.tick(self.machine.roleplay_elapsed, turn=self._engine.turn)
                 # Silence after L-ASIDE-END is handled as always; an answer to "Are you still
                 # there?" is not an answer to L-ASIDE-END.  Nor to the offer to wrap up (M2).
                 self._engine.end_question_lapsed()
@@ -11844,6 +11861,21 @@ class R1Interview:
                 return
             await asyncio.sleep(0.05)
 
+    async def _persist_staged_mode(self) -> None:
+        """Acknowledged startup seam for staged harnesses; never a reply-path write.
+
+        Admission remains closed in S02. The readiness slice will enable this
+        seam before opening only after capacity, consent and timing are ready.
+        """
+        validate_roleplay_mode(self.context, staged=self._staged_roleplay)
+        if not self._staged_roleplay:
+            return
+        row = staged_mode_event(fidelity_pins(self.persona_choice, staged=True))
+        try:
+            await asyncio.wait_for(self.writer.admin_log(**row, require_ack=True), timeout=10.0)
+        except Exception as exc:
+            raise R1ContextError("r1_mode_marker_failed") from exc
+
     async def run(self) -> str:
         """Run forward-only phases and funnel cancellation/errors through one exit."""
         outcome = "provider_error"
@@ -11851,6 +11883,14 @@ class R1Interview:
         self._schedule_residency_deadline()
         self._start_line_warmup(candidate_free=True)
         try:
+            try:
+                validate_roleplay_mode(self.context, staged=self._staged_roleplay)
+                # S02 provides contracts, not a candidate-ready staged interview.
+                if self._staged_roleplay:
+                    raise R1ContextError("r1_staged_not_ready")
+            except R1ContextError:
+                outcome = await self._finish("configuration_failed", system=True)
+                return outcome
             self._seed_candidate_from_room()
             if not await self._wait_for_candidate(NO_SHOW_SECONDS):
                 outcome = self._stop_outcome() or "no_show"

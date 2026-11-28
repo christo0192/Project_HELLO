@@ -122,6 +122,20 @@ check('four shards retain interpreter, full collection arguments, verbosity and 
   assert.ok(graph['voice-shards'].includes('SDK pins drifted'));
   assert.ok(graph['voice-collect'].includes('SDK pins drifted'));
 });
+check('staged R1 modules are compiled and their tests execute in the matching inventories', () => {
+  for (const module of ['r1_stages', 'r1_staged_content']) {
+    assert.ok(graph['voice-worker'].includes(`app/voice-livekit/${module}.py`), module);
+  }
+  for (const job of ['voice-shards', 'voice-collect']) {
+    const command = graph[job].split('\n').find(line => line.includes('--suite r1-sdk '));
+    for (const module of ['test_r1_staged_contract', 'test_r1_stages', 'test_r1_staged_startup']) {
+      assert.ok(command.includes(`tests.${module} `), `${job}: ${module}`);
+    }
+  }
+  for (const module of ['test_r1_staged_contract', 'test_r1_stages']) {
+    assert.ok(graph['voice-r1'].includes(`tests.${module} `), module);
+  }
+});
 check('all evidence is uploaded on failure and the union is required and fail closed', () => {
   for (const name of ['voice-shards', 'voice-collect']) {
     assert.ok(graph[name].includes("if: always() && steps.scope.outputs.voice_tests != 'skip'"));
