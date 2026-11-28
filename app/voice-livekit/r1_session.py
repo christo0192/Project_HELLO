@@ -218,7 +218,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from observability import StructuredLogger
 from r1_content import CONTENT_SHA256
-from r1_context import fetch_context
+from r1_context import R1ContextError, fetch_context, validate_roleplay_mode
 from r1_end_intent import (
     build_end_intent_messages,
     end_intent_enabled,
@@ -300,6 +300,7 @@ from r1_replies import (
     delta_text,
     fidelity_events,
     fidelity_pins,
+    staged_mode_event,
     llm_messages,
     session_facts_event,
 )
@@ -318,6 +319,7 @@ from r1_prompts import (
 )
 from r1_roleplay import (
     FLAG_TEMPERAMENT,
+    FLAG_STAGED_ROLEPLAY,
     IN_ROLE_ASIDE_REASONS,
     FLAG_WRAPUP_ANSWERS,
     FLAG_WRAPUP_DECLINE_V2,
@@ -3708,6 +3710,7 @@ class R1Interview:
     ) -> None:
         self.ctx = ctx
         self.context = context
+        self._staged_roleplay = flag_on(FLAG_STAGED_ROLEPLAY)
         self.session = session
         self.writer = writer
         self._clock = clock
@@ -11844,6 +11847,21 @@ class R1Interview:
                 return
             await asyncio.sleep(0.05)
 
+    async def _persist_staged_mode(self) -> None:
+        """Acknowledged startup seam for staged harnesses; never a reply-path write.
+
+        Admission remains closed in S02. The readiness slice will enable this
+        seam before opening only after capacity, consent and timing are ready.
+        """
+        validate_roleplay_mode(self.context, staged=self._staged_roleplay)
+        if not self._staged_roleplay:
+            return
+        row = staged_mode_event(fidelity_pins(self.persona_choice, staged=True))
+        try:
+            await asyncio.wait_for(self.writer.admin_log(**row, require_ack=True), timeout=10.0)
+        except Exception as exc:
+            raise R1ContextError("r1_mode_marker_failed") from exc
+
     async def run(self) -> str:
         """Run forward-only phases and funnel cancellation/errors through one exit."""
         outcome = "provider_error"
@@ -11851,6 +11869,14 @@ class R1Interview:
         self._schedule_residency_deadline()
         self._start_line_warmup(candidate_free=True)
         try:
+            try:
+                validate_roleplay_mode(self.context, staged=self._staged_roleplay)
+                # S02 provides contracts, not a candidate-ready staged interview.
+                if self._staged_roleplay:
+                    raise R1ContextError("r1_staged_not_ready")
+            except R1ContextError:
+                outcome = await self._finish("configuration_failed", system=True)
+                return outcome
             self._seed_candidate_from_room()
             if not await self._wait_for_candidate(NO_SHOW_SECONDS):
                 outcome = self._stop_outcome() or "no_show"

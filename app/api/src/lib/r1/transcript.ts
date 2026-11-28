@@ -156,10 +156,15 @@ export function maskCandidateName(text: string, candidateName: string | null): s
 export function maskR1Turns(
   turns: readonly R1Turn[],
   candidateName: string | null,
+  mode: 'legacy' | 'staged_v1' = 'legacy',
+  spokenOutcomeTurns: readonly number[] = [],
 ): R1Turn[] {
+  const outcomeTurns = new Set(mode === 'staged_v1' ? spokenOutcomeTurns : []);
   return turns.map((turn) => {
     let text = turn.text;
-    if (turn.speaker === 'bot' && turn.phase === 'roleplay') text = maskCommitmentLines(text);
+    if (turn.speaker === 'bot' && turn.phase === 'roleplay') {
+      text = outcomeTurns.has(turn.index) ? R1_COMMITMENT_MASK : maskCommitmentLines(text);
+    }
     text = maskCandidateName(text, candidateName);
     return { ...turn, text };
   });

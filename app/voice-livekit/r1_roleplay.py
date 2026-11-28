@@ -1415,10 +1415,12 @@ _FINAL_PRICE_QUESTION = re.compile(
 )
 _FLAG_OFF_VALUES = frozenset({"0", "off", "false", "no"})
 # The flags that are OFF unless set (every other flag is on unless set to 0/off/false/no).
-_FLAG_DEFAULT_OFF = frozenset({FLAG_WRAPUP_NEXT_ROUND})
+FLAG_STAGED_ROLEPLAY = "R1_STAGED_ROLEPLAY"
+_FLAG_DEFAULT_OFF = frozenset({FLAG_WRAPUP_NEXT_ROUND, FLAG_STAGED_ROLEPLAY})
 # One literal read per flag, so the repository's env-contract scanner (and
 # config/environment.schema.json) sees every one of them (review S1R-7).
 _FLAG_READS = {
+    FLAG_STAGED_ROLEPLAY: lambda: os.getenv("R1_STAGED_ROLEPLAY"),
     FLAG_NATURAL_TIMING: lambda: os.getenv("R1_NATURAL_TIMING"),
     FLAG_RESPOND_FIRST: lambda: os.getenv("R1_RESPOND_FIRST"),
     FLAG_CONCERN_LEDGER: lambda: os.getenv("R1_CONCERN_LEDGER"),
