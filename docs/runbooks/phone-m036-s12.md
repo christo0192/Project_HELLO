@@ -46,6 +46,14 @@ changes.
 
 ## Candidate behaviour and provenance
 
+Answer ownership is read from the transcript, not from the export's
+`progress` ranges (they use another turn numbering): a bot turn asks the plan
+question it best matches by word overlap (plan order, at most two ahead),
+each candidate turn belongs to the latest question asked before it, and lines
+after the end-of-plan invite (or an older call's closing line) are unowned
+Q&A. The role title the real bot named in its gate role line is passed as the
+worker context's `role_title`.
+
 `CandidateScript` replays EVERY historical candidate turn of the source call
 in order: gate turns, barge-ins (the turn after an `[interrupted question]`
 bot line is spoken over the bot's next line), split finals back-to-back,
@@ -177,8 +185,36 @@ C:\tmp\r1v\Scripts\python.exe tools/m036_phone_simulator.py --mode deterministic
 # sessions again without a byte comparison it could pass or fail).
 C:\tmp\r1v\Scripts\python.exe tools/m036_phone_simulator.py --mode provider --env-file C:\tmp\rca-spa\sim.env --max-model-calls 46000 --self-check --source-dir C:\tmp\rca-spa\calls --variants off,on --seeds 17,29 --speed 10 --concurrency 8 --scenarios --evaluate --teacher-forced-turns 16 --out C:\tmp\m036-sim-provider
 # Smoke: an explicit subset (report marked subset_run, never PASS):
-#   add --limit-calls 2 --seeds 17 and a small --max-model-calls
+#   add --limit-calls 2 --seeds 17 (or --call-ids <id>,<id>) and a small --max-model-calls
 ```
+
+### Today's-bot baseline now, ON arm later
+
+Production opens with the conversational identity turn ("... Am I speaking
+to <name>?", 115 of 115 corpus calls) but `fly.phone.toml` leaves
+`PHONE_GATE_FLOW` unset, so every today's-bot provider run passes
+`--setting PHONE_GATE_FLOW=conversational` (approved non-secret settings
+only; recorded in `projection.json` `effective_settings`). `--speed 1` keeps
+the candidate's split-answer gaps and think time in real time against the
+real endpointing delays and model latency (at `--speed 10` a 0.25 to 0.9 s
+gap between split finals becomes 25 to 90 ms, under every endpointing delay,
+so split-answer and cut-question failures are under-produced).
+
+```powershell
+# 1. OFF-only baseline on today's bot (a complete provider run; no evaluation):
+C:\tmp\r1v\Scripts\python.exe tools/m036_phone_simulator.py --mode provider --env-file C:\tmp\rca-spa\sim.env --setting PHONE_GATE_FLOW=conversational --max-model-calls 21000 --max-calls-per-session 90 --self-check --source-dir C:\tmp\rca-spa\calls --variants off --seeds 17,29 --speed 1 --concurrency 4 --out C:\tmp\m036\sim-baseline\out
+# 2. Later, on the integrated bundle tree: the ON arm paired with that baseline.
+#    --baseline-dir imports every completed baseline OFF unit (same manifest,
+#    speed, effective settings; the baseline's per-session cap is reused) and
+#    runs only what is missing. Same seeds, same call set.
+C:\tmp\r1v\Scripts\python.exe tools/m036_phone_simulator.py --mode provider --env-file C:\tmp\rca-spa\sim.env --setting PHONE_GATE_FLOW=conversational --max-model-calls 36000 --self-check --source-dir C:\tmp\rca-spa\calls --variants off,on --seeds 17,29 --speed 1 --concurrency 4 --baseline-dir C:\tmp\m036\sim-baseline\out --evaluate --teacher-forced-turns 16 --out C:\tmp\m036\sim-on
+```
+
+`report.json` of step 2 is the OFF/ON comparison (`comparisons`,
+`baseline_comparison` new/inherited, `requirements`, `release_gate`);
+`projection.json` records both tree commits (`tree_commit`,
+`baseline.tree_commit`) and `report.json` the baseline's request usage
+(`baseline_provider_usage`).
 
 - `--env-file`: KEY=VALUE only (never sourced). Approved settings and keys are
   used; other names are ignored (their names are listed in the projection,
@@ -252,5 +288,10 @@ deterministic numbers are diagnostic only), `journal.sqlite`, `evaluation/`.
   a historical answer can land on a different question than in the original
   call; provider mode lets the candidate model decide when history does not
   fit. Neither is a recovered audio timeline.
+- The export carries no worker context beyond what the transcript shows: the
+  simulated bot gets the role title only (no candidate name, role focus,
+  interviewer instructions or resume facts), so production turns that depend
+  on them (a resume-employer check, addressing the candidate by name) are
+  not reproduced.
 - Residual names/employers in the anonymised exports are not machine-scrubbed;
   emails and phone numbers are scrubbed before judge/scorer requests.

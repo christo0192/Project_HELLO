@@ -142,24 +142,52 @@ class TestSourceEvidence(unittest.TestCase):
         self.assertEqual([f.follows_candidate for f in call.facts], [False, True, False])
         self.assertEqual([f.question_key for f in call.facts], ["recent_role", "recent_role", "notice"])
 
-    def test_explicit_null_progress_preserves_all_unassigned_facts(self):
+    def test_explicit_null_progress_preserves_all_facts_owned_by_the_transcript(self):
         value = synthetic_export()
         value["progress"] = None
         call = sim.parse_source(value, "a" * 64)
         self.assertEqual(len(call.facts), 3)
-        self.assertTrue(all(f.question_key is None for f in call.facts))
+        self.assertEqual([f.question_key for f in call.facts], ["recent_role", "recent_role", "notice"])
         self.assertTrue(any("progress is null" in limit for limit in call.limitations))
         del value["progress"]
         with self.assertRaises(sim.CorpusError):
             sim.parse_source(value, "a" * 64)
 
-    def test_overlapping_ownership_does_not_guess_from_plan_order(self):
+    def test_ownership_follows_the_transcript_not_misnumbered_progress_ranges(self):
+        """Provider smoke finding: the export's progress ranges use another
+        turn numbering (expected CTC credited to current CTC), which put
+        historical answers on the wrong simulated question."""
         value = synthetic_export()
-        value["progress"][1]["first_turn"] = 1
+        value["progress"][0].update(first_turn=0, last_turn=0)
+        value["progress"][1].update(first_turn=1, last_turn=3)  # shifted: claims the role answers
         call = sim.parse_source(value, "a" * 64)
-        self.assertIsNone(call.facts[0].question_key)
-        self.assertIsNone(call.facts[1].question_key)
-        self.assertEqual(call.facts[2].question_key, "notice")
+        self.assertEqual([f.question_key for f in call.facts], ["recent_role", "recent_role", "notice"])
+
+    def test_transcript_owners_skip_ahead_reask_and_post_invite_qna(self):
+        plan = [("q1", "Tell me about your most recent role."), ("q2", "How did results compare to targets?"),
+                ("q3", "How much talk time did you average and how many calls a day?"),
+                ("q4", "What is your notice period?")]
+        turns = [
+            {"i": 0, "speaker": "bot", "gate": True, "text": "This call is recorded. Is it okay to continue?"},
+            {"i": 1, "speaker": "candidate", "gate": True, "text": "Yes."},
+            {"i": 2, "speaker": "bot", "gate": False, "text": "Tell me about your most recent role."},
+            {"i": 3, "speaker": "candidate", "gate": False, "text": "Sales at a startup."},
+            # The bot skips q2 and asks q3 (one ahead is allowed).
+            {"i": 4, "speaker": "bot", "gate": False, "text": "Nice. How much talk time did you average, and how many calls a day?"},
+            {"i": 5, "speaker": "candidate", "gate": False, "text": "Three hours, 150 calls."},
+            {"i": 6, "speaker": "bot", "gate": False, "text": "Got it, three hours."},  # an acknowledgement asks nothing
+            {"i": 7, "speaker": "candidate", "gate": False, "text": "Sometimes 200."},
+            {"i": 8, "speaker": "bot", "gate": False, "text": "And what is your notice period?"},
+            {"i": 9, "speaker": "candidate", "gate": False, "text": "30 days."},
+            {"i": 10, "speaker": "bot", "gate": False, "text": "Do you have any questions for me?"},
+            {"i": 11, "speaker": "candidate", "gate": False, "text": "What are the timings?"},
+        ]
+        self.assertEqual(sim.transcript_owners(turns, plan), {3: "q1", 5: "q3", 7: "q3", 9: "q4", 11: None})
+        # An older call that closed straight after the last answer: later lines are Q&A.
+        closing = turns[:10] + [{"i": 10, "speaker": "bot", "gate": False,
+                                  "text": "Thank you so much for your time today. The team will review everything."},
+                                 turns[11]]
+        self.assertIsNone(sim.transcript_owners(closing, plan)[11])
 
     def test_duplicate_members_ids_and_nonfinite_json_fail(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -280,6 +308,7 @@ class TestCandidateScript(unittest.TestCase):
         model = Model([{"action": "evidence", "text": "Six years, well five really.", "source_turn_ids": [5, 6],
                         "model": "ok"}, {"action": "decline", "model": "ok"}])
         script = CandidateScript(synthetic_call(gate=False), model=model)
+        script.spoke_on.add("recent_role")  # a follow-up on the key, not its first reply
         first = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys, bot_line="Q1"))
         self.assertEqual(first["provenance"], "reformulated_from_evidence")
         # Both cited facts were spoken inside that line: neither is replayed again.
@@ -289,6 +318,7 @@ class TestCandidateScript(unittest.TestCase):
 
         model = Model([{"action": "decline", "model": "ok"}] * 4)
         script = CandidateScript(synthetic_call(gate=False), model=model)
+        script.spoke_on.add("recent_role")
         run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys, bot_line="Q1"))
         # The bot moved on to notice: the unanswered recent_role facts are accounted.
         line = run(script.next_line(phase="screening", current_key="notice", keys=self.keys,
@@ -299,6 +329,73 @@ class TestCandidateScript(unittest.TestCase):
         plain = CandidateScript(synthetic_call(gate=False))
         plain.account_passed_questions("notice", self.keys)
         self.assertEqual(plain.accounted, [])
+
+    def test_after_the_plan_a_leftover_answer_is_said_verbatim_not_sent_to_the_model(self):
+        """Provider smoke finding: in the Q&A phase the candidate model turned
+        the candidate's remaining answer fragment into a decline, which the
+        Q&A judge took as "no questions" and the source turns were lost."""
+        class Model:
+            calls = 0
+
+            async def decide(self, call, **kwargs):
+                Model.calls += 1
+                return {"action": "decline", "model": "ok"}
+
+        script = CandidateScript(synthetic_call(gate=False), model=Model())
+        script.index = 2  # the notice answer is left when the plan is over
+        line = run(script.next_line(phase="screening", current_key=None, keys=self.keys,
+                                    bot_line="Do you have any questions for me?"))
+        self.assertEqual((line["provenance"], line["text"]), ("historical_verbatim", "Thirty days."))
+        self.assertEqual(Model.calls, 0)
+
+    def test_first_reply_on_an_answered_plan_question_is_the_source_answer_not_a_model_call(self):
+        """Provider smoke finding: the candidate model declined "tell me about
+        yourself" although the real candidate answered it at length."""
+        class Model:
+            calls = 0
+
+            async def decide(self, call, **kwargs):
+                Model.calls += 1
+                return {"action": "decline", "model": "ok"}
+
+        script = CandidateScript(synthetic_call(gate=False), model=Model())
+        first = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys,
+                                     bot_line="Describe your recent role."))
+        self.assertEqual((first["provenance"], first["source_turn_ids"], Model.calls), ("historical_verbatim", [5], 0))
+        # A later bot line on the same key (a probe) still asks the model.
+        probe = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys,
+                                     bot_line="How many people reported to you?"))
+        self.assertEqual((probe["provenance"], Model.calls), ("declined_no_evidence", 1))
+
+    def test_a_barge_in_or_split_continuation_is_said_verbatim_never_reformulated(self):
+        class Model:
+            calls = 0
+
+            async def decide(self, call, **kwargs):
+                Model.calls += 1
+                return {"action": "evidence", "text": "Something else.", "source_turn_ids": [8], "model": "ok"}
+
+        script = CandidateScript(synthetic_call(gate=False), model=Model())
+        script.spoke_on.add("recent_role")
+        line = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys,
+                                    bot_line="And how big was the team?", verbatim=True))
+        self.assertEqual((line["provenance"], line["source_turn_ids"], Model.calls), ("historical_verbatim", [5], 0))
+
+    def test_model_cannot_plant_a_later_questions_answer_on_a_question_the_bot_is_not_asking(self):
+        class Model:
+            async def decide(self, call, **kwargs):
+                return {"action": "historical", "model": "ok"}
+
+        script = CandidateScript(synthetic_call(gate=False), model=Model())
+        script.index = 2  # next source answer: notice
+        refused = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys,
+                                       bot_line="Which tools did you use?"))
+        self.assertEqual((refused["provenance"], refused["model"]), ("declined_no_evidence",
+                                                                      "historical_refused_other_question"))
+        self.assertEqual(script.peek().turn_id, 8)
+        asked = run(script.next_line(phase="screening", current_key="recent_role", keys=self.keys,
+                                     bot_line="And what is your notice period?"))
+        self.assertEqual((asked["provenance"], asked["source_turn_ids"]), ("historical_model_matched", [8]))
 
     def test_reask_of_an_uncommitted_question_repeats_the_candidates_own_words_once(self):
         """Reconnect/unheard re-ask: the candidate says its evidenced answer again,
@@ -1195,6 +1292,121 @@ class TestNumberWordsAndProjection(unittest.TestCase):
                                  "--out", str(root / "out"), "--env-file", str(env_file), *extra])
             projection = root / "out" / "projection.json"
             return code, json.loads(projection.read_text(encoding="utf-8")) if projection.exists() else None
+
+    def test_call_ids_select_an_explicit_subset_and_reject_unknown_ids(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_corpus(root)
+            calls = sim.load_corpus(root)
+            wanted = [calls[7].source_id, calls[3].source_id]
+            self.assertEqual([c.source_id for c in sim.select_calls(calls, ",".join(wanted))],
+                             [calls[3].source_id, calls[7].source_id])
+            for bad in ("", "nope", f"{wanted[0]},{wanted[0]}"):
+                with self.subTest(bad=bad), self.assertRaises(sim.CorpusError):
+                    sim.select_calls(calls, bad)
+        code, projection = self._projection(["--max-model-calls", "400", "--variants", "off", "--seeds", "17",
+                                             "--call-ids", "00000000-0000-4000-8000-000000000003",
+                                             "--self-check"])
+        self.assertEqual((code, projection["selected_calls"], projection["units"]), (2, 1, 1))
+        code, projection = self._projection(["--max-model-calls", "400", "--limit-calls", "1",
+                                             "--call-ids", "00000000-0000-4000-8000-000000000003"])
+        self.assertEqual((code, projection), (2, None))
+
+    def test_settings_accept_only_approved_non_secret_names_and_reach_every_arm(self):
+        self.assertEqual(sim.parse_settings(["PHONE_GATE_FLOW=conversational"]), {"PHONE_GATE_FLOW": "conversational"})
+        for bad in (["PHONE_LLM_API_KEY=x"], ["PHONE_M036_BUNDLE=on"], ["PHONE_GATE_FLOW"],
+                    ["PHONE_GATE_FLOW=a b"], ["PHONE_GATE_FLOW=a", "PHONE_GATE_FLOW=b"]):
+            with self.subTest(bad=bad), self.assertRaises(sim.CorpusError):
+                sim.parse_settings(bad)
+        for arm in ("off", "on"):
+            env = sim.profile_environment(arm, settings={"PHONE_GATE_FLOW": "conversational"})
+            self.assertEqual(env["PHONE_GATE_FLOW"], "conversational")
+
+    def test_role_title_comes_from_the_real_gate_role_line_only(self):
+        value = synthetic_export()
+        value["turns"].insert(0, {"i": 99, "speaker": "bot", "gate": True,
+                                  "text": "Perfect - this chat is all about the Sales Program Advisor role at Interview Kickstart."})
+        value["turns"] = sorted(value["turns"], key=lambda r: r["i"] if r["i"] != 99 else -1)
+        self.assertEqual(sim.gate_role_title(value["turns"]), "Sales Program Advisor")
+        self.assertIsNone(sim.gate_role_title(synthetic_export()["turns"]))
+
+    def test_a_provider_off_only_baseline_over_the_whole_corpus_is_a_complete_run(self):
+        code, projection = self._projection(["--max-model-calls", "21000", "--max-calls-per-session", "90",
+                                             "--variants", "off", "--seeds", "17,29", "--self-check"])
+        self.assertEqual(code, 2)  # stopped at the patched self-check, after the projection
+        self.assertEqual((projection["units"], projection["baseline_only"]), (230, True))
+        code, projection = self._projection(["--max-model-calls", "21000", "--variants", "off",
+                                             "--seeds", "17,29", "--evaluate"])
+        self.assertEqual((code, projection), (2, None))
+
+    def test_an_off_only_run_never_reports_a_vacuous_release_gate_pass(self):
+        report = sim.build_report([_run_result("off")], {"count": 115}, mode="provider", subset=True)
+        self.assertEqual(report["release_gate"]["status"], "INSUFFICIENT")
+
+    def test_baseline_dir_reuses_matching_off_units_under_the_same_per_session_cap(self):
+        """Today's-bot OFF baseline now, ON arm later on the bundle tree: the
+        ON run imports the baseline's OFF results instead of re-running them."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "sources").mkdir()
+            write_corpus(root / "sources")
+            calls = sim.load_corpus(root / "sources")
+            manifest = sim.source_manifest(calls)
+            base = root / "baseline"
+            (base / "runs").mkdir(parents=True)
+            (base / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            effective = dict(sorted({**sim.PRODUCTION_PROVIDER_DEFAULTS, "PHONE_GATE_FLOW": "conversational"}.items()))
+            (base / "projection.json").write_text(json.dumps({"mode": "provider", "speed": 1.0,
+                                                              "tree_commit": "b" * 40,
+                                                              "effective_settings": effective}), encoding="utf-8")
+            (base / "caps.json").write_text(json.dumps({"run_cap": 22000, "call_cap": 90}), encoding="utf-8")
+            units = []
+            for arm in ("off", "on"):
+                unit = {"kind": "call", "source_id": calls[0].source_id, "arm": arm, "seed": 17, "mode": "provider",
+                        "speed": 1.0}
+                unit["run_id"] = sim.run_id_for(unit)
+                units.append(unit)
+            off = units[0]
+            row = {"run_id": off["run_id"], "variant": "off", "seed": 17, "source_id": off["source_id"],
+                   "mode": "provider"}
+            (base / "runs" / f"{off['run_id']}.json").write_text(json.dumps(row), encoding="utf-8")
+            opened = sim.open_baseline(str(base), manifest=manifest, speed=1.0)
+            self.assertEqual((opened["call_cap"], opened["tree_commit"]), (90, "b" * 40))
+            self.assertEqual(list(sim.baseline_units(opened, units)), [off["run_id"]])  # never the ON unit
+            with self.assertRaises(sim.CorpusError):
+                sim.open_baseline(str(base), manifest=manifest, speed=10.0)
+            with self.assertRaises(sim.CorpusError):  # other gate flow than the baseline ran with
+                sim.open_baseline(str(base), manifest=manifest, speed=1.0,
+                                  effective_settings=dict(sim.PRODUCTION_PROVIDER_DEFAULTS))
+            with self.assertRaises(sim.CorpusError):
+                sim.open_baseline(str(base), manifest={**manifest, "sha256": "0" * 64}, speed=1.0)
+            (base / "runs" / f"{off['run_id']}.json").write_text(json.dumps({**row, "seed": 29}), encoding="utf-8")
+            with self.assertRaises(sim.CorpusError):
+                sim.baseline_units(opened, units)
+            # The CLI pairs both arms under the baseline's per-session cap.
+            (base / "runs" / f"{off['run_id']}.json").write_text(json.dumps(row), encoding="utf-8")
+            env_file = root / "sim.env"
+            env_file.write_text("PHONE_LLM_API_KEY=sk-test-never-used-123456\n", encoding="utf-8")
+            with patch.dict(os.environ, {FLAGS[0]: "on", FLAGS[1]: "on"}), \
+                    patch.object(subprocess, "run", side_effect=RuntimeError("stop before any child")):
+                code = sim.main(["--mode", "provider", "--source-dir", str(root / "sources"),
+                                 "--out", str(root / "out"), "--env-file", str(env_file), "--max-model-calls", "400",
+                                 "--variants", "off,on", "--seeds", "17", "--limit-calls", "1", "--speed", "1",
+                                 "--setting", "PHONE_GATE_FLOW=conversational",
+                                 "--baseline-dir", str(base), "--self-check"])
+                self.assertEqual(code, 2)  # stopped at the patched self-check, after the projection
+                projection = json.loads((root / "out" / "projection.json").read_text(encoding="utf-8"))
+                self.assertEqual(projection["per_session_cap"], 90)
+                self.assertEqual(projection["baseline"]["imported_off_units"], 1)
+                self.assertEqual(projection["projected_model_requests"], 50)  # only the ON unit runs
+                refused = sim.main(["--mode", "provider", "--source-dir", str(root / "sources"),
+                                    "--out", str(root / "out2"), "--env-file", str(env_file),
+                                    "--max-model-calls", "400", "--variants", "off,on", "--seeds", "17",
+                                    "--limit-calls", "1", "--speed", "1", "--baseline-dir", str(base),
+                                    "--setting", "PHONE_GATE_FLOW=conversational",
+                                    "--max-calls-per-session", "60"])
+                self.assertEqual(refused, 2)
+                self.assertFalse((root / "out2").exists())
 
     def test_runbook_provider_command_fits_its_cap_and_reserves_evaluation(self):
         """Review finding: the documented command could never pass its own

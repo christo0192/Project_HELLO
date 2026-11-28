@@ -55,7 +55,26 @@ PROVIDER_SETTINGS = frozenset({
     "PHONE_PRIMARY_MODEL", "PHONE_LLM_BASE_URL", "PHONE_LLM_SDK", "PHONE_LLM_REASONING_EFFORT",
     "PHONE_TURN_MODE", "PHONE_COVERAGE_JUDGE", "PHONE_JUDGE_MODEL", "PHONE_JUDGE_URL", "PHONE_JUDGE_SDK",
     "PHONE_JUDGE_MAX_TOKENS", "PHONE_JUDGE_RETRIES", "PHONE_JUDGE_REASONING_EFFORT", "PHONE_GATE_JUDGE_MODEL",
-    "SARVAM_TTS_MODEL", "SARVAM_TTS_VOICE", "SARVAM_STT_MODEL"})
+    "SARVAM_TTS_MODEL", "SARVAM_TTS_VOICE", "SARVAM_STT_MODEL",
+    # Live calls open with the conversational identity turn ("... Am I
+    # speaking to <name>?": 115 of 115 corpus calls) while fly.phone.toml
+    # leaves PHONE_GATE_FLOW unset (it is set outside the manifest), so a
+    # today's-bot run must be able to say so: `--setting PHONE_GATE_FLOW=...`.
+    "PHONE_GATE_FLOW"})
+_SETTING_VALUE = re.compile(r"^[A-Za-z0-9._:/-]{1,200}$")
+
+
+def parse_settings(values: list[str] | None) -> dict[str, str]:
+    """``--setting NAME=VALUE``: approved, non-secret speaker/judge/gate settings only."""
+    result: dict[str, str] = {}
+    for item in values or ():
+        name, sep, value = item.partition("=")
+        if not sep or name not in PROVIDER_SETTINGS or name in result or not _SETTING_VALUE.match(value):
+            raise CorpusError("invalid --setting (approved non-secret NAME=VALUE, once each)")
+        result[name] = value
+    return result
+
+
 #: Production baseline names that would point the worker at real services.
 BASELINE_EXCLUDED = frozenset({"API_BASE", "SUPABASE_SCHEMA", "WORKER_ORCHESTRATION",
                                "PHONE_M036_BUNDLE", "PHONE_M036_SIMULATION"})
@@ -116,6 +135,23 @@ class SourceCall:
     limitations: tuple[str, ...] = ()
     scoring_context: dict = field(default_factory=dict)
     historical_turns: tuple[dict, ...] = ()
+    #: The role the real bot named in its gate role line ("... the Sales
+    #: Program Advisor role at ..."), handed to the simulated bot as worker
+    #: context like production's ``role_title``. Never candidate knowledge.
+    role_title: str | None = None
+
+
+_ROLE_LINE = re.compile(r"\b(?:about|for) the ([A-Za-z][A-Za-z0-9 &/,-]{2,80}?) role at ", re.I)
+
+
+def gate_role_title(turns: list) -> str | None:
+    """The role title the real bot spoke in a gate line, if any."""
+    for row in turns:
+        if row.get("speaker") == "bot" and row.get("gate"):
+            match = _ROLE_LINE.search(row.get("text", ""))
+            if match:
+                return match.group(1).strip()
+    return None
 
 
 def simulation_enabled() -> bool:
@@ -154,6 +190,56 @@ def _nonempty(value, label):
     if not isinstance(value, str) or not value.strip():
         raise CorpusError(f"missing or invalid {label}")
     return value
+
+
+_OWNER_STOP = frozenset(
+    "the and for you your are was what how with that this have has can could would tell about from any not "
+    "into our its it's just some been they them their there here does did will which when where who yes also "
+    "more most".split())
+#: The bot's end-of-plan invite: candidate lines after it are Q&A, not answers.
+QNA_INVITE = re.compile(r"questions? (for me|you (might )?have)|anything you('d| would) like to (ask|know)"
+                        r"|go ahead|what would you like to ask", re.I)
+#: Older calls closed straight after the last question: what the candidate
+#: says after that goodbye is Q&A too.
+CLOSING_LINE = re.compile(r"thanks?( you)?( so much)? for your time|the team will review", re.I)
+
+
+def _owner_words(text) -> set:
+    return {w for w in re.findall(r"[a-z0-9]+", str(text).lower()) if len(w) > 2 and w not in _OWNER_STOP}
+
+
+def transcript_owners(turns: list, keys_texts: list, threshold: float = 0.4) -> dict:
+    """Owner question of each non-gate candidate turn, read from the transcript.
+
+    A non-gate bot turn ASKS the plan question it best matches by word overlap
+    (share of the plan question's content words), in plan order and at most
+    two questions ahead of the last one asked; every candidate turn belongs to
+    the latest question asked before it (the first question before any match);
+    after the bot's Q&A invite once the plan is exhausted, candidate turns are
+    unowned (Q&A). Same rule as the S17 rig's corpus converter.
+    Returns ``{turn_index: key or None}``.
+    """
+    plan = [(key, _owner_words(text)) for key, text in keys_texts]
+    owners: dict = {}
+    current, position, post = None, 0, False
+    for row in turns:
+        if row.get("gate"):
+            continue
+        if row.get("speaker") == "bot":
+            words = _owner_words(row.get("text", ""))
+            best = None
+            for offset, (key, qwords) in enumerate(plan[position:position + 3]):
+                score = len(words & qwords) / max(1, len(qwords))
+                if score >= threshold and (best is None or score > best[0]):
+                    best = (score, key, position + offset)
+            if best is not None and not post:
+                current, position = best[1], best[2] + 1
+            elif position >= len(plan) and (QNA_INVITE.search(row.get("text", ""))
+                                          or CLOSING_LINE.search(row.get("text", ""))):
+                post = True
+            continue
+        owners[row["i"]] = None if post else (current or (plan[0][0] if plan else None))
+    return owners
 
 
 def parse_source(value: dict, source_sha256: str) -> SourceCall:
@@ -199,6 +285,12 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
                 or row["first_turn"] < 0 or row["last_turn"] < row["first_turn"]):
             raise CorpusError("invalid progress range")
         ranges.append((row["key"], row["first_turn"], row["last_turn"]))
+    # Ownership comes from the TRANSCRIPT, not the progress ranges: the export's
+    # ranges do not share `turns[].i` numbering (measured on this corpus: they
+    # credit the expected-CTC answer to the current-CTC question and leave
+    # follow-on answers unowned), which put historical answers on the wrong
+    # simulated question. The ranges are still validated above.
+    owners_by_turn = transcript_owners(turns, [(q.key, q.text) for q in questions])
     facts = []
     interrupted = False
     previous_speaker = None
@@ -207,8 +299,7 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
             interrupted = "[interrupted question]" in row["text"].lower()
             previous_speaker = row["speaker"]
             continue
-        owners = {key for key, first, last in ranges if first <= row["i"] <= last}
-        owner = next(iter(owners)) if len(owners) == 1 and not row["gate"] else None
+        owner = None if row["gate"] else owners_by_turn.get(row["i"])
         facts.append(SourceFact(owner, row["text"], row["i"], row["gate"], interrupted, 0,
                                 previous_speaker == "candidate"))
         previous_speaker = "candidate"
@@ -219,7 +310,8 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
     return SourceCall(source_id, source_sha256, tuple(questions), tuple(facts), (
         *(("export progress is null: question ownership unavailable; all source answers remain unassigned",)
           if missing_progress else ()),
-        "progress-range association reconstructed; original question ownership not authoritative",
+        "answer ownership re-derived from the transcript (bot asks matched to plan questions by word overlap, "
+        "plan order, at most two ahead); Q&A lines after the end-of-plan invite are unowned; not authoritative",
         "start_ms_rel is seconds; no historical playout or audio clock inferred",
         "reconnect legs are not marked in the export; each call is replayed as one leg",
         "raw candidate style, garble and correction order preserved verbatim; residual PII not externally cleared",
@@ -228,7 +320,8 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
                         "candidate_profile": profile if isinstance(profile, dict) else None,
                         "question_plan": [asdict(q) for q in questions],
                         "context_provenance": "export fields; absent values remain unknown"},
-        historical_turns=tuple({k: row[k] for k in ("i", "speaker", "text", "gate")} for row in turns))
+        historical_turns=tuple({k: row[k] for k in ("i", "speaker", "text", "gate")} for row in turns),
+        role_title=gate_role_title(turns))
 
 
 def load_corpus(source_dir: str | Path) -> tuple[SourceCall, ...]:
@@ -242,6 +335,15 @@ def load_corpus(source_dir: str | Path) -> tuple[SourceCall, ...]:
     if len({c.source_id for c in calls}) != EXPECTED_SOURCE_COUNT:
         raise CorpusError("duplicate source IDs")
     return tuple(sorted(calls, key=lambda c: c.source_id))
+
+
+def select_calls(calls: tuple[SourceCall, ...], call_ids: str) -> tuple[SourceCall, ...]:
+    """Explicit subset by source id, in corpus order. Every id must exist once."""
+    wanted = [part.strip() for part in call_ids.split(",") if part.strip()]
+    known = {c.source_id for c in calls}
+    if not wanted or len(set(wanted)) != len(wanted) or any(w not in known for w in wanted):
+        raise CorpusError("invalid --call-ids")
+    return tuple(c for c in calls if c.source_id in set(wanted))
 
 
 def source_manifest(calls: tuple[SourceCall, ...]) -> dict:
@@ -722,8 +824,13 @@ def build_report(results: list[dict], manifest: dict, *, mode: str = "determinis
         #: The owner's strict rule: zero failures on every non-off arm, new
         #: OR inherited. A baseline failure is reported, never relabelled.
         "release_gate": {"rule": "strict: zero non-off failures (new or inherited), isolation PASS, no cap hit",
-                         "status": "PASS" if not (baseline["new_failures"] or baseline["inherited_failures"]
-                                                  or capped or isolation["status"] == "FAIL") else "FAIL"},
+                         "status": "FAIL" if (baseline["new_failures"] or baseline["inherited_failures"]
+                                              or capped or isolation["status"] == "FAIL")
+                         # An OFF-only run (e.g. today's-bot baseline) has no
+                         # non-off arm to gate: never a vacuous PASS.
+                         else "INSUFFICIENT" if not any(r.get("variant") != "off"
+                                                         for r in results + list(adversarial or ()))
+                         else "PASS"},
         "requirements": requirement_rows(results, mode=mode, comparisons=comparisons, isolation=isolation),
         "provider_usage": journal_summary,
         "score_diffs": (evaluation or {}).get("scoring") or {
@@ -774,6 +881,63 @@ def _safe_output(path: str, *, resume: bool = False) -> Path:
     if resume and not (out / "manifest.json").is_file():
         raise CorpusError("resume requires an existing simulator output directory")
     return out
+
+
+def _tree_commit() -> str | None:
+    """HEAD of the tree under test (provenance for baseline/ON pairing)."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=VOICE_ROOT, capture_output=True,
+                              text=True, timeout=15)
+        value = (done.stdout or "").strip()
+        return value if re.fullmatch(r"[0-9a-f]{40}", value) else None
+    except Exception:  # noqa: BLE001 - provenance only, never blocks a run
+        return None
+
+
+def open_baseline(path: str, *, manifest: dict, speed: float, effective_settings: dict | None = None) -> dict:
+    """An earlier provider output directory whose OFF units may be reused.
+
+    It must hold the SAME corpus (manifest digest), the same playout speed,
+    the same effective speaker/judge/gate settings and a recorded per-session
+    cap; the paired run then uses that cap, so both arms are bounded alike.
+    """
+    base = Path(path).resolve()
+    if _inside_repository(base) or not (base / "manifest.json").is_file() \
+            or not (base / "projection.json").is_file() or not (base / "caps.json").is_file():
+        raise CorpusError("baseline must be an existing provider output directory outside the repository")
+    if json.loads((base / "manifest.json").read_text(encoding="utf-8")).get("sha256") != manifest["sha256"]:
+        raise CorpusError("baseline source manifest mismatch")
+    projection = json.loads((base / "projection.json").read_text(encoding="utf-8"))
+    if projection.get("mode") != "provider" or float(projection.get("speed") or 0) != float(speed):
+        raise CorpusError("baseline mode or playout speed differs")
+    if effective_settings is not None and projection.get("effective_settings") != effective_settings:
+        raise CorpusError("baseline effective settings differ")
+    caps = json.loads((base / "caps.json").read_text(encoding="utf-8"))
+    if type(caps.get("call_cap")) is not int or caps["call_cap"] < 1:
+        raise CorpusError("baseline per-session cap unavailable")
+    return {"dir": str(base), "call_cap": caps["call_cap"], "caps": caps,
+            "tree_commit": projection.get("tree_commit")}
+
+
+def baseline_units(baseline: dict, units: list[dict]) -> dict[str, Path]:
+    """run_id -> completed baseline OFF result for every OFF call unit it holds.
+
+    Missing units (not yet run, or failed there) run fresh in this run. A
+    result whose identity fields disagree with its unit is refused.
+    """
+    found: dict[str, Path] = {}
+    for unit in units:
+        if unit["arm"] != "off" or unit["kind"] != "call":
+            continue
+        path = Path(baseline["dir"]) / "runs" / f"{unit['run_id']}.json"
+        if not path.is_file():
+            continue
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if (row.get("run_id"), row.get("variant"), row.get("seed"), row.get("source_id"), row.get("mode")) != (
+                unit["run_id"], "off", unit["seed"], unit["source_id"], unit["mode"]):
+            raise CorpusError("baseline result does not match its unit")
+        found[unit["run_id"]] = path
+    return found
 
 
 def run_id_for(unit: dict) -> str:
@@ -1001,14 +1165,20 @@ def main(argv=None) -> int:
     parser.add_argument("--scenarios", action="store_true", help="also run the adversarial scenario bank")
     parser.add_argument("--only-scenarios", action="store_true", help="run the scenario bank only")
     parser.add_argument("--limit-calls", type=int, help="explicit subset (smoke); the report is marked subset")
+    parser.add_argument("--call-ids", help="explicit subset by source id (comma-separated); the report is marked subset")
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--speed", type=float, default=1.0, help="audio playout speed-up (1.0 = real time)")
     parser.add_argument("--env-file")
+    parser.add_argument("--setting", action="append",
+                        help="approved non-secret NAME=VALUE for every arm (repeatable), e.g. PHONE_GATE_FLOW=conversational")
     parser.add_argument("--max-model-calls", type=int)
     parser.add_argument("--max-calls-per-session", type=int)
     parser.add_argument("--estimate-per-session", type=int, default=50)
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--baseline-dir",
+                        help="provider: reuse the completed OFF units of an earlier OFF-only run of the SAME "
+                             "corpus, seeds, speed and per-session cap (e.g. today's bot) instead of re-running them")
     parser.add_argument("--evaluate", action="store_true",
                         help="provider: teacher forcing + two blind judge passes + scorer export after the calls")
     parser.add_argument("--teacher-forced-turns", type=int,
@@ -1044,20 +1214,30 @@ def _parent_main(args) -> int:
                                  if args.profiles else default_profiles(surgical=args.surgical_off))
     variants = args.variants.split(",")
     seeds = [int(s) for s in args.seeds.split(",")]
-    subset = args.limit_calls is not None
+    subset = args.limit_calls is not None or args.call_ids is not None
+    if args.limit_calls is not None and args.call_ids is not None:
+        raise CorpusError("--limit-calls and --call-ids are mutually exclusive")
     if any(v not in profiles for v in variants) or "off" not in variants:
         raise CorpusError("variants must name profile arms and include off")
-    if not subset and (len(set(variants)) < 2 or len(seeds) != 2 or len(set(seeds)) != 2):
-        raise CorpusError("complete run requires paired arms and two distinct seeds")
+    # A provider OFF-only run over the whole corpus is a today's-bot BASELINE:
+    # complete, never a qualification by itself; a later run pairs ON with it
+    # through --baseline-dir.
+    baseline_only = provider and variants == ["off"]
+    if not subset and ((len(set(variants)) < 2 and not baseline_only) or len(seeds) != 2 or len(set(seeds)) != 2):
+        raise CorpusError("complete run requires paired arms (or a provider OFF-only baseline) and two distinct seeds")
+    if baseline_only and (args.evaluate or args.negative_control):
+        raise CorpusError("an OFF-only baseline has nothing to evaluate or control")
     isolation_arms = master_off_arms(profiles, variants)
     if not subset and not provider and not isolation_arms:
         raise CorpusError("a complete deterministic run must include a master-OFF arm (byte isolation)")
     calls = load_corpus(args.source_dir)
     manifest = source_manifest(calls)
-    if subset:
+    if args.limit_calls is not None:
         if not 1 <= args.limit_calls <= len(calls):
             raise CorpusError("invalid --limit-calls")
         calls = calls[:args.limit_calls]
+    elif args.call_ids is not None:
+        calls = select_calls(calls, args.call_ids)
     out = _safe_output(args.out, resume=args.resume)
     settings, provider_secrets = {}, None
     if provider:
@@ -1070,6 +1250,7 @@ def _parent_main(args) -> int:
                             "DEEPSEEK_API_KEY": values.get("DEEPSEEK_API_KEY") or key,
                             "PHONE_JUDGE_API_KEY": values.get("PHONE_JUDGE_API_KEY") or values.get("DEEPSEEK_API_KEY") or key,
                             "SARVAM_API_KEY": "m036-provider-run-no-audio"}
+    settings.update(parse_settings(args.setting))
     units = []
     if not args.only_scenarios:
         for seed in seeds:
@@ -1096,20 +1277,34 @@ def _parent_main(args) -> int:
                         else 4 * args.estimate_per_session // 2)
     evaluation_requests = eval_pairs * (2 + per_pair_teacher)
     self_check_requests = 2 if args.self_check else 0
+    effective = dict(sorted({**PRODUCTION_PROVIDER_DEFAULTS, **settings}.items()))
+    baseline = None
+    if args.baseline_dir:
+        if not provider or "off" not in variants:
+            raise CorpusError("--baseline-dir needs provider mode and an off arm")
+        baseline = open_baseline(args.baseline_dir, manifest=manifest, speed=args.speed,
+                                 effective_settings=effective)
+        if args.max_calls_per_session not in (None, baseline["call_cap"]):
+            raise CorpusError("baseline per-session cap differs; the paired arms must share one cap")
+        args.max_calls_per_session = baseline["call_cap"]
     if provider and args.max_calls_per_session is None:
         per_session = max(0, (args.max_model_calls - evaluation_requests - self_check_requests)
                           // max(1, len(units)))
     else:
         per_session = args.max_calls_per_session
+    imported = baseline_units(baseline, units) if baseline else {}
     projection = {"source_count": manifest["count"], "manifest_sha256": manifest["sha256"],
                   "selected_calls": len(calls), "units": len(units), "arms": variants, "seeds": seeds,
                   "mode": args.mode, "speed": args.speed, "concurrency": args.concurrency,
-                  "projected_model_requests": len(units) * args.estimate_per_session if provider else 0,
+                  "tree_commit": _tree_commit(), "baseline_only": baseline_only,
+                  "baseline": ({"dir": baseline["dir"], "tree_commit": baseline["tree_commit"],
+                                "imported_off_units": len(imported)} if baseline else None),
+                  "projected_model_requests": (len(units) - len(imported)) * args.estimate_per_session
+                  if provider else 0,
                   "run_request_cap": args.max_model_calls, "per_session_cap": per_session,
                   "self_check_requests": self_check_requests,
                   "ignored_env_file_names": sorted(ignored_names) if provider else [],
-                  "effective_settings": {k: v for k, v in sorted({**PRODUCTION_PROVIDER_DEFAULTS, **settings}.items())}
-                  if provider else dict(sorted(PRODUCTION_PROVIDER_DEFAULTS.items())),
+                  "effective_settings": effective,
                   "evaluation_pairs": eval_pairs, "evaluation_requests": evaluation_requests,
                   "isolation_arms": isolation_arms}
     print(json.dumps({"projection": projection}))
@@ -1154,6 +1349,11 @@ def _parent_main(args) -> int:
         def run(unit: dict) -> dict:
             target = out / "runs" / f"{unit['run_id']}.json"
             if target.is_file():
+                return json.loads(target.read_text(encoding="utf-8"))
+            if unit["run_id"] in imported:
+                # Today's-bot OFF result, verified against its unit; copied
+                # byte for byte so this output directory is self-contained.
+                target.write_bytes(imported[unit["run_id"]].read_bytes())
                 return json.loads(target.read_text(encoding="utf-8"))
             unit_path = out / "units" / f"{unit['run_id']}.json"
             unit = dict(unit, candidate_model=settings.get("M036_CANDIDATE_MODEL"),
@@ -1208,6 +1408,11 @@ def _parent_main(args) -> int:
                           adversarial=adversarial, journal_summary=journal_summary, subset=subset,
                           evaluation=evaluation, isolation_arms=isolation_arms)
     report["projection"] = projection
+    if baseline:
+        from tools.m036_simulator_provider import Journal
+        report["baseline_provider_usage"] = (
+            Journal(Path(baseline["dir"]) / "journal.sqlite", **baseline["caps"]).summary()
+            if (Path(baseline["dir"]) / "journal.sqlite").is_file() else None)
     _write_json(out / "index.json", [_index_row(r) for r in results], exclusive=False)
     _write_json(out / "report.json", report, exclusive=False)
     print(json.dumps({"status": report["status"], "attempted_runs": report["attempted_runs"],
