@@ -5308,3 +5308,152 @@ and in the candidate's mailbox; purging our event does not erase mailbox copies.
 application recheck cancels the booking but leaves the round's hold until it lapses (usually at
 most about two hours after the slot). A Google deletion failure that persists until start can no
 longer notify through the cancel path; HR must coordinate with the candidate.
+
+## R1 public booking: the link, the form and the manage page (M035 S06, dark)
+
+S06 adds the seven public routes behind Lexy's one booking link (`routes/r1-book.ts`). It adds no
+migration, environment variable, queue kind, runner or Ashby schedule mirror. Everything stays off
+until `R1_MEET_PUBLIC_BOOKING_ENABLED=true` on top of `R1_ENABLED` and `R1_MEET_ENABLED`. While any of
+them is off, or the public configuration is invalid, all seven answer `503 booking_disabled` before
+any limiter, authentication, body parser, database read or vendor call.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/r1/book/consent-template` | The newest usable en-IN notice (the version a booking must name) and its item labels. |
+| `GET /api/r1/book/slots` | The IST grid (by default 09:00-20:30 starts every day, 7 days ahead, 1 h notice) and a fresh grid token. Never seat counts or reasons. |
+| `POST /api/r1/book` | The form: match, import if needed, Lexy's event with an OPEN Meet, then one commit (round, consent, booking, three jobs). |
+| `POST /api/r1/book/manage` | What the manage link may see: state, slot, `can_move`, `can_cancel`, `moves_left`, `consent_current`. |
+| `POST /api/r1/book/manage/move` | Move to another slot. An undispatched bot is released first; a dispatched one is never interrupted. |
+| `POST /api/r1/book/manage/cancel` | Cancel, optionally withdrawing consent. Refund, recording erase, bot release, calendar and tag jobs are SQL-owned. |
+| `POST /api/r1/book/manage/consent` | Consent again to the current notice (`candidate_web`, never an HR attestation). |
+
+### The one link
+
+Put exactly `<web origin>/book` (the first `WEB_ORIGIN`; the page S07 serves) into the TAs' Ashby
+email template. It is the same for every candidate and carries nothing personal. The manage link is
+personal. It arrives only in Lexy's calendar invitation (S05), sent to the email on file in Ashby,
+never to the address typed into the form.
+
+Who can book: a person already in Ashby with an Active application on an enabled mapped job, no
+completed or counted R1 in any channel, not `doNotContact`, no fraud flag and an email on file. The
+R1-stage rule is off by default (`R1_MEET_PUBLIC_REQUIRE_R1_STAGE`).
+
+A person Ashby knows but we do not is imported on the spot (S12): a shell candidate and exactly one
+Active application on an enabled mapping, from Ashby's own values. No resume is fetched and no phone
+screening starts. A shell can stay behind when a later step refuses or fails; that is expected.
+
+Every other refusal is the same `404 not_found`, after at least 2 seconds. A person who already holds
+a live booking gets `409 already_booked` with no time.
+
+What Ashby shows: the `Lexy R1: Booked` tag (S11) while the booking is live, and Lexy's scorecard as
+application feedback after the interview (M034 S09). No Ashby schedule or interview event is created.
+
+### Flag order and kill switch
+
+1. Keep the public flag off until all of these hold:
+   - the Legal-approved consent notice is active (S10);
+   - the live spike has passed: the guest bot and a signed-out candidate join an OPEN meeting without
+     knocking and with no host present, the invitation is delivered, the `#m=` fragment survives mail
+     clients, Ashby's exact-email search behaves as expected, and the scorecard shape fits the tenant;
+   - the owner's proxy-chain check below is done.
+2. Check that `R1_ENABLED` and `R1_MEET_ENABLED` are on and healthy (M034 go-live), Lexy's Google
+   settings are valid (S03), and the S11 tag lane and S05 calendar jobs are ready.
+3. Set `R1_MEET_PUBLIC_BOOKING_ENABLED=true`, then check that `GET /api/r1/book/slots` answers 200.
+
+Kill switch: `fly secrets set R1_MEET_PUBLIC_BOOKING_ENABLED=false -a project-hello-api` (or
+`fly secrets unset R1_MEET_PUBLIC_BOOKING_ENABLED -a project-hello-api`). The code reads the flag on
+every request, but on Fly the only way to change it is a secret change or a deploy, and either one
+RESTARTS the API Machine (the API section above: `fly deploy` and `fly secrets set` restart it). Plan
+for a short API blip: like a deploy, it can cut a live browser R1 call (check Q3 of the go-live
+queries above first when there is time). Once the Machine is back, all seven routes
+answer `503 booking_disabled`, the manage link included. Bookings already made carry on
+while Meet stays on: bots, S05 calendar jobs and the S11 tag still run. While the link is off, HR
+cancels or grants a retake from the staff pages, and a candidate who needs a change writes to the
+hiring team. Turning Meet off drains the lane as before (see the S05 section above).
+
+### Throttles and the client IP
+
+Durable hourly buckets live in `r1_meet_public_throttle` (keyed HMAC digests, never raw values):
+
+| Bucket | Limit per hour |
+| --- | --- |
+| lookups per client IP (best effort, see below) | 20 |
+| lookups per typed email | 5 |
+| lookups per typed phone | 5 |
+| all lookups | 300 |
+| bookings, across everyone | 40 |
+| calls per client IP across the four manage routes, spent before the token's bucket | 30 |
+| calls per manage token, across its four routes | 10 |
+| uncached reads of the two GETs per client IP (a cached answer spends nothing) | 120 |
+
+Order (S06 fix round): the client IP's bucket is always spent FIRST and ALONE. A request over its IP
+limit spends no email, phone, global or token bucket and reads nothing, so one source can no longer
+use up the shared `all lookups` bucket or write a row per random email, phone or manage token.
+
+Over a bucket the answer is `503 temporarily_unavailable` with Retry-After 60, although the buckets
+are hourly, so a throttled person can stay refused for the rest of the hour (the page's "try again
+in a minute" copy is a known web follow-up). The app's existing per-IP limiters still
+apply and can answer 429.
+
+The two GETs are served from a small in-process cache per API process: the grid for 5 s, the notice
+for 30 s (neither holds personal data). A burst of page loads costs at most one capacity read per 5 s
+per process. The commands never use the cache: a booking or move always checks a fresh snapshot, and
+a booking, move or cancel the process answers clears its cached grid. A new notice shows within 30 s
+(at once on the process that answered a `consent_stale`).
+
+The IP is `getClientIp(req)` under the existing `TRUSTED_PROXY` (Fly: `loopback`). No forwarded
+header is trusted beyond that. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
+egress shared by many candidates, so the IP bucket is best effort: if it is shared, 20 lookups in an
+hour from that egress refuse the rest of the hour. The email, phone and global buckets carry the load
+either way. Before go-live the owner checks which address reaches the API through the real chain. Do
+not widen proxy trust to fix it.
+
+### Time budget and what can be left behind
+
+A booking admits about 20 seconds of work from the request start. No new step, vendor call or commit
+starts after that, but a call already started can run past it (Ashby and Google 5 s each, the shared
+Google token mint 10 s), and so can the bounded cleanup (5 s).
+
+- A failed preparation, or a refused commit, deletes this attempt's event without notifying anyone.
+- When a commit's outcome cannot be established (a lost database reply), the answer is `504
+  temporarily_unavailable` (S06 fix round) and the event is kept, since the booking may exist. The
+  page reads a 504 as uncertain and keeps the request id, so its retry replays the booking.
+- A retry with the same request id that races its own first attempt also answers the replay: the
+  replay is read again before a `slot_unavailable` or `already_booked` refusal.
+- A retry of a move that already committed (the page's "Try again" after a lost reply or a 503) posts
+  the booking's current time and answers `200 moved` with it, changing nothing.
+- A grid token the API cannot verify (a key rotation, or clock skew between machines) answers `409
+  slot_unavailable`, so the page reloads the grid instead of resending the same token.
+- After a process loss or a database outage, an attendee-free Lexy event can remain. It invites
+  nobody. Remove it from Lexy's calendar only when no booking row has that event (event id = booking
+  id without dashes).
+
+### Alerts (closed metadata only)
+
+No alert carries a typed value, an id, a URL, a token or a digest.
+
+| `error_category` | `error_type` | Meaning and action |
+| --- | --- | --- |
+| `r1_meet_public_ambiguous_match` | absent | A form matched more than one person or application, so nothing was booked. HR can clean the duplicate in Ashby. |
+| `r1_meet_public_unmapped_job` | absent | The application's job has no enabled mapping. Map the job in Mission Control if it should take R1. |
+| `r1_meet_public_ashby_unavailable` | absent | Ashby could not be read and the form answered 503. Check the Ashby key and Ashby's status. |
+| `r1_meet_public_throttle_global` | `lookup` or `book` | The cap of 300 lookups or 40 bookings an hour was hit. Look for abuse before raising anything. |
+| `r1_meet_public_organizer_mismatch` | Google word | The event's organizer is not Lexy's configured email. Stop the link, then check `R1_MEET_GOOGLE_DEX_EMAIL` and the grant. |
+| `r1_meet_public_meet_not_open` | Google word | The Meet would not read back OPEN with entry point ALL, so the event was deleted. Check the Workspace Meet policy for Lexy's OU. |
+| `r1_meet_public_google_auth_failed` | Google code | Lexy's grant is revoked or refused. Renew it (S03 section). |
+| `r1_meet_public_setup_error` | see below | Configuration or drift. |
+
+The `r1_meet_public_setup_error` words from S06:
+
+- `public_config_invalid`, `role_not_configured`, `consent_template_unavailable`, `created_by_unknown`:
+  configuration. Fix the named setting.
+- `route_unexpected`, `person_invalid`, `rpc_invalid`, `manage_rpc_invalid`, `manage_replace_invalid`:
+  an answer the code did not expect. Check the deployed migrations against the code.
+- `commit_uncertain`, `commit_inconsistent`: an event may belong to a booking whose commit reply was
+  lost (see above).
+- `manage_release_uncertain`, `manage_recovery_failed`, `manage_recovery_enqueue`: a move left a
+  booking that needs its bot again. The existing maintenance converges it.
+- Google preparation words, and `cleanup:<code>` or `cleanup_failed` when deleting an attempt's event
+  failed.
+
+S12's `r1_meet_public_import_failed` and the S05 calendar alerts keep their own sections.

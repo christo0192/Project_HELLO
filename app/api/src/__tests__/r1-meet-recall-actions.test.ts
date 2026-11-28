@@ -4,8 +4,9 @@
  *
  * Pinned (D-S06-11, D-S06-12):
  *  - exactly ONE GET before any destructive call, and then only what the bot's state allows: an
- *    undispatched bot is DELETEd (a 405 there means leave_call), a dispatched one gets leave_call (or
- *    nothing in `undispatched_only` mode), an ended one gets nothing, and 404 at any step is `gone`;
+ *    undispatched bot is DELETEd (a 405 there is leave_call in `any` mode and `dispatched` in
+ *    `undispatched_only` mode, M035 D-S06-14), a dispatched one gets leave_call (or nothing in
+ *    `undispatched_only` mode), an ended one gets nothing, and 404 at any step is `gone`;
  *  - the two leave_call vendor codes: `cannot_command_completed_bot` is ended, `cannot_command_unstarted_bot`
  *    is retry;
  *  - a Recall failure becomes a bounded deferral (Retry-After clamped to 5..300 s), an alert and a 300 s
@@ -64,14 +65,15 @@ describe('releaseRecallBot: one GET, then what the state allows (D-S06-11)', () 
     expect(ops(h)).toEqual(['get', 'delete']);
   });
 
-  it('a DELETE answered 405 (dispatched inside the last 10 minutes) becomes leave_call, in both modes', async () => {
+  it('a GET to DELETE405 dispatch race leaves only in any mode; undispatched_only never interrupts', async () => {
     for (const mode of ['any', 'undispatched_only'] as const) {
       const h = createR1MeetHarness();
       const bot = await makeBot(h);
       // Recall dispatched it but has not reported a new status yet: the history still reads `ready`.
       h.recall.bots.get(bot)!.dispatched = true;
-      await expect(releaseRecallBot(h.client, bot, mode)).resolves.toBe('left');
-      expect(ops(h), mode).toEqual(['get', 'delete', 'leave']);
+      await expect(releaseRecallBot(h.client, bot, mode)).resolves.toBe(mode === 'any' ? 'left' : 'dispatched');
+      expect(ops(h), mode).toEqual(mode === 'any' ? ['get', 'delete', 'leave'] : ['get', 'delete']);
+      expect(h.recall.bots.get(bot)!.status_changes.some((s) => s.code === 'call_ended')).toBe(mode === 'any');
       expectOnlyKnownMethods(h);
     }
   });

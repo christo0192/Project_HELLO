@@ -19,7 +19,7 @@ const root = process.cwd();
 const DEX = /\bDex\b/;
 const directories = ['src/lib/r1'];
 const singles = ['src/lib/scorecards/r1-prompt.ts', 'src/routes/r1.ts', 'src/routes/r1-candidate.ts',
-  'src/routes/r1-hr.ts', 'src/routes/r1-recording.ts'];
+  'src/routes/r1-hr.ts', 'src/routes/r1-recording.ts', 'src/routes/r1-book.ts'];
 
 describe('R1 shipped copy', () => {
   it('strips comments while preserving code and URLs', () => {

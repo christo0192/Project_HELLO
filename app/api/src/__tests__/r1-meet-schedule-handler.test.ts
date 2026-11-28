@@ -5,9 +5,10 @@
  * Pinned (plan sections 2.4 and 2.5, D-S06-7..10 and 17..21):
  *  - every decision at both scopes, and every answer of the create and reschedule RPCs;
  *  - `p_attested_at` and `p_created_by` (the seam, the service user, none);
- *  - a move, more and less than 10 minutes ahead, in the exact order Recall release -> replace ->
- *    reschedule -> create -> attach, never a PATCH; a link-only change; the hold of a dispatched
- *    bot and the later revival; a move into the past touches nothing;
+ *  - an undispatched move in the exact order Recall release -> replace -> reschedule -> create ->
+ *    attach, never a PATCH; a DELETE 405 dispatch race holds without leave_call (M035 D-S06-14); a
+ *    link-only change; the hold of a dispatched bot and the later revival; a move into the past
+ *    touches nothing;
  *  - too far, initial and moved (failed -> revived blocked/slot_too_far, no URL in the re-run);
  *  - re-runs: only for the same reason, the ladder and its bounds, never past start - 15 min;
  *  - unschedule, cancel before and after dispatch, Recall down, the bound spent (owed release);
@@ -571,19 +572,20 @@ describe('ashby_schedule eligible: a moved slot or link', () => {
     expect(w.h.recall.bots.has(old.recall_bot_id as string)).toBe(false);
   });
 
-  it('inside the last 10 minutes: the DELETE is refused (405), so leave_call; same order otherwise', async () => {
+  it('DELETE405 dispatch race holds the move without leave_call, replace or reschedule (M035 D-S06-14)', async () => {
     const w = world();
     const ev = w.event(8 * MINUTE);
     const old = await w.book(ev);
     w.h.intercept('delete', { status: 405, body: { detail: 'Method "DELETE" not allowed.' } });
     const start = Date.parse(ev.startAt) + 2 * HOUR;
     await expect(w.run(w.job(ev, { startAt: iso(start), endAt: iso(start + 45 * MINUTE) }))).resolves.toEqual(
-      done('processed', 'bot_scheduled'),
+      { outcome: 'defer', code: 'held_dispatched', delaySeconds: 300 },
     );
-    expect(w.h.timeline).toEqual([...MOVE_ORDER.slice(0, 3), 'recall:leave', ...MOVE_ORDER.slice(3)]);
+    expect(w.h.timeline).toEqual(MOVE_ORDER.slice(0, 3));
     expect(w.h.requests.map((request) => request.method)).not.toContain('PATCH');
     expect(w.liveBots()).toEqual([w.bookingOf(ev)!.recall_bot_id]);
-    expect(w.liveBots()).not.toContain(old.recall_bot_id);
+    expect(w.liveBots()).toContain(old.recall_bot_id);
+    expect(w.bookingOf(ev)).toEqual(old);
   });
 
   it('a link-only change is a move: the new bot gets the new Meet URL', async () => {

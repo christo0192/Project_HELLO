@@ -37,6 +37,14 @@ import { r1RecordingInternalRouter, r1RecordingStaffRouter } from './routes/r1-r
 import { r1HrRouter } from './routes/r1-hr.js';
 import { r1CandidateRouter } from './routes/r1-candidate.js';
 import { r1MeetBookingsRouter } from './routes/r1-meet-bookings.js';
+import {
+  createR1BookBoundary,
+  createR1BookRouter,
+  r1BookBodyParser,
+  r1BookBoundary,
+  r1BookRouter,
+  type R1BookRouterDeps,
+} from './routes/r1-book.js';
 import { ashbyCandidateWorkflowRouter } from './routes/ashby-candidate-workflow.js';
 import { scorecardsRouter } from './routes/scorecards.js';
 import {
@@ -69,6 +77,11 @@ export interface CreateAppOptions {
    * When provided, replaces the default DB-backed sink.
    */
   auditSinkOverride?: (entry: any) => Promise<void> | void;
+  /**
+   * Injected ports for the public booking link (testing only): the boundary and the router are
+   * then built from these, sharing one clock. Production uses the module instances.
+   */
+  r1BookDeps?: R1BookRouterDeps;
 }
 
 /**
@@ -209,6 +222,16 @@ export function createApp(opts: CreateAppOptions = {}) {
       },
     }),
   );
+
+  // ── Public booking link boundary (M035 S06, dark; routes/r1-book.ts) ─
+  // After CORS (preflight keeps its behaviour) and BEFORE the global limiter, authentication and
+  // every body parser: for exactly its seven method+path pairs it sets no-store, records the
+  // request start and, while the public booking flag (with R1 and Meet) is off, answers 503
+  // booking_disabled having read nothing. Enabled traffic continues through both IP limiters.
+  const r1Book = opts.r1BookDeps
+    ? { boundary: createR1BookBoundary(opts.r1BookDeps), router: createR1BookRouter(opts.r1BookDeps) }
+    : { boundary: r1BookBoundary, router: r1BookRouter };
+  app.use(r1Book.boundary);
 
   // ── Global per-IP rate limiter (after CORS, before auth — SEC-06) ─
   const rateWindowSec = boundedInt(process.env.RATE_LIMIT_WINDOW_SEC, 60, 1, 3600);
@@ -494,6 +517,10 @@ export function createApp(opts: CreateAppOptions = {}) {
     cspReportRouter,
   );
 
+  // The public booking link's own 4 KB JSON parser (its seven operations only), ahead of the global
+  // one, which then skips the request. A parser failure answers 400 invalid_request.
+  app.use(r1BookBodyParser);
+
   app.use(express.json({ limit: '2mb' }));
 
   app.use('/api/roles', rolesRouter);
@@ -511,6 +538,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // R1 candidate surface (exact public allowlist entries in lib/auth.ts). Each
   // route authenticates with the link token, or the attempt token + nonce.
   app.use('/api/r1', r1CandidateRouter);
+  // Lexy's public booking link (M035 S06, dark): exact public allowlist entries in lib/auth.ts, gated
+  // by the boundary above and again inside the router.
+  app.use('/api/r1', r1Book.router);
   // Read-only Ashby workflow card for a candidate. A separate router so the
   // Ashby integration stays out of the core candidates route; `/:id` above
   // never matches `/:id/ashby-workflow`, so ordering is not load-bearing.

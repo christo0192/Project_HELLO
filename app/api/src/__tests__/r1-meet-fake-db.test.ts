@@ -27,6 +27,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { R1_MEET_BOOKING_REASONS, R1_MEET_BOOKING_STATUSES } from '../lib/r1/meet/bookings-read.js';
 import { R1_MEET_BOOKING_COLUMNS, R1_MEET_RPC_ANSWERS, type R1MeetRpcName } from '../lib/r1/meet/runtime-store.js';
 import { r1MeetTicketDigest, r1MeetTicketWindow } from '../lib/r1/meet/ticket.js';
@@ -55,6 +56,140 @@ import {
 // ── Migration 0142 ───────────────────────────────────────────────────────────
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+describe('S06 public transaction model (0143)', () => {
+  it('creates exactly one round, candidate_web proof, public row and THREE outbox jobs; replay writes nothing', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    const result = await w.store.create(i);
+    expect(result.status).toBe('booked');
+    expect(w.db.tables.interview_rounds).toHaveLength(1);
+    expect(w.db.tables.interview_round_consents).toHaveLength(1);
+    expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
+    expect(w.db.jobs().map((j) => j.payload.kind)).toEqual(['ensure_bot', 'calendar_sync', 'ashby_booked_tag']);
+    expect(w.db.jobs().map((j) => j.max_attempts)).toEqual([10, 10, 10]);
+    const row = w.db.tables.r1_meet_bookings[0]!;
+    expect(row).toMatchObject({ source: 'public_page', ashby_interview_event_id: null, ashby_schedule_id: null,
+      ashby_scheduled_by_user_id: null, calendar_state: 'created', google_calendar_event_id: i.bookingId.replace(/-/g, '') });
+    const consent = w.db.tables.interview_round_consents[0]!;
+    expect(consent).toMatchObject({ method: 'candidate_web', attested_by_external_id: null, attested_at: null, india_location_attested: null,
+      consents: ['ai_interview'], proof: { source: 'r1_public_booking', channel: 'meet', locale: 'en-IN', india_location_confirmed: true } });
+    expect(Object.keys(consent.proof)).toHaveLength(9);
+    const snapshot = structuredClone(w.db.tables);
+    expect(await w.store.create({ ...i, bookingId: fixtureId() })).toEqual({ status: 'replayed', booking_id: i.bookingId, start_at: i.startAt, end_at: i.endAt });
+    expect(w.db.tables).toEqual(snapshot);
+    expect(await w.store.create({ ...i, candidateId: fixtureId() })).toEqual({ status: 'invalid_request', field: 'request_id' });
+    const serialized = JSON.stringify(w.db.tables);
+    for (const marker of Object.values(w.typed)) expect(serialized).not.toContain(marker);
+  });
+  it('candidate and verbatim application checks precede admission; active booking and counted rounds refuse', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    const pre = () => w.store.precheck({ candidateId: i.candidateId, applicationId: i.applicationId, nowIso: i.nowIso });
+    expect(await pre()).toEqual({ status: 'eligible' });
+    expect(await w.store.precheck({ candidateId: i.candidateId, applicationId: i.applicationId.toUpperCase(), nowIso: i.nowIso })).toEqual({ status: 'refused', code: 'application_unknown' });
+    const round = w.db.addRound({ candidate_id: i.candidateId, status: 'cancelled', attempts_counted: 1 });
+    expect(await pre()).toEqual({ status: 'refused', code: 'r1_completed' });
+    round.attempts_counted = 0;
+    await w.store.create(i);
+    expect(await pre()).toEqual({ status: 'refused', code: 'already_booked' });
+    expect(await w.store.create({ ...i, requestId: fixtureId(), bookingId: fixtureId() })).toEqual({ status: 'refused', code: 'already_booked' });
+  });
+  it('holds and decision blocks cover every linked local candidate of the Ashby person', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    const other = w.db.seedCandidate({ decision_use_blocked_at: i.nowIso });
+    w.db.linkApplication(fixtureId(), other.id).external_candidate_id = w.personId.toUpperCase();
+    const pre = () => w.store.precheck({ candidateId: i.candidateId, applicationId: i.applicationId, nowIso: i.nowIso });
+    expect(await pre()).toEqual({ status: 'refused', code: 'candidate_ineligible' });
+    w.db.tables.data_subject_requests.push({ candidate_id: other.id, request_type: 'delete', request_status: 'fulfilled' });
+    expect(await pre()).toEqual({ status: 'refused', code: 'dsar_hold' });
+  });
+  it('relinks a reusable Meet round and skips monthly headroom, preserving the round and required consent set', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    const round = w.db.addRound({ candidate_id: i.candidateId, consent_locale: 'en-IN', attempts_counted: 1 });
+    w.db.settings.admits = false;
+    const result = await w.store.create({ ...i, consent: { ...i.consent, consents: ['ai_interview', 'extra_optional'] } });
+    expect(result).toMatchObject({ status: 'booked', result: 'relinked', round_id: round.id });
+    expect(w.db.tables.interview_rounds).toHaveLength(1);
+    expect(w.db.tables.interview_round_consents[0]!.consents).toEqual(['ai_interview']);
+  });
+  it('capacity and slot/day admission include both sources, including cap-using terminal outcomes', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    w.db.seedBooking({ start_at: i.startAt, end_at: i.endAt, status: 'failed', reason: 'no_show' });
+    w.db.seedBooking({ start_at: i.startAt, end_at: i.endAt, status: 'failed', reason: 'in_past' });
+    let capacity = await w.store.capacity({ from: i.nowIso, to: i.endAt, nowIso: i.nowIso });
+    expect(capacity).toMatchObject({ status: 'ok', day_counts: [{ ist_date: '2030-01-01', total: 1, public: 0 }], intervals: [] });
+    expect(await w.store.create({ ...i, botDayLimit: 1 })).toEqual({ status: 'refused', code: 'day_full' });
+    w.db.seedBooking({ start_at: i.startAt, end_at: i.endAt, status: 'blocked', reason: 'disabled' });
+    expect(await w.store.create({ ...i, slotSeats: 1 })).toEqual({ status: 'refused', code: 'slot_full' });
+    capacity = await w.store.capacity({ from: i.nowIso, to: i.endAt, nowIso: i.nowIso });
+    expect(capacity).toMatchObject({ day_counts: [{ ist_date: '2030-01-01', total: 2, public: 0 }], intervals: [{ start_at: i.startAt, end_at: i.endAt }] });
+  });
+  it('consent stale/incomplete create refusals leave no public writes', async () => {
+    for (const [consentPatch, code] of [[{ template_version: 'older' }, 'consent_stale'], [{ in_india: false }, 'consent_incomplete'], [{ consents: ['other'] }, 'consent_incomplete']] as const) {
+      const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+      expect(await w.store.create({ ...i, consent: { ...i.consent, ...consentPatch } })).toEqual({ status: 'refused', code });
+      expect(w.db.tables.interview_rounds).toHaveLength(0); expect(w.db.jobs()).toHaveLength(0);
+    }
+  });
+  it('move excludes itself, versions the booking, keeps the Meet, and produces ensure_bot/calendar_sync only', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput(); await w.store.create(i);
+    const digest = 'c'.repeat(64);
+    await w.calendar.setManageDigest({ bookingId: i.bookingId, digest, nowIso: i.nowIso });
+    const startAt = new Date(Date.parse(i.startAt) + 30 * 60000).toISOString();
+    const endAt = new Date(Date.parse(i.endAt) + 30 * 60000).toISOString();
+    const moved = await w.store.move({ ...i, startAt, endAt, digest, expectedVersion: 0, maxMoves: 3, cutoffSec: 1800, slotSeats: 1, publicDayLimit: 1, botDayLimit: 1 });
+    expect(moved).toMatchObject({ status: 'moved', version: 1, move_count: 1, start_at: startAt, end_at: endAt });
+    expect(w.db.booking(i.bookingId)!.meet_url).toBe(i.meetUrl);
+    expect(w.db.jobs('calendar_sync').map((j) => j.payload.op)).toEqual(['invite', 'move']);
+    expect(w.db.jobs('ashby_booked_tag')).toHaveLength(1);
+    expect(await w.store.manageRead({ digest, cutoffSec: 1800, maxMoves: 0, nowIso: i.nowIso })).toMatchObject({ status: 'ok', moves_left: 0, can_move: false });
+  });
+  it('reconsent supersedes the grant without rotating the digest; cancel/withdraw is atomic and replays', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput(); await w.store.create(i);
+    const digest = 'c'.repeat(64); await w.calendar.setManageDigest({ bookingId: i.bookingId, digest, nowIso: i.nowIso });
+    w.template.version = '2030-02';
+    expect(await w.store.reconsent({ digest, consent: i.consent, nowIso: i.nowIso })).toEqual({ status: 'refused', code: 'consent_stale' });
+    expect(await w.store.reconsent({ digest, consent: { ...i.consent, template_version: w.template.version }, nowIso: i.nowIso })).toEqual({ status: 'ok' });
+    expect(w.db.tables.interview_round_consents.filter((c) => c.withdrawn_at === null)).toHaveLength(1);
+    expect(w.db.tables.interview_round_consents[0]!.proof.decision).toBe('superseded');
+    expect(w.db.booking(i.bookingId)!.manage_token_digest).toBe(digest);
+    expect(await w.store.cancel({ digest, withdrawConsent: true, cutoffSec: 1800, nowIso: i.nowIso })).toEqual({ status: 'cancelled', booking_id: i.bookingId });
+    expect(w.db.tables.interview_rounds[0]).toMatchObject({ status: 'cancelled', hold_refunded: true });
+    expect(w.db.tables.interview_round_consents.every((c) => c.withdrawn_at !== null)).toBe(true);
+    expect(w.db.tables.job_queue.some((j) => j.name === 'r1.recording.erase')).toBe(true);
+    expect(w.db.jobs('calendar_sync').at(-1)!.payload.op).toBe('cancel');
+    expect(w.db.jobs('ashby_booked_tag').at(-1)!.payload.op).toBe('remove');
+    expect(await w.store.manageRead({ digest, cutoffSec: 1800, maxMoves: 3, nowIso: i.nowIso })).toEqual({ status: 'not_found' });
+    const snapshot = structuredClone(w.db.tables);
+    expect(await w.store.cancel({ digest, withdrawConsent: true, cutoffSec: 1800, nowIso: i.nowIso })).toEqual({ status: 'already_cancelled' });
+    expect(w.db.tables).toEqual(snapshot);
+  });
+  it('lost create reply can commit; reconciliation finds the original persisted slot', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    w.db.failNext('r1_meet_create_round_from_public', 'lost');
+    await expect(w.store.create(i)).rejects.toThrow('r1_meet_db_error');
+    expect(await w.store.replay(i.requestId)).toEqual({ booking_id: i.bookingId, start_at: i.startAt, end_at: i.endAt });
+    expect(w.db.jobs()).toHaveLength(3);
+  });
+  it('throttle buckets are durable/deduplicated, include exact boundary hits and reset on the next epoch bucket', async () => {
+    const w = createR1MeetPublicBookingWorld();
+    const input = () => ({ keys: ['a'.repeat(64), 'b'.repeat(64)], limits: [1, 2], windowSec: 3600, nowIso: new Date(w.now()).toISOString() });
+    expect(await w.store.throttleHit(input())).toEqual({ status: 'ok', over: [] });
+    expect(await w.store.throttleHit(input())).toEqual({ status: 'ok', over: [0] });
+    expect(await w.store.throttleHit(input())).toEqual({ status: 'ok', over: [0, 1] });
+    expect(await w.store.throttleHit({ ...input(), keys: ['a'.repeat(64), 'a'.repeat(64)] })).toEqual({ status: 'invalid_request', field: 'keys' });
+    expect(w.db.tables.r1_meet_public_throttle).toHaveLength(2);
+    w.advance(3600000);
+    expect(await w.store.throttleHit(input())).toEqual({ status: 'ok', over: [] });
+    expect(w.db.tables.r1_meet_public_throttle).toHaveLength(4);
+  });
+  it('rejects unsupported fake operations and preserves rollback on invalid writes', async () => {
+    const w = createR1MeetPublicBookingWorld(), i = w.createInput();
+    const snapshot = structuredClone(w.db.tables);
+    expect((await w.db.client.rpc('not_supported', {})).error).toMatchObject({ code: 'PGRST202' });
+    expect(await w.store.create({ ...i, consent: { ...i.consent, consents: ['ai_interview', 'ai_interview'] } })).toEqual({ status: 'invalid_request', field: 'consent' });
+    expect(w.db.tables).toEqual(snapshot);
+  });
+});
 const raw = readFileSync(path.resolve(here, '../../../supabase/migrations/0142_r1_meet_bookings.sql'), 'utf8').replace(/\r\n/g, '\n');
 const sql = raw.replace(/^\s*--.*$/gm, '').replace(/\s+/g, ' ');
 const quoted = (list: string): string[] => [...list.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]!);
