@@ -89,6 +89,7 @@ describe('0138 shape', () => {
     // 0143_r1_meet_public_bookings.sql (M035 S01, public R1 Meet bookings) touches none of these tables.
     // 0144_r1_meet_public_import.sql (M035 S12) widens the links' intake CHECK and lifts the profile claim and the impact view with one marked hunk each; it touches none of these tables.
     // 0146_r1_meet_calendar_fencing.sql (M035 S05 review fix) adds two lease columns to r1_meet_bookings and one RPC; it touches none of these tables.
+    // 0147_r1_staged_capacity.sql (M037 S08, the staged R1 capacity) re-declares R1 capacity functions and CHECKs; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -97,6 +98,7 @@ describe('0138 shape', () => {
       '0143_r1_meet_public_bookings.sql',
       '0144_r1_meet_public_import.sql',
       '0146_r1_meet_calendar_fencing.sql',
+      '0147_r1_staged_capacity.sql',
     ]);
   });
 
