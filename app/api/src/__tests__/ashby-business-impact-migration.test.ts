@@ -67,12 +67,14 @@ describe('0140 shape', () => {
     // 0142_r1_meet_bookings.sql (M034 S02, R1 Meet bookings) touches none of these tables.
     // 0143_r1_meet_public_bookings.sql (M035 S01, public R1 Meet bookings) touches none of these tables.
     // 0144_r1_meet_public_import.sql (M035 S12) redeclares v_ashby_application_impact as this file's view plus one marked hunk that leaves r1_public_booking links out (pinned in r1-meet-public-import-migration.test.ts); the text pinned here is unchanged.
+    // 0145_r1_meet_consent_notice.sql (M035 S10, R1 consent notices for Google Meet) inserts two consent template rows; it touches none of these tables.
     // 0146_r1_meet_calendar_fencing.sql (M035 S05 review fix) adds two lease columns to r1_meet_bookings and one RPC; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0141_ashby_progress_nudge.sql',
       '0142_r1_meet_bookings.sql',
       '0143_r1_meet_public_bookings.sql',
       '0144_r1_meet_public_import.sql',
+      '0145_r1_meet_consent_notice.sql',
       '0146_r1_meet_calendar_fencing.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));

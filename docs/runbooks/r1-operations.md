@@ -5308,3 +5308,69 @@ and in the candidate's mailbox; purging our event does not erase mailbox copies.
 application recheck cancels the booking but leaves the round's hold until it lapses (usually at
 most about two hours after the slot). A Google deletion failure that persists until start can no
 longer notify through the cancel path; HR must coordinate with the candidate.
+
+## Consent template releases (M035 S10, 0145 is a LEGAL DRAFT)
+
+`0145_r1_meet_consent_notice.sql` is the R1 consent notice release 2026-12-01.1: both audience
+rows (`en-IN`, `en-IN-x-staff`) describe the Google Meet interview with Lexy as well as the
+browser interview. It is a **LEGAL DRAFT**: its PR stays a draft and is never merged until the
+owner and Legal approve the exact two bodies in writing. A Legal-approved notice is the go-live
+gate of public booking: `R1_MEET_PUBLIC_BOOKING_ENABLED` stays off until it is deployed.
+
+### What any release does
+
+Admission accepts a consent only to the GREATEST active release (`r1_admit_attempt`), and the
+public create RPC refuses anything but the newest `en-IN` version (`consent_stale`). So the moment
+a release is applied:
+
+- **Browser candidates mid-flow.** Anyone who consented to the old release and has not started is
+  asked to consent again: the join answers 409 `consent_required` and the page shows the new
+  notice. A session already in progress finishes on the consent it was admitted with.
+- **Ashby-booked Meet rounds (M034, HR-attested).** Nothing re-attests automatically; every live
+  booking fails admission with `consent_missing` until HR cancels and re-books the Lexy interview
+  in Ashby (see "Template release (D31)" in the Meet section above).
+- **Public bookings (M035).** Every live public booking's consent turns stale: the manage page
+  shows `consent_current = false` and offers the new notice (`POST /api/r1/book/manage/consent`,
+  `r1_meet_public_reconsent`). A candidate who does not re-consent before Lexy is dispatched
+  cannot be admitted, and a dispatched booking can no longer re-consent (`booking_dispatched`).
+  Nothing notifies the candidate on its own.
+
+### The freeze rule
+
+- **No release while public bookings are live**, other than one the candidates re-consent to on
+  the manage page. Before applying any release, list the live bookings and either wait until none
+  is live, or accept that each one must re-consent on its manage page (or be cancelled and booked
+  again):
+
+  ```sql
+  select source, status, count(*) from screening_v2.r1_meet_bookings
+   where status in ('pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call')
+   group by 1, 2 order by 1, 2;
+  ```
+
+- **Merge in the deploy window with R1 paused.** Pause R1 (`r1_settings.paused = true`), wait
+  for zero live R1 sessions (the query in "Deploying 0128 and 0129" above), apply the release,
+  check its verification block passed, then unpause. Turn `R1_MEET_PUBLIC_BOOKING_ENABLED` on only
+  after the Legal-approved release is live.
+- **Both rows, one greater version, own sign-off.** A release is always a NEW migration with both
+  audience rows at one version that sorts after every shipped one (rows are immutable). Legal and
+  the owner sign off the exact bodies, bound to the md5 digests in its verification block and in
+  `app/supabase/tests/r1_foundation_assert.sql`; an earlier sign-off never carries over.
+- **Before merging 0145:** replace every `- [Question for Legal: ...]` line with approved text
+  (or remove it), remove the `LEGAL DRAFT` header, set the version, refresh both md5 digests (in
+  the migration and in `r1_foundation_assert.sql`), and update the pinned sentence list in
+  `app/api/src/__tests__/r1-meet-consent-notice-migration.test.ts`. If another migration took a
+  later number meanwhile, renumber to the next free number and record it in the M035 contracts
+  change log.
+
+### What the 0145 text relies on (a change to any of these needs a new release)
+
+- Google's own recording, transcription, Gemini notes and attendance reports are OFF for Lexy's
+  Workspace unit ("Our service records the interview, not Google").
+- The Meet is OPEN and the AI joins as a guest named "Lexy" (D-M035-9); a signed-in bot would
+  change the guest and "unverified" sentences.
+- Recall.ai is the Tokyo region (`ap-northeast-1`) and its recording config keeps no video and no
+  transcript, only join and leave events for one hour.
+- `R1_MEET_PUBLIC_CALENDAR_RETENTION_DAYS` stays 30 ("about 30 days after the interview").
+- The per-purpose labels at the point of consent (`app/api/src/lib/r1/consent-items.ts`) are per
+  locale, not per release; 0145 does not change them.

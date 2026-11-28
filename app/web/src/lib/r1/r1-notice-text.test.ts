@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { consentLabel, parseNoticeBlocks, R1_CONSENT_FALLBACK_LABELS } from './r1-notice-text';
 
@@ -92,5 +94,39 @@ describe('consentLabel', () => {
 
   it('humanises an unknown purpose rather than showing nothing', () => {
     expect(consentLabel('exam_proctoring', undefined)).toBe('I agree to exam proctoring.');
+  });
+});
+
+describe('the 0145 notices (Google Meet and browser) render as plain blocks', () => {
+  // The bodies the page receives as `body_md` (M035 S10, LEGAL DRAFT), read from the migration.
+  const sql = readFileSync(
+    resolve(process.cwd(), '../supabase/migrations/0145_r1_meet_consent_notice.sql'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  const bodies = [...sql.matchAll(/replace\(\$notice\$([\s\S]*?)\$notice\$, chr\(13\), ''\)/g)].map(
+    (m) => m[1],
+  );
+
+  it('finds the candidate and the staff body', () => {
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('keeps every heading and bullet, word for word, with no markup', () => {
+    for (const body of bodies) {
+      const blocks = parseNoticeBlocks(body);
+      const headings = blocks.filter((b) => b.kind === 'heading').map((b) => b.text);
+      expect(headings[0]).toMatch(/: notice and consent$/);
+      expect(headings).toContain('Who processes your data, and where');
+      expect(headings.some((h) => /^Where the (interview|dry run) takes place$/.test(h))).toBe(true);
+      const items = blocks.flatMap((b) => (b.kind === 'list' ? b.items : []));
+      const bullets = body.split('\n').filter((line) => line.startsWith('- ')).map((l) => l.slice(2));
+      expect(items).toEqual(bullets);
+      expect(items).toContain('The AI joins the Google Meet as a guest participant named "Lexy".');
+      expect(items).toContain(
+        'The meeting is open to anyone who has its link. Do not share the link with anyone.',
+      );
+      expect(JSON.stringify(blocks)).not.toMatch(/[<>*_`~#]/);
+      expect(JSON.stringify(blocks)).not.toMatch(/\bDex\b/);
+    }
   });
 });

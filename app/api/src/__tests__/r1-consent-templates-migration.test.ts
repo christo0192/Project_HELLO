@@ -96,6 +96,22 @@ function currentRow(locale: string): Row {
   return found;
 }
 
+/**
+ * 0145 (M035 S10) re-releases both notices for the Google Meet interview with Lexy. Its rows are
+ * now the greatest active release, the one the SQL assertions prove; its own text is pinned in
+ * r1-meet-consent-notice-migration.test.ts.
+ */
+const NEWEST_FILE = '0145_r1_meet_consent_notice.sql';
+const NEWEST_ROWS: Row[] = rowsOf(
+  lf(readFileSync(path.join(SUPABASE, 'migrations', NEWEST_FILE), 'utf8')),
+);
+
+function newestRow(locale: string): Row {
+  const found = NEWEST_ROWS.find((r) => r.locale === locale);
+  if (!found) throw new Error(`0145 has no ${locale} row`);
+  return found;
+}
+
 function row(locale: string): Row {
   const found = ROWS.find((r) => r.locale === locale);
   if (!found) throw new Error(`0123 has no ${locale} row`);
@@ -495,13 +511,26 @@ describe('P3 verification block: drift in production fails the migration', () =>
   });
 
   it('is repeated in the SQL assertions, which compare the stored bodies to the digests', () => {
-    // The SQL assertions prove the CURRENT release (0129), whose bodies are 0123's with one
-    // sentence changed (see '0129 re-release' below).
+    // The SQL assertions prove the NEWEST release (0145, the Google Meet notices). 0129's bodies
+    // (0123's with one sentence changed, see '0129 re-release' below) are its superseded release
+    // there, and 0123's the first release.
     expect(sqlConstant(/\bcandidate_md5 constant text := '([0-9a-f]{32})'/)).toBe(
-      md5(currentRow(CANDIDATE_LOCALE).body),
+      md5(newestRow(CANDIDATE_LOCALE).body),
     );
     expect(sqlConstant(/\bstaff_md5 constant text := '([0-9a-f]{32})'/)).toBe(
+      md5(newestRow(STAFF_LOCALE).body),
+    );
+    expect(sqlConstant(/\bsuperseded_md5_candidate constant text := '([0-9a-f]{32})'/)).toBe(
+      md5(currentRow(CANDIDATE_LOCALE).body),
+    );
+    expect(sqlConstant(/\bsuperseded_md5_staff constant text := '([0-9a-f]{32})'/)).toBe(
       md5(currentRow(STAFF_LOCALE).body),
+    );
+    expect(sqlConstant(/\bfirst_md5_candidate_body constant text := '([0-9a-f]{32})'/)).toBe(
+      md5(row(CANDIDATE_LOCALE).body),
+    );
+    expect(sqlConstant(/\bfirst_md5_staff_body constant text := '([0-9a-f]{32})'/)).toBe(
+      md5(row(STAFF_LOCALE).body),
     );
     expect(ASSERT_SQL).toContain('the shipped bodies are the signed-off text (md5 digests)');
   });
@@ -633,7 +662,9 @@ describe('0123 versus the SQL assertions', () => {
   const release = sqlConstant(/release constant text := '([^']+)'/);
 
   it('proves the shipped release, locales and keys', () => {
-    expect(release).toBe(CURRENT_ROWS[0].version);
+    expect(release).toBe(NEWEST_ROWS[0].version);
+    expect(sqlConstant(/\bsuperseded constant text := '([^']+)'/)).toBe(CURRENT_ROWS[0].version);
+    expect(sqlConstant(/\bfirst_release constant text := '([^']+)'/)).toBe(ROWS[0].version);
     expect(sqlConstant(/candidate_locale constant text := '([^']+)'/)).toBe(CANDIDATE_LOCALE);
     expect(sqlConstant(/staff_locale constant text := '([^']+)'/)).toBe(STAFF_LOCALE);
     const contract = JSON.parse(

@@ -118,8 +118,13 @@ $$;
 -- sort above any shipped release (those are dates and start with '2') and stay authoritative
 -- there. When a later migration ships a newer release, move `release` below to it and keep
 -- proving admission for BOTH audiences. 0129 did: its release 2026-10-16.1 is 0123's two bodies
--- verbatim except "for about 30 minutes" (was 20), so `release` is 2026-10-16.1 and the 0123
--- release (`superseded`, 2026-10-06.1) is proved to remain, unchanged and no longer admitting.
+-- verbatim except "for about 30 minutes" (was 20). 0145 (M035 S10, LEGAL DRAFT) then shipped
+-- release 2026-12-01.1, the notices that describe the Google Meet interview with Lexy as well as
+-- the browser interview, so `release` is 2026-12-01.1 and both earlier releases (`superseded`,
+-- 2026-10-16.1, and `first_release`, 2026-10-06.1) are proved to remain, unchanged and no longer
+-- admitting. While 0145 is a LEGAL DRAFT its bodies may carry whole lines of the exact form
+-- '- [Question for Legal: ...]'; the clean-text check ignores those lines only, and the API test
+-- r1-meet-consent-notice-migration.test.ts requires that none is left once the draft is approved.
 --
 -- REBASE RULE. PR-2b (0119) inserts its own helpers at this spot and replaces r1_admit_attempt
 -- with an r1_capacity_snapshot gate. Keep this block FIRST in the file (pinned by
@@ -172,15 +177,21 @@ $$;
 
 do $$
 declare
-  release constant text := '2026-10-16.1';
+  release constant text := '2026-12-01.1';
   candidate_locale constant text := 'en-IN';
   staff_locale constant text := 'en-IN-x-staff';
-  candidate_md5 constant text := '6f950eeda8dc15b59f76be0179bf3227';
-  staff_md5 constant text := 'defbb70680828d785179758cfd34606a';
+  candidate_md5 constant text := '2c4b00a2275c42de3780bb18a91c8ed3';
+  staff_md5 constant text := '758232fe7ca56d2fce23dcaae6cef05d';
+  -- The 0129 release 0145 superseded, with the digests its sign-off was bound to.
+  superseded constant text := '2026-10-16.1';
+  superseded_md5_candidate constant text := '6f950eeda8dc15b59f76be0179bf3227';
+  superseded_md5_staff constant text := 'defbb70680828d785179758cfd34606a';
   -- The 0123 release 0129 superseded, with the digests its sign-off was bound to.
-  superseded constant text := '2026-10-06.1';
-  superseded_md5_candidate constant text := '1a24de21b495d24c61484720c2c0dbec';
-  superseded_md5_staff constant text := 'cbb69bcbfd332457d54edfe26c2c8016';
+  first_release constant text := '2026-10-06.1';
+  first_md5_candidate_body constant text := '1a24de21b495d24c61484720c2c0dbec';
+  first_md5_staff_body constant text := 'cbb69bcbfd332457d54edfe26c2c8016';
+  -- A LEGAL DRAFT's open questions: whole lines only, ignored by the clean-text check below.
+  legal_question constant text := '^- \[Question for Legal: [^]]*\]$';
   contract constant jsonb :=
     '["ai_interview", "video_audio_recording", "ai_evaluation", "data_processing"]'::jsonb;
   owner constant uuid := 'c7000000-0000-4000-8000-000000000001';
@@ -217,22 +228,30 @@ begin
      where t.version = release
        and ((t.locale = candidate_locale and md5(t.body_md) = candidate_md5)
          or (t.locale = staff_locale and md5(t.body_md) = staff_md5))));
-  -- 0129: the superseded 0123 rows stay (immutable, still active) with the text their own
-  -- sign-off was bound to; only the greatest active version (asserted above) admits.
-  perform _r1_tests.assert('PR-CT: the superseded 0123 release keeps both rows, active and unchanged (original md5 digests)', (
+  -- 0145: the superseded 0129 rows, and the 0123 rows before them, stay (immutable, still active)
+  -- with the text their own sign-off was bound to; only the greatest active version (asserted
+  -- above) admits.
+  perform _r1_tests.assert('PR-CT: the superseded 0129 release keeps both rows, active and unchanged (original md5 digests)', (
     select count(*) = 2
        and count(*) filter (where is_active) = 2
        and count(*) filter (where locale = candidate_locale and md5(body_md) = superseded_md5_candidate) = 1
        and count(*) filter (where locale = staff_locale and md5(body_md) = superseded_md5_staff) = 1
       from screening_v2.interview_round_consent_templates
      where version = superseded));
-  -- The only change is the stated length: each current body says about 30 minutes, none says
-  -- about 20, and putting the 20 back gives the superseded body of the same audience exactly.
-  perform _r1_tests.assert('PR-CT: both current notices say about 30 minutes, neither says about 20 minutes, and nothing else changed', (
+  perform _r1_tests.assert('PR-CT: the first 0123 release keeps both rows, active and unchanged (original md5 digests)', (
+    select count(*) = 2
+       and count(*) filter (where is_active) = 2
+       and count(*) filter (where locale = candidate_locale and md5(body_md) = first_md5_candidate_body) = 1
+       and count(*) filter (where locale = staff_locale and md5(body_md) = first_md5_staff_body) = 1
+      from screening_v2.interview_round_consent_templates
+     where version = first_release));
+  -- 0145 keeps 0129's titles, keys and stated length, changes each body, and names Lexy, never Dex.
+  perform _r1_tests.assert('PR-CT: both current notices keep the superseded titles and keys, say about 30 minutes and name Lexy, never Dex', (
     select count(*) = 2
        and count(*) filter (where t.body_md like '%speaks with you by voice for about 30 minutes.%') = 2
-       and count(*) filter (where t.body_md like '%about 20 minutes%') = 0
-       and count(*) filter (where replace(t.body_md, 'about 30 minutes', 'about 20 minutes') = o.body_md
+       and count(*) filter (where t.body_md like '%An AI interviewer named Lexy, not a person%') = 2
+       and count(*) filter (where t.body_md ~ '\mDex\M') = 0
+       and count(*) filter (where t.body_md <> o.body_md
                               and t.title = o.title and t.required_consents = o.required_consents) = 2
       from screening_v2.interview_round_consent_templates t
       join screening_v2.interview_round_consent_templates o
@@ -251,13 +270,13 @@ begin
         ('AI interviewer', '%AI interviewer%'),
         ('role-play', '%role-play%'),
         ('transcript', '%transcript%'),
-        ('camera video recording', '%camera video and voice may be recorded%'),
+        ('recording', '%your voice, and your camera video on our web page, may be recorded.%'),
         ('DeepSeek processing', '%DeepSeek processes and stores data%'),
         ('PRC location', '%People''s Republic of China%'),
-        ('video retention 90 days', '%Video recording: 90 days%'),
+        ('recording retention 90 days', '%Video or audio recording: 90 days%'),
         ('transcript retention', '%Transcript and scores:%'),
         ('withdrawal path', '%## Withdraw your consent%'),
-        ('withdrawal deletes video', '%delete any video recording%'),
+        ('withdrawal deletes the recording', '%delete any video or audio recording%'),
         ('alternative path', case when audience.locale = candidate_locale
            then '%arrange a human interview%' else '%you can decline%' end),
         ('contact', '%Contact the Interview Kickstart %'),
@@ -273,14 +292,25 @@ begin
         ('withdrawal not penalised', '%Withdrawing will not count against you%'),
         ('complaints route', '%questions and complaints about your data to the same contact%'),
         ('audience statement', case when audience.locale = candidate_locale
-           then '%hiring team can review and change%' else '%not a real job application%' end)
+           then '%hiring team can review and change%' else '%not a real job application%' end),
+        -- 0145: the Google Meet interview.
+        ('Google Meet', '%in a Google Meet%'),
+        ('Meet organiser', '%organised by Lexy''s account in our company Google Workspace%'),
+        ('guest participant', '%joins the Google Meet as a guest participant named "Lexy"%'),
+        ('unverified guest', '%may show Lexy as not signed in or as unverified%'),
+        ('open meeting', '%open to anyone who has its link. Do not share the link%'),
+        ('voice only in Meet', '%In a Google Meet, only your voice is used%'),
+        ('recorded by our service', '%Our service records the %, not Google%'),
+        ('Google processor', '%Google (Google Meet and Google Calendar):%'),
+        ('Recall.ai Tokyo', '%Recall.ai (Tokyo, Japan):%'),
+        ('manage link', '%use the manage link in your invitation%')
       ) as p(label, pat)
      where body not ilike p.pat;
     perform _r1_tests.assert(
       'PR-CT: ' || audience.locale || ' notice states every itemised element',
       missing is null, coalesce(missing, ''));
     perform _r1_tests.assert('PR-CT: ' || audience.locale || ' notice is clean text',
-      body !~* '(placeholder|todo|tbd|lorem|\[|\]|\{|\})'
+      regexp_replace(body, legal_question, '', 'gn') !~* '(placeholder|todo|tbd|lorem|\[|\]|\{|\})'
         and position(chr(13) in body) = 0
         and octet_length(body) = char_length(body)
         and left(body, 2) = '# ');
@@ -369,13 +399,19 @@ begin
   status := _r1_tests.ct_admit(release, candidate_locale, 5, contract, true);
   perform _r1_tests.assert('PR-CT: a withdrawn consent to the new release refuses admission',
     status = 'consent_missing', status);
-  -- 0129: a full consent to the superseded release no longer admits, for either audience (the
-  -- person is asked to consent again to the current notice).
+  -- 0129, then 0145: a full consent to a superseded release no longer admits, for either
+  -- audience (the person is asked to consent again to the current notice).
   status := _r1_tests.ct_admit(superseded, candidate_locale, 6, contract);
   perform _r1_tests.assert('PR-CT: a full consent to the superseded candidate notice refuses admission',
     status = 'consent_missing', status);
   status := _r1_tests.ct_admit(superseded, staff_locale, 7, contract);
   perform _r1_tests.assert('PR-CT: a full consent to the superseded staff notice refuses admission',
+    status = 'consent_missing', status);
+  status := _r1_tests.ct_admit(first_release, candidate_locale, 8, contract);
+  perform _r1_tests.assert('PR-CT: a full consent to the first candidate notice refuses admission',
+    status = 'consent_missing', status);
+  status := _r1_tests.ct_admit(first_release, staff_locale, 9, contract);
+  perform _r1_tests.assert('PR-CT: a full consent to the first staff notice refuses admission',
     status = 'consent_missing', status);
 
   -- Leave the shared settings exactly as found for the foundation assertions below.
