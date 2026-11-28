@@ -22,6 +22,12 @@ export function mintR1MeetGridToken(nowMs: number, source?: NodeJS.ProcessEnv): 
 }
 
 export type R1MeetGridTokenAnswer = 'ok' | 'invalid_request' | 'not_found' | 'slot_unavailable' | 'temporarily_unavailable';
+/**
+ * A token the page cannot have made (not the pattern, a non-canonical MAC) is `invalid_request`. A
+ * well-formed token this server cannot verify (a wrong MAC after a key rotation, or an issue time
+ * ahead of this machine's clock) is `slot_unavailable`, like an expired one: the page reloads the
+ * grid and gets a token it can verify (S06 fix round, S06-WEB-3).
+ */
 export function verifyR1MeetGridToken(token: string, nowMs: number, source?: NodeJS.ProcessEnv): R1MeetGridTokenAnswer {
   const key = r1MeetDerivedKey(R1_MEET_GRID_DOMAIN, source);
   if (!key) return 'temporarily_unavailable';
@@ -30,14 +36,21 @@ export function verifyR1MeetGridToken(token: string, nowMs: number, source?: Nod
   const decoded = Buffer.from(mac!, 'base64url');
   if (decoded.length !== 32 || decoded.toString('base64url') !== mac) return 'invalid_request';
   const expected = createHmac('sha256', key).update(`g1.${issued}`).digest();
-  if (!timingSafeEqual(decoded, expected)) return 'invalid_request';
+  if (!timingSafeEqual(decoded, expected)) return 'slot_unavailable';
   const age = nowMs - Number(issued);
-  if (age < 0) return 'invalid_request';
+  if (age < 0) return 'slot_unavailable';
   if (age < R1_MEET_GRID_MIN_AGE_MS) return 'not_found';
   return age > R1_MEET_GRID_MAX_AGE_MS ? 'slot_unavailable' : 'ok';
 }
 
-export type R1MeetThrottleBucket = 'ip' | 'email' | 'phone' | 'global' | 'manage';
+/**
+ * `ip` is the lookup bucket of POST /book; `manage_ip` (the four manage routes) and `read_ip` (the two
+ * GETs, spent only when the answer is not cached) are separate per-IP buckets with their own counts.
+ */
+export type R1MeetThrottleBucket = 'ip' | 'email' | 'phone' | 'global' | 'manage' | 'manage_ip' | 'read_ip';
+/** Per-hour limits of the S06 fix round buckets (section 9). */
+export const R1_MEET_MANAGE_IP_LIMIT = 30;
+export const R1_MEET_READ_IP_LIMIT = 120;
 export interface R1MeetThrottleEntry { readonly key: string; readonly limit: number; readonly bucket: R1MeetThrottleBucket }
 export function r1MeetThrottleDigest(bucket: R1MeetThrottleBucket, value: string, source?: NodeJS.ProcessEnv): string | null {
   const key = r1MeetDerivedKey(R1_MEET_THROTTLE_DOMAIN, source);
@@ -46,7 +59,7 @@ export function r1MeetThrottleDigest(bucket: R1MeetThrottleBucket, value: string
   switch (bucket) {
     case 'email': normalized = normalizePublicEmail(value); break;
     case 'phone': normalized = normalizePublicPhone(value); break;
-    case 'ip': normalized = value.length > 0 && value.length <= 128 && !/\s/.test(value) ? value : null; break;
+    case 'ip': case 'manage_ip': case 'read_ip': normalized = value.length > 0 && value.length <= 128 && !/\s/.test(value) ? value : null; break;
     case 'global': normalized = value === 'lookup' || value === 'book' ? value : null; break;
     case 'manage': normalized = /^[a-f0-9]{64}$/.test(value) ? value : null; break;
     default: return null;

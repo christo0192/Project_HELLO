@@ -28,6 +28,14 @@ export function r1PublicError(error: R1PublicError, templateVersion?: string): R
   }
   return answer(statuses[error], { error }, error === 'temporarily_unavailable');
 }
+/**
+ * A booking commit whose outcome could not be established: `504 temporarily_unavailable` (no-store,
+ * Retry-After 60). The page reads 504 as uncertain and keeps the request_id, so the retry replays a
+ * booking that landed. Every definite refusal stays 503.
+ */
+export function r1PublicUncertain(): R1PublicHttpAnswer {
+  return answer(504, { error: 'temporarily_unavailable' }, true);
+}
 export async function r1PublicPrivacyFloor(timing: R1PublicTiming): Promise<void> {
   const elapsed = timing.monotonicNow() - timing.startedAt;
   if (!Number.isFinite(elapsed) || elapsed < 0) throw new Error('r1_public_clock_invalid');

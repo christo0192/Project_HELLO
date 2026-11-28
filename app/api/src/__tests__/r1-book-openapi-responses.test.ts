@@ -52,6 +52,8 @@ import {
   r1PublicReconsentSchema,
 } from '../lib/r1/meet/public/schemas.js';
 import { mintR1MeetGridToken } from '../lib/r1/meet/public/tokens.js';
+import { R1_PUBLIC_SLOTS_CACHE_MS } from '../lib/r1/meet/public/slots-service.js';
+import { R1_PUBLIC_TEMPLATE_CACHE_MS } from '../lib/r1/meet/public/consent-template.js';
 import type { R1BookRouterDeps } from '../routes/r1-book.js';
 import { parseYamlDocument, validateSchema, type YMap, type YValue } from './support/openapi-schema.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
@@ -272,6 +274,7 @@ describe('the seven booking routes: real responses against openapi.yaml', () => 
     await hit(h, route, undefined, 400, 'invalid_request', MALFORMED);
     await limited(h, route, undefined);
     h.w.db.tables.interview_round_consent_templates.length = 0;
+    h.w.advance(R1_PUBLIC_TEMPLATE_CACHE_MS);
     await hit(h, route, undefined, 503, 'temporarily_unavailable');
     h.off();
     await hit(h, route, undefined, 503, 'booking_disabled');
@@ -284,13 +287,14 @@ describe('the seven booking routes: real responses against openapi.yaml', () => 
     const ok = await hit(h, route, undefined, 200);
     expect(ok.body.fully_booked).toBe(false);
     expect(ok.body.days.some((day: { slots: { available: boolean }[] }) => day.slots.some((slot) => slot.available))).toBe(true);
-    h.w.db.settings.admits = false;
+    // The router caches the grid for 5 s (S06-DRK-2): each change is seen once it has expired.
+    h.w.db.settings.admits = false; h.w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
     const full = await hit(h, route, undefined, 200);
     expect(full.body.fully_booked).toBe(true);
     h.w.db.settings.admits = true;
     await hit(h, route, undefined, 400, 'invalid_request', MALFORMED);
     await limited(h, route, undefined);
-    h.w.db.settings.paused = true;
+    h.w.db.settings.paused = true; h.w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
     await hit(h, route, undefined, 503, 'temporarily_unavailable');
     h.off();
     await hit(h, route, undefined, 503, 'booking_disabled');
@@ -324,6 +328,10 @@ describe('the seven booking routes: real responses against openapi.yaml', () => 
     await hit(stale, route, stale.w.bookBody(), 503, 'temporarily_unavailable');
     stale.off();
     await hit(stale, route, stale.w.bookBody(), 503, 'booking_disabled');
+    // A commit whose outcome cannot be established: the 504 the page reads as uncertain.
+    const lost = world();
+    lost.w.scriptRpc('r1_meet_create_round_from_public', { data: null, error: { code: '08006', message: 'lost reply' } });
+    await hit(lost, route, lost.w.bookBody(), 504, 'temporarily_unavailable');
     finish(route);
   });
 
@@ -351,8 +359,13 @@ describe('the seven booking routes: real responses against openapi.yaml', () => 
     const h = world();
     const b = await h.w.seedManaged();
     const move = (slot: string) => ({ token: b.token, slot_start: slot, grid_token: h.grid() });
-    // Its own slot is move_not_allowed before anything else happens.
-    await hit(h, route, move(b.input.startAt), 409, 'move_not_allowed');
+    // Its own slot is the replay of a committed move: 200 moved with that slot, nothing changed.
+    const own = await hit(h, route, move(b.input.startAt), 200);
+    expect(own.body).toEqual({ status: 'moved', start_at: b.input.startAt, end_at: b.input.endAt });
+    // No move left: move_not_allowed before anything else happens.
+    b.row.move_count = h.w.publicConfig.maxMoves;
+    await hit(h, route, move('2030-01-01T06:30:00.000Z'), 409, 'move_not_allowed');
+    b.row.move_count = 0;
     h.w.db.settings.admits = false;
     await hit(h, route, move('2030-01-01T06:30:00.000Z'), 409, 'slot_unavailable');
     h.w.db.settings.admits = true;
@@ -534,11 +547,13 @@ describe('the booking sources, the spec and the request schemas', () => {
   it('the slot instant: what the code accepts, the spec pattern accepts (zoned, real dates only)', () => {
     const pattern = new RegExp((((schemaOf('/api/r1/book').properties as YMap).slot_start as YMap).pattern) as string);
     const base = VALID['/api/r1/book'][1];
-    for (const slot of ['2030-01-01T06:00:00.000Z', '2030-01-01T11:30:00+05:30', '2030-01-01T06:00Z', '2030-01-01t06:00:00z']) {
+    for (const slot of ['2030-01-01T06:00:00.000Z', '2030-01-01T11:30:00+05:30', '2030-01-01T06:00:00Z', '2030-01-01t06:00:00z']) {
       expect(accepts(r1PublicBookSchema, { ...base, slot_start: slot }), slot).toBe(true);
       expect(pattern.test(slot), slot).toBe(true);
     }
-    for (const slot of ['2030-01-01T06:00:00', '2030-01-01 06:00:00Z', '2030-01-01T24:00:00Z', 'tomorrow']) {
+    // RFC 3339 (the spec's format: date-time) requires the seconds, so both refuse them missing (S06-T6-3).
+    expect(((schemaOf('/api/r1/book').properties as YMap).slot_start as YMap).format).toBe('date-time');
+    for (const slot of ['2030-01-01T06:00Z', '2030-01-01T11:30+05:30', '2030-01-01T06:00:00', '2030-01-01 06:00:00Z', '2030-01-01T24:00:00Z', 'tomorrow']) {
       expect(accepts(r1PublicBookSchema, { ...base, slot_start: slot }), slot).toBe(false);
       expect(pattern.test(slot), slot).toBe(false);
     }

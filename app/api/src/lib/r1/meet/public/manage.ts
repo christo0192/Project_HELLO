@@ -23,7 +23,8 @@ import { loadR1PublicSlotSnapshot } from './slots-service.js';
 import { buildR1PublicSlotGrid, findR1PublicSlot, r1PublicSlotWindow, R1_PUBLIC_EXPIRY_GRACE_SEC,
   type R1PublicSlotGridInput } from './slots.js';
 import { createR1MeetPublicStore, type R1MeetPublicStore, type R1PublicManageAnswer } from './store.js';
-import { r1MeetManageTokenDigest, r1MeetPublicKeysConfigured, r1MeetThrottleDigest, verifyR1MeetGridToken } from './tokens.js';
+import { r1MeetManageTokenDigest, r1MeetPublicKeysConfigured, r1MeetThrottleDigest, verifyR1MeetGridToken,
+  R1_MEET_MANAGE_IP_LIMIT } from './tokens.js';
 
 export const R1_PUBLIC_MANAGE_BUDGET_MS = 20000;
 /** Separate bounded allowance for repairing a booking whose bot Recall removed (or may have). */
@@ -53,7 +54,12 @@ function alert(deps: R1PublicManageDeps, type: string): void {
   try { deps.log.error({ error_category: 'r1_meet_public_setup_error', error_type: type }); } catch { /* closed metadata only */ }
 }
 
-/** One common digest bucket for read, move, cancel and re-consent, before any state read. */
+/**
+ * Two durable buckets for read, move, cancel and re-consent, before any state read: the client IP
+ * first and alone (`manage_ip`, 30 an hour; over it, nothing else is written or read, so random
+ * well-formed tokens from one source stop costing rows and reads: S06 fix round, S06-DRK-3), then
+ * the token digest's common bucket (10 an hour).
+ */
 async function command<T extends { token: string }>(deps: R1PublicManageDeps, request: R1PublicManageRequest,
   schema: z.ZodType<T>, run: (context: Context, body: T) => Promise<R1PublicHttpAnswer>): Promise<R1PublicHttpAnswer> {
   if (!deps.active()) return r1PublicError('booking_disabled');
@@ -63,6 +69,7 @@ async function command<T extends { token: string }>(deps: R1PublicManageDeps, re
   const digest = r1MeetManageTokenDigest(body.token, deps.source);
   const key = digest && r1MeetThrottleDigest('manage', digest, deps.source);
   if (!digest || !key) return r1PublicError('temporarily_unavailable');
+  const ipKey = typeof request.ip === 'string' ? r1MeetThrottleDigest('manage_ip', request.ip, deps.source) : null;
   let bound: ReturnType<typeof bindR1PublicDbDeadline> | undefined;
   try {
     bound = bindR1PublicDbDeadline(deps.db, { active: deps.active, monotonicNow: deps.monotonicNow,
@@ -81,9 +88,13 @@ async function command<T extends { token: string }>(deps: R1PublicManageDeps, re
       }
       return refuse(error);
     };
-    check();
-    const throttle = await store.throttleHit({ keys: [key], limits: [10], windowSec: 3600, nowIso: nowIso() });
-    if (throttle.status !== 'ok' || throttle.over.length) return r1PublicError('temporarily_unavailable');
+    const hit = async (bucket: string, limit: number): Promise<boolean> => {
+      check();
+      const answer = await store.throttleHit({ keys: [bucket], limits: [limit], windowSec: 3600, nowIso: nowIso() });
+      return answer.status === 'ok' && answer.over.length === 0;
+    };
+    if (ipKey !== null && !await hit(ipKey, R1_MEET_MANAGE_IP_LIMIT)) return r1PublicError('temporarily_unavailable');
+    if (!await hit(key, 10)) return r1PublicError('temporarily_unavailable');
     check();
     return await run({ db, store, digest, check, nowIso, refuse, map }, body);
   } catch { return r1PublicError('temporarily_unavailable'); }
@@ -183,7 +194,11 @@ export function moveR1PublicBooking(deps: R1PublicManageDeps, request: R1PublicM
     const row = await readManaged(deps, c);
     if (row.status === 'not_found') return c.refuse('not_found');
     if (row.status !== 'ok') { alert(deps, 'manage_rpc_invalid'); return r1PublicError('temporarily_unavailable'); }
-    if (!row.can_move || Date.parse(body.slot_start) === Date.parse(row.start_at)) return r1PublicError('move_not_allowed');
+    // The slot the booking already holds: the replay of a move that committed (a retry after a lost
+    // reply or a 503), answered before can_move because that move may have used the last one. The
+    // picker never offers the booking's own time, so only a retry posts it (S06 fix round, S06-WEB-2).
+    if (Date.parse(body.slot_start) === Date.parse(row.start_at)) return r1PublicMoved({ start_at: row.start_at, end_at: row.end_at });
+    if (!row.can_move) return r1PublicError('move_not_allowed');
     const { input } = await loadR1PublicSlotSnapshot({ store: c.store, config: deps.config, now: deps.now, check: c.check });
     const grid = buildR1PublicSlotGrid(withoutOwnSlot(input, row));
     const slot = findR1PublicSlot(grid, body.slot_start);

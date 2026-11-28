@@ -35,7 +35,9 @@ import {
 } from '../routes/r1-book.js';
 import { r1PublicError } from '../lib/r1/meet/public/http.js';
 import { mintR1MeetGridToken, r1MeetThrottleDigest, verifyR1MeetGridToken } from '../lib/r1/meet/public/tokens.js';
-import { R1_MEET_GRID_PATTERN } from '../lib/r1/meet/public/tokens.js';
+import { R1_MEET_GRID_PATTERN, R1_MEET_READ_IP_LIMIT } from '../lib/r1/meet/public/tokens.js';
+import { R1_PUBLIC_SLOTS_CACHE_MS } from '../lib/r1/meet/public/slots-service.js';
+import { R1_PUBLIC_TEMPLATE_CACHE_MS } from '../lib/r1/meet/public/consent-template.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { fixtureId } from './support/r1-meet-harness.js';
 
@@ -333,11 +335,84 @@ describe('GET consent-template and GET slots', () => {
     h.w.db.settings.admits = false;
     const full = await request(app).get('/api/r1/book/slots');
     expect(full.status).toBe(200); expect(full.body.fully_booked).toBe(true);
-    h.w.db.settings.admits = true; h.w.db.settings.enabled = false;
+    // Each change is seen once the cached grid has expired (failures are never cached).
+    h.w.db.settings.admits = true; h.w.db.settings.enabled = false; h.w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
     expect((await request(app).get('/api/r1/book/slots')).body).toEqual(unavailable);
     h.w.db.settings.enabled = true; h.w.db.settings.paused = true;
     const paused = await request(app).get('/api/r1/book/slots');
     expect(paused.status).toBe(503); expect(paused.body).toEqual(unavailable); expect(paused.headers['retry-after']).toBe('60');
+  });
+
+  it('S06-DRK-2: a burst of grid GETs costs one read-bucket hit and one capacity read; a fresh token each time', async () => {
+    const h = world(); const app = mount(h.deps);
+    const tokens = new Set<string>();
+    for (let i = 0; i < 25; i++) {
+      const response = await request(app).get('/api/r1/book/slots');
+      expect(response.status).toBe(200); expect(response.headers['cache-control']).toBe('no-store');
+      tokens.add(response.body.grid_token); h.w.advance(150);
+    }
+    expect(tokens.size).toBe(25);
+    expect(h.w.db.calls.map((c) => c.name)).toEqual([THROTTLE, 'r1_meet_public_capacity']);
+    expect(h.w.db.calls[0]!.args).toMatchObject({ p_keys: [r1MeetThrottleDigest('read_ip', '127.0.0.1', h.w.source)], p_limits: [R1_MEET_READ_IP_LIMIT] });
+    // Expired: the next request reads again (and spends the bucket again).
+    h.w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
+    await request(app).get('/api/r1/book/slots');
+    expect(h.w.db.calls.map((c) => c.name)).toEqual([THROTTLE, 'r1_meet_public_capacity', THROTTLE, 'r1_meet_public_capacity']);
+  });
+
+  it('S06-DRK-2: the notice is cached for 30 s, one load for a burst, and the cache is per router', async () => {
+    const h = world(); const app = mount(h.deps);
+    const answers = await Promise.all(Array.from({ length: 5 }, () => request(app).get('/api/r1/book/consent-template')));
+    for (const answer of answers) expect(answer.body.version).toBe(h.w.template.version);
+    const reads = () => h.w.db.calls.filter((c) => c.name === 'interview_round_consent_templates').length;
+    const first = reads(); expect(first).toBe(2);
+    // Only misses spend the read bucket (concurrent misses each spend it, then share one load).
+    const spent = h.w.db.calls.filter((c) => c.name === THROTTLE).length;
+    expect(spent).toBeGreaterThanOrEqual(1); expect(spent).toBeLessThanOrEqual(5);
+    h.w.advance(R1_PUBLIC_TEMPLATE_CACHE_MS - 1);
+    await request(app).get('/api/r1/book/consent-template'); expect(reads()).toBe(first);
+    h.w.advance(1);
+    await request(app).get('/api/r1/book/consent-template'); expect(reads()).toBe(first + 2);
+    // Another router instance has its own cache.
+    await request(mount(h.deps)).get('/api/r1/book/consent-template'); expect(reads()).toBe(first + 4);
+  });
+
+  it('S06-DRK-2: over the per-IP read bucket a cache miss is 503 and reads nothing; a hit still answers', async () => {
+    const h = world();
+    let ip = '192.0.2.10';
+    const app = mount(h.deps, { before: (req, _res, next) => { Object.defineProperty(req, 'ip', { value: ip }); next(); } });
+    for (let i = 0; i < R1_MEET_READ_IP_LIMIT; i++) {
+      expect((await request(app).get('/api/r1/book/slots')).status).toBe(200);
+      h.w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
+    }
+    const capacity = () => h.w.db.calls.filter((c) => c.name === 'r1_meet_public_capacity').length;
+    expect(capacity()).toBe(R1_MEET_READ_IP_LIMIT);
+    const over = await request(app).get('/api/r1/book/slots');
+    expect(over.status).toBe(503); expect(over.body).toEqual(unavailable); expect(over.headers['retry-after']).toBe('60');
+    expect(capacity()).toBe(R1_MEET_READ_IP_LIMIT);
+    // The notice shares the bucket.
+    expect((await request(app).get('/api/r1/book/consent-template')).body).toEqual(unavailable);
+    // Another client's miss refreshes the grid; the over-limit client is then served from the cache.
+    ip = '192.0.2.20';
+    expect((await request(app).get('/api/r1/book/slots')).status).toBe(200);
+    ip = '192.0.2.10';
+    const throttles = h.w.db.calls.filter((c) => c.name === THROTTLE).length;
+    expect((await request(app).get('/api/r1/book/slots')).status).toBe(200);
+    expect(h.w.db.calls.filter((c) => c.name === THROTTLE)).toHaveLength(throttles);
+    expect(capacity()).toBe(R1_MEET_READ_IP_LIMIT + 1);
+  });
+
+  it('S06-DRK-2: a booking this router answers clears the cached grid, so the next GET is fresh', async () => {
+    const h = world(); const app = mount(h.deps);
+    const before = await request(app).get('/api/r1/book/slots');
+    const free = (body: any) => body.days.flatMap((d: any) => d.slots).find((slot: any) => slot.start_at === '2030-01-01T06:00:00.000Z')?.available;
+    expect(free(before.body)).toBe(true);
+    // Fill the slot (seats 2, one booked by the POST, one by someone else elsewhere).
+    h.w.db.seedPublicBooking({ id: fixtureId(), round_id: fixtureId(), candidate_id: h.w.db.seedCandidate({ id: fixtureId() }).id,
+      start_at: '2030-01-01T06:00:00.000Z', end_at: '2030-01-01T06:45:00.000Z' });
+    expect(free((await request(app).get('/api/r1/book/slots')).body)).toBe(true);
+    expect((await request(app).post(BOOK).send(h.w.bookBody())).status).toBe(201);
+    expect(free((await request(app).get('/api/r1/book/slots')).body)).toBe(false);
   });
 
   it('a missing HMAC key answers 503 before the database; a driver error drops its text', async () => {

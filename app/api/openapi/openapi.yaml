@@ -1343,7 +1343,7 @@ paths:
       tags: [r1]
       operationId: r1BookConsentTemplate
       summary: 'The consent notice of Lexy''s public R1 booking form (M035, dark; public by exact path)'
-      description: 'One shared link for every candidate, so the request carries nothing: no token, no query (never read) and no body (a body is never read; one that is not well-formed JSON, or is larger than 4 KB, is 400 invalid_request). DARK behind R1_MEET_PUBLIC_BOOKING_ENABLED on top of R1_ENABLED and R1_MEET_ENABLED: while any is off, or the public configuration is invalid, the answer is 503 booking_disabled before any limiter, authentication, body parser or read. On, it answers the newest active en-IN notice of interview_round_consent_templates, only when no other locale holds a newer active version (admission accepts the maximum version across locales) and the notice has 1 to 8 distinct required keys. consent_items carries the existing wording of each required agreement, in the order of required_consents, and is omitted when any required key has none. The template id never leaves the server. No usable notice, or a read failure, is 503 temporarily_unavailable. Every answer, errors included, is Cache-Control: no-store.'
+      description: 'One shared link for every candidate, so the request carries nothing: no token, no query (never read) and no body (a body is never read; one that is not well-formed JSON, or is larger than 4 KB, is 400 invalid_request). DARK behind R1_MEET_PUBLIC_BOOKING_ENABLED on top of R1_ENABLED and R1_MEET_ENABLED: while any is off, or the public configuration is invalid, the answer is 503 booking_disabled before any limiter, authentication, body parser or read. On, it answers the newest active en-IN notice of interview_round_consent_templates, only when no other locale holds a newer active version (admission accepts the maximum version across locales) and the notice has 1 to 8 distinct required keys. consent_items carries the existing wording of each required agreement, in the order of required_consents, and is omitted when any required key has none. The template id never leaves the server. No usable notice, or a read failure, is 503 temporarily_unavailable. The API serves one usable notice from an in-process cache for up to 30 s (the booking and re-consent commands always read the newest notice themselves, and a consent_stale answer clears the cache); only a request the cache cannot answer reads the database, and it first spends a durable per-IP read bucket shared with GET /api/r1/book/slots (120 an hour; over it, 503 temporarily_unavailable). Every answer, errors included, is Cache-Control: no-store.'
       security: []
       responses:
         '200':
@@ -1394,7 +1394,7 @@ paths:
                         label:
                           type: string
         '400':
-          description: 'invalid_request: the request carried a body that is not well-formed JSON, or is larger than 4 KB (the booking-local parser). Nothing is read or reflected.'
+          description: 'invalid_request: the request carried a body that is not well-formed JSON, is larger than 4 KB, or has an unsupported charset or content encoding (the booking-local parser). Nothing is read or reflected.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1443,7 +1443,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. temporarily_unavailable: no usable en-IN notice (none, or another locale holds a newer active version), or the database failed; always with Retry-After: 60.'
+          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. A switch-off while the read is running also answers booking_disabled. temporarily_unavailable: no usable en-IN notice (none, or another locale holds a newer active version), the per-IP read bucket is full, or the database failed; always with Retry-After: 60.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1470,7 +1470,7 @@ paths:
       tags: [r1]
       operationId: r1BookSlots
       summary: 'Lexy''s bookable R1 slots in IST and a fresh grid token (M035, dark; public by exact path)'
-      description: 'The grid from now to the horizon (R1_MEET_PUBLIC_HORIZON_DAYS, 7 by default): IST starts from R1_MEET_PUBLIC_HOURS_IST (09:00-20:30 by default) every R1_MEET_PUBLIC_SLOT_STEP_MINUTES on R1_MEET_PUBLIC_DAYS, slot_minutes long, at least R1_MEET_PUBLIC_MIN_NOTICE_MINUTES ahead. Built from the capacity RPC (r1_meet_public_capacity) with the same slot rules the booking and move commands use: available is false for a full, closed, short-notice or day-capped slot, and when the month admits no more bookings every slot is unavailable and fully_booked is true (still 200). It never carries a seat count, a reason, a day count, a limit or any id. grid_token is g1.<issued_at, epoch ms, 13 digits>.<43-character base64url HMAC-SHA256, domain hello:r1:meet-grid:v1>, fresh on every call; the booking and move commands accept it from 3 s to 30 min after generated_at. R1 disabled or paused (r1_settings), a missing HMAC key or a database failure is 503 temporarily_unavailable. The dark gate and the no-input rule are those of GET /api/r1/book/consent-template. Every answer is Cache-Control: no-store.'
+      description: 'The grid from now to the horizon (R1_MEET_PUBLIC_HORIZON_DAYS, 7 by default): IST starts from R1_MEET_PUBLIC_HOURS_IST (09:00-20:30 by default) every R1_MEET_PUBLIC_SLOT_STEP_MINUTES on R1_MEET_PUBLIC_DAYS, slot_minutes long, at least R1_MEET_PUBLIC_MIN_NOTICE_MINUTES ahead. Built from the capacity RPC (r1_meet_public_capacity) with the same slot rules the booking and move commands use: available is false for a full, closed, short-notice or day-capped slot, and when the month admits no more bookings every slot is unavailable and fully_booked is true (still 200). It never carries a seat count, a reason, a day count, a limit or any id. grid_token is g1.<issued_at, epoch ms, 13 digits>.<43-character base64url HMAC-SHA256, domain hello:r1:meet-grid:v1>, fresh on every call; the booking and move commands accept it from 3 s to 30 min after its own issue time. The API serves one grid from an in-process cache for up to 5 s (generated_at is when that grid was built, so it can be up to 5 s before the token''s issue time; a booking, move or cancel answered by the same process clears it, and the commands always check a fresh snapshot, so a cached grid can only show a taken slot as free briefly: the POST then answers 409 slot_unavailable); only a request the cache cannot answer reads the database, and it first spends a durable per-IP read bucket shared with GET /api/r1/book/consent-template (120 an hour; over it, 503 temporarily_unavailable). R1 disabled or paused (r1_settings), a missing HMAC key or a database failure is 503 temporarily_unavailable. The dark gate and the no-input rule are those of GET /api/r1/book/consent-template. Every answer is Cache-Control: no-store.'
       security: []
       responses:
         '200':
@@ -1531,7 +1531,7 @@ paths:
                               available:
                                 type: boolean
         '400':
-          description: 'invalid_request: the request carried a body that is not well-formed JSON, or is larger than 4 KB (the booking-local parser). Nothing is read or reflected.'
+          description: 'invalid_request: the request carried a body that is not well-formed JSON, is larger than 4 KB, or has an unsupported charset or content encoding (the booking-local parser). Nothing is read or reflected.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1580,7 +1580,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. temporarily_unavailable: R1 disabled or paused in r1_settings, the HMAC key (WORKER_CONTEXT_SECRET) missing or short, or the database failed; always with Retry-After: 60.'
+          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. A switch-off while the read is running also answers booking_disabled. temporarily_unavailable: R1 disabled or paused in r1_settings, the HMAC key (WORKER_CONTEXT_SECRET) missing or short, the per-IP read bucket is full, or the database failed; always with Retry-After: 60.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1607,7 +1607,7 @@ paths:
       tags: [r1]
       operationId: r1Book
       summary: 'Register and book one R1 interview with Lexy over Google Meet (M035, dark; public by exact path)'
-      description: 'The form of the one public link. Only people already in Ashby can book: an open (Active) application on an enabled mapped job and no completed R1 of any channel. ORDER (the first answer wins): 1. the dark gate (503 booking_disabled, nothing read); 2. the strict body (400); 3. grid_token: malformed, a wrong MAC or a future issue time is 400, older than 30 min is 409 slot_unavailable; 4. a non-empty website (the honeypot) or a grid_token younger than 3 s is the uniform 404 not_found, nothing written; 5. durable lookup throttles per hour (client IP 20, best effort behind shared egress; email 5; phone 5; all lookups 300), each over-limit is 503 temporarily_unavailable; 6. REPLAY: a booking already made with this request_id answers its original 201 at once, whatever the grid, the notice or the typed details say now; 7. the slot BEFORE any identity read: slot_start must be an available start_at of the current grid, else 409 slot_unavailable; 8. consent: template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400); 9. matching: the typed email and phone find the person locally, or by email in Ashby (candidate.search), and an Ashby-only person is imported on the spot (exactly one Active application on an enabled mapping; never a resume, never a phone screening); 10. a fresh Ashby application.info and candidate.info: Active, the R1-stage rule when enabled, not doNotContact, no fraud flag, an on-file email; 11. the person-wide R1 check and the booking precheck; 12. a cap of 40 bookings an hour across everyone (503); 13. Lexy''s Google Calendar event with an OPEN Meet (no attendees, no invitation sent; the event organizer must be Lexy and the space must read back OPEN with entry point ALL, else 503 and the event is deleted); 14. the commit, which writes the round, the candidate_web consent (minimised IP prefix and user agent), the booking and its invite, bot and Ashby tag jobs in one transaction. A refused commit deletes the event (sendUpdates none). Every refusal of 9 to 11 (no match, conflicting or ambiguous, unmapped, terminal, not Active, DSAR hold, blocked, completed R1, phone screening active, doNotContact, fraud, no on-file email) is the SAME 404 not_found, and every not_found and already_booked is held to at least 2000 ms from the request start (a minimum, not constant time: a slow vendor answer can take longer). The typed name is checked and discarded; the typed email and phone are used only for matching, held in memory, never stored, logged or returned. The invitation, with the manage link, goes later from Lexy''s calendar to the email on file in Ashby, never the typed one. A booking holds about 20 s of work; started vendor calls and cleanup are bounded and can run past it. When a commit''s outcome cannot be established the answer is 503 temporarily_unavailable: retrying with the SAME request_id replays a committed booking. No answer carries an id, the on-file email, the Meet or manage link, a typed value or a capacity.'
+      description: 'The form of the one public link. Only people already in Ashby can book: an open (Active) application on an enabled mapped job and no completed R1 of any channel. ORDER (the first answer wins): 1. the dark gate (503 booking_disabled, nothing read); 2. the strict body (400); 3. grid_token: malformed is 400; a well-formed token this server cannot verify (a wrong MAC, as after a key rotation, or an issue time ahead of its clock) or one older than 30 min is 409 slot_unavailable (load the grid again); 4. a non-empty website (the honeypot) or a grid_token younger than 3 s is the uniform 404 not_found, nothing written; 5. durable lookup throttles per hour (client IP 20, best effort behind shared egress; email 5; phone 5; all lookups 300), each over-limit is 503 temporarily_unavailable; the client IP is spent first and alone, so a request over its IP limit spends no other bucket; 6. REPLAY: a booking already made with this request_id answers its original 201 at once, whatever the grid, the notice or the typed details say now; 7. the slot BEFORE any identity read: slot_start must be an available start_at of the current grid, else 409 slot_unavailable (unless the replay, read again, now finds a booking with this request_id: a same-request_id retry racing its own first attempt answers that 201, as does such a race reaching the precheck or the commit as already_booked or slot_unavailable); 8. consent: template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400); 9. matching: the typed email and phone find the person locally, or by email in Ashby (candidate.search), and an Ashby-only person is imported on the spot (exactly one Active application on an enabled mapping; never a resume, never a phone screening); 10. a fresh Ashby application.info and candidate.info: Active, the R1-stage rule when enabled, not doNotContact, no fraud flag, an on-file email; 11. the person-wide R1 check and the booking precheck; 12. a cap of 40 bookings an hour across everyone (503); 13. Lexy''s Google Calendar event with an OPEN Meet (no attendees, no invitation sent; the event organizer must be Lexy and the space must read back OPEN with entry point ALL, else 503 and the event is deleted); 14. the commit, which writes the round, the candidate_web consent (minimised IP prefix and user agent), the booking and its invite, bot and Ashby tag jobs in one transaction. A refused commit deletes the event (sendUpdates none). Every refusal of 9 to 11 (no match, conflicting or ambiguous, unmapped, terminal, not Active, DSAR hold, blocked, completed R1, phone screening active, doNotContact, fraud, no on-file email) is the SAME 404 not_found, and every not_found and already_booked is held to at least 2000 ms from the request start (a minimum, not constant time: a slow vendor answer can take longer). The typed name is checked and discarded; the typed email and phone are used only for matching, held in memory, never stored, logged or returned. The invitation, with the manage link, goes later from Lexy''s calendar to the email on file in Ashby, never the typed one. A booking holds about 20 s of work; started vendor calls and cleanup are bounded and can run past it. When a commit''s outcome cannot be established the answer is 504 temporarily_unavailable (an uncertain outcome): retrying with the SAME request_id replays a committed booking. No answer carries an id, the on-file email, the Meet or manage link, a typed value or a capacity.'
       security: []
       requestBody:
         required: true
@@ -1642,8 +1642,8 @@ paths:
                   type: string
                   format: date-time
                   maxLength: 64
-                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
-                  description: An ISO 8601 instant with its zone on a real calendar date; one start_at of GET /api/r1/book/slots.
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
+                  description: An RFC 3339 instant (seconds required) with its zone on a real calendar date; one start_at of GET /api/r1/book/slots.
                 grid_token:
                   type: string
                   pattern: '^g1\.[0-9]{13}\.[A-Za-z0-9_-]{43}$'
@@ -1698,7 +1698,7 @@ paths:
                     type: string
                     format: date-time
         '400':
-          description: 'invalid_request: the body is not exactly the documented object (malformed or non-JSON, an array, larger than 4 KB, an unknown key at any depth, a bound or a type broken), the grid_token is malformed, carries a wrong MAC or a future time, or the consent does not grant every required key or in_india is not true. Never an issue path or a reflected value.'
+          description: 'invalid_request: the body is not exactly the documented object (malformed or non-JSON, an array, larger than 4 KB, an unknown key at any depth, a bound or a type broken), an unsupported charset or content encoding, the grid_token is malformed, or the consent does not grant every required key or in_india is not true. Never an issue path or a reflected value.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1734,7 +1734,7 @@ paths:
                     type: string
                     enum: [not_found]
         '409':
-          description: 'already_booked: this person already holds a live booking (a new request_id while booked); exactly {error}, no time and no detail, held to at least 2000 ms like not_found. slot_unavailable: the slot is not an available start of the current grid (taken, full, past its notice, beyond the horizon, the day or month full), or the grid_token is older than 30 min; load the grid again. consent_stale: the notice changed; template_version names the current one.'
+          description: 'already_booked: this person already holds a live booking (a new request_id while booked); exactly {error}, no time and no detail, held to at least 2000 ms like not_found. slot_unavailable: the slot is not an available start of the current grid (taken, full, past its notice, beyond the horizon, the day or month full), or the grid_token is older than 30 min or cannot be verified by this server (a wrong MAC or a future issue time); load the grid again. consent_stale: the notice changed; template_version names the current one.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1788,7 +1788,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. A switch-off while the request is already running answers temporarily_unavailable and starts no further Google call or commit. temporarily_unavailable (always with Retry-After: 60): a throttle is full (the lookup buckets or the 40-an-hour booking cap), R1 disabled or paused, no usable notice, Ashby unreachable, Google or the OPEN Meet check failed (the event is deleted), the database failed, the request ran out of its budget, or a commit whose outcome cannot be established (retry with the same request_id).'
+          description: 'booking_disabled: the public booking link is off (R1, Meet or R1_MEET_PUBLIC_BOOKING_ENABLED off, or the public configuration invalid), answered first with nothing read and no Retry-After. A switch-off while the request is already running answers temporarily_unavailable and starts no further Google call or commit. temporarily_unavailable (always with Retry-After: 60): the HMAC key (WORKER_CONTEXT_SECRET) missing or short (answered before the grid_token check), a throttle is full (the lookup buckets or the 40-an-hour booking cap), R1 disabled or paused, no usable notice, Ashby unreachable, Google or the OPEN Meet check failed (the event is deleted), the database failed, or the request ran out of its budget before its commit. Nothing was booked by this request.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1810,12 +1810,35 @@ paths:
                   error:
                     type: string
                     enum: [booking_disabled, temporarily_unavailable]
+        '504':
+          description: 'temporarily_unavailable (always with Retry-After: 60): the commit was sent but its outcome could not be established (a lost reply, or the budget ran out after it), so the booking may exist. Retry with the SAME request_id: a booking that landed answers its 201 replay, and one that did not is tried again.'
+          headers:
+            Cache-Control:
+              description: Always no-store.
+              schema:
+                type: string
+                enum: [no-store]
+            Retry-After:
+              description: Always 60.
+              schema:
+                type: integer
+                enum: [60]
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    enum: [temporarily_unavailable]
   /api/r1/book/manage:
     post:
       tags: [r1]
       operationId: r1BookManage
       summary: 'What the manage link of a public booking may see (M035, dark; public by exact path)'
-      description: 'The manage token is the 43-character fragment of the manage link in Lexy''s invitation (#m=<token>), sent in the body, never a URL. It is matched only by its HMAC digest (domain hello:r1:meet-manage:v1): a token that is unknown, expired (the slot ended), rotated by a later invitation or move, or whose booking is cancelled, ended or not a public booking is the same 404 not_found, held to at least 2000 ms from the request start. The four manage routes share one durable bucket per token, 10 calls an hour, spent before the booking is read (over it: 503 temporarily_unavailable). state is booked while the bot is not in the call yet and in_progress from the bot joining on; can_cancel is true only before the bot joins and before the cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES, 30 by default, before the start), and can_move also needs a move left (R1_MEET_PUBLIC_MAX_MOVES); moves_left is never negative; consent_current is false once a newer notice applies. Exactly these seven fields: never an id, the email, the Meet link or the token. The dark gate is that of POST /api/r1/book.'
+      description: 'The manage token is the 43-character fragment of the manage link in Lexy''s invitation (#m=<token>), sent in the body, never a URL. It is matched only by its HMAC digest (domain hello:r1:meet-manage:v1): a token that is unknown, expired (the slot ended), rotated by a later invitation or move, or whose booking is cancelled, ended or not a public booking is the same 404 not_found, held to at least 2000 ms from the request start. The four manage routes share two durable buckets, spent in this order before the booking is read: one per client IP, 30 calls an hour (over it nothing else is spent or read), then one per token, 10 calls an hour (over either: 503 temporarily_unavailable). state is booked while the bot is not in the call yet and in_progress from the bot joining on; can_cancel is true only before the bot joins and before the cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES, 30 by default, before the start), and can_move also needs a move left (R1_MEET_PUBLIC_MAX_MOVES); moves_left is never negative; consent_current is false once a newer notice applies. Exactly these seven fields: never an id, the email, the Meet link or the token. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true
@@ -1932,7 +1955,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After (the manage link stops with it; HR can still cancel or move from the staff pages). temporarily_unavailable (always with Retry-After: 60): the token''s hourly bucket is full, the HMAC key is missing, or the database failed.'
+          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After (the manage link stops with it; HR can still cancel or move from the staff pages). temporarily_unavailable (always with Retry-After: 60): the client IP''s or the token''s hourly bucket is full, the HMAC key is missing, or the database failed.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1959,7 +1982,7 @@ paths:
       tags: [r1]
       operationId: r1BookMove
       summary: 'Move a public booking to another slot from its manage link (M035, dark; public by exact path)'
-      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same 10-an-hour bucket and the same floored 404). A booking that may not move (can_move false: past the cutoff, no moves left), or the slot it already holds, is 409 move_not_allowed before anything else happens. The new slot must be an available start_at of a grid_token 3 s to 30 min old, counted without the booking''s own place (else 409 slot_unavailable; an older token is slot_unavailable too). A bot already scheduled for the old time is released first, only while Recall has not dispatched it (a dispatched bot is 409 move_not_allowed: an interview about to start is never interrupted); a move refused after that leaves the booking at its old time and a new bot is queued for it. The move keeps the same Meet; Lexy''s calendar then updates the invitation and issues a new manage link, so this token stops working. The dark gate is that of POST /api/r1/book.'
+      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same buckets and the same floored 404). The slot the booking already holds answers 200 moved with that slot and changes nothing: it is the replay of a move that committed (a retry after a lost reply), and the page never offers the current time otherwise. A booking that may not move (can_move false: past the cutoff, no moves left) is then 409 move_not_allowed before anything else happens. The new slot must be an available start_at of a grid_token 3 s to 30 min old, counted without the booking''s own place (else 409 slot_unavailable; an older token is slot_unavailable too). A bot already scheduled for the old time is released first, only while Recall has not dispatched it (a dispatched bot is 409 move_not_allowed: an interview about to start is never interrupted); a move refused after that leaves the booking at its old time and a new bot is queued for it. The move keeps the same Meet; Lexy''s calendar then updates the invitation and issues a new manage link, so this token stops working. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true
@@ -1977,8 +2000,8 @@ paths:
                   type: string
                   format: date-time
                   maxLength: 64
-                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
-                  description: An ISO 8601 instant with its zone on a real calendar date; one start_at of GET /api/r1/book/slots.
+                  pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?([Zz]|[+-][0-9]{2}:[0-9]{2})$'
+                  description: An RFC 3339 instant (seconds required) with its zone on a real calendar date; one start_at of GET /api/r1/book/slots.
                 grid_token:
                   type: string
                   pattern: '^g1\.[0-9]{13}\.[A-Za-z0-9_-]{43}$'
@@ -2008,7 +2031,7 @@ paths:
                     type: string
                     format: date-time
         '400':
-          description: 'invalid_request: the body is not exactly {token, slot_start, grid_token} in their shapes (or is not JSON, or is larger than 4 KB), or the grid_token carries a wrong MAC or a future time. Never a reflected value.'
+          description: 'invalid_request: the body is not exactly {token, slot_start, grid_token} in their shapes (or is not JSON, or is larger than 4 KB). Never a reflected value.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2044,7 +2067,7 @@ paths:
                     type: string
                     enum: [not_found]
         '409':
-          description: 'slot_unavailable: the new slot is not available (full, closed, past its notice, beyond the horizon, the day full) or the grid_token is older than 30 min. move_not_allowed: past the cutoff, no moves left, the same slot, a dispatched bot, no bot generation left to replace it, or the booking changed under the move (version, bot or round).'
+          description: 'slot_unavailable: the new slot is not available (full, closed, past its notice, beyond the horizon, the day full) or the grid_token is older than 30 min or cannot be verified by this server (a wrong MAC or a future issue time). move_not_allowed: past the cutoff, no moves left, a dispatched bot, no bot generation left to replace it, or the booking changed under the move (version, bot or round).'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2093,7 +2116,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After. temporarily_unavailable (always with Retry-After: 60): the token''s hourly bucket is full, the HMAC key is missing, R1 disabled or paused, Recall unreachable, the database failed, the request ran out of its budget, or an outcome that cannot be established (manage again to see the time held).'
+          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After. temporarily_unavailable (always with Retry-After: 60): the client IP''s or the token''s hourly bucket is full, the HMAC key is missing, R1 disabled or paused, Recall unreachable, the database failed, the request ran out of its budget, or an outcome that cannot be established (manage again to see the time held).'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2120,7 +2143,7 @@ paths:
       tags: [r1]
       operationId: r1BookCancel
       summary: 'Cancel a public booking from its manage link, optionally withdrawing consent (M035, dark; public by exact path)'
-      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same 10-an-hour bucket and the same floored 404); the cancel itself is one transaction, so a booking cancelled already answers 200 cancelled again. withdraw_consent true also withdraws the R1 consent and erases any recording. The bot, the calendar event and the Ashby booked tag are then released by their jobs. After the cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES before the start) or once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
+      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same buckets and the same floored 404); the cancel itself is one transaction, so a booking cancelled already answers 200 cancelled again. withdraw_consent true also withdraws the R1 consent and erases any recording. The bot, the calendar event and the Ashby booked tag are then released by their jobs. After the cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES before the start) or once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true
@@ -2241,7 +2264,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After (HR can still cancel from the staff pages). temporarily_unavailable (always with Retry-After: 60): the token''s hourly bucket is full, the HMAC key is missing, or the database failed.'
+          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After (HR can still cancel from the staff pages). temporarily_unavailable (always with Retry-After: 60): the client IP''s or the token''s hourly bucket is full, the HMAC key is missing, or the database failed.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2268,7 +2291,7 @@ paths:
       tags: [r1]
       operationId: r1BookConsent
       summary: 'Consent again to the current R1 notice from the manage link (M035, dark; public by exact path)'
-      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same 10-an-hour bucket and the same floored 404). Meant for a booking whose consent_current is false; it supersedes the live consent. template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400). Records a candidate_web consent with the minimised IP prefix and the user agent, never an HR attestation; the manage token stays valid. Once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
+      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same buckets and the same floored 404). Meant for a booking whose consent_current is false; it supersedes the live consent. template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400). Records a candidate_web consent with the minimised IP prefix and the user agent, never an HR attestation; the manage token stays valid. Once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true
@@ -2411,7 +2434,7 @@ paths:
                       retry_after_seconds:
                         type: integer
         '503':
-          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After. temporarily_unavailable (always with Retry-After: 60): the token''s hourly bucket is full, the HMAC key is missing, no usable notice, or the database failed.'
+          description: 'booking_disabled: the public booking link is off, answered first with nothing read and no Retry-After. temporarily_unavailable (always with Retry-After: 60): the client IP''s or the token''s hourly bucket is full, the HMAC key is missing, no usable notice, or the database failed.'
           headers:
             Cache-Control:
               description: Always no-store.

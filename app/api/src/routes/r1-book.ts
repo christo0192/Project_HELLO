@@ -36,6 +36,13 @@
  * closed `503 temporarily_unavailable` (Retry-After 60) and logs one closed setup_error line, never
  * the request, the body or the error object.
  *
+ * GET COST (S06 fix round, S06-DRK-2). Each router instance keeps two small in-process caches: the
+ * grid for 5 s and the usable notice for 30 s (neither holds personal data). A cached answer reads
+ * and writes nothing; only a miss spends the caller's durable `read_ip` bucket (120 an hour) and
+ * reads the database, with one read in flight per key. A booking, move or cancel that answers
+ * success forgets the grid, and any consent_stale answer forgets the notice, so this process never
+ * shows its own change late. Answers stay `Cache-Control: no-store`.
+ *
  * CLIENT IP (D-S06-5). `getClientIp(req)`, unchanged: Express's trusted-proxy resolution under the
  * existing TRUSTED_PROXY, never a raw forwarded header. Behind Fly and the Vercel rewrite it can be a
  * shared egress address, so the per-IP throttle bucket is best effort; the email, phone and global
@@ -58,7 +65,7 @@ import { r1MeetAshbyClientLogger } from '../lib/r1/meet/feedback-ashby.js';
 import { R1_MEET_QUEUE, type R1MeetJobSpec } from '../lib/r1/meet/jobs.js';
 import { createR1MeetLog, r1MeetRecallClientLogger, type R1MeetLog, type R1MeetReleasePort } from '../lib/r1/meet/recall-actions.js';
 import { bookR1PublicInterview, R1_PUBLIC_BOOK_BUDGET_MS, type R1PublicBookDeps } from '../lib/r1/meet/public/book.js';
-import { loadR1PublicUsableTemplate, r1PublicConsentTemplate } from '../lib/r1/meet/public/consent-template.js';
+import { createR1PublicTemplateCache, getR1PublicConsentTemplate } from '../lib/r1/meet/public/consent-template.js';
 import { r1PublicError, sendR1PublicAnswer, type R1PublicHttpAnswer } from '../lib/r1/meet/public/http.js';
 import {
   cancelR1PublicBooking,
@@ -69,7 +76,7 @@ import {
   type R1PublicManageRequest,
 } from '../lib/r1/meet/public/manage.js';
 import { bindR1PublicDbDeadline } from '../lib/r1/meet/public/match-facts-store.js';
-import { getR1PublicSlots } from '../lib/r1/meet/public/slots-service.js';
+import { createR1PublicSlotsCache, getR1PublicSlots } from '../lib/r1/meet/public/slots-service.js';
 import { createR1MeetPublicStore } from '../lib/r1/meet/public/store.js';
 import { supabase } from '../lib/supabase.js';
 
@@ -285,6 +292,14 @@ type Handler = (req: Request, startedAt: number, config: R1PublicOnConfig) => Pr
 export function createR1BookRouter(deps: R1BookRouterDeps = {}): Router {
   const ports = resolvePorts(deps);
   const router = Router({ caseSensitive: true, strict: true });
+  const slotsCache = createR1PublicSlotsCache();
+  const templateCache = createR1PublicTemplateCache();
+  /** A commit this process answered changes the grid; a stale notice means a newer one exists. */
+  function forget(answer: R1PublicHttpAnswer, changesGrid: boolean): R1PublicHttpAnswer {
+    if (changesGrid && answer.status >= 200 && answer.status < 300) slotsCache.clear();
+    if (answer.body.error === 'consent_stale') templateCache.clear();
+    return answer;
+  }
 
   function route(method: 'GET' | 'POST', handle: Handler) {
     return (req: Request, res: Response, next: NextFunction): void => {
@@ -354,29 +369,31 @@ export function createR1BookRouter(deps: R1BookRouterDeps = {}): Router {
   });
 
   // 1. The notice the form shows. The template id stays private.
-  router.get('/book/consent-template', route('GET', (_req, startedAt) => bounded(startedAt, async ({ db }) => {
-    const template = await loadR1PublicUsableTemplate(db);
-    if (!template) return r1PublicError('temporarily_unavailable');
-    return Object.freeze({
-      status: 200,
-      headers: Object.freeze({ 'Cache-Control': 'no-store' }),
-      body: r1PublicConsentTemplate(template),
-    });
-  })));
+  router.get('/book/consent-template', route('GET', (req, startedAt) => bounded(startedAt, ({ db, check }) =>
+    getR1PublicConsentTemplate({
+      db,
+      now: ports.now,
+      check,
+      source: ports.source,
+      reads: { cache: templateCache, monotonicNow: ports.monotonicNow, ip: getClientIp(req), store: createR1MeetPublicStore(db) },
+    }))));
 
   // 2. The grid, from the same capacity snapshot and slot rules the booking command uses.
-  router.get('/book/slots', route('GET', (_req, startedAt, config) => bounded(startedAt, ({ db, check }) =>
-    getR1PublicSlots({
-      store: createR1MeetPublicStore(db),
+  router.get('/book/slots', route('GET', (req, startedAt, config) => bounded(startedAt, ({ db, check }) => {
+    const store = createR1MeetPublicStore(db);
+    return getR1PublicSlots({
+      store,
       config,
       now: ports.now,
       check,
       active: ports.active,
       source: ports.source,
-    }))));
+      reads: { cache: slotsCache, monotonicNow: ports.monotonicNow, ip: getClientIp(req), store },
+    });
+  })));
 
   // 3. Book. The typed name, email and phone stay in memory inside the command.
-  router.post('/book', route('POST', (req, startedAt, config) => bookR1PublicInterview({
+  router.post('/book', route('POST', async (req, startedAt, config) => forget(await bookR1PublicInterview({
     db: ports.db,
     ashby: lazyAshby(ports.ashby),
     config,
@@ -388,17 +405,17 @@ export function createR1BookRouter(deps: R1BookRouterDeps = {}): Router {
     source: ports.source,
     randomUuid: ports.randomUuid,
     google: ports.google,
-  }, { body: req.body, startedAt, ip: getClientIp(req), userAgent: userAgentOf(req) })));
+  }, { body: req.body, startedAt, ip: getClientIp(req), userAgent: userAgentOf(req) }), true)));
 
-  // 4-7. The manage link: one digest bucket for all four, inside the commands.
+  // 4-7. The manage link: a per-IP bucket, then one digest bucket for all four, inside the commands.
   router.post('/book/manage', route('POST', (req, startedAt, config) =>
     readR1PublicManage(manageDeps(config, false), manageRequest(req, startedAt))));
-  router.post('/book/manage/move', route('POST', (req, startedAt, config) =>
-    moveR1PublicBooking(manageDeps(config, true), manageRequest(req, startedAt))));
-  router.post('/book/manage/cancel', route('POST', (req, startedAt, config) =>
-    cancelR1PublicBooking(manageDeps(config, false), manageRequest(req, startedAt))));
-  router.post('/book/manage/consent', route('POST', (req, startedAt, config) =>
-    reconsentR1PublicBooking(manageDeps(config, false), manageRequest(req, startedAt))));
+  router.post('/book/manage/move', route('POST', async (req, startedAt, config) =>
+    forget(await moveR1PublicBooking(manageDeps(config, true), manageRequest(req, startedAt)), true)));
+  router.post('/book/manage/cancel', route('POST', async (req, startedAt, config) =>
+    forget(await cancelR1PublicBooking(manageDeps(config, false), manageRequest(req, startedAt)), true)));
+  router.post('/book/manage/consent', route('POST', async (req, startedAt, config) =>
+    forget(await reconsentR1PublicBooking(manageDeps(config, false), manageRequest(req, startedAt)), false)));
 
   return router;
 }

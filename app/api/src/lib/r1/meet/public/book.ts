@@ -8,7 +8,7 @@ import type { R1MeetLog } from '../recall-actions.js';
 import { loadR1PublicUsableTemplate } from './consent-template.js';
 import { prepareR1PublicGoogleBooking, compensateR1PublicGoogleBooking,
   type R1PublicGoogleBookingDeps, type R1PublicPreparedGoogleBooking } from './google-booking.js';
-import { r1PublicBooked, r1PublicError, r1PublicRefusalCode, r1PublicRefuse,
+import { r1PublicBooked, r1PublicError, r1PublicRefusalCode, r1PublicRefuse, r1PublicUncertain,
   type R1PublicHttpAnswer, type R1PublicTiming } from './http.js';
 import { bindR1PublicDbDeadline } from './match-facts-store.js';
 import { matchR1PublicBooking } from './match-flow.js';
@@ -74,14 +74,29 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
       return answer.over.length === 0;
     };
     const keys = r1MeetLookupThrottleKeys({ ip: request.ip, email, phone }, deps.source);
-    if (keys === null || !await throttle(keys)) return r1PublicError('temporarily_unavailable');
+    if (keys === null) return r1PublicError('temporarily_unavailable');
+    // The client IP is spent ALONE first: an IP over its limit stops here, so it can neither use up
+    // the shared global:lookup bucket nor write fresh email/phone rows (S06 fix round, S06-SEC-1).
+    const ipKeys = keys.filter((e) => e.bucket === 'ip'), identityKeys = keys.filter((e) => e.bucket !== 'ip');
+    if (ipKeys.length > 0 && !await throttle(ipKeys)) return r1PublicError('temporarily_unavailable');
+    if (!await throttle(identityKeys)) return r1PublicError('temporarily_unavailable');
     check();
     const replay = await store.replay(body.request_id);
     if (replay) return r1PublicBooked(replay);
+    /**
+     * A same-request_id resubmit can race its own first attempt: before refusing for a taken slot or
+     * an existing booking, read the replay again, so a first attempt that committed meanwhile answers
+     * its 201 instead of 409 (S06 fix round, S06-COR-1).
+     */
+    const replayed = async (): Promise<R1PublicHttpAnswer | null> => {
+      check();
+      const late = await store.replay(body.request_id);
+      return late ? r1PublicBooked(late) : null;
+    };
     check();
     const { grid } = await loadR1PublicSlotSnapshot({ store, config: deps.config, now: deps.now, check });
     const slot = findR1PublicSlot(grid, body.slot_start);
-    if (!slot?.available) return r1PublicError('slot_unavailable');
+    if (!slot?.available) return await replayed() ?? r1PublicError('slot_unavailable');
     check();
     const template = await loadR1PublicUsableTemplate(db);
     if (!template) return r1PublicError('temporarily_unavailable');
@@ -102,6 +117,10 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
       if (answer.status === 'invalid_request') { alert('setup_error', 'rpc_invalid'); return r1PublicError('temporarily_unavailable'); }
       if (['role_not_configured', 'consent_template_unavailable', 'created_by_unknown'].includes(answer.code)) alert('setup_error', answer.code);
       const error = r1PublicRefusalCode('book', answer.code);
+      if (error === 'already_booked' || error === 'slot_unavailable') {
+        const late = await replayed();
+        if (late) return late;
+      }
       if (error === 'consent_stale') {
         check();
         const newest = await loadR1PublicUsableTemplate(db);
@@ -161,6 +180,9 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
       } catch { /* preserve possible winner; never serialize a transport error */ }
       finally { recovery?.dispose(); }
       alert('setup_error', 'commit_uncertain');
+      // The commit may have landed: 504, which the page reads as uncertain and retries with the SAME
+      // request_id, so a landed booking replays (S06 fix round, S06-WEB-1).
+      return r1PublicUncertain();
     }
     return r1PublicError('temporarily_unavailable');
   } finally { bound?.dispose(); }
