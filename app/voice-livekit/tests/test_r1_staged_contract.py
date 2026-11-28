@@ -1,0 +1,131 @@
+"""S02 dark contracts. No engine, clock, outcome or admission activation."""
+import dataclasses
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+import r1_content
+from r1_context import R1ContextError, validate_roleplay_mode
+from r1_linecache import LineCache
+from r1_replies import choose_persona, fidelity_pins, session_facts_event, staged_mode_event
+from r1_roleplay import FLAG_STAGED_ROLEPLAY, flag_on
+from r1_script import line
+from r1_stages import LEGACY_TIMING, STAGED_TIMING, STAGES
+from r1_staged_content import staged_manifest
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(',', ':'))
+
+
+class DarkContracts(unittest.TestCase):
+    def test_legacy_bytes_frozen_before_implementation(self):
+        expected = Path(__file__).with_name('fixtures').joinpath('r1_s02_legacy.json').read_text().strip()
+        for value in (None, '0', 'false', 'off'):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('R1_STAGED_ROLEPLAY', None)
+                if value is not None:
+                    os.environ['R1_STAGED_ROLEPLAY'] = value
+                self.assertFalse(flag_on(FLAG_STAGED_ROLEPLAY))
+                pins = fidelity_pins(choose_persona({}, seed='s02-golden'), staged=False)
+                cache = LineCache(None, voice={'speaker': 'test', 'model': 'test'}, sample_rate=24000)
+                actual = {'pins': pins, 'facts': session_facts_event(None, pins, roleplay_seconds=700),
+                          'opening': line('L-OPEN'), 'cache_key': cache.key(line('L-OPEN'))}
+                # Preserve insertion order too: the persisted JSON wire bytes,
+                # not merely equality of parsed objects or sorted keys.
+                self.assertEqual(json.dumps(actual), expected)
+        self.assertEqual(hashlib.sha256(canonical(r1_content.legacy_manifest()).encode()).hexdigest(),
+                         '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc')
+
+    def test_content_selection_is_explicit_and_environment_independent(self):
+        legacy = r1_content.content_identity(False)
+        staged = r1_content.content_identity(True)
+        self.assertEqual(legacy.revision, 55)
+        self.assertEqual(staged.revision, 56)
+        self.assertNotEqual(legacy.sha256, staged.sha256)
+        self.assertEqual(staged.sha256, hashlib.sha256(canonical(staged_manifest()).encode()).hexdigest())
+        # Reviewed staged schema/profile digest; legacy text has its separate v55 pin.
+        self.assertEqual(staged.sha256, '2255c65deed0b9576d53736377b2ea34ff617f862bb3982bbfe9f7b00a06d44b')
+        with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
+            self.assertEqual(r1_content.content_identity(False), legacy)
+            self.assertEqual(r1_content.CONTENT_SHA256, legacy.sha256)
+        pins = fidelity_pins(choose_persona({}, seed='s02-golden'), staged=True)
+        self.assertEqual(pins['content_sha256'], staged.sha256)
+
+    def test_api_pin_and_event_vocabulary_match_worker(self):
+        # Cross-language contract without a Python dependency on web sources.
+        import re
+        from r1_stages import CALL_MAP_EVENT_KINDS
+        api = Path(__file__).resolve().parents[2] / 'api/src/lib/r1/call-map.ts'
+        source = api.read_text(encoding='utf-8')
+        identity = r1_content.content_identity(True)
+        self.assertIn(f"STAGED_CONTENT_SHA256 = '{identity.sha256}'", source)
+        self.assertIn(f"STAGED_CONTENT_VERSION = '{identity.version}'", source)
+        kinds = source.split('R1_CALL_MAP_EVENT_KINDS = [', 1)[1].split('] as const', 1)[0]
+        self.assertEqual(tuple(re.findall(r"'([a-z_]+)'", kinds)), CALL_MAP_EVENT_KINDS)
+
+    def test_mode_does_not_invalidate_shared_exact_text_audio_keys(self):
+        cache = LineCache(None, voice={'speaker': 'test', 'model': 'test'}, sample_rate=24000)
+        original = cache.key(line('L-OPEN'))
+        with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
+            r1_content.content_identity(True)
+            self.assertEqual(cache.key(line('L-OPEN')), original)
+
+    def test_profiles_are_immutable_and_import_without_engine_or_sdk(self):
+        self.assertEqual((LEGACY_TIMING.roleplay_hard_sec, LEGACY_TIMING.residency_sec), (1200, 2160))
+        self.assertEqual((STAGED_TIMING.roleplay_hard_sec, STAGED_TIMING.residency_sec), (1500, 2460))
+        self.assertEqual([s.family_id for s in STAGES], [None, 'F2', 'F3', 'F1', 'F4', None])
+        self.assertEqual([s.latest_exit_r for s in STAGES], [360, 600, 840, 1140, 1440, 1500])
+        for profile in (LEGACY_TIMING, STAGED_TIMING):
+            self.assertEqual(profile.normal_path_max_sec, profile.cap_ceiling_sec + 15 + 12 + 120 + 15)
+            self.assertGreaterEqual(profile.residency_sec, 120 + profile.forced_close_sec + 15 + 90)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            STAGED_TIMING.roleplay_hard_sec = 10
+        result = subprocess.run([sys.executable, '-c',
+            "import sys; import r1_stages, r1_staged_content; assert 'r1_roleplay' not in sys.modules; assert 'livekit' not in sys.modules"], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_context_mode_is_fail_closed_and_does_not_mutate_legacy_context(self):
+        context = {'attempt_id': 's02', 'attempt': {'content_sha': 'preassigned'}}
+        before = canonical(context)
+        self.assertEqual(validate_roleplay_mode(context, staged=False), 'legacy')
+        self.assertEqual(canonical(context), before)
+        for mode, staged in [('staged_v1', False), (None, True), ('future', False), ('legacy', True), (False, False)]:
+            with self.subTest(mode=mode, staged=staged), self.assertRaises(R1ContextError):
+                validate_roleplay_mode({**context, 'roleplay_mode': mode}, staged=staged)
+        self.assertEqual(validate_roleplay_mode({**context, 'roleplay_mode': 'staged_v1'}, staged=True), 'staged_v1')
+
+    def test_startup_envelope_and_optional_final_map_preserve_legacy_keys(self):
+        pins = fidelity_pins(choose_persona({}, seed='s02-golden'), staged=True)
+        row = staged_mode_event(pins)
+        self.assertEqual(row['event_type'], 'session_facts')
+        self.assertEqual(row['payload']['roleplay_mode'], 'staged_v1')
+        call_map = row['payload']['call_map']
+        self.assertFalse(call_map['complete'])
+        self.assertEqual(call_map['events'], [])
+        final = session_facts_event(None, pins, roleplay_seconds=700, call_map=call_map)
+        self.assertEqual(final['payload']['call_map'], call_map)
+        legacy = session_facts_event(None, pins, roleplay_seconds=700)
+        self.assertEqual(set(final['payload']) - set(legacy['payload']), {'roleplay_mode', 'call_map'})
+        self.assertNotIn('call_map', legacy['payload'])
+
+    def test_staged_envelopes_reject_conflicting_identity(self):
+        choice = choose_persona({}, seed='s02-golden')
+        legacy, staged = fidelity_pins(choice), fidelity_pins(choice, staged=True)
+        call_map = staged_mode_event(staged)['payload']['call_map']
+        with self.assertRaises(ValueError):
+            staged_mode_event(legacy)
+        for pins, snapshot in [(legacy, call_map), (staged, {**call_map, 'mode': 'legacy'}),
+                               (staged, {**call_map, 'content_version': legacy['content_version']}),
+                               (staged, {**call_map, 'schema': 2})]:
+            with self.subTest(pins=pins, snapshot=snapshot), self.assertRaises(ValueError):
+                session_facts_event(None, pins, roleplay_seconds=700, call_map=snapshot)
+
+
+if __name__ == '__main__':
+    unittest.main()
