@@ -726,6 +726,35 @@ describe('R1 internal worker routes', () => {
     expect(tables.r1_admin_log).toEqual([]);
   });
 
+  it('S09 staged context only once the database is ready: hold 85 and the 35-minute notice in force', async () => {
+    process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+    const notice = (locale: string, version: string, is_active: boolean) => ({ id: `${version}-${locale}`, version, locale, is_active });
+    const arrange = (hold: number, stagedActive: boolean) => {
+      const tables = readyTables();
+      tables.r1_settings[0].admission_hold_minutes = hold;
+      tables.interview_round_consent_templates = [
+        notice('en-IN', '2026-10-16.1', true), notice('en-IN-x-staff', '2026-10-16.1', true),
+        notice('en-IN', '2026-12-02.1', stagedActive), notice('en-IN-x-staff', '2026-12-02.1', stagedActive),
+      ];
+      return tables;
+    };
+    for (const [hold, stagedActive] of [[65, false], [85, false], [65, true]] as const) {
+      const response = await request(internalApp(arrange(hold, stagedActive)).app).post('/api/internal/r1/context')
+        .set('authorization', `Bearer ${SECRET}`).send({ room: `screening-${SESSION}` });
+      expect(response.status, `${hold} ${stagedActive}`).toBe(503);
+      expect(response.body).toEqual({ error: 'r1_staged_not_ready' });
+    }
+    const tables = arrange(85, true);
+    const response = await request(internalApp(tables).app).post('/api/internal/r1/context')
+      .set('authorization', `Bearer ${SECRET}`).send({ room: `screening-${SESSION}` });
+    expect(response.status).toBe(200);
+    // The legacy shape, then the one new key last: the worker latches it against its own flag.
+    expect(response.text).toBe(JSON.stringify({ first_name: 'Ava', round_id: ROUND,
+      attempt_id: SESSION, attempt: tables.interview_round_attempts[0], settings: tables.r1_settings[0], recording: { mode: 'off' },
+      roleplay_mode: 'staged_v1' }));
+    expect(tables.r1_admin_log).toEqual([]);
+  });
+
   it('S02 legacy context bytes and admin-row count are unchanged', async () => {
     const tables = readyTables();
     const response = await request(internalApp(tables).app).post('/api/internal/r1/context')
@@ -925,6 +954,42 @@ describe('R1 internal worker routes', () => {
         expect((await usage(app, { participant_kind, event: 'disconnect', seconds: 2300, event_key: `k-${participant_kind}` })).status).toBe(201);
         expect(recorded()!.p_seconds).toBe(2190);
       }
+    });
+
+    it.each([
+      [2190, 2190],
+      [2460, 2460],
+      [2490, 2490],
+      [2491, 2490],
+      [3600, 2490],
+    ])('S08 staged: with R1_STAGED_ROLEPLAY_ENABLED the bound is 2490 s (0147), seconds=%s records %s', async (seconds, expected) => {
+      process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+      rpc.mockClear();
+      const { app } = internalApp(readyTables());
+      const response = await usage(app, { participant_kind: 'agent', event: 'disconnect', seconds, event_key: `staged-${seconds}` });
+      expect(response.status).toBe(201);
+      expect(recorded()).toMatchObject({ p_seconds: expected });
+    });
+
+    it('S08 legacy: the flag off (unset, false or any other value) keeps the 2190 s clamp exactly', async () => {
+      for (const value of [undefined, 'false', '1', 'TRUE']) {
+        if (value === undefined) delete process.env.R1_STAGED_ROLEPLAY_ENABLED;
+        else process.env.R1_STAGED_ROLEPLAY_ENABLED = value;
+        rpc.mockClear();
+        const { app } = internalApp(readyTables());
+        expect((await usage(app, { participant_kind: 'candidate', event: 'disconnect', seconds: 2490, event_key: `legacy-${value}` })).status).toBe(201);
+        expect(recorded()!.p_seconds, String(value)).toBe(2190);
+      }
+      delete process.env.R1_STAGED_ROLEPLAY_ENABLED;
+    });
+
+    it('S08: the staged flag never stretches the 15 s preflight bound', async () => {
+      process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+      rpc.mockClear();
+      const { app } = internalApp(readyTables());
+      const response = await usage(app, { participant_kind: 'preflight', event: 'connect', seconds: 16, event_key: 'staged-pf' });
+      expect(response.status).toBe(400);
+      expect(recorded()).toBeUndefined();
     });
 
     it('still refuses what is not a usable number, an unknown kind, a bad key, a stale clock, and a long preflight', async () => {

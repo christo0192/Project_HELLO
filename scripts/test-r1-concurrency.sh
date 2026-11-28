@@ -353,4 +353,72 @@ done
 psql_q -c "delete from screening_v2.voice_worker_leases where app = '$RACE_APP';"
 log "PASS: (8c) 25 free-running retire/claim races: exactly one winner each (retire ${retired_wins}, claim ${claimed_wins})"
 
-log 'PASS: 0131 under real parallel sessions — limits 3/15/pool-capped/Cloud/default hold exactly, a second tab is round_live, 65 minutes per admitted round, retire never races a claim'
+# ── (9) 0147: the hold change against cancel/refund, and two hold changes at once ───────────
+# r1_set_admission_hold takes the settings row first, like every capacity writer, so racers
+# queued behind the blocker run one at a time in SOME order. Whatever the order, the month's
+# counters must come out the same: a cancel before the activation releases 65 and leaves nothing
+# to re-price, a cancel after it releases the re-priced 85. And of two identical hold changes,
+# exactly one changes anything (+/-20 once): the other answers ok, changed false.
+shopt -s nullglob
+target=("$MIG"/0147_*.sql)
+[ "${#target[@]}" -eq 1 ] || fail "expected exactly one 0147_*.sql, found ${#target[@]}"
+log 'applying 0147 a second time (re-runnable)...'
+docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 \
+  -f "/tmp/$(basename "${target[0]}")" >/dev/null 2>"$WORK/reapply-0147.log" \
+  || { cat "$WORK/reapply-0147.log"; fail '0147 is not re-runnable'; }
+log 'seeding the 0147 hold-change race fixtures...'
+psql_q < "$TESTS/r1_staged_capacity_race_setup.sql"
+
+readonly S08_AT='2047-01-15T12:00:00Z'
+s08_round() { psql_v "select round_id from _r1s08.fixtures where label = '$1'"; }
+s08_cancel_sql() {
+  local round; round="$(s08_round "$1")"
+  [ -n "$round" ] || fail "(9) no fixture $1"
+  printf "select 'cancel:' || (screening_v2.r1_transition_round('%s'::uuid, 'cancel', %s, null, null, '%s'::timestamptz)->>'status');" \
+    "$round" "$(psql_v "select version from screening_v2.interview_rounds where id = '$round'")" "$S08_AT"
+}
+s08_hold_sql() {
+  printf "select 'hold:' || (r->>'status') || ':' || coalesce(r->>'changed', '-') from screening_v2.r1_set_admission_hold(%s, %s, '%s'::timestamptz) r;" \
+    "$1" "$2" "$S08_AT"
+}
+# s08_race <tag> <expected sorted answers> <sql>...: every racer blocks on the settings row, then runs.
+s08_race() {
+  local tag="$1" want="$2"; shift 2
+  local dir="$WORK/s08-$tag" i=0 got
+  local -a pids=()
+  mkdir -p "$dir"
+  blocker_open "r1c-s08-block-$tag" 'select 1 from screening_v2.r1_settings where singleton for update;' "$dir/blocker.out"
+  for sql in "$@"; do
+    docker exec -e "PGAPPNAME=r1c-s08-$tag-$i" -e "PGOPTIONS=$RACER_OPTS" "$CTR" \
+      psql -U postgres -d postgres -t -A -v ON_ERROR_STOP=1 -c "$sql" > "$dir/racer.$i" 2>&1 &
+    pids+=("$!"); i=$((i + 1))
+  done
+  await_lock_waiters "r1c-s08-$tag-" "$i"
+  blocker_commit
+  for pid in "${pids[@]}"; do wait "$pid" || true; done
+  got="$(cat "$dir"/racer.* | sort | tr '\n' ' ')"
+  [ "$got" = "$want" ] || fail "(9) $tag: racer answers '$got', want '$want'"
+}
+
+# (9a) activation 65 -> 85, cancel of the Send hold H, cancel of the uncounted charge G, together.
+s08_race activate-vs-cancels 'cancel:ok cancel:ok hold:ok:true ' \
+  "$(s08_hold_sql 65 85)" "$(s08_cancel_sql h)" "$(s08_cancel_sql g)"
+psql_q -c "select _r1s08.verify('(9a) activation raced two cancels: H2 alone is held, at 85; G refunded in full', 85, 85, 0);" >/dev/null
+log 'PASS: (9a) activation vs cancel of a hold and of an uncounted charge: same counters in any order'
+
+# (9b) two rollbacks 85 -> 65 at once: exactly one re-prices.
+s08_race two-rollbacks 'hold:ok:false hold:ok:true ' "$(s08_hold_sql 85 65)" "$(s08_hold_sql 85 65)"
+psql_q -c "select _r1s08.verify('(9b) two simultaneous rollbacks re-priced H2 once', 65, 65, 0);" >/dev/null
+log 'PASS: (9b) two simultaneous rollbacks: one changes, one is a no-op, -20 exactly once'
+
+# (9c) two activations 65 -> 85 at once: exactly one re-prices.
+s08_race two-activations 'hold:ok:false hold:ok:true ' "$(s08_hold_sql 65 85)" "$(s08_hold_sql 65 85)"
+psql_q -c "select _r1s08.verify('(9c) two simultaneous activations re-priced H2 once', 85, 85, 0);" >/dev/null
+log 'PASS: (9c) two simultaneous activations: one changes, one is a no-op, +20 exactly once'
+
+# Leave the database at the shipped hold.
+[ "$(psql_v "select r->>'changed' from screening_v2.r1_set_admission_hold(85, 65, '$S08_AT'::timestamptz) r")" = true ] \
+  || fail '(9) the final rollback to 65 did not change the hold'
+psql_q -c "select _r1s08.verify('(9) final rollback', 65, 65, 0);" >/dev/null
+
+log 'PASS: 0131 under real parallel sessions — limits 3/15/pool-capped/Cloud/default hold exactly, a second tab is round_live, 65 minutes per admitted round, retire never races a claim; 0147 hold changes race cancels and each other cleanly'

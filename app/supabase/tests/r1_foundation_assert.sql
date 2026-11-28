@@ -2119,15 +2119,17 @@ begin
       and not exists (select 1 from screening_v2.r1_usage_ledger
                        where session_id = session_c and event_key = 'r1-0128-bound-2191'),
     res::text);
+  -- 0147 (M037 S08) widened the table CHECK to the staged 2490 s bound; at hold 65 r1_record_usage
+  -- still refuses 2191 s (above), so only a direct write past 2490 s reaches the CHECK.
   refused := null;
   begin
     insert into screening_v2.r1_usage_ledger(session_id, round_id, participant_kind, event, seconds, event_key, occurred_at)
-    values (session_c, round_c, 'candidate', 'usage', 2191, 'r1-0128-direct-2191', m);
-    raise exception '0128 usage-bound CHECK unexpectedly accepted a 2191 s candidate row';
+    values (session_c, round_c, 'candidate', 'usage', 2491, 'r1-0128-direct-2491', m);
+    raise exception '0147 usage-bound CHECK unexpectedly accepted a 2491 s candidate row';
   exception when check_violation then
     get stacked diagnostics refused = constraint_name;
   end;
-  perform _r1_tests.assert('0128: the ledger CHECK refuses a direct 2191 s candidate row',
+  perform _r1_tests.assert('0128/0147: the ledger CHECK refuses a direct 2491 s candidate row',
     coalesce(refused = 'chk_r1_usage_event_bounds', false), coalesce(refused, '<none>'));
   update screening_v2.call_sessions set status = 'failed', terminal_reason = 'provider_error' where id = session_c;
 end;
