@@ -138,6 +138,24 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["wrong_question"], 1)
         self.assertEqual(evidence.semantic_checks(scenario, trace, [], [], [])["lost_answers"], 1)
 
+    def test_fragments_merged_into_one_stt_final_are_one_answer(self):
+        # Real f0f90f23 shape: three back-to-back fragments, ONE Sarvam final
+        # recorded on the last fragment; the boundary holds that final.
+        scenario = scenarios.invented()[-1]
+        merged = "Hi, I have two years in sales. I hold an MBA. I finished in October."
+        trace = [{"kind": "caller_oracle", "question_key": "role", "turn": 0, "text": "Hi, I have two years in sales.",
+                  "stt_text": ""},
+                 {"kind": "caller_oracle", "question_key": "role", "turn": 0, "text": "I hold an MBA.", "stt_text": ""},
+                 {"kind": "caller_oracle", "question_key": "role", "turn": 0, "text": "I finished in October.",
+                  "stt_text": merged}]
+        boundary = {"question_key": "role", "turns": [{"speaker": "candidate", "text": merged}]}
+        result = evidence.semantic_checks(scenario, trace, [], [boundary], [])
+        self.assertEqual((result["lost_answers"], result["wrong_question"]), (0, 0))
+        # A group whose final never reached any boundary is still lost, once.
+        self.assertEqual(evidence.semantic_checks(scenario, trace, [], [], [])["lost_answers"], 1)
+        silent = [dict(row, stt_text="") for row in trace]
+        self.assertEqual(evidence.semantic_checks(scenario, silent, [], [boundary], [])["lost_answers"], 1)
+
     def test_followups_are_justified_only_by_the_scenario(self):
         planned = {"Describe your recent role.": "role"}
         probe = [{"kind": "assistant_item", "phase": "screening", "question_key": "role",

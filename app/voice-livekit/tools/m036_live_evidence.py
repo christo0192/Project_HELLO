@@ -269,6 +269,11 @@ def semantic_checks(scenario, trace, verified, boundaries, errors, planned=None,
         repeats = max(repeats, spoken_repeats(verified, snapshots))
     observed = [r for r in trace if r["kind"] == "caller_oracle"]
     lost, wrong, unknown = [], [], False
+    # One ANSWER = every fragment the caller played for one bot prompt and one
+    # question. Streaming STT merges back-to-back fragments into ONE final,
+    # recorded on whichever fragment it arrived during, so a fragment with an
+    # empty final is not lost when its group's final landed in the boundary.
+    groups, order = {}, []
     for row in observed:
         if (row.get("backchannel") or not row.get("text") or row.get("control")
                 or row.get("role", "answer") in UNOWNED_ROLES):
@@ -277,18 +282,29 @@ def semantic_checks(scenario, trace, verified, boundaries, errors, planned=None,
         if key is None:
             unknown = True
             continue
-        final = normalise(row.get("stt_text", ""))
-        if not final:
-            lost.append(row.get("turn"))
+        group = (row.get("turn"), key)
+        if group not in groups:
+            groups[group] = []
+            order.append(group)
+        groups[group].append(row)
+
+    def owners_of(final):
+        return [b["question_key"] for b in boundaries
+                if any(final in normalise(t.get("text", "")) or normalise(t.get("text", "")) in final
+                       for t in b.get("turns", []) if t.get("speaker") == "candidate"
+                       and normalise(t.get("text", "")))]
+    for group in order:
+        turn, key = group
+        finals = [normalise(r.get("stt_text", "")) for r in groups[group]]
+        finals = [f for f in finals if f]
+        if not finals:
+            lost.append(turn)
             continue
-        owners = [b["question_key"] for b in boundaries
-                  if any(final in normalise(t.get("text", "")) or normalise(t.get("text", "")) in final
-                         for t in b.get("turns", []) if t.get("speaker") == "candidate"
-                         and normalise(t.get("text", "")))]
+        owners = {owner for final in finals for owner in owners_of(final)}
         if not owners:
-            lost.append(row.get("turn"))
+            lost.append(turn)
         elif key not in owners:
-            wrong.append(row.get("turn"))
+            wrong.append(turn)
     fixed = [r for r in verified if r.get("fixed_text")]
     legal = (all(normalise(r["fixed_text"]) == normalise(r.get("text", ""))
                  for r in fixed) if fixed else None)
