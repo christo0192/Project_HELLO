@@ -48,6 +48,8 @@ import { R1_CANDIDATE_LIMIT } from '../lib/r1/rate-limit.js';
 import { R1_MEET_ENV_VARIABLES } from '../lib/r1/meet/config.js';
 import { mintR1MeetGridToken, r1MeetThrottleDigest } from '../lib/r1/meet/public/tokens.js';
 import { R1_BOOK_OPERATIONS, type R1BookRouterDeps } from '../routes/r1-book.js';
+import { R1_PUBLIC_SLOTS_CACHE_MS } from '../lib/r1/meet/public/slots-service.js';
+import { R1_PUBLIC_TEMPLATE_CACHE_MS } from '../lib/r1/meet/public/consent-template.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { fixtureId } from './support/r1-meet-harness.js';
 
@@ -318,12 +320,15 @@ describe('on: the seven operations through createApp', () => {
     expect(Object.keys(notice.body).sort()).toEqual(['body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
     const grid = await request(app).get('/api/r1/book/slots');
     expect(Object.keys(grid.body)).toEqual(['timezone', 'slot_minutes', 'generated_at', 'grid_token', 'fully_booked', 'days']);
-    w.db.settings.admits = false;
+    // The router caches the grid for 5 s and the notice for 30 s (S06-DRK-2): changes show after that.
+    w.db.settings.admits = false; w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
     expect((await request(app).get('/api/r1/book/slots')).body.fully_booked).toBe(true);
-    w.db.settings.admits = true; w.db.settings.paused = true;
+    w.db.settings.admits = true; w.db.settings.paused = true; w.advance(R1_PUBLIC_SLOTS_CACHE_MS);
     const paused = await request(app).get('/api/r1/book/slots');
     expect(paused.status).toBe(503); expect(paused.body).toEqual(unavailable); expect(paused.headers['retry-after']).toBe('60');
     w.db.tables.interview_round_consent_templates.length = 0;
+    expect((await request(app).get('/api/r1/book/consent-template')).status).toBe(200);
+    w.advance(R1_PUBLIC_TEMPLATE_CACHE_MS);
     expect((await request(app).get('/api/r1/book/consent-template')).body).toEqual(unavailable);
   });
 

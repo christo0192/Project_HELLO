@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { bookR1PublicInterview, type R1PublicBookDeps } from '../lib/r1/meet/public/book.js';
 import { getR1PublicSlots } from '../lib/r1/meet/public/slots-service.js';
 import { R1_PUBLIC_PRECHECK_CODES, R1_PUBLIC_CREATE_CODES, R1_PUBLIC_INVALID_FIELDS } from '../lib/r1/meet/public/store.js';
-import { r1PublicError, r1PublicRefusalCode } from '../lib/r1/meet/public/http.js';
-import { mintR1MeetGridToken } from '../lib/r1/meet/public/tokens.js';
+import { r1PublicError, r1PublicRefusalCode, r1PublicUncertain } from '../lib/r1/meet/public/http.js';
+import { mintR1MeetGridToken, r1MeetThrottleDigest } from '../lib/r1/meet/public/tokens.js';
 import { GOOGLE_CALENDAR_EVENTS_URL } from '../integrations/google/http.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { fixtureId } from './support/r1-meet-harness.js';
@@ -85,21 +85,50 @@ describe('first-answer order and atomic success', () => {
   });
   it.each(['bad MAC', 'future', 'old', 'young', 'honeypot'] as const)('%s before throttle/replay/identity', async (mode) => {
     const h = fixture();
-    if (mode === 'bad MAC') h.body.grid_token = h.body.grid_token.slice(0, -1) + (h.body.grid_token.endsWith('A') ? 'B' : 'A');
+    // A character well inside the MAC (the last one also carries padding bits, a non-canonical form).
+    if (mode === 'bad MAC') { const at = h.body.grid_token.length - 10;
+      h.body.grid_token = h.body.grid_token.slice(0, at) + (h.body.grid_token[at] === 'A' ? 'B' : 'A') + h.body.grid_token.slice(at + 1); }
     if (mode === 'future') h.body.grid_token = mintR1MeetGridToken(h.w.now() + 1, h.w.source)!;
     if (mode === 'old') h.body.grid_token = mintR1MeetGridToken(h.w.now() - 1800001, h.w.source)!;
     if (mode === 'young') h.body.grid_token = mintR1MeetGridToken(h.w.now() - 2999, h.w.source)!;
     if (mode === 'honeypot') h.body.website = h.w.typed.email;
-    const answer = await h.run(); expect(answer.body).toEqual({ error: ['bad MAC', 'future'].includes(mode) ? 'invalid_request' : mode === 'old' ? 'slot_unavailable' : 'not_found' });
+    // S06-WEB-3: a well-formed token the server cannot verify reloads the grid like an expired one.
+    const answer = await h.run(); expect(answer.body).toEqual({ error: ['bad MAC', 'future', 'old'].includes(mode) ? 'slot_unavailable' : 'not_found' });
     expect(h.w.db.calls).toEqual([]); h.noIdentity(); h.noBooking();
     if (['young', 'honeypot'].includes(mode)) expect(h.w.monotonicNow()).toBe(2000);
   });
   it.each(['over', 'throw', 'invalid', 'driver'])('lookup throttle %s prevents replay and identity', async (mode) => {
+    // The IP bucket passes alone; the identity call [email, phone, global:lookup] then answers.
+    const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', ok({ status: 'ok', over: [] }), mode === 'throw' ? new Error(h.w.typed.email)
+      : mode === 'driver' ? { data: null, error: { code: '08006', message: h.w.typed.name } }
+      : ok(mode === 'over' ? { status: 'ok', over: [2] } : { status: 'invalid_request', field: 'keys' }));
+    expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.db.calls).toHaveLength(2); h.noIdentity(); h.noBooking();
+    if (mode === 'over') expect(h.w.logs[0]?.meta).toEqual({ error_category: 'r1_meet_public_throttle_global', error_type: 'lookup' });
+  });
+  it.each(['over', 'throw', 'invalid', 'driver'])('ip bucket %s alone stops before any other bucket', async (mode) => {
     const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', mode === 'throw' ? new Error(h.w.typed.email)
       : mode === 'driver' ? { data: null, error: { code: '08006', message: h.w.typed.name } }
-      : ok(mode === 'over' ? { status: 'ok', over: [3] } : { status: 'invalid_request', field: 'keys' }));
-    expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.db.calls).toHaveLength(1); h.noIdentity(); h.noBooking();
-    if (mode === 'over') expect(h.w.logs[0]?.meta).toEqual({ error_category: 'r1_meet_public_throttle_global', error_type: 'lookup' });
+      : ok(mode === 'over' ? { status: 'ok', over: [0] } : { status: 'invalid_request', field: 'keys' }));
+    expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); h.noIdentity(); h.noBooking();
+    expect(h.w.db.calls.map((c) => c.args?.p_keys)).toEqual([[r1MeetThrottleDigest('ip', '192.0.2.87', h.w.source)]]);
+    expect(h.w.logs).toEqual([]);
+  });
+  it('S06-SEC-1: one IP over its limit can no longer spend global:lookup or write identity rows', async () => {
+    const h = fixture();
+    const digest = (bucket: 'ip' | 'email' | 'global', value: string) => r1MeetThrottleDigest(bucket, value, h.w.source)!;
+    // Schema-valid junk from one IP: a fresh email and phone each time and an off-grid slot (cheap refusals).
+    for (let i = 0; i < 30; i++) {
+      const answer = await h.run({ ...h.body, request_id: fixtureId(), email: `junk-${i}@example.invalid`,
+        phone: `+9198${String(10000000 + i)}`, slot_start: '2030-01-01T06:01:00.000Z' });
+      expect(answer.body.error).toBe(i < 20 ? 'slot_unavailable' : 'temporarily_unavailable');
+    }
+    const rows = h.w.db.tables.r1_meet_public_throttle;
+    const hits = (key: string) => rows.find((r) => r.key_digest === key)?.hits ?? 0;
+    expect(hits(digest('ip', '192.0.2.87'))).toBe(30);
+    expect(hits(digest('global', 'lookup'))).toBe(20);
+    expect(rows.filter((r) => [...Array(30).keys()].some((i) => r.key_digest === digest('email', `junk-${i}@example.invalid`)))).toHaveLength(20);
+    expect(hits(digest('email', 'junk-25@example.invalid'))).toBe(0);
+    h.noIdentity(); h.noBooking();
   });
   it.each(['full', 'closed', 'off-grid', 'notice', 'day cap', 'admission'])('%s slot refuses before any identity read', async (mode) => {
     const h = fixture();
@@ -193,7 +222,7 @@ describe('person, precheck, booking throttle and race refusal mapping', () => {
     expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.googleFake.calls).toEqual([]);
   });
   it.each(['over', 'throws'])('global book cap %s before Google', async (mode) => {
-    const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', ok({ status: 'ok', over: [] }),
+    const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', ok({ status: 'ok', over: [] }), ok({ status: 'ok', over: [] }),
       mode === 'throws' ? new Error(h.w.typed.phone) : ok({ status: 'ok', over: [0] }));
     expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.googleFake.calls).toEqual([]);
     if (mode === 'over') expect(h.w.logs[0]?.meta).toEqual({ error_category: 'r1_meet_public_throttle_global', error_type: 'book' });
@@ -252,8 +281,31 @@ describe('uncertain commit ownership, flags and deadline', () => {
     if (mode === 'throw') h.w.scriptRpc(CREATE, new Error(h.w.typed.name));
     if (mode === 'malformed') h.w.scriptRpc(CREATE, ok({ status: 'booked', unexpected: h.w.typed.phone }));
     if (mode === 'reconciliation failure') h.w.scriptRpc(CREATE, async () => { h.w.db.failNext('r1_meet_bookings', 'error'); throw new Error('lost'); });
-    const answer = await h.run(); expect(answer).toEqual(r1PublicError('temporarily_unavailable')); expect(h.deletes()).toEqual([]);
+    // S06-WEB-1: 504, which the page reads as uncertain and retries with the SAME request_id.
+    const answer = await h.run(); expect(answer).toEqual(r1PublicUncertain()); expect(h.deletes()).toEqual([]);
+    expect(answer).toMatchObject({ status: 504, headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' }, body: { error: 'temporarily_unavailable' } });
     expect(h.w.logs.some((l) => l.meta.error_type === 'commit_uncertain')).toBe(true); assertSafe(h, answer);
+  });
+  it.each(['slot full', 'precheck already_booked', 'precheck capacity_exhausted'] as const)('S06-COR-1: a same-request_id resubmit racing its first attempt (%s) answers the 201 replay', async (mode) => {
+    const h = fixture();
+    // The first attempt commits while this one runs: after its early replay read, before its refusal.
+    const commitFirst = () => h.w.db.seedPublicBooking({ id: fixtureId(), round_id: fixtureId(), candidate_id: h.w.candidateId,
+      ashby_application_id: h.w.applicationId, public_request_id: h.body.request_id, start_at: h.body.slot_start, end_at: '2030-01-01T06:45:00Z' });
+    if (mode === 'slot full') h.w.scriptRpc('r1_meet_public_capacity', async () => { commitFirst();
+      return ok({ status: 'ok', enabled: true, paused: false, admits: true, effective_concurrency: 1,
+        intervals: [{ start_at: h.body.slot_start, end_at: '2030-01-01T06:45:00Z' }], day_counts: [] }); });
+    else h.w.scriptRpc(PRECHECK, async () => { commitFirst();
+      return ok({ status: 'refused', code: mode === 'precheck already_booked' ? 'already_booked' : 'capacity_exhausted' }); });
+    const answer = await h.run();
+    expect(answer).toEqual(expected(h)); expect(h.w.sleeps).toEqual([]);
+    expect(h.w.googleFake.calls).toEqual([]); expect(h.calls(CREATE)).toEqual([]);
+    expect(h.w.db.tables.r1_meet_bookings).toHaveLength(1);
+  });
+  it('a refusal with no committed replay still answers the refusal (one extra replay read)', async () => {
+    const h = fixture(); h.w.scriptRpc(PRECHECK, ok({ status: 'refused', code: 'already_booked' }));
+    expect(await h.run()).toEqual(r1PublicError('already_booked')); expect(h.w.sleeps.length).toBe(1);
+    const replays = h.w.db.calls.filter((c) => c.kind === 'from' && c.name === 'r1_meet_bookings');
+    expect(replays).toHaveLength(2);
   });
   it('uncertain result plus a persisted other winner and absent own booking proves loser', async () => {
     const h = fixture(); h.w.scriptRpc(CREATE, async (a) => {
@@ -280,7 +332,7 @@ describe('uncertain commit ownership, flags and deadline', () => {
     expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.googleFake.calls).toEqual([]);
   });
   it('flags re-read immediately before external work', async () => {
-    const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', ok({ status: 'ok', over: [] }), async () => { h.off(); return ok({ status: 'ok', over: [] }); });
+    const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', ok({ status: 'ok', over: [] }), ok({ status: 'ok', over: [] }), async () => { h.off(); return ok({ status: 'ok', over: [] }); });
     expect((await h.run()).status).toBe(503); expect(h.w.googleFake.calls).toEqual([]);
   });
   it('late fresh Ashby failure leaves shell, never Google/booking', async () => {

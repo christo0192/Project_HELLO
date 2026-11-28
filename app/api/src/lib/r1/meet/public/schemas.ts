@@ -12,9 +12,9 @@ export const r1PublicConsentSchema = z.object({
 }).strict();
 const token = z.string().regex(R1_MEET_MANAGE_TOKEN_PATTERN);
 const grid = z.string().regex(R1_MEET_GRID_PATTERN);
-/** Reject calendar rollover (Date.parse alone accepts e.g. February 30) and 24:00. */
+/** RFC 3339 (seconds required, S06-T6-3); reject calendar rollover (Date.parse alone accepts e.g. February 30) and 24:00. */
 export const r1PublicInstantSchema = z.string().max(64).refine((value) => {
-  if (parseR1MeetInstant(value) === null || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return false;
+  if (parseR1MeetInstant(value) === null || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return false;
   const date = value.slice(0, 10), ms = Date.parse(`${date}T00:00:00Z`);
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date;
 });

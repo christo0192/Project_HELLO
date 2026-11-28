@@ -116,8 +116,9 @@ function capture() {
 }
 
 function setup() {
-  const w = createR1MeetPublicBookingWorld();
+  // The production vendor-client loggers write into the same capture as the route's own log.
   const out = capture();
+  const w = createR1MeetPublicBookingWorld({ vendorLog: out.log });
   const audits: unknown[] = [];
   const bookingId = fixtureId();
   let on = true;
@@ -159,8 +160,11 @@ function typedMarkers(w: R1MeetPublicBookingWorld): string[] {
   return [RAW.name, RAW.email, RAW.email.trim(), RAW.phone, w.typed.name, w.typed.email, w.typed.phone, '9876543210', 'Typed-Visitor', 'typed-visitor'];
 }
 
-/** Everything that outlived a request or left the process, except the two sanctioned lookups. */
-function surfaces(h: Setup): string {
+/**
+ * Everything that outlived a request or left the process, except the two sanctioned lookups.
+ * `google: false` leaves out the Google requests (the S05 invite legitimately carries the manage link).
+ */
+function surfaces(h: Setup, options: { google?: boolean } = {}): string {
   const { w } = h;
   return inspect({
     answers: h.answers,
@@ -172,7 +176,7 @@ function surfaces(h: Setup): string {
     tables: w.db.tables,
     dbCalls: w.db.calls.filter((call) => call.name !== LOCAL_ROWS),
     ashby: w.ashbyCalls.filter((call) => call.operation !== 'candidate.search'),
-    google: w.googleFake.calls,
+    google: options.google === false ? [] : w.googleFake.calls,
     recall: w.recallFake.calls,
     timeline: w.timeline,
   }, { depth: null, maxArrayLength: null, maxStringLength: null });
@@ -311,6 +315,17 @@ describe('typed values never leave matching: the whole public path', () => {
       r1MeetManageTokenDigest(token, w.source)!, r1MeetManageTokenDigest(fresh, w.source)!, '#m=']) {
       expect(answered, String(secret)).not.toContain(String(secret));
     }
+    // S06-T6-1: the plaintext manage tokens (the bearer credential S05 minted into the invites) are in
+    // no log, rendered line, console or stdout write, audit, queued job, persisted row, DB call,
+    // Recall or Ashby request: only in the two Google invite sends that deliver them.
+    const outsideGoogle = surfaces(h, { google: false });
+    for (const secret of [token, fresh]) {
+      expect(outsideGoogle, 'manage token').not.toContain(secret);
+      expect(inspect(w.googleFake.calls, { depth: null, maxStringLength: null }), 'control: the invite carries it').toContain(secret);
+    }
+    // S06-T6-2: the vendor clients log through the production mappings into the same capture.
+    expect(h.out.metas.some((m) => m.error_category === 'r1_meet_ashby_ok')).toBe(true);
+    expect(h.out.metas.some((m) => typeof m.error_category === 'string' && m.error_category.startsWith('r1_meet_google_'))).toBe(true);
     // The logs are closed metadata only.
     for (const entry of h.out.metas) {
       for (const key of Object.keys(entry)) expect(['error_category', 'error_type', 'http_status'], key).toContain(key);
@@ -355,11 +370,11 @@ describe('vendor and driver errors carrying the typed values never reach an answ
     ['the commit throws (uncertain)', (w) => w.scriptRpc('r1_meet_create_round_from_public', new Error(hostile()))],
   ];
 
-  it.each(CASES)('%s: closed 503, closed log lines, no typed value anywhere', async (_label, script) => {
+  it.each(CASES)('%s: closed 503 (504 when the commit is uncertain), closed log lines, no typed value anywhere', async (_label, script) => {
     const h = setup();
     script(h.w);
     const response = await h.post('/api/r1/book', h.typedBody());
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(_label.includes('(uncertain)') ? 504 : 503);
     expect(response.body).toEqual({ error: 'temporarily_unavailable' });
     expect(response.headers['retry-after']).toBe('60');
     expect(h.w.db.tables.r1_meet_bookings).toEqual([]);

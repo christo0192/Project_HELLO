@@ -5360,8 +5360,13 @@ application feedback after the interview (M034 S09). No Ashby schedule or interv
    settings are valid (S03), and the S11 tag lane and S05 calendar jobs are ready.
 3. Set `R1_MEET_PUBLIC_BOOKING_ENABLED=true`, then check that `GET /api/r1/book/slots` answers 200.
 
-Kill switch: set `R1_MEET_PUBLIC_BOOKING_ENABLED=false` (or unset it). It applies to the next request,
-with no restart, and stops all seven routes, the manage link included. Bookings already made carry on
+Kill switch: `fly secrets set R1_MEET_PUBLIC_BOOKING_ENABLED=false -a project-hello-api` (or
+`fly secrets unset R1_MEET_PUBLIC_BOOKING_ENABLED -a project-hello-api`). The code reads the flag on
+every request, but on Fly the only way to change it is a secret change or a deploy, and either one
+RESTARTS the API Machine (the API section above: `fly deploy` and `fly secrets set` restart it). Plan
+for a short API blip: like a deploy, it can cut a live browser R1 call (check Q3 of the go-live
+queries above first when there is time). Once the Machine is back, all seven routes
+answer `503 booking_disabled`, the manage link included. Bookings already made carry on
 while Meet stays on: bots, S05 calendar jobs and the S11 tag still run. While the link is off, HR
 cancels or grants a retake from the staff pages, and a candidate who needs a change writes to the
 hiring team. Turning Meet off drains the lane as before (see the S05 section above).
@@ -5377,10 +5382,24 @@ Durable hourly buckets live in `r1_meet_public_throttle` (keyed HMAC digests, ne
 | lookups per typed phone | 5 |
 | all lookups | 300 |
 | bookings, across everyone | 40 |
+| calls per client IP across the four manage routes, spent before the token's bucket | 30 |
 | calls per manage token, across its four routes | 10 |
+| uncached reads of the two GETs per client IP (a cached answer spends nothing) | 120 |
 
-Over a bucket the answer is `503 temporarily_unavailable` with Retry-After 60. The app's existing
-per-IP limiters still apply and can answer 429.
+Order (S06 fix round): the client IP's bucket is always spent FIRST and ALONE. A request over its IP
+limit spends no email, phone, global or token bucket and reads nothing, so one source can no longer
+use up the shared `all lookups` bucket or write a row per random email, phone or manage token.
+
+Over a bucket the answer is `503 temporarily_unavailable` with Retry-After 60, although the buckets
+are hourly, so a throttled person can stay refused for the rest of the hour (the page's "try again
+in a minute" copy is a known web follow-up). The app's existing per-IP limiters still
+apply and can answer 429.
+
+The two GETs are served from a small in-process cache per API process: the grid for 5 s, the notice
+for 30 s (neither holds personal data). A burst of page loads costs at most one capacity read per 5 s
+per process. The commands never use the cache: a booking or move always checks a fresh snapshot, and
+a booking, move or cancel the process answers clears its cached grid. A new notice shows within 30 s
+(at once on the process that answered a `consent_stale`).
 
 The IP is `getClientIp(req)` under the existing `TRUSTED_PROXY` (Fly: `loopback`). No forwarded
 header is trusted beyond that. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
@@ -5396,11 +5415,15 @@ starts after that, but a call already started can run past it (Ashby and Google 
 Google token mint 10 s), and so can the bounded cleanup (5 s).
 
 - A failed preparation, or a refused commit, deletes this attempt's event without notifying anyone.
-- When a commit's outcome cannot be established (a lost database reply), the answer is 503 and the
-  event is kept, since the booking may exist. A retry with the same request id replays the booking.
-- The page reuses the request id only after a network error, 500, 502 or 504. After a FIRST 503 a
-  retry can therefore show `already_booked` (or `slot_unavailable`) while the invitation is on its
-  way. The booking itself is never duplicated.
+- When a commit's outcome cannot be established (a lost database reply), the answer is `504
+  temporarily_unavailable` (S06 fix round) and the event is kept, since the booking may exist. The
+  page reads a 504 as uncertain and keeps the request id, so its retry replays the booking.
+- A retry with the same request id that races its own first attempt also answers the replay: the
+  replay is read again before a `slot_unavailable` or `already_booked` refusal.
+- A retry of a move that already committed (the page's "Try again" after a lost reply or a 503) posts
+  the booking's current time and answers `200 moved` with it, changing nothing.
+- A grid token the API cannot verify (a key rotation, or clock skew between machines) answers `409
+  slot_unavailable`, so the page reloads the grid instead of resending the same token.
 - After a process loss or a database outage, an attendee-free Lexy event can remain. It invites
   nobody. Remove it from Lexy's calendar only when no booking row has that event (event id = booking
   id without dashes).

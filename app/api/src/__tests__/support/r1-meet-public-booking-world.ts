@@ -14,6 +14,9 @@ import type { R1MeetPublicConfig } from '../../lib/r1/meet/config.js';
 import { mintR1MeetGridToken } from '../../lib/r1/meet/public/tokens.js';
 import { r1MeetManageTokenDigest } from '../../lib/r1/meet/public/manage-token.js';
 import { createR1MeetStore } from '../../lib/r1/meet/runtime-store.js';
+import { r1MeetAshbyClientLogger } from '../../lib/r1/meet/feedback-ashby.js';
+import { r1MeetGoogleClientLogger } from '../../lib/r1/meet/calendar-sync.js';
+import { r1MeetRecallClientLogger } from '../../lib/r1/meet/recall-actions.js';
 import type { RecallTransportRequest, RecallTransportResponse } from '../../integrations/recall/client.js';
 
 /** A one-shot failure/late-answer seam around the existing Google fake, never a live transport. */
@@ -22,7 +25,17 @@ export type PublicWorldGoogleScript = Error | ((request: GoogleTransportRequest,
 export type PublicWorldRecallScript = Error | ((request: RecallTransportRequest,
   next: () => Promise<RecallTransportResponse>) => Promise<RecallTransportResponse>);
 
-export function createR1MeetPublicBookingWorld() {
+export interface R1MeetPublicBookingWorldOptions {
+  /**
+   * Attach the production vendor-client loggers (r1MeetAshbyClientLogger, r1MeetGoogleClientLogger,
+   * r1MeetRecallClientLogger) over this log, as the real route wiring does, so a privacy scan sees
+   * every vendor line the route would emit (S06-T6-2). Omitted: the clients log nothing.
+   */
+  readonly vendorLog?: R1MeetLog;
+}
+
+export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorldOptions = {}) {
+  const vendorLog = options.vendorLog;
   let epoch = Date.parse('2030-01-01T03:00:00.000Z');
   let monotonic = 0;
   const timeline: string[] = [], sleeps: number[] = [], audits: unknown[] = [];
@@ -134,10 +147,10 @@ export function createR1MeetPublicBookingWorld() {
   };
   const google = createR1MeetGoogle({ settings: { authMode: 'oauth_refresh', dexEmail: 'lexy@world.example.invalid',
     clientId: FAKE_GOOGLE_CLIENT_ID, clientSecret: FAKE_GOOGLE_CLIENT_SECRET, refreshToken: FAKE_GOOGLE_REFRESH_TOKEN }, meetMode: 'calendar', now,
-    transport: googleTransport });
+    transport: googleTransport, ...(vendorLog ? { logger: r1MeetGoogleClientLogger(vendorLog) } : {}) });
   const recallFake = createFakeRecall({ now: () => new Date(epoch) });
   const recallScripts = new Map<string, PublicWorldRecallScript[]>();
-  const recall = createRecallClient({ apiKey: FAKE_RECALL_API_KEY, transport: async (req) => {
+  const recall = createRecallClient({ apiKey: FAKE_RECALL_API_KEY, ...(vendorLog ? { logger: r1MeetRecallClientLogger(vendorLog) } : {}), transport: async (req) => {
     timeline.push(`recall:${req.method}`);
     const script = recallScripts.get(req.method)?.shift();
     if (script instanceof Error) throw script;
@@ -149,6 +162,7 @@ export function createR1MeetPublicBookingWorld() {
     emailAddresses: [{ value: onFile.email }, { value: typed.email }], phoneNumbers: [{ value: onFile.phone }], applicationIds: [applicationId], doNotContact: false, fraudStatus: null }]]);
   const ashbyScripts = new Map<string, unknown[]>();
   const ashby = new AshbyClient({ apiKey: 'world-' + 'a'.repeat(32), maxAttempts: 1, timeoutMs: 5000, sleep,
+    ...(vendorLog ? { logger: r1MeetAshbyClientLogger(vendorLog) } : {}),
     transport: async (req) => {
       const operation = new URL(req.url).pathname.slice(1), body = JSON.parse(req.body) as Record<string, unknown>;
       timeline.push(`ashby:${operation}`); ashbyCalls.push({ operation, body });

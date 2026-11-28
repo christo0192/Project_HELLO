@@ -8,7 +8,7 @@ import { mintR1MeetGridToken, verifyR1MeetGridToken, r1MeetPublicKeysConfigured,
 const source = { ['WORKER_CONTEXT_SECRET']: 'tokens-' + 's'.repeat(40) };
 const epoch = Date.parse('2030-01-01T03:00:00Z');
 describe('public grid capability', () => {
-  it.each([[0, 'not_found'], [2999, 'not_found'], [3000, 'ok'], [1800000, 'ok'], [1800001, 'slot_unavailable'], [-1, 'invalid_request']] as const)('age %i -> %s', (age, expected) => {
+  it.each([[0, 'not_found'], [2999, 'not_found'], [3000, 'ok'], [1800000, 'ok'], [1800001, 'slot_unavailable'], [-1, 'slot_unavailable']] as const)('age %i -> %s', (age, expected) => {
     const token = mintR1MeetGridToken(epoch, source)!;
     expect(token).toMatch(/^g1\.[0-9]{13}\.[A-Za-z0-9_-]{43}$/);
     expect(verifyR1MeetGridToken(token, epoch + age, source)).toBe(expected);
@@ -20,10 +20,17 @@ describe('public grid capability', () => {
     expect(r1MeetThrottleDigest('global', 'lookup', env)).toBeNull();
     expect(r1MeetLookupThrottleKeys({ ip: '192.0.2.4', email: null, phone: null }, env)).toBeNull();
   });
-  it('rejects noncanonical encodings, bad MAC, unsupported syntax and clocks', () => {
+  it('rejects noncanonical encodings, unsupported syntax and clocks; a well-formed unverifiable token reloads the grid', () => {
     const token = mintR1MeetGridToken(epoch, source)!;
-    for (const value of ['', [], null, token + '=', token.replace('g1.', 'g2.'), token.replace(/.$/, '!'), token.slice(0, -1), token.replace(String(epoch), String(epoch + 1))]) {
+    for (const value of ['', [], null, token + '=', token.replace('g1.', 'g2.'), token.replace(/.$/, '!'), token.slice(0, -1)]) {
       expect(verifyR1MeetGridToken(value as string, epoch + 3000, source)).toBe('invalid_request');
+    }
+    // S06-WEB-3: a wrong MAC (another time under this key, a flipped MAC character) cannot be fixed by
+    // the person, so it answers like an expired grid: 409 slot_unavailable, and the page reloads.
+    const at = token.length - 10;
+    const flipped = token.slice(0, at) + (token[at] === 'A' ? 'B' : 'A') + token.slice(at + 1);
+    for (const value of [token.replace(String(epoch), String(epoch + 1)), flipped]) {
+      expect(verifyR1MeetGridToken(value, epoch + 3000, source)).toBe('slot_unavailable');
     }
     const text = `g1.${epoch}`;
     const mac = createHmac('sha256', r1MeetDerivedKey(R1_MEET_GRID_DOMAIN, source)!).update(text).digest('base64url');
@@ -39,7 +46,7 @@ describe('public grid capability', () => {
     expect(new Set(domains.map((d) => r1MeetDerivedKey(d, source)!.toString('hex'))).size).toBe(4);
     const token = Buffer.alloc(32, 7).toString('base64url');
     expect(r1MeetManageTokenDigest(token, source)).not.toBe(r1MeetTicketDigest(token, source));
-    expect(verifyR1MeetGridToken(mintR1MeetGridToken(epoch, source)!, epoch + 3000, { ['WORKER_CONTEXT_SECRET']: 'other-' + 'x'.repeat(40) })).toBe('invalid_request');
+    expect(verifyR1MeetGridToken(mintR1MeetGridToken(epoch, source)!, epoch + 3000, { ['WORKER_CONTEXT_SECRET']: 'other-' + 'x'.repeat(40) })).toBe('slot_unavailable');
   });
 });
 describe('durable throttle identifiers', () => {
@@ -60,6 +67,14 @@ describe('durable throttle identifiers', () => {
     const digest = r1MeetManageTokenDigest(Buffer.alloc(32, 9).toString('base64url'), source)!;
     expect(r1MeetThrottleDigest('manage', digest, source)).not.toBe(digest);
     expect(r1MeetThrottleDigest('ip', digest, source)).not.toBe(r1MeetThrottleDigest('manage', digest, source));
+    // The S06 fix round's per-IP buckets: each its own count, never the lookup ip bucket's.
+    const ips = (['ip', 'manage_ip', 'read_ip'] as const).map((bucket) => r1MeetThrottleDigest(bucket, '192.0.2.4', source));
+    expect(new Set(ips).size).toBe(3);
+    expect(ips.every((key) => key !== null && /^[0-9a-f]{64}$/.test(key))).toBe(true);
+    for (const bucket of ['manage_ip', 'read_ip'] as const) {
+      expect(r1MeetThrottleDigest(bucket, 'x'.repeat(129), source)).toBeNull();
+      expect(r1MeetThrottleDigest(bucket, '', source)).toBeNull();
+    }
     for (const [bucket, value] of [['email', 'x'.repeat(2048)], ['phone', '9'.repeat(100)], ['global', 'other'], ['manage', 'x'.repeat(64)], ['ip', 'x'.repeat(129)], ['ip', 'two ips']] as const) {
       expect(r1MeetThrottleDigest(bucket, value, source)).toBeNull();
     }

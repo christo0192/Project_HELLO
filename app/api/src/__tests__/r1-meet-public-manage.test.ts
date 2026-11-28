@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { bookR1PublicInterview } from '../lib/r1/meet/public/book.js';
 import { readR1PublicManage, moveR1PublicBooking, cancelR1PublicBooking, reconsentR1PublicBooking,
   type R1PublicManageDeps } from '../lib/r1/meet/public/manage.js';
-import { r1PublicError, r1PublicRefusalCode } from '../lib/r1/meet/public/http.js';
+import { r1PublicError, r1PublicMoved, r1PublicRefusalCode } from '../lib/r1/meet/public/http.js';
 import { R1_PUBLIC_MOVE_CODES, R1_PUBLIC_CANCEL_CODES, R1_PUBLIC_RECONSENT_CODES } from '../lib/r1/meet/public/store.js';
-import { mintR1MeetGridToken, r1MeetManageTokenDigest } from '../lib/r1/meet/public/tokens.js';
+import { mintR1MeetGridToken, r1MeetManageTokenDigest, r1MeetThrottleDigest, R1_MEET_MANAGE_IP_LIMIT } from '../lib/r1/meet/public/tokens.js';
 import { runR1MeetCalendarSync } from '../lib/r1/meet/calendar-sync.js';
 import { ensureBot } from '../lib/r1/meet/bot-flow.js';
 import { r1MeetJobs, r1MeetJobMeta } from '../lib/r1/meet/jobs.js';
@@ -90,7 +90,7 @@ describe('digest authentication, projection, privacy floor and shared throttle',
       state: ['bot_joining', 'human_present', 'in_call'].includes(status) ? 'in_progress' : 'booked',
       start_at: h.b.row.start_at, end_at: h.b.row.end_at, can_move: false,
       can_cancel: !['bot_joining', 'human_present', 'in_call'].includes(status), moves_left: 0, consent_current: true } });
-    expect(h.w.db.calls.map((c) => c.name)).toEqual([THROTTLE, READ]); safe(h, result);
+    expect(h.w.db.calls.map((c) => c.name)).toEqual([THROTTLE, THROTTLE, READ]); safe(h, result);
   });
   it.each(['unknown', 'expired', 'completed', 'cancelled', 'failed', 'drained', 'wrong source', 'rotated'])('%s has identical floored not_found', async (cause) => {
     const h = await fixture();
@@ -115,7 +115,7 @@ describe('digest authentication, projection, privacy floor and shared throttle',
     delete h.w.source['WORKER_CONTEXT_SECRET'];
     expect(await h.run(action, valid)).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.db.calls).toEqual([]);
   });
-  it('all four commands spend the same hourly bucket: first10 admitted, 11 has zero state reads', async () => {
+  it('all four commands spend the same IP bucket then the same token bucket: first10 admitted, 11 has zero state reads', async () => {
     const h = await fixture();
     for (let i = 0; i < 10; i++) {
       const action = (['read', 'move', 'consent', 'cancel'] as const)[i % 4]!;
@@ -126,11 +126,30 @@ describe('digest authentication, projection, privacy floor and shared throttle',
     }
     const before = h.w.db.calls.length;
     expect(await h.run('read')).toEqual(r1PublicError('temporarily_unavailable'));
-    expect(h.w.db.calls.slice(before).map((c) => c.name)).toEqual([THROTTLE]);
+    expect(h.w.db.calls.slice(before).map((c) => c.name)).toEqual([THROTTLE, THROTTLE]);
     const args = h.calls(THROTTLE).map((c) => c.args!);
-    expect(new Set(args.map((a) => JSON.stringify(a.p_keys))).size).toBe(1);
-    expect(args[0]).toMatchObject({ p_limits: [10], p_window_sec: 3600 });
-    expect(h.w.db.tables.r1_meet_public_throttle[0]!.hits).toBe(11);
+    // Alternating single-key calls: the client IP's manage bucket first, then the token's.
+    const ip = r1MeetThrottleDigest('manage_ip', '192.0.2.87', h.w.source)!;
+    const token = r1MeetThrottleDigest('manage', h.b.digest, h.w.source)!;
+    expect(args.map((a) => a.p_keys)).toEqual(Array.from({ length: 11 }, () => [[ip], [token]]).flat());
+    expect(args[0]).toMatchObject({ p_limits: [R1_MEET_MANAGE_IP_LIMIT], p_window_sec: 3600 });
+    expect(args[1]).toMatchObject({ p_limits: [10], p_window_sec: 3600 });
+    const hits = (key: string) => h.w.db.tables.r1_meet_public_throttle.find((r) => r.key_digest === key)!.hits;
+    expect(hits(ip)).toBe(11); expect(hits(token)).toBe(11);
+  });
+  it('S06-DRK-3: random well-formed tokens from one IP stop at its manage bucket: no token row, no read', async () => {
+    const h = await fixture();
+    const answers: number[] = [];
+    for (let i = 0; i < R1_MEET_MANAGE_IP_LIMIT + 5; i++) {
+      answers.push((await h.run('read', { token: Buffer.alloc(32, i + 40).toString('base64url') })).status);
+    }
+    expect(answers.slice(0, R1_MEET_MANAGE_IP_LIMIT).every((status) => status === 404)).toBe(true);
+    expect(answers.slice(R1_MEET_MANAGE_IP_LIMIT)).toEqual(Array(5).fill(503));
+    expect(h.calls(READ)).toHaveLength(R1_MEET_MANAGE_IP_LIMIT);
+    // One IP row plus one row per admitted token: the five over-limit tokens wrote nothing.
+    expect(h.w.db.tables.r1_meet_public_throttle).toHaveLength(1 + R1_MEET_MANAGE_IP_LIMIT);
+    expect(h.w.db.tables.r1_meet_public_throttle.find((r) => r.key_digest === r1MeetThrottleDigest('manage_ip', '192.0.2.87', h.w.source))!.hits)
+      .toBe(R1_MEET_MANAGE_IP_LIMIT + 5);
   });
   it.each(['throw', 'driver', 'invalid', 'drift'])('throttle %s stops before any state read', async (mode) => {
     const h = await fixture(); h.w.scriptRpc(THROTTLE, mode === 'throw' ? new Error(h.w.typed.email)
@@ -179,10 +198,9 @@ describe('move validates grid and capacity before Recall', () => {
     expect(h.w.recallFake.calls.some((c) => c.path.includes('leave_call'))).toBe(false);
     expect(h.calls(REPLACE)).toEqual([]); expect(h.calls(MOVE)).toEqual([]); expect(h.w.queue).toEqual([]);
   });
-  it.each(['off grid', 'same slot', 'full slot', 'day full', 'admits false', 'missing own interval', 'missing own day'])('%s refuses before release', async (state) => {
+  it.each(['off grid', 'full slot', 'day full', 'admits false', 'missing own interval', 'missing own day'])('%s refuses before release', async (state) => {
     const h = await fixture(true), body = h.moveBody();
     if (state === 'off grid') body.slot_start = '2030-01-01T06:31:00.000Z';
-    if (state === 'same slot') body.slot_start = h.b.row.start_at;
     if (state === 'full slot') for (let i = 0; i < 2; i++) otherBooking(h, body.slot_start, '2030-01-01T07:15:00.000Z');
     if (state === 'day full') Object.assign(h.deps, { config: { ...h.deps.config, slot: { ...h.deps.config.slot, publicDailyCap: 1 } } });
     if (state === 'day full') otherBooking(h, '2030-01-01T10:00:00.000Z', '2030-01-01T10:45:00.000Z');
@@ -193,8 +211,17 @@ describe('move validates grid and capacity before Recall', () => {
       return result;
     });
     const result = await h.run('move', body);
-    expect(result).toEqual(r1PublicError(state === 'same slot' ? 'move_not_allowed' : state.startsWith('missing own') ? 'temporarily_unavailable' : 'slot_unavailable'));
+    expect(result).toEqual(r1PublicError(state.startsWith('missing own') ? 'temporarily_unavailable' : 'slot_unavailable'));
     noRelease(h);
+  });
+  it.each([false, true])('S06-WEB-2: the slot already held replays 200 moved and changes nothing (no moves left=%s)', async (exhausted) => {
+    const h = await fixture(true), body = { ...h.moveBody(), slot_start: h.b.row.start_at };
+    if (exhausted) h.b.row.move_count = h.w.publicConfig.maxMoves;
+    const before = { ...h.b.row };
+    const result = await h.run('move', body);
+    expect(result).toEqual(r1PublicMoved({ start_at: h.b.row.start_at, end_at: h.b.row.end_at }));
+    expect(h.b.row).toEqual(before); noRelease(h); expect(h.calls('r1_meet_public_capacity')).toEqual([]);
+    expect(h.w.queue).toEqual([]); safe(h, result);
   });
   it('discounts exactly one duplicate equal interval for an overlapping new slot', async () => {
     const h = await fixture(true);
@@ -224,9 +251,11 @@ describe('move validates grid and capacity before Recall', () => {
     const h = await fixture(true), body = h.moveBody();
     const offset = state === 'young' ? -2999 : state === 'expired' ? -1800001 : state === 'future' ? 1 : -3500;
     body.grid_token = mintR1MeetGridToken(h.w.now() + offset, h.w.source)!;
-    if (state === 'bad MAC') body.grid_token = body.grid_token.slice(0, -1) + (body.grid_token.endsWith('A') ? 'B' : 'A');
+    if (state === 'bad MAC') { const at = body.grid_token.length - 10;
+      body.grid_token = body.grid_token.slice(0, at) + (body.grid_token[at] === 'A' ? 'B' : 'A') + body.grid_token.slice(at + 1); }
     const result = await h.run('move', body);
-    expect(result).toEqual(r1PublicError(state === 'young' ? 'not_found' : state === 'expired' ? 'slot_unavailable' : 'invalid_request'));
+    // S06-WEB-3: a well-formed token the server cannot verify reloads the grid like an expired one.
+    expect(result).toEqual(r1PublicError(state === 'young' ? 'not_found' : 'slot_unavailable'));
     if (state === 'young') expect(h.w.monotonicNow()).toBe(2000); noRelease(h);
   });
   it.each([3000, 1800000])('grid age exact boundary %i is admitted', async (age) => {
