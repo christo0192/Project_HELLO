@@ -5,6 +5,8 @@
       "example": "app/api/.env.example",
       "sourceRoots": ["app/api/src"],
       "variables": {
+        "PHONE_M036_BUNDLE": { "requiredInProduction": false, "secret": false },
+        "PHONE_SCORE_STT_AWARE": { "requiredInProduction": false, "secret": false },
         "SUPABASE_URL": { "requiredInProduction": true, "secret": false },
         "SUPABASE_SERVICE_ROLE_KEY": { "requiredInProduction": true, "secret": true },
         "SUPABASE_SCHEMA": { "requiredInProduction": true, "secret": false },

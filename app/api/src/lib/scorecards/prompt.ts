@@ -25,6 +25,7 @@
 import { randomBytes } from 'node:crypto';
 import { SCORE_LABELS, type RoleScorecardMetric } from './contracts.js';
 import type { TranscriptTurn } from '../types.js';
+import { appendPhoneScoringPolicy, type PhoneScoringContext } from './phone-policy.js';
 
 export interface BuildScorecardPromptInput {
   readonly metrics: readonly RoleScorecardMetric[];
@@ -35,6 +36,8 @@ export interface BuildScorecardPromptInput {
   readonly resumeFacts?: string;
   /** ISO-8601 UTC instant of the call; contextual only for scorecard scoring. */
   readonly callTimestampIso?: string;
+  /** Explicit future phone context; omission preserves the legacy prompt. */
+  readonly phoneScoring?: PhoneScoringContext;
 }
 
 function formatTranscript(transcript: readonly TranscriptTurn[]): string {
@@ -73,7 +76,7 @@ export function buildScorecardPrompt(input: BuildScorecardPromptInput): string {
   const RESUME_BEGIN = `[BEGIN UNTRUSTED CANDIDATE RESUME FACTS ${sentinel}]`;
   const RESUME_END = `[END UNTRUSTED CANDIDATE RESUME FACTS ${sentinel}]`;
 
-  return `You are a recruiter scoring a FIRST-ROUND phone-screening transcript for the role of "${input.roleTitle}" against a fixed, role-specific scorecard.
+  const prompt = `You are a recruiter scoring a FIRST-ROUND phone-screening transcript for the role of "${input.roleTitle}" against a fixed, role-specific scorecard.
 Candidate: ${input.candidateName ?? 'the candidate'}.
 Score ONLY the candidate's responses, using evidence found in the transcript (and the resume facts for cross-checking) — nothing else. Do not infer or penalise protected characteristics, accent, identity, background, or demographics.
 
@@ -118,4 +121,5 @@ RULES:
 ${TRANSCRIPT_BEGIN}
 ${transcriptStr}
 ${TRANSCRIPT_END}`;
+  return appendPhoneScoringPolicy(prompt, input.phoneScoring);
 }

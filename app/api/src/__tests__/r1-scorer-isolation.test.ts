@@ -37,12 +37,14 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
   // An intentional phone-scorer change updates the matching pin IN THE SAME PR, with the phone
   // owner's sign-off. An R1 PR that trips one of these has edited the phone scorer.
   const PINS: Record<string, string> = {
-    'lib/scorecards/prompt.ts': '93df1c703a2469deabf47fcb3943cfd9abd1c0bc3b5a394d2adaea5516880c6d',
+    // M036 S05: optional phone-only policy. OFF rendered prompt pin below stays unchanged.
+    'lib/scorecards/prompt.ts': 'a0a3629d0c1029f97fc7b090d1e782edc258e7a6c32de3e2333ced08217d4bb7',
     'lib/scorecards/scorer.ts': '173d62ed3d4fcb5c07c43766d6cc906005a6309e30090bada93b8f70ff10f887',
     // M029: the 65/45 verdict cut-offs named as exported constants; no behaviour change.
     'lib/scorecards/domain.ts': 'c76bf48f4a937e20face72cc626a61b448caddd0a0fd2bc3cf0a8717d82ffdef',
     'lib/scorecards/evidence.ts': 'f60697bcb4921363404aa824b17ceb5ea630cf7a9c719afb1c65cabe5b7873f8',
-    'lib/scorecards/integrity.ts': '4c2460cd8e90f7b1a0dfc5898fd256defd7da3b2e0bb8ed884218ebf27d9a6c3',
+    'lib/scorecards/integrity.ts': '44909631044957e406bd657dbbdd03443c2276be3e0ea918a56d02b628a1a94b',
+    'lib/scorecards/phone-policy.ts': '1234206403e43f3ec31a20445d85f10c43eda087bd8d90d279b3a29585b69a42',
     'lib/prompts.ts': '639765ed9b4a1ae8cfbfc40541ae916609b4cd6b8e2016c070f43d5f35475a2c',
   };
 
@@ -237,6 +239,7 @@ describe('R1 source fences', () => {
       /\/scorecards\/prompt\.js$/,
       /\/scorecards\/scorer\.js$/,
       /\/scorecards\/integrity\.js$/,
+      /\/scorecards\/phone-policy\.js$/,
       /\/scorecards\/evidence\.js$/,
       /\/services\/assessment\.js$/,
       /phone-runtime/,
