@@ -308,6 +308,19 @@ jobs:
           cat /tmp/stale-reply-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/stale-reply-contract.log; then echo "::error::stale-reply SDK contract tests skipped"; exit 1; fi
 
+      # M036 S14 streamed-tail recovery: an early-returning reply still marks its
+      # handle done, `interrupted` after a barge-in vs a natural end, and the
+      # inherited speech-handle context variable is never read by say() or
+      # wait_for_playout(). Checked against the REAL pinned SDK in the same venv;
+      # a skip is a failure.
+      - name: Tail recovery real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          M036_TAIL_SDK_CONTRACT_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_tail_sdk_contract -v > /tmp/m036-tail-contract.log 2>&1 || { cat /tmp/m036-tail-contract.log; exit 1; }
+          cat /tmp/m036-tail-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-tail-contract.log; then echo "::error::tail recovery SDK contract tests skipped"; exit 1; fi
+
   voice-r1:
     name: quality-voice-r1
     needs: scope

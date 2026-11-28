@@ -13892,6 +13892,196 @@ def phone_streamed_tail_hard_veto(
     return None
 
 
+# ── M036 S14: streamed-tail recovery (PHONE_STREAMED_TAIL_RECOVERY) ─────────
+#
+# Dark unless BOTH literal switches are ON (master PHONE_M036_BUNDLE wins).
+# OFF: the A0 tail loop in llm_node is untouched — every chunk is released the moment
+# it passes `phone_streamed_tail_hard_veto`, and a veto silently returns after
+# the clean prefix (the candidate can hear a half-spoken line and no recovery
+# follows until they speak again).
+#
+# ON: the tail is released in whole clauses. Chunks are held until the held
+# text ends at a clause boundary (a sentence boundary once a question has been
+# released) or reaches `_TAIL_HOLD_MAX_CHARS`, and the SAME three hard vetoes run
+# over released + held text before anything leaves. A veto drops the held
+# (unfinished) clause whole, so a TAIL clause never reaches TTS half-spoken.
+# Scope of that guarantee: the tail only. When the released line itself is
+# still open (the A0 lead was cut at its 48-character cap mid-clause, or a
+# hold-cap release), chunks carrying no clause punctuation pass straight
+# through (exactly as OFF) so the open clause can still finish; a veto then
+# drops the rest. The gate then names an authorized action for the
+# coordinator, decided from OBJECTIVE COVERAGE of the complete sentences that
+# reached the line, never from punctuation alone:
+#
+#   * ``ask_owed`` — the owed objective was not asked (a confirmation echo such
+#     as "30 days?" is not the objective): the coordinator's single S02
+#     recovery owner asks the current owed objective once, after the released
+#     prefix has drained and the candidate is quiet;
+#   * ``question_complete`` — a complete question (or a narrow imperative ask,
+#     "Please tell me ...") covering the objective was released and the line
+#     ends on a sentence end: nothing is re-asked (never a duplicate question);
+#   * ``no_safe_continuation`` — the objective was asked in a complete sentence
+#     but the line ends on an unfinished clause after it (hold cap): recorded,
+#     nothing spoken. No validated continuation exists and none is invented.
+#
+# Residual: a custom recruiter objective has no semantic contract
+# (`phone_generated_objective_covered` accepts any question there), so for it
+# any complete question on the line counts as asked.
+#
+# The rejected tail is never spoken and never repeated. Pure and synchronous:
+# the llm_node keeps yielding inline, so barge-in still cancels at the yield.
+
+#: ON: the most tail text held waiting for a clause boundary before it is
+#: released anyway (bounded; never the whole reply).
+_TAIL_HOLD_MAX_CHARS = 120
+_TAIL_CLAUSE_ENDS = (".", "!", "?", ",", ";", ":", "—", "–", "…")
+_TAIL_SENTENCE_ENDS = (".", "!", "?", "…")
+#: A narrow imperative ask ("Please tell me your notice period."): counted as a
+#: question for objective coverage. Only the sentence START is matched.
+_TAIL_IMPERATIVE_ASK_RE = re.compile(
+    r"^(?:(?:so|and|now|okay|ok|then|also|next|lastly|finally)\b[,\s]*)*"
+    r"(?:please\s+)?(?:(?:could|would|can|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:tell\s+me|share|let\s+me\s+know|describe|explain|walk\s+me\s+through|"
+    r"take\s+me\s+through|talk\s+me\s+through|help\s+me\s+understand)\b",
+    re.IGNORECASE,
+)
+#: The fixed set of authorized actions a truncation can carry.
+PHONE_STREAMED_TAIL_ACTIONS = frozenset({
+    "ask_owed", "question_complete", "no_safe_continuation",
+})
+
+
+def phone_streamed_tail_recovery_enabled() -> bool:
+    """S14 is phone-only and dark unless both literal switches are ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_STREAMED_TAIL_RECOVERY") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+class PhoneStreamedTailGate:
+    """M036 S14: clause-granular release of an A0 streamed tail (ON only).
+
+    ``released`` starts as the already-spoken leading segment and grows with
+    every chunk this gate releases: it is exactly the text that reached TTS.
+    ``reason`` is the hard-veto reason once the tail was truncated (``None``
+    while clean). ``text_of`` maps a chunk to its text (the node's
+    ``_chunk_text``)."""
+
+    def __init__(self, released: Any, objective: Any, *, control_text: Any = None,
+                 candidate_text: Any = None,
+                 text_of: Callable[[Any], str] | None = None,
+                 generation: Any = None) -> None:
+        self.released = released if isinstance(released, str) else ""
+        #: The reply generation the node served when it STARTED (not when a
+        #: truncation is reported): a mid-stream re-arm cannot relabel it.
+        self.generation = generation
+        self._objective = objective
+        self._control_text = control_text
+        self._candidate_text = candidate_text
+        self._text_of = text_of or (lambda chunk: chunk if isinstance(chunk, str) else "")
+        self._pending: list[Any] = []
+        self._pending_texts: list[str] = []
+        self.reason: str | None = None
+
+    def _veto(self, text: str) -> str | None:
+        return phone_streamed_tail_hard_veto(
+            text, self._objective, control_text=self._control_text,
+            candidate_text=self._candidate_text,
+        )
+
+    def _at_boundary(self, held: str) -> bool:
+        ends = _TAIL_SENTENCE_ENDS if "?" in self.released else _TAIL_CLAUSE_ENDS
+        return held.rstrip().endswith(ends)
+
+    def _release(self, count: int) -> list[Any]:
+        out = self._pending[:count]
+        self.released += "".join(self._pending_texts[:count])
+        del self._pending[:count]
+        del self._pending_texts[:count]
+        return out
+
+    def feed(self, chunk: Any) -> list[Any]:
+        """Take one provider chunk; return the chunks that may be spoken now."""
+        if self.reason is not None:
+            return []
+        self._pending.append(chunk)
+        self._pending_texts.append(self._text_of(chunk))
+        held = "".join(self._pending_texts)
+        veto = self._veto(self.released + held)
+        if veto is not None:
+            # The held clause is dropped whole: never a half line, never the
+            # rejected tail.
+            self.reason = veto
+            self._pending.clear()
+            self._pending_texts.clear()
+            return []
+        if not any(ch.isalpha() for ch in held):
+            return []
+        if (
+            self._at_boundary(held) or len(held) >= _TAIL_HOLD_MAX_CHARS
+            or self._completes_open_line(held)
+        ):
+            return self._release(len(self._pending))
+        return []
+
+    def _completes_open_line(self, held: str) -> bool:
+        """The released line ends mid-clause and ``held`` has no clause mark.
+
+        Then ``held`` only continues that open clause (as OFF would speak it);
+        holding it would leave the clause cut short if a veto follows."""
+        line = self.released.rstrip()
+        return (
+            any(ch.isalpha() for ch in line)
+            and not line.endswith(_TAIL_CLAUSE_ENDS)
+            and not any(mark in held for mark in _TAIL_CLAUSE_ENDS)
+        )
+
+    def flush(self) -> list[Any]:
+        """End of a clean stream: the held remainder is the model's own end."""
+        if self.reason is not None:
+            return []
+        return self._release(len(self._pending))
+
+    def action(self) -> str:
+        """The authorized action for a truncated tail (see the section note)."""
+        spoken = " ".join(self.released.split())
+        end = max(spoken.rfind(mark) for mark in _TAIL_SENTENCE_ENDS)
+        complete = spoken[: end + 1] if end >= 0 else ""
+        if not phone_streamed_tail_objective_asked(complete, self._objective):
+            return "ask_owed"
+        return "question_complete" if complete == spoken else "no_safe_continuation"
+
+    def record(self, *, generation: Any, leg: Any) -> dict[str, Any]:
+        """The content-free truncation record handed to the coordinator."""
+        return {
+            "reason": self.reason,
+            "action": self.action(),
+            "generation": generation,
+            "leg": leg,
+            "prefix_chars": len(self.released.strip()),
+        }
+
+
+def phone_streamed_tail_objective_asked(spoken: Any, objective: Any) -> bool:
+    """M036 S14: did ``spoken`` (complete sentences only) ask ``objective``?
+
+    True only when a question clause, or a narrow imperative ask, exists AND
+    `phone_generated_objective_covered` accepts it. Pure."""
+    if not isinstance(spoken, str) or not any(ch.isalpha() for ch in spoken):
+        return False
+    sentences = []
+    for match in re.finditer(r"[^.!?…]*[.!?…]+|[^.!?…]+$", spoken):
+        sentence = match.group(0).strip()
+        if _TAIL_IMPERATIVE_ASK_RE.match(sentence) and not sentence.endswith("?"):
+            sentence = sentence.rstrip(".!…") + "?"
+        sentences.append(sentence)
+    surface_text = " ".join(sentences)
+    if not _phone_generated_question_surface(surface_text):
+        return False
+    return phone_generated_objective_covered(surface_text, objective)
+
+
+
 def phone_generated_reply_rejection_reason(
     speech: Any, objective_text: Any, *, allow_closing: bool,
     control_text: Any = None, max_question_acts: int = 1,
@@ -16527,6 +16717,41 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # recovery fallback.
             self._generation_prefix_released = False
 
+        def _m036_tail_gate(
+            self, stream_parts: list[str], objective: Any, consumed_all: bool,
+            *, text_of: Callable[[Any], str], generation: Any,
+        ) -> "PhoneStreamedTailGate | None":
+            """M036 S14: the ON tail gate, or None (OFF / nothing left to stream).
+
+            ``text_of`` is the node's own ``_chunk_text``; ``generation`` is the
+            reply generation captured when the node started."""
+            if consumed_all or not phone_streamed_tail_recovery_enabled():
+                return None
+            return PhoneStreamedTailGate(
+                "".join(stream_parts), objective,
+                control_text=self._generation_control_text,
+                candidate_text=self._generation_candidate_text, text_of=text_of,
+                generation=generation,
+            )
+
+        def _m036_report_tail_truncation(self, gate: Any) -> None:
+            """M036 S14: hand a truncated tail to the coordinator's recovery owner.
+
+            Only a gate (ON) reports. The record is content-free (reason, action,
+            generation, leg, prefix length). The hook never breaks the node."""
+            if not isinstance(gate, PhoneStreamedTailGate) or gate.reason is None:
+                return
+            hook = getattr(self, "_on_streamed_tail_truncated", None)
+            if not callable(hook):
+                return
+            try:
+                hook(gate.record(generation=gate.generation, leg=id(self)))
+            except Exception:  # noqa: BLE001 - reporting never breaks the node
+                _log.warn(
+                    "unknown_event", error_type="phone_m036_tail",
+                    error_category="tail_report_failed",
+                )
+
         def set_gate_opening(self, opening: bool) -> None:
             """Toggle the gate-opening stream window (see `_gate_opening`)."""
             self._gate_opening = bool(opening)
@@ -16573,6 +16798,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if isinstance(content, str):
                     return content
                 return chunk if isinstance(chunk, str) else ""
+
+            m036_tail_generation = self._reply_generation  # M036 S14: this node's generation
 
             # ── M013 S01 T08a: no stray pre-consent generation (roadmap 11) ──
             # Before consent the SDK still schedules a reply for every
@@ -17167,7 +17394,24 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         self._generation_prefix_released = True
                         yield buffered
                     truncated_reason: str | None = None
-                    if not consumed_all:
+                    # M036 S14 (PHONE_STREAMED_TAIL_RECOVERY): clause-granular tail.
+                    tail_gate = self._m036_tail_gate(
+                        stream_parts, objective, consumed_all,
+                        text_of=_chunk_text, generation=m036_tail_generation,
+                    )
+                    if tail_gate is not None:
+                        async for chunk in result:
+                            for chunk_out in tail_gate.feed(chunk):
+                                self._generation_prefix_released = True
+                                yield chunk_out
+                            if tail_gate.reason is not None:
+                                break
+                        for chunk_out in tail_gate.flush():
+                            self._generation_prefix_released = True
+                            yield chunk_out
+                        stream_parts = [tail_gate.released]
+                        truncated_reason = tail_gate.reason
+                    elif not consumed_all:
                         async for chunk in result:
                             candidate_speech = (
                                 "".join(stream_parts) + _chunk_text(chunk)
@@ -17192,6 +17436,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             "unknown_event", error_type="phone_reply_soft_flag",
                             error_category="streamed_tail_hard_veto_truncated",
                         )
+                        self._m036_report_tail_truncation(tail_gate)  # M036 S14
                         return
                     # ADVISORY validation only for a reply that ALREADY SPOKE and
                     # streamed to completion — it never gates speech and never
