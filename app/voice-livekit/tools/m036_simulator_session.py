@@ -61,6 +61,13 @@ class SessionHarnessError(RuntimeError):
     pass
 
 
+class _ProviderConfig(dict):
+    """The fake provider's captured constructor config. Like a real provider
+    instance (and unlike a plain dict) it accepts the text-free provenance
+    attributes the M036 phone STT/TTS builders set; it still serialises as the
+    plain captured dict, so reports and arm comparisons are unchanged."""
+
+
 class LogTap:
     """Captures the production loggers' allowlisted scalar fields per call.
 
@@ -921,10 +928,15 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             allow_hosts=prov.allowed_hosts(endpoints) if fake is None else ()))
         stack.enter_context(patch.object(agent_mod, "AgentSession", InMemorySession))
         stack.enter_context(patch.object(inference, "VAD", _vad_factory, create=True))
+        # The fake provider returns a provider-like object: the M036 phone
+        # STT/TTS profile builders tag their result with text-free provenance
+        # attributes (``phone_stt_profile`` and friends), which a plain dict
+        # cannot take. InMemorySession replaces both with the scripted I/O.
         stack.enter_context(patch.object(agent_mod, "sarvam", types.SimpleNamespace(
-            STT=lambda **kw: captured.setdefault("stt_config", {k: v for k, v in kw.items() if k in {"model", "language"}}),
-            TTS=lambda **kw: captured.setdefault("tts_config", {k: v for k, v in kw.items()
-                                                               if k in {"model", "speaker", "pace", "temperature"}}))))
+            STT=lambda **kw: captured.setdefault("stt_config", _ProviderConfig(
+                {k: v for k, v in kw.items() if k in {"model", "language"}})),
+            TTS=lambda **kw: captured.setdefault("tts_config", _ProviderConfig(
+                {k: v for k, v in kw.items() if k in {"model", "speaker", "pace", "temperature"}})))))
         stack.enter_context(patch.object(agent_mod, "_delete_livekit_room", delete_room))
         stack.enter_context(patch.object(agent_mod, "_phone_recording_permitted", recording_permitted))
         stack.enter_context(patch.object(phone, "_PHONE_COVERAGE_TRANSPORT", judge_transport))
