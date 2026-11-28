@@ -2511,12 +2511,14 @@ describe('Staged role-play (M037)', () => {
     ],
     overflow_counts: {},
   });
+  // One `call_maps` entry as the API's projection sends it (`R1ReviewCallMap`, app/api/src/lib/r1/call-map.ts).
   const stagedEntry = (over: Record<string, unknown> = {}) => ({
-    session_id: 's1', mode: 'staged_v1', map: stagedMap(), quotes: [{ seq: 2, turn_index: 3, text: 'look at it now' }], ...over,
+    session_id: 's1', mode: 'staged_v1', status: 'complete', withheld: false, map: stagedMap(),
+    quotes: [{ seq: 2, turn_index: 3, quote: 'look at it now', clipped: false, whole_turn: false }], ...over,
   });
   const part = (earned: number | null, max: number, turns: number[] = []) => ({ earned, max, evidence_turn_indices: turns });
   const STAGED_SCORE = {
-    version: 'm036-v1', status: 'complete', overall: 71,
+    version: 'm037-v1', status: 'complete', overall: 71,
     components: { discovery: part(18.75, 25, [3]), objection_fit: part(25, 40), pricing_fit: part(10, 20), next_step: part(10, 15) },
     coverage: { facts: 3, answers: 4 }, calibrated: false, affects_decision: false, reason_codes: [],
   };
@@ -2578,7 +2580,7 @@ describe('Staged role-play (M037)', () => {
   });
 
   it('never prints a quote that belongs to another session', async () => {
-    await opened(stagedReview({ call_maps: [stagedEntry({ quotes: [{ seq: 2, turn_index: 3, text: 'from elsewhere', session_id: 's2' }] })] }));
+    await opened(stagedReview({ call_maps: [stagedEntry({ quotes: [{ seq: 2, turn_index: 3, quote: 'from elsewhere', clipped: false, whole_turn: false, session_id: 's2' }] })] }));
     expect(screen.getByRole('button', { name: /Study time: Asked before any cue/ })).not.toHaveTextContent('from elsewhere');
     expect(screen.queryByText(/from elsewhere/)).not.toBeInTheDocument();
   });
@@ -2589,6 +2591,13 @@ describe('Staged role-play (M037)', () => {
     unmount();
     await opened(review({ call_maps: 'garbage' as unknown as R1ReviewResponse['call_maps'] }));
     expect(screen.queryByRole('region', { name: 'Role-play call map' })).not.toBeInTheDocument();
+  });
+
+  it('says a staged attempt with no map yet is incomplete, not unreadable', async () => {
+    await opened(stagedReview({ call_maps: [stagedEntry({ status: 'incomplete', map: null, quotes: [] })] }));
+    const map = screen.getByRole('region', { name: 'Role-play call map' });
+    expect(map).toHaveTextContent('This call map is incomplete');
+    expect(map).not.toHaveTextContent('missing or could not be read');
   });
 
   it('reads a malformed staged score as absent: the current score renders as today', async () => {

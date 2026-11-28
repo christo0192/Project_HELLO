@@ -335,7 +335,7 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
                 <StagedScoreBlock
                   score={stagedScore}
                   enrolment={callMap?.enrolment ?? null}
-                  redFlags={callMap?.redFlags.length ?? 0}
+                  redFlags={callMap ? callMap.redFlags.length + callMap.redFlagsNotListed : 0}
                   canOpenTurn={(turnIndex) => turnRow(turnIndex) !== null}
                   onOpenTurn={(turnIndex) => {
                     const turn = turnRow(turnIndex);

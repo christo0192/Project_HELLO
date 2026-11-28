@@ -2,6 +2,8 @@
  * M037 S07: the staged call map and second score, read defensively. Legacy (no entry) is null so the
  * page renders as today; anything malformed is unavailable or skipped, never a crash or a made-up quote.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PlacedTurn } from './r1-review';
 import { isStagedAttempt, stagedCallMapFor, stagedScoreOf, stageSegments } from './r1-staged-review';
@@ -54,9 +56,10 @@ function fullMap(over: Record<string, unknown> = {}) {
 
 const entry = (over: Record<string, unknown> = {}) => ({
   session_id: 's1', mode: 'staged_v1', map: fullMap(),
+  status: 'complete', withheld: false,
   quotes: [
-    { seq: 3, turn_index: 11, text: 'What does a normal week look like for you?' },
-    { seq: 17, turn_index: 19, text: 'You will definitely get a job after this.' },
+    { seq: 3, turn_index: 11, quote: 'What does a normal week look like for you?', clipped: false, whole_turn: false },
+    { seq: 17, turn_index: 19, quote: 'You will definitely get a job after this.', clipped: false, whole_turn: false },
   ],
   ...over,
 });
@@ -88,7 +91,7 @@ describe('stagedCallMapFor', () => {
     ]);
     expect(map.stages[0].exitWords).toBe('Ended on what was said');
     expect(map.stages[1].exitWords).toBe('Cut short by the clock');
-    expect(map.stages[0].start).toEqual({ turnIndex: 10, row: 0, startSec: 100, quote: null });
+    expect(map.stages[0].start).toEqual({ turnIndex: 10, row: 0, startSec: 100, quote: null, wholeTurn: false });
 
     const facts = Object.fromEntries(map.facts.map((fact) => [fact.id, fact.words]));
     expect(facts).toEqual({
@@ -97,7 +100,7 @@ describe('stagedCallMapFor', () => {
       funding: 'Not explored',
       decision: 'Revealed without a question',
     });
-    expect(map.facts[0].evidence).toEqual({ turnIndex: 11, row: 1, startSec: 130, quote: 'What does a normal week look like for you?' });
+    expect(map.facts[0].evidence).toEqual({ turnIndex: 11, row: 1, startSec: 130, quote: 'What does a normal week look like for you?', wholeTurn: false });
 
     const time = map.objections.find((objection) => objection.familyId === 'F2')!;
     expect(time.reasonLabel).toBe('Study time');
@@ -166,9 +169,9 @@ describe('stagedCallMapFor', () => {
     const read = view([
       entry({
         quotes: [
-          { seq: 3, turn_index: 11, text: 'Other session', session_id: 's2' },
-          { seq: 5, turn_index: 99, text: 'Wrong turn' },
-          { seq: 17, turn_index: 19, text: 'x'.repeat(301) },
+          { seq: 3, turn_index: 11, quote: 'Other session', session_id: 's2' },
+          { seq: 5, turn_index: 99, quote: 'Wrong turn' },
+          { seq: 17, turn_index: 19, quote: 'x'.repeat(242) },
         ],
       }),
     ])!;
@@ -181,12 +184,12 @@ describe('stagedCallMapFor', () => {
     // A probe event naming a learner turn: the quote is not shown even when the server sent one.
     const map = fullMap();
     (map.events as Array<Record<string, unknown>>)[2].turn_index = 12;
-    const learner = view([entry({ map, quotes: [{ seq: 3, turn_index: 12, text: 'Learner words' }] })])!;
+    const learner = view([entry({ map, quotes: [{ seq: 3, turn_index: 12, quote: 'Learner words' }] })])!;
     expect(learner.facts[0].evidence).toMatchObject({ turnIndex: 12, row: 2, quote: null });
 
     // A turn the attempt does not have: no seek, no quote.
     const elsewhere = stagedCallMapFor([entry()], 's1', TURNS.slice(0, 5), false)!;
-    expect(job(elsewhere).evidence).toEqual({ turnIndex: 19, row: null, startSec: null, quote: null });
+    expect(job(elsewhere).evidence).toEqual({ turnIndex: 19, row: null, startSec: null, quote: null, wholeTurn: false });
   });
 
   it('never prints a quote from a candidate turn outside the role-play', () => {
@@ -201,8 +204,8 @@ describe('stagedCallMapFor', () => {
     const read = view([
       entry({
         quotes: [
-          { seq: 3, turn_index: 11, text: 'What does a normal week look like for you?' },
-          { seq: 3, turn_index: 11, text: 'Something else she never said' },
+          { seq: 3, turn_index: 11, quote: 'What does a normal week look like for you?' },
+          { seq: 3, turn_index: 11, quote: 'Something else she never said' },
         ],
       }),
     ])!;
@@ -279,7 +282,7 @@ describe('stagedScoreOf', () => {
   const part = (earned: number | null, max: number, turns: number[] = []) => ({ earned, max, evidence_turn_indices: turns });
   const score = (over: Record<string, unknown> = {}) => ({
     staged_score: {
-      version: 'm036-v1', status: 'complete', overall: 71,
+      version: 'm037-v1', status: 'complete', overall: 71,
       components: { discovery: part(18.75, 25, [11, 13]), objection_fit: part(25, 40), pricing_fit: part(10, 20), next_step: part(10, 15, [19]) },
       coverage: { facts: 3, answers: 4 }, calibrated: false, affects_decision: false, reason_codes: [],
       ...over,
@@ -319,6 +322,8 @@ describe('stagedScoreOf', () => {
     ['affecting the decision', { affects_decision: true }],
     ['an unknown status', { status: 'great' }],
     ['no version', { version: '' }],
+    // The design's own draft name: only the version the API stores (`R1_STAGED_SCORE_VERSION`) is drawn.
+    ['a version this build does not know', { version: 'm036-v1' }],
     ['an overall above 100', { overall: 101 }],
     ['a complete score with no total', { overall: null }],
     ['a missing component', { components: { discovery: part(1, 25) } }],
@@ -327,5 +332,202 @@ describe('stagedScoreOf', () => {
     ['bad turn indexes', { components: { discovery: part(1, 25, [-1]), objection_fit: part(1, 40), pricing_fit: part(1, 20), next_step: part(1, 15) } }],
   ])('reads a score %s as absent', (_name, over) => {
     expect(stagedScoreOf(score(over))).toBeNull();
+  });
+});
+
+/* ── The API's own payload ───────────────────────────────────────── */
+
+type FixtureTurn = { turn_index: number; speaker: string; phase: string };
+type FixtureCase = { turns?: FixtureTurn[]; entry: Record<string, unknown>; staged_score?: Record<string, unknown> };
+/**
+ * Each case is one `call_maps` entry exactly as the review route sends it, produced by the API's own
+ * `projectR1CallMap` and `computeStagedScore` from the API's cross-language fixture. The API fixture is
+ * read here too (as `lib/__tests__/scorecard-what-if.test.ts` reads its fixture), so the two cannot drift.
+ */
+const PROJECTION = JSON.parse(readFileSync(resolve(process.cwd(), 'src/test/fixtures/r1-staged-review-projection.json'), 'utf8')) as {
+  session_id: string;
+  cases: Record<'enrolled' | 'early_end' | 'noisy' | 'withheld' | 'marker_only' | 'startup_only' | 'invalid', FixtureCase>;
+};
+const API_FIXTURE = JSON.parse(readFileSync(resolve(process.cwd(), '../api/src/__tests__/fixtures/r1-staged-call-map.json'), 'utf8')) as {
+  scenarios: Record<'enrolled' | 'early_end' | 'noisy', { turns: Array<FixtureTurn & { text: string }>; map: Record<string, unknown> }>;
+};
+const SID = PROJECTION.session_id;
+
+/** The attempt's turns as the page places them: one row each, ten seconds apart. */
+const placedFrom = (turns: readonly FixtureTurn[]): PlacedTurn[] =>
+  turns.map((turn, row) => ({
+    turn_index: turn.turn_index, speaker: turn.speaker as PlacedTurn['speaker'], text: '', turn_started_at_ms: 10_000 * row, is_gate: false,
+    phase: turn.phase as PlacedTurn['phase'], interrupted: false, row, speakerKind: turn.speaker === 'candidate' ? 'candidate' : 'learner',
+    speakerLabel: turn.speaker, startSec: 10 * row, endSec: null, callSec: 10 * row, citations: [],
+  }));
+const projected = (name: keyof typeof PROJECTION.cases) => {
+  const item = PROJECTION.cases[name];
+  if (name === 'noisy') {
+    const api = API_FIXTURE.scenarios.noisy;
+    return { entry: { ...item.entry, map: api.map }, turns: placedFrom(api.turns), score: item.staged_score };
+  }
+  const turns = item.turns ?? PROJECTION.cases.enrolled.turns ?? [];
+  return { entry: item.entry, turns: placedFrom(turns), score: item.staged_score };
+};
+const read = (name: keyof typeof PROJECTION.cases, withheld = false) => {
+  const { entry, turns } = projected(name);
+  return stagedCallMapFor([entry], SID, turns, withheld);
+};
+const answersOf = (map: ReturnType<typeof read>, family: string) => map!.objections.find((objection) => objection.familyId === family)!;
+
+describe('the API review projection, as sent', () => {
+  it('carries the API fixture maps unchanged, and quotes that are verbatim spans of the candidate turns', () => {
+    for (const name of ['enrolled', 'early_end'] as const) {
+      expect(PROJECTION.cases[name].entry.map).toEqual(API_FIXTURE.scenarios[name].map);
+    }
+    for (const name of ['enrolled', 'early_end', 'noisy'] as const) {
+      const { map, turns } = API_FIXTURE.scenarios[name];
+      const events = map.events as Array<Record<string, unknown>>;
+      for (const quote of PROJECTION.cases[name].entry.quotes as Array<Record<string, unknown>>) {
+        const event = events.find((item) => item.seq === quote.seq)!;
+        const text = turns.find((turn) => turn.turn_index === quote.turn_index)!.text;
+        const span = event.evidence_span as [number, number] | undefined;
+        expect(quote.turn_index).toBe(event.turn_index);
+        expect(quote.quote).toBe(span ? Array.from(text).slice(span[0], span[1]).join('') : text);
+        expect(quote.whole_turn).toBe(span === undefined);
+      }
+    }
+  });
+
+  it('reads a complete map: every section the API sends, quotes and all', () => {
+    const map = read('enrolled')!;
+    expect(map.state).toBe('complete');
+    expect(map.skipped).toBe(0);
+    expect(map.stages.map((stage) => [stage.id, stage.reached, stage.fromSec, stage.toSec, stage.exitWords])).toEqual([
+      ['discovery', true, 0, 100, 'Ended on what was said'],
+      ['time', true, 100, 280, 'Ended on what was said'],
+      ['value', true, 280, 370, 'Ended on what was said'],
+      ['pricing', true, 370, 610, 'Ended on what was said'],
+      ['decision_close', true, 610, 730, 'Ended on what was said'],
+      ['finish', true, 730, 760, 'Ended on what was said'],
+    ]);
+    expect(map.facts.map((fact) => [fact.id, fact.words, fact.evidence?.turnIndex ?? null, fact.evidence?.quote ?? null])).toEqual([
+      ['time', 'Asked before any cue', 45, 'How much time could you study each week around your work and family?'],
+      ['value', 'Asked before any cue', 47, 'What have you tried before when learning?'],
+      // Revealed without a question: the place she said it, a learner turn, so no candidate quote.
+      ['funding', 'Revealed without a question', 76, null],
+      ['decision', 'Asked before any cue', 43, 'Why are you looking at data science now?'],
+    ]);
+    // Classifications before her worry was raised are not answers to it (S06: only answers after the surface).
+    expect(answersOf(map, 'F2').answers.map((answer) => [answer.evidence.turnIndex, answer.words])).toEqual([[55, 'Tailored'], [57, 'Tailored']]);
+    expect(answersOf(map, 'F3').answers.map((answer) => answer.evidence.turnIndex)).toEqual([61, 63]);
+    expect(answersOf(map, 'F4').answers.map((answer) => answer.words)).toEqual(['Tailored', 'Tailored', 'Generic', 'Generic']);
+    expect(answersOf(map, 'F4').counted).toEqual({ words: 'Tailored', evidence: expect.objectContaining({ turnIndex: 83, row: expect.any(Number) }) });
+    expect(map.objections.map((objection) => [objection.familyId, objection.resolved, objection.surface?.turnIndex, objection.test?.turnIndex])).toEqual([
+      ['F2', true, 54, 56], ['F3', true, 60, 62], ['F1', true, 70, 78], ['F4', false, 82, 84],
+    ]);
+    // The path she ended on, with the provisional one before it: never the first one alone.
+    expect(map.pricingBranch).toEqual({ words: 'Clarify the funding first, then Monthly payments (EMI)', evidence: [expect.objectContaining({ turnIndex: 76 })] });
+    expect(map.enrolment).toMatchObject({ outcome: 'enrolled', words: 'Enrolment: yes', conditions: [], reason: null, ask: { turnIndex: 87 } });
+    expect(map.redFlags).toEqual([]);
+    expect(map.aggregated).toBe(true);
+    expect(map.redFlagsNotListed).toBe(0);
+  });
+
+  it('reads the score the API stored for the same call', () => {
+    expect(stagedScoreOf({ staged_score: projected('enrolled').score })).toMatchObject({
+      status: 'complete', overall: 94, facts: 4, answers: 4,
+      components: [
+        { key: 'discovery', earned: 18.75, max: 25, turnIndices: [43, 45, 47] },
+        { key: 'objection_fit', earned: 40, max: 40, turnIndices: [57, 63, 79, 83] },
+        { key: 'pricing_fit', earned: 20, max: 20 },
+        { key: 'next_step', earned: 15, max: 15, turnIndices: [83, 85, 87] },
+      ],
+    });
+    expect(stagedScoreOf({ staged_score: projected('noisy').score })).toMatchObject({ status: 'complete', overall: 92 });
+    const early = stagedScoreOf({ staged_score: projected('early_end').score })!;
+    expect(early.status).toBe('insufficient_evidence');
+    expect(early.overall).toBeNull();
+  });
+
+  it('reads an early-ended map: the stages it never reached, the system end and why there was no decision', () => {
+    const map = read('early_end')!;
+    expect(map.state).toBe('complete');
+    expect(map.stages.filter((stage) => !stage.reached).map((stage) => stage.id)).toEqual(['pricing', 'decision_close', 'finish']);
+    expect(map.stages[2]).toMatchObject({ id: 'value', toSec: 340, exitWords: 'Ended by the system', end: { turnIndex: null } });
+    expect(map.facts.find((fact) => fact.id === 'funding')).toMatchObject({ words: 'Not explored', evidence: null });
+    expect(answersOf(map, 'F3').answers.map((answer) => [answer.evidence.turnIndex, answer.words])).toEqual([[61, 'Generic']]);
+    expect(answersOf(map, 'F3').counted).toMatchObject({ words: 'Generic', evidence: { turnIndex: 61 } });
+    expect(answersOf(map, 'F1')).toMatchObject({ surface: null, answers: [], counted: null, resolved: false });
+    expect(map.pricingBranch).toBeNull();
+    expect(map.enrolment).toEqual({
+      outcome: 'not_reached', words: 'Enrolment: not reached', conditions: [], reason: 'There was not enough time to reach a decision.', ask: null,
+    });
+  });
+
+  it('reads a noisy call: whole-turn red flags for HR to check, and the counts it was sent instead of a list', () => {
+    const map = read('noisy')!;
+    expect(map.state).toBe('complete');
+    expect(map.redFlags).toHaveLength(10);
+    expect(map.redFlagsNotListed).toBe(0);
+    // No span was recorded, so the server sent the whole turn: shown as that, and never as proof of the claim.
+    const first = map.redFlags[0];
+    expect(first).toMatchObject({ words: 'A price that is not on the deck', certainty: 'Review this claim' });
+    expect(first.evidence).toMatchObject({ turnIndex: 45, wholeTurn: true, quote: expect.stringContaining('$7,000') });
+    expect(map.redFlags.every((flag) => flag.certainty === 'Review this claim')).toBe(true);
+    expect(map.earlyPrices).toHaveLength(16);
+    expect(map.earlyPrices.filter((price) => !price.parkedAloud)).toHaveLength(3);
+    expect(map.earlyPricesNotListed).toBe(2);
+    expect(map.facts.find((fact) => fact.id === 'time')).toMatchObject({ words: 'Hint 1 needed', evidence: { turnIndex: 55 } });
+    expect(map.enrolment).toMatchObject({ words: 'Enrolment: conditional yes', conditions: ['Confirm the offer in writing'], ask: { turnIndex: 131 } });
+  });
+
+  it('keeps the stage timings only when the API withholds the entry, and the round alone does the same', () => {
+    const { entry } = projected('withheld');
+    expect(entry.withheld).toBe(true);
+    expect(entry.quotes).toEqual([]);
+    for (const map of [read('withheld')!, read('enrolled', true)!]) {
+      expect(map.state).toBe('withheld');
+      expect(map.stages.filter((stage) => stage.reached)).toHaveLength(6);
+      expect(map.stages.every((stage) => stage.exitWords === null)).toBe(true);
+      expect(map).toMatchObject({ facts: [], objections: [], redFlags: [], earlyPrices: [], enrolment: null, pricingBranch: null });
+    }
+  });
+
+  it('says a staged attempt with no final map is incomplete, and an invalid one unavailable', () => {
+    const marker = read('marker_only')!;
+    expect(marker.state).toBe('incomplete');
+    expect(marker.stages).toEqual([]);
+    const startup = read('startup_only')!;
+    expect(startup.state).toBe('incomplete');
+    expect(startup.stages.some((stage) => stage.reached)).toBe(false);
+    expect(read('invalid')!.state).toBe('unavailable');
+    expect(read('marker_only', true)!.state).toBe('withheld');
+    // A map that came with an invalid status is still not shown.
+    const { entry, turns } = projected('enrolled');
+    expect(stagedCallMapFor([{ ...entry, status: 'invalid' }], SID, turns, false)!).toMatchObject({ state: 'unavailable', stages: [], redFlags: [] });
+  });
+
+  it('leaves a legacy attempt to today\'s rendering: the API sends no entry for it', () => {
+    const { entry, turns } = projected('enrolled');
+    expect(stagedCallMapFor(undefined, SID, turns, false)).toBeNull();
+    expect(stagedCallMapFor([{ ...entry, session_id: 'a-legacy-session' }], SID, turns, false)).toBeNull();
+    expect(isStagedAttempt([entry], 'a-legacy-session')).toBe(false);
+    expect(stagedScoreOf({})).toBeNull();
+  });
+});
+
+describe('details the API projection decides', () => {
+  it('says a question asked after her worry or test named the fact, with no hint, as that', () => {
+    const summary = (cue: string) => fullMap({ fact_summary: [{ fact_id: 'time', discovery_source: 'after_hint', max_hint_strength: 0, cue_kind: cue, first_probe_turn_index: 11 }] });
+    expect(view([entry({ map: summary('surface') })])!.facts[0].words).toBe('Asked after her worry was raised');
+    expect(view([entry({ map: summary('test') })])!.facts[0].words).toBe('Asked after her test question');
+    // The quote on the probe at the summary's turn is still shown.
+    expect(view([entry({ map: summary('surface') })])!.facts[0].evidence!.quote).toBe('What does a normal week look like for you?');
+  });
+
+  it('measures a quote in code points, as the server cuts it', () => {
+    const emoji = '\u{1F600}'.repeat(241);
+    expect(view([entry({ quotes: [{ seq: 3, turn_index: 11, quote: emoji, clipped: true, whole_turn: false }] })])!.facts[0].evidence!.quote).toBe(emoji);
+    expect(view([entry({ quotes: [{ seq: 3, turn_index: 11, quote: `${emoji}x`, clipped: true, whole_turn: false }] })])!.facts[0].evidence!.quote).toBeNull();
+  });
+
+  it('never reads a quote under the name the web first assumed', () => {
+    expect(view([entry({ quotes: [{ seq: 3, turn_index: 11, text: 'What does a normal week look like for you?' }] })])!.facts[0].evidence!.quote).toBeNull();
   });
 });

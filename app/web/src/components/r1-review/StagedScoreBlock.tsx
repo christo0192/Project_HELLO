@@ -82,7 +82,8 @@ export function StagedScoreBlock({ score, enrolment, redFlags, canOpenTurn, onOp
         {(score.facts !== null || score.answers !== null) && (
           <p className="mt-2 text-meta text-ink-tertiary">
             {[
-              score.facts !== null && `Facts explored: ${score.facts} of 4`,
+              // `coverage.facts`: facts whose discovery credit is known (a volunteered one counts, at zero).
+              score.facts !== null && `Facts with evidence: ${score.facts} of 4`,
               score.answers !== null && `Objection answers classified: ${score.answers} of 4`,
             ]
               .filter(Boolean)

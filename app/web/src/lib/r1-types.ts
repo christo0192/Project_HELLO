@@ -250,36 +250,42 @@ export interface R1ReviewResponse {
 }
 
 /**
- * One `call_maps` entry, as the API is expected to send it (S06). Every field is checked before use.
- *
- * TO RECONCILE WITH S06. The web was built before the API projection, against the S02 event contract
- * (`app/api/src/lib/r1/call-map.ts`) and design section 7. These names are the web's assumptions, not
- * yet served by any API; S06 must send them as written or change `lib/r1-staged-review.ts` with them:
- * - Entry: `session_id`, `mode: 'staged_v1'`, `map` (the final map, or null), `quotes`, optional
- *   `withheld: true`. The design names only `{session_id, mode, map, quotes}`.
- * - Quote: `{seq, turn_index, text, session_id?}`, keyed by the map event's `seq`, the candidate's
- *   role-play turn, at most 240 characters (the web drops one over 300, and both of two for one `seq`).
- * - Map: `complete: true` for a finished map (S02's parser accepts only `false`), `truncated`,
- *   `overflow_counts` (any count above zero reads "aggregated"), and `enrolment.{outcome,
- *   condition_ids, ask_turn_index}`.
- * - `fact_summary[]`: `fact_id`, `discovery_source` (the worker tracker's `unprompted | after_reveal |
- *   after_hint | volunteered | not_reached`), `max_hint_strength` (1-3), `first_probe_turn_index`. The
- *   tracker's own `first_probe_turn` is an engine turn: the map must carry the transcript index.
- * - Events: the S02 kinds and fields; `stage_entered`/`stage_exited` `turn_index` places a stage on
- *   the recording, and `pricing_branch_selected.evidence_turn_indices` the facts its path rests on.
- * - `assessment.r1.staged_score`: design section 7's exact shape, components always present with
- *   max 25/40/20/15, `calibrated: false`, `affects_decision: false` (anything else reads as absent).
- * - Join status (`lib/r1/r1-api.ts`): `format.roleplay_mode: 'staged_v1'` and `format.roleplay_minutes`.
+ * One `call_maps` entry, exactly as the API's review projection sends it (`R1ReviewCallMap` and
+ * `R1CallMapQuote` in app/api/src/lib/r1/call-map.ts, built by `projectR1CallMap`). The API is the
+ * contract; the web reads it only through `stagedCallMapFor`, which checks every field and reads anything
+ * it does not understand as "unavailable" or skips it, never as a crash.
+ * - `status`: `complete` (a finalized map), `incomplete` (no final map yet: the startup map, or `map`
+ *   null when only the API's marker exists) or `invalid` (the authenticated rows disagree; `map` null).
+ * - `withheld`: an appeal blocks decision use. `map` then keeps only the stage events, `budget`,
+ *   `unreached_stages` and `moves`, and `quotes` is empty.
+ * - `map`: the parsed `R1CallMap` (schema 1): `events` (each `{seq, kind, stage_id, r_sec, s_sec,
+ *   turn_index}` plus its kind's fields; `turn_index` is the transcript row, a learner row for her cues,
+ *   hints, reveals and outcome line, a candidate row otherwise), and on a finalized map `budget`,
+ *   `unreached_stages`, `moves`, `fact_summary`, `objection_summary`, `score_evidence`, `enrolment`,
+ *   `judge` and `overflow_counts`. Clocks are seconds on the role-play clock (`r_sec`).
+ * - `quotes`: candidate words resolved on the server for `fact_probed`, `answer_classified`, `red_flag`
+ *   and `enrol_asked` events, keyed by the event's `seq`.
+ * The second score is `assessment.r1.staged_score` (`R1StagedScore` in staged-score.ts, version
+ * `m037-v1`). The join page's staged length (`format.roleplay_mode`, `format.roleplay_minutes`) is not
+ * sent by the API yet: until it is, every round reads as legacy there.
  */
 export interface R1ReviewCallMapEntry {
   session_id: string;
   mode: 'staged_v1';
-  /** The worker's final call map, or null when it was missing or invalid. */
+  status: 'complete' | 'incomplete' | 'invalid';
+  withheld: boolean;
+  /** The worker's call map, or null when it was invalid or never posted. */
   map: unknown;
-  /** Server-resolved candidate quotes for map events, keyed by the event's `seq`. */
-  quotes: Array<{ seq: number; turn_index: number; text: string }>;
-  /** An appeal blocks decision use: only stage timings are sent. */
-  withheld?: boolean;
+  quotes: Array<{
+    /** The `seq` of the map event this quote evidences. */
+    seq: number;
+    turn_index: number;
+    /** Verbatim, at most 240 code points cut on a word boundary, with a trailing ellipsis when clipped. */
+    quote: string;
+    clipped: boolean;
+    /** No span was recorded: the bounded whole candidate turn, never a made-up excerpt. */
+    whole_turn: boolean;
+  }>;
 }
 
 /** 200 body of `POST /api/interview-rounds/:id/cancel-pending-reject`. */

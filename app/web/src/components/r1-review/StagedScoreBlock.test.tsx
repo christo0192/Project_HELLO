@@ -30,7 +30,7 @@ describe('StagedScoreBlock', () => {
     // Unknown is not a zero.
     expect(screen.getByText('No evidence')).toBeInTheDocument();
     expect(screen.queryByText('0/20')).not.toBeInTheDocument();
-    expect(screen.getByText('Facts explored: 3 of 4 · Objection answers classified: 4 of 4')).toBeInTheDocument();
+    expect(screen.getByText('Facts with evidence: 3 of 4 · Objection answers classified: 4 of 4')).toBeInTheDocument();
     expect(screen.getByText(/does not change the recommendation/)).toBeInTheDocument();
     // No verdict family: it is not a verdict.
     expect(container.innerHTML).not.toMatch(/(?:bg|text|border)-(?:ready|unresolved|closed)/);

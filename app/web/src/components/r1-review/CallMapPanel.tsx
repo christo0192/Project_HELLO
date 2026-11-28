@@ -50,6 +50,8 @@ function Evidence({ evidence, label, Chip, onOpen }: { evidence: StagedEvidence 
           <>
             {' '}
             <span className="bg-wash">“{evidence.quote}”</span>
+            {/* No span was recorded: this is the whole turn, for the reviewer to find the claim in. */}
+            {evidence.wholeTurn && <span className="text-ink-tertiary"> (the whole turn)</span>}
           </>
         )}
         {evidence && evidence.turnIndex === null && <span className="text-ink-tertiary"> (turn unknown)</span>}
@@ -68,6 +70,10 @@ function Evidence({ evidence, label, Chip, onOpen }: { evidence: StagedEvidence 
     </button>
   );
 }
+
+const claims = (n: number) => (n === 1 ? '1 claim to check' : `${n} claims to check`);
+/** Repeated instances past the listed ones: counted exactly, said plainly, never silently dropped. */
+const notListed = (n: number, noun: string) => `${n} ${noun}${n === 1 ? ' was' : 's were'} counted but not listed.`;
 
 function interval(stage: StagedStageRow): string {
   if (!stage.reached) return 'Not reached';
@@ -102,6 +108,9 @@ function ObjectionBlock({ objection, Chip, onOpen }: { objection: StagedObjectio
       ) : (
         objection.surface && <p className="text-sm text-ink-tertiary">No answer was classified.</p>
       )}
+      {objection.counted && (
+        <Evidence evidence={objection.counted.evidence} label={`Answer counted for this worry: ${objection.counted.words}`} Chip={Chip} onOpen={onOpen} />
+      )}
     </div>
   );
 }
@@ -134,15 +143,16 @@ export function CallMapPanel({ view, Chip, onOpen }: CallMapPanelProps) {
         </p>
       )}
 
-      {detail && view.redFlags.length > 0 && (
+      {detail && (view.redFlags.length > 0 || view.redFlagsNotListed > 0) && (
         <div className="mt-3 space-y-1.5">
           <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
             Red flags for HR
-            <StatusBadge tone="ink">{view.redFlags.length === 1 ? '1 claim to check' : `${view.redFlags.length} claims to check`}</StatusBadge>
+            <StatusBadge tone="ink">{claims(view.redFlags.length + view.redFlagsNotListed)}</StatusBadge>
           </p>
           {view.redFlags.map((flag) => (
             <Evidence key={flag.key} evidence={flag.evidence} label={`${flag.words}. ${flag.certainty}.`} Chip={Chip} onOpen={onOpen} />
           ))}
+          {view.redFlagsNotListed > 0 && <p className="text-sm text-ink-secondary">{notListed(view.redFlagsNotListed, 'more red flag')}</p>}
         </div>
       )}
 
@@ -186,7 +196,7 @@ export function CallMapPanel({ view, Chip, onOpen }: CallMapPanelProps) {
                     {view.pricingBranch?.evidence.map((evidence, index) => (
                       <Evidence key={index} evidence={evidence} label="Fact the path rests on" Chip={Chip} onOpen={onOpen} />
                     ))}
-                    {view.earlyPrices.length > 0 && (
+                    {(view.earlyPrices.length > 0 || view.earlyPricesNotListed > 0) && (
                       <>
                         <p className="text-sm text-ink">Price raised before pricing</p>
                         {view.earlyPrices.map((price) => (
@@ -198,6 +208,9 @@ export function CallMapPanel({ view, Chip, onOpen }: CallMapPanelProps) {
                             onOpen={onOpen}
                           />
                         ))}
+                        {view.earlyPricesNotListed > 0 && (
+                          <p className="text-sm text-ink-secondary">{notListed(view.earlyPricesNotListed, 'more early price mention')}</p>
+                        )}
                       </>
                     )}
                   </div>

@@ -9,10 +9,12 @@
  * counted, so nothing malformed can crash the page or be shown as if it were evidence.
  *
  * Evidence. A quote is resolved on the server from this attempt's own transcript and keyed by the map
- * event's `seq`. It is shown only when that event names the same turn and that turn is one of this
- * attempt's candidate turns, so a quote from another attempt or another speaker is never printed. With
- * no quote the page links to the turn, and with no turn it says the turn is unknown: an excerpt is never
- * made up from a claim.
+ * event's `seq` (`R1CallMapQuote` in app/api/src/lib/r1/call-map.ts: `{seq, turn_index, quote, clipped,
+ * whole_turn}`, at most 240 code points plus an ellipsis). It is shown only when that event names the
+ * same turn and that turn is one of this attempt's candidate role-play turns, so a quote from another
+ * attempt or another speaker is never printed. A red flag with no recorded span comes as the whole turn
+ * (`whole_turn`): it is shown as that, with "Review this claim", never as the claim's own words. With no
+ * quote the page links to the turn, and with no turn it says the turn is unknown.
  *
  * The score is uncalibrated and decides nothing: it is drawn beside the current score until real
  * advisors calibrate it, and a score that claims otherwise is read as absent.
@@ -50,19 +52,21 @@ export interface StagedScore {
   /** Only a complete score has a total: an incomplete one is never rescaled into one. */
   overall: number | null;
   components: StagedScoreComponent[];
-  /** Facts explored and objection answers classified, each out of four. Null when not sent. */
+  /** Facts whose discovery credit is known, and objection answers with a known fit, each out of four. Null when not sent. */
   facts: number | null;
   answers: number | null;
 }
 
 const STATUSES: ReadonlySet<string> = new Set(['complete', 'insufficient_evidence', 'unavailable']);
+/** The score versions this build knows how to draw (`R1_STAGED_SCORE_VERSION`); another is read as absent. */
+const SCORE_VERSIONS: ReadonlySet<string> = new Set(['m037-v1']);
 const quarter = (value: unknown): number | null => (isIndex(value) && value <= 4 ? value : null);
 
 /** The staged score of an assessment, or null for a legacy one and for anything this build cannot read. */
 export function stagedScoreOf(r1: { staged_score?: unknown } | null | undefined): StagedScore | null {
   const raw = r1?.staged_score;
   if (!isObject(raw)) return null;
-  if (typeof raw.version !== 'string' || raw.version.trim() === '') return null;
+  if (typeof raw.version !== 'string' || !SCORE_VERSIONS.has(raw.version)) return null;
   if (typeof raw.status !== 'string' || !STATUSES.has(raw.status)) return null;
   // Shown "uncalibrated, not a decision": a score that says anything else is not this one.
   if (raw.calibrated !== false || raw.affects_decision !== false) return null;
@@ -194,8 +198,10 @@ export interface StagedEvidence {
   /** This attempt's row for the turn, or null when the attempt has no such turn: it cannot seek. */
   row: number | null;
   startSec: number | null;
-  /** The server's quote, only when it belongs to this attempt's candidate turn. */
+  /** The server's quote, only when it belongs to this attempt's candidate role-play turn. */
   quote: string | null;
+  /** The quote is the whole candidate turn (no span was recorded), not the claim's own words. */
+  wholeTurn: boolean;
 }
 
 export interface StagedStageRow {
@@ -231,8 +237,10 @@ export interface StagedObjectionRow {
   reasonLabel: string | null;
   surface: StagedEvidence | null;
   test: StagedEvidence | null;
-  /** Every classified answer in call order: the whole progression, even when the last one is better. */
+  /** Every answer classified after the worry was raised, in call order: the whole progression. */
   answers: StagedAnswer[];
+  /** The answer the worker's summary decided the fit on (the repair, when there was one), or null. */
+  counted: StagedAnswer | null;
   resolved: boolean;
 }
 
@@ -267,9 +275,14 @@ export interface StagedCallMapView {
   stages: StagedStageRow[];
   facts: StagedFactRow[];
   objections: StagedObjectionRow[];
+  /** The path the learner's pricing took, every change in order ("Clarify the funding first, then ..."). */
   pricingBranch: { words: string; evidence: StagedEvidence[] } | null;
   earlyPrices: StagedEarlyPrice[];
+  /** Early price mentions past the listed ones, counted exactly but not listed (`overflow_counts.price_parked`). */
+  earlyPricesNotListed: number;
   redFlags: StagedRedFlag[];
+  /** Red flags past the listed ones, counted exactly but not listed (`overflow_counts.red_flag`). */
+  redFlagsNotListed: number;
   enrolment: StagedEnrolment | null;
   /** Repeated entries were counted rather than listed (`overflow_counts`). */
   aggregated: boolean;
@@ -290,8 +303,8 @@ const KINDS: ReadonlySet<string> = new Set([
   'stage_entered', 'stage_exited', 'fact_probed', 'fact_revealed', 'hint_delivered', 'objection_surface', 'objection_test',
   'answer_classified', 'objection_resolved', 'pricing_branch_selected', 'price_parked', 'red_flag', 'enrol_asked', 'enrolment_outcome',
 ]);
-/** Events at a candidate's turn: the only ones a quote may be shown for. */
-const CANDIDATE_KINDS: ReadonlySet<string> = new Set(['fact_probed', 'answer_classified', 'red_flag', 'price_parked', 'enrol_asked']);
+/** The events the server resolves a quote for (`QUOTED_KINDS` in call-map.ts): the only ones a quote may be shown for. */
+const QUOTED_KINDS: ReadonlySet<string> = new Set(['fact_probed', 'answer_classified', 'red_flag', 'enrol_asked']);
 
 function eventOf(value: unknown): MapEvent | null {
   if (!isObject(value) || !isIndex(value.seq) || typeof value.kind !== 'string' || !KINDS.has(value.kind)) return null;
@@ -309,9 +322,14 @@ function before(a: MapEvent, b: MapEvent): boolean {
 }
 const inOrder = (events: readonly MapEvent[]) => [...events].sort((a, b) => (before(a, b) ? -1 : before(b, a) ? 1 : 0));
 
+/** The projection's own status (`R1ReviewCallMap.status`), or null when it is missing or unknown. */
+type EntryStatus = 'complete' | 'incomplete' | 'invalid';
+const ENTRY_STATUSES: ReadonlySet<string> = new Set(['complete', 'incomplete', 'invalid']);
+
 interface CallMapEntry {
   session_id: string;
   mode: string;
+  status: EntryStatus | null;
   map: unknown;
   quotes: unknown;
   withheld: boolean;
@@ -321,11 +339,14 @@ function entryFor(callMaps: unknown, sessionId: string): CallMapEntry | null {
   if (!Array.isArray(callMaps)) return null;
   const entries = callMaps.filter((entry): entry is Record<string, unknown> => isObject(entry) && entry.session_id === sessionId);
   // Two entries for one session cannot both be right: neither is shown as evidence.
-  if (entries.length !== 1) return entries.length > 1 ? { session_id: sessionId, mode: 'staged_v1', map: null, quotes: [], withheld: false } : null;
+  if (entries.length !== 1) {
+    return entries.length > 1 ? { session_id: sessionId, mode: 'staged_v1', status: 'invalid', map: null, quotes: [], withheld: false } : null;
+  }
   const entry = entries[0];
   return {
     session_id: sessionId,
     mode: typeof entry.mode === 'string' ? entry.mode : '',
+    status: typeof entry.status === 'string' && ENTRY_STATUSES.has(entry.status) ? (entry.status as EntryStatus) : null,
     map: entry.map,
     quotes: entry.quotes,
     withheld: entry.withheld === true,
@@ -337,7 +358,23 @@ export function isStagedAttempt(callMaps: unknown, sessionId: string | null | un
   return typeof sessionId === 'string' && entryFor(callMaps, sessionId)?.mode === 'staged_v1';
 }
 
-const QUOTE_MAX = 300;
+/** The server cuts a quote to 240 code points on a word boundary and adds one ellipsis. */
+const QUOTE_MAX_POINTS = 241;
+
+/** Each summary row of a section, by its id field, when the worker sent the section as a list. */
+function rowsBy(section: unknown, key: string): Map<string, Record<string, unknown>> {
+  const rows = new Map<string, Record<string, unknown>>();
+  if (!Array.isArray(section)) return rows;
+  for (const item of section) if (isObject(item) && typeof item[key] === 'string' && !rows.has(item[key] as string)) rows.set(item[key] as string, item);
+  return rows;
+}
+
+/** "A, then B": each change once, in order, a repeat of the one before it left out. */
+function progression(words: readonly string[]): string {
+  return words.filter((word, index) => word !== words[index - 1]).join(', then ');
+}
+
+const count = (value: unknown): number => (isIndex(value) ? value : 0);
 
 /**
  * The call map of one attempt, ready to draw. Null: the attempt is legacy (or this build does not know
@@ -352,12 +389,20 @@ export function stagedCallMapFor(
 ): StagedCallMapView | null {
   const entry = entryFor(callMaps, sessionId);
   if (!entry || entry.mode !== 'staged_v1') return null;
+  const hidden = withheld || entry.withheld;
   const empty: StagedCallMapView = {
-    sessionId, state: 'unavailable', stages: [], facts: [], objections: [], pricingBranch: null, earlyPrices: [], redFlags: [],
-    enrolment: null, aggregated: false, skipped: 0,
+    sessionId, state: 'unavailable', stages: [], facts: [], objections: [], pricingBranch: null, earlyPrices: [],
+    earlyPricesNotListed: 0, redFlags: [], redFlagsNotListed: 0, enrolment: null, aggregated: false, skipped: 0,
   };
+  // The server could not trust the authenticated rows: nothing in them is shown, even when a map came.
+  if (entry.status === 'invalid') return hidden ? { ...empty, state: 'withheld' } : empty;
   const map = entry.map;
-  if (!isObject(map) || map.schema !== 1 || map.mode !== 'staged_v1' || !Array.isArray(map.events)) return empty;
+  if (!isObject(map)) {
+    // No map was posted yet (only the startup marker): the record is incomplete, not unreadable.
+    if (hidden) return { ...empty, state: 'withheld' };
+    return entry.status === 'incomplete' && map === null ? { ...empty, state: 'incomplete' } : empty;
+  }
+  if (map.schema !== 1 || map.mode !== 'staged_v1' || !Array.isArray(map.events)) return hidden ? { ...empty, state: 'withheld' } : empty;
 
   const events: MapEvent[] = [];
   let skipped = 0;
@@ -369,8 +414,7 @@ export function stagedCallMapFor(
 
   const byIndex = new Map<number, PlacedTurn[]>();
   for (const turn of turns) byIndex.set(turn.turn_index, [...(byIndex.get(turn.turn_index) ?? []), turn]);
-  const hidden = withheld || entry.withheld;
-  const quotes = new Map<number, { turnIndex: number; text: string }>();
+  const quotes = new Map<number, { turnIndex: number; text: string; wholeTurn: boolean }>();
   if (!hidden && Array.isArray(entry.quotes)) {
     // Two quotes for one event cannot both be its words: neither is shown.
     const seen = new Set<number>();
@@ -379,11 +423,12 @@ export function stagedCallMapFor(
       if (!isObject(quote) || !isIndex(quote.seq)) continue;
       if (seen.has(quote.seq)) doubled.add(quote.seq);
       seen.add(quote.seq);
-      if (!isIndex(quote.turn_index) || typeof quote.text !== 'string') continue;
+      if (!isIndex(quote.turn_index) || typeof quote.quote !== 'string') continue;
+      // The entry is already this session's; a quote that names another one is not trusted either.
       if (quote.session_id !== undefined && quote.session_id !== sessionId) continue;
-      const text = quote.text.trim();
-      if (!text || text.length > QUOTE_MAX) continue;
-      quotes.set(quote.seq, { turnIndex: quote.turn_index, text });
+      const text = quote.quote.trim();
+      if (!text || Array.from(text).length > QUOTE_MAX_POINTS) continue;
+      quotes.set(quote.seq, { turnIndex: quote.turn_index, text, wholeTurn: quote.whole_turn === true });
     }
     for (const seq of doubled) quotes.delete(seq);
   }
@@ -392,9 +437,15 @@ export function stagedCallMapFor(
     const turn = matches.length === 1 ? matches[0] : null;
     const quote = event ? quotes.get(event.seq) : undefined;
     // The candidate's own words in the role-play, as the server's evidence rule has it: never another phase.
-    const quoted = quote && event && CANDIDATE_KINDS.has(event.kind) && quote.turnIndex === turnIndex
+    const quoted = quote && event && QUOTED_KINDS.has(event.kind) && quote.turnIndex === turnIndex
       && turn?.speaker === 'candidate' && turn.phase === 'roleplay';
-    return { turnIndex, row: turn ? turn.row : null, startSec: turn ? turn.startSec : null, quote: quoted ? quote.text : null };
+    return {
+      turnIndex,
+      row: turn ? turn.row : null,
+      startSec: turn ? turn.startSec : null,
+      quote: quoted ? quote.text : null,
+      wholeTurn: quoted ? quote.wholeTurn : false,
+    };
   };
   const evidenceOf = (event: MapEvent | undefined | null) => (event ? evidenceAt(event.turn_index, event) : null);
 
@@ -417,28 +468,31 @@ export function stagedCallMapFor(
 
   const complete = map.complete === true && map.truncated === false;
   const state: StagedMapState = hidden ? 'withheld' : map.truncated === true ? 'truncated' : complete ? 'complete' : 'incomplete';
-  const aggregated = isObject(map.overflow_counts)
-    && Object.values(map.overflow_counts).some((count) => typeof count === 'number' && count > 0);
+  const overflow = isObject(map.overflow_counts) ? map.overflow_counts : {};
+  const aggregated = Object.values(overflow).some((value) => typeof value === 'number' && value > 0);
   if (hidden) return { ...empty, state, stages, aggregated, skipped };
 
   const of = (kind: string) => inOrder(events.filter((event) => event.kind === kind));
+  // The quote, when there is one, is on the event at that turn: a summary only names the turn.
+  const eventAt = (kind: string, turnIndex: number, match: (event: MapEvent) => boolean) =>
+    of(kind).find((event) => event.turn_index === turnIndex && match(event)) ?? null;
 
   // Discovery across the call: the worker's summary when it sent a readable one, else the events.
-  const summaries = new Map<string, Record<string, unknown>>();
-  if (Array.isArray(map.fact_summary)) {
-    for (const item of map.fact_summary) if (isObject(item) && typeof item.fact_id === 'string') summaries.set(item.fact_id, item);
-  }
+  const factSummaries = rowsBy(map.fact_summary, 'fact_id');
   const facts: StagedFactRow[] = FACT_IDS.map((id) => {
     const probes = of('fact_probed').filter((event) => event.raw.fact_id === id);
     const hints = of('hint_delivered').filter((event) => event.raw.fact_id === id);
     const reveals = of('fact_revealed').filter((event) => event.raw.fact_id === id);
     const firstProbe = probes[0] ?? null;
-    const summary = summaries.get(id);
+    const summary = factSummaries.get(id);
     const source = typeof summary?.discovery_source === 'string' ? summary.discovery_source : null;
     const strength = summary?.max_hint_strength;
     let words: string | null = null;
-    if (source === 'after_hint' && (strength === 1 || strength === 2 || strength === 3)) words = `Hint ${strength} needed`;
-    else if (source && source !== 'after_hint') words = DISCOVERY_WORDS[source] ?? null;
+    if (source === 'after_hint') {
+      // Strength 0: asked after her own worry or test named it, before any authored hint.
+      if (strength === 1 || strength === 2 || strength === 3) words = `Hint ${strength} needed`;
+      else if (strength === 0) words = summary?.cue_kind === 'test' ? 'Asked after her test question' : summary?.cue_kind === 'surface' ? 'Asked after her worry was raised' : null;
+    } else if (source) words = DISCOVERY_WORDS[source] ?? null;
     if (words === null) {
       if (firstProbe) {
         const hintsBefore = hints.filter((hint) => before(hint, firstProbe));
@@ -452,34 +506,58 @@ export function stagedCallMapFor(
         words = DISCOVERY_WORDS.not_reached;
       }
     }
+    let evidence: StagedEvidence | null = null;
     const probeTurn = summary ? nullableIndex(summary.first_probe_turn_index) : undefined;
-    const evidence = firstProbe ? evidenceOf(firstProbe) : typeof probeTurn === 'number' ? evidenceAt(probeTurn, null) : null;
+    const revealTurn = summary ? nullableIndex(summary.first_reveal_turn_index) : undefined;
+    if (typeof probeTurn === 'number') evidence = evidenceAt(probeTurn, eventAt('fact_probed', probeTurn, (event) => event.raw.fact_id === id));
+    else if (!summary && firstProbe) evidence = evidenceOf(firstProbe);
+    // Revealed without a question: the place she said it, so a reviewer can hear it was not asked for.
+    else if (source === 'volunteered' && typeof revealTurn === 'number') evidence = evidenceAt(revealTurn, null);
     return { id, label: FACT_LABEL[id], words, evidence };
   });
 
+  const objectionSummaries = rowsBy(map.objection_summary, 'family_id');
   const objections: StagedObjectionRow[] = FAMILIES.map(({ id, stage, label }) => {
     const mine = (kind: string) => of(kind).filter((event) => event.raw.family_id === id);
-    const surface = mine('objection_surface')[0];
-    const factId = surface?.raw.fact_id;
+    const summary = objectionSummaries.get(id);
+    const surfaceEvent = mine('objection_surface')[0];
+    const testEvent = mine('objection_test')[0];
+    const summarySurface = summary ? nullableIndex(summary.surface_turn_index) : undefined;
+    const summaryTest = summary ? nullableIndex(summary.test_turn_index) : undefined;
+    const surfaceTurn = typeof summarySurface === 'number' ? summarySurface : surfaceEvent?.turn_index ?? null;
+    const factId = summary?.fact_id ?? surfaceEvent?.raw.fact_id;
+    const fitWords = (fit: unknown) => (typeof fit === 'string' ? FIT_WORDS[fit] ?? FIT_WORDS.unknown : FIT_WORDS.unknown);
+    // An answer is a reply to the worry once it was raised: a classification before that is not one.
+    const answers = surfaceTurn === null ? [] : mine('answer_classified')
+      .filter((event) => event.turn_index !== null && event.turn_index > surfaceTurn)
+      .map((event) => ({ words: fitWords(event.raw.fit), evidence: evidenceAt(event.turn_index, event) }));
+    const answerTurn = summary ? nullableIndex(summary.answer_turn_index) : undefined;
+    const counted = typeof answerTurn === 'number' && typeof summary?.fit === 'string' && summary.fit in FIT_WORDS
+      ? {
+          words: FIT_WORDS[summary.fit],
+          evidence: evidenceAt(answerTurn, eventAt('answer_classified', answerTurn, (event) => event.raw.family_id === id && event.raw.fit === summary.fit)),
+        }
+      : null;
     return {
       familyId: id,
       stage,
       label,
       reasonLabel: typeof factId === 'string' && factId in FACT_LABEL ? FACT_LABEL[factId as StagedFactId] : null,
-      surface: evidenceOf(surface),
-      test: evidenceOf(mine('objection_test')[0]),
-      answers: mine('answer_classified').map((event) => ({
-        words: typeof event.raw.fit === 'string' ? FIT_WORDS[event.raw.fit] ?? FIT_WORDS.unknown : FIT_WORDS.unknown,
-        evidence: evidenceAt(event.turn_index, event),
-      })),
-      resolved: mine('objection_resolved').length > 0,
+      surface: surfaceEvent ? evidenceOf(surfaceEvent) : typeof summarySurface === 'number' ? evidenceAt(summarySurface, null) : null,
+      test: testEvent ? evidenceOf(testEvent) : typeof summaryTest === 'number' ? evidenceAt(summaryTest, null) : null,
+      answers,
+      counted,
+      resolved: typeof summary?.resolved === 'boolean' ? summary.resolved : mine('objection_resolved').length > 0,
     };
   });
 
-  const branchEvent = of('pricing_branch_selected')[0];
-  const branchWords = branchEvent && typeof branchEvent.raw.branch === 'string' ? BRANCH_WORDS[branchEvent.raw.branch] ?? null : null;
-  const branchTurns = Array.isArray(branchEvent?.raw.evidence_turn_indices) ? (branchEvent.raw.evidence_turn_indices as unknown[]).filter(isIndex) : [];
-  const pricingBranch = branchWords ? { words: branchWords, evidence: branchTurns.map((index) => evidenceAt(index, null)) } : null;
+  // The learner starts pricing on "clarify the funding first" and changes path once her funding is known.
+  const branches = of('pricing_branch_selected').filter((event) => typeof event.raw.branch === 'string' && BRANCH_WORDS[event.raw.branch as string]);
+  const lastBranch = branches.at(-1);
+  const branchTurns = Array.isArray(lastBranch?.raw.evidence_turn_indices) ? (lastBranch.raw.evidence_turn_indices as unknown[]).filter(isIndex) : [];
+  const pricingBranch = lastBranch
+    ? { words: progression(branches.map((event) => BRANCH_WORDS[event.raw.branch as string])), evidence: branchTurns.map((index) => evidenceAt(index, null)) }
+    : null;
 
   const earlyPrices: StagedEarlyPrice[] = of('price_parked').map((event) => ({
     key: `p${event.seq}`,
@@ -492,17 +570,18 @@ export function stagedCallMapFor(
     if (!words) return [];
     const certainty = typeof event.raw.certainty === 'string' ? CERTAINTY_WORDS[event.raw.certainty] : undefined;
     const evidence = evidenceAt(event.turn_index, event);
-    // No quote is no proof: the reviewer is sent to the turn to check the claim themselves.
-    return [{ key: `f${event.seq}`, words, certainty: evidence.quote ? certainty ?? CERTAINTY_WORDS.review_needed : CERTAINTY_WORDS.review_needed, evidence }];
+    // No span is no proof: the whole turn (or no quote) sends the reviewer to check the claim themselves.
+    const proven = evidence.quote !== null && !evidence.wholeTurn;
+    return [{ key: `f${event.seq}`, words, certainty: proven ? certainty ?? CERTAINTY_WORDS.review_needed : CERTAINTY_WORDS.review_needed, evidence }];
   });
 
+  // The worker's final record of the outcome first; the outcome event when the map has no summary yet.
   const outcomeEvent = of('enrolment_outcome').at(-1);
-  const summaryOutcome = isObject(map.enrolment) ? map.enrolment : null;
-  const outcome = typeof outcomeEvent?.raw.outcome === 'string' ? outcomeEvent.raw.outcome
-    : typeof summaryOutcome?.outcome === 'string' ? summaryOutcome.outcome : null;
-  const conditionIds = Array.isArray(outcomeEvent?.raw.condition_ids) ? outcomeEvent.raw.condition_ids
-    : Array.isArray(summaryOutcome?.condition_ids) ? summaryOutcome.condition_ids : [];
-  const reasonId = outcomeEvent?.raw.reason;
+  const summaryOutcome = isObject(map.enrolment) && typeof map.enrolment.outcome === 'string' && OUTCOME_WORDS[map.enrolment.outcome] ? map.enrolment : null;
+  const decided = summaryOutcome ?? (outcomeEvent ? outcomeEvent.raw : null);
+  const outcome = typeof decided?.outcome === 'string' ? decided.outcome : null;
+  const conditionIds = Array.isArray(decided?.condition_ids) ? decided.condition_ids : [];
+  const reasonId = decided?.reason ?? (decided === summaryOutcome ? outcomeEvent?.raw.reason : undefined);
   const askEvent = of('enrol_asked')[0];
   const askTurn = summaryOutcome ? nullableIndex(summaryOutcome.ask_turn_index) : undefined;
   const enrolment: StagedEnrolment | null = outcome && OUTCOME_WORDS[outcome]
@@ -511,11 +590,16 @@ export function stagedCallMapFor(
         words: OUTCOME_WORDS[outcome],
         conditions: (conditionIds as unknown[]).flatMap((id) => (typeof id === 'string' && CONDITION_WORDS[id] ? [CONDITION_WORDS[id]] : [])),
         reason: outcome === 'not_reached' && typeof reasonId === 'string' ? NOT_REACHED_WORDS[reasonId] ?? null : null,
-        ask: askEvent ? evidenceOf(askEvent) : typeof askTurn === 'number' ? evidenceAt(askTurn, null) : null,
+        ask: typeof askTurn === 'number'
+          ? evidenceAt(askTurn, eventAt('enrol_asked', askTurn, () => true))
+          : askEvent ? evidenceOf(askEvent) : null,
       }
     : null;
 
-  return { sessionId, state, stages, facts, objections, pricingBranch, earlyPrices, redFlags, enrolment, aggregated, skipped };
+  return {
+    sessionId, state, stages, facts, objections, pricingBranch, earlyPrices, earlyPricesNotListed: count(overflow.price_parked),
+    redFlags, redFlagsNotListed: count(overflow.red_flag), enrolment, aggregated, skipped,
+  };
 }
 
 /* ── On the recording ─────────────────────────────────────────────── */

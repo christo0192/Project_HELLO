@@ -12,8 +12,8 @@ import { CallMapPanel } from './CallMapPanel';
 import type { CallMapChipProps } from './CallMapPanel';
 
 const Chip = ({ turnIndex }: CallMapChipProps) => <span>T{turnIndex}</span>;
-const at = (turnIndex: number | null, row: number | null, quote: string | null = null): StagedEvidence => ({
-  turnIndex, row, startSec: row === null ? null : 100 + row, quote,
+const at = (turnIndex: number | null, row: number | null, quote: string | null = null, wholeTurn = false): StagedEvidence => ({
+  turnIndex, row, startSec: row === null ? null : 100 + row, quote, wholeTurn,
 });
 
 const VIEW: StagedCallMapView = {
@@ -32,12 +32,15 @@ const VIEW: StagedCallMapView = {
   ],
   objections: [
     { familyId: 'F2', stage: 'time', label: 'Time worry', reasonLabel: 'Study time', surface: at(14, 4), test: at(16, 6),
-      answers: [{ words: 'Generic', evidence: at(15, 5) }, { words: 'Tailored', evidence: at(17, 7, 'We can plan evenings.') }], resolved: true },
-    { familyId: 'F3', stage: 'value', label: 'Value worry', reasonLabel: null, surface: null, test: null, answers: [], resolved: false },
+      answers: [{ words: 'Generic', evidence: at(15, 5) }, { words: 'Tailored', evidence: at(17, 7, 'We can plan evenings.') }],
+      counted: { words: 'Tailored', evidence: at(17, 7, 'We can plan evenings.') }, resolved: true },
+    { familyId: 'F3', stage: 'value', label: 'Value worry', reasonLabel: null, surface: null, test: null, answers: [], counted: null, resolved: false },
   ],
   pricingBranch: { words: 'Monthly payments (EMI)', evidence: [at(19, 9)] },
   earlyPrices: [{ key: 'p1', parkedAloud: false, evidence: at(13, 3) }],
+  earlyPricesNotListed: 0,
   redFlags: [{ key: 'f1', words: 'A job or placement guarantee', certainty: 'Review this claim', evidence: at(19, null) }],
+  redFlagsNotListed: 0,
   enrolment: { outcome: 'conditional_enrolment', words: 'Enrolment: conditional yes', conditions: [], reason: null, ask: at(19, 9) },
   aggregated: false,
   skipped: 0,
@@ -129,6 +132,26 @@ describe('CallMapPanel', () => {
     expect(screen.queryByText('Discovery across the call')).not.toBeInTheDocument();
     expect(screen.queryByText(/Pricing path/)).not.toBeInTheDocument();
     expect(screen.queryByText('Red flags for HR')).not.toBeInTheDocument();
+  });
+
+  it('names the answer counted for each worry beside the whole progression', () => {
+    panel(VIEW);
+    expect(screen.getByRole('button', { name: /Answer counted for this worry: Tailored “We can plan evenings\.”/ })).toBeInTheDocument();
+  });
+
+  it('says a whole-turn quote is the whole turn, so it is never read as the claim itself', () => {
+    panel({
+      ...VIEW,
+      redFlags: [{ key: 'f1', words: 'An offer that is not on the deck', certainty: 'Review this claim', evidence: at(19, 9, 'I can also give you a free laptop.', true) }],
+    });
+    expect(screen.getByRole('button', { name: /An offer that is not on the deck\. Review this claim\. “I can also give you a free laptop\.” \(the whole turn\)/ })).toBeInTheDocument();
+  });
+
+  it('counts the red flags and early price mentions it was sent as numbers only', () => {
+    panel({ ...VIEW, redFlagsNotListed: 3, earlyPricesNotListed: 1 });
+    expect(screen.getByText('4 claims to check')).toBeInTheDocument();
+    expect(screen.getByText('3 more red flags were counted but not listed.')).toBeInTheDocument();
+    expect(screen.getByText('1 more early price mention was counted but not listed.')).toBeInTheDocument();
   });
 
   it('labels aggregated and skipped entries', () => {
