@@ -424,7 +424,9 @@ def compare(today, new, out):
 
     def read(directory):
         rows = {}
-        for path in sorted(Path(directory).glob("*/result.json")):
+        base = Path(directory)
+        calls = sorted(entry / "result.json" for entry in base.iterdir()) if base.is_dir() else []
+        for path in (call for call in calls if call.exists()):
             try:
                 row = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
