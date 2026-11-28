@@ -1873,6 +1873,16 @@ class RolePlayEngine:
             # S12: per turn the generated text and the authored tail appended to it, and how
             # each heard learner turn was voiced (``staged_voicing`` in the admin log).
             self._staged_tails: dict[int, tuple[str, str]] = {}
+            # S12b: the context a told fact's tail was judged against (so the turn that
+            # completes the fact is the one recorded), and the advisor's last few turns
+            # (in memory only: what he said himself is no disclosure of hers).
+            self._staged_fact_ctx: dict[int, str] = {}
+            # S12b: turns whose generated reply already said the authored line in her own words.
+            self._staged_credited: set[int] = set()
+            # S12b: every sentence she was heard saying in this call (normalised, bounded), so
+            # an authored line is never heard twice in a call when another wording is left.
+            self._staged_heard_all: set[str] = set()
+            self._staged_advisor_recent: list[str] = []
             self._staged_voice_log: list[list] = []
             self._staged_voicing_counts: dict[str, int] = {}
             self._staged_learner_last = ''
@@ -3848,6 +3858,8 @@ class RolePlayEngine:
             self._stt_word_counts.append(word_count(text))
         if candidate_seconds is not None:
             self._longest_turn_sec = max(self._longest_turn_sec, candidate_seconds)
+        if text.strip():
+            self._staged_advisor_recent = (self._staged_advisor_recent + [text])[-3:]
         ask = detect_ask(text)
         if ask is not None and ask.kind is AskKind.ENROL and not enrol_ask_voiced(text):
             # S05 review: the voiced-ask protection (D5-HF-UNEARNED1) holds in staged calls
@@ -3913,8 +3925,10 @@ class RolePlayEngine:
         if closing is not None:
             return self._staged_turn_plan(*closing, move=None, probe_family=None)
         intent = director.next_intent(r_sec, turn=self.turn)
+        from r1_staged_content import STAGED_LINE_VARIANTS
         if (intent.line_id == 'ST-PRICE-PARK-AGAIN'
-                and self._staged_last_heard(STAGED_LINES['ST-PRICE-PARK-AGAIN']) >= 0):
+                and all(self._staged_last_heard(v) >= 0
+                        for v in STAGED_LINE_VARIANTS['ST-PRICE-PARK-AGAIN'])):
             # S12: the exact repeat-parking line is never heard twice in the repeat window
             # (lost or cut replies can bring two parking turns close): the turn is still
             # logged as early price, and she replies in her own words instead.
@@ -3926,8 +3940,11 @@ class RolePlayEngine:
         # yielding to the reserved test slot instead of extending the stage.
         requested = bool(disclosure and disclosure[0].startswith('ST-FACT-'))
         reserved = ('ST-PRICE-PARK', 'ST-PRICE-PARK-AGAIN', 'ST-ACK', 'ST-UNRESOLVED')
+        # S12b: a direct question about her situation is answered before the stage's silent exit
+        # (the exit comes on the next turn), never deflected by it.
+        exit_turn = intent.line_id in ('ST-ACK', 'ST-UNRESOLVED')
         if (disclosure and (requested or not director.depth_exhausted)
-                and intent.line_id not in reserved):
+                and (intent.line_id not in reserved or (requested and exit_turn))):
             moves = director.schedule[director.index].move_deadlines if director.family_id else ()
             primary_heard = bool(moves and moves[0][0] in director.delivered)
             test_due = bool(intent.move_id and primary_heard and
@@ -3942,9 +3959,12 @@ class RolePlayEngine:
         if move is not None:
             probe = self._probe_step(move, r_sec) if self._probe_first else None
             if probe is not None:
-                # S12: never the probe question she has just asked, word for word.
-                spoken = next((v for v in probe.variants if self._staged_last_heard(v) < 0),
-                              probe.variants[0])
+                # S12: never the probe question she has just asked, word for word. S12b: never
+                # an apology she has no reason for ("Sorry, I didn't catch it").
+                variants = tuple(v for v in probe.variants
+                                 if not v.lower().startswith('sorry')) or probe.variants
+                spoken = next((v for v in variants if self._staged_last_heard(v) < 0),
+                              variants[0])
                 probe_family = probe.family
                 line_id = 'ST-PROBE-' + probe.family
                 move = None
@@ -3964,7 +3984,15 @@ class RolePlayEngine:
                         text_for_move = spec.surface_text if primary else spec.test_text
                         unrevealed = facts.records['funding']['first_reveal_turn'] is None
                         if move.id == F1_ANCHOR and unrevealed:
-                            text_for_move = STAGED_MOVES_FEE_QUESTION
+                            # S12b: she asks the fee at most twice (probe, then once more);
+                            # after that, or once a figure was named, she never asks it again.
+                            from r1_staged_content import STAGED_FEE_KNOWN, STAGED_FEE_STILL_OPEN
+                            if self._price_named():
+                                text_for_move = STAGED_FEE_KNOWN
+                            elif self._staged_fee_asked_out():
+                                text_for_move = STAGED_FEE_STILL_OPEN
+                            else:
+                                text_for_move = STAGED_MOVES_FEE_QUESTION
                         elif move.id == F1_ANCHOR:
                             text_for_move = STAGED_PRICING_OPENERS[facts.pricing_branch]
                         state = self.scheduler._states[move.id]
@@ -4040,11 +4068,23 @@ class RolePlayEngine:
         def last_heard(text: str) -> int:
             return self._staged_last_heard(text)
 
+        # S12b: the line as chosen if she never said it in this call, else the first wording she
+        # has not said in the call at all; only then the window rule below.
+        if not self._staged_heard_in_call(spoken):
+            return line_id, spoken
+        for i, variant in enumerate(variants):
+            if not self._staged_heard_in_call(variant):
+                return (base if i == 0 else f'{base}-V{i + 1}'), variant
         if last_heard(spoken) < 0:
             return line_id, spoken  # not said recently: the line as chosen
         # The first variant not heard recently, else the one heard longest ago.
         index = min(range(len(variants)), key=lambda i: (last_heard(variants[i]), i))
         return (base if index == 0 else f'{base}-V{index + 1}'), variants[index]
+
+    def _staged_heard_in_call(self, text: str) -> bool:
+        """S12b: any sentence of ``text`` was heard earlier in this call."""
+        keys = {normalize(sentence) for sentence in split_sentences(text)} - {''}
+        return bool(keys & self._staged_heard_all)
 
     def _staged_last_heard(self, text: str) -> int:
         """S12: how recently any sentence of ``text`` was heard (index into the repeat window,
@@ -4088,7 +4128,8 @@ class RolePlayEngine:
         from r1_staged_content import STAGED_VOICE_WORDS
         words = STAGED_VOICE_WORDS['lead' if kind == KIND_STAGED_LEAD else 'reply']
         reminder, control, prose = self._staged_reminder(brief, known + told, words=words,
-                                                         quoted=spoken)
+                                                         quoted=spoken,
+                                                         extra=self._staged_extras())
         fallbacks = ((spoken,) if kind != KIND_STAGED_FREE
                      else self._staged_fallbacks(line_id, spoken))
         recent = tuple(sentence for line in self._staged_recent_sentences for sentence in line)
@@ -4097,12 +4138,20 @@ class RolePlayEngine:
             # quotes and the facts she has told are hers to say in her own words.
             self.guard_context(reminder=prose, quiet_empty=True),
             stage_safe_text='', staged_facts=tuple(facts.facts.values()),
-            staged_known_facts=tuple(dict.fromkeys(known + told)), staged_authorized_text='',
+            # S12b: her own authored line for this turn, said word for word by the model, is as
+            # safe as the fallback itself (the surface "fit this around work and home" is no
+            # leak of her time fact; a hint said verbatim needs no second copy after it).
+            staged_known_facts=tuple(dict.fromkeys(known + told)),
+            staged_authorized_text='' if kind == KIND_STAGED_LEAD else spoken,
             # A generated sentence carries no commitment at all: the scripted outcome and
             # confirmation lines alone hold one, so it can never enrol, pay or drop a condition.
             commitment_cap=Level.WEAK, staged_voice=True, staged_lead=kind == KIND_STAGED_LEAD,
             staged_recent=recent,
-            staged_control=control)
+            staged_control=control,
+            # S12b: the verbatim sentence a lead runs into (never said twice in other words),
+            # and the advisor's recent words (what he said himself is not her disclosure).
+            staged_next=spoken if kind == KIND_STAGED_LEAD else '',
+            staged_advisor=' '.join(normalize(t) for t in self._staged_advisor_recent))
         intent = LearnerIntent(kind=kind, brief=brief, must_say=(), markers=markers,
                                fallback=fallbacks[0], fallbacks=fallbacks)
         return replace(plan, mode=TurnMode.INTENT, reminder=reminder, guard_ctx=gctx,
@@ -4117,8 +4166,8 @@ class RolePlayEngine:
         prove delivery (``()`` for a turn that owes nothing) and ``told`` the facts this reply
         is authorised to convey (the full fact a relevant question asked for).
         """
-        from r1_staged_content import (STAGED_FINISH_MARKERS, STAGED_FOLLOWUP_MOVE,
-                                       STAGED_MOVE_MARKERS, STAGED_NEXT_POINT_MARKERS,
+        from r1_staged_content import (STAGED_FEE_STILL_OPEN, STAGED_FINISH_MARKERS,
+                                       STAGED_FOLLOWUP_MOVE, STAGED_MOVE_MARKERS,
                                        STAGED_VOICE_BRIEFS,
                                        staged_background, staged_sentence_markers)
         briefs = STAGED_VOICE_BRIEFS
@@ -4126,17 +4175,28 @@ class RolePlayEngine:
             schedule = self.director.schedule[self.director.index]
             primary = move.id == schedule.move_deadlines[0][0]
             role = 'counter' if move.id == F1_COUNTER else ('surface' if primary else 'test')
-            return (KIND_STAGED_MOVE, briefs[role].format(text=spoken),
-                    STAGED_MOVE_MARKERS[move.id], ())
+            markers = STAGED_MOVE_MARKERS[move.id]
+            if move.id == F1_ANCHOR and spoken == STAGED_FEE_STILL_OPEN:
+                markers = markers[:1]  # S12b: the open fee, said, not asked a third time
+            return KIND_STAGED_MOVE, briefs[role].format(text=spoken), markers, ()
         line = line_id or ''
         if line.startswith(VERBATIM_STAGED_LINES):
             return None
         if line.startswith(('ST-HINT-', 'ST-RESCUE-')):
             # The pre-written hint (and the rescue's hint and test) is heard VERBATIM so every
             # candidate hears the same words; the model may only lead into it, in the same call.
-            return KIND_STAGED_LEAD, briefs['lead'], (), ()
+            # S12b: the brief names the exact sentence that follows, so the lead connects.
+            return KIND_STAGED_LEAD, briefs['lead'].format(text=spoken), (), ()
         if line.startswith('ST-PROBE-') and probe is not None:
-            return KIND_STAGED_MOVE, briefs['probe'].format(text=probe.brief), probe.markers, ()
+            # S12b: her question may be asked indirectly ("I'd like to know what it costs").
+            from r1_staged_content import STAGED_INDIRECT_ASK
+            markers = tuple((*group, STAGED_INDIRECT_ASK) if group == (r'\?',) else group
+                            for group in probe.markers)
+            if probe.family == 'F1':
+                # S12b: "what would the total come to" asks the price as well as "the fee".
+                markers = ((*markers[0], r'\btotal\b', r'\bcome to\b', r'\bwork out\b',
+                            r'\bfigure\b'), *markers[1:])
+            return KIND_STAGED_MOVE, briefs['probe'].format(text=probe.brief), markers, ()
         if line.startswith('ST-FACT-'):
             fact = line[len('ST-FACT-'):]
             spec = self.staged_facts.facts[fact]
@@ -4157,33 +4217,63 @@ class RolePlayEngine:
             return KIND_STAGED_MOVE, briefs['ST-FINISH'], STAGED_FINISH_MARKERS, ()
         base = line.rsplit('-V', 1)[0] if re.search(r'-V\d+$', line) else line
         if base in ('ST-ACK', 'ST-UNRESOLVED'):
-            # The stage moves on only when she was heard saying she is ready for the next point.
-            return KIND_STAGED_MOVE, briefs[base], STAGED_NEXT_POINT_MARKERS, ()
+            # S12b: a stage exit is a director event, silent in her speech: she reacts in her
+            # own words (no agenda-speak) and the next worry comes on her next turn.
+            return KIND_STAGED_FREE, briefs[base], (), ()
         if base in briefs:
             return KIND_STAGED_FREE, briefs[base], (), ()
         return None
 
     def _staged_reminder(self, brief: str, told: tuple[str, ...], *, words: int,
-                         quoted: str = '') -> tuple[str, str, str]:
+                         quoted: str = '', extra: tuple[str, tuple[str, ...]] = ('', ())
+                         ) -> tuple[str, str, str]:
         """The per-turn reminder (stage, goal, what she has told, the price and length rules)
         and its instruction prose for the echo check: normalised, without the authored text the
-        goal quotes and the facts she has told (she may say those in her own words)."""
+        goal quotes, the facts she has told and her own recent lines (she may say those in her
+        own words), and without the stage description (S12b: it describes what she is talking
+        about, so a natural sentence of hers may share its words)."""
         from r1_staged_content import (STAGED_REMINDER, STAGED_VOICE_NOTHING_TOLD,
                                        STAGED_VOICE_PRICE_RULES, STAGED_VOICE_STAGE_BRIEFS)
         facts = self.staged_facts.facts
         said = ' '.join(facts[f].full_text for f in dict.fromkeys(told) if f in facts)
+        stage = STAGED_VOICE_STAGE_BRIEFS[self.director.stage_id]
+        extra_text, own_lines = extra
         reminder = STAGED_REMINDER.format(
-            stage=STAGED_VOICE_STAGE_BRIEFS[self.director.stage_id], goal=brief,
+            stage=stage, goal=brief,
             told=said or STAGED_VOICE_NOTHING_TOLD,
-            price=STAGED_VOICE_PRICE_RULES[self.director.price_allowed], words=words)
-        prose = reminder
-        quotes = [said, quoted] + [facts[f].full_text for f in facts]
+            price=STAGED_VOICE_PRICE_RULES[self.director.price_allowed], extra=extra_text,
+            words=words)
+        # S12b: the stage and the goal describe what she says, so a natural sentence of hers may
+        # share their words; only the note's own instructions are an echo when read aloud.
+        prose = reminder.replace(stage, ' | ', 1).replace(brief, ' | ', 1)
+        quotes = [said, quoted, *own_lines] + [facts[f].full_text for f in facts]
         from r1_staged_content import staged_background
         quotes.append(staged_background(self.persona))
         for text in sorted((q for q in quotes if q), key=len, reverse=True):
             prose = prose.replace(text, ' | ')
         control = ' | '.join(normalize(part) for part in prose.split('|'))
         return reminder, control, ' '.join(prose.replace('|', ' ').split())
+
+    def _staged_fee_asked_out(self) -> bool:
+        """S12b: she has asked the fee twice and no figure was named: she never asks again."""
+        return self._price_dodges >= MAX_PRICE_DODGES and not self._price_named()
+
+    def _staged_extras(self) -> tuple[str, tuple[str, ...]]:
+        """S12b: the per-turn extras of the reminder and the lines of hers they quote: her last
+        line (so the model does not say it again; worker-held learner text, never the
+        advisor's), and in pricing, once she has asked the fee twice unanswered, not to ask or
+        complain about it again."""
+        from r1_staged_content import STAGED_VOICE_AVOID, STAGED_VOICE_FEE_ASKED
+        parts = []
+        lines = tuple(self._staged_recent_text[-2:])
+        if lines:
+            words = ' '.join(lines).split()
+            quoted = ' '.join(words[-50:])
+            parts.append(STAGED_VOICE_AVOID.format(lines=f'"{quoted}"'))
+            lines = (quoted,)
+        if self.director.stage_id == 'pricing' and self._staged_fee_asked_out():
+            parts.append(STAGED_VOICE_FEE_ASKED)
+        return ''.join(parts), lines
 
     def _staged_fallbacks(self, line_id: str, spoken: str) -> tuple[str, ...]:
         """The authored fallbacks of a turn that owes nothing: the chosen line first, then its
@@ -4205,6 +4295,11 @@ class RolePlayEngine:
         heard = spoken_so_far.strip()
         if intent.kind == KIND_STAGED_LEAD:
             tail = '' if normalize(plan.scripted_text) in normalize(heard) else plan.scripted_text
+            parts = split_sentences(plan.scripted_text)
+            if tail and parts and normalize(parts[0]) in normalize(heard):
+                # S12b: her lead ran straight into the hint's first sentence word for word: only
+                # the rest of the hint follows, in order.
+                tail = ' '.join(parts[1:])
             before = self._staged_cut_text.get(plan.line_id or '', '')
             if tail and before:
                 # A retry after a cut: only the authored sentences she has not said yet.
@@ -4229,6 +4324,13 @@ class RolePlayEngine:
                       else self._staged_cut_text.get(
                           plan.move_id or base_line_id(plan.line_id) or '', ''))
             tail = _staged_trim_tail(tail, heard, intent.markers, recent)
+            if (intent.kind == KIND_STAGED_MOVE and heard and tail
+                    and _staged_carried(tail, heard)):
+                # S12b: her reply already said every sentence of the authored line in her own
+                # words (most of each one's content words, say as a statement): it is credited,
+                # never said a second time.
+                self._staged_credited.add(plan.turn)
+                tail = ''
             if intent.kind == KIND_STAGED_FACT and tail and heard:
                 # A told fact: only the authored sentences whose substance her reply (or the
                 # line she just said) left out, so the answer is complete and never doubled.
@@ -4237,6 +4339,12 @@ class RolePlayEngine:
                 kept = [sentence for sentence in split_sentences(tail)
                         if not markers_match(staged_text_markers(sentence), context)]
                 tail = ' '.join(kept)
+            if intent.kind == KIND_STAGED_FACT:
+                # S12b: the turn that completes the fact is judged against this same context
+                # when it is heard, so one turn carries the fact (never piecemeal).
+                self._staged_fact_ctx[plan.turn] = recent
+            if not heard and not tail and intent.kind == KIND_STAGED_FREE and intent.fallbacks:
+                tail = intent.fallbacks[0]  # S12b: a turn she owes nothing is never silent
         self._staged_tails[plan.turn] = (heard, tail)
         return tail
 
@@ -4259,9 +4367,16 @@ class RolePlayEngine:
         if intent.kind == KIND_STAGED_FREE:
             return not interrupted
         if intent.kind == KIND_STAGED_FACT and intent.markers:
-            # A sentence of the answer she said a moment ago (her strongest hint) still counts.
-            recent = ' '.join(self._staged_recent_text[:-1]) if self._staged_recent_text else ''
+            # A sentence of the answer she said a moment ago (her strongest hint) still counts:
+            # S12b, the same lines the tail was judged against, so the turn that completed the
+            # fact is the one that proves it.
+            recent = self._staged_fact_ctx.get(plan.turn)
+            if recent is None:
+                recent = (' '.join(self._staged_recent_text[:-1])
+                          if self._staged_recent_text else '')
             return markers_match(intent.markers, f'{recent} {spoken_text}')
+        if intent.kind == KIND_STAGED_MOVE and plan.turn in self._staged_credited:
+            return not interrupted  # S12b: the authored line said in her own words
         if intent.kind == KIND_STAGED_MOVE and intent.markers:
             return markers_match(intent.markers, spoken_text)
         return False
@@ -4440,9 +4555,11 @@ class RolePlayEngine:
         spec = facts.facts[fact]
         strength = facts.records[fact]['max_hint_strength'] + 1
         lead = spec.hints[strength - 1] if hint_left(fact) else STAGED_RESCUE_PREFIX
-        # S12: her last personal test, never one she asked a moment ago word for word.
+        # S12: her last personal test, never one she asked a moment ago word for word; S12b: one
+        # she has not asked in this call at all when there is one.
         test = next((t for t in (spec.test_text, spec.followup_text)
-                     if self._staged_last_heard(t) < 0), '')
+                     if not self._staged_heard_in_call(t)), '') or next(
+            (t for t in (spec.test_text, spec.followup_text) if self._staged_last_heard(t) < 0), '')
         return 'ST-RESCUE-' + fact, f'{lead} {test}'.strip()
 
     def _staged_callback_text(self) -> str:
@@ -8552,6 +8669,9 @@ class RolePlayEngine:
                     -(REPEAT_WINDOW - 1):]
                 self._staged_recent_text = (self._staged_recent_text + [spoken_text])[
                     -(REPEAT_WINDOW - 1):]
+                if len(self._staged_heard_all) < 600:
+                    self._staged_heard_all.update(
+                        normalize(sentence) for sentence in split_sentences(spoken_text))
             base_id = base_line_id(plan.line_id)
             clock = self._staged_turn_clock.get(plan.turn)
             if clock is not None and spoken_text.strip():
@@ -8579,11 +8699,16 @@ class RolePlayEngine:
                 if len(self._staged_voice_log) < 160:
                     self._staged_voice_log.append([plan.turn, base_id, voiced])
             self._staged_tails.pop(plan.turn, None)
+            self._staged_fact_ctx.pop(plan.turn, None)
+            credited = plan.turn in self._staged_credited and not interrupted
+            self._staged_credited.discard(plan.turn)
             if plan.move_id:
                 self.scheduler.confirm_if_spoken(plan.move_id, proof, when,
                     interrupted=interrupted, source_turn=plan.turn,
-                    markers=(plan.intent.markers if plan.mode is TurnMode.INTENT
-                             and plan.intent is not None else ()))
+                    # S12b: a credited reply proves the move as its markers would.
+                    markers=(_ANY_TEXT if credited else plan.intent.markers
+                             if plan.mode is TurnMode.INTENT and plan.intent is not None
+                             else ()))
             elif plan.line_id and (complete or generated_ok):
                 # The posted stage schedule never names an outcome line (it is not evidence).
                 closing = plan.line_id.startswith(('ST-ENROL', 'ST-NO-ENGAGEMENT', 'ST-NO-ASK',
@@ -9434,19 +9559,36 @@ _DECISION_QUESTION = re.compile(
 _COMPLETION_KINDS = frozenset({KIND_OBJECTION, "price_first", "email"})
 
 
+_ANY_TEXT = ((r'[\s\S]',),)
+
+
+def _staged_carried(tail: str, heard: str) -> bool:
+    """S12b: every sentence of the authored ``tail`` (three or more content words each) is said
+    again by a sentence of her generated reply ``heard``."""
+    sentences = split_sentences(tail)
+    reply = split_sentences(heard)
+    return bool(sentences) and all(len(_content_words(sentence)) >= 3
+                                   and _says_again(sentence, reply) for sentence in sentences)
+
+
 def _staged_trim_tail(tail: str, heard: str, markers: tuple, recent: str = '') -> str:
     """M037 S12: the authored tail without the sentences her generated reply (or, for a told
     fact, her last few lines) already said, word for word or inside a longer sentence of hers,
     as long as what is left still proves the turn's markers; otherwise the whole tail."""
+    reply = split_sentences(heard)
     heard = f'{recent} {heard}'.strip()
     if not heard:
         return tail
     said = [normalize(sentence) for sentence in split_sentences(heard)]
+    # S12b: a tail sentence this reply already said in other words (most of three or more content
+    # words) is not said again either, as long as what she said still proves the turn. Only
+    # this reply: the part of a cut line heard before is said again where it was cut.
     kept = [sentence for sentence in split_sentences(tail)
-            if not any(normalize(sentence) and normalize(sentence) in key for key in said)]
+            if not any(normalize(sentence) and normalize(sentence) in key for key in said)
+            and not (len(_content_words(sentence)) >= 3 and _says_again(sentence, reply))]
     trimmed = ' '.join(kept)
-    if not trimmed or trimmed == tail:
-        return tail if trimmed else ''
+    if trimmed == tail:
+        return tail
     if markers and not markers_match(markers, f'{heard} {trimmed}'):
         return tail
     return trimmed

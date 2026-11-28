@@ -686,7 +686,7 @@ class FlagOff(unittest.TestCase):
     def test_content_identity_moves_only_the_staged_pin(self):
         from r1_content import content_identity
         self.assertEqual(content_identity(False).revision, 55)
-        self.assertEqual(content_identity(True).revision, 61)
+        self.assertEqual(content_identity(True).revision, 62)
 
 
 if __name__ == '__main__':

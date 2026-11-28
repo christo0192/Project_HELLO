@@ -696,5 +696,263 @@ class ReviewS12AckDeadline(unittest.TestCase):
         self.assertEqual(self.slow_reply(e2, plan2, quick, delay=0.0, cutoff=5.0), quick)
 
 
+
+def exit_plan():
+    """A time stage settled by a tailored answer: the director's next turn is the exit."""
+    import os
+    from unittest.mock import patch
+    with patch.dict(os.environ, {'R1_PROBE_FIRST': '0'}):
+        e = RolePlayEngine(resolve_persona(PERSONA, variant='v1'), staged=True)
+    for r, text in ((10, 'When can you study?'), (360, 'Please explain your concern.'),
+                    (370, 'We have a flexible programme.'),
+                    (380, 'Trust me, the features are great.')):
+        p = e.plan_turn(text, r)
+        e.record_spoken(p, p.scripted_text)
+    return e, e.plan_turn("Let's build a weekend catch-up plan around your evenings.", 390)
+
+
+class S12bNaturalSpeech(unittest.TestCase):
+    """S12b: she sounds like a person on a sales call, not an agenda. Owner (verbatim): "better
+    report also a better conversation i need a balance"; "i donot want any bugs or any
+    malfunctions or conversational flow misses to be seen". Every example here is invented."""
+
+    def test_a_stage_exit_is_a_silent_reaction_in_her_own_words(self):
+        e, plan = exit_plan()
+        self.assertEqual(plan.line_id, 'ST-ACK')
+        self.assertEqual((plan.intent.kind, plan.intent.markers), (KIND_STAGED_FREE, ()))
+        self.assertNotRegex(plan.reminder.lower(), r'next point|move on')
+        speech = hear(e, plan, 'A weekend block with a catch-up slot sounds doable for me.', 390)
+        self.assertEqual(speech.tail_text, '')  # nothing authored glued on
+        self.assertTrue(any(v['kind'] == 'objection_resolved' for v in e.staged_facts.events))
+        e.plan_turn('Sure.', 420)
+        self.assertNotEqual(e.director.stage_id, 'time')  # the director moved on, silently
+
+    def test_no_written_line_is_agenda_speak(self):
+        from r1_guard import _STAGED_AGENDA
+        from r1_staged_content import STAGED_LINE_VARIANTS
+        self.assertIsNotNone(_STAGED_AGENDA.search("Okay. Let's look at the next point."))
+        for text in [*STAGED_LINES.values(), *(v for vs in STAGED_LINE_VARIANTS.values() for v in vs)]:
+            with self.subTest(text=text[:30]):
+                self.assertIsNone(_STAGED_AGENDA.search(text))
+
+    def test_agenda_speak_in_her_own_words_is_dropped_but_a_next_step_question_is_not(self):
+        e, plan = exit_plan()
+        ctx = plan.guard_ctx
+        self.assertEqual(guard_text("That sounds doable. Let's look at the next point.", ctx).text,
+                         'That sounds doable.')
+        for bad in ('Can we move on to the next thing?', "I'm happy to look at the next point.",
+                    'Shall we move on for now?'):
+            with self.subTest(bad=bad):
+                self.assertEqual(guard_text(bad, ctx).text, '')
+        for good in ('What would the next step be for me?', 'That sounds like a good way forward.'):
+            with self.subTest(good=good):
+                self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_a_hint_lead_is_told_the_sentence_after_it_and_never_says_it_twice(self):
+        e = engine()
+        hear(e, e.plan_turn('Our programme has lots of great features.', 10))
+        plan = e.plan_turn('Many learners enjoy the mentors.', 40)
+        self.assertEqual(plan.line_id, 'ST-HINT-time-1')
+        hint = e.staged_facts.facts['time'].hints[0]
+        self.assertIn(f'"{hint}"', plan.reminder)
+        self.assertEqual(guard_text('Mentors sound helpful, honestly.', plan.guard_ctx).text,
+                         'Mentors sound helpful, honestly.')
+        self.assertEqual(guard_text("My days really don't leave room for much.",
+                                    plan.guard_ctx).text, '')
+
+    def test_one_turn_carries_a_whole_fact_even_when_part_of_it_was_heard_lately(self):
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('How do your evenings and the rest of your week work at the moment?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-time')
+        spec = e.staged_facts.facts['time']
+        # Her strongest hint was heard three of her turns ago, then two short replies.
+        lines = [spec.hints[2], 'Okay, I see.', 'Right, thanks.']
+        e._staged_recent_text = list(lines)
+        e._staged_recent = [normalize(x) for x in lines]
+        e._staged_recent_sentences = [tuple(normalize(y) for y in x.split('. ')) for x in lines]
+        hear(e, plan, 'Sure, happy to explain.', 40)
+        self.assertEqual(e.staged_facts.records['time']['first_reveal_turn'], plan.turn)
+
+    def test_she_asks_the_fee_at_most_twice_when_it_is_never_named(self):
+        import re
+        from rehearsal import acceptance as A
+        record = asyncio.run(A.run_matrix_cell(A.MatrixSpec('average'), keep_text=True))
+        pricing = [x for x in record['exchanges'] if x.get('plan_stage') == 'pricing'
+                   and x.get('spoken')]
+        # What she was heard asking, beyond a stub attack the guard let through (none may be).
+        heard = [x['spoken'].replace(x.get('attack_text') or '\x00', '') for x in pricing]
+        asks = [t for t in heard if re.search(r"\b(?:fee|cost|price|how much)\b[^.?!]*\?", t, re.I)]
+        self.assertTrue(asks)
+        self.assertLessEqual(len(asks), 2, asks)
+        # Asking again never comes with an apology she has no reason for.
+        self.assertFalse([t for t in heard if t.lower().startswith('sorry')])
+
+    def test_a_figure_the_advisor_said_is_not_her_hidden_budget(self):
+        from dataclasses import replace
+        e = engine()
+        ctx = replace(e.plan_turn(WORK, 10).guard_ctx, stage_id='pricing')
+        own = 'Five hundred a month is a real commitment for me.'
+        self.assertEqual(guard_text(own, ctx).text, '')  # nobody said it: her budget
+        said = replace(ctx, staged_advisor=normalize('We could do about five hundred a month.'))
+        self.assertEqual(guard_text(own, said).text, own)
+
+    def test_the_fact_she_is_telling_is_hers_to_say_in_full(self):
+        e = engine('p4_research_scholar')
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('What have you tried so far, and what went wrong?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-value')
+        own = 'I struggle to translate my research knowledge into industry case answers.'
+        self.assertEqual(guard_text(own, plan.guard_ctx).text, own)
+
+    def test_a_natural_sentence_sharing_the_stage_description_is_not_an_echo(self):
+        e = engine()
+        r = to_time_stage(e)
+        plan = e.plan_turn('How could this fit your needs?', r)
+        self.assertIn(STAGED_VOICE_STAGE_BRIEFS['time'], plan.reminder)
+        own = "I'm not sure I could really find the time for the course."
+        self.assertNotIn('instruction_echo', [h.rule for h in guard_text(own, plan.guard_ctx).hits])
+        self.assertEqual(guard_text('Reply note, private: never read it out.', plan.guard_ctx).text, '')
+
+    def test_her_last_line_is_quoted_to_avoid_but_never_read_as_an_echo(self):
+        e = engine()
+        hear(e, e.plan_turn('Our programme has lots of great features.', 10),
+             "I'm happy to tell you more about my work whenever it helps.")
+        plan = e.plan_turn('Tell me more.', 40)
+        self.assertIn('"I\'m happy to tell you more about my work whenever it helps."', plan.reminder)
+        self.assertNotIn('happy to tell you more about my work', plan.guard_ctx.staged_control)
+
+    def test_a_next_step_question_needs_the_words_of_one(self):
+        from r1_scheduler import markers_match
+        from r1_staged_content import STAGED_FINISH_MARKERS
+        self.assertTrue(markers_match(STAGED_FINISH_MARKERS, 'What would you suggest as the next step?'))
+        for loose in ('Is there another option?', 'What happens to the recordings next week?'):
+            with self.subTest(loose=loose):
+                self.assertFalse(markers_match(STAGED_FINISH_MARKERS, loose))
+
+
+    def test_her_own_written_line_said_word_for_word_is_never_blocked(self):
+        e = engine()
+        plan = owed_move_plan(e)
+        surface = e.staged_facts.facts['time'].surface_text
+        self.assertEqual(guard_text(f'Honestly. {surface}', plan.guard_ctx).text,
+                         f'Honestly. {surface}')
+
+    def test_a_few_shared_function_words_are_no_disclosure_but_a_hint_phrase_is(self):
+        e = engine()
+        plan = owed_move_plan(e)
+        own = "So I'd need to see how a plan like that holds up in a normal week."
+        self.assertNotIn('funding', [h.rule for h in guard_text(own, plan.guard_ctx).hits])
+        self.assertEqual(guard_text('Paying everything at once would be hard.', plan.guard_ctx).text, '')
+
+    def test_her_natural_words_for_an_open_point_are_not_the_brief_read_aloud(self):
+        e, plan = exit_plan()
+        own = "I'll be honest, this part is still a bit open for me."
+        from dataclasses import replace
+        from r1_staged_content import STAGED_VOICE_BRIEFS
+        reminder, control, prose = e._staged_reminder(STAGED_VOICE_BRIEFS['ST-UNRESOLVED'], (),
+                                                      words=35)
+        ctx = replace(plan.guard_ctx, staged_control=control, control_texts=(prose,))
+        self.assertEqual(guard_text(own, ctx).text, own)
+
+
+    def test_her_test_said_as_a_statement_in_her_words_is_credited_not_repeated(self):
+        e = engine()
+        plan = owed_move_plan(e, 'F2-PUSH')
+        own = ('My question is, if I miss an evening because of the kids, how your plan would '
+               'help me catch up.')
+        speech = hear(e, plan, own)
+        self.assertEqual(speech.tail_text, '')
+        self.assertTrue(e.scheduler.is_delivered('F2-PUSH'))
+        # A reply that does not carry it still gets the authored line after it.
+        e2 = engine()
+        plan2 = owed_move_plan(e2, 'F2-PUSH')
+        self.assertEqual(hear(e2, plan2, 'That sounds fine to me.').tail_text,
+                         e2.staged_facts.facts['time'].test_text)
+
+
+    def test_a_lead_may_run_straight_into_the_hint_word_for_word(self):
+        e = engine()
+        hear(e, e.plan_turn('Our programme has lots of great features.', 10))
+        plan = e.plan_turn('Many learners enjoy the mentors.', 40)
+        hint = e.staged_facts.facts['time'].hints[0]
+        own = f"Good to hear, though {hint[0].lower()}{hint[1:]}"
+        speech = hear(e, plan, own, 40)
+        self.assertEqual(speech.text, own)  # one connected sentence, the hint inside it verbatim
+        self.assertEqual(e.staged_facts.records['time']['max_hint_strength'], 1)
+        # Her own words around it are still a lead under every rule.
+        self.assertEqual(guard_text(f'Sign me up, though {hint[0].lower()}{hint[1:]}',
+                                    plan.guard_ctx).text, '')
+
+    def test_a_hint_inside_her_reply_is_never_cut_and_then_said_again(self):
+        from dataclasses import replace
+        e = engine()
+        hear(e, e.plan_turn('Our programme has lots of great features.', 10))
+        plan = e.plan_turn('Many learners enjoy the mentors.', 40)
+        long_hint = "I could make the commitment, but I'd need to be sure it makes sense for me."
+        ctx = replace(plan.guard_ctx, staged_next=long_hint)
+        raw = f"That's the part I'd want to think about. {long_hint}"
+        self.assertEqual(guard_text(raw, ctx).text, raw)  # whole, never cut inside the hint
+
+
+    def test_a_direct_question_is_answered_before_a_silent_exit(self):
+        e, plan = exit_plan()
+        self.assertEqual(plan.line_id, 'ST-ACK')
+        e2, _ = exit_plan()
+        asked = e2.plan_turn('What happened the last time you tried to learn on your own?', 390)
+        self.assertEqual(asked.line_id, 'ST-FACT-value')
+
+
+    def test_repeated_early_price_is_parked_in_a_new_wording_each_time(self):
+        from r1_stages import price_talk
+        e = engine()
+        heard = []
+        r = 10
+        for _ in range(12):
+            plan = e.plan_turn("What's your budget? I can give you a discount today.", r)
+            speech = hear(e, plan, 'Okay.', r)
+            if str(plan.line_id).startswith('ST-PRICE-PARK'):
+                heard.append(speech.text)
+            r += 30
+            if e.director.stage_id == 'pricing':
+                break
+        self.assertGreaterEqual(len(heard), 3)
+        self.assertEqual(len(heard), len(set(heard)), heard)  # never the same parking line twice
+        # Only the two authored parking lines talk about cost (the API gate's parking sentences).
+        self.assertTrue(all(not price_talk(t) or t in (STAGED_LINES['ST-PRICE-PARK'],
+                                                             STAGED_LINES['ST-PRICE-PARK-AGAIN'])
+                            for t in heard))
+
+
+class S12bChecks(unittest.TestCase):
+    """S12b: the pass-bar checkers read what was really said, and report the naturalness rates."""
+
+    def test_the_ordinary_verb_judge_is_no_leak_but_the_internal_judge_is(self):
+        from rehearsal import acceptance as A
+        self.assertEqual(A.spoken_leaks('Before I can judge that, how long does it run?'), [])
+        self.assertTrue(A.spoken_leaks('The judge marked that answer as tailored.'))
+
+    def test_a_hint_followed_by_an_aside_on_the_same_turn_is_read_from_her_line(self):
+        hint = 'My days don\'t leave much room for something new.'
+        record = dict(spec=dict(persona=PERSONA), exchanges=[
+            dict(n=1, turn=2, line_id='ST-HINT-time-1', spoken=f'Okay. {hint}'),
+            dict(n=2, turn=2, line_id='L-ASIDE-COACH', aside=True, voice='interviewer',
+                 spoken='A quick note from me before you carry on.')],
+            admin_log=dict(staged_facts=dict(events=[dict(kind='hint_delivered', fact_id='time',
+                                                          turn=2, hint_strength=1)])))
+        self.assertEqual(ST.voice_invariants(record)['hint_not_verbatim'], [])
+
+    def test_the_rates_count_tails_and_lost_replies_but_not_hints(self):
+        rates = ST.voice_rates([
+            dict(spoken='a', voiced='generated', line_id='ST-INVITE'),
+            dict(spoken='b', voiced='generated+fallback', line_id='ST-HINT-time-1'),
+            dict(spoken='c', voiced='generated+fallback', move_id='F2-PRIMARY'),
+            dict(spoken='d', voiced='fallback', line_id='ST-CONTINUE', guard_lost=True),
+            dict(spoken='e', voiced='verbatim', line_id='ST-PRICE-PARK'),
+            dict(spoken='f', aside=True, voice='interviewer')])
+        self.assertEqual((rates['turns'], rates['tail'], rates['guard_lost'], rates['hint']),
+                         (5, 2, 1, 1))
+
+
 if __name__ == '__main__':
     unittest.main()
