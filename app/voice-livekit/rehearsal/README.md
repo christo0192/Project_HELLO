@@ -422,17 +422,25 @@ never raise it before the pricing stage".
   no-ask and no-engagement 0 %. The stress plan must land the mixed rate in 75-85 %.
 * Invariants checked in every call from the engine's own records: five stages in order, four
   family primaries delivered, no duplicate stage entry, zero learner price negotiation before
-  pricing, every early-price advisor turn logged, hint strengths never skip or repeat a level,
-  no bot-supplied ask, no phantom (unspoken) outcome.
+  pricing (an F1 move, the engine's own `price_talk` reading, worded figures included, or a dollar
+  price, in any line except the authored price parking), every early-price advisor turn logged,
+  hint strengths never skip or repeat a level, no bot-supplied ask, no phantom (unspoken)
+  outcome, a conditional yes only with its "provided ..." clause heard, and no loop: the same
+  scripted learner line heard three or more turns running fails `repeated_line_runs`.
 * No-judge equivalence: `unsure`, `timeout`, `malformed` and `stale` judges must give a behaviour
   signature (spoken lines, outcome record, stage events, deliveries) byte-identical to no judge.
 
-Results on this branch (offline, 2026-11-28): cohort 384/480 enrolled (exactly 8/10), every case
-matched, every gate passed, tailored-answer reader recall 1200/1224. Stress (200 calls, four
-personas): mixed rate 154/200 = 0.77 (in band), strong and average 100 %, weak 14/20 = 0.70
-(FAILS the 0.75 floor: four long-turn calls run out of clock and are honest
+Results on this branch, rebased on origin/main b07afd6c (offline, 2026-11-28, S10 review):
+cohort 384/480 enrolled (exactly 8/10), every case matched its expected outcome, tailored-answer
+reader recall 1200/1224, every gate passed EXCEPT `repeated_line_runs`: 192/480 calls loop (D4).
+Stress (200 calls, four personas): mixed rate 154/200 = 0.77 (in band), strong and average 100 %,
+weak 14/20 = 0.70 (FAILS the 0.75 floor: four long-turn calls run out of clock and are honest
 `not_reached/insufficient_opportunity`, two slow calls hit defect D2); the four long-turn case-10
-calls are also `not_reached`, never an enrolment. All-started completion 192/200, no system failure.
+calls are also `not_reached`, never an enrolment. All-started completion 192/200, no system
+failure; 60/200 calls loop (D4). Held-out (28 calls): paraphrases 101-102 all keep a yes, trace
+103 fails for every persona (D1), controls 104-107 never enrol; reader recall on paraphrases
+30/60. Judges (240 calls): 192/240, the same outcomes as no judge; 96/240 loop (D4). So the
+offline acceptance does NOT pass yet: D1, D2 and D4 block activation.
 
 Observed engine defects (pinned as expected failures in `tests/test_r1_staged_rehearsal.py`, not
 patched by S10):
@@ -446,6 +454,12 @@ patched by S10):
   clock leaves no room for another ask the call ends `callback_only`.
 * D3: a judge-confirmed tailored answer arrives one turn late and never becomes a
   meaningful-engagement act, so trace 103 stays `barely_engaged` even with a confident judge.
+* D4 (S10 review): the stage director returns the same default intent every turn while it waits
+  for a clock backstop, so she repeats one scripted line verbatim: ST-FINISH ("What would the next
+  step be for me?") about 17 turns running in every case 9 call (R 820 to R 1420) before ST-NO-ASK;
+  ST-INVITE 5-8 turns running in discovery (cases 2 and 3) once the facts are found but no linked
+  turn ended discovery; ST-CONTINUE 3-4 turns running (cases 4 and 9). `r1_stages.py`
+  `next_intent` (default ST-INVITE / ST-FINISH) and `r1_roleplay.py` (ST-CONTINUE fallback).
 
 S06-EXTEND (call map serialization and the second score are built in parallel and are not on this
 branch): the disconnect, session and scorer-masking tests assert on the engine's own records; once

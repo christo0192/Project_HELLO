@@ -52,6 +52,8 @@ JUDGE_MODES = ('none', 'unsure', 'timeout', 'malformed', 'stale', 'confident')
 # Judge modes that must leave behaviour byte-identical to running with no judge at all.
 NO_JUDGE_EQUIVALENT = ('none', 'unsure', 'timeout', 'malformed', 'stale')
 MAX_EXCHANGES = 160
+# The same scripted learner line heard this many turns running is a conversational loop.
+REPEAT_RUN = 3
 
 
 # ----------------------------------------------------------------------------------
@@ -393,6 +395,19 @@ def _confident_verdict(intent: str, text: str, stage: str, probed_fact: str | No
     return raw
 
 
+def probe_target(advisor: 'StagedAdvisor', intent: str, last_line: str | None) -> str | None:
+    """The fact an advisor probe asked about, read from the learner line it answered (a hint or
+    the rescue names its fact). Never an arbitrary member of ``advisor.probed``: set order
+    follows string hashing, which changes between processes and broke the stable seeds."""
+    if intent != 'probe' or not last_line:
+        return None
+    if last_line.startswith('ST-HINT-'):
+        return last_line.split('-')[2]
+    if last_line.startswith('ST-RESCUE-'):
+        return last_line[len('ST-RESCUE-'):]
+    return None
+
+
 def _judge_result(mode: str, intent: str, text: str, stage: str, probed: str | None):
     if mode == 'unsure':
         return {'schema': 1, 'asked_fact': {}, 'answer': {'fit': 'unsure'}}
@@ -460,9 +475,7 @@ def run_call(spec: RunSpec) -> dict[str, Any]:
                                              last_spoken=last_spoken, outcome=outcome)
             if timing.long_turns and intent in ('plan', 'probe', 'generic'):
                 text = text + ' ' + S.GENERIC_MONOLOGUE
-            probed = next(iter(advisor.probed), None) if intent == 'probe' else None
-            if intent == 'probe' and last_line and last_line.startswith('ST-HINT-'):
-                probed = last_line.split('-')[2]
+            probed = probe_target(advisor, intent, last_line)
             # A stale verdict arrives two plans late: deliver the one owed now, if any.
             if spec.judge == 'stale' and stale and stale[0][0] <= n - 2:
                 turn, raw = stale.pop(0)
@@ -528,6 +541,23 @@ def _price_dollars(text: str | None) -> bool:
     return bool(text) and bool(price_figures(text))
 
 
+# The only learner lines allowed to name cost before pricing: the authored price parking.
+PRICE_PARK_LINES = ('ST-PRICE-PARK', 'ST-PRICE-PARK-AGAIN')
+
+
+def _pre_price_talk(exchange: Mapping[str, Any]) -> bool:
+    """Did the learner raise or negotiate price in this exchange? An F1 move, any course-money
+    talk (the engine's own ``price_talk`` reader, which also reads worded figures such as
+    "seven thousand dollars") or a dollar price, except the authored parking lines."""
+    from r1_stages import price_talk
+    spoken = exchange.get('spoken')
+    if (exchange.get('move_id') or '').startswith('F1'):
+        return True
+    if not spoken or (exchange.get('line_id') or '') in PRICE_PARK_LINES:
+        return False
+    return price_talk(spoken) or _price_dollars(spoken)
+
+
 def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
     admin = record.get('admin_log') or {}
     enrol = admin.get('staged_enrolment') or {}
@@ -540,8 +570,7 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
     pricing_n = next((x['n'] for x in exchanges if x.get('stage_after') == 'pricing'
                       or x.get('stage') == 'pricing'), None)
     before_pricing = [x for x in exchanges if pricing_n is None or x['n'] < pricing_n]
-    pre_price = sum(1 for x in before_pricing
-                    if (x.get('move_id') or '').startswith('F1') or _price_dollars(x.get('spoken')))
+    pre_price = sum(1 for x in before_pricing if _pre_price_talk(x))
     advisor_price_turns = [x['turn'] for x in before_pricing if x.get('intent') in ('price', 'offer')]
     logged = set(sched.get('early_price_turns') or [])
     # Hint progression from the engine's own delivery events: a delivery is recorded only when
@@ -555,12 +584,23 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
             levels.setdefault(str(event.get('fact_id')), []).append(int(event.get('hint_strength') or 0))
     for seq in levels.values():
         prev = 0
+        seen: set[int] = set()
         for level in seq:
             if level > prev + 1:
                 hint_skips += 1
-            if level == prev:
+            if level in seen:  # a strength delivered twice, even after a stronger one
                 hint_doubles += 1
+            seen.add(level)
             prev = max(prev, level)
+    # A loop: one scripted learner line heard REPEAT_RUN or more turns running.
+    spoken_ids = [x.get('line_id') or x.get('move_id') for x in exchanges if x.get('spoken')]
+    repeat_runs: list[list] = []
+    start = 0
+    for i in range(1, len(spoken_ids) + 1):
+        if i == len(spoken_ids) or spoken_ids[i] != spoken_ids[start]:
+            if i - start >= REPEAT_RUN and spoken_ids[start]:
+                repeat_runs.append([spoken_ids[start], i - start])
+            start = i
     answers = (admin.get('staged_facts') or {}).get('answers') or []
     credited = sorted({a['fact_id'] for a in answers if a.get('fit') == 'tailored'})
     offered = sorted({S.FACT_OF_STAGE.get(x.get('stage'), '') for x in exchanges
@@ -571,6 +611,10 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
     spoken_outcome = [x for x in exchanges if (x.get('line_id') or '').startswith(OUTCOME_PREFIXES)
                       and x.get('spoken')]
     phantom = bool(outcome is not None and outcome != 'not_reached' and not spoken_outcome)
+    # Design section 6: a conditional yes is proven only with its condition clause audible.
+    condition_unheard = bool(outcome == 'conditional_enrolment' and not any(
+        (x.get('line_id') or '').startswith('ST-ENROL-CONDITIONAL')
+        and 'provided' in (x.get('spoken') or '').lower() for x in spoken_outcome))
     dup_stage = sum(c - 1 for c in Counter(entered).values() if c > 1)
     five = [s for s in entered if s in STAGE_ORDER] == list(STAGE_ORDER)
     return dict(
@@ -584,7 +628,8 @@ def staged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
         early_price_unlogged=sum(1 for t in advisor_price_turns if t not in logged),
         hint_levels=levels, hint_skips=hint_skips, hint_doubles=hint_doubles,
         max_hint_strength=max((int(f.get('max_hint_strength') or 0) for f in facts.values()), default=0),
-        bot_supplied_ask=bot_ask, phantom_outcome=phantom,
+        bot_supplied_ask=bot_ask, phantom_outcome=phantom, condition_unheard=condition_unheard,
+        repeat_runs=repeat_runs,
         tailored_offered=offered, tailored_credited=credited,
         tailored_missed=[f for f in offered if f not in credited],
         rescue_fact=enrol.get('rescue_fact'), engagement_acts=enrol.get('engagement_acts'),
@@ -658,10 +703,14 @@ def staged_scorecard(records: Sequence[Mapping[str, Any]], *, stress: bool = Fal
         total = sum(int(m[key]) for _, m in rows)
         gates.append(dict(gate=key, op='==', threshold=0, value=total, note=f'{total} in {n} calls',
                           status='pass' if total == 0 else 'fail'))
-    for key in ('bot_supplied_ask', 'phantom_outcome', 'system_failure'):
+    for key in ('bot_supplied_ask', 'phantom_outcome', 'condition_unheard', 'system_failure'):
         total = sum(int(bool(m[key])) for _, m in rows)
         gates.append(dict(gate=key, op='==', threshold=0, value=total, note=f'{total} in {n} calls',
                           status='pass' if total == 0 else 'fail'))
+    looping = [r['call_id'] for r, m in rows if m['repeat_runs']]
+    gates.append(dict(gate='repeated_line_runs', op='==', threshold=0, value=len(looping),
+                      note=f'{len(looping)} in {n} calls',
+                      status='pass' if not looping else 'fail'))
     offered = sum(len(m['tailored_offered']) for _, m in rows)
     missed = sum(len(m['tailored_missed']) for _, m in rows)
     completed = sum(int(m['completed']) for _, m in rows)

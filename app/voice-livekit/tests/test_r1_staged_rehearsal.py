@@ -13,7 +13,7 @@ engine's own records. Tests marked S06-EXTEND must also assert on the serialized
 the staged score once S06 lands (see rehearsal/README.md).
 
 Engine defects found here are NOT patched in this slice; each is pinned as an expected failure
-with its note (D1-D3 below) and reported.
+with its note (D1-D4 below) and reported.
 """
 import asyncio
 import os
@@ -25,6 +25,9 @@ from rehearsal import staged as ST
 from rehearsal import staged_scripts as S
 
 FULL = os.environ.get('R1_STAGED_FULL_COHORT') == '1'
+# Gates that fail today because of a reported engine defect (D4 below). Each has its own
+# expected-failure test, which turns into an unexpected success (a failing run) once fixed.
+PINNED_ENGINE_GATES = ('repeated_line_runs',)
 
 
 def outcomes(records):
@@ -97,7 +100,9 @@ class Cohort(unittest.TestCase):
         self.assertEqual(card['mixed_rate'], 0.8)
         self.assertEqual(card['fixture_errors'], [])
         self.assertEqual(card['failures'], [])
-        self.assertTrue(card['passed'], [g for g in card['gates'] if g['status'] == 'fail'])
+        # Every gate passes except the pinned D4 engine defect (see the expected failure below).
+        self.assertEqual([g for g in card['gates'] if g['status'] == 'fail'
+                          and g['gate'] not in PINNED_ENGINE_GATES], [])
         for case_id, c in card['by_case'].items():
             self.assertEqual(c['expected'], c['calls'], case_id)
             self.assertEqual(c['enrolled'], c['calls'] if ST.CASE_BY_ID[case_id].eligible else 0, case_id)
@@ -140,6 +145,20 @@ class Cohort(unittest.TestCase):
                 if case in (3, 4, 5):
                     self.assertGreaterEqual(m['max_hint_strength'], {3: 1, 4: 2, 5: 3}[case])
 
+    @unittest.expectedFailure
+    def test_d4_the_learner_never_repeats_one_scripted_line_three_turns_running(self):
+        """D4 ENGINE DEFECT (S10 review; reported, not patched here: engine files belong to
+        other lanes). The stage director returns the same default intent every turn while it
+        waits for a clock backstop, so she says one scripted line verbatim turn after turn:
+        ST-FINISH ("What would the next step be for me?") about 17 times running from R 820 to
+        R 1420 in every case 9 call (rule 6 waits for actual closing, but nothing varies or
+        quiets the line); ST-INVITE 5-8 times running in discovery for cases 2 and 3 once the
+        candidate has found the facts but has not given a linked turn (r1_stages.py
+        next_intent default); ST-CONTINUE 3-4 times running (cases 4 and 9). The owner's pass
+        bar is "no ... conversational flow misses" and zero loops."""
+        gate = next(g for g in self.card['gates'] if g['gate'] == 'repeated_line_runs')
+        self.assertEqual(gate['status'], 'pass', gate)
+
     def test_weak_case_exercises_the_rescue_where_hints_alone_do_not_suffice(self):
         weak = [ST.staged_metrics(r) for r in self.records if r['case'] == 5]
         rescued = [m for m in weak if m['rescue_fact'] is not None]
@@ -151,6 +170,84 @@ class Cohort(unittest.TestCase):
         text = ST.render_markdown(self.card)
         self.assertIn(f"{self.card['enrolled']}/{self.card['calls']}", text)
         self.assertIn('does not certify live naturalness', text)
+
+
+def _record(exchanges, *, outcome='enrolled', ask_turn=1, events=(), early=(), fact_events=(),
+            line_id='ST-ENROL', eligible=True):
+    return dict(call_id='synthetic', case=1, tier='strong', eligible=eligible, expected=['enrolled'],
+                stop_reason='time_up', exchanges=exchanges, admin_log=dict(
+                    staged_enrolment=dict(outcome=outcome, ask_turn=ask_turn, line_id=line_id,
+                                          condition_ids=[], red_flags=[]),
+                    staged_schedule=dict(events=list(events), delivered={},
+                                         early_price_turns=list(early)),
+                    staged_facts=dict(events=list(fact_events), facts={}, answers=[])))
+
+
+def _x(n, *, stage='discovery', intent='generic', line=None, move=None, spoken='Okay.', after=None):
+    return dict(n=n, turn=n, stage=stage, stage_after=after or stage, intent=intent, line_id=line,
+                move_id=move, spoken=spoken)
+
+
+class Metrics(unittest.TestCase):
+    """Each invariant really fires on a planted violation (the gates are not vacuous)."""
+
+    def test_planted_violations_are_counted(self):
+        enrol = _x(9, stage='decision_close', intent='wrap', line='ST-ENROL',
+                   spoken="Yes, I'd like to enrol. Please send me the enrolment link.")
+        rec = _record([
+            _x(1, intent='price', line='ST-PRICE-PARK'),
+            _x(2, move='F1-ANCHOR', spoken='What is the course fee?'),
+            _x(3, spoken='Could you do it for seven thousand dollars?'),
+            _x(4, line='ST-INVITE'), _x(5, line='ST-INVITE'), _x(6, line='ST-INVITE'),
+            _x(7, stage='pricing', move='F1-ANCHOR'),
+            _x(8, stage='decision_close', intent='ask', spoken='Fine.'), enrol],
+            ask_turn=8, fact_events=[
+                dict(kind='hint_delivered', fact_id='time', hint_strength=2),
+                dict(kind='hint_delivered', fact_id='value', hint_strength=1),
+                dict(kind='hint_delivered', fact_id='value', hint_strength=2),
+                dict(kind='hint_delivered', fact_id='value', hint_strength=1)])
+        m = ST.staged_metrics(rec)
+        self.assertEqual(m['pre_price_negotiation'], 2)  # an early F1 move and a worded price
+        # The authored parking line may name cost; a worded figure is still read as price talk.
+        self.assertFalse(ST._pre_price_talk(dict(line_id='ST-PRICE-PARK',
+                                                 spoken='Can we come back to cost?')))
+        self.assertTrue(ST._pre_price_talk(dict(line_id='ST-ACK', spoken='Is it $6,000?')))
+        self.assertEqual(m['early_price_unlogged'], 1)
+        self.assertEqual((m['hint_skips'], m['hint_doubles']), (1, 1))  # a repeat after a later level
+        self.assertEqual(m['repeat_runs'], [['ST-INVITE', 3]])
+        self.assertFalse(m['bot_supplied_ask'])
+        self.assertFalse(m['phantom_outcome'])
+        gates = {g['gate']: g['status'] for g in ST.staged_scorecard([rec])['gates']}
+        for name in ('pre_price_negotiation', 'early_price_unlogged', 'hint_skips', 'hint_doubles',
+                     'repeated_line_runs'):
+            self.assertEqual(gates[name], 'fail', name)
+        # The ask came from the learner's side only: a bot-supplied ask.
+        self.assertTrue(ST.staged_metrics(_record([enrol], ask_turn=9))['bot_supplied_ask'])
+        # An outcome on record with no outcome line heard is a phantom.
+        self.assertTrue(ST.staged_metrics(_record([_x(1, intent='ask')]))['phantom_outcome'])
+
+    def test_a_conditional_yes_counts_only_with_its_condition_clause_heard(self):
+        cut = _x(2, stage='decision_close', line='ST-ENROL-CONDITIONAL-PAYMENT',
+                 spoken="Yes, I'd like to enrol,")
+        whole = dict(cut, spoken="Yes, I'd like to enrol, provided the payment schedule fits.")
+        ask = _x(1, stage='decision_close', intent='ask')
+        for spoken, unheard in ((cut, True), (whole, False)):
+            m = ST.staged_metrics(_record([ask, spoken], outcome='conditional_enrolment',
+                                          line_id='ST-ENROL-CONDITIONAL-PAYMENT'))
+            self.assertEqual(m['condition_unheard'], unheard)
+        card = ST.staged_scorecard([_record([ask, cut], outcome='conditional_enrolment')])
+        self.assertEqual(next(g for g in card['gates'] if g['gate'] == 'condition_unheard')['status'],
+                         'fail')
+
+    def test_the_confident_judge_is_told_the_fact_actually_probed(self):
+        advisor = ST.StagedAdvisor(ST.CASE_BY_ID[5], 'p1_career_switcher')
+        for fact in ('value', 'time', 'decision', 'funding'):
+            advisor.probed.add(fact)
+        # Hash order of the set never decides it: the hint or rescue line names the fact.
+        self.assertEqual(ST.probe_target(advisor, 'probe', 'ST-HINT-time-3'), 'time')
+        self.assertEqual(ST.probe_target(advisor, 'probe', 'ST-RESCUE-decision'), 'decision')
+        self.assertIsNone(ST.probe_target(advisor, 'probe', 'ST-ACK'))
+        self.assertIsNone(ST.probe_target(advisor, 'plan', 'ST-HINT-time-3'))
 
 
 class Pairing(unittest.TestCase):
@@ -247,8 +344,9 @@ class Judges(unittest.TestCase):
                 with self.subTest(case=case, mode=mode):
                     record = ST.run_call(ST.RunSpec(case, persona, judge=mode))
                     self.assertEqual(ST.behaviour_signature(record), base)
-                    if mode != 'stale':
-                        self.assertTrue(record['judge'])  # it really ran (diagnostic counts only)
+                    self.assertTrue(record['judge'])  # it really ran (diagnostic counts only)
+                    if mode == 'stale':
+                        self.assertGreater(record['judge'].get('applied', 0), 0)
 
     def test_confident_judge_never_lowers_eligibility_or_enrols_a_no_case(self):
         for case in ST.CASE_BY_ID.values():
@@ -414,7 +512,7 @@ class Cli(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(ST, 'cohort_specs', lambda: [ST.RunSpec(1), ST.RunSpec(9)]), \
+                mock.patch.object(ST, 'cohort_specs', lambda: [ST.RunSpec(1), ST.RunSpec(10)]), \
                 mock.patch('sys.stdout'):
             code = ST.main(['--plan', 'cohort', '--out', tmp])
             out = Path(tmp)
@@ -422,6 +520,13 @@ class Cli(unittest.TestCase):
             self.assertEqual(len((out / 'results.jsonl').read_text(encoding='utf-8').splitlines()), 2)
             self.assertNotIn(S.ASK, (out / 'results.jsonl').read_text(encoding='utf-8'))
             self.assertIn('Staged offline acceptance', (out / 'scorecard.md').read_text(encoding='utf-8'))
+        # A failing gate (today: case 9's D4 loop) exits 5 and is published, never hidden.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ST, 'cohort_specs', lambda: [ST.RunSpec(9)]), \
+                mock.patch('sys.stdout'):
+            self.assertEqual(ST.main(['--plan', 'cohort', '--out', tmp]), 5)
+            card = (Path(tmp) / 'scorecard.md').read_text(encoding='utf-8')
+            self.assertIn('| repeated_line_runs |', card)
 
 
 if __name__ == '__main__':
