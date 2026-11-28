@@ -593,5 +593,108 @@ class ReviewS12Markers(unittest.TestCase):
         self.assertEqual(speech.tail_text, spec.full_text)
 
 
+def owed_move_plan(e, move_id='F2-PRIMARY'):
+    """The plan of the staged turn that owes ``move_id`` (earlier turns voiced by fallback)."""
+    r = to_time_stage(e)
+    plan = e.plan_turn('How could this fit your needs?', r)
+    while plan.move_id != move_id:
+        hear(e, plan, r=r)
+        r += 30
+        plan = e.plan_turn('How could this fit your needs?', r)
+    return plan
+
+
+class ReviewS12AckDeadline(unittest.TestCase):
+    """S12 review: every staged learner turn is a model call, so the 5 s acknowledgement cutoff
+    must be no stricter than the legacy path it replaces. Legacy cuts only an owed move's intent
+    (and the acknowledgement before a verbatim line); its ordinary free reply is never cut and
+    runs on the 4 s filler and 12 s wall clock. A slow but valid staged free or fact reply is
+    therefore heard in full, and a slow owed move is cut exactly as in legacy."""
+
+    def slow_reply(self, e, plan, text, delay=0.2, cutoff=0.05):
+        """Run the session's own intent path (``R1Interview._intent_reply``) on a provider that
+        answers after ``delay`` seconds, with the cutoff shortened to ``cutoff``."""
+        import types
+        from unittest import mock
+        import r1_session
+        from r1_guard import StreamGuard
+        from r1_prompts import ROLEPLAY_PHASE
+        from r1_replies import Reply
+
+        async def stream():
+            await asyncio.sleep(delay)
+            yield types.SimpleNamespace(delta=types.SimpleNamespace(content=text))
+
+        failures = []
+        session = types.SimpleNamespace(
+            _llm_errors_reported=0, _skip_failure_reset=False, engine=e,
+            _latency=types.SimpleNamespace(mark=lambda *a, **k: None),
+            _record_generation_failure=lambda: failures.append(1),
+            _after_guard=lambda reply, guard: None)
+        reply = Reply(phase=ROLEPLAY_PHASE, candidate_text='Tell me more.', plan=plan)
+
+        async def run():
+            parts = []
+            gen = r1_session.R1Interview._intent_reply(
+                session, stream, StreamGuard(plan.guard_ctx), reply)
+            async for part in gen:
+                parts.append(part)
+            return ''.join(parts).strip()
+
+        with mock.patch.object(r1_session, 'ACK_DEADLINE_SECONDS', cutoff):
+            heard = asyncio.run(run())
+        self.assertEqual(failures, [])  # slowness is never a failure
+        return heard
+
+    def test_each_staged_kind_keeps_its_legacy_counterparts_deadline(self):
+        import types
+        from r1_session import ACK_DEADLINE_SECONDS, intent_cutoff_seconds
+        e = engine()
+        free = e.plan_turn('Our programme has lots of great features.', 10)
+        self.assertEqual(free.intent.kind, KIND_STAGED_FREE)
+        self.assertIsNone(intent_cutoff_seconds(free))
+        hear(e, free)
+        fact = e.plan_turn('How do your evenings and the rest of your week work at the moment?', 40)
+        self.assertEqual(fact.intent.kind, KIND_STAGED_FACT)
+        self.assertIsNone(intent_cutoff_seconds(fact))
+        move = owed_move_plan(engine())
+        self.assertEqual(move.intent.kind, KIND_STAGED_MOVE)
+        self.assertEqual(intent_cutoff_seconds(move), ACK_DEADLINE_SECONDS)
+        e2 = engine()
+        hear(e2, e2.plan_turn('Our programme has lots of great features.', 10))
+        lead = e2.plan_turn('Many learners enjoy the mentors.', 40)
+        self.assertEqual(lead.intent.kind, KIND_STAGED_LEAD)
+        self.assertEqual(intent_cutoff_seconds(lead), ACK_DEADLINE_SECONDS)
+        # Flag off: every legacy intent (an owed move, a redirect, a cue, a probe) is cut as before.
+        for kind in ('objection', 'redirect', 'cue', 'probe'):
+            plan = types.SimpleNamespace(intent=types.SimpleNamespace(kind=kind))
+            self.assertEqual(intent_cutoff_seconds(plan), ACK_DEADLINE_SECONDS)
+
+    def test_a_slow_valid_free_reply_is_heard_in_full(self):
+        e = engine()
+        plan = e.plan_turn('Our programme has lots of great features.', 10)
+        own = 'I work in quality operations, mostly batch records. What else would you like to know?'
+        self.assertEqual(self.slow_reply(e, plan, own), own)
+
+    def test_a_slow_valid_fact_answer_is_heard_in_full(self):
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('How do your evenings and the rest of your week work at the moment?', 40)
+        own = ('Well, with my two kids I only get evenings and weekends to study. I need a plan '
+               'that still works when something comes up at home.')
+        self.assertEqual(self.slow_reply(e, plan, own), own)
+
+    def test_a_slow_owed_move_is_cut_and_its_authored_line_follows_as_in_legacy(self):
+        e = engine()
+        plan = owed_move_plan(e)
+        heard = self.slow_reply(e, plan, "Honestly, I'm not sure I'd have the time. Is that hard?")
+        self.assertEqual(heard, e.staged_facts.facts['time'].surface_text)
+        # In time, the same reply is heard as she said it.
+        e2 = engine()
+        plan2 = owed_move_plan(e2)
+        quick = "Honestly, I'm not sure I'd have the time. Is that hard?"
+        self.assertEqual(self.slow_reply(e2, plan2, quick, delay=0.0, cutoff=5.0), quick)
+
+
 if __name__ == '__main__':
     unittest.main()

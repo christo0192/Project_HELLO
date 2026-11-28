@@ -621,6 +621,24 @@ ROLEPLAY_END_HOLD_CEILING_SECONDS = 8.0
 ACK_DEADLINE_SECONDS = 5.0
 
 
+def intent_cutoff_seconds(plan: Any) -> float | None:
+    """The acknowledgement cutoff of an intent reply, or None for the reply's own deadline.
+
+    M037 S12 review: every staged learner turn is now a model call, so each kind keeps the
+    deadline its legacy counterpart has today.  An owed move (legacy: the R1-Q intent) and a hint
+    lead (the acknowledgement before a verbatim line this cutoff was made for) are cut at
+    ``ACK_DEADLINE_SECONDS``.  A staged reply that owes nothing or tells a fact is the legacy free
+    reply (``TurnMode.LLM_REPLY``), which has no such cutoff: it runs on the reply's 4 s filler
+    and 12 s wall clock (``guard_llm_stream``), so a slow but valid reply is heard in full.
+    """
+    from r1_roleplay import KIND_STAGED_FACT, KIND_STAGED_FREE
+
+    intent = getattr(plan, "intent", None)
+    if intent is not None and intent.kind in (KIND_STAGED_FREE, KIND_STAGED_FACT):
+        return None
+    return ACK_DEADLINE_SECONDS
+
+
 class AckCutoff(TimeoutError):
     """The acknowledgement missed ``ACK_DEADLINE_SECONDS``: dropped, not a model failure."""
 
@@ -8707,14 +8725,17 @@ class R1Interview:
         anything already said is appended, so an owed move is never lost to the provider.  A
         slow, failed or off-topic model reply still raises the objection.  The cutoff
         (``ACK_DEADLINE_SECONDS``) is the old acknowledgement's worst case: a reply that is not
-        complete by then is cut where it stands and the variant follows.
+        complete by then is cut where it stands and the variant follows.  A staged reply that owes
+        nothing or tells a fact has no such cutoff (``intent_cutoff_seconds``), like the legacy
+        free reply it replaces.
         """
         from r1_llm import assert_thinking_disabled
 
         plan = reply.plan
         assert plan is not None
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + ACK_DEADLINE_SECONDS
+        cutoff = intent_cutoff_seconds(plan)
+        deadline = None if cutoff is None else loop.time() + cutoff
         reported_before = self._llm_errors_reported
         spoken: list[str] = []  # the sentences of the model's reply that reached the consumer
         iterator: Any = None
@@ -8723,15 +8744,21 @@ class R1Interview:
             stream = await _maybe_await(factory())
             iterator = stream.__aiter__()
             while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise AckCutoff()
-                try:
-                    item = await asyncio.wait_for(iterator.__anext__(), remaining)
-                except StopAsyncIteration:
-                    break
-                except asyncio.TimeoutError:
-                    raise AckCutoff() from None
+                if deadline is None:
+                    try:
+                        item = await iterator.__anext__()
+                    except StopAsyncIteration:
+                        break
+                else:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise AckCutoff()
+                    try:
+                        item = await asyncio.wait_for(iterator.__anext__(), remaining)
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        raise AckCutoff() from None
                 usage = getattr(item, "usage", None)
                 if usage is not None:
                     assert_thinking_disabled(usage)
