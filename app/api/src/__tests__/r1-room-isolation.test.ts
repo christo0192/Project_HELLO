@@ -275,9 +275,9 @@ const meetVendorSources = meetVendorDirs.flatMap((directory) => sourceFiles(dire
 const PHONE_FORBIDDEN_R1_PATH = /lib\/r1\/|routes\/r1|r1-candidate|integrations\/(?:recall|google-meet|google(?![\w-]))/;
 /**
  * The Meet routes (routes/, outside lib/r1, but R1 code: critic C6): the Recall webhook receivers
- * (M034 S03) and the HR read of the Meet bookings (M034 S05).
+ * (M034 S03), the HR read of the Meet bookings (M034 S05) and Lexy's public booking link (M035 S06).
  */
-const meetRouteSources = ['recall-webhook.ts', 'r1-meet-bookings.ts'].map((name) => path.join(src, 'routes', name));
+const meetRouteSources = ['recall-webhook.ts', 'r1-meet-bookings.ts', 'r1-book.ts'].map((name) => path.join(src, 'routes', name));
 /** Every Meet file: the vendor modules, lib/r1/meet and the Meet routes. */
 const meetSources = [...meetVendorSources, ...sourceFiles(path.join(src, 'lib', 'r1', 'meet')), ...meetRouteSources];
 const MEET_CONFIG = path.join(src, 'lib', 'r1', 'meet', 'config.ts');
@@ -370,6 +370,10 @@ describe('R1 source fences', () => {
     const bookingsRoute = path.join(src, 'routes', 'r1-meet-bookings.ts');
     expect(existsSync(bookingsRoute)).toBe(true);
     expect(meetSources).toContain(bookingsRoute);
+    // M035 S06: and so is Lexy's public booking link.
+    const bookRoute = path.join(src, 'routes', 'r1-book.ts');
+    expect(existsSync(bookRoute)).toBe(true);
+    expect(meetSources).toContain(bookRoute);
     for (const file of meetSources) expect(r1Sources, file).toContain(file);
     // M034 S03 T4: the Ashby receiver's Meet branch is fenced like the rest of R1.
     const ashbyRoute = path.join(src, 'routes', 'ashby-webhook.ts');

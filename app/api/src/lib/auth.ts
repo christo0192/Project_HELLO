@@ -621,6 +621,17 @@ export const PUBLIC_ROUTES: { method: string; path: string }[] = [
   // M034 (dark): the Meet bridge exchange authenticates inline with its single-use bridge
   // ticket before any dependent read or write. Exact method+path only.
   { method: 'POST', path: '/api/r1/meet/exchange' },
+  // M035 S06 (dark): Lexy's public booking link. No session and no link token: each operation answers
+  // 503 booking_disabled before any read while the public booking flag is off (an early boundary in
+  // app.ts), and a manage operation authenticates inline with its manage token. Exact method+path
+  // only: HEAD, other verbs, trailing slashes and suffixes stay behind recruiter authentication.
+  { method: 'GET', path: '/api/r1/book/consent-template' },
+  { method: 'GET', path: '/api/r1/book/slots' },
+  { method: 'POST', path: '/api/r1/book' },
+  { method: 'POST', path: '/api/r1/book/manage' },
+  { method: 'POST', path: '/api/r1/book/manage/move' },
+  { method: 'POST', path: '/api/r1/book/manage/cancel' },
+  { method: 'POST', path: '/api/r1/book/manage/consent' },
 ];
 
 export function isPublicRoute(method: string, path: string): boolean {
