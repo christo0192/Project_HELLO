@@ -1,0 +1,135 @@
+# M036 S07: essential-answer repair (pay, notice)
+
+This slice is dark by default. It is effective only when all three literal
+switches are `on`: `PHONE_M036_BUNDLE`, `PHONE_ESSENTIAL_ANSWER_REPAIR` and
+its prerequisite `PHONE_REPEAT_PRESENCE_REPAIR` (S06 owns the arbiter and the
+commit-side decision consumer). Values are trimmed and case-insensitive;
+unset, empty, `false`, invalid values and `off` disable it. The master always
+overrides the child. `fly.phone.toml` pins the child `"off"`; the flag is
+never in `fly.toml` or any API manifest. No independent candidate activation
+is authorized: it ships only inside the qualified bundle.
+
+## Behavior when ON
+
+One narrow predicate, `phone.phone_essential_repair_kind`, is registered at
+rank 4 (`narrow_essential_repair`) of the S06 clarification arbiter. It
+returns `notice` or `compensation` only when ALL of these hold:
+
+* the owed objective is a compensation or notice / joining question;
+* the reply is not a repeat / presence control (S06 outranks it);
+* the inherited turn dimensions read answered, with no answer evidence, no
+  compensation slots, no question, no clarification, no decline and an
+  `unrelated` topic;
+* the reply is a complete substantive declarative sentence (at least seven
+  words, `PHONE_ESSENTIAL_MIN_TOKENS`, not ending mid-thought);
+* the reply is not written in a non-Latin script and does not open on a
+  back-reference ("That works for me", "It should be manageable");
+* the reply carries no digit, no number word and none of the answer, stance,
+  decline, hold, back-reference or line-quality vocabulary
+  (`_ESSENTIAL_ABSTAIN_WORDS`). The list covers dates (month and weekday
+  names, ordinals, "tomorrow", "fortnight", "whenever", "free"), part answers
+  ("works", "fine", "manageable"), stances and declines ("market", "trend",
+  "leave", "skip", "decide", "jump", "better", "talk"), not employed
+  ("graduation", "exams", "housewife", "preparing"), second-person address
+  ("you", "aap") and romanised Hindi number, time and function words
+  ("teen", "hafte", "kal", "hai", "mujhe", "theek").
+
+The inherited `unrelated` label alone is never the trigger: "Negotiable",
+"Zero variable", "I am not currently employed", "It depends", "Yes" and
+"I'm a fresher" all read `unrelated` there and are never repaired. Numbers of
+any shape ("980 lakhs", "1:30", "fixed 6", "two crore") are audit signals,
+never triggers: nothing is inferred, converted or read back.
+
+The hook runs after the delivery gate and before the answer gate, i.e.
+before `pending.update`. It applies only when the ask was delivered (the
+latest line covers the objective, playout completed, not interrupted, not an
+overlap, no delivery / interrupted cap forced advance), no protected flow
+(withdrawal, stop, callback, identity, conflict) owns the turn, the previous
+answer's commit is not still in flight, and no other machinery owns the
+exchange (revision 1).
+
+When it holds, nothing commits and the reply is fixed copy (screening copy,
+not Legal wording):
+
+| Objective | Line |
+|---|---|
+| names "notice period" | Sorry, I didn't quite catch that. Could you say your notice period once more? |
+| any other essential ask | Sorry, I didn't quite catch that. + the owed question, verbatim |
+
+The targeted notice line asks only the notice duration. When the planned
+notice question is compound (for example "...would you be able to start by
+November 10th?", 88 of the 115 production plans), the start-date part is not
+re-asked after a repair. This is intended: the owner treats the joining date
+as unknown, and dated facts belong to S09.
+
+## Time admission (shared with S13)
+
+A NEW repair is refused (baseline path, logged) when any of these holds, via
+`phone.phone_spontaneous_probe_time_gate` (constants once in `phone.py`):
+
+* connected elapsed time is 420 s or more (`essential_connected_elapsed`);
+  connected time is measured from the session's answered anchor, so the
+  consent leg counts;
+* the key's episode (from its first candidate final seen by the hook) has
+  used 45 s or more (`essential_episode_elapsed`);
+* the known session limit (`SESSION_MAX_RESIDENCY_SEC`) leaves under 30 s
+  (`essential_session_remaining`);
+* connected time is unknown (`essential_time_unknown`).
+
+A held line that is already authored is not re-checked (its split final keeps
+the same line). Answers are never truncated to satisfy the guard.
+## Budgets (all existing caps unchanged)
+
+* Spends one existing answer re-ask (cap 2) under the combined per-key cap
+  (answer + drift + interrupted, 3).
+* Reserves the shared bot-initiated probe ledger
+  (`PhoneSpontaneousProbeLedger`): one per key, three per call, essential
+  subset two per call. S13 reuses the same ledger. Constants live once in
+  `phone.py`.
+* Reservation is idempotent per logical exchange (`essential:<id>:<key>`). A
+  further unrelated final while the held line is still pre-audio is the same
+  turn (`essential_fragment_kept`): no second count, no commit. A spent or
+  unheard repair is never refunded by later finals.
+* When the predicate matches but any allowance is spent, the decision is
+  `essential_exhausted`: the inherited path advances once, the commit
+  consumes that exact decision object, and the inherited disposition mapping
+  records the key `asked_unanswered` with the raw words kept.
+
+## Logs
+
+`error_type="phone_essential_repair"` with `error_category` in
+`essential_hold`, `essential_exhausted`, `essential_fragment_kept`,
+`essential_owner_unsettled`, `essential_hold_commit_skipped`,
+`essential_connected_elapsed`, `essential_episode_elapsed`,
+`essential_session_remaining`, `essential_time_unknown`, and an integer
+`turn_index`. No text, names, numbers or keys are logged.
+
+## Known limits
+
+* A short answer ("Thirty days.") said while the repair line is still
+  pre-audio takes the inherited not-yet-delivered path (one interrupted
+  re-ask of the same key) before it is credited; it is never credited to a
+  wrong key.
+* Connected time is measured from the current leg's answered anchor; a
+  reconnect leg does not add the earlier leg's time (S16 owns reconnect
+  restoration).
+* The `delivery_cap_exhausted` and `interrupted_cap_forced_advance` terms of
+  the delivery proof are implied by the other terms in every reachable
+  schedule (a capped delivery gate means the ask was off-objective; a forced
+  interrupted advance means playout was not complete). They are kept as
+  defense in depth; their schedules are tested, but removing either alone
+  cannot change an outcome.
+* Reconnect restoration of the ledger is S16's scope; the ledger is in-memory
+  per coordinator run.
+
+## Rollback
+
+Set `PHONE_M036_BUNDLE=off` (master rollback). Disabling S06 also disables
+this slice at runtime.
+
+## Tests
+
+```powershell
+Set-Location app\voice-livekit
+C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_essential_repair tests.test_m036_repair_budget_races tests.test_codex_b_durable_outcomes tests.test_codex_d_mixed_intent tests.test_phone_overlap_merge -v
+```

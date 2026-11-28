@@ -16353,6 +16353,7 @@ def phone_clarification_decision(
     protected: str | None = None, continuation_owned: bool = False,
     repeat_kind: str | None = None, repeat_budget_available: bool = False,
     reask_index: int = 0,
+    essential_kind: str | None = None, essential_budget_available: bool = False,
 ) -> PhoneClarificationDecision:
     """The single clarification arbiter (priority order above)."""
     def _decide(predicate: str, action: str, priority: str) -> PhoneClarificationDecision:
@@ -16372,6 +16373,14 @@ def phone_clarification_decision(
             repeat_kind,
             PHONE_CLARIFY_REPEAT_HOLD if repeat_budget_available else PHONE_CLARIFY_REPEAT_EXHAUSTED,
             PHONE_CLARIFICATION_PRIORITY[3],
+        )
+    if essential_kind in PHONE_ESSENTIAL_REPAIR_KINDS:
+        # M036 S07: the narrow essential-answer repair (rank 4).
+        return _decide(
+            "essential_" + essential_kind,
+            PHONE_CLARIFY_ESSENTIAL_HOLD if essential_budget_available
+            else PHONE_CLARIFY_ESSENTIAL_EXHAUSTED,
+            PHONE_CLARIFICATION_PRIORITY[4],
         )
     return _decide("none", PHONE_CLARIFY_ADVANCE, PHONE_CLARIFICATION_PRIORITY[6])
 
@@ -16483,6 +16492,251 @@ def phone_repeat_presence_kind(text: Any) -> str | None:
     if "presence" in kinds and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens):
         return "presence"
     return None
+
+
+# ── M036 S07: narrow essential-answer repair (dark) ───────────────────
+#
+# One narrow predicate registered in the S06 arbiter (rank 4): a DELIVERED
+# compensation / notice ask, a reply with no answer evidence, and content that
+# is independently established as unrelated. Valid short answers, partials,
+# declines, questions, continuations and numbers (however odd) never match.
+# The allowance below is shared with S13's later general follow-ups. Pure.
+
+PHONE_ESSENTIAL_REPAIR_KINDS = ("notice", "compensation")
+PHONE_CLARIFY_ESSENTIAL_HOLD = "essential_hold"
+PHONE_CLARIFY_ESSENTIAL_EXHAUSTED = "essential_exhausted"
+#: Shared bot-initiated probe pool (S07 now, S13 later): one per key, three
+#: per call; the essential subset is at most two per call. One source each.
+PHONE_SPONTANEOUS_PROBES_PER_KEY = 1
+PHONE_SPONTANEOUS_PROBES_PER_CALL = 3
+PHONE_ESSENTIAL_REPAIRS_PER_CALL = 2
+#: Shared time admission for a NEW bot-initiated probe (S07 now, S13 later):
+#: none at connected elapsed >= 420 s, none once the key's episode has used
+#: 45 s (15 s reserved from 60), none with < 30 s of known session left.
+PHONE_SPONTANEOUS_PROBE_MAX_CONNECTED_SEC = 420.0
+PHONE_SPONTANEOUS_PROBE_EPISODE_MAX_SEC = 45.0
+PHONE_SPONTANEOUS_PROBE_MIN_REMAINING_SEC = 30.0
+#: Warm, non-judging screening copy (not Legal-owned gate wording).
+PHONE_ESSENTIAL_REPAIR_LEAD = "Sorry, I didn't quite catch that."
+PHONE_ESSENTIAL_NOTICE_ASK = "Could you say your notice period once more?"
+
+_ESSENTIAL_NOTICE_PERIOD_RE = re.compile(r"\bnotice\s*[-–]?\s*period\b", re.IGNORECASE)
+#: Any of these words means the reply may be an essential answer, a partial,
+#: a decline, a stance, a hold request or a line/clarification issue: the
+#: predicate abstains. Numbers of any shape abstain too (no plausibility).
+_ESSENTIAL_ABSTAIN_WORDS = frozenset("""
+notice period serving served serve resign resigned resigning resignation relieved
+relieving relieve buyout buy bought negotiable negotiate negotiation negotiating
+flexible flexibility open immediate immediately asap join joining joined start
+starting available availability employed unemployed employment working work job
+jobs fresher freshers between break gap salary salaries ctc lpa lakh lakhs lac
+lacs crore crores cr thousand thousands k package pay paid paying payment wage
+wages fixed variable incentive incentives bonus hike increment percent percentage
+inhand hand home month months monthly year years yearly annum annual annually
+per week weeks weekly day days daily date dates company standard standards
+industry current currently expected expect expecting expectation expectations
+same nil nothing zero none depends depend dependent discuss discussion later
+decide decided think thinking hr offer offers policy contract freelance
+freelancing freelancer business self student studying college intern internship
+stipend earn earning earnings income rupees rs inr money amount figure range
+salary's ctc's question questions understand understood mean meaning explain
+call calling callback phone network line voice hear audible repeat wait hold
+second seconds minute minutes moment busy driving meeting sure idea know comfortable
+prefer rather share confidential private personal already told said mentioned
+earlier before yes no yeah yep nope haan han ji nahi nahin okay ok sure fine
+mahina mahine din saal hazaar hazar turant abhi
+one two three four five six seven eight nine ten eleven twelve thirteen fourteen
+fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty
+seventy eighty ninety hundred half quarter couple few
+market markets trend trends norm norms rate rates leave skip pass disclose reveal
+decide decides deciding jump raise appraisal
+january february march april may june july august september october november
+december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday
+thursday friday saturday sunday tomorrow today tonight fortnight whenever ready
+free mid end beginning early come coming onboard board
+first third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth
+fifteenth twentieth thirtieth
+works worked fine manageable manage suits suit suitable alright doable possible
+graduation graduate graduated degree study studies exam exams semester
+homemaker housewife housemaker preparing preparation pursuing course final
+you your yours you're aap aapko aapka aapki
+ek do teen tin char chaar paanch panch chhe che chheh saat aath nau das gyarah barah
+bees tees chalis pachas sau hafta hafte hafton kal parson lakhon
+hai hain hoon hun ho ka ki ke ko se mein mujhe mera mere meri hum humko kya theek thik
+chahiye sakta sakti sakte lenge denge dunga dungi karunga karungi wala wali log time
+ya yaa yah hmm haa acha accha achha
+better more higher increase improvement good decent reasonable great above below
+anything whatever drawn draw drawing now talk talking let let's lets thought check
+""".split())
+#: A reply opening on one of these refers back to the question (a part-answer
+#: such as "That works for me" or "It should be manageable"): abstain.
+_ESSENTIAL_ANAPHORIC_OPENERS = frozenset(("that", "that's", "thats", "it", "it's", "its", "this"))
+#: Below this many word tokens a reply is too short to establish "unrelated".
+PHONE_ESSENTIAL_MIN_TOKENS = 7
+#: A reply ending on one of these is unfinished (the candidate is mid-thought).
+_ESSENTIAL_CONTINUATION_TAILS = frozenset("""
+and so but because or then like that which who was were is are the a an to of my
+i um uh umm also actually basically if when with for in at on as about from
+""".split())
+
+
+def phone_essential_answer_repair_enabled() -> bool:
+    """S07 is phone-only and dark unless the master, its own switch AND its
+    S06 prerequisite (the arbiter and commit consumer) are all ON."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_ESSENTIAL_ANSWER_REPAIR") or "").strip().lower() == "on"
+    prerequisite_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    return master_on and child_on and prerequisite_on
+
+
+def phone_essential_objective_kind(objective_text: Any) -> str | None:
+    """``"compensation"`` / ``"notice"`` for the two supported essential asks."""
+    if phone_is_compensation_objective(objective_text):
+        return "compensation"
+    if phone_is_mandatory_objective(objective_text):
+        return "notice"
+    return None
+
+
+def phone_essential_repair_kind(objective_text: Any, candidate_text: Any) -> str | None:
+    """The essential kind when the reply is NARROWLY unrelated, else ``None``.
+
+    Every condition must hold: a supported essential objective; not a repeat /
+    presence control (S06 owns those); the inherited dimensions say answered
+    with no answer evidence, no slots, no question, no clarification, no
+    decline and an unrelated topic; the reply is a complete substantive
+    declarative sentence (not a fragment and not ending mid-thought); and it
+    carries no digit and no word that could be an answer, a stance, a decline,
+    a hold request or a line problem. Ambiguity abstains. Never reads the
+    environment and never normalises or guesses a number.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str):
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isdigit() for ch in clean) or "%" in clean:
+        return None
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None  # non-Latin script: no English evidence of "unrelated"
+    tokens = re.findall(r"[a-z']+", clean.casefold().replace("’", "'"))
+    if len(tokens) < PHONE_ESSENTIAL_MIN_TOKENS:
+        return None
+    if tokens[0] in _ESSENTIAL_ANAPHORIC_OPENERS:
+        return None
+    if tokens[-1] in _ESSENTIAL_CONTINUATION_TAILS or clean.rstrip().endswith((",", "-", "…", "...")):
+        return None
+    if any(token.strip("'") in _ESSENTIAL_ABSTAIN_WORDS for token in tokens):
+        return None
+    if any(token.endswith("'s") and token[:-2] in _ESSENTIAL_ABSTAIN_WORDS for token in tokens):
+        return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (
+        dims["disposition"] != PHONE_ANSWER_ANSWERED
+        or dims["answer_evidence"] or dims["slots"]
+        or dims["candidate_question"] or dims["directed_question"]
+        or dims["clarification"] or dims["decline"]
+        or dims["topic_relation"] != "unrelated"
+    ):
+        return None
+    if not phone_turn_is_substantive_declarative(clean):
+        return None
+    return kind
+
+
+def phone_essential_repair_line(kind: str, spoken_question: Any) -> str:
+    """The warm repair line: the lead plus ONLY the authorized essential ask.
+
+    A notice-period objective gets the targeted notice ask when it still
+    covers the objective; anything else repeats the owed question verbatim, so
+    the line can never ask a detail the plan did not authorize.
+    """
+    question = " ".join(str(spoken_question or "").split())
+    if kind == "notice" and _ESSENTIAL_NOTICE_PERIOD_RE.search(question):
+        targeted = PHONE_ESSENTIAL_REPAIR_LEAD + " " + PHONE_ESSENTIAL_NOTICE_ASK
+        if phone_generated_objective_covered(targeted, question):
+            return targeted
+    return (PHONE_ESSENTIAL_REPAIR_LEAD + " " + question).strip()
+
+
+def phone_spontaneous_probe_time_gate(
+    connected_elapsed_sec: Any, *, episode_sec: Any = None, remaining_sec: Any = None,
+) -> str:
+    """``admissible`` or the reason a NEW bot-initiated probe is refused.
+
+    ``time_unknown`` when the connected elapsed time is missing or invalid
+    (unknown time never admits a new probe); ``connected_elapsed``,
+    ``episode_elapsed`` and ``session_remaining`` for the three bounds. An
+    unknown episode / remaining value is not itself a refusal. Pure.
+    """
+    def _seconds(value: Any, *, signed: bool = False) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        if not math.isfinite(value) or (value < 0.0 and not signed):
+            return None
+        return value
+
+    connected = _seconds(connected_elapsed_sec)
+    if connected is None:
+        return "time_unknown"
+    if connected >= PHONE_SPONTANEOUS_PROBE_MAX_CONNECTED_SEC:
+        return "connected_elapsed"
+    episode = _seconds(episode_sec)
+    if episode is not None and episode >= PHONE_SPONTANEOUS_PROBE_EPISODE_MAX_SEC:
+        return "episode_elapsed"
+    remaining = _seconds(remaining_sec, signed=True)
+    if remaining is not None and remaining < PHONE_SPONTANEOUS_PROBE_MIN_REMAINING_SEC:
+        return "session_remaining"
+    return "admissible"
+
+
+class PhoneSpontaneousProbeLedger:
+    """Per-call allowance for BOT-initiated probes (S07 essential; S13 later).
+
+    Idempotent by action id: a split final, late callback or watchdog retry of
+    the same action never spends twice, and a spent (even unheard) attempt is
+    never refunded. In memory only; nothing here is persisted or logged.
+    """
+
+    __slots__ = ("_actions",)
+
+    def __init__(self) -> None:
+        self._actions: dict[str, tuple[str, bool]] = {}
+
+    def check(self, action_id: str, key: str, *, essential: bool) -> str:
+        """``admissible`` / ``already_reserved`` / ``action_conflict`` /
+        ``key_spent`` / ``call_spent`` / ``essential_spent``. Never mutates."""
+        if action_id in self._actions:
+            return "already_reserved" if self._actions[action_id][0] == key else "action_conflict"
+        if sum(1 for k, _ in self._actions.values() if k == key) >= PHONE_SPONTANEOUS_PROBES_PER_KEY:
+            return "key_spent"
+        if len(self._actions) >= PHONE_SPONTANEOUS_PROBES_PER_CALL:
+            return "call_spent"
+        if essential and sum(1 for _, e in self._actions.values() if e) >= PHONE_ESSENTIAL_REPAIRS_PER_CALL:
+            return "essential_spent"
+        return "admissible"
+
+    def reserve(self, action_id: str, key: str, *, essential: bool) -> bool:
+        """Record the attempt; True only when this call newly reserved it."""
+        if self.check(action_id, key, essential=essential) != "admissible":
+            return False
+        self._actions[action_id] = (key, bool(essential))
+        return True
+
+    def spent_for(self, key: str) -> int:
+        return sum(1 for k, _ in self._actions.values() if k == key)
+
+    @property
+    def total(self) -> int:
+        return len(self._actions)
+
+    @property
+    def essential_total(self) -> int:
+        return sum(1 for _, e in self._actions.values() if e)
 
 
 # ── The patience gate (X10, live call 23, 2026-08-29) ─────────────────
