@@ -2236,6 +2236,13 @@ def phone_saaras_v4_enabled() -> bool:
     return master_on and child_on
 
 
+# M036 S10: literal master/child reader for the atomic Bulbul v4 phone voice.
+def phone_bulbul_v4_enabled() -> bool:
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_BULBUL_V4") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def phone_stt_final_metrics_enabled() -> bool:
     master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
     child_on = (os.getenv("PHONE_STT_FINAL_METRICS") or "").strip().lower() == "on"
