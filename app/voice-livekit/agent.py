@@ -2835,6 +2835,51 @@ PHONE_CONTINUATION_CONTROL = (
     "Acknowledge what the candidate added, then ask the authorized question "
     "once. Do not re-ask a previous question and do not close."
 )
+#: M036 S01 (PHONE_INTERRUPTED_CREDIT_GUARD only): the turn after a name
+#: check owes the planned question; the reply itself answers nothing planned.
+PHONE_IDENTITY_REPLY_ASK_INSTRUCTION = (
+    "The candidate has just replied to your name check; their words are above. "
+    "Do not ask about their name again and do not mention any records. "
+    "Acknowledge their reply in a few words, then ask this question in your "
+    "own natural words and wait: "
+)
+PHONE_IDENTITY_REPLY_ASK_CONTROL = (
+    "Acknowledge the candidate's reply briefly, then ask the authorized "
+    "question once and wait. Do not close."
+)
+#: M036 S01: the inherited interrupted re-ask wording (FIX 2), for a cut
+#: question that had reached the candidate but drew no answer to it.
+PHONE_INTERRUPTED_REASK_INSTRUCTION = (
+    "The previous question was interrupted. Ask that same topic again in your "
+    "own natural words and wait; do not advance. They have not answered it "
+    "yet, so do not thank them or react as if they had. Do not mention the "
+    "line or the audio."
+)
+PHONE_INTERRUPTED_REASK_CONTROL = (
+    "The previous question was interrupted. Re-ask the same topic naturally "
+    "and wait; do not advance. They have not answered it yet, so do not thank "
+    "them. Do not mention the line or the audio."
+)
+#: M036 S01: a heard question was answered while the previous answer's commit
+#: was still in flight past the bounded wait. The answer is held for this key
+#: (committed with the reply to this line), so the line checks it back
+#: instead of asking the question again as if new.
+PHONE_UNSETTLED_ANSWER_CHECK_INSTRUCTION = (
+    "The candidate has just answered this question. Do not ask it again as if "
+    "it were new. In one short sentence, play back the key point of what they "
+    "said and check that you have understood it correctly, then wait. Do not "
+    "mention the line or the audio. The question: "
+)
+PHONE_UNSETTLED_ANSWER_CHECK_CONTROL = (
+    "Briefly play back the candidate's answer to this question and check it; "
+    "do not ask it again as if new and do not advance."
+)
+#: M036 S01: the candidate turn of a key skipped after its bounded unheard
+#: re-asks. The candidate's words were not an answer to it (they stay with
+#: the previous answer and in the transcript). The commit contract needs a
+#: non-empty candidate turn; this marker says plainly that no answer to this
+#: key was given.
+PHONE_UNHEARD_SKIP_CANDIDATE_TEXT = "[no answer: question not heard]"
 PHONE_OVERLAP_REASK_INSTRUCTION = (
     "The candidate was still talking while you asked your question, so they "
     "may not have heard it. Do not mention the line or the audio. Acknowledge "
@@ -6840,6 +6885,22 @@ async def _run_native_phone_screening(
     advance_reply: dict[str, Any] = {"seq": None, "exchange": None}
     # Continuation asks issued per question key (cap PHONE_CONTINUATION_ASK_CAP).
     continuation_counts: dict[str, int] = {}
+    interrupted_credit_guard = phone.phone_interrupted_credit_guard_enabled()
+    credit_decision: list[Any] = [None]
+    # S01: keys whose ask is known to have reached the candidate (a fully
+    # played line while the key was owed, or a cut line that reached the
+    # question). A cut line on an already-delivered key is a re-ask,
+    # clarification or patience line, never an unheard first ask: the guard
+    # leaves it to the inherited interrupted-recovery path.
+    guard_delivered_keys: set[str] = set()
+    # S01: a heard answer whose origin commit was still in flight past the
+    # bounded wait. Held (uncommitted) for its key and joined to the reply to
+    # the check-back line, so the words reach that key's single boundary.
+    unsettled_reached_answer: dict[str, Any] = {"key": None, "text": ""}
+
+    def _answer_reask_cap() -> int:
+        cap = phone.phone_answer_gate_max_reasks()
+        return min(2, cap) if interrupted_credit_guard else cap
     # A Q&A question split across pauses: earlier fragments are carried here
     # until the closing fragment arrives, so the judge reads the whole question.
     qna_carry: dict[str, str] = {"text": ""}
@@ -8357,7 +8418,57 @@ async def _run_native_phone_screening(
         if fragment.casefold() not in prior.casefold():
             target["candidate"] = (prior + " " + fragment).strip()[:8000]
             target["revision"] = int(target.get("revision") or 1) + 1
+            if interrupted_credit_guard:
+                _refresh_interrupted_boundary(target)
         return "merged_uncommitted"
+
+    def _refresh_interrupted_boundary(
+        boundary: dict[str, Any], *, keep_prior_evidence: bool = True,
+    ) -> None:
+        """S01: re-derive a guarded boundary's evidence after its text changed.
+
+        Spends no retry and never changes the routed action: the turn hook
+        already authored the reply that follows this exchange, so the commit
+        must still advance exactly once. Appended words (split finals,
+        continuations) can only ADD evidence (``keep_prior_evidence``); the
+        commit's stale-revision path recomputes from the current text alone.
+        The decision is re-issued bound to the boundary's new text revision.
+        """
+        decision = boundary.get("interrupted_credit_decision")
+        question = boundary.get("question")
+        if not isinstance(decision, phone.PhoneInterruptedCreditDecision) or not isinstance(
+            question, phone.PhonePlanQuestion,
+        ):
+            return
+        candidate = str(boundary.get("candidate") or "")
+        kind = "compensation" if phone.phone_is_compensation_objective(question.text) else None
+        dims = phone.phone_turn_dimensions(question.text, kind, candidate)
+        supported = decision.ask_delivered and phone.phone_interrupted_answer_supported(
+            question.spoken_text, candidate,
+        )
+        evidence = bool(dims["answer_evidence"])
+        if keep_prior_evidence:
+            supported = supported or decision.answer_supported
+            evidence = evidence or boundary.get("answer_evidence") is True
+        declined = decision.ask_delivered and dims["decline"]
+        revised = phone.PhoneInterruptedCreditDecision(
+            decision.exchange_id, decision.revision, decision.question_key,
+            decision.owner_key, decision.cut_kind, decision.ask_delivered,
+            bool(supported), decision.action, int(boundary.get("revision") or 1),
+        )
+        boundary.update(
+            interrupted_credit_decision=revised,
+            answer_disposition=(
+                phone.PHONE_ANSWER_ANSWERED if supported
+                else phone.PHONE_ANSWER_DECLINED if declined
+                else phone.PHONE_ANSWER_NONANSWER
+            ),
+            answer_evidence=evidence,
+            topic_relation="related" if supported else dims["topic_relation"],
+            candidate_question=dims["candidate_question"],
+        )
+        if credit_decision[0] is decision:
+            credit_decision[0] = revised
 
     async def _await_exchange_commit(target: dict[str, Any]) -> bool:
         """Bounded wait for `target`'s in-flight commit to move the cursor.
@@ -8646,6 +8757,69 @@ async def _run_native_phone_screening(
         prior_interrupted = bool(
             prior_turn_interrupted["value"] or prior_handle_interrupted
         )
+        # S01: capture BEFORE awaits/clears. A late delivery callback cannot
+        # promote the cut line into heard proof for this candidate exchange.
+        prior_delivery_complete = assistant_delivery_complete.is_set()
+        guard_cut_kind: str | None = None
+        if interrupted_credit_guard and (
+            prior_interrupted or (
+                not prior_delivery_complete
+                and not (
+                    prior_reply_started and not prior_speech_first_audio
+                    and isinstance(active_exchange, dict)
+                    and active_exchange.get("expected_index") == cursor
+                )
+            )
+        ):
+            try:
+                source = getattr(agent, "spoken_source_text", None)
+                authored = source() if callable(source) else None
+            except Exception:  # noqa: BLE001
+                authored = None
+            guard_cut_kind = _classify_cut_line(
+                first_audio=prior_speech_first_audio, authored=authored,
+                played=_played_text_of_cut_line(latest_assistant[0]),
+            )
+        if interrupted_credit_guard and prior_delivery_complete and not prior_interrupted:
+            # The previous line played in full: the key owed at that point
+            # (at the cursor, or after the exchange whose advance reply it
+            # was) has been heard, but only when that line actually asked it
+            # (its authorized objective is the key's question). A patience,
+            # name-check or other instruction line delivers no planned key.
+            _played_objective = reply_snapshot.get("objective")
+            _delivered_target = _advance_reply_target()
+            for _delivered_question in (
+                state.question_at(cursor),
+                _owed_question_after(_delivered_target)
+                if _delivered_target is not None else None,
+            ):
+                if (
+                    _delivered_question is not None
+                    and isinstance(_played_objective, str)
+                    and _played_objective == _delivered_question.spoken_text
+                ):
+                    guard_delivered_keys.add(_delivered_question.key)
+        guarded_decision = None
+        guard_force_advance = False
+        guard_skip_without_words = False
+        # S01: a cut identity/conflict instruction line belongs to that
+        # machinery (owed re-author), never to a planned key's credit guard.
+        guard_instruction_line = interrupted_credit_guard and any(
+            delivery.get("key") is not None
+            and delivery.get("sequence") == speech_sequence[0]
+            for delivery in (conflict_delivery, name_confirm_delivery)
+        )
+        # S01: a further final while the guard's owed re-ask is still pre-audio
+        # is the same logical turn, not a second unheard ask to charge.
+        _prior_credit = credit_decision[0]
+        guard_reask_fragment = bool(
+            interrupted_credit_guard
+            and prior_reply_started and not prior_speech_first_audio
+            and not prior_interrupted
+            and isinstance(_prior_credit, phone.PhoneInterruptedCreditDecision)
+            and _prior_credit.action in {"reask", "ask_unsettled"}
+            and _prior_credit.exchange_id == exchange_state["id"]
+        )
         # M014 S01: remember where the first screening line began (gate
         # isolation for the overlap router below), and drop a carried partial
         # Q&A question once the call has left the Q&A phase.
@@ -8694,7 +8868,16 @@ async def _run_native_phone_screening(
         # (On #260 this consume was observability-only; the owed latch survived
         # and drove the second phantom confirm.) A non-confirming reply leaves
         # owed intact, so a genuinely undelivered confirmation still re-drives.
-        if name_confirm_awaiting_reply.get("key") is not None:
+        identity_response = name_confirm_awaiting_reply.get("key") is not None
+        if (
+            identity_response and interrupted_credit_guard
+            and phone.phone_turn_substance(text) == phone.PHONE_SUBSTANCE_HESITATION
+        ):
+            # S01: a bare filler ("Umm...") is not the reply to the name
+            # check. Keep waiting for it (the await state survives) and let
+            # the patience gate hold the turn exactly as in the baseline.
+            identity_response = False
+        if identity_response:
             awaiting_mismatch = name_confirm_awaiting_reply.get("mismatch")
             name_confirm_awaiting_reply["key"] = None
             name_confirm_awaiting_reply["mismatch"] = None
@@ -8896,6 +9079,7 @@ async def _run_native_phone_screening(
             patience_on
             and not qna_ack
             and not prior_interrupted
+            and not (interrupted_credit_guard and identity_response)
             and (route == "hesitation" or substance == phone.PHONE_SUBSTANCE_HESITATION)
         ):
             if (
@@ -9334,12 +9518,172 @@ async def _run_native_phone_screening(
         # question there would leave the probe armed and take the next answer
         # as the probe's reply. Both keep origin/main's exact behaviour.
         router_on = overlap_router_active and not conflict_reply_pending["value"]
-        if not router_on:
+        if interrupted_credit_guard and identity_response and question is not None:
+            # S01: a reply to the name check is an instruction exchange, not an
+            # answer to the planned key; it never reaches pending.update or a
+            # commit. The source answer that raised the check (held, staged,
+            # uncommitted) is committed now, once, with its original words, and
+            # the key after it is asked. The reply stays a plain transcript row.
+            staged = (
+                pending
+                if pending.get("name_check_staged") is True
+                and getattr(pending.get("question"), "key", None) == question.key
+                and pending.get("expected_index") == cursor
+                else None
+            )
+            owed_question = question
+            if staged is not None:
+                pending["name_check_staged"] = False
+                source = dict(pending)
+                active_exchange = source
+                advance_reply.update(seq=speech_sequence[0] + 1, exchange=source)
+                task = asyncio.create_task(commit_after_reply(source))
+                commit_tasks.add(task)
+                task.add_done_callback(commit_tasks.discard)
+                owed_question = _owed_question_after(source)
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category=(
+                    "identity_reply_source_commit" if staged is not None
+                    else "identity_reply_owed_ask"
+                ),
+            )
+            setattr(agent, "_turn_policy", "clarification")
+            if owed_question is None:
+                wind_down = (
+                    "Ask whether the candidate has questions about the role, "
+                    "team, company, or process."
+                )
+                set_reply_snapshot(
+                    "Thank you. Do you have any questions about the role, team, company, or process?",
+                    objective=wind_down, phase="wind_down",
+                )
+                authorize_generated_reply(
+                    wind_down, control_text=PHONE_IDENTITY_REPLY_ASK_CONTROL,
+                )
+                add_turn_instruction(
+                    turn_ctx, PHONE_IDENTITY_REPLY_ASK_INSTRUCTION + wind_down,
+                )
+                return
+            set_question_reply_snapshot(owed_question)
+            authorize_generated_reply(
+                owed_question.spoken_text, control_text=PHONE_IDENTITY_REPLY_ASK_CONTROL,
+            )
+            add_turn_instruction(
+                turn_ctx,
+                PHONE_IDENTITY_REPLY_ASK_INSTRUCTION + owed_question.spoken_text
+                + _owed_ask_slot_note(owed_question),
+            )
+            return
+        if interrupted_credit_guard and overlap and guard_cut_kind is None:
+            # Speech predating the latest question is not delivery evidence,
+            # even if the SDK did not mark the handle as interrupted.
+            guard_cut_kind = CUT_UNKNOWN
+        # S01: the credit guard owns the turn only for a planned key and a cut
+        # plan line. Everything else (no key, a pending/owed identity or
+        # conflict instruction) keeps the inherited router exactly.
+        guard_owns = bool(
+            interrupted_credit_guard and question is not None
+            and guard_cut_kind is not None
+            and not conflict_reply_pending["value"]
+            and not owed_name_confirm["value"]
+            and not guard_instruction_line
+        )
+        guard_target: dict[str, Any] | None = None
+        if guard_owns:
+            # The origin survives a cancelled handle / replacement sequence.
+            # Only the immediately preceding advance exchange is eligible;
+            # never search historical rows or rewind the server cursor. The
+            # retained exchange stands in only while the key it owes has not
+            # been delivered: once it has, the cut line was a later re-ask,
+            # clarification or patience line, and the inherited
+            # interrupted-recovery path (FIX 2) owns the turn.
+            guard_target = _advance_reply_target()
+            if guard_target is None:
+                retained = active_exchange
+                if (
+                    isinstance(retained, dict)
+                    and isinstance(retained.get("expected_index"), int)
+                    and (
+                        retained["expected_index"] == cursor
+                        or retained["expected_index"] + 1
+                        + len(retained.get("covered_following_keys") or []) == cursor
+                    )
+                ):
+                    guard_target = retained
+            _guard_owed = (
+                _owed_question_after(guard_target) if guard_target is not None
+                else question
+            )
+            if _guard_owed is not None and _guard_owed.key in guard_delivered_keys:
+                _log.info(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="delivered_key_inherited",
+                )
+                guard_owns = False
+                guard_target = None
+        # S01: a further final while the check-back line for a held answer is
+        # still pre-audio continues that held answer (never the origin, whose
+        # commit may still be in flight).
+        guard_held_fragment = bool(
+            guard_reask_fragment
+            and question is not None
+            and _prior_credit.action == "ask_unsettled"
+            and _prior_credit.ask_delivered
+            and unsettled_reached_answer["key"] == _prior_credit.question_key
+        )
+        if (guard_owns and guard_reask_fragment) or guard_held_fragment:
+            # Same logical turn as the guarded re-ask still waiting for its
+            # first audio: keep the words with the exchange they continue and
+            # let that re-ask play. No counter, no second ask, no credit.
+            fragment_question = question
+            fragment_control = (
+                PHONE_INTERRUPTED_REASK_CONTROL if _prior_credit.ask_delivered
+                else PHONE_CONTINUATION_CONTROL
+            )
+            if guard_held_fragment:
+                # The fragment continues the held answer to the heard key.
+                fragment_question = next(
+                    (q for q in state.questions if q.key == _prior_credit.question_key),
+                    question,
+                )
+                unsettled_reached_answer["text"] = (
+                    unsettled_reached_answer["text"] + " " + text.strip()
+                ).strip()[:8000]
+                fragment_control = PHONE_UNSETTLED_ANSWER_CHECK_CONTROL
+            else:
+                fragment_target = _advance_reply_target()
+                if fragment_target is not None:
+                    _merge_into_previous_exchange(fragment_target, text)
+                    fragment_question = _owed_question_after(fragment_target) or question
+            _uncount_continuation_fragment()
+            # The hook top cleared the in-flight re-ask's snapshot and
+            # authorization; restore exactly that owed objective.
+            set_question_reply_snapshot(fragment_question, text)
+            authorize_generated_reply(
+                fragment_question.spoken_text, control_text=fragment_control,
+            )
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="reask_fragment_kept",
+            )
+            try:
+                await on_reply_expected(rearm_only=True)
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="coalesce_rearm_failed",
+                )
+            persist_candidate_text(
+                text, _turn_anchor_ms(message) if message is not None else None,
+            )
+            _stop_turn("split_final_coalesced")
+        if not router_on and not guard_owns:
             if overlap:
                 _uncount_continuation_fragment()
                 _stop_turn("predates_question")
         cut_kind: str | None = None
-        if router_on and prior_interrupted:
+        if router_on and prior_interrupted and not guard_owns:
             try:
                 _authored_source = getattr(agent, "spoken_source_text", None)
                 _authored = _authored_source() if callable(_authored_source) else None
@@ -9350,7 +9694,150 @@ async def _run_native_phone_screening(
                 authored=_authored,
                 played=_played_text_of_cut_line(latest_assistant[0]),
             )
-        if router_on and cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED}:
+        if guard_owns:
+            target = guard_target
+            origin_settled = True
+            merged = None
+            if target is not None:
+                # Even a reached question can arrive before the preceding CAS.
+                # Determine its owed key first, before evaluating its answer.
+                if guard_cut_kind != CUT_QUESTION_REACHED or overlap:
+                    merged = _merge_into_previous_exchange(target, text)
+                    if merged in {"merged_uncommitted", "merged_after_commit"}:
+                        _uncount_continuation_fragment()
+                origin_settled = await _await_exchange_commit(target)
+                # Same rule as the inherited router: a settled origin (landed
+                # or fenced) leaves the owed key at the cursor; a commit still
+                # in flight means the key after the origin is owed.
+                question = (
+                    state.question_at(cursor) if origin_settled
+                    else _owed_question_after(target)
+                )
+                if question is None:
+                    _author_wind_down_after_overlap(turn_ctx)
+                    return
+            heard = guard_cut_kind == CUT_QUESTION_REACHED and not overlap
+            supported = heard and phone.phone_interrupted_answer_supported(
+                question.spoken_text, text,
+            )
+            volunteered = not heard and phone.phone_answer_covers_objective(question.text, text)
+            declined = heard and phone.phone_answer_disposition(question.text, None, text) == phone.PHONE_ANSWER_DECLINED
+            continuation = target is not None and not heard and not volunteered
+            if heard:
+                guard_delivered_keys.add(question.key)
+            seen = interrupted_reask_counts.get(question.key, 0)
+            continued = continuation_counts.get(question.key, 0)
+            holds = (seen + answer_reask_counts.get(question.key, 0)
+                     + ask_drift_reask_counts.get(question.key, 0))
+            # Existing budgets only. A heard question gets the interrupted
+            # re-ask (1). An unheard ask gets the continuation allowance (2)
+            # and then the interrupted re-ask (1), the same allowance the
+            # inherited router gives; every hold of the key, continuation asks
+            # included, stays under the combined per-key cap (3).
+            reask_counter: dict[str, int] | None = None
+            if supported or volunteered or declined:
+                action = "advance"
+            elif heard:
+                if seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap:
+                    reask_counter = interrupted_reask_counts
+            elif holds + continued < combined_reask_cap:
+                if continued < PHONE_CONTINUATION_ASK_CAP:
+                    reask_counter = continuation_counts
+                elif seen < INTERRUPTED_REASK_CAP:
+                    reask_counter = interrupted_reask_counts
+            if not (supported or volunteered or declined):
+                action = "reask" if reask_counter is not None else "advance_bounded"
+            if not origin_settled and action != "reask":
+                # The origin's CAS is still in flight past the bound, so no
+                # boundary may be populated for the owed key yet. Ask it
+                # without credit or counter; the next turn decides again.
+                action = "ask_unsettled"
+            guarded_decision = phone.PhoneInterruptedCreditDecision(
+                exchange_state["id"], exchange_state["revision"], question.key,
+                (target["question"].key if continuation else question.key),
+                guard_cut_kind, heard, bool(supported), action,
+            )
+            credit_decision[0] = guarded_decision
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category=action, schema=guard_cut_kind, turn_index=holds,
+            )
+            prior_turn_interrupted["value"] = False
+            if action in {"reask", "ask_unsettled"}:
+                if action == "reask" and reask_counter is not None:
+                    reask_counter[question.key] = reask_counter.get(question.key, 0) + 1
+                setattr(agent, "_turn_policy", "interrupted_reask")
+                set_question_reply_snapshot(question, text)
+                if action == "ask_unsettled" and heard and (supported or declined):
+                    # The heard answer cannot be staged while the origin's
+                    # commit is in flight (the cursor is stale). Hold it for
+                    # this key; the reply to the check-back line joins it and
+                    # that one boundary commits once, through the normal path.
+                    unsettled_reached_answer.update(key=question.key, text=text.strip())
+                    authorize_generated_reply(
+                        question.spoken_text, control_text=PHONE_UNSETTLED_ANSWER_CHECK_CONTROL,
+                    )
+                    add_turn_instruction(
+                        turn_ctx,
+                        PHONE_UNSETTLED_ANSWER_CHECK_INSTRUCTION
+                        + question.spoken_text + _owed_ask_slot_note(question),
+                    )
+                elif heard:
+                    # The question played and was heard: the inherited
+                    # interrupted re-ask wording (no "you kept going" framing,
+                    # no thanks for an answer that was not given).
+                    authorize_generated_reply(
+                        question.spoken_text, control_text=PHONE_INTERRUPTED_REASK_CONTROL,
+                    )
+                    add_turn_instruction(
+                        turn_ctx,
+                        PHONE_INTERRUPTED_REASK_INSTRUCTION + " The question: "
+                        + question.spoken_text + _owed_ask_slot_note(question),
+                    )
+                else:
+                    authorize_generated_reply(
+                        question.spoken_text, control_text=PHONE_CONTINUATION_CONTROL,
+                    )
+                    add_turn_instruction(
+                        turn_ctx,
+                        (
+                            PHONE_CONTINUATION_PRESENCE_INSTRUCTION
+                            if merged == "not_merged_filler"
+                            else PHONE_CONTINUATION_ASK_INSTRUCTION
+                        ) + question.spoken_text + _owed_ask_slot_note(question),
+                    )
+                if continuation:
+                    _restamp_owed_ask(target)
+                return
+            guard_skip_without_words = action == "advance_bounded" and not heard
+            # advance / advance_bounded fall through to the ordinary commit
+            # path with the immutable decision. A bounded advance of an unheard
+            # ask is recorded honestly as skipped_bounded (never answered).
+            guard_force_advance = action == "advance_bounded"
+        if (
+            interrupted_credit_guard and not guard_owns
+            and unsettled_reached_answer["key"] is not None
+        ):
+            # S01: the reply to a check-back line for a held answer. Once the
+            # origin has settled and the held key is the one owed, the held
+            # words and this reply are one answer to it (one boundary, one
+            # CAS). While the cursor is still behind the held key, keep it.
+            held_key = unsettled_reached_answer["key"]
+            held_index = next(
+                (i for i, q in enumerate(state.questions) if q.key == held_key), None,
+            )
+            if question is not None and question.key == held_key:
+                held_text = unsettled_reached_answer["text"]
+                if held_text and held_text.casefold() not in text.casefold():
+                    text = (held_text + " " + text.strip()).strip()[:8000]
+                unsettled_reached_answer.update(key=None, text="")
+                _log.info(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="held_answer_joined",
+                )
+            elif question is None or held_index is None or cursor > held_index:
+                unsettled_reached_answer.update(key=None, text="")
+        if not guard_owns and router_on and cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED}:
             if await _route_continuation(turn_ctx, text):
                 return
             # Round 2: with the continuation cap spent, speech that began
@@ -9360,7 +9847,7 @@ async def _run_native_phone_screening(
             # words kept, owed question asked again, bounded.
             if overlap and await _route_overlap_reask(turn_ctx, text):
                 return
-        elif router_on and overlap:
+        elif not guard_owns and router_on and overlap:
             if await _route_overlap_reask(turn_ctx, text):
                 return
         # Route split finals BEFORE conflict/clarification state. A second
@@ -9392,6 +9879,8 @@ async def _run_native_phone_screening(
                 active_exchange["candidate"] = (prior + " " + fragment).strip()[:8000]
                 active_exchange["revision"] = int(active_exchange.get("revision") or 1) + 1
             merged_candidate = str(active_exchange.get("candidate") or "").strip()
+            if interrupted_credit_guard:
+                _refresh_interrupted_boundary(active_exchange)
             conflict = phone.phone_deterministic_resume_conflict(
                 merged_candidate, _compact_phone_resume_evidence(state.resume_facts),
             )
@@ -9534,9 +10023,11 @@ async def _run_native_phone_screening(
                         # alongside its counter-question — evidence survives
                         # (same bypass as the single-final gate below).
                         and not merged_dims["answer_evidence"]
-                        and merged_seen < phone.phone_answer_gate_max_reasks()
+                        and merged_seen < _answer_reask_cap()
                         and merged_seen
                         + ask_drift_reask_counts.get(merged_question.key, 0)
+                        + (interrupted_reask_counts.get(merged_question.key, 0)
+                           if interrupted_credit_guard else 0)
                         < combined_reask_cap
                     ):
                         answer_reask_counts[merged_question.key] = merged_seen + 1
@@ -9603,8 +10094,13 @@ async def _run_native_phone_screening(
         # would otherwise re-hold forever and never advance the cursor, so
         # compensation and every later plan item stayed structurally
         # unreachable). Per-turn; default False.
-        interrupted_cap_forced_advance = False
-        if not assistant_delivery_complete.is_set():
+        interrupted_cap_forced_advance = guard_force_advance
+        if (
+            not assistant_delivery_complete.is_set() and guarded_decision is None
+            and not (interrupted_credit_guard and (
+                conflict_reply_pending["value"] or owed_name_confirm["value"]
+            ))
+        ):
             # FIX 2: the previous bot turn was interrupted (barge-in) or is not
             # yet proven delivered, and the candidate has now spoken again —
             # possibly just a connectivity check ("which program", "hello"). Owe
@@ -9838,6 +10334,9 @@ async def _run_native_phone_screening(
         # (hoisted from the boundary snapshot below) so the delivery gate and
         # the committed `coverage_hint` read the SAME signal — never recomputed.
         coverage_hint = phone.phone_coverage_precheck(question.text, prompt)
+        if guarded_decision is not None and not guarded_decision.ask_delivered:
+            ask_covers_objective = False
+            coverage_hint = False
         # ── Finding D (Codex review §6): MULTI-DIMENSIONAL TURN SIGNALS ──────
         # One computation for the whole routing path: the disposition (the
         # existing re-ask driver), answer evidence for the OWED objective,
@@ -9885,6 +10384,7 @@ async def _run_native_phone_screening(
             turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_delivery_gate_enabled()
             and not conflict_reply_pending["value"]
+            and guarded_decision is None
         ):
             ask_on_objective = ask_covers_objective or (coverage_hint is True)
             if (
@@ -9979,6 +10479,7 @@ async def _run_native_phone_screening(
             turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_answer_gate_enabled()
             and not conflict_reply_pending["value"]
+            and guarded_decision is None
         ):
             disposition = turn_dims["disposition"]
             if (
@@ -10011,7 +10512,7 @@ async def _run_native_phone_screening(
                 # even when the coverage judge is permanently dead, and no single
                 # key can be held more than `combined_reask_cap` times total.
                 if (
-                    seen < phone.phone_answer_gate_max_reasks()
+                    seen < _answer_reask_cap()
                     and seen
                     + ask_drift_reask_counts.get(question.key, 0)
                     + interrupted_reask_counts.get(question.key, 0)
@@ -10377,6 +10878,32 @@ async def _run_native_phone_screening(
             "exchange_id": exchange_state["id"],
             "input_revision": exchange_state["revision"],
         })
+        if guarded_decision is not None:
+            # S01: the commit consumes this immutable decision; the delivery
+            # bit is the guard's (never upgraded by a later playout callback).
+            pending["interrupted_credit_decision"] = guarded_decision
+            pending["ask_delivered"] = guarded_decision.ask_delivered
+            if guarded_decision.answer_supported:
+                pending["answer_disposition"] = phone.PHONE_ANSWER_ANSWERED
+                pending["topic_relation"] = "related"
+            elif guarded_decision.ask_delivered and not turn_dims["decline"]:
+                pending["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
+            if guard_force_advance:
+                pending["bounded_skip"] = not guarded_decision.ask_delivered
+                if guard_skip_without_words:
+                    # The words were not an answer to this never-heard key:
+                    # they stay with the origin exchange (when there is one)
+                    # and in the transcript; the skipped row never carries them.
+                    pending["candidate"] = PHONE_UNHEARD_SKIP_CANDIDATE_TEXT
+        elif interrupted_credit_guard:
+            pending.pop("interrupted_credit_decision", None)
+        if interrupted_credit_guard:
+            # S01: the name check holds the cursor (inherited policy) and this
+            # source answer stays staged, uncommitted, until the candidate
+            # replies to the check; that reply then commits it exactly once.
+            pending["name_check_staged"] = bool(
+                judge_instruction is not None and judge_is_name_confirm
+            )
         last_advance["text"] = None
         latest_candidate_anchor[0] = None
         setattr(agent, "_turn_policy", "substantive")
@@ -10817,6 +11344,39 @@ async def _run_native_phone_screening(
             )
             return
         candidate_text = boundary.get("candidate")
+        # S01: consume the turn hook's immutable credit decision; never
+        # recompute it from a counter that may have moved since. The hook has
+        # already authored the reply that follows this key, so a guarded
+        # boundary always advances exactly once. A decision whose revision no
+        # longer matches the text is re-derived from the CURRENT text only,
+        # and one bound to another key/exchange keeps no credit at all.
+        decision = boundary.get("interrupted_credit_decision")
+        guarded_advance = False
+        if (
+            isinstance(decision, phone.PhoneInterruptedCreditDecision)
+            and decision.action in {"advance", "advance_bounded"}
+        ):
+            guarded_advance = True
+            if decision.candidate_revision != boundary.get("revision"):
+                _log.warn(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="stale_credit_decision",
+                )
+                _refresh_interrupted_boundary(boundary, keep_prior_evidence=False)
+                decision = boundary.get("interrupted_credit_decision")
+            if not (
+                decision.question_key == getattr(boundary.get("question"), "key", None)
+                and decision.exchange_id == boundary.get("exchange_id")
+                and decision.revision == boundary.get("input_revision")
+            ):
+                _log.warn(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="foreign_credit_decision",
+                )
+                boundary.update(
+                    answer_disposition=phone.PHONE_ANSWER_NONANSWER,
+                    answer_evidence=False, topic_relation="unrelated",
+                )
         # F-Q3c: `ask_delivered` is now HONEST (derived from the coverage
         # signals), so it no longer doubles as the populated-boundary marker.
         # The skip guards only an UNPOPULATED boundary (no question captured) —
@@ -10925,6 +11485,7 @@ async def _run_native_phone_screening(
             return
         if (
             phone.phone_patience_gate_enabled()
+            and not guarded_advance
             and phone.phone_turn_substance(candidate_text)
             != phone.PHONE_SUBSTANCE_SUBSTANTIVE
         ):
@@ -10946,6 +11507,7 @@ async def _run_native_phone_screening(
         commit_question = boundary.get("question")
         if (
             phone.phone_answer_gate_enabled()
+            and not guarded_advance
             and not conflict_reply_pending["value"]
             and isinstance(commit_question, phone.PhonePlanQuestion)
         ):
@@ -10966,7 +11528,7 @@ async def _run_native_phone_screening(
                     commit_question.text, candidate_text,
                 )
                 and answer_reask_counts.get(commit_question.key, 0)
-                < phone.phone_answer_gate_max_reasks()
+                < _answer_reask_cap()
                 # FIX 1 companion (2026-09-07): mirror the live hook's composed
                 # ceiling. When the delivery-gate drift re-asks already consumed
                 # the combined budget the hook fell through DELIBERATELY, so
@@ -11763,6 +12325,9 @@ async def _run_native_phone_screening(
     # first-screening-line anchor and the carried partial Q&A question.
     setattr(agent, "_advance_reply", advance_reply)
     setattr(agent, "_continuation_counts", continuation_counts)
+    setattr(agent, "_interrupted_credit_decision", credit_decision)
+    setattr(agent, "_guard_delivered_keys", guard_delivered_keys)
+    setattr(agent, "_ask_drift_reask_counts", ask_drift_reask_counts)
     setattr(agent, "_screening_anchor", screening_anchor)
     setattr(agent, "_qna_carry", qna_carry)
     setattr(agent, "_qna_rounds", qna_rounds)
