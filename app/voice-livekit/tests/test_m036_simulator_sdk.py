@@ -100,6 +100,13 @@ class TestFullConversation(_Base):
         # No production client bypassed the metered transport (it would be
         # refused here and silently look like a judge-timeout fallback).
         self.assertEqual(result["network_attempts_blocked"], 0)
+        # The production VAD observer (agent._observe_phone_vad) must see the
+        # scripted VAD: without it every gate final is unpaired ("no_segment")
+        # and the consent-grant acoustic guard refuses a real model's grant.
+        counts = result["production_log_counts"]
+        self.assertGreaterEqual(counts.get("voice_phone_vad_event:end_of_speech", 0), 1, counts)
+        self.assertGreaterEqual(counts.get("phone_gate_final:paired", 0), 1, counts)
+        self.assertNotIn("phone_gate_final:no_segment", counts)
         # The production builder's effective settings reached the request payload.
         self.assertEqual(result["speaker_settings"]["model"], "deepseek-v4-flash")
         self.assertEqual(result["speaker_settings"]["temperature"], 0.6)

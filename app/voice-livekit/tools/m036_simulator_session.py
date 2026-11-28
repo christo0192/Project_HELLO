@@ -265,6 +265,8 @@ class CandidateScript:
         self.repeated: set[str] = set()
         #: Source turn ids whose words a model reformulation already delivered.
         self.used_ids: set[int] = set()
+        #: Plan keys the candidate has already said something on.
+        self.spoke_on: set[str] = set()
 
     def remaining(self) -> int:
         self._skip_used()
@@ -310,7 +312,8 @@ class CandidateScript:
             fact = self._take()
             self.accounted.append({"source_turn_id": fact.turn_id, "reason": "gate_concluded_earlier_in_simulation"})
 
-    async def next_line(self, *, phase: str, current_key: str | None, keys: list[str], bot_line: str) -> dict:
+    async def next_line(self, *, phase: str, current_key: str | None, keys: list[str], bot_line: str,
+                        verbatim: bool = False) -> dict:
         fact = self.peek()
         if phase == "gate":
             if fact is not None and fact.gate:
@@ -327,6 +330,14 @@ class CandidateScript:
         self.account_gate_leftovers()
         self.account_passed_questions(current_key, keys)
         fact = self.peek()
+        # The first reply on a plan question the source ALSO answered there is
+        # the candidate's own historical answer: never asked of the model
+        # (smoke: the model declined "tell me about yourself" when a long real
+        # answer existed, and the bot then moved past a question the real
+        # candidate had answered).
+        first_on_key = current_key is not None and current_key not in self.spoke_on
+        if current_key is not None:
+            self.spoke_on.add(current_key)
         if fact is None:
             if current_key is None and self.close_replies < 2:
                 self.close_replies += 1
@@ -338,7 +349,12 @@ class CandidateScript:
                 or rank.get(fact.question_key, -1) <= rank.get(current_key, -1))
         if fits or self.inserted.get(current_key, 0) >= MAX_INSERTED_PER_KEY:
             label = "historical_verbatim" if fits else "historical_forced_chronological"
-            if self.model is not None and fits and fact.question_key is not None and bot_line:
+            # After the plan (current_key None) a leftover owned answer is the
+            # candidate still finishing it, as on the real call: say those
+            # words verbatim. Asking the model there turned "F R M" into a
+            # decline that the Q&A judge took as "no questions".
+            if (self.model is not None and fits and fact.question_key is not None and bot_line and not verbatim
+                    and current_key is not None and not (first_on_key and fact.question_key == current_key)):
                 decision = await self.model.decide(self.call, bot_line=bot_line, next_fact=fact,
                                                    current_key=current_key)
                 if decision.get("action") != "historical" and self.inserted.get(current_key, 0) < MAX_INSERTED_PER_KEY:
@@ -355,6 +371,14 @@ class CandidateScript:
         if self.model is not None:
             decision = await self.model.decide(self.call, bot_line=bot_line, next_fact=fact, current_key=key)
             if decision.get("action") == "historical" and fact is not None:
+                if fact.question_key is not None and fact.question_key != key \
+                        and not self._asks(fact.question_key, bot_line):
+                    # The next source answer belongs to a LATER plan question
+                    # the bot is not asking (smoke: talk time given to the
+                    # targets question): saying it would plant a wrong-owner
+                    # answer the bot never caused.
+                    return self._line(sim.UNKNOWN_REPLY, [], "declined_no_evidence", None,
+                                      model="historical_refused_other_question")
                 fact = self._take()
                 return self._line(fact.text, [fact.turn_id], "historical_model_matched", fact)
             return self._model_line(decision, key)
@@ -377,6 +401,12 @@ class CandidateScript:
         want = {w for w in re.findall(r"[a-z']+", question.lower()) if w not in self._STOP}
         said = {w for w in re.findall(r"[a-z']+", (bot_line or "").lower()) if w not in self._STOP}
         return bool(want) and len(want & said) / len(want) >= 0.6
+
+    def _asks(self, key, bot_line: str) -> bool:
+        """The bot line asks plan question ``key`` (the transcript-ownership overlap rule)."""
+        question = next((q.text for q in self.call.questions if q.key == key), "")
+        want = sim._owner_words(question)
+        return bool(want) and len(want & sim._owner_words(bot_line)) / len(want) >= 0.4
 
     def _model_line(self, decision: dict, key) -> dict:
         if decision.get("action") == "evidence":
@@ -412,7 +442,9 @@ class EvidenceCandidateModel:
               "- \"decline\" if EVIDENCE does not contain the answer.\n"
               "Return ONLY JSON: {\"action\":\"historical|evidence|decline\",\"text\":\"...\",\"source_turn_ids\":[n]}")
 
-    def __init__(self, client: Any, *, url: str, model: str, key: str, max_tokens: int = 200) -> None:
+    def __init__(self, client: Any, *, url: str, model: str, key: str, max_tokens: int = 400) -> None:
+        # 200 truncated the JSON of a long reformulation (smoke: a parse
+        # error became a decline of "tell me about yourself").
         self.client, self.url, self.model, self.key, self.max_tokens = client, url, model, key, max_tokens
 
     async def decide(self, call, *, bot_line: str, next_fact, current_key) -> dict:
@@ -492,7 +524,10 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     plan = {"source": "m036_simulator", "question_count": len(call.questions),
             "questions": [{"key": q.key, "text": q.text, "mandatory": q.mandatory, "hint": None}
                           for q in call.questions]}
-    api = StrictPhoneApi(phone, attempt_id=ATTEMPT_ID, session_id=SESSION_ID, plan=plan,
+    # Worker context the export still evidences: the role title the real bot
+    # named (production's `role_title`, which drives the gate role line).
+    context = {"role_title": call.role_title} if getattr(call, "role_title", None) else None
+    api = StrictPhoneApi(phone, attempt_id=ATTEMPT_ID, session_id=SESSION_ID, plan=plan, context=context,
                          fail={"cas_unavailable": 1} if failure == "cas_failure" else None,
                          callback_oracle=callback_oracle)
     api.begin_leg(1)
@@ -570,8 +605,16 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                                        "base_url_sha256": hashlib.sha256(str(inner.base_url).encode()).hexdigest()[:16]}
             kwargs["stt"] = sdkio.scripted_stt(channels[-1])
             kwargs["tts"] = sdkio.memory_tts(tts_ledger)
-            # Always a fresh scripted VAD bound to THIS leg's channel.
-            kwargs["vad"] = _vad_factory()
+            # Keep the production-built VAD when it is ours: production builds
+            # it per leg through the patched ``inference.VAD`` (bound to this
+            # leg's channel, the newest) and wraps its stream with
+            # ``agent._observe_phone_vad``, which feeds the gate capture, the
+            # candidate-speaking latch and the VAD latency fields. Replacing
+            # it dropped that observer: every gate final went unpaired and the
+            # consent-grant acoustic guard refused real-model grants. Anything
+            # else (absent, or a real Silero) becomes a scripted VAD.
+            if not getattr(kwargs.get("vad"), "_m036", False):
+                kwargs["vad"] = _vad_factory()
             handling = kwargs.get("turn_handling")
             if isinstance(handling, dict):
                 handling = dict(handling)
@@ -651,10 +694,20 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         return str(getattr(session, "agent_state", "")) == "speaking"
 
     def next_answer_barges() -> bool:
-        """The next non-gate source turn was historically spoken over the bot."""
+        """The source turn that will be said next was historically spoken over
+        the bot, AND it fits the question the bot is on. Facts of questions the
+        bot has already passed are accounted first (smoke: a stale barge flag
+        of a passed q1 fragment made a q3 answer talk over the q2 question)."""
+        if phase() == "screening":
+            script.account_gate_leftovers()
+            script.account_passed_questions(current_key(), api.keys)
         for fact in script.facts[script.index:]:
-            if not fact.gate:
-                return bool(fact.interrupted)
+            if fact.gate or fact.turn_id in script.used_ids:
+                continue
+            key, rank = current_key(), {k: i for i, k in enumerate(api.keys)}
+            fits = (fact.question_key is None or key is None
+                    or rank.get(fact.question_key, -1) <= rank.get(key, -1))
+            return bool(fact.interrupted) and fits
         return False
 
     def speaking_starts() -> int:
@@ -706,6 +759,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         spoken_lines = 0
         barge_marker = [0]
         skip_wait = False
+        pace = "start"
         while True:
             if task.done():
                 if not (legs["dropped"].is_set() and legs["current"] == 1):
@@ -715,15 +769,21 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 seen = bot_lines()
             if phase() == "screening":
                 script.account_gate_leftovers()
+                # Pace on the fact that will really be said: answers of a
+                # question the bot has moved past are accounted first.
+                script.account_passed_questions(current_key(), api.keys)
             upcoming = script.peek()
             last_was_history = bool(script.lines and script.lines[-1]["provenance"].startswith("historical"))
             if (spoken_lines and last_was_history and upcoming is not None and upcoming.follows_candidate
                     and not (upcoming.gate and phase() == "screening")):
                 # Historical split final: the candidate kept talking with no
                 # bot line in between. Replay it back-to-back, not after a reply.
+                pace = "split_continuation"
                 await asyncio.sleep(rng.uniform(0.25, 0.9) / speed)
-            elif upcoming is not None and upcoming.interrupted and not upcoming.gate and phase() == "screening":
+            elif (upcoming is not None and upcoming.interrupted and not upcoming.gate and phase() == "screening"
+                  and next_answer_barges()):
                 # Historical barge-in: talk over the bot's NEXT line ~0.8 s in.
+                pace = "barge_in"
                 deadline = time.monotonic() + 60.0
                 while time.monotonic() < deadline and not task.done():
                     if bot_speaking() and speaking_starts() > barge_marker[0]:
@@ -732,10 +792,12 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 await barge_delay()
             elif skip_wait:
                 skip_wait = False
+                pace = "after_silence_prompt"
             else:
                 # Otherwise reply once the bot has spoken and gone quiet (or
                 # after a bounded wait when the bot is waiting for us).
-                await wait_bot_turn(seen, 60.0, barge=True)
+                waited = await wait_bot_turn(seen, 60.0, barge=True)
+                pace = "barge_in" if waited == "barge" else "after_bot_turn" if waited else "wait_timeout"
             if task.done():
                 return
             seen = bot_lines()
@@ -758,8 +820,13 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                         "withdrawal": "Please stop calling me. I want to withdraw."}[persona]
                 line = script._line(text, [], "labelled_persona_control", None)
             else:
+                # A barge-in or a split continuation is the candidate still
+                # saying THEIR words, not a reply to the bot's new line: the
+                # source turn is said verbatim (smoke: a model reformulation
+                # of another question's fact was spoken over the bot instead).
                 line = await script.next_line(phase=phase(), current_key=current_key(), keys=api.keys,
-                                              bot_line=last_bot_line())
+                                              bot_line=last_bot_line(),
+                                              verbatim=pace in {"barge_in", "split_continuation"})
             if line["provenance"] in {"hang_up_source_exhausted"}:
                 hangup_reason = "source_exhausted"
                 hang_up()
@@ -778,7 +845,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 skip_wait = True
                 continue
             silent_turns = 0
-            row = {"kind": "candidate", "at": stamp(), "phase": phase(), "server_key": current_key(),
+            row = {"kind": "candidate", "at": stamp(), "phase": phase(), "server_key": current_key(), "pace": pace,
                    "bot_speaking_at_start": bot_speaking(), "leg": legs["current"], **line}
             trace.append(row)
             timing = await channels[-1].speak(line["text"])
