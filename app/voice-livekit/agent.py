@@ -30,6 +30,7 @@ import noise_suppression
 import persistence
 import phone
 import phone_canary
+import phone_recovery
 import phone_stt_shadow
 import recording
 import recording_api
@@ -6438,6 +6439,12 @@ async def _run_native_phone_screening(
     # redundant bot turns. The latch closes that loop deterministically.
     goodbye_latched: dict[str, bool] = {"value": False}
     speech_watchdog_task: list[asyncio.Task | None] = [None]
+    # M036 S02 (PHONE_WATCHDOG_SPEECH_PAUSE): the single recovery owner. Inert
+    # (enabled=False, every method a no-op) unless master AND child are on.
+    m036_recovery = phone_recovery.RecoveryController(
+        enabled=phone_recovery.watchdog_speech_pause_enabled(), clock=_monotonic,
+        log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+    )
     generation_empty = asyncio.Event()
     generation_empty_reason: list[str | None] = [None]
     closing = ClosingStateMachine()
@@ -7078,6 +7085,8 @@ async def _run_native_phone_screening(
         stale_latch: dict[str, Any] = {"active": False, "ended": None}
 
         def _silence_blocked_by_speech(step: str) -> bool:
+            if m036_recovery.blocks_silence():  # M036 S02: recovery owns output
+                return True
             speaking = bool(candidate_speaking.get("value"))
             ended = candidate_speaking.get("ended_mono")
             if stale_latch["active"]:
@@ -11723,6 +11732,11 @@ async def _run_native_phone_screening(
         audio` fallback fired mid-answer on the live call because the deadline
         kept counting through the pause; this stops that spurious fire.
         """
+        # M036 S02: transfer recovery ownership BEFORE the old timer is cancelled.
+        m036_token = m036_recovery.arm(
+            expected_reply_generation[0] + (0 if rearm_only else 1), rearm=rearm_only,
+        )
+        m036_exchange = (exchange_state["id"], exchange_state["revision"])
         previous = speech_watchdog_task[0]
         if previous is not None and not previous.done():
             previous.cancel()
@@ -11794,8 +11808,33 @@ async def _run_native_phone_screening(
 
             if generation != expected_reply_generation[0]:
                 return
+            # M036 S02: one bounded, speech-aware episode owns the rest of this
+            # recovery (exact-handle cancel, real quiet, live objective).
+            m036_ep = m036_recovery.fire(
+                m036_token, generation=generation, exchange=m036_exchange[0],
+                revision=m036_exchange[1], snapshot=snapshot,
+                cause=(
+                    "empty_generation" if generation_empty.is_set()
+                    else "no_speech_created" if not reply_started.is_set()
+                    else "no_handle" if reply_handle[0] is None
+                    else "no_first_audio"
+                ),
+            )
+            if m036_ep is not None:
+                m036_live = await m036_recovery.prepare(
+                    m036_ep, current_handle=lambda: reply_handle[0],
+                    is_current=lambda: generation == expected_reply_generation[0],
+                    speech_state=candidate_speaking,
+                    speech_ended=candidate_speech_ended,
+                    live_snapshot=lambda: dict(reply_snapshot),
+                    first_output=speech_first_audio,
+                )
+                if m036_live is None:
+                    return
+                snapshot.clear()
+                snapshot.update(m036_live)
             stale_handle = reply_handle[0]
-            if stale_handle is not None:
+            if stale_handle is not None and m036_ep is None:
                 interrupt = getattr(stale_handle, "interrupt", None)
                 if not callable(interrupt):
                     _log.warn(
@@ -11829,7 +11868,7 @@ async def _run_native_phone_screening(
             # AFTER the defer: if their speech became a new logical turn, that
             # turn's own reply (and its own watchdog) owns recovery and this
             # one is dropped as superseded — never as silence.
-            if candidate_speaking.get("value"):
+            if m036_ep is None and candidate_speaking.get("value"):
                 _log.info(
                     "unknown_event", error_type="phone_speech_lifecycle",
                     error_category="recovery_deferred_candidate_speaking",
@@ -11908,6 +11947,11 @@ async def _run_native_phone_screening(
                 if snapshot.get("phase") == "candidate_qna":
                     qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
                 speech = session.say(fallback, allow_interruptions=True)
+                # M036 S02: bound fallback-to-first-output; a fault stops here.
+                if m036_ep is not None and not await m036_recovery.after_say(
+                    m036_ep, speech, speech_first_audio,
+                ):
+                    return
                 wait = getattr(speech, "wait_for_playout", None)
                 if callable(wait):
                     value = wait()
@@ -11918,8 +11962,13 @@ async def _run_native_phone_screening(
                     "unknown_event", error_type="phone_speech_lifecycle",
                     error_category="fallback_failed",
                 )
+                if m036_ep is not None:  # M036 S02: one attempt, named exit
+                    m036_recovery.fallback_failed(m036_ep)
 
-        speech_watchdog_task[0] = asyncio.create_task(monitor())
+        speech_watchdog_task[0] = asyncio.create_task(
+            monitor() if m036_token is None
+            else phone_recovery.supervise(monitor(), m036_recovery, m036_token, speech_first_audio)
+        )
 
     def _on_tts_first_frame(
         generation: int | None, first_audio_mono: float, first_audio_wall: float,
@@ -11930,6 +11979,7 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_speech_lifecycle",
                 error_category="stale_tts_frame_discarded",
             )
+            m036_recovery.count("stale_event_rejected")  # M036 S02
             return
         speech_first_audio.set()
         stopped_wall = latency_state.get("speech_end_wall")
@@ -12250,7 +12300,7 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
-    setattr(agent, "_on_user_turn", on_native_turn)
+    setattr(agent, "_on_user_turn", m036_recovery.track_turn(on_native_turn))  # M036 S02
     setattr(agent, "_on_booking", on_booking)
     setattr(agent, "_on_reply_expected", on_reply_expected)
     def on_generation_empty(reason: str | None = None) -> None:
@@ -13603,6 +13653,7 @@ async def _run_phone_session(
         """Record the actual local VAD boundary and bounded event fields."""
         raw_type = getattr(event, "type", None)
         event_type = getattr(raw_type, "value", raw_type)
+        phone_recovery.note_vad_event(candidate_speaking, event_type, event, _monotonic())  # M036 S02
         try:
             gate_capture.on_vad_event(event, time.time())
         except Exception:  # noqa: BLE001 — the gate record never breaks the VAD hook
@@ -13865,6 +13916,7 @@ async def _run_phone_session(
     @session.on("user_input_transcribed")
     def _on_phone_transcript_activity(event):  # noqa: ANN001
         if str(getattr(event, "transcript", "") or "").strip():
+            phone_recovery.note_transcript_activity(candidate_speaking, _monotonic())  # M036 S02
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
                 final_wall = time.time()
