@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 
 import persistence
 from observability import StructuredLogger
-from r1_context import _request_json
+from r1_context import R1ContextError, _request_json
 
 # Plan section 9 fence 10: StructuredLogger only (its allowlist and secret scan drop
 # anything else); a call names a status or an exception TYPE, never a message or text.
@@ -203,6 +203,7 @@ class R1TurnWriter:
         turn_index: int | None = None,
         family_id: str | None = None,
         payload: dict[str, Any] | None = None,
+        require_ack: bool = False,
     ) -> None:
         """Post one trusted administration row to the existing ``/api/internal/r1/admin-log``.
 
@@ -211,8 +212,12 @@ class R1TurnWriter:
         with their transcript turn, guard trips) needs no new column.  Rows hold turn indices,
         labels and counts, never an utterance.  The caller bounds and isolates failures: a
         failed row is logged by type and never stops the interview or its terminal write.
+        The staged startup marker opts into ``require_ack``: no session or a
+        non-acknowledging response is then a configuration failure before opening.
         """
         if not self.session_id:
+            if require_ack:
+                raise R1ContextError("r1_mode_marker_no_session")
             _log.warn("unknown_event", error_type="r1_admin_log_skipped_no_session")
             return
         body: dict[str, Any] = {
@@ -224,7 +229,9 @@ class R1TurnWriter:
             body["turn_index"] = turn_index
         if family_id:
             body["family_id"] = family_id
-        await asyncio.to_thread(self._requester, "/api/internal/r1/admin-log", body, 10.0)
+        result = await asyncio.to_thread(self._requester, "/api/internal/r1/admin-log", body, 10.0)
+        if require_ack and (not isinstance(result, dict) or result.get("ok") is not True):
+            raise R1ContextError("r1_mode_marker_unacknowledged")
 
     async def activate(self) -> Any:
         """CAS ``waiting`` to ``in_progress``; the caller must fail closed unless ``.ok``.

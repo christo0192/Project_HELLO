@@ -702,6 +702,7 @@ describe('R1 recruiter routes', () => {
 });
 
 describe('R1 internal worker routes', () => {
+  afterEach(() => { delete process.env.R1_STAGED_ROLEPLAY_ENABLED; });
   beforeEach(() => {
     process.env.WORKER_CONTEXT_SECRET = SECRET;
     from.mockReset();
@@ -714,6 +715,25 @@ describe('R1 internal worker routes', () => {
     tables.interview_round_attempts.push({ session_id: SESSION, round_id: ROUND, attempt_number: 1, persona_id: 'p1', persona_version: 1, persona_variant: 'a', content_sha: 'b'.repeat(64) });
     return tables;
   }
+
+  it('S02 refuses staged context even when the flag is set; no partial staged admission', async () => {
+    process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+    const tables = readyTables();
+    const response = await request(internalApp(tables).app).post('/api/internal/r1/context')
+      .set('authorization', `Bearer ${SECRET}`).send({ room: `screening-${SESSION}` });
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ error: 'r1_staged_not_ready' });
+    expect(tables.r1_admin_log).toEqual([]);
+  });
+
+  it('S02 legacy context bytes and admin-row count are unchanged', async () => {
+    const tables = readyTables();
+    const response = await request(internalApp(tables).app).post('/api/internal/r1/context')
+      .set('authorization', `Bearer ${SECRET}`).send({ room: `screening-${SESSION}` });
+    expect(response.text).toBe(JSON.stringify({ first_name: 'Ava', round_id: ROUND,
+      attempt_id: SESSION, attempt: tables.interview_round_attempts[0], settings: tables.r1_settings[0], recording: { mode: 'off' } }));
+    expect(tables.r1_admin_log).toEqual([]);
+  });
 
   it('requires the worker bearer and a current R1 browser session', async () => {
     const { app, tables } = internalApp(readyTables());
@@ -788,8 +808,8 @@ describe('R1 internal worker routes', () => {
       R1_RECORDING_S3_ENDPOINT: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
       R1_RECORDING_S3_REGION: 'auto',
       R1_RECORDING_S3_BUCKET: 'ik-r1-recordings',
-      R1_RECORDING_S3_ACCESS_KEY_ID: 'AKIAFAKEFAKEFAKEFAKE',
-      R1_RECORDING_S3_SECRET_ACCESS_KEY: 'fake-secret-0123456789abcdefghijklmnopqrstuvwxyz',
+      R1_RECORDING_S3_ACCESS_KEY_ID: 'fixture-id',
+      R1_RECORDING_S3_SECRET_ACCESS_KEY: 'fixture-value',
     };
     const saved: Record<string, string | undefined> = {};
     beforeEach(() => {

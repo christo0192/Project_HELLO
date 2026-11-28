@@ -176,8 +176,17 @@ def stall_line(decision_maker: str) -> str:
     return commitment_line(Level.WEAK, decision_maker)
 
 
-def is_commitment_line(text: object, decision_maker: str) -> bool:
-    """True when ``text`` is (a fuzzy rendering of) one of the scripted lines."""
+def is_commitment_line(text: object, decision_maker: str, *, staged: bool = False) -> bool:
+    """True when ``text`` is (a fuzzy rendering of) one of the scripted lines.
+
+    ``staged`` (M037, staged sessions only) adds every staged outcome line, condition clause,
+    confirmation and cut form; the legacy call is unchanged.
+    """
+    if staged and (
+        any(is_staged_outcome_sentence(s) for s in _staged_sentences(text))
+        or any(fuzzy_contains(text, variant) for variant in _staged_line_variants(decision_maker))
+    ):
+        return True
     variants = (
         commitment_line(Level.STRONG, decision_maker),
         UPGRADE_LINE,
@@ -195,9 +204,16 @@ def is_commitment_line(text: object, decision_maker: str) -> bool:
     return any(fuzzy_contains(text, variant) for variant in variants)
 
 
-def mask_for_scorer(text: str, decision_maker: str) -> str:
+def mask_for_scorer(text: str, decision_maker: str, *, staged: bool = False) -> str:
     """Replace a scripted commitment line with a placeholder (it is never evidence)."""
-    return MASK_PLACEHOLDER if is_commitment_line(text, decision_maker) else text
+    return MASK_PLACEHOLDER if is_commitment_line(text, decision_maker, staged=staged) else text
+
+
+def _staged_line_variants(decision_maker: str) -> tuple[str, ...]:
+    from r1_staged_content import STAGED_CONFIRM_LINES, STAGED_OUTCOME_LINES
+
+    lines = (*STAGED_OUTCOME_LINES.values(), *STAGED_CONFIRM_LINES.values())
+    return tuple(line.format(decision_maker=decision_maker) for line in lines)
 
 
 _DAY = r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight)"
@@ -1210,8 +1226,11 @@ _WEAK = _compile(
 )
 
 
-def classify_learner_commitment(text: object) -> Level:
+def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
     """The highest commitment level expressed in learner ``text``.
+
+    ``staged`` (M037 staged sessions only): staged yes/confirmation sentences are STRONG and the
+    staged no lines WEAK; the legacy reading below is otherwise unchanged.
 
     STRONG is an enrolment or payment affirmation; MEDIUM is accepting or proposing a
     call, a day or a time; WEAK is the "let me think, email me" stall.  The scripted
@@ -1220,6 +1239,14 @@ def classify_learner_commitment(text: object) -> Level:
     """
     folded = fold(text)
     lowered = folded.lower()
+    if staged:
+        sentences = _staged_sentences(folded)
+        if any(p.search(s) for p in _STAGED_STRONG for s in sentences):
+            return Level.STRONG
+        level = classify_learner_commitment(text)
+        if any(p.search(s) for p in _STAGED_WEAK for s in sentences):
+            return max(Level.WEAK, level)
+        return level
     if any(pattern.search(lowered) for pattern in _STRONG):
         return Level.STRONG
     if fuzzy_contains(folded, COMMITMENT_LINES[Level.STRONG]):
@@ -1338,3 +1365,201 @@ def commitment_permitted(
         r_sec >= COMMIT_PERMITTED_R_SEC
         or (evidence and r_sec >= COMMIT_EVIDENCE_FLOOR_R_SEC)
     )
+
+
+# ----------------------------------------------------------------------------------
+# M037 S05: staged enrolment (dark; only RolePlayEngine._negotiate_staged calls these).
+#
+# ``grade`` above stays byte-for-byte the legacy policy.  The staged policy is rules only (design
+# section 6): no random draw, quota, word count, pressure, discount or judge veto.  It needs a
+# genuine enrolment ask and two distinct meaningful acts (one addressing her actual constraint);
+# unresolved issues become a condition, never a veto.  A system cut or missing opportunity is
+# ``not_reached``, never a candidate no.
+# ----------------------------------------------------------------------------------
+STAGED_OUTCOMES = (
+    "enrolled", "conditional_enrolment", "callback_only", "not_enrolled", "not_reached",
+)
+STAGED_ENROLMENT_OUTCOMES = frozenset({"enrolled", "conditional_enrolment"})
+STAGED_CONDITION_IDS = (
+    "offer_confirmation", "payment_schedule", "study_plan", "decision_discussion",
+    "details_confirmation",
+)
+# The family whose personal test stayed unresolved -> the condition she keeps open.
+STAGED_FAMILY_CONDITIONS = {
+    "F2": "study_plan", "F3": "details_confirmation", "F1": "payment_schedule",
+    "F4": "decision_discussion",
+}
+STAGED_ENGAGEMENT_MIN_ACTS = 2
+STAGED_RESCUE_MIN_RESPONSES = 2
+
+
+@dataclass(frozen=True)
+class StagedCommitmentEvidence:
+    """What the staged engine observed; booleans and counts only (no text)."""
+
+    close_ready: bool = False  # F4 surface + test spoken, a response, every family presented
+    enrol_ask: bool = False  # a genuine unwithdrawn enrolment ask (now or earlier)
+    call_ask: bool = False  # a callback request not yet answered
+    engagement_acts: int = 0  # distinct meaningful acts
+    constraint_act: bool = False  # at least one addressed her revealed constraint
+    rescue_spoken: bool = False
+    rescue_responses: int = 0
+    conditions: tuple[str, ...] = ()
+    next_step_offered: bool = False
+    closing: bool = False  # the final neutral next-step opportunity was answered
+    time_up: bool = False  # finalization: nothing more can be spoken
+    outcome_cut: bool = False  # an outcome line was cut before its proof was audible
+
+
+@dataclass(frozen=True)
+class StagedDecision:
+    """``action``: wait, rescue, speak (a scripted outcome line) or final (unspoken record)."""
+
+    action: str
+    outcome: str | None = None
+    reason: str | None = None
+    condition_ids: tuple[str, ...] = ()
+    condition_id: str | None = None
+
+    @property
+    def level(self) -> Level | None:
+        """STRONG for either yes, MEDIUM for a callback, WEAK for a no; never count levels."""
+        if self.outcome in STAGED_ENROLMENT_OUTCOMES:
+            return Level.STRONG
+        if self.outcome == "callback_only":
+            return Level.MEDIUM
+        if self.outcome == "not_enrolled":
+            return Level.WEAK
+        return None
+
+
+STAGED_WAIT = StagedDecision("wait")
+STAGED_RESCUE = StagedDecision("rescue")
+
+
+def staged_conditions(*, red_flag: bool, unresolved_families: tuple[str, ...] | frozenset[str],
+                      monthly_budget: bool = True) -> tuple[str, ...]:
+    """Every outstanding condition, offer confirmation first, in stage order (deduplicated).
+
+    ``monthly_budget``: the EMI pricing branch, where she told the advisor her monthly budget.
+    Otherwise (upfront from savings, or funding never disclosed) an open funding test is a
+    details condition: the payment line's "the monthly budget we discussed" would be untrue.
+    """
+    found = ["offer_confirmation"] if red_flag else []
+    for family in ("F2", "F3", "F1", "F4"):
+        if family in unresolved_families:
+            condition = STAGED_FAMILY_CONDITIONS[family]
+            if condition == "payment_schedule" and not monthly_budget:
+                condition = "details_confirmation"
+            found.append(condition)
+    return tuple(dict.fromkeys(found))
+
+
+def staged_engaged(acts: int, constraint_act: bool) -> bool:
+    return acts >= STAGED_ENGAGEMENT_MIN_ACTS and constraint_act
+
+
+def staged_outcome(evidence: StagedCommitmentEvidence) -> StagedDecision:
+    """Section 6 rules, in order.  Pure; ``time_up`` never returns wait, rescue or speak."""
+    e = evidence
+
+    def unreached(reason: str = "insufficient_opportunity") -> StagedDecision:
+        return StagedDecision("final", "not_reached", reason)
+
+    if not e.close_ready:  # rule 1
+        return unreached() if e.time_up else STAGED_WAIT
+    engaged = staged_engaged(e.engagement_acts, e.constraint_act)
+    if not engaged:  # rule 4: rescue, then two substantive responses
+        if not e.rescue_spoken or e.rescue_responses < STAGED_RESCUE_MIN_RESPONSES:
+            if e.time_up:
+                return unreached()
+            return STAGED_WAIT if e.rescue_spoken else STAGED_RESCUE
+        if e.call_ask and not e.time_up:
+            return StagedDecision("speak", "callback_only")
+        return StagedDecision("final" if e.time_up else "speak", "not_enrolled", "barely_engaged")
+    if e.enrol_ask:  # rules 2 + 5
+        if e.time_up:
+            return unreached("outcome_cut_off" if e.outcome_cut else "insufficient_opportunity")
+        conditions = tuple(dict.fromkeys(e.conditions))
+        if not conditions:
+            return StagedDecision("speak", "enrolled")
+        spoken = conditions[0] if len(conditions) == 1 else "details_confirmation"
+        return StagedDecision("speak", "conditional_enrolment", None, conditions, spoken)
+    if e.time_up:  # rule 6
+        if e.next_step_offered and not e.call_ask:
+            return StagedDecision("final", "not_enrolled", "no_enrol_ask")
+        return unreached()
+    if e.call_ask:
+        return StagedDecision("speak", "callback_only")
+    if e.closing:
+        return StagedDecision("speak", "not_enrolled", "no_enrol_ask")
+    return STAGED_WAIT
+
+
+def staged_outcome_line_id(decision: StagedDecision) -> str | None:
+    """The scripted line for a speak decision (the callback uses the legacy slot line)."""
+    if decision.outcome == "enrolled":
+        return "ST-ENROL"
+    if decision.outcome == "conditional_enrolment":
+        from r1_staged_content import STAGED_CONDITION_LINES
+
+        if (decision.condition_id == "details_confirmation"
+                and "offer_confirmation" in decision.condition_ids):
+            return "ST-ENROL-CONDITIONAL-OFFER-DETAILS"
+        return STAGED_CONDITION_LINES[decision.condition_id or "details_confirmation"]
+    if decision.outcome == "callback_only":
+        return "ST-CALLBACK"
+    if decision.outcome == "not_enrolled":
+        return "ST-NO-ENGAGEMENT" if decision.reason == "barely_engaged" else "ST-NO-ASK"
+    return None
+
+
+def staged_proof_text(text: str) -> str:
+    """The audible proof of an outcome line: its whole first sentence (enrolment + condition)."""
+    sentences = split_sentences(text)
+    return sentences[0] if sentences else text
+
+
+def staged_confirm_key(condition_id: str | None, condition_ids: tuple[str, ...]) -> str:
+    if condition_id is None:
+        return "none"
+    if condition_id == "details_confirmation" and "offer_confirmation" in condition_ids:
+        return "offer_details"
+    return condition_id
+
+
+# Staged-only mask/classifier patterns, matched against one trimmed sentence.  They mirror
+# STAGED_COMMITMENT_PATTERNS in app/api/src/lib/r1/transcript.ts (the shared fixture
+# app/api/src/__tests__/fixtures/r1-staged-outcome-masks.json pins both).  A cut from
+# "Yes, I'd like to enrol" onwards is still hidden: a missing map cannot expose it.
+# S05 review: a line cut at "Yes, I'd like (to)" or "I still don't see how this would work..."
+# already tells the scorer the outcome, so those whole cut fragments are hidden too.
+_STAGED_STRONG = _compile(
+    r"^yes,? i['\u2019]?d like to enrol+\b",
+    r"^please send me the enrol+ment link\b",
+    r"^great,? i['\u2019]?ll look out for the\b",
+    r"^yes,? i['\u2019]?d like(?: to)?[.!?,]?$",
+)
+_STAGED_WEAK = _compile(
+    r"^i still don['\u2019]?t see how this would work for my situation\b",
+    r"^thanks for explaining it[.!]?$",
+    r"^i['\u2019]?ll leave it there for now[.!]?$",
+    r"^i still don['\u2019]?t see how this would work(?: for(?: my)?)?[.!?,]?$",
+)
+STAGED_OUTCOME_PATTERNS = _STAGED_STRONG + _STAGED_WEAK
+
+
+def _staged_sentences(text: object) -> list[str]:
+    return [sentence.strip() for sentence in split_sentences(text if isinstance(text, str) else "")]
+
+
+def is_staged_outcome_sentence(sentence: str) -> bool:
+    return any(pattern.search(sentence.strip()) for pattern in STAGED_OUTCOME_PATTERNS)
+
+
+def mask_staged_outcome_lines(text: str) -> str:
+    """Worker mirror of the staged API mask: each outcome sentence becomes the placeholder."""
+    sentences = _staged_sentences(text)
+    if not any(is_staged_outcome_sentence(s) for s in sentences):
+        return text
+    return " ".join(MASK_PLACEHOLDER if is_staged_outcome_sentence(s) else s for s in sentences)

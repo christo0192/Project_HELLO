@@ -36,7 +36,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from r1_content import CONTENT_SHA256, CONTENT_VERSION
+from r1_content import CONTENT_SHA256, CONTENT_VERSION, content_identity
 from r1_guard import HYGIENE_CATEGORIES
 from r1_personas import PERSONA_BY_ID, PERSONA_IDS, RenderedPersona, resolve_persona
 from r1_prompts import (
@@ -462,16 +462,17 @@ def delta_text(item: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
-def fidelity_pins(choice: PersonaChoice) -> dict[str, Any]:
+def fidelity_pins(choice: PersonaChoice, *, staged: bool = False) -> dict[str, Any]:
     """The persona and content pins every administration row carries."""
     persona = choice.persona
+    identity = content_identity(staged)
     return {
         "persona_id": persona.id,
         "persona_version": persona.version,
         "persona_variant": persona.variant_id,
         "persona_source": choice.source,
-        "content_sha256": CONTENT_SHA256,
-        "content_version": CONTENT_VERSION,
+        "content_sha256": identity.sha256,
+        "content_version": identity.version,
         "world_version": WORLD_VERSION,
     }
 
@@ -541,6 +542,7 @@ def fidelity_events(
             "forced": move.get("forced"),
             "issued": move.get("issued"),
             "interruptions": move.get("interruptions"),
+            **({"enabled_sec": move.get("enabled_sec")} if "staged_schedule" in admin else {}),
         }
         if event_type == "time_cue":
             # The learner's time cue is read as the role-play clock R at delivery (about 17:00).
@@ -600,6 +602,20 @@ SIGNAL_FACT_KEYS = ("buying_signals",)
 CONDITION_FACT_KEYS = ("move_conditions",)
 
 
+def staged_mode_event(pins: Mapping[str, Any]) -> dict[str, Any]:
+    """Initial authenticated marker; incomplete even if the final drain is lost."""
+    identity = content_identity(True)
+    if (pins.get("content_sha256"), pins.get("content_version")) != (identity.sha256, identity.version):
+        raise ValueError("r1_staged_pins_invalid")
+    return {
+        "event_type": "session_facts", "turn_index": None, "family_id": None,
+        "payload": {"pins": dict(pins), "roleplay_mode": "staged_v1", "call_map": {
+            "schema": 1, "mode": "staged_v1", "content_version": identity.version,
+            "complete": False, "truncated": False, "events": [],
+        }},
+    }
+
+
 def session_facts_event(
     admin: Mapping[str, Any] | None,
     pins: Mapping[str, Any],
@@ -609,6 +625,7 @@ def session_facts_event(
     reader: Mapping[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
     wrapup: Mapping[str, Any] | None = None,
+    call_map: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The one ``session_facts`` row the plan 6.4 gate cannot pass without.
 
@@ -625,6 +642,15 @@ def session_facts_event(
     ``extra`` (M032 S6) adds only its ``EXTRA_FACT_KEYS``, and only those it has, so a session with
     the repairs off posts exactly the row of before.
     """
+    staged_schedule = (admin or {}).get('staged_schedule')
+    if staged_schedule is not None and call_map is None:
+        # S03 persists the frozen clocks and delivery diagnostics. S06 reconciles
+        # transcript/audio references into the full map; do not claim completion.
+        call_map = staged_mode_event(pins)['payload']['call_map']
+    if call_map is not None:
+        initial = staged_mode_event(pins)["payload"]["call_map"]
+        if any(call_map.get(key) != initial[key] for key in ("schema", "mode", "content_version")):
+            raise ValueError("r1_staged_map_identity_invalid")
     communication = (admin or {}).get("communication", {})
     # The engine starts the longest turn at 0.0 and only raises it for a turn whose speaking
     # time it was given; a real turn is never 0.0 s, so 0.0 means "never measured".
@@ -670,5 +696,7 @@ def session_facts_event(
             **{key: admin[key] for key in CONDITION_FACT_KEYS if key in (admin or {})},
             **shadow,
             **added,
+            **({'staged_schedule': staged_schedule} if staged_schedule is not None else {}),
+            **({"roleplay_mode": "staged_v1", "call_map": dict(call_map)} if call_map is not None else {}),
         },
     }
