@@ -230,8 +230,23 @@ class TestReplayGlueMatchesAgent(unittest.TestCase):
         self.assertIn("mark_recording_sentence=_mark_recording_sentence,", gate)
 
     def test_the_speaking_latch_follows_the_vad_stream(self):
-        vad = self.src[self.src.index("def _on_phone_vad_event"):]
-        self.assertIn('candidate_speaking["value"] = True', vad[:600])
+        # Scoped to the handler itself, not a character window: M036 S02 and
+        # S04 each stamp one content-free line at its top, which pushed the
+        # start branch past the old 600-character window.
+        import ast
+        tree = ast.parse(self.src)
+        handlers = [node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "_on_phone_vad_event"]
+        self.assertEqual(len(handlers), 1)
+        starts = [node for node in ast.walk(handlers[0])
+                  if isinstance(node, ast.If)
+                  and ast.unparse(node.test) == "event_type == 'start_of_speech'"]
+        self.assertEqual(len(starts), 1)
+        # The latch is the first thing the start branch does.
+        self.assertEqual(ast.unparse(starts[0].body[0]), "candidate_speaking['value'] = True")
+        # And the start branch is a top-level statement of the handler, so no
+        # earlier branch can return before it for a start event.
+        self.assertIn(starts[0], handlers[0].body)
 
     def test_gate_lines_are_non_interruptible_which_the_drop_model_assumes(self):
         self.assertIn("session.say(text, allow_interruptions=False)", self.src)
