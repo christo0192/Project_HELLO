@@ -521,3 +521,17 @@ S10's D4, ST-INVITE in discovery for average, interrupter and off-topic candidat
 ST-FINISH for silent, one-word and never-asks candidates), and 52 one-word runs deliver the time
 hint at strength 3 without strengths 1 and 2 (`hint_ladder`). Missing depth follow-ups at stage
 exits (F1-COUNTER 148, F2-PUSH 104, F3-PUSH 104, F4-PUSH 52) are published, not failed.
+
+S11 review (2026-11-28): candidate rows production wrote as `aside` (an end request, the answer to
+a wrap-up offer) are replayed, so the new engine hears a real end request; asides and a lost reply
+voiced again are not judged, and a judge timeout or failed call is applied as no verdict
+(`unavailable`), as in the session. The pass bar never passes nothing: an empty directory, a batch
+refused at the floor or a batch stopped early fails, and a job that raises outside the engine is
+stored as a failed run (`harness-failure-*`), with no older `summary.json` left behind. Outcome lines
+are read against every outcome the engine settled (its upgrade from a no to a callback or a yes is
+not a contradiction; ST-CALLBACK is checked too); the leak check reads her hang-up line, the unheard
+tail of a cut line and any snake_case identifier; a line started six turns running, cut or not, is a
+loop. The balance guard refuses a floor under 1.00 USD, a zero estimate, an unavailable balance and a
+live batch without the ledger; it counts each batch's own spend once and prices the next run at the
+larger of the estimate and the observed mean. The offline `matrix --plan all` gives the same counts
+as above (884 runs: no_loop 296, hint_ladder 52).

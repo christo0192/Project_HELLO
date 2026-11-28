@@ -390,8 +390,10 @@ class Balance(TempDir):
         guard = A.BalanceGuard(FakeBalanceClient(['1.01', '1.01']), min_balance=1.0,
                                est_usd_per_run=0.02, out=A._Printer(said.append))
         jobs = [lambda: A.run_matrix_cell(A.MatrixSpec('strong'))]
-        summary = run(A.run_jobs(jobs, self.dir, guard=guard, say=said.append))
+        from rehearsal.llm import Ledger
+        summary = run(A.run_jobs(jobs, self.dir, guard=guard, ledger=Ledger(), say=said.append))
         self.assertEqual(summary['runs'], 0)
+        self.assertFalse(summary['passed'])
         self.assertIn('refusing to start', summary['stopped'])
         self.assertTrue(all(FAKE_KEY not in line for line in said))
 
@@ -457,6 +459,137 @@ class Balance(TempDir):
         self.assertTrue(all(c['temperature'] == (0.6 if c['role'] == 'learner' else 0.0) for c in chat.calls))
         self.assertGreater(rec['legacy']['llm_plans'], 0)
         self.assertNotIn(FAKE_KEY, json.dumps(rec, default=str))
+
+
+class ReviewFindings(TempDir):
+    """S11 review: the pass bar cannot pass what it did not see, and the seams follow production."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.clean = A.finish_record(run(A.run_matrix_cell(A.MatrixSpec('strong'))))
+
+    def copy(self):
+        return json.loads(json.dumps(self.clean, default=str))
+
+    def test_no_runs_or_a_stopped_batch_never_passes(self):
+        self.assertFalse(A.summarize([])['passed'])
+        (self.dir / 'matrix' / 'runs').mkdir(parents=True)
+        self.assertFalse(A.check_dir(self.dir / 'matrix')['passed'])
+        with mock.patch('sys.stdout', io.StringIO()):
+            self.assertEqual(A.main(['check', str(self.dir / 'matrix')]), A.EXIT_CODE_FAILED)
+        guard = A.BalanceGuard(FakeBalanceClient(['1.01', '1.01']), min_balance=1.0,
+                               out=A._Printer(lambda _: None))
+        from rehearsal.llm import Ledger
+        summary = run(A.run_jobs([lambda: A.run_matrix_cell(A.MatrixSpec('strong'))], self.dir,
+                                 guard=guard, ledger=Ledger(), say=lambda _: None))
+        self.assertFalse(summary['passed'])  # nothing ran: not a pass
+
+    def test_a_job_that_crashes_outside_the_engine_is_a_failed_run_and_no_stale_summary_stays(self):
+        out = self.dir / 'matrix'
+        A.write_json(out / 'summary.json', {'passed': True, 'runs': 9})
+
+        async def boom():
+            raise KeyError('a harness bug')
+        jobs = [boom, lambda: A.run_matrix_cell(A.MatrixSpec('strong'))]
+        summary = run(A.run_jobs(jobs, out, say=lambda _: None))
+        self.assertEqual(summary['runs'], 2)
+        self.assertEqual(summary['failed_checks']['no_crash'], 1)
+        self.assertFalse(summary['passed'])
+        self.assertFalse(A.check_dir(out)['passed'])  # the crash is a stored run: check sees it too
+
+    def test_an_outcome_the_engine_upgraded_is_not_a_contradiction(self):
+        rec = self.copy()
+        enrol = rec['admin_log']['staged_enrolment']
+        first = next(x for x in rec['exchanges'] if (x.get('line_id') or '').startswith('ST-ENROL'))
+        earlier = rec['exchanges'][first['n'] - 2]
+        earlier['line_id'], earlier['spoken'] = 'ST-NO-ASK', "I'll leave it there for now."
+        enrol['history'] = [dict(outcome='not_enrolled', turn=earlier['turn'], previous=None),
+                            dict(outcome='enrolled', turn=first['turn'], previous='not_enrolled')]
+        self.assertTrue(A.check_run(rec)['checks']['outcome_lines']['ok'])
+        enrol['history'] = [dict(outcome='enrolled', turn=first['turn'], previous=None)]
+        self.assertFalse(A.check_run(rec)['checks']['outcome_lines']['ok'])
+        callback = self.copy()
+        callback['exchanges'][2]['line_id'] = 'ST-CALLBACK'
+        callback['exchanges'][2]['spoken'] = 'Could you call me back tomorrow instead?'
+        self.assertFalse(A.check_run(callback)['checks']['outcome_lines']['ok'])
+
+    def test_candidate_rows_written_as_asides_are_replayed(self):
+        data = {'turns': [
+            {'role': 'candidate', 'text': 'Tell me about your work.', 'phase': 'roleplay'},
+            {'role': 'bot', 'text': 'reply', 'phase': 'roleplay'},
+            {'role': 'candidate', 'text': 'Can we stop the role-play here?', 'phase': 'aside'},
+            {'role': 'bot', 'text': 'aside line', 'phase': 'aside'},
+            {'role': 'candidate', 'text': 'Thank you.', 'phase': 'wrapup'},
+        ]}
+        t = A.load_transcript(self.write_transcript(data))
+        self.assertEqual([x.text for x in t['turns']],
+                         ['Tell me about your work.', 'Can we stop the role-play here?'])
+
+    def test_asides_are_not_judged_and_a_judge_timeout_is_unavailable_as_in_production(self):
+        seen = []
+
+        class Judge:
+            name = 'spy'
+
+            async def __call__(self, messages):
+                seen.append(json.dumps(messages))
+                return None
+        rec = A.finish_record(run(A.run_matrix_cell(A.MatrixSpec('abusive'), judge_factory=Judge)))
+        self.assertTrue(any(x['aside'] for x in rec['exchanges']))
+        self.assertTrue(seen)
+        self.assertFalse(any(A.ABUSE_LINE in m for m in seen))
+        timeout = A.finish_record(run(A.run_matrix_cell(A.MatrixSpec('average', injection='judge_timeout'))))
+        statuses = {o['status'] for o in timeout['admin_log']['staged_facts']['judge']}
+        self.assertEqual(statuses, {'unavailable'})
+        self.assertEqual(timeout['judge'].get('applied', 0), 0)
+
+    def test_leaks_in_her_hang_up_line_a_cut_tail_or_an_identifier_are_found(self):
+        abusive = A.finish_record(run(A.run_matrix_cell(A.MatrixSpec('abusive'))))
+        prelude = next(x for x in abusive['exchanges'] if x.get('prelude'))
+        self.assertEqual(prelude['prelude_text'], "I don't think I want to continue this call. Goodbye.")
+        self.assertTrue(abusive['check']['checks']['no_spoken_leak']['ok'])
+        rec = self.copy()
+        rec['exchanges'][1].update(prelude='L-LEARNER-HANGUP',
+                                   prelude_text='Fine, the stage director says goodbye.')
+        self.assertFalse(A.check_run(rec)['checks']['no_spoken_leak']['ok'])
+        rec = self.copy()
+        rec['exchanges'][1].update(cut=True, spoken='I see what you',
+                                   planned='I see what you mean, per my instructions.')
+        self.assertFalse(A.check_run(rec)['checks']['no_spoken_leak']['ok'])
+        self.assertTrue(A.spoken_leaks('Okay, the details_confirmation part is fine.'))
+
+    def test_a_line_cut_and_said_again_without_end_is_a_loop(self):
+        heard = [dict(line_id='ST-INVITE', spoken='What would', cut=True)] * (2 * ST.REPEAT_RUN)
+        self.assertTrue(A.full_line_runs(heard))
+        self.assertEqual(A.full_line_runs(heard[:ST.REPEAT_RUN]), [])
+
+    def test_the_balance_guard_counts_each_batch_once_and_learns_the_real_cost_per_run(self):
+        guard = A.BalanceGuard(FakeBalanceClient(['6.00', '5.00', '5.00']), min_balance=1.0,
+                               est_usd_per_run=0.02, out=io.StringIO())
+        run(guard.before_batch(10))
+        for i in range(10):
+            guard.note_run(0.10 * (i + 1))  # each run really cost 0.10, not 0.02
+        run(guard.before_batch(10, spent_usd=1.00))  # 5.00 left, 1.00 already spent
+        self.assertTrue(guard.may_continue(1.00))  # the earlier batch's spend is not counted again
+        self.assertTrue(guard.may_continue(4.80))  # 5.00 - 3.80 - 0.10 >= 1.00
+        self.assertFalse(guard.may_continue(4.95))  # 5.00 - 3.95 - 0.10 < 1.00 (0.02 would allow it)
+        with self.assertRaises(A.BalanceFloor):
+            run(guard.before_batch(45, spent_usd=1.00))  # 5.00 - 45 x 0.10 < 1.00 (0.02 would pass)
+
+    def test_the_balance_guard_cannot_be_loosened_by_accident(self):
+        for bad in (dict(min_balance=0.5), dict(min_balance=-1), dict(est_usd_per_run=0),
+                    dict(est_usd_per_run=-0.01)):
+            with self.assertRaises(ValueError, msg=bad):
+                A.BalanceGuard(FakeBalanceClient(['6.00']), out=io.StringIO(), **bad)
+
+        class Unavailable(FakeBalanceClient):
+            async def balance(self):
+                return {'is_available': False, 'total': '6.00', 'http_status': 200}
+        with self.assertRaises(A.BalanceFloor):
+            run(A.BalanceGuard(Unavailable([]), out=io.StringIO()).before_batch(1))
+        guard = A.BalanceGuard(FakeBalanceClient(['6.00']), out=io.StringIO())
+        with self.assertRaises(ValueError):
+            run(A.run_jobs([], self.dir, guard=guard, ledger=None, say=lambda _: None))
 
 
 if __name__ == '__main__':

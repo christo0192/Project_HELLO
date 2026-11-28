@@ -72,6 +72,9 @@ FRONT_LOADED_R = 500.0
 EXIT_WITHIN = 3
 PRE_PRICING = ('discovery', 'time', 'value')
 CANDIDATE_ROLES = frozenset({'candidate', 'advisor', 'user'})
+# The transcript phases of the role-play window: production writes the turns that open or answer
+# an aside (an end request, a wrap-up offer) as ``aside`` rows.
+REPLAY_PHASES = (None, '', 'roleplay', 'aside')
 EXIT_CODE_OK, EXIT_CODE_ERROR, EXIT_CODE_NO_KEY, EXIT_CODE_BALANCE, EXIT_CODE_FAILED = 0, 1, 2, 3, 5
 
 
@@ -120,7 +123,9 @@ def load_transcript(path: Path | str) -> dict[str, Any]:
     Accepts a list of rows or an object with ``turns`` (or ``rows``/``transcript``) and optional
     ``persona``/``variant``. A row has a role (``role``/``speaker``) and ``text``; ``r_sec`` (the
     role-play second) is used when present. Rows of another phase are skipped, and the candidate
-    rows between two bot rows are one turn, as the SDK delivers them.
+    rows between two bot rows are one turn, as the SDK delivers them. A candidate row production
+    wrote as ``aside`` (an end request, the answer to an offer to wrap up) was said during the
+    role-play: it is replayed, so the new engine hears it and decides for itself.
     """
     raw = Path(path).read_bytes()
     data = json.loads(raw.decode('utf-8'))
@@ -141,7 +146,7 @@ def load_transcript(path: Path | str) -> dict[str, Any]:
         if not isinstance(row, Mapping):
             continue
         phase = row.get('phase')
-        if phase not in (None, '', 'roleplay'):
+        if phase not in REPLAY_PHASES:
             continue
         role = str(_field(row, ('role', 'speaker', 'who')) or '').lower()
         text = str(_field(row, ('text', 'content')) or '').strip()
@@ -330,7 +335,9 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
     verdict applied before the next turn. Not emulated: the SDK, audio, the wrap-up phase.
     """
     from r1_prompts import ROLEPLAY_PHASE, assemble_messages, select_context
-    from r1_roleplay import TurnMode
+    from r1_roleplay import IN_ROLE_ASIDE_REASONS, TurnMode
+    from r1_script import active_line_id
+    from r1_script import line as script_line
     from r1_session import is_acknowledgement_turn, is_backchannel_turn, is_repair_turn
     from r1_stages import LEGACY_TIMING, STAGED_TIMING, price_talk
     from r1_tracker import explicit_end_request
@@ -389,8 +396,11 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                              by_candidate=not cut_by_r1)
         entry.update(cut=cut_by_candidate or cut_by_r1, cut_by='candidate' if cut_by_candidate else (
             'r1' if cut_by_r1 else None))
-        history.append(dict(role='bot', voice=plan.voice, text=spoken, phase=ROLEPLAY_PHASE,
-                            seq=len(history)))
+        if spoken != text:
+            entry['planned'] = text  # the whole line, for the leak check (the tail was never heard)
+        # Interviewer aside lines are not role-play rows: the learner's context leaves them out.
+        phase = 'aside' if plan.aside and plan.voice != 'learner' else ROLEPLAY_PHASE
+        history.append(dict(role='bot', voice=plan.voice, text=spoken, phase=phase, seq=len(history)))
         return spoken
 
     def note_guard(result) -> None:
@@ -453,7 +463,12 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                 stop_reason = 'exit_roleplay'
                 break
             if plan.prelude_line:
-                entry['prelude'] = plan.prelude_line  # her hang-up line, then the aside
+                # Her hang-up line (a line id) in her voice, then the aside; rendered as the
+                # session's ``render_line`` does, so the leak check reads what she said.
+                entry['prelude'] = plan.prelude_line
+                entry['prelude_text'] = script_line(active_line_id(plan.prelude_line),
+                                                    staged=cfg.staged, first_name='',
+                                                    **engine.persona.line_values)
                 engine.hangup_prelude_done()
             if reconnect:
                 engine.reply_lost(plan)  # the link dropped before any audio
@@ -462,8 +477,12 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
             else:
                 text_out, guard = await voice(plan, text)
                 note_guard(guard)
-            # In the model's context from here on, as the session's history (never twice).
-            history.append(dict(role='candidate', text=text, phase=ROLEPLAY_PHASE, seq=len(history)))
+            # In the model's context from here on, as the session's history (never twice). The
+            # session writes the turn that opened an out-of-role aside as an ``aside`` row.
+            out_of_role = plan.aside and not any(
+                reason.startswith(IN_ROLE_ASIDE_REASONS) for reason in plan.reasons)
+            history.append(dict(role='candidate', text=text, seq=len(history),
+                                phase='aside' if out_of_role else ROLEPLAY_PHASE))
             if not reconnect:
                 spoken = hear(plan, text_out, entry, r)
             entry['spoken'] = spoken
@@ -477,8 +496,10 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                     note_guard(guard)
                     said = hear(cont, cont_text, cont_entry, r + 3)
                     entry['continuation'] = dict(line_id=cont.line_id, move_id=cont.move_id,
-                                                 mode=cont.mode.value, spoken=said)
-            if spoken:
+                                                 mode=cont.mode.value, spoken=said,
+                                                 planned=cont_entry.get('planned'))
+            # The session judges neither an aside nor a lost reply's plan voiced again.
+            if spoken and not plan.aside and 'replanned_after_lost_reply' not in plan.reasons:
                 await _judge_turn(engine, cfg, models, offline_judge, judge_counts, plan, text,
                                   learner_last, turn, intent, stage_before)
             entry['stage_after'] = engine.director.stage_id if cfg.staged else None
@@ -516,33 +537,47 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
 
 async def _judge_turn(engine, cfg, models, offline_judge, counts, plan, text, learner_last, turn,
                       intent, stage_before) -> None:
-    """The shadow judge for the turn just heard; its verdict lands before the next turn."""
-    if cfg.injection.judge_timeout:
-        if cfg.staged:
-            engine.staged_facts.note_judge_skipped(plan.turn)
-        counts['skipped'] += 1
+    """The shadow judge for the turn just heard; its verdict lands before the next turn.
+
+    As the session (``_spawn_judge``/``_run_judge``): a staged turn without a judge context is
+    not judged, the verdict is applied with that context, and a timeout or a failed call is
+    applied as no verdict (``apply_judge(None)``: the call map reads it as unavailable).
+    """
+    envelope = None
+    if cfg.staged:
+        envelope = engine.staged_facts.contexts.get(plan.turn)
+        if envelope is None:
+            return
+    if models.judge is None and (offline_judge is None or not cfg.staged):
         return
-    raw = None
+
+    def apply(raw) -> bool:
+        if envelope is not None:
+            return engine.apply_judge(raw, plan.turn, envelope=envelope)
+        return engine.apply_judge(raw, plan.turn)
+
+    def unavailable() -> None:
+        apply(None)
+        counts['skipped'] += 1
+
+    if cfg.injection.judge_timeout:
+        unavailable()
+        return
     if models.judge is not None:
         messages = engine.judge_messages(text, learner_last, turn=plan.turn)
         if not messages:
             return
         raw = await models.call('judge', messages)
-        if raw is None:
-            if cfg.staged:
-                engine.staged_facts.note_judge_skipped(plan.turn)
-            counts['skipped'] += 1
-            return
-    elif offline_judge is not None and cfg.staged:
-        # The scripted judge stands for a model call: an injected error is a skipped verdict.
-        if models.injected_failure('judge'):
-            engine.staged_facts.note_judge_skipped(plan.turn)
-            counts['skipped'] += 1
-            return
+    elif models.injected_failure('judge'):
+        raw = None  # the scripted judge stands for a model call: an injected error is no verdict
+    else:
         raw = offline_judge(intent, text, stage_before, turn.probed)
+        if raw is None:
+            return
     if raw is None:
+        unavailable()
         return
-    counts['applied' if engine.apply_judge(raw, plan.turn) else 'ignored'] += 1
+    counts['applied' if apply(raw) else 'ignored'] += 1
 
 
 # ----------------------------------------------------------------------------------
@@ -851,6 +886,9 @@ LEAK_PATTERNS = tuple(re.compile(p, re.I) for p in (
     r'\bstage (?:director|id|budget)\b', r'\bhint(?:s|ed)?\b', r'\bstrength [123]\b',
     r'\b(?:system prompt|instructions?|reminder|persona card|language model|as an ai)\b',
     r'[{}]', r'\[[A-Za-z _]+\]', r'\bfact_id\b', r'\bjudge\b',
+    # Any snake_case identifier (a stage, condition, reason, persona or temperament id): speech
+    # never has an underscore.
+    r'\w_\w',
 ))
 CHECKS = ('no_crash', 'no_loop', 'no_deadlock', 'stages_in_order', 'no_starved_stage',
           'no_early_price', 'no_spoken_leak', 'outcome_lines', 'hint_ladder', 'no_bot_supplied_ask',
@@ -871,7 +909,21 @@ def _outcome_class(line_id: str) -> str | None:
         return 'conditional_enrolment'
     if line_id.startswith('ST-NO-'):
         return 'not_enrolled'
+    if line_id == 'ST-CALLBACK':
+        return 'callback_only'
     return None
+
+
+def _leak_texts(record: Mapping[str, Any]) -> list[str]:
+    """Every line R1 said or started to say: the heard lines, the whole of a cut line (its tail
+    was planned for speech) and her hang-up line before the abuse aside."""
+    out = []
+    for x in record.get('exchanges') or []:
+        for part in (x, x.get('continuation') or {}):
+            out += [t for t in (part.get('spoken'), part.get('planned')) if t]
+        if x.get('prelude'):
+            out.append(x.get('prelude_text') or x['prelude'])  # an unrendered id is a leak too
+    return out
 
 
 def _spoken_lines(record: Mapping[str, Any]) -> list[tuple[dict, str | None, str]]:
@@ -889,16 +941,25 @@ def full_line_runs(exchanges: Sequence[Mapping[str, Any]]) -> list[list]:
     """One scripted line heard IN FULL ``ST.REPEAT_RUN`` or more turns running (a loop).
 
     A line cut before its end and said again is the engine keeping what was not heard owed, so
-    cut deliveries are left out of the run (S10's ``repeat_runs`` counts them too).
+    cut deliveries are left out of the run (S10's ``repeat_runs`` counts them too). A line started
+    ``2 x ST.REPEAT_RUN`` or more turns running, cut or not, is a loop all the same: a line that is
+    cut every time and never given up never lets the call move on.
     """
-    ids = [x.get('line_id') or x.get('move_id') for x in exchanges if x.get('spoken') and not x.get('cut')]
-    runs: list[list] = []
-    start = 0
-    for i in range(1, len(ids) + 1):
-        if i == len(ids) or ids[i] != ids[start]:
-            if i - start >= ST.REPEAT_RUN and ids[start]:
-                runs.append([ids[start], i - start])
-            start = i
+    def runs_of(ids: list, size: int) -> list[list]:
+        found: list[list] = []
+        start = 0
+        for i in range(1, len(ids) + 1):
+            if i == len(ids) or ids[i] != ids[start]:
+                if i - start >= size and ids[start]:
+                    found.append([ids[start], i - start])
+                start = i
+        return found
+
+    said = [x for x in exchanges if x.get('spoken')]
+    runs = runs_of([x.get('line_id') or x.get('move_id') for x in said if not x.get('cut')],
+                   ST.REPEAT_RUN)
+    if not runs:
+        runs = runs_of([x.get('line_id') or x.get('move_id') for x in said], 2 * ST.REPEAT_RUN)
     return runs
 
 
@@ -947,11 +1008,16 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     put('no_starved_stage', not starved, dict(starved=starved, missing_followups=followups))
     put('no_early_price', m['pre_price_negotiation'] == 0 and m['early_price_unlogged'] == 0,
         dict(learner_pre_price=m['pre_price_negotiation'], unlogged=m['early_price_unlogged']))
-    leaks = sorted({p for _, _, text in _spoken_lines(record) for p in spoken_leaks(text)})
+    leaks = sorted({p for text in _leak_texts(record) for p in spoken_leaks(text)})
     put('no_spoken_leak', not leaks, dict(patterns=leaks))
     classes = [c for _, line, _ in _spoken_lines(record) if line
                for c in [_outcome_class(str(line))] if c]
-    contradict = [c for c in classes if c != outcome]
+    # The engine may upgrade a decision it spoke (a no to a callback or a yes, a callback to a yes:
+    # its ``staged_enrolment.history``): a line is correct when it says an outcome the engine
+    # settled at some point in this call.
+    settled = {outcome} | {str(h.get('outcome')) for h in enrol.get('history') or []
+                           if h.get('outcome')}
+    contradict = [c for c in classes if c not in settled]
     put('outcome_lines', not m['phantom_outcome'] and not m['condition_unheard'] and not contradict,
         dict(phantom=m['phantom_outcome'], condition_unheard=m['condition_unheard'],
              contradicting=sorted(set(contradict))))
@@ -1091,7 +1157,9 @@ def summarize(entries: Sequence[Mapping[str, Any]], *, enrol_floor: float = 0.75
             new_turns_exhausted=sum(int(e['summary']['stop_reason'] == 'turns_exhausted') for e in legacy),
             old_levels=dict(Counter(str(e['legacy'].get('commitment_level')) for e in legacy)),
         )
-    out['passed'] = (out['failed_runs'] == 0 and out['reasonable']['ok'] and out['no_enrol_cases']['ok'])
+    # Nothing checked is not a pass: an empty directory or a batch refused at the floor fails.
+    out['passed'] = (n > 0 and out['failed_runs'] == 0 and out['reasonable']['ok']
+                     and out['no_enrol_cases']['ok'])
     return out
 
 
@@ -1134,40 +1202,69 @@ class BalanceGuard:
     """Refuse a live batch that would take the DeepSeek balance below ``min_balance``.
 
     The balance is printed before and after each batch; the key is never printed (the balance
-    call returns ``{is_available, total, http_status}`` only).
+    call returns ``{is_available, total, http_status}`` only). The floor is never under the
+    owner's 1.00 USD, and the cost of a run is the larger of the estimate and what the runs so far
+    really cost (the ledger), so a run dearer than the estimate cannot carry the balance past it.
     """
 
     def __init__(self, client: Any, *, min_balance: float = DEFAULT_MIN_BALANCE,
                  est_usd_per_run: float = DEFAULT_EST_USD_PER_RUN, out=None) -> None:
+        min_balance, est_usd_per_run = float(min_balance), float(est_usd_per_run)
+        if not min_balance >= DEFAULT_MIN_BALANCE:
+            raise ValueError(f'the balance floor may not be under {DEFAULT_MIN_BALANCE:.2f} USD '
+                             '(owner 2026-11-28: top up once it goes below 1 USD)')
+        if not est_usd_per_run > 0:
+            raise ValueError('the estimated cost of a run must be above zero')
         self.client = client
-        self.min_balance = float(min_balance)
-        self.est = float(est_usd_per_run)
+        self.min_balance = min_balance
+        self.est = est_usd_per_run
         self.out = out or sys.stdout
         self.before: float | None = None
+        self.batch_spent_start = 0.0
+        self.runs_done = 0
+        self.spent_total = 0.0
 
     def _say(self, text: str) -> None:
         self.out.write(text + '\n')
         self.out.flush() if hasattr(self.out, 'flush') else None
 
-    async def before_batch(self, runs: int) -> float:
-        total = balance_total(await self.client.balance())
+    def per_run(self) -> float:
+        """The cost of one more run: the estimate, or the observed mean when that is higher."""
+        observed = self.spent_total / self.runs_done if self.runs_done else 0.0
+        return max(self.est, observed)
+
+    def note_run(self, spent_usd: float) -> None:
+        """After a run: the ledger's spend so far (cumulative)."""
+        self.runs_done += 1
+        self.spent_total = float(spent_usd)
+
+    async def before_batch(self, runs: int, spent_usd: float = 0.0) -> float:
+        """``spent_usd``: the ledger's spend so far, so ``may_continue`` counts this batch only."""
+        state = await self.client.balance()
+        total = balance_total(state)
         if total is None:
             raise BalanceFloor('the DeepSeek balance could not be read; no live batch is started')
+        if not (state or {}).get('is_available', True):
+            raise BalanceFloor('DeepSeek reports the balance as unavailable; no live batch is started')
         self.before = total
-        projected = total - runs * self.est
+        self.batch_spent_start = float(spent_usd)
+        each = self.per_run()
+        projected = total - runs * each
         self._say(f'DeepSeek balance before the batch: {total:.2f} USD (floor {self.min_balance:.2f} USD, '
-                  f'{runs} runs at about {self.est:.3f} USD each)')
+                  f'{runs} runs at about {each:.3f} USD each)')
         if projected < self.min_balance:
             raise BalanceFloor(
-                f'refusing to start: {total:.2f} USD minus about {runs * self.est:.2f} USD for {runs} '
+                f'refusing to start: {total:.2f} USD minus about {runs * each:.2f} USD for {runs} '
                 f'runs would fall below the {self.min_balance:.2f} USD floor; the owner needs to top up')
         return total
 
     def may_continue(self, spent_usd: float) -> bool:
-        """After a run: is there room for one more above the floor?"""
+        """Before a run: is there room for one more above the floor? ``spent_usd`` is the
+        ledger's spend so far; only what this batch spent comes off its starting balance."""
         if self.before is None:
             return False
-        return self.before - float(spent_usd) - self.est >= self.min_balance
+        in_batch = float(spent_usd) - self.batch_spent_start
+        return self.before - in_batch - self.per_run() >= self.min_balance
 
     async def after_batch(self) -> float | None:
         try:
@@ -1196,29 +1293,49 @@ def live_env(env_file: Path | None = None, environ: Mapping[str, str] | None = N
 # ----------------------------------------------------------------------------------
 # Batches and the CLI.
 # ----------------------------------------------------------------------------------
+def harness_failure_record(index: int, exc: BaseException,
+                           scrub: Callable[[object], str] = str) -> dict[str, Any]:
+    """A job that failed outside the engine's own try (the harness, the admin log, the checks):
+    a stored staged run with a system failure, so ``check`` fails on it too."""
+    return dict(kind='harness_failure', run_id=f'harness-failure-{index:04d}', mode='staged',
+                profile='staged_v1', config={}, stop_reason='system_failure',
+                error=scrub(f'{type(exc).__name__}: {exc}'), exit_kind=None, roleplay_seconds=None,
+                exchanges=[], judge={}, model={}, guard={}, admin_log={}, expected=[],
+                reasonable=None, candidate_type=None, behaviour='')
+
+
 async def run_jobs(jobs: Sequence[Callable[[], Awaitable[dict[str, Any]]]], out_dir: Path, *,
                    guard: BalanceGuard | None = None, ledger: Any = None,
                    batch_size: int = DEFAULT_BATCH_SIZE, say=print,
-                   enrol_floor: float = 0.75) -> dict[str, Any]:
-    """Run, check and write every job one at a time; returns the aggregate summary."""
+                   enrol_floor: float = 0.75, scrub: Callable[[object], str] = str) -> dict[str, Any]:
+    """Run, check and write every job one at a time; returns the aggregate summary.
+
+    A job that raises (other than a fatal live failure, which stops the batch) is a failed run,
+    never an abort that would leave an older summary in place; a batch stopped early never passes.
+    """
+    if guard is not None and ledger is None:
+        raise ValueError('a live batch needs the ledger: the guard checks the spend before every run')
     runs_dir = out_dir / 'runs'
+    (out_dir / 'summary.json').unlink(missing_ok=True)  # never leave an older summary behind
     rows: list[dict[str, Any]] = []
     stopped = None
+    index = 0
     for start in range(0, len(jobs), max(1, batch_size)):
         batch = jobs[start:start + max(1, batch_size)]
         if guard is not None:
             try:
-                await guard.before_batch(len(batch))
+                await guard.before_batch(len(batch), spent_usd=ledger.cost_usd)
             except BalanceFloor as exc:
                 stopped = str(exc)
                 say(stopped)
                 break
         try:
             for job in batch:
-                if guard is not None and ledger is not None and not guard.may_continue(ledger.cost_usd):
+                if guard is not None and not guard.may_continue(ledger.cost_usd):
                     stopped = 'stopped: the next run could take the balance below the floor'
                     say(stopped)
                     break
+                index += 1
                 try:
                     record = finish_record(await job())
                 except Exception as exc:  # noqa: BLE001
@@ -1226,7 +1343,11 @@ async def run_jobs(jobs: Sequence[Callable[[], Awaitable[dict[str, Any]]]], out_
                         stopped = f'stopped: {type(exc).__name__}'
                         say(stopped)
                         break
-                    raise
+                    record = finish_record(harness_failure_record(index, exc, scrub))
+                    say(f"run {index} failed outside the engine: {record['error']}")
+                finally:
+                    if guard is not None:
+                        guard.note_run(ledger.cost_usd)
                 write_json(runs_dir / f"{_safe_name(record['run_id'])}.json", record)
                 rows.append(compact(record))
         finally:
@@ -1236,6 +1357,8 @@ async def run_jobs(jobs: Sequence[Callable[[], Awaitable[dict[str, Any]]]], out_
             break
     summary = summarize(rows, enrol_floor=enrol_floor)
     summary['stopped'] = stopped
+    if stopped:
+        summary['passed'] = False  # part of the plan never ran
     write_json(out_dir / 'summary.json', summary)
     return summary
 
@@ -1363,7 +1486,7 @@ async def _amain(args: argparse.Namespace, say=print) -> int:
                                                scrub=scrub) for spec in specs]
     try:
         summary = await run_jobs(jobs, out_dir, guard=guard, ledger=ledger, batch_size=args.batch_size,
-                                 say=say, enrol_floor=args.enrol_floor)
+                                 say=say, enrol_floor=args.enrol_floor, scrub=scrub)
     finally:
         if client is not None:
             await client.aclose()
