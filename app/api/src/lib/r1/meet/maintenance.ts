@@ -54,7 +54,7 @@ import { extractAshbyApplicationStatus } from '../../../integrations/ashby/candi
 import { isRecallError } from '../../../integrations/recall/errors.js';
 import type { R1MeetBookingReason, R1MeetBookingStatus } from './bookings-read.js';
 import { R1_MEET_LATE_CREATE_LIMIT_MS } from './bot-flow.js';
-import { failR1MeetPublicInvite, R1_MEET_CALENDAR_SYNC, R1_MEET_PUBLIC_CALENDAR_ALERTS } from './calendar-sync.js';
+import { runR1MeetCalendarSync, R1_MEET_CALENDAR_SYNC, R1_MEET_PUBLIC_CALENDAR_ALERTS } from './calendar-sync.js';
 import { R1_MEET_PUBLIC_INTEGER_KNOBS } from './config.js';
 import { r1MeetBotAlertFor, r1MeetPreCallVerdict } from './event-handler.js';
 import { redriveR1MeetFeedback } from './feedback-notify.js';
@@ -336,7 +336,14 @@ export async function runR1MeetPublicMaintenance(deps: R1MeetFlowDeps, bucket: n
     });
     await step('undeliverable', async () => eachIsolated(
       await calendar.store.listInviteDeadline({ startBefore: toIso(deps.now() + limits.inviteDeadlineMs), limit }),
-      (booking) => failR1MeetPublicInvite(deps, booking, 'invite_deadline'),
+      async (booking) => {
+        const result = await runR1MeetCalendarSync(deps, { kind: 'calendar_sync', op: 'invite', bookingId: booking.id }, {
+          ...NO_DEFER_META, attempts: 1, maxAttempts: 10, createdAt: toIso(deps.now()),
+          isRerun: true, finalAttempt: false, lastDeferReason: null, lastError: null,
+        });
+        if (result.outcome === 'defer') throw new R1MeetJobError('r1_meet_calendar_retry');
+        return result.code === 'invite_undeliverable' || result.code === 'event_gone';
+      },
     ));
     await step('drift', async () => {
       const nowMs = deps.now();

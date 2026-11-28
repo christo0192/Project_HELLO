@@ -662,6 +662,7 @@ export interface GoogleAccessTokenProvider {
 
 /** One Calendar or Meet request, built by the client from already-validated input. */
 export interface GoogleApiRequest {
+  headers?: Readonly<Record<string, string>>;
   operation: GoogleOperation;
   method: GoogleHttpMethod;
   url: string;
@@ -735,7 +736,7 @@ export async function sendAuthorizedGoogleRequest<T>(
       context: 'api',
       method: request.method,
       url: request.url,
-      headers: { ...baseHeaders, authorization: `Bearer ${token}` },
+      headers: { ...baseHeaders, ...request.headers, authorization: `Bearer ${token}` },
     };
     if (request.body !== undefined) send.body = request.body;
     try {

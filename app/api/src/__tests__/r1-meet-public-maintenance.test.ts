@@ -47,6 +47,7 @@ async function seed(w: CalendarWorld, options: SeedPublicOptions = {}, fields: R
 const REASONS: Record<string, string> = { blocked: 'bot_cap_reached', completed: 'attempt_settled', failed: 'in_past', cancelled: 'cancelled', drained: 'flag_off' };
 async function statusRow(w: CalendarWorld, status: string, startMs: number, fields: Row = {}) {
   return seed(w, {
+    event: true,
     status, reason: REASONS[status] ?? 'eligible', startAt: iso(w.h.now() + startMs),
     recallBotId: ['bot_scheduled', 'bot_joining', 'human_present', 'in_call'].includes(status) ? fixtureId() : null,
   }, fields);
@@ -70,7 +71,7 @@ describe('public maintenance predicates and boundaries', () => {
     expect(jobs(w, 'invite').map((j) => j.booking_id)).toEqual([edge.bookingId, ...yes.map((r) => r.bookingId)]);
     await run(w);
     expect(jobs(w, 'invite')).toHaveLength(4);
-    expect(w.requests).toEqual([]);
+    expect(w.apiCalls().map((r) => r.call)).toEqual(['calendar.get']); // the deadline row is reconciled
   });
 
   it('undeliverable: inclusive fifteen-minute cutoff, releases held bots, never cuts a dispatched call', async () => {

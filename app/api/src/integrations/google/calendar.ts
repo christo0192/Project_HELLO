@@ -45,6 +45,9 @@ import {
 // ── Public shapes (contract §7.1) ───────────────────────────────────────────
 
 export interface GoogleCalendarEvent {
+  /** Opaque version and manage token: memory only; never logged. */
+  etag?: string | null;
+  manageToken?: string | null;
   id: string;
   status: string;
   organizerEmail: string | null;
@@ -86,7 +89,7 @@ export interface GoogleCalendarClient {
   insertEvent(e: GoogleCalendarEventInsert): Promise<GoogleCalendarEvent>;
   /** null on 404 / 410. */
   getEvent(id: string): Promise<GoogleCalendarEvent | null>;
-  patchEvent(id: string, p: GoogleCalendarEventPatch, sendUpdates: GoogleCalendarSendUpdates): Promise<GoogleCalendarEvent>;
+  patchEvent(id: string, p: GoogleCalendarEventPatch, sendUpdates: GoogleCalendarSendUpdates, etag?: string): Promise<GoogleCalendarEvent>;
   /** 404 / 410 = `'gone'`. */
   deleteEvent(id: string, sendUpdates: GoogleCalendarSendUpdates): Promise<'deleted' | 'gone'>;
 }
@@ -257,6 +260,9 @@ function parseEvent(operation: GoogleOperation, expectedId: string, result: Goog
   const end = isPlainObject(json.end) ? json.end.dateTime : undefined;
   return Object.freeze({
     id: expectedId,
+    etag: typeof json.etag === 'string' && /^"[\x21\x23-\x7e]{1,200}"$/.test(json.etag) ? json.etag : null,
+    manageToken: typeof json.description === 'string' && json.description.length <= GOOGLE_CALENDAR_DESCRIPTION_MAX_LENGTH
+      ? /#m=([A-Za-z0-9_-]{43})(?:\n|$)/.exec(json.description)?.[1] ?? null : null,
     status: json.status,
     organizerEmail: parseEmail(organizer.email),
     hangoutLink: normalizeGoogleMeetUrl(json.hangoutLink),
@@ -369,8 +375,10 @@ class GoogleCalendarHttpClient implements GoogleCalendarClient {
     id: string,
     p: GoogleCalendarEventPatch,
     sendUpdates: GoogleCalendarSendUpdates,
+    etag?: string,
   ): Promise<GoogleCalendarEvent> {
     const operation: GoogleOperation = 'calendar.patch';
+    if (etag !== undefined && !/^"[\x21\x23-\x7e]{1,200}"$/.test(etag)) return this.#refuse(operation);
     if (typeof id !== 'string' || !GOOGLE_CALENDAR_EVENT_ID_RE.test(id)) return this.#refuse(operation);
     if (!isSendUpdates(sendUpdates) || !isPlainObject(p)) return this.#refuse(operation);
     if (Object.keys(p).some((key) => !PATCH_KEYS.has(key))) return this.#refuse(operation);
@@ -398,6 +406,7 @@ class GoogleCalendarHttpClient implements GoogleCalendarClient {
       {
         operation,
         method: 'PATCH',
+        ...(etag === undefined ? {} : { headers: { 'if-match': etag } }),
         url: `${GOOGLE_CALENDAR_EVENTS_URL}/${id}?conferenceDataVersion=1&sendUpdates=${sendUpdates}`,
         body: JSON.stringify(body),
       },

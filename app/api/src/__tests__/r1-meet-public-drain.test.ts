@@ -64,6 +64,8 @@ describe('door (b): public calendar cleanup with Meet disabled and no lane', () 
     expect(driftAlerts(w)[0]!.meta.error_type).toBe('drain:unavailable');
     w.h.advance(15 * MINUTE);
     await tick();
+    // The pass stops on a vendor failure and honors its hold before continuing from the cursor.
+    for (let i = 0; i < 2; i++) { w.h.advance(15 * MINUTE); await tick(); }
     for (const b of bookings) expect(w.h.db.booking(b.bookingId)!.calendar_state).toBe('cancelled');
     expect(w.writes()).toHaveLength(4);
     expect(w.ashby.calls).toEqual([]);
@@ -184,7 +186,7 @@ describe('door (a) and bounded calendar catch-up', () => {
     expect(w.requests).toEqual([]);
   });
 
-  it('one failed catch-up cancellation does not stop later rows', async () => {
+  it('one failed catch-up cancellation holds, then continues at later rows', async () => {
     const w = createR1MeetCalendarWorld();
     const first = await w.seed({ status: 'drained', reason: 'flag_off' });
     const second = await w.seed({ status: 'drained', reason: 'flag_off', startAt: iso(w.h.now() + 25 * 60 * MINUTE) });
@@ -192,6 +194,8 @@ describe('door (a) and bounded calendar catch-up', () => {
     w.interceptGoogle('calendar.delete', { status: 503 });
     expect(await drainR1Meet(w.deps, OPTIONS)).toEqual({ ...REPORT, drained: 0 });
     expect(w.h.db.booking(first.bookingId)!.calendar_state).toBe('created');
+    w.h.advance(MINUTE);
+    await drainR1Meet(w.deps, OPTIONS);
     expect(w.h.db.booking(second.bookingId)!.calendar_state).toBe('cancelled');
     expect(driftAlerts(w)).toHaveLength(1);
   });

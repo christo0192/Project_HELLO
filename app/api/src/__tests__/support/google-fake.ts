@@ -456,13 +456,16 @@ export function createFakeGoogle(options: FakeGoogleOptions = {}): FakeGoogle {
       return { status: 200, body: eventJson(event) };
     }
     if (req.method === 'PATCH') {
+      if (req.headers['if-match'] !== undefined && req.headers['if-match'] !== `"${3_000_000_000_000 + event.sequence}"`) {
+        return calendarError(412, 'conditionNotMet', 'Precondition failed');
+      }
       const patch = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
       for (const [key, value] of Object.entries(patch)) {
         // Google: unspecified fields are kept, and a given array REPLACES the stored one.
         if (key === 'conferenceData' || key === 'id') continue;
         event.fields[key] = value;
       }
-      if ('start' in patch || 'end' in patch) event.sequence += 1;
+      event.sequence += 1;
       return { status: 200, body: eventJson(event) };
     }
     if (req.method === 'DELETE') {

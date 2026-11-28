@@ -1634,6 +1634,38 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     r1_meet_public_cancel_booking: publicCancel,
     r1_meet_public_reconsent: publicReconsent,
     r1_meet_public_throttle_hit: publicThrottleHit,
+    r1_meet_public_calendar_fence: (a) => {
+      if (uuidArg(a.p_booking_id) === null || uuidArg(a.p_owner) === null || a.p_now == null
+        || !['claim', 'release', 'check', 'digest', 'fail'].includes(String(a.p_action))) return { status: 'invalid_request' };
+      const b = findBooking(String(a.p_booking_id));
+      if (!b) return { status: 'not_found' };
+      if (b.source !== 'public_page') return { status: 'not_public' };
+      const now = ms(ts(a.p_now));
+      if (a.p_action === 'claim') {
+        if (b.calendar_sync_owner && ms(b.calendar_sync_until) > now) return { status: 'busy' };
+        b.calendar_sync_owner = a.p_owner;
+        b.calendar_sync_until = new Date(now + 120000).toISOString();
+        return { status: 'ok' };
+      }
+      if (b.calendar_sync_owner !== a.p_owner) return { status: 'stale' };
+      if (a.p_action === 'release') {
+        b.calendar_sync_owner = null; b.calendar_sync_until = null;
+        return { status: 'ok' };
+      }
+      if (ms(b.calendar_sync_until) <= now || ms(b.start_at) !== ms(a.p_start_at)
+        || b.move_count !== a.p_move_count || b.status !== a.p_status || b.calendar_state !== a.p_calendar_state) return { status: 'stale' };
+      if (a.p_action === 'digest') {
+        if (TERMINAL.includes(b.status)) return { status: 'stale' };
+        timeline?.push('db:public_set_manage_digest');
+        return setManageDigest(a);
+      }
+      if (a.p_action === 'fail') {
+        if (!['pending', 'blocked', 'bot_scheduled'].includes(b.status)) return { status: 'stale' };
+        timeline?.push('db:transition:failed');
+        return transition({ p_booking_id: a.p_booking_id, p_from_status: b.status, p_to_status: 'failed', p_reason: 'invite_undeliverable', p_now: a.p_now });
+      }
+      return { status: 'ok' };
+    },
     r1_meet_create_round_from_ashby: createRound,
     r1_meet_reschedule_booking: reschedule,
     r1_meet_cancel_booking: cancel,

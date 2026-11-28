@@ -1,13 +1,14 @@
 /**
- * The database port of Lexy's calendar for public bookings (M035 S05, dark): the reads and the three
- * 0143 RPCs the `calendar_sync` job, the public maintenance steps and the drain's calendar cancel make.
+ * The database port of Lexy's calendar for public bookings (M035 S05, dark): calendar reads, the
+ * three 0143 RPCs and the 0146 lease/generation fence shared by jobs, maintenance and inline drain.
  *
  * WHAT IT READS.
  *  - `r1_meet_bookings`, exactly `R1_MEET_CALENDAR_BOOKING_COLUMNS`: one booking by id, and five lists,
  *    each filtered to `source = 'public_page'`, ordered (slot start ascending; retention by slot end)
  *    and limited, through `idx_r1_meet_bookings_status_start` (0142) by their `status in (...)` and
  *    `start_at` filters. NEVER `manage_token_digest`, `public_request_id`, `ticket_*`,
- *    `recall_bot_id` or `session_id`.
+ *    `recall_bot_id` or `session_id`. The separate `getManageDigest` read selects only the digest
+ *    by booking id for delivery reconciliation, held in memory and never logged.
  *  - `ashby_application_links.external_candidate_id` of one Ashby application (the Ashby candidate id
  *    the invite's `candidate.info` reads), or null.
  *  - `candidates.email` of one candidate, as stored (normalised later by `resolveR1PublicOnFileEmail`):
@@ -131,6 +132,8 @@ export type R1MeetSetCalendarStateAnswer =
   | { readonly status: 'not_public' };
 
 export interface R1MeetCalendarStore {
+  fence(i: R1MeetCalendarFenceInput): Promise<R1MeetCalendarFenceAnswer>;
+  getManageDigest(id: string): Promise<string | null>;
   getBooking(id: string): Promise<R1MeetCalendarBooking | null>;
   /**
    * `ashby_application_links` (provider 'ashby', external_application_id = applicationId): its
@@ -153,11 +156,24 @@ export interface R1MeetCalendarStore {
   /** Live and undispatched, `created`, slot start at or before `startBefore`. */
   listInviteDeadline(q: { readonly startBefore: string; readonly limit: number }): Promise<readonly R1MeetCalendarBooking[]>;
   /** Cancelled, failed or drained with the event still there, slot start after `startAfter`, untouched since `updatedBefore`. */
-  listCalendarDrift(q: { readonly startAfter: string; readonly updatedBefore: string; readonly limit: number }): Promise<readonly R1MeetCalendarBooking[]>;
+  listCalendarDrift(q: { readonly startAfter: string; readonly updatedBefore: string; readonly limit: number; readonly afterId?: string | null }): Promise<readonly R1MeetCalendarBooking[]>;
   /** Terminal with the event still there, slot end before `endBefore`. */
   listRetention(q: { readonly endBefore: string; readonly limit: number }): Promise<readonly R1MeetCalendarBooking[]>;
   /** Live and undispatched, slot start in [startFrom, startTo). */
   listRecheck(q: { readonly startFrom: string; readonly startTo: string; readonly limit: number }): Promise<readonly R1MeetCalendarBooking[]>;
+}
+
+export interface R1MeetCalendarFenceInput {
+  readonly bookingId: string;
+  readonly owner: string;
+  readonly action: 'claim' | 'release' | 'check' | 'digest' | 'fail';
+  readonly nowIso: string;
+  readonly booking?: R1MeetCalendarBooking;
+  readonly digest?: string;
+}
+export interface R1MeetCalendarFenceAnswer {
+  readonly status: 'ok' | 'busy' | 'stale' | 'not_found' | 'not_public';
+  readonly recallBotId: string | null;
 }
 
 // ── Reading rows and answers ────────────────────────────────────────────────
@@ -358,6 +374,30 @@ export function createR1MeetCalendarStore(db: Db): R1MeetCalendarStore {
     (await run(() => db.rpc(name, args))).data;
 
   return Object.freeze({
+    async fence(i: R1MeetCalendarFenceInput): Promise<R1MeetCalendarFenceAnswer> {
+      const data = (await run(() => db.rpc('r1_meet_public_calendar_fence', {
+        p_booking_id: i.bookingId, p_owner: i.owner, p_action: i.action, p_now: i.nowIso,
+        p_start_at: i.booking?.startAt ?? null, p_move_count: i.booking?.moveCount ?? null,
+        p_status: i.booking?.status ?? null, p_calendar_state: i.booking?.calendarState ?? null,
+        p_digest: i.digest ?? null,
+      }))).data;
+      if (!isPlainObject(data) || !['ok', 'busy', 'stale', 'not_found', 'not_public'].includes(String(data.status))) {
+        throw new R1MeetJobError(R1_MEET_RPC_UNEXPECTED);
+      }
+      const bot = data.recall_bot_id;
+      if (bot !== undefined && bot !== null && (typeof bot !== 'string' || !UUID.test(bot))) throw dbError();
+      return { status: data.status as R1MeetCalendarFenceAnswer['status'], recallBotId: typeof bot === 'string' ? bot : null };
+    },
+
+    async getManageDigest(id: string) {
+      const data = rowOf(await run(() => db.from('r1_meet_bookings').select('manage_token_digest').eq('id', id).maybeSingle()));
+      if (data === null) return null;
+      if (!isPlainObject(data)) throw dbError();
+      const digest = data.manage_token_digest;
+      if (digest === null) return null;
+      if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw dbError();
+      return digest;
+    },
     async getBooking(id: string) {
       const row = rowOf(await run(() => bookings().eq('id', id).maybeSingle()));
       return row === null ? null : parseBooking(row);
@@ -447,18 +487,17 @@ export function createR1MeetCalendarStore(db: Db): R1MeetCalendarStore {
       );
     },
 
-    async listCalendarDrift(q: { readonly startAfter: string; readonly updatedBefore: string; readonly limit: number }) {
-      return publicBookingsOf(
-        await run(() =>
-          publicBookings()
-            .in('status', [...ENDED_UNUSED])
-            .in('calendar_state', [...EVENT_EXISTS])
-            .gt('start_at', q.startAfter)
-            .lt('updated_at', q.updatedBefore)
-            .order('start_at', { ascending: true })
-            .limit(q.limit),
-        ),
-      );
+    async listCalendarDrift(q: { readonly startAfter: string; readonly updatedBefore: string; readonly limit: number; readonly afterId?: string | null }) {
+      // Drain uses a stable UUID cursor; maintenance retains its slot ordering.
+      return publicBookingsOf(await run(() => {
+        let query = publicBookings().in('status', [...ENDED_UNUSED]).in('calendar_state', [...EVENT_EXISTS])
+          .gt('start_at', q.startAfter).lt('updated_at', q.updatedBefore);
+        if (q.afterId !== undefined) {
+          if (q.afterId !== null) query = query.gt('id', q.afterId);
+          query = query.order('id', { ascending: true });
+        } else query = query.order('start_at', { ascending: true });
+        return query.limit(q.limit);
+      }));
     },
 
     async listRetention(q: { readonly endBefore: string; readonly limit: number }) {
