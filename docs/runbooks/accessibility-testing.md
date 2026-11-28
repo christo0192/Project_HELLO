@@ -184,12 +184,12 @@ These are test-only dependencies; no production dependencies were changed.
 
 ## CI Integration
 
-The accessibility tests run as part of the `quality` job in `.github/workflows/quality.yml`:
+The accessibility tests run in the `node` job in `.github/workflows/quality.yml`, which must pass for the final `quality` check to pass:
 
 ```yaml
 - name: Install, lint, test, and build web
   working-directory: app/web
-  run: npm ci && npm run lint && npm run test:typecheck && npm test && npm run build
+  run: npm ci && npm run lint && npm run test:typecheck && npm test -- --coverage && npm run build
 ```
 
 The CI pipeline runs: lint → test typecheck → vitest → production build.

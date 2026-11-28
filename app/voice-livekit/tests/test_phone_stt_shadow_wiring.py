@@ -288,7 +288,8 @@ class TestPackaging(unittest.TestCase):
 
     def test_quality_workflow_compiles_it_and_runs_the_sdk_contract(self):
         workflow = (_REPO / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
-        compile_line = next(l for l in workflow.splitlines() if "py_compile" in l)
+        compile_step = workflow.split("      - name: Compile LiveKit worker\n", 1)[1].split("      - name:", 1)[0]
+        compile_line = next(l for l in compile_step.splitlines() if "python3 -m py_compile" in l)
         self.assertIn("app/voice-livekit/phone_stt_shadow.py", compile_line)
         self.assertIn("STT_SHADOW_SDK_CONTRACT_REQUIRED=1", workflow)
         self.assertIn("tests.test_stt_shadow_sdk_contract", workflow)
