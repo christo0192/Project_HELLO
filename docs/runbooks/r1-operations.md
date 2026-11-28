@@ -540,7 +540,7 @@ It adds three functions (owner only, except readiness):
 
 | Function | What it does |
 |---|---|
-| `r1_staged_readiness(now)` | Read only, counts only. `ready` (hold 85, ledger bound 2490 s, `2026-12-02.1` in force) and the cutover inventory: `live_sessions`, `meet_live`, `meet_armed_without_session`, `short_slots` (bookings under 45 minutes, by source) and `consent_not_on_staged_release` (pending rounds: browser, Ashby Meet, public Meet). service_role may call it. |
+| `r1_staged_readiness(now)` | Read only, counts only. `ready` (hold 85, ledger bound 2490 s, `2026-12-02.1` in force) and the cutover inventory: `live_sessions`, `meet_live`, `meet_armed_without_session`, `short_slots` (bookings under 45 minutes that can still run, by source: every status but completed, cancelled, failed and drained, so a booking blocked or unmatched during the pause counts too), `consent_not_on_staged_release` (pending rounds: browser, Ashby Meet, public Meet; for the activation) and `consent_on_staged_release` (the same, for the rollback). service_role may call it. |
 | `r1_select_consent_release(expected, target, now)` | The notice in force, `2026-10-16.1` <-> `2026-12-02.1` only: paused, no live session or Meet call, idempotent (`changed: false`). Refuses `release_conflict` when the notice in force is not the expected one. |
 | `r1_set_staged_rollout('staged' \| 'legacy', now)` | The hold (0147) and the notice in ONE transaction: either refusing undoes the other (`hold_refused`, `notice_refused`). |
 
@@ -563,7 +563,8 @@ booking or touches a consent:
 
 1. `live_sessions`, `meet_live`, `meet_armed_without_session` must be 0 (a scheduled bot can exist
    without a session: wait for it, or let it finish under the legacy notice).
-2. `short_slots`: an upcoming booking shorter than 45 minutes cannot hold a 35-minute interview plus
+2. `short_slots`: an upcoming booking shorter than 45 minutes (blocked and unmatched ones too: they
+   are re-driven after the pause) cannot hold a 35-minute interview plus
    the bot's lead. Let it complete before activation, or reschedule it with the candidate (public:
    the manage page; Ashby: HR moves the event). Never extend a calendar event silently.
 3. `consent_not_on_staged_release`: after activation these rounds need the new notice.
@@ -574,7 +575,9 @@ booking or touches a consent:
 4. `select screening_v2.r1_set_staged_rollout('staged');` Expect `status: ok`, the hold answer of
    0147 and `notice.version: 2026-12-02.1`; repeat is a no-op. Then
    `select screening_v2.r1_staged_readiness();` must say `ready: true`.
-5. Still paused: set `R1_SESSION_MAX_RESIDENCY_SEC=2460` and `R1_STAGED_ROLEPLAY=1` on the voice
+5. Still paused: check `R1_MEET_PUBLIC_SLOT_MINUTES` is 45 to 60 on the API (under 45 the public
+   booking configuration turns `invalid` once the flag is on), set `R1_SESSION_MAX_RESIDENCY_SEC=2460`
+   and `R1_STAGED_ROLEPLAY=1` on the voice
    worker and `R1_STAGED_ROLEPLAY_ENABLED=true` on the API, deploy, check both entry paths, unpause.
 
 If M035's Meet notice (0145) is in force by then, step 4 answers `notice_refused` /
@@ -583,8 +586,9 @@ one combined release (0145's text with "about 35 minutes", a later version) inst
 
 **Rollback**, same pause and quiet checks: `select screening_v2.r1_set_staged_rollout('legacy');`
 (hold 85 -> 65 and `2026-10-16.1` back in force), then the flags off and residency 2160. Consents
-given to `2026-12-02.1` by pending candidates no longer admit: reconcile them the same way (browser
-re-consents; public re-consents; Ashby is booked again). The staged rows stay (immutable), inactive.
+given to `2026-12-02.1` by pending candidates no longer admit: read `consent_on_staged_release` in
+`r1_staged_readiness()` before and after, and reconcile them the same way (browser re-consents;
+public re-consents; Ashby is booked again). The staged rows stay (immutable), inactive.
 
 ### Deploying 0119
 

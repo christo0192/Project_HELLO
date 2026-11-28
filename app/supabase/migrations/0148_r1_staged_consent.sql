@@ -31,8 +31,9 @@ set local lock_timeout = '10s';
 --   §5. r1_staged_readiness(now): read only, counts only (no ids). Whether the staged role-play may
 --       start (hold 85, ledger bound 2490 s, this notice in force), and the inventory the paused
 --       cutover must reconcile first: live sessions and Meet calls, armed Meet bots without a
---       session, bookings shorter than the staged 45-minute slot (by source), and pending rounds
---       whose consent is not to this notice (browser, HR-attested Ashby Meet, public Meet).
+--       session, bookings shorter than the staged 45-minute slot that can still run (by source),
+--       and pending rounds whose consent is not to this notice (browser, HR-attested Ashby Meet,
+--       public Meet) or, for the rollback, is to it.
 --
 -- What activation means for people already invited (runbook "Staged role-play: consent and
 -- bookings"): a browser candidate who consented to 2026-10-16.1 and has not started is asked to
@@ -434,30 +435,48 @@ begin
                                       and (b.recall_bot_id is not null
                                            or b.ticket_digest is not null)
                                       and b.end_at > p_now),
+    -- Every booking that can still run, not just the armed ones: a booking blocked during the
+    -- paused cutover (paused, capacity_exhausted, bot_cap_reached, slot_too_far) or still
+    -- unmatched is re-driven later. Only the four terminal statuses are left out.
     'short_slots', (select jsonb_build_object(
                       'ashby', count(*) filter (where b.source = 'ashby'),
                       'public_page', count(*) filter (where b.source = 'public_page'))
                       from screening_v2.r1_meet_bookings b
-                     where b.status in ('pending', 'bot_scheduled', 'bot_joining',
-                                        'human_present', 'in_call')
-                       and b.end_at > p_now and b.end_at - b.start_at < c_slot),
-    'consent_not_on_staged_release', (
-      select jsonb_build_object(
-        'browser', count(*) filter (where r.channel = 'browser'),
-        'meet_ashby', count(*) filter (where r.channel = 'meet' and m.source = 'ashby'),
-        'meet_public', count(*) filter (where r.channel = 'meet' and m.source = 'public_page'),
-        'meet_unbooked', count(*) filter (where r.channel = 'meet' and m.source is null))
-        from screening_v2.interview_rounds r
-        join screening_v2.interview_round_consents c on c.round_id = r.id and c.withdrawn_at is null
-        join screening_v2.interview_round_consent_templates t on t.id = c.template_id
-        left join lateral (
-          select b.source from screening_v2.r1_meet_bookings b
-           where b.round_id = r.id
-             and b.status in ('pending', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call')
-           order by b.start_at desc
-           limit 1) m on true
-       where r.status in ('invited', 'in_progress') and t.version <> c_staged)
+                     where b.status not in ('completed', 'cancelled', 'failed', 'drained')
+                       and b.end_at > p_now and b.end_at - b.start_at < c_slot)
   ) into v_inventory;
+  -- Pending rounds by the release their live consent is to: activation re-asks those NOT on the
+  -- staged notice, the rollback those ON it (2026-10-16.1 is in force again; their grant lapses).
+  with pending as (
+    select t.version = c_staged as on_staged, r.channel, m.source
+      from screening_v2.interview_rounds r
+      join screening_v2.interview_round_consents c on c.round_id = r.id and c.withdrawn_at is null
+      join screening_v2.interview_round_consent_templates t on t.id = c.template_id
+      left join lateral (
+        select b.source from screening_v2.r1_meet_bookings b
+         where b.round_id = r.id
+           and b.status not in ('completed', 'cancelled', 'failed', 'drained')
+         order by b.start_at desc
+         limit 1) m on true
+     where r.status in ('invited', 'in_progress')
+  )
+  select v_inventory || jsonb_build_object(
+    'consent_not_on_staged_release', jsonb_build_object(
+      'browser', count(*) filter (where not on_staged and channel = 'browser'),
+      'meet_ashby', count(*) filter (where not on_staged and channel = 'meet' and source = 'ashby'),
+      'meet_public', count(*) filter (where not on_staged and channel = 'meet'
+                                        and source = 'public_page'),
+      'meet_unbooked', count(*) filter (where not on_staged and channel = 'meet'
+                                          and source is null)),
+    'consent_on_staged_release', jsonb_build_object(
+      'browser', count(*) filter (where on_staged and channel = 'browser'),
+      'meet_ashby', count(*) filter (where on_staged and channel = 'meet' and source = 'ashby'),
+      'meet_public', count(*) filter (where on_staged and channel = 'meet'
+                                        and source = 'public_page'),
+      'meet_unbooked', count(*) filter (where on_staged and channel = 'meet'
+                                          and source is null)))
+    into v_inventory
+    from pending;
   return jsonb_build_object(
     'status', 'ok',
     'ready', coalesce(v_ready, false),

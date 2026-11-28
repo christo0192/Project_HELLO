@@ -167,4 +167,29 @@ describe('migration 0148: the selection, the rollout and readiness', () => {
     expect(fn).toContain("c_slot interval := interval '45 minutes';");
     expect(fn).not.toMatch(/'id'|\.id\b\s*,|candidate_id|email|name/);
   });
+
+  it('S09 review: the inventory counts every booking that can still run (blocked and unmatched too)', () => {
+    const fn = M0148.slice(M0148.indexOf('create or replace function screening_v2.r1_staged_readiness('),
+      M0148.indexOf('comment on function screening_v2.r1_select_consent_release'));
+    // A booking blocked during the paused cutover (reason `paused`, `capacity_exhausted`,
+    // `bot_cap_reached`, `slot_too_far`) or still unmatched is re-driven later, so a short slot or a
+    // consent among them must be visible: only the four terminal statuses are left out.
+    const open = "b.status not in ('completed', 'cancelled', 'failed', 'drained')";
+    const shortSlots = fn.slice(fn.indexOf("'short_slots'"), fn.indexOf("'consent_not_on_staged_release'"));
+    expect(shortSlots).toContain(open);
+    expect(shortSlots).not.toMatch(/b\.status in \(/);
+    const source = fn.slice(fn.indexOf('left join lateral'), fn.indexOf(') m on true'));
+    expect(source).toContain(open);
+  });
+
+  it('S09 review: the inventory also counts pending consents ON the staged notice (the rollback)', () => {
+    const fn = M0148.slice(M0148.indexOf('create or replace function screening_v2.r1_staged_readiness('),
+      M0148.indexOf('comment on function screening_v2.r1_select_consent_release'));
+    // Rolling back makes 2026-10-16.1 the notice in force again, so every pending consent given to
+    // 2026-12-02.1 stops admitting: the paused rollback must see how many, by entry path.
+    expect(fn).toContain("'consent_on_staged_release'");
+    for (const key of ["'browser', count(*)", "'meet_ashby', count(*)", "'meet_public', count(*)", "'meet_unbooked', count(*)"]) {
+      expect(fn.split(key).length - 1, key).toBe(2);
+    }
+  });
 });

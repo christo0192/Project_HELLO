@@ -262,6 +262,9 @@ begin
   perform _r1_s09.assert('0148 activate: a consent to 2026-12-02.1 admits',
     coalesce(res->>'status' = 'ok', false), res::text);
   perform _r1_s09.end_session((res->>'session_id')::uuid);
+  -- A pending round whose consent is to the staged notice: the rollback must see it (S09 review).
+  v_round := _r1_s09.send(14, b);
+  perform _r1_s09.consent(v_round, staged, b);
 
   -- The rollback: both back, the staged rows stay (immutable), inactive.
   perform _r1_s09.set_paused(true);
@@ -271,6 +274,10 @@ begin
       and _r1_s09.hold() = 65 and _r1_s09.in_force('en-IN') = legacy and _r1_s09.in_force('en-IN-x-staff') = legacy
       and (select count(*) = 2 from screening_v2.interview_round_consent_templates
             where version = staged and not is_active), res::text);
+  ready := screening_v2.r1_staged_readiness(c);
+  perform _r1_s09.assert('0148 rollback: readiness counts the pending consents to 2026-12-02.1',
+    coalesce(not (ready->>'ready')::boolean
+      and (ready->'inventory'->'consent_on_staged_release'->>'browser')::int >= 1, false), ready::text);
   perform _r1_s09.set_paused(false);
   v_round := _r1_s09.send(13, c);
   perform _r1_s09.consent(v_round, legacy, c);
