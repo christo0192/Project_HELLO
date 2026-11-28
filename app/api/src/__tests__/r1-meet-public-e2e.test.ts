@@ -868,7 +868,7 @@ describe('6. manage: the token from the invite', () => {
     const { row, token } = await bookAndInvite(j);
     for (let i = 0; i < 7; i++) expect((await j.post('/api/r1/book/manage', { token })).status).toBe(200);
     expect((await j.post('/api/r1/book/manage/consent', { token, consent: j.consent() })).status).toBe(200);
-    expect((await j.post('/api/r1/book/manage/move', { token, slot_start: SLOT, grid_token: j.grid() })).status).toBe(409); // same slot
+    expect((await j.post('/api/r1/book/manage/move', { token, slot_start: SLOT, grid_token: j.grid() })).status).toBe(200); // the slot already held answers 200 moved (S06 fix round, S06-WEB-2); it still spends the bucket
     expect((await j.post('/api/r1/book/manage', { token })).status).toBe(200); // the 10th
     const over = await j.post('/api/r1/book/manage/cancel', { token, withdraw_consent: false });
     expect(over.status).toBe(503);
