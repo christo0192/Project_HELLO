@@ -67,6 +67,7 @@ kill_timeout = 300
   # M036 bundle stays dark; simulation is a separate, test-only CLI.
   PHONE_M036_BUNDLE = "off"
   PHONE_INTERRUPTED_CREDIT_GUARD = "off"
+  PHONE_DELIVERED_QNA_CLOSE = "off"
   PHONE_M036_SIMULATION = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
