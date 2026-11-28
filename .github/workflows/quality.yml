@@ -52,6 +52,8 @@ jobs:
         run: node scripts/ci-voice-test-scope.test.mjs
       - name: Validate parallel quality workflow
         run: node scripts/quality-workflow.test.mjs
+      - name: Validate voice shard evidence verifier
+        run: python3 scripts/voice-test-shards.test.py
       - name: Validate current-state manifest
         run: node scripts/check-current-state.mjs && node scripts/check-current-state.test.mjs
       - name: Validate Phase0-2 build closure
@@ -198,10 +200,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
       - name: Compile LiveKit worker
         run: python3 -m py_compile app/voice-livekit/agent.py app/voice-livekit/gate_judge.py app/voice-livekit/noise_suppression.py app/voice-livekit/endpointing_phase.py app/voice-livekit/phone.py app/voice-livekit/phone_canary.py app/voice-livekit/phone_stt_shadow.py app/voice-livekit/persistence.py app/voice-livekit/prompting.py app/voice-livekit/observability.py app/voice-livekit/provenance.py app/voice-livekit/provider_resilience.py app/voice-livekit/r1_context.py app/voice-livekit/r1_lines.py app/voice-livekit/r1_llm.py app/voice-livekit/r1_persistence.py app/voice-livekit/r1_phases.py app/voice-livekit/r1_routing.py app/voice-livekit/r1_session.py app/voice-livekit/r1_commitment.py app/voice-livekit/r1_content.py app/voice-livekit/r1_end_intent.py app/voice-livekit/r1_turn_reader.py app/voice-livekit/r1_guard.py app/voice-livekit/r1_icebreaker.py app/voice-livekit/r1_negotiation.py app/voice-livekit/r1_personas.py app/voice-livekit/r1_temperament.py app/voice-livekit/r1_prompts.py app/voice-livekit/r1_roleplay.py app/voice-livekit/r1_scheduler.py app/voice-livekit/r1_script.py app/voice-livekit/r1_text.py app/voice-livekit/r1_tracker.py app/voice-livekit/r1_world.py app/voice-livekit/r1_replies.py app/voice-livekit/r1_latency.py app/voice-livekit/r1_linecache.py app/voice-livekit/r1_tts.py app/voice-livekit/r1_sarvam.py app/voice-livekit/r1_recorder.py app/voice-livekit/r1_video_encoder.py app/voice-livekit/r1_speculate.py app/voice-livekit/r1_meet.py
-      - name: Test LiveKit worker
-        if: steps.scope.outputs.voice_tests != 'skip'
-        run: cd app/voice-livekit && python3 -m unittest discover -s tests -p 'test_*.py' -v
-      # Phone RNNoise (noise_suppression.py): the bare-python step above SKIPS
+      # Phone RNNoise (noise_suppression.py): bare-python worker discovery SKIPS
       # its DSP tests (no numpy/livekit/librnnoise), so the FIFO, frame-length
       # and real-library equivalence tests would otherwise never run in CI. Run
       # them against the production pins in an isolated venv — requirements.txt
@@ -286,37 +285,11 @@ jobs:
         env:
           VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}
         run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"
-      # Download cache only: fresh venvs and pip resolution still run every time.
-      - name: Cache voice dependency downloads
-        if: steps.scope.outputs.voice_tests != 'skip'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
-      # R1 SDK contract (tests/test_r1_sdk_contract.py): bare-python discovery in
-      # voice-worker SKIPS it (no livekit SDK there) and runs test_r1_core against
-      # stand-ins, so every livekit-agents 1.6.4 fact the R1 worker relies on
-      # (no JobContext.close_room, delete_room + shutdown, say() and LLM replies
-      # sharing one speech queue, the two opposite item-reporting orders) would
-      # otherwise be pinned nowhere in CI and an SDK bump could not fail it.
-      # Run against production pins in an isolated venv (requirements.txt, with
-      # exact SDK and rtc pins asserted) and fail if any tests skipped. The grep
-      # matches unittest's own skip markers, not test names.
-      - name: Test R1 SDK contract (livekit-agents 1.6.4)
-        if: steps.scope.outputs.voice_tests != 'skip'
-        run: |
-          python3 -m venv /tmp/r1-sdk-venv
-          /tmp/r1-sdk-venv/bin/pip install -q -r app/voice-livekit/requirements.txt "livekit-agents==1.6.4" "livekit==1.1.12"
-          /tmp/r1-sdk-venv/bin/python -c "import importlib.metadata as m; assert m.version('livekit-agents') == '1.6.4' and m.version('livekit') == '1.1.12', 'SDK pins drifted'"
-          cd app/voice-livekit
-          /tmp/r1-sdk-venv/bin/python -m unittest tests.test_r1_sdk_contract tests.test_r1_core tests.test_r1_fences tests.test_r1_commitment tests.test_r1_content_pin tests.test_r1_detector_corpus tests.test_r1_guard tests.test_r1_icebreaker tests.test_r1_negotiation tests.test_r1_personas tests.test_r1_prompts tests.test_r1_roleplay tests.test_r1_india_playbook tests.test_r1_scheduler tests.test_r1_script tests.test_r1_text tests.test_r1_tracker tests.test_r1_world tests.test_r1_integration tests.test_r1_admin_contract tests.test_r1_latency tests.test_r1_tts tests.test_r1_sarvam tests.test_r1_stt_ab tests.test_r1_linecache tests.test_r1_rehearsal_harness tests.test_r1_rehearsal_regression tests.test_r1_rehearsal_full tests.test_r1_rehearsal_adapt tests.test_r1_recorder tests.test_r1_video_encoder tests.test_r1_concurrent_workers tests.test_r1_end_intent tests.test_r1_end_intent_eval tests.test_r1_turn_reader tests.test_r1_speculate tests.test_r1_spec_session tests.test_r1_learner_evidence tests.test_r1_temperament tests.test_r1_interviewer_persona tests.test_r1_meet tests.test_r1_callback_ik_offers -v > /tmp/r1-sdk-test.log 2>&1 || { cat /tmp/r1-sdk-test.log; exit 1; }
-          cat /tmp/r1-sdk-test.log
-          if grep -Eq '\.\.\. skipped|skipped=[0-9]+' /tmp/r1-sdk-test.log; then echo "::error::R1 SDK contract tests skipped"; exit 1; fi
       # R1 routing (tests/test_r1_routing.py): the only entrypoint routing and refuse-path
       # tests (delete_room + shutdown, padded mode, phone options identical). The suite skips
       # itself when the shared phone fixtures cannot import, it cannot run under the SDK
-      # environment above, and the discover step reports a skip as a pass, so a broken import
-      # would drop it silently. Run it alone on bare python and fail if any of it skipped.
+      # environment in the shard job. Discovery reports a skip as a pass, so a
+      # broken import would drop it silently. Run alone on bare python; refuse skips.
       # tests/test_r1_shipping.py pins that every R1 test module is named by a guarded step.
       - name: Test R1 routing (bare python, no skips)
         if: steps.scope.outputs.voice_tests != 'skip'
@@ -336,11 +309,153 @@ jobs:
           cat /tmp/r1-content-test.log
           if grep -Eq '\.\.\. skipped|skipped=[0-9]+' /tmp/r1-content-test.log; then echo "::error::R1 content tests skipped"; exit 1; fi
 
+  # Four shards, with sorted files dealt round-robin; collect before filtering to
+  # retain the original unittest import/stub order on every runner.
+  voice-shards:
+    name: quality-voice-shard-${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out voice shard sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Set up voice shard Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Receive the voice test scope
+        id: scope
+        env:
+          VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}
+        run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"
+      - name: Cache voice dependency downloads
+        if: steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
+      - name: Test LiveKit worker
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: cd app/voice-livekit && python3 ../../scripts/voice-test-shards.py run --suite worker --shard ${{ matrix.shard }} --output /tmp/voice-evidence/worker-${{ matrix.shard }}.json -- discover -s tests -p 'test_*.py' -v
+      # R1 SDK contract (tests/test_r1_sdk_contract.py): bare-python discovery in
+      # worker discovery SKIPS it (no livekit SDK there) and runs test_r1_core against
+      # stand-ins, so every livekit-agents 1.6.4 fact the R1 worker relies on
+      # (no JobContext.close_room, delete_room + shutdown, say() and LLM replies
+      # sharing one speech queue, the two opposite item-reporting orders) would
+      # otherwise be pinned nowhere in CI and an SDK bump could not fail it.
+      # Run against production pins in an isolated venv (requirements.txt, with
+      # exact SDK and rtc pins asserted) and fail if any tests skipped. The grep
+      # matches unittest's own skip markers, not test names.
+      - name: Test R1 SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          python3 -m venv /tmp/r1-sdk-venv
+          /tmp/r1-sdk-venv/bin/pip install -q -r app/voice-livekit/requirements.txt "livekit-agents==1.6.4" "livekit==1.1.12"
+          /tmp/r1-sdk-venv/bin/python -c "import importlib.metadata as m; assert m.version('livekit-agents') == '1.6.4' and m.version('livekit') == '1.1.12', 'SDK pins drifted'"
+          cd app/voice-livekit
+          /tmp/r1-sdk-venv/bin/python ../../scripts/voice-test-shards.py run --suite r1-sdk --shard ${{ matrix.shard }} --output /tmp/voice-evidence/r1-sdk-${{ matrix.shard }}.json -- tests.test_r1_sdk_contract tests.test_r1_core tests.test_r1_fences tests.test_r1_commitment tests.test_r1_content_pin tests.test_r1_detector_corpus tests.test_r1_guard tests.test_r1_icebreaker tests.test_r1_negotiation tests.test_r1_personas tests.test_r1_prompts tests.test_r1_roleplay tests.test_r1_india_playbook tests.test_r1_scheduler tests.test_r1_script tests.test_r1_text tests.test_r1_tracker tests.test_r1_world tests.test_r1_integration tests.test_r1_admin_contract tests.test_r1_latency tests.test_r1_tts tests.test_r1_sarvam tests.test_r1_stt_ab tests.test_r1_linecache tests.test_r1_rehearsal_harness tests.test_r1_rehearsal_regression tests.test_r1_rehearsal_full tests.test_r1_rehearsal_adapt tests.test_r1_recorder tests.test_r1_video_encoder tests.test_r1_concurrent_workers tests.test_r1_end_intent tests.test_r1_end_intent_eval tests.test_r1_turn_reader tests.test_r1_speculate tests.test_r1_spec_session tests.test_r1_learner_evidence tests.test_r1_temperament tests.test_r1_interviewer_persona tests.test_r1_meet tests.test_r1_callback_ik_offers -v > /tmp/r1-sdk-test.log 2>&1 || { cat /tmp/r1-sdk-test.log; exit 1; }
+          cat /tmp/r1-sdk-test.log
+          if grep -Eq '\.\.\. skipped|skipped=[0-9]+' /tmp/r1-sdk-test.log; then echo "::error::R1 SDK contract tests skipped"; exit 1; fi
+      - name: Upload voice shard evidence
+        if: always() && steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: voice-shard-${{ matrix.shard }}
+          path: /tmp/voice-evidence/*.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  voice-collect:
+    name: quality-voice-collect
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out voice shard sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Set up voice shard Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Receive the voice test scope
+        id: scope
+        env:
+          VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}
+        run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"
+      - name: Cache voice dependency downloads
+        if: steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
+      - name: Collect LiveKit worker inventory
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: cd app/voice-livekit && python3 ../../scripts/voice-test-shards.py collect --suite worker --output /tmp/voice-evidence/worker-expected.json -- discover -s tests -p 'test_*.py' -v
+      - name: Collect R1 SDK inventory
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          python3 -m venv /tmp/r1-sdk-venv
+          /tmp/r1-sdk-venv/bin/pip install -q -r app/voice-livekit/requirements.txt "livekit-agents==1.6.4" "livekit==1.1.12"
+          /tmp/r1-sdk-venv/bin/python -c "import importlib.metadata as m; assert m.version('livekit-agents') == '1.6.4' and m.version('livekit') == '1.1.12', 'SDK pins drifted'"
+          cd app/voice-livekit
+          /tmp/r1-sdk-venv/bin/python ../../scripts/voice-test-shards.py collect --suite r1-sdk --output /tmp/voice-evidence/r1-sdk-expected.json -- tests.test_r1_sdk_contract tests.test_r1_core tests.test_r1_fences tests.test_r1_commitment tests.test_r1_content_pin tests.test_r1_detector_corpus tests.test_r1_guard tests.test_r1_icebreaker tests.test_r1_negotiation tests.test_r1_personas tests.test_r1_prompts tests.test_r1_roleplay tests.test_r1_india_playbook tests.test_r1_scheduler tests.test_r1_script tests.test_r1_text tests.test_r1_tracker tests.test_r1_world tests.test_r1_integration tests.test_r1_admin_contract tests.test_r1_latency tests.test_r1_tts tests.test_r1_sarvam tests.test_r1_stt_ab tests.test_r1_linecache tests.test_r1_rehearsal_harness tests.test_r1_rehearsal_regression tests.test_r1_rehearsal_full tests.test_r1_rehearsal_adapt tests.test_r1_recorder tests.test_r1_video_encoder tests.test_r1_concurrent_workers tests.test_r1_end_intent tests.test_r1_end_intent_eval tests.test_r1_turn_reader tests.test_r1_speculate tests.test_r1_spec_session tests.test_r1_learner_evidence tests.test_r1_temperament tests.test_r1_interviewer_persona tests.test_r1_meet tests.test_r1_callback_ik_offers -v
+      - name: Upload voice inventory evidence
+        if: always() && steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: voice-inventory
+          path: /tmp/voice-evidence/*.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  voice-union:
+    name: quality-voice-union
+    needs: [scope, voice-shards, voice-collect]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require shard and collection jobs to succeed
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SHARDS_RESULT: ${{ needs.voice-shards.result }}
+          COLLECT_RESULT: ${{ needs.voice-collect.result }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          test "$SHARDS_RESULT" = success
+          test "$COLLECT_RESULT" = success
+      - name: Check out union verifier
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Receive the voice test scope
+        id: scope
+        env:
+          VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}
+        run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"
+      - name: Download voice evidence
+        if: steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: voice-*
+          path: /tmp/voice-evidence
+          merge-multiple: true
+      - name: Verify voice test union
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: python3 scripts/voice-test-shards.py verify --artifacts /tmp/voice-evidence
+
   # Preserve the required check identity. Voice skips happen only at step level,
   # so every needed JOB must succeed; skipped/cancelled/failed jobs are failures.
   quality:
     name: quality
-    needs: [scope, node, voice-worker, voice-r1]
+    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -350,8 +465,14 @@ jobs:
           NODE_RESULT: ${{ needs.node.result }}
           WORKER_RESULT: ${{ needs.voice-worker.result }}
           R1_RESULT: ${{ needs.voice-r1.result }}
+          SHARDS_RESULT: ${{ needs.voice-shards.result }}
+          COLLECT_RESULT: ${{ needs.voice-collect.result }}
+          UNION_RESULT: ${{ needs.voice-union.result }}
         run: |
           test "$SCOPE_RESULT" = success
           test "$NODE_RESULT" = success
           test "$WORKER_RESULT" = success
           test "$R1_RESULT" = success
+          test "$SHARDS_RESULT" = success
+          test "$COLLECT_RESULT" = success
+          test "$UNION_RESULT" = success

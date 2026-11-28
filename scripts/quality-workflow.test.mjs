@@ -21,23 +21,25 @@ function jobs(text) {
     .map(([, name, body]) => [name, body]));
 }
 const graph = jobs(workflow);
-const required = ['scope', 'node', 'voice-worker', 'voice-r1'];
+const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union'];
 
 function assertGraph(text) {
   const graph = jobs(text);
   assert.deepEqual(Object.keys(graph), [...required, 'quality']);
   assert.match(text, /^name: Quality$/m);
   for (const name of required) {
-    assert.doesNotMatch(graph[name], /^    if:/m, `${name} must not skip as a job`);
+    if (name === 'voice-union') assert.match(graph[name], /^    if: always\(\)$/m);
+    else assert.doesNotMatch(graph[name], /^    if:/m, `${name} must not skip as a job`);
     assert.match(graph[name], /^    runs-on: ubuntu-latest$/m);
     if (name === 'scope') assert.doesNotMatch(graph[name], /^    needs:/m);
+    else if (name === 'voice-union') assert.match(graph[name], /^    needs: \[scope, voice-shards, voice-collect\]$/m);
     else assert.match(graph[name], /^    needs: scope$/m);
   }
   const verdict = graph.quality;
   assert.match(verdict, /^    name: quality$/m);
   assert.match(verdict, /^    if: always\(\)$/m);
-  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1\]$/m);
-  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT'];
+  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union\]$/m);
+  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT'];
   for (const [index, name] of required.entries()) {
     assert.ok(verdict.includes(`${vars[index]}: \${{ needs.${name}.result }}`));
   }
@@ -50,19 +52,19 @@ function assertGraph(text) {
 check('parallel jobs feed the unchanged, always-running quality check', () => assertGraph(workflow));
 check('a missing dependency, bypassed verdict or conditional job is rejected', () => {
   for (const bad of [
-    workflow.replace('needs: [scope, node, voice-worker, voice-r1]', 'needs: [scope, node, voice-worker]'),
-    workflow.replace('if: always()', 'if: success()'),
+    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union]', 'needs: [scope, node, voice-worker]'),
+    workflow.replaceAll('if: always()', 'if: success()'),
     workflow.replace('test "$NODE_RESULT" = success', 'true'),
     workflow.replace('needs.node.result', 'needs.scope.result'),
     workflow.replace('  voice-r1:\n', '  voice-r1:\n    if: false\n'),
     workflow.replace('    name: quality\n', '    name: renamed\n'),
   ]) assert.throws(() => assertGraph(bad));
 });
-check('one decision is forwarded verbatim to both voice jobs', () => {
+check('one decision is forwarded verbatim to all voice consumers', () => {
   assert.equal(workflow.match(/run: node scripts\/ci-voice-test-scope\.mjs/g)?.length, 1);
   assert.match(graph.scope, /fetch-depth: 2/);
   assert.ok(graph.scope.includes('voice_tests: ${{ steps.scope.outputs.voice_tests }}'));
-  for (const name of ['voice-worker', 'voice-r1']) {
+  for (const name of ['voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union']) {
     assert.ok(graph[name].includes('VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}'));
     assert.ok(graph[name].includes('run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"'));
     assert.equal(graph[name].match(/id: scope/g)?.length, 1);
@@ -78,7 +80,7 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
     assert.ok(!graph['voice-r1'].includes(`tests.${test}`));
   }
   assert.ok(graph['voice-worker'].includes('python3 -m venv /tmp/ns-venv'));
-  assert.ok(graph['voice-r1'].includes('python3 -m venv /tmp/r1-sdk-venv'));
+  assert.ok(graph['voice-shards'].includes('python3 -m venv /tmp/r1-sdk-venv'));
 });
 check('both apps run the identical coverage CLI once with unchanged config', () => {
   for (const app of ['api', 'web']) {
@@ -96,13 +98,48 @@ check('both apps run the identical coverage CLI once with unchanged config', () 
 check('caches contain only dependency downloads and are keyed on dependency files', () => {
   assert.ok(graph.node.includes('cache: npm'));
   for (const app of ['api', 'web']) assert.ok(graph.node.includes(`app/${app}/package-lock.json`));
-  for (const name of ['voice-worker', 'voice-r1']) {
+  for (const name of ['voice-worker', 'voice-shards', 'voice-collect']) {
     const cache = graph[name].match(/      - name: Cache voice dependency downloads\n([\s\S]*?)(?=      - name:)/)?.[1];
     assert.ok(cache?.includes('path: ~/.cache/pip'));
     assert.ok(cache.includes("hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml')"));
     assert.doesNotMatch(cache, /restore-keys|path:.*(?:venv|coverage|test)/);
     assert.doesNotMatch(graph[name], /--no-cache-dir/);
   }
+});
+check('four shards retain interpreter, full collection arguments, verbosity and skip refusal', () => {
+  assert.match(graph['voice-shards'], /fail-fast: false\n      matrix:\n        shard: \[1, 2, 3, 4\]/);
+  for (const [suite, python] of [['worker', 'python3'], ['r1-sdk', '/tmp/r1-sdk-venv/bin/python']]) {
+    const run = graph['voice-shards'].split('\n').find(line => line.includes(`run --suite ${suite} `));
+    const collect = graph['voice-collect'].split('\n').find(line => line.includes(`collect --suite ${suite} `));
+    assert.ok(run.includes(`${python} ../../scripts/voice-test-shards.py`));
+    assert.ok(collect.includes(`${python} ../../scripts/voice-test-shards.py`));
+    const args = line => line.split(' -- ')[1].split(' > ')[0];
+    assert.equal(args(run), args(collect));
+    assert.ok(args(run).endsWith(' -v'));
+    assert.ok(run.includes('--shard ${{ matrix.shard }}'));
+  }
+  assert.ok(graph['voice-shards'].includes("skipped=[0-9]+"));
+  assert.ok(graph['voice-shards'].includes('SDK pins drifted'));
+  assert.ok(graph['voice-collect'].includes('SDK pins drifted'));
+});
+check('all evidence is uploaded on failure and the union is required and fail closed', () => {
+  for (const name of ['voice-shards', 'voice-collect']) {
+    assert.ok(graph[name].includes("if: always() && steps.scope.outputs.voice_tests != 'skip'"));
+    assert.ok(graph[name].includes('if-no-files-found: error'));
+    assert.ok(graph[name].includes('overwrite: true'), 'reruns replace their own prior evidence');
+    assert.ok(graph[name].includes('path: /tmp/voice-evidence/*.json'));
+  }
+  assert.ok(graph['voice-shards'].includes('name: voice-shard-${{ matrix.shard }}'));
+  assert.ok(graph['voice-collect'].includes('name: voice-inventory'));
+  const union = graph['voice-union'];
+  assert.ok(union.includes('pattern: voice-*'));
+  assert.ok(union.includes('merge-multiple: true'));
+  assert.ok(union.includes('python3 scripts/voice-test-shards.py verify --artifacts /tmp/voice-evidence'));
+  for (const [variable, job] of [['SCOPE', 'scope'], ['SHARDS', 'voice-shards'], ['COLLECT', 'voice-collect']]) {
+    assert.ok(union.includes(`${variable}_RESULT: \${{ needs.${job}.result }}`));
+    assert.ok(union.includes(`test "$${variable}_RESULT" = success`));
+  }
+  assert.ok(graph.node.includes('python3 scripts/voice-test-shards.test.py'));
 });
 check('deploy and branch governance still consume the same public check names', () => {
   assert.ok(read('.github/workflows/deploy-fly.yml').includes('workflows: ["Quality"]'));

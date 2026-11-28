@@ -218,13 +218,14 @@ const steps = quality
 check('exactly the voice tests and their download caches carry the guard', () => {
   const guarded = steps.filter(({ code }) => code.includes(GUARD));
   const caches = guarded.filter(({ name }) => name === 'Cache voice dependency downloads');
-  assert.equal(caches.length, 2);
+  assert.equal(caches.length, 3);
   for (const { code } of caches) assert.match(code, /uses: actions\/cache@v4/);
-  assert.deepEqual(guarded.filter(({ name }) => name !== 'Cache voice dependency downloads').map(({ name }) => name), VOICE_STEPS);
+  assert.deepEqual(guarded.filter(({ name }) => name !== 'Cache voice dependency downloads').map(({ name }) => name).sort(),
+    [...VOICE_STEPS, 'Collect LiveKit worker inventory', 'Collect R1 SDK inventory', 'Download voice evidence', 'Verify voice test union'].sort());
 });
 
 check('every step that runs the worker test suites is guarded, so none is left running alone', () => {
-  const runsVoiceTests = steps.filter(({ code }) => /python3? -m unittest|bin\/python -m unittest/.test(code));
+  const runsVoiceTests = steps.filter(({ code }) => /python3? -m unittest|bin\/python -m unittest|voice-test-shards\.py run /.test(code));
   assert.ok(runsVoiceTests.length >= VOICE_STEPS.length);
   for (const { name, code } of runsVoiceTests) assert.ok(code.includes(GUARD), name);
 });
