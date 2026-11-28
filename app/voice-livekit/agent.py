@@ -2816,6 +2816,8 @@ PHONE_TURN_DROP_REASONS = frozenset({
     "callback_done", "goodbye_teardown", "hesitation_suppressed",
     "closing_ack", "qna_incomplete_hold", "hesitation_route_suppressed",
     "predates_screening_start", "split_final_coalesced", "predates_question",
+    # M036 S16 (PHONE_NATURAL_RECONNECT only): a bare rejoin acknowledgement.
+    "reconnect_rejoin_ack",
 })
 
 PHONE_CONTINUATION_ASK_INSTRUCTION = (
@@ -5733,7 +5735,7 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         text = text + phone.PHONE_RESUME_CONFLICT_TEXT
     else:
         text = text + phone.PHONE_NO_RESUME_TEXT
-    resume = phone.render_resume_context(state.turns)
+    resume = phone.phone_resume_context_for_leg(state.turns)  # M036 S16
     return f"{text}\n\n{resume}" if resume else text
 
 
@@ -6926,6 +6928,8 @@ async def _run_native_phone_screening(
         raise StopResponse()
 
     active_exchange: dict[str, Any] | None = None
+    # M036 S16: per-leg reconnect state (inert unless the preloop arms it).
+    reconnect_seam: dict[str, Any] = phone.phone_reconnect_seam_state()
     compensation_slots: dict[str, str] = {}
     preloaded_objective: dict[str, str | None] = {"text": None, "message_id": None}
 
@@ -8734,6 +8738,10 @@ async def _run_native_phone_screening(
                     error_category="stale_final_transcript_discarded",
                 )
             latency_state["final_transcript_wall"] = None
+        # M036 S16: a bare "yes" to the rejoin line is never a screening answer.
+        if phone.phone_reconnect_rejoin_ack_turn(reconnect_seam, text, _turn_anchor_ms(message)):
+            _uncount_continuation_fragment()
+            _stop_turn("reconnect_rejoin_ack")
         # Per-turn speech evidence. A second STT final can arrive while the
         # first fragment's reply is being created; retain that signal so the
         # shared per-turn snapshot can be extended without a new reply.
@@ -12419,6 +12427,74 @@ async def _run_native_phone_screening(
         terminal_reason.setdefault("reason", "disconnect")
         finished.set()
 
+    # ── M036 S16: natural reconnect (PHONE_NATURAL_RECONNECT) ──────────────
+    # Armed only when the switch is ON, the gate APPLIED `consent.resumed` on
+    # this leg and the server cursor still owes a question. Then the cold role
+    # handoff is replaced by one continuity line, the owed question is
+    # rephrased while it plays, and a bare rejoin acknowledgement is swallowed
+    # until that question begins. Anything else keeps the baseline path.
+    def _m036_reconnect_arm(gate_result: Any, opening: str | None) -> str | None:
+        # Inert, flag-independent fact for sibling slices (S07/S13 follow-up
+        # allowances must fail closed on ANY resumed leg, switch on or off).
+        reconnect_seam["resumed_leg"] = phone.phone_leg_consent_resumed(gate_result)
+        setattr(agent, "_m036_reconnect_seam", reconnect_seam)
+        if not (
+            phone.phone_natural_reconnect_enabled()
+            and phone.phone_leg_consent_resumed(gate_result)
+            and not getattr(gate_result, "role_opening_spoken", False)
+            and not close_event.is_set()
+        ):
+            return opening
+        owed = state.question_at(cursor)
+        if owed is None:
+            return opening
+        reconnect_seam["leg"] = True
+        reconnect_seam["rejoin_open"] = True
+        task = asyncio.ensure_future(
+            phone.phone_rephrase_reconnect_question(owed.spoken_text))
+        task.add_done_callback(_consume_reconnect_task)
+        reconnect_seam["q1_task"] = task
+        setattr(agent, "_m036_reconnect_seam", reconnect_seam)
+        _log.info(
+            "unknown_event", error_type="phone_reconnect_seam",
+            error_category="continuity_armed",
+        )
+        return phone.PHONE_RECONNECT_CONTINUITY_TEXT
+
+    def _consume_reconnect_task(task: "asyncio.Future[Any]") -> None:
+        if not task.cancelled():
+            task.exception()
+
+    async def _m036_reconnect_take_q1(owed: Any) -> tuple[str, str]:
+        task = reconnect_seam["q1_task"]
+        planned = owed.spoken_text
+        try:
+            text = await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            cancelling = getattr(current, "cancelling", None)
+            if callable(cancelling) and cancelling():
+                raise
+            text = None
+        except Exception:  # noqa: BLE001 — the verbatim question is safe
+            text = None
+        if not isinstance(text, str) or not text.strip():
+            return planned, "reconnect_verbatim"
+        return text, (
+            "reconnect_verbatim" if text == planned else "reconnect_rephrased"
+        )
+
+    def _m036_reconnect_q1_starting() -> None:
+        if reconnect_seam["leg"]:
+            reconnect_seam["rejoin_open"] = False
+            reconnect_seam["q1_started_ms"] = int(round(time.time() * 1000))
+
+    def _m036_reconnect_preloop_done() -> None:
+        reconnect_seam["rejoin_open"] = False
+        task = reconnect_seam["q1_task"]
+        if task is not None and not task.done():
+            task.cancel()
+
     # F1 (call 24): state the EXACT role deterministically at the top of the
     # screening. `state.role_title` is the server-verified title returned by the
     # atomic consent/start RPC, available here before the first question is
@@ -12433,8 +12509,18 @@ async def _run_native_phone_screening(
     q1_prefetch = getattr(result, "q1_prefetch", None)
     preloop_heard = True
     role_opening = phone.phone_role_opening_text(state.role_title)
+    # M036 S16 (PHONE_NATURAL_RECONNECT): a resumed leg's continuity line.
+    role_opening = _m036_reconnect_arm(result, role_opening)
     if role_opening is not None and not getattr(result, "role_opening_spoken", False):
-        preloop_heard = await _speak_preloop(role_opening, "preloop_role_opening")
+        try:
+            preloop_heard = await _speak_preloop(
+                role_opening,
+                "preloop_reconnect_continuity" if reconnect_seam["leg"]
+                else "preloop_role_opening",
+            )
+        except BaseException:
+            _m036_reconnect_preloop_done()  # M036 S16: no task outlives it
+            raise
 
     question = state.question_at(cursor)
     # M013 S01 T07: a revocation heard over the role line (its turn dropped
@@ -12480,7 +12566,10 @@ async def _run_native_phone_screening(
         taken = await phone.phone_take_q1_prefetch(
             q1_prefetch, cursor=cursor, question=question,
         )
-        if taken is None:
+        if taken is None and reconnect_seam["q1_task"] is not None:
+            # M036 S16: the owed question, rephrased during the continuity line.
+            q1_text, q1_outcome = await _m036_reconnect_take_q1(question)
+        elif taken is None:
             q1_text = await phone.phone_rephrase_first_question(question.spoken_text)
             q1_outcome = "on_demand"
         else:
@@ -12499,6 +12588,7 @@ async def _run_native_phone_screening(
         elif window is not None and window.open:
             window.set_bot_line(q1_text)
             revocation["q1_spoken"] = True
+        _m036_reconnect_q1_starting()  # M036 S16: the rejoin window closes
         if question is None:
             pass
         elif not await _speak_preloop(q1_text, "preloop_q1", frames=q1_frames):
@@ -12564,6 +12654,7 @@ async def _run_native_phone_screening(
     # T08b: whatever path the pre-loop took, nothing keeps preparing Q1 (a
     # leg that never asked it does not pay for its rephrase or its audio).
     _cancel_q1_prefetch(result)
+    _m036_reconnect_preloop_done()  # M036 S16: no reconnect task outlives it
     # M009 C4 test seam: the pre-loop (role opening, Q1, F0a) is over, either
     # way. Session harnesses that end a fake call by firing `close` wait for it,
     # because a close that lands earlier is now (correctly) a disconnect.

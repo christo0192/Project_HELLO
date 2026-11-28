@@ -1109,6 +1109,8 @@ def gate_copy_texts() -> frozenset[str]:
         _CALLBACK_TOO_FAR_TEXT,
         _CALLBACK_OUTSIDE_HOURS_TEXT,
         PHONE_CALLBACK_NOTHING_BOOKED_TEXT,
+        # M036 S16: the resumed leg's continuity line (spoken only when ON).
+        PHONE_RECONNECT_CONTINUITY_TEXT,
     ])
 
 
@@ -11311,6 +11313,8 @@ async def phone_compose_role_opening(
     except Exception:  # noqa: BLE001
         return None
     draft = raw.strip() if isinstance(raw, str) else ""
+    if draft and phone_opening_seam_enabled():  # M036 S16: read-time seam
+        return phone_opening_seam_role_line(draft, role)
     if draft and phone_role_opening_clean(draft, role):
         return draft
     return None
@@ -11343,6 +11347,8 @@ async def phone_rephrase_first_question(
         return text
     candidate = raw.strip() if isinstance(raw, str) else ""
     if candidate and phone_rephrased_question_acceptable(candidate):
+        if phone_opening_seam_enabled():  # M036 S16: before any audio prefetch
+            return phone_strip_question_leadins(candidate)
         return candidate
     return text
 
@@ -11518,6 +11524,309 @@ async def phone_take_q1_prefetch(
     # Not ready (or failed): synthesise on demand rather than wait for it.
     prefetch.cancel()
     return text, None, Q1_PREFETCH_RENDER_UNAVAILABLE
+
+
+# ── M036 S16: natural reconnect and the opening seam ───────────────────────
+#
+# Both switches are phone-only, default OFF and effective only with the
+# PHONE_M036_BUNDLE master ON. OFF (either one) every function below is
+# unreachable from the call path, so prompt bytes, spoken lines and the
+# turn trace are those of the baseline.
+#
+# PHONE_NATURAL_RECONNECT: a leg whose `consent.resumed` was APPLIED by the
+# existing gate (the gate stays the only authority: a refused, fail-open or
+# fresh leg follows its unchanged path) replaces the cold role handoff with
+# one ordinary continuity line, asks only the still-owed question at the
+# server cursor, and never takes a bare rejoin acknowledgement as an answer.
+#
+# PHONE_OPENING_SEAM: on the composed role line, hand-over fiction ("I'll
+# hand things over for the questions now") is removed when the model's draft
+# is READ, before it is spoken or rendered; on the first question, leading
+# lead-ins ("Let's jump right in —") are removed before its audio prefetch
+# renders, so the role line and Q1 never both announce the start. The exact
+# role and the exact key are untouched.
+
+
+def phone_natural_reconnect_enabled() -> bool:
+    """S16 reconnect switch: both literal flags trimmed and ``on``."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_NATURAL_RECONNECT") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_opening_seam_enabled() -> bool:
+    """S16 opening-seam switch: both literal flags trimmed and ``on``."""
+    master_on = (os.getenv("PHONE_M036_BUNDLE") or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_OPENING_SEAM") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+#: The ONE continuity line of a resumed leg. Ordinary copy, not Legal copy:
+#: it asserts no consent, asks nothing and names no recording. Registered in
+#: `gate_copy_texts()`, so it is never a screening turn or a boundary.
+PHONE_RECONNECT_CONTINUITY_TEXT = (
+    "Hi, it's Christy again. Sorry, we got cut off. "
+    "Let's pick up where we left off."
+)
+
+
+def phone_leg_consent_resumed(result: Any) -> bool:
+    """True only when THIS leg's gate applied `consent.resumed`.
+
+    The gate appends the event only on an applied post, so a fresh call, a
+    refused resume (terminal / superseded) and a fail-open resume (answer or
+    resume unconfirmed) are all False and keep the baseline opening.
+    """
+    events = getattr(result, "events", None)
+    if not isinstance(events, (list, tuple)):
+        return False
+    return (
+        CONSENT_RESUMED_EVENT in events
+        and bool(getattr(result, "assessment_allowed", False))
+    )
+
+
+def phone_reconnect_question_instruction(question_text: Any) -> str | None:
+    """One-shot instruction for the still-owed question of a resumed leg."""
+    text = str(question_text or "").strip()
+    if not text:
+        return None
+    return (
+        "The phone line dropped earlier in this screening and has just "
+        "reconnected. You have ALREADY said hello again and told the "
+        "candidate you are picking up where you left off, so do NOT greet "
+        "them, do NOT apologise for the drop again, do NOT restate the role, "
+        "and do NOT say you are starting or that this is the first question. "
+        "Ask the candidate this still-owed screening question in your own "
+        "warm, natural spoken words: keep the SAME meaning, ask exactly ONE "
+        "question, one or two short sentences. Do not add a second topic. "
+        f"The question to convey is: {text}"
+    )
+
+
+async def phone_rephrase_reconnect_question(
+    question_text: Any,
+    *,
+    infer: Callable[[str], Awaitable[Any]] | None = None,
+) -> str:
+    """The owed question for a resumed leg, or the VERBATIM text on any miss.
+
+    Same fail-safe shape as `phone_rephrase_first_question`; the answer binds
+    to the server cursor's key whatever the phrasing.
+    """
+    text = str(question_text or "").strip()
+    instruction = phone_reconnect_question_instruction(text)
+    if not text or instruction is None:
+        return text
+    infer_fn = infer or _default_phone_interviewer_text
+    try:
+        raw = await asyncio.wait_for(
+            infer_fn(instruction), timeout=PHONE_Q1_REPHRASE_TIMEOUT_SEC,
+        )
+    except Exception:  # noqa: BLE001
+        return text
+    candidate = raw.strip() if isinstance(raw, str) else ""
+    if not candidate or not phone_rephrased_question_acceptable(candidate):
+        return text
+    if phone_role_opening_greets(candidate):
+        return text
+    if _RECONNECT_REAPOLOGY_RE.match(candidate):
+        # The continuity line already apologised: never a second "sorry".
+        return text
+    return phone_strip_question_leadins(candidate)
+
+
+#: A reconnect rephrase that opens with a second apology.
+_RECONNECT_REAPOLOGY_RE = re.compile(
+    r"^\s*(?:(?:oh|okay|ok|so|and|again|alright)\s*[,!.]?\s*)?"
+    r"(?:sorry|apologies|my\s+apologies|i\s+apologi[sz]e|so\s+sorry)\b",
+    re.IGNORECASE,
+)
+
+
+#: Words a bare rejoin acknowledgement is made of ("Yes", "Okay sure",
+#: "Haan ji, I can hear you"). "no" is NOT here: a bare "No" may refuse.
+_REJOIN_ACK_WORDS = frozenset({
+    "yes", "yeah", "yea", "yep", "yup", "ya", "yah", "ok", "okay", "okey",
+    "sure", "haan", "han", "ha", "haa", "ji", "hello", "hi", "hey", "hii",
+    "fine", "alright", "right", "go", "ahead", "please", "continue", "carry",
+    "on", "uh", "um", "umm", "hmm", "mm", "mhm", "christy", "absolutely",
+    "of", "course", "i", "am", "i'm", "im", "here", "can", "hear", "you",
+    "now", "sorry", "thanks", "thank", "it's", "its", "ma'am", "maam", "mam",
+    "sounds", "good", "great", "back", "again", "the", "line", "dropped",
+    "got", "cut", "off", "and", "so", "my", "was", "there", "a", "bit",
+    "just", "network", "signal", "issue", "issues", "connection",
+    "disconnected", "dropping", "is", "it", "that", "ready",
+    # Common Indian-English rejoin checks ("Hello, can you hear me?", "Haan
+    # ji bolo", "Yes, tell me", "I'm listening", "Am I audible?").
+    "me", "tell", "bolo", "boliye", "listening", "audible", "voice", "loud",
+    "clear", "clearly", "are",
+})
+_REJOIN_ACK_PHRASES_RE = re.compile(r"\bno\s+(?:problem|worries|issues?)\b", re.IGNORECASE)
+_REJOIN_ACK_TOKEN_RE = re.compile(r"[a-z']+")
+
+
+def phone_reconnect_rejoin_ack(text: Any) -> bool:
+    """True when a candidate final is only an acknowledgement of the rejoin.
+
+    Bounded and fail-safe toward the baseline: anything carrying a content
+    word (an answer, "busy", "call me later", "stop") is NOT an
+    acknowledgement and takes the ordinary supported route.
+    """
+    if not isinstance(text, str):
+        return False
+    lowered = _REJOIN_ACK_PHRASES_RE.sub(" okay ", text.lower().replace("’", "'"))
+    tokens = _REJOIN_ACK_TOKEN_RE.findall(lowered)
+    if not tokens or len(tokens) > 8:
+        return False
+    return all(token in _REJOIN_ACK_WORDS for token in tokens)
+
+
+def phone_reconnect_seam_state() -> dict[str, Any]:
+    """Per-leg S16 state. ``leg`` stays False unless the switch and the gate
+    both say this is a resumed leg."""
+    return {"leg": False, "rejoin_open": False, "q1_started_ms": None,
+            "q1_task": None, "disarmed": False, "resumed_leg": False}
+
+
+def phone_reconnect_rejoin_ack_turn(
+    seam: Any, text: Any, started_ms: int | None,
+) -> bool:
+    """True when this final is a rejoin acknowledgement to swallow.
+
+    Only on a resumed leg, only for a bare acknowledgement, and only while the
+    continuity line is the latest thing said (before the owed question began)
+    or when its speech provably began before that question.
+    """
+    if not isinstance(seam, dict) or not seam.get("leg") or seam.get("disarmed"):
+        return False
+    if not phone_reconnect_rejoin_ack(text):
+        # Real words (an answer, "busy", "stop") end the rejoin window for
+        # good: a later "yes" may be the reply to whatever they started.
+        seam["disarmed"] = True
+        seam["rejoin_open"] = False
+        return False
+    if seam.get("rejoin_open"):
+        return True
+    q1_ms = seam.get("q1_started_ms")
+    return q1_ms is not None and started_ms is not None and started_ms < q1_ms
+
+
+#: Resume-context trailer for a resumed leg when S16 reconnect is ON. The
+#: baseline trailer told every turn of the leg to "briefly re-establish the
+#: role and say you will continue": a second, model-spoken restart.
+_RESUME_CONTEXT_BASELINE_TRAILER = (
+    "This is a fresh phone leg. Briefly re-establish the role and say you "
+    "will continue, then ask the planned question supplied for this turn. "
+    "Do not begin with a contextless acknowledgment such as 'Thanks'."
+)
+_RESUME_CONTEXT_RECONNECT_TRAILER = (
+    "This is a later phone leg of the same screening, after the line "
+    "dropped. The start of this leg has already been handled: do not greet "
+    "the candidate again, do not re-introduce yourself, do not restate the "
+    "role unless asked, and do not restart the screening. Ask only the "
+    "planned question supplied for this turn. Do not begin with a "
+    "contextless acknowledgment such as 'Thanks'."
+)
+
+
+def phone_resume_context_for_leg(turns: list[dict[str, str]]) -> str:
+    """`render_resume_context`, with the S16 trailer when reconnect is ON.
+
+    OFF: byte-identical to `render_resume_context`. The bounded history
+    (last RESUME_MAX_TURNS turns, each clipped) is the same either way.
+    """
+    rendered = render_resume_context(turns)
+    if not rendered or not phone_natural_reconnect_enabled():
+        return rendered
+    if not rendered.endswith(_RESUME_CONTEXT_BASELINE_TRAILER):
+        return rendered
+    return rendered[: -len(_RESUME_CONTEXT_BASELINE_TRAILER)] + _RESUME_CONTEXT_RECONNECT_TRAILER
+
+
+# One lead-in at the head of a question, followed by its separator.
+_QUESTION_LEADIN_RE = re.compile(
+    r"^\s*(?:(?:okay|ok|alright|all\s+right|so|great|perfect|right|now|"
+    r"well)\s*[,—–!.-]?\s*)?"
+    r"(?:"
+    r"(?:let'?s|let\s+us)\s+(?:jump|dive|get|go)\s+(?:right\s+)?"
+    r"(?:in|into\s+(?:it|things|the\s+questions)|started|going|"
+    r"ahead\s+and\s+(?:get\s+)?(?:started|begin))"
+    r"|(?:let'?s|let\s+me)\s+(?:start|begin|kick\s+(?:things|it)\s+off)"
+    r"|to\s+(?:get\s+(?:us\s+|things\s+)?started|start(?:\s+(?:off|us\s+off))?|"
+    r"kick\s+(?:things|us|it)\s+off|begin)"
+    r"|(?:my|the|our)\s+first\s+question\s+(?:is|would\s+be)"
+    r"|first\s+(?:question|up|off|things\s+first)"
+    r")"
+    r"\s*[,—–:.!-]+\s*",
+    re.IGNORECASE,
+)
+
+
+def phone_strip_question_leadins(text: Any) -> Any:
+    """Remove leading start-announcements from a question; keep the question.
+
+    Only a lead-in followed by its own separator is removed, never words of
+    the question. A result that is no longer exactly one speakable question
+    gives the input back unchanged.
+    """
+    if not isinstance(text, str):
+        return text
+    out = text
+    for _ in range(3):
+        stripped = _QUESTION_LEADIN_RE.sub("", out, count=1)
+        if stripped == out:
+            break
+        out = stripped
+    if out == text:
+        return text
+    out = out.strip()
+    if out and out[0].islower():
+        out = out[0].upper() + out[1:]
+    if not phone_rephrased_question_acceptable(out):
+        return text
+    return out
+
+
+#: A trailing hand-over clause on the composed role line.
+_ROLE_HANDOVER_CLAUSE_RE = re.compile(
+    r"\s*(?:[,;—–-]\s*|[.!]\s+)(?:(?:and|so)\s+)?(?:now\s+)?"
+    r"(?:i'?ll|i\s+will|i'?m\s+going\s+to|let\s+me|we'?ll)\s+(?:now\s+)?"
+    r"(?:hand|pass|transfer|turn)\b[^.!?]*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+#: Hand-over / transfer fiction anywhere in the role line.
+_ROLE_HANDOVER_WORDS_RE = re.compile(
+    r"\b(?:hand(?:ing)?\s+(?:things|you|it|this|the\s+call)?\s*over|"
+    r"pass(?:ing)?\s+you\b|transfer(?:ring)?\s+you|colleague|teammate|"
+    r"someone\s+else|another\s+(?:person|agent|interviewer|part))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_opening_seam_role_line(draft: Any, role_title: Any) -> str | None:
+    """The composed role line without hand-over fiction, or None to fall back.
+
+    Strips a trailing "…, so I'll hand things over for the questions now."
+    clause; a line that still carries hand-over or transfer wording, or no
+    longer names the exact role cleanly, is rejected (None) so the caller
+    speaks the fixed `phone_role_opening_text`.
+    """
+    if not isinstance(draft, str):
+        return None
+    out = draft.strip()
+    for _ in range(3):
+        stripped = _ROLE_HANDOVER_CLAUSE_RE.sub("", out, count=1)
+        if stripped == out:
+            break
+        out = stripped.rstrip(" ,;—–-")
+    if out and out[-1] not in ".!?":
+        out = out + "."
+    if _ROLE_HANDOVER_WORDS_RE.search(out):
+        return None
+    if not phone_role_opening_clean(out, role_title):
+        return None
+    return out
 
 
 def _coverage_keywords(text: Any) -> set[str]:
