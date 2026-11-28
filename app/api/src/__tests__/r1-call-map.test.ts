@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  parseR1CallMap, persistR1ExpectedMode, resolveR1EvidenceSpan,
-  STAGED_CONTENT_SHA256, STAGED_CONTENT_VERSION, type R1ModeStore,
+  clipR1Quote, parseR1CallMap, persistR1ExpectedMode, projectR1CallMap, R1_CALL_MAP_QUOTE_MAX_CHARS,
+  r1SpokenOutcomeTurns, resolveR1EvidenceSpan, STAGED_CONTENT_SHA256, STAGED_CONTENT_VERSION, type R1ModeStore,
 } from '../lib/r1/call-map.js';
+import { rawTurns, scenario, STAGED_SESSION, stagedRows } from './support/r1-staged-call-map.js';
 import { r1StagedRoleplayEnabled } from '../lib/r1/config.js';
 import { maskR1Turns, R1_COMMITMENT_MASK, type R1Turn } from '../lib/r1/transcript.js';
 
@@ -166,5 +167,96 @@ describe('S02 mode-aware scorer mask seam', () => {
     expect(masked.slice(0, 2).map(t => t.text)).toEqual([R1_COMMITMENT_MASK, R1_COMMITMENT_MASK]);
     expect(masked[2].text).toBe('[CANDIDATE], shall we enrol?');
     expect(turns[0].text).toBe("Yes, I can enrol if the monthly");
+  });
+});
+
+describe('S06 complete call map, spoken outcome masks and the review projection', () => {
+  it('parses every worker fixture as a complete staged map, the final row winning over startup', () => {
+    for (const name of ['enrolled', 'early_end', 'noisy'] as const) {
+      const s = scenario(name);
+      const parsed = parseR1CallMap(stagedRows(s.map), STAGED_SESSION);
+      expect(parsed.status).toBe('complete');
+      expect(parsed.map).toEqual(s.map);
+      // A retried final post repeats the same row; startup after the final row changes nothing.
+      const rows = stagedRows(s.map);
+      expect(parseR1CallMap([rows[1], rows[0], rows[1]], STAGED_SESSION).status).toBe('complete');
+    }
+  });
+
+  it('rejects a complete map that does not account for every stage, fact, family and move', () => {
+    const base = scenario('enrolled').map;
+    const without = (key: string) => { const copy: Record<string, unknown> = structuredClone(base); delete copy[key]; return copy; };
+    const bad: unknown[] = [
+      without('fact_summary'), without('moves'), without('enrolment'), without('score_evidence'),
+      { ...base, fact_summary: [...(base.fact_summary as unknown[])].reverse() },
+      { ...base, moves: (base.moves as unknown[]).slice(1) },
+      { ...base, objection_summary: (base.objection_summary as Array<Record<string, unknown>>)
+        .map((row, i) => (i === 0 ? { ...row, quote: 'no candidate text' } : row)) },
+      { ...base, unreached_stages: ['finish'] },
+      { ...base, events: (base.events as unknown[]).slice(0, -1) }, // the finish stage left open
+      { ...base, enrolment: { ...(base.enrolment as object), outcome: 'maybe' } },
+      { ...base, overflow_counts: { 'Bad Key': 1 } },
+      { ...base, score_evidence: { ...(base.score_evidence as object), pricing_path: { status: 'met' } } },
+    ];
+    for (const map of bad) expect(parseR1CallMap(stagedRows(map), STAGED_SESSION).status).toBe('invalid');
+    // Two different final maps for one attempt cannot both be the truth.
+    const other = { ...base, judge: { requested: 1, applied: 0, report_only: 1, unsure: 0, timed_out: 0 } };
+    expect(parseR1CallMap([...stagedRows(base), stagedRows(other)[1]], STAGED_SESSION).status).toBe('invalid');
+  });
+
+  it('lists the spoken outcome rows so the scorer never sees the first yes sentence', () => {
+    const s = scenario('enrolled');
+    const parsed = parseR1CallMap(stagedRows(s.map), STAGED_SESSION);
+    const spoken = (s.map.enrolment as { spoken_turn_index: number }).spoken_turn_index;
+    expect(r1SpokenOutcomeTurns(parsed.map)).toEqual([spoken]);
+    expect(r1SpokenOutcomeTurns(null)).toEqual([]);
+    const turns: R1Turn[] = s.turns.map((t) => ({ index: t.turn_index, speaker: t.speaker as 'bot' | 'candidate',
+      phase: 'roleplay', interrupted: false, text: t.text }));
+    expect(turns.find((t) => t.index === spoken)!.text).toMatch(/^Yes, I'd like to enrol/);
+    const masked = maskR1Turns(turns, null, 'staged_v1', r1SpokenOutcomeTurns(parsed.map));
+    expect(masked.find((t) => t.index === spoken)!.text).toBe(R1_COMMITMENT_MASK);
+    expect(masked.map((t) => t.text).join(' ')).not.toMatch(/like to enrol/i);
+  });
+
+  it('projects verbatim quotes from this attempt only, and withholds or hides them as the rules say', () => {
+    const s = scenario('noisy');
+    const parsed = parseR1CallMap(stagedRows(s.map), STAGED_SESSION);
+    const turns = rawTurns(s);
+    const visible = projectR1CallMap(parsed, turns, STAGED_SESSION, { hideWords: false, withheld: false })!;
+    expect(visible).toMatchObject({ session_id: STAGED_SESSION, mode: 'staged_v1', status: 'complete', withheld: false });
+    expect(visible.quotes.length).toBeGreaterThan(0);
+    for (const quote of visible.quotes) {
+      const row = turns.find((t) => t.turn_index === quote.turn_index)!;
+      expect(row.speaker).toBe('candidate');
+      expect(Array.from(quote.quote.replace(/…$/u, '')).length).toBeLessThanOrEqual(R1_CALL_MAP_QUOTE_MAX_CHARS);
+      if (!quote.clipped) expect(row.text).toContain(quote.quote);
+    }
+    const flag = visible.quotes.find((q) => visible.map!.events.find((e) => e.seq === q.seq)?.kind === 'red_flag');
+    expect(flag?.whole_turn).toBe(true);
+    // Another attempt's rows never supply a quote for this one.
+    expect(projectR1CallMap(parsed, rawTurns(s, 'session-other'), STAGED_SESSION,
+      { hideWords: false, withheld: false })!.quotes).toEqual([]);
+    expect(projectR1CallMap(parsed, turns, STAGED_SESSION, { hideWords: true, withheld: false })!.quotes).toEqual([]);
+    const withheld = projectR1CallMap(parsed, turns, STAGED_SESSION, { hideWords: false, withheld: true })!;
+    expect(withheld.withheld).toBe(true);
+    expect(withheld.quotes).toEqual([]);
+    expect(new Set(withheld.map!.events.map((e) => e.kind))).toEqual(new Set(['stage_entered', 'stage_exited']));
+    for (const key of ['enrolment', 'score_evidence', 'objection_summary', 'fact_summary', 'judge']) {
+      expect(withheld.map).not.toHaveProperty(key);
+    }
+    expect(projectR1CallMap({ mode: 'legacy', status: 'legacy', map: null }, turns, STAGED_SESSION,
+      { hideWords: false, withheld: false })).toBeNull();
+    const invalid = projectR1CallMap({ mode: 'staged_v1', status: 'invalid', map: null }, turns, STAGED_SESSION,
+      { hideWords: false, withheld: false })!;
+    expect(invalid).toMatchObject({ status: 'invalid', map: null, quotes: [] });
+  });
+
+  it('clips long quotes on a word boundary and marks the ellipsis', () => {
+    const long = `${'word '.repeat(60)}end`;
+    const clipped = clipR1Quote(long);
+    expect(clipped.clipped).toBe(true);
+    expect(clipped.quote.endsWith('…')).toBe(true);
+    expect(clipped.quote).toMatch(/word…$/);
+    expect(clipR1Quote('short one')).toEqual({ quote: 'short one', clipped: false });
   });
 });

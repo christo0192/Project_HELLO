@@ -58,6 +58,10 @@ import {
 import { createR1Infer, r1ScoringModel } from '../lib/r1/deepseek-runner.js';
 import { parseEvidenceRef } from '../lib/r1/evidence.js';
 import {
+  parseR1CallMap, r1SpokenOutcomeTurns, type R1ParsedCallMap, type R1RawEvidenceTurn,
+} from '../lib/r1/call-map.js';
+import { computeStagedScoreSafely, type R1StagedScore } from '../lib/r1/staged-score.js';
+import {
   describeAdministrationQuality,
   evaluateR1Gate,
   type R1GateInput,
@@ -373,6 +377,8 @@ interface ScoredPayloadInput {
   readonly revision: number;
   readonly supersedes: string | null;
   readonly now: Date;
+  /** M037 S06: staged sessions only; absent keeps the legacy payload byte-identical. */
+  readonly stagedScore?: R1StagedScore;
 }
 
 function buildScoredPayload(input: ScoredPayloadInput): Record<string, unknown> {
@@ -426,6 +432,8 @@ function buildScoredPayload(input: ScoredPayloadInput): Record<string, unknown> 
           deck_facts: r1DeckFactsVersion(),
           model: r1ScoringModel(),
         },
+        // M037 S06: the uncalibrated second score, beside (never instead of) the current one.
+        ...(input.stagedScore ? { staged_score: input.stagedScore } : {}),
       },
     },
     provenance: provenance(input.now),
@@ -618,6 +626,10 @@ export async function runR1Assessment(
         runsAgree: outcome.runsAgree,
         evidenceValid: outcome.evidenceValid,
       },
+      // M037 S06: the staged checks run only for an authenticated staged session, on RAW turns.
+      ...(loaded.callMap.mode === 'staged_v1'
+        ? { staged: { parsed: loaded.callMap, turns: loaded.rawTurns, sessionId: session.id } }
+        : {}),
     };
     const gate = evaluateR1Gate(gateInput);
     const quality = describeAdministrationQuality(gateInput, gate);
@@ -636,6 +648,9 @@ export async function runR1Assessment(
       revision,
       supersedes,
       now: now(),
+      ...(loaded.callMap.mode === 'staged_v1'
+        ? { stagedScore: computeStagedScoreSafely(loaded.callMap, loaded.rawTurns, session.id) }
+        : {}),
     }), sessionId);
     // From here the scored row is the truth. A settlement failure must not stack a placeholder
     // over it on the final attempt (see the catch).
@@ -848,9 +863,29 @@ async function loadScoringInputs(client: R1DbClient, session: SessionRow) {
   const candidateName = typeof (candidate as { name?: unknown } | null)?.name === 'string'
     ? ((candidate as { name: string }).name)
     : null;
+  const rows = (turnRows ?? []) as R1TurnRow[];
+  const adminRows = (logRows ?? []) as R1AdminLogRow[];
+  // M037 S06, mode first: the authenticated worker rows decide staged or legacy before any mask
+  // or gate, so a staged session's outcome sentences are masked from the scorer's input. Legacy
+  // calls `maskR1Turns` exactly as before.
+  const callMap: R1ParsedCallMap = parseR1CallMap(
+    adminRows.map((row) => ({ session_id: session.id, event_type: row.event_type, payload: row.payload })),
+    session.id,
+  );
+  const parsedTurns = toR1Turns(rows);
+  // Raw rows stay private to this service: the staged gate, quote offsets and score references
+  // are validated against the stored text, never against a masked or re-spaced string.
+  const rawTurns: R1RawEvidenceTurn[] = rows.flatMap((row) => (
+    Number.isSafeInteger(row.turn_index) && typeof row.text === 'string'
+      ? [{ session_id: session.id, turn_index: row.turn_index, speaker: row.speaker, phase: row.phase, text: row.text }]
+      : []));
   return {
-    turns: maskR1Turns(toR1Turns((turnRows ?? []) as R1TurnRow[]), candidateName),
-    log: parseR1AdministrationLog((logRows ?? []) as R1AdminLogRow[]),
+    turns: callMap.mode === 'staged_v1'
+      ? maskR1Turns(parsedTurns, candidateName, 'staged_v1', r1SpokenOutcomeTurns(callMap.map))
+      : maskR1Turns(parsedTurns, candidateName),
+    rawTurns,
+    callMap,
+    log: parseR1AdministrationLog(adminRows),
     roleTitle: typeof (role as { title?: unknown } | null)?.title === 'string'
       ? ((role as { title: string }).title)
       : 'the role',
