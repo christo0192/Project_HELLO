@@ -430,7 +430,9 @@ export function RecordingPanel({
     () => stagedCallMapFor(callMaps, attempt.session_id, turns, scoresWithheld),
     [callMaps, attempt.session_id, turns, scoresWithheld],
   );
-  const stages = useMemo(() => stageSegments(callMap, durationSec), [callMap, durationSec]);
+  // A last stage with no exit ends with the role-play phase, not with the recording.
+  const roleplayEndSec = useMemo(() => segments.filter((segment) => segment.phase === 'roleplay').at(-1)?.endSec ?? null, [segments]);
+  const stages = useMemo(() => stageSegments(callMap, durationSec, roleplayEndSec), [callMap, durationSec, roleplayEndSec]);
   const markers = useMemo(() => rolePlayMarks(segments, callMap ? STAGED_ROLE_PLAY_MARKS : undefined), [segments, callMap]);
   // The call map's moments HR must check: a red flag and a price raised early, at the candidate's turn.
   const stagedMarks = useMemo(

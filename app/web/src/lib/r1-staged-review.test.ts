@@ -189,6 +189,37 @@ describe('stagedCallMapFor', () => {
     expect(job(elsewhere).evidence).toEqual({ turnIndex: 19, row: null, startSec: null, quote: null });
   });
 
+  it('never prints a quote from a candidate turn outside the role-play', () => {
+    const turns = TURNS.map((turn) => (turn.turn_index === 11 ? { ...turn, phase: 'wrapup' as const } : turn));
+    const read = stagedCallMapFor([entry()], 's1', turns, false)!;
+    expect(read.facts[0].evidence).toMatchObject({ turnIndex: 11, row: 1, quote: null });
+    // The same quote on its role-play turn is shown.
+    expect(view([entry()])!.facts[0].evidence!.quote).toBe('What does a normal week look like for you?');
+  });
+
+  it('shows neither of two quotes sent for one event', () => {
+    const read = view([
+      entry({
+        quotes: [
+          { seq: 3, turn_index: 11, text: 'What does a normal week look like for you?' },
+          { seq: 3, turn_index: 11, text: 'Something else she never said' },
+        ],
+      }),
+    ])!;
+    expect(read.facts[0].evidence!.quote).toBeNull();
+    expect(JSON.stringify(read)).not.toContain('never said');
+  });
+
+  it('withholds why each stage ended with the result: an appeal leaves the timings only', () => {
+    expect(view([entry()])!.stages.map((stage) => stage.exitWords).filter(Boolean)).toEqual([
+      'Ended on what was said', 'Cut short by the clock',
+    ]);
+    for (const read of [view([entry()], true)!, view([entry({ withheld: true })])!]) {
+      expect(read.stages.map((stage) => stage.exitWords)).toEqual([null, null, null, null, null, null]);
+      expect(read.stages.filter((stage) => stage.toSec !== null).map((stage) => stage.toSec)).toEqual([340, 600]);
+    }
+  });
+
   it('reads the summary first when the worker sent one, and the events otherwise', () => {
     const map = fullMap({ fact_summary: [{ fact_id: 'funding', discovery_source: 'after_hint', max_hint_strength: 3, first_probe_turn_index: 15 }] });
     const funding = view([entry({ map })])!.facts.find((fact) => fact.id === 'funding')!;
@@ -211,9 +242,29 @@ describe('stageSegments', () => {
   it('draws each reached stage from its own turns, and nothing for legacy', () => {
     expect(stageSegments(null, 600)).toEqual([]);
     expect(stageSegments(view([entry()]), 600)).toEqual([
-      { id: 'discovery', label: 'Discovery', startSec: 100, endSec: 220 },
-      { id: 'time', label: 'Time worry', startSec: 220, endSec: 340 },
-      { id: 'value', label: 'Value worry', startSec: 340, endSec: 600 },
+      { id: 'discovery', label: 'Discovery', short: 'Discovery', startSec: 100, endSec: 220 },
+      { id: 'time', label: 'Time worry', short: 'Time', startSec: 220, endSec: 340 },
+      { id: 'value', label: 'Value worry', short: 'Value', startSec: 340, endSec: 600 },
+    ]);
+  });
+
+  it('ends a last stage with no exit where the role-play ends, not over the interview after it', () => {
+    const segments = stageSegments(view([entry()]), 600, 500);
+    expect(segments.at(-1)).toEqual({ id: 'value', label: 'Value worry', short: 'Value', startSec: 340, endSec: 500 });
+    // An exit or the next stage still decides first, and a role-play end before the stage is not used.
+    expect(segments.slice(0, 2).map((segment) => segment.endSec)).toEqual([220, 340]);
+    expect(stageSegments(view([entry()]), 600, 300).at(-1)!.endSec).toBe(600);
+  });
+
+  it('prints a short word on the strip for a narrow span, the full name as its tooltip', () => {
+    const map = fullMap();
+    (map.events as Array<Record<string, unknown>>).push(
+      { seq: 300, kind: 'stage_exited', stage_id: 'value', r_sec: 840, s_sec: 1140, turn_index: 19, exit_reason: 'clock' },
+      { seq: 301, kind: 'stage_entered', stage_id: 'pricing', r_sec: 840, s_sec: 1140, turn_index: 19 },
+    );
+    const segments = stageSegments(view([entry({ map })]), 600);
+    expect(segments.map((segment) => [segment.label, segment.short])).toEqual([
+      ['Discovery', 'Discovery'], ['Time worry', 'Time'], ['Value worry', 'Value'], ['Pricing', 'Pricing'],
     ]);
   });
 

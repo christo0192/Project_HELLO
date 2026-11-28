@@ -206,6 +206,11 @@ export function CallMapPanel({ view, Chip, onOpen }: CallMapPanelProps) {
                 {detail && stage.id === 'decision_close' && view.enrolment && (
                   <div className="space-y-1.5">
                     <p className="text-sm text-ink">{view.enrolment.words}</p>
+                    {/* Said here too: the map is HR's record of the outcome even when the second score is absent. */}
+                    {view.enrolment.conditions.length > 0 && (
+                      <p className="text-sm text-ink-secondary">Conditions: {view.enrolment.conditions.join('; ')}.</p>
+                    )}
+                    {view.enrolment.reason && <p className="text-sm text-ink-secondary">{view.enrolment.reason}</p>}
                     {view.enrolment.ask && <Evidence evidence={view.enrolment.ask} label="The enrolment ask" Chip={Chip} onOpen={onOpen} />}
                   </div>
                 )}

@@ -75,6 +75,25 @@ describe('CallMapPanel', () => {
     expect(screen.getByText('Enrolment: conditional yes')).toBeInTheDocument();
   });
 
+  it('says the enrolment conditions and why there was no decision, without the second score beside it', () => {
+    const { unmount } = render(
+      <CallMapPanel
+        view={{ ...VIEW, enrolment: { ...VIEW.enrolment!, conditions: ['Confirm the payment schedule', 'Share a study plan'] } }}
+        Chip={Chip}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Conditions: Confirm the payment schedule; Share a study plan.')).toBeInTheDocument();
+    unmount();
+    panel({
+      ...VIEW,
+      enrolment: { outcome: 'not_reached', words: 'Enrolment: not reached', conditions: [], reason: 'The candidate did not ask her to enrol.', ask: null },
+    });
+    expect(screen.getByText('Enrolment: not reached')).toBeInTheDocument();
+    expect(screen.getByText('The candidate did not ask her to enrol.')).toBeInTheDocument();
+    expect(screen.queryByText(/Conditions:/)).not.toBeInTheDocument();
+  });
+
   it('opens the recording from the keyboard with the existing seek action', async () => {
     const user = userEvent.setup();
     const onOpen = panel(VIEW);

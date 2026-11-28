@@ -53,6 +53,11 @@ export interface CallStripPhase {
   endSec: number;
 }
 
+/** A span of the stages row. `short`, when given, is the word printed on it; `label` is its tooltip. */
+export interface CallStripStage extends CallStripPhase {
+  short?: string;
+}
+
 export interface CallStripMarker {
   sec: number;
   label: string;
@@ -80,7 +85,7 @@ export interface CallStripProps {
   speakers: readonly CallStripSpeaker[];
   phases: readonly CallStripPhase[];
   /** A second row of spans under Phases, such as a staged role-play's stages. Absent or empty: no row. */
-  stages?: readonly CallStripPhase[];
+  stages?: readonly CallStripStage[];
   /** The stages row's name. */
   stagesLabel?: string;
   markers?: readonly CallStripMarker[];
@@ -289,7 +294,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
                   }}
                   className="pointer-events-auto absolute inset-y-1 cursor-pointer overflow-hidden truncate border-l border-[var(--control)] bg-surface-secondary px-1 text-meta leading-4 text-ink-tertiary"
                 >
-                  {along(stage.endSec, durationSec) - along(stage.startSec, durationSec) >= PHASE_LABEL_MIN_PERCENT ? stage.label : null}
+                  {along(stage.endSec, durationSec) - along(stage.startSec, durationSec) >= PHASE_LABEL_MIN_PERCENT ? stage.short ?? stage.label : null}
                 </span>
               ))}
             </div>

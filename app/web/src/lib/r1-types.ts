@@ -249,7 +249,28 @@ export interface R1ReviewResponse {
   call_maps?: unknown;
 }
 
-/** One `call_maps` entry, as the API is expected to send it (S06). Every field is checked before use. */
+/**
+ * One `call_maps` entry, as the API is expected to send it (S06). Every field is checked before use.
+ *
+ * TO RECONCILE WITH S06. The web was built before the API projection, against the S02 event contract
+ * (`app/api/src/lib/r1/call-map.ts`) and design section 7. These names are the web's assumptions, not
+ * yet served by any API; S06 must send them as written or change `lib/r1-staged-review.ts` with them:
+ * - Entry: `session_id`, `mode: 'staged_v1'`, `map` (the final map, or null), `quotes`, optional
+ *   `withheld: true`. The design names only `{session_id, mode, map, quotes}`.
+ * - Quote: `{seq, turn_index, text, session_id?}`, keyed by the map event's `seq`, the candidate's
+ *   role-play turn, at most 240 characters (the web drops one over 300, and both of two for one `seq`).
+ * - Map: `complete: true` for a finished map (S02's parser accepts only `false`), `truncated`,
+ *   `overflow_counts` (any count above zero reads "aggregated"), and `enrolment.{outcome,
+ *   condition_ids, ask_turn_index}`.
+ * - `fact_summary[]`: `fact_id`, `discovery_source` (the worker tracker's `unprompted | after_reveal |
+ *   after_hint | volunteered | not_reached`), `max_hint_strength` (1-3), `first_probe_turn_index`. The
+ *   tracker's own `first_probe_turn` is an engine turn: the map must carry the transcript index.
+ * - Events: the S02 kinds and fields; `stage_entered`/`stage_exited` `turn_index` places a stage on
+ *   the recording, and `pricing_branch_selected.evidence_turn_indices` the facts its path rests on.
+ * - `assessment.r1.staged_score`: design section 7's exact shape, components always present with
+ *   max 25/40/20/15, `calibrated: false`, `affects_decision: false` (anything else reads as absent).
+ * - Join status (`lib/r1/r1-api.ts`): `format.roleplay_mode: 'staged_v1'` and `format.roleplay_minutes`.
+ */
 export interface R1ReviewCallMapEntry {
   session_id: string;
   mode: 'staged_v1';

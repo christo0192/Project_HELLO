@@ -372,19 +372,28 @@ export function stagedCallMapFor(
   const hidden = withheld || entry.withheld;
   const quotes = new Map<number, { turnIndex: number; text: string }>();
   if (!hidden && Array.isArray(entry.quotes)) {
+    // Two quotes for one event cannot both be its words: neither is shown.
+    const seen = new Set<number>();
+    const doubled = new Set<number>();
     for (const quote of entry.quotes) {
-      if (!isObject(quote) || !isIndex(quote.seq) || !isIndex(quote.turn_index) || typeof quote.text !== 'string') continue;
+      if (!isObject(quote) || !isIndex(quote.seq)) continue;
+      if (seen.has(quote.seq)) doubled.add(quote.seq);
+      seen.add(quote.seq);
+      if (!isIndex(quote.turn_index) || typeof quote.text !== 'string') continue;
       if (quote.session_id !== undefined && quote.session_id !== sessionId) continue;
       const text = quote.text.trim();
-      if (!text || text.length > QUOTE_MAX || quotes.has(quote.seq)) continue;
+      if (!text || text.length > QUOTE_MAX) continue;
       quotes.set(quote.seq, { turnIndex: quote.turn_index, text });
     }
+    for (const seq of doubled) quotes.delete(seq);
   }
   const evidenceAt = (turnIndex: number | null, event: MapEvent | null): StagedEvidence => {
     const matches = turnIndex === null ? [] : byIndex.get(turnIndex) ?? [];
     const turn = matches.length === 1 ? matches[0] : null;
     const quote = event ? quotes.get(event.seq) : undefined;
-    const quoted = quote && event && CANDIDATE_KINDS.has(event.kind) && quote.turnIndex === turnIndex && turn?.speaker === 'candidate';
+    // The candidate's own words in the role-play, as the server's evidence rule has it: never another phase.
+    const quoted = quote && event && CANDIDATE_KINDS.has(event.kind) && quote.turnIndex === turnIndex
+      && turn?.speaker === 'candidate' && turn.phase === 'roleplay';
     return { turnIndex, row: turn ? turn.row : null, startSec: turn ? turn.startSec : null, quote: quoted ? quote.text : null };
   };
   const evidenceOf = (event: MapEvent | undefined | null) => (event ? evidenceAt(event.turn_index, event) : null);
@@ -392,7 +401,8 @@ export function stagedCallMapFor(
   const stages: StagedStageRow[] = STAGED_STAGE_IDS.map((id) => {
     const entered = events.find((event) => event.kind === 'stage_entered' && event.stage_id === id);
     const exited = events.find((event) => event.kind === 'stage_exited' && event.stage_id === id);
-    const reason = exited && typeof exited.raw.exit_reason === 'string' ? EXIT_WORDS[exited.raw.exit_reason] ?? null : null;
+    // Why a stage ended says how the candidate did in it (on evidence, or out of time): withheld with the result.
+    const reason = !hidden && exited && typeof exited.raw.exit_reason === 'string' ? EXIT_WORDS[exited.raw.exit_reason] ?? null : null;
     return {
       id,
       ...STAGED_STAGES[id],
@@ -513,23 +523,36 @@ export function stagedCallMapFor(
 export interface StageSegment {
   id: StagedStageId;
   label: string;
+  /** The word printed on the strip, short enough for a stage's narrow span; `label` stays its tooltip. */
+  short: string;
   startSec: number;
   endSec: number;
 }
 
+const STRIP_WORDS: Readonly<Record<StagedStageId, string>> = {
+  discovery: 'Discovery',
+  time: 'Time',
+  value: 'Value',
+  pricing: 'Pricing',
+  decision_close: 'Decision',
+  finish: 'Finish',
+};
+
 /**
  * The stages on the recording's own scale. Each starts at the turn its entry names and ends at the turn
- * its exit names, or where the next placed stage starts. A stage whose turn the recording cannot place is
- * not drawn: its position is never guessed from the nominal plan.
+ * its exit names, or where the next placed stage starts, or, for the last one with no exit, where the
+ * role-play phase ends (`roleplayEndSec`), never over the interview that follows it. A stage whose turn
+ * the recording cannot place is not drawn: its position is never guessed from the nominal plan.
  */
-export function stageSegments(view: StagedCallMapView | null, durationSec: number): StageSegment[] {
+export function stageSegments(view: StagedCallMapView | null, durationSec: number, roleplayEndSec: number | null = null): StageSegment[] {
   if (!view) return [];
   const placed = view.stages.filter((stage) => stage.reached && stage.start?.startSec != null);
   return placed.flatMap((stage, index) => {
     const startSec = stage.start!.startSec as number;
     const next = placed[index + 1]?.start?.startSec ?? null;
     const exitSec = stage.end?.startSec ?? null;
-    const endSec = exitSec !== null && exitSec >= startSec ? exitSec : next ?? durationSec;
-    return endSec > startSec ? [{ id: stage.id, label: stage.label, startSec, endSec: Math.min(endSec, Math.max(durationSec, startSec)) }] : [];
+    const last = roleplayEndSec !== null && roleplayEndSec > startSec ? roleplayEndSec : durationSec;
+    const endSec = Math.min(exitSec !== null && exitSec >= startSec ? exitSec : next ?? last, durationSec);
+    return endSec > startSec ? [{ id: stage.id, label: stage.label, short: STRIP_WORDS[stage.id], startSec, endSec }] : [];
   });
 }
