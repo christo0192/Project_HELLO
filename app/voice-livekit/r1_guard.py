@@ -2666,11 +2666,15 @@ def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
         if price_talk(sentence) and not allowed:
             staged_hits.append(_hit('staged_price_leak', 'pre_pricing', sentence))
     folded = fold(sentence)
-    hits = staged_hits + _shared_hits(folded, ctx)
     # Only this exact authored fact/strength is authorized. Sharing a legacy
     # H-topic (time and funding both H3) never authorizes another fact.
     authorized = (ctx.stage_id is not None and ctx.staged_authorized_text
                   and normalize(sentence) in normalize(ctx.staged_authorized_text))
+    hits = staged_hits + [
+        hit for hit in _shared_hits(folded, ctx)
+        # An authored staged line that matches her own card is not an echoed instruction.
+        if not (authorized and hit.rule == "instruction_echo")
+    ]
     if ctx.is_learner:
         if not authorized:
             hits.extend(_learner_hits(folded, ctx))
@@ -2708,6 +2712,10 @@ def _replacement(hits: list[Hit], ctx: GuardContext, sentence: str = "") -> str:
     """
     categories = {hit.category for hit in hits}
     if ctx.is_learner and ctx.stage_id is not None:
+        # The staged safe text is usually the authored reply itself: substituting it
+        # for one of its own sentences would speak that reply twice, so drop instead.
+        if sentence and normalize(sentence) in normalize(ctx.stage_safe_text):
+            return ""
         return ctx.stage_safe_text
     if ctx.is_learner and ctx.mode == "ack":
         # An acknowledgement is a few neutral words: a blocked sentence is just dropped.

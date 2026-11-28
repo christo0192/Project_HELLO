@@ -3885,8 +3885,9 @@ class RolePlayEngine:
             if director.stage_id == 'discovery' and line_id == 'ST-INVITE' and not price_talk(text):
                 folded = text.lower()
                 if re.search(r'\b(work|job|domain|background|role)\b', folded):
+                    from r1_staged_content import staged_background
                     line_id = 'ST-DOMAIN'
-                    spoken = self.persona.persona.role + ' ' + self.persona.profile
+                    spoken = staged_background(self.persona)
                 elif re.search(r'\b(why|motivat\w*|goal\w*)\b', folded):
                     line_id, spoken = 'ST-MOTIVATION', self.persona.surface('H1')
                 elif ask is not None:

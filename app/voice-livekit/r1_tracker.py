@@ -115,7 +115,7 @@ def _staged_question(text):
 
 def _staged_negative_action(text):
     return bool(re.search(
-        r"\b(?:cannot|can't|won't|wouldn't|don't|not|never)\s+"
+        r"\b(?:cannot|can['\u2019]t|won['\u2019]t|wouldn['\u2019]t|don['\u2019]t|not|never)\s+"
         r"(?:(?:be|really|ever|actually|able|to|going)\s+){0,3}"
         r"(?:build|plan|schedule|help|provide|offer|use|support|practice|review|confirm|send"
         r"|work|catch|fit|make|give|reserve|do)\b"
@@ -159,6 +159,10 @@ def parse_staged_judge_output(raw, candidate_text: str, fact_ids: tuple[str, ...
             return None
         span = None
         fact = answer.get('fact_id')
+        if active_fact is None and fit != 'tailored':
+            # No active objection (discovery): the answer is unknown, while the
+            # separately evidenced probes above still stand.
+            fit, fact = 'unsure', None
         if fit != 'unsure':
             if fact != active_fact or fact is None:
                 return None
@@ -200,6 +204,8 @@ class StagedFactTracker:
         self._substantive_now = False
         self._asked_now: list[str] = []
         self._pending_reveals: list[str] = []
+        # Full facts already audible: a later relevant question never repeats them.
+        self._told: set[str] = set()
         self._last_cued_fact: str | None = None
         self._finalized = False
         self.judge_observations = []
@@ -250,7 +256,7 @@ class StagedFactTracker:
 
     def _probe(self, fact, turn, source='rule', span=None):
         r = self.records[fact]
-        if fact not in self._pending_reveals:
+        if fact not in self._pending_reveals and fact not in self._told:
             self._pending_reveals.append(fact)
         if r['first_probe_turn'] is None:
             provenance = ('after_reveal' if self._reveal_boundary.get(fact, turn) < turn else
@@ -287,7 +293,9 @@ class StagedFactTracker:
         # Copying the disclosure is acknowledgement, not a candidate action plan.
         echo = any(normalize(text) == normalize(heard) for heard in self.audible.get(fact, ()))
         offered = re.search(
-            r"\b(?:let'?s|we can|we could|we will|i can|i will|you can|you could)\b|"
+            r"\b(?:let['\u2019]?s|we can|we could|we will|i can|i will|you can|you could"
+            r"|we['\u2019]ll|i['\u2019]ll|you['\u2019]ll|we would|we['\u2019]d|i would"
+            r"|i['\u2019]d suggest|i suggest|i recommend|how about|what if we)\b|"
             r"(?:^|[.!?]\s*)(?:build|reserve|schedule|try|confirm|practice|send|review|use)\b",
             folded)
         if references and action and offered and not negative and not echo:
@@ -309,7 +317,7 @@ class StagedFactTracker:
             'value': (r'\b(?:tried|learning|learned|course before|courses before|stuck|skills?'
                       r'|python|ml|basics|held you back|interview rounds?)\b'),
             'funding': r'\b(?:budget|afford|savings|pay|payment|finance|funds?|monthly|loans?)\b',
-            'decision': (r'\b(?:why|motivation|goals?|decid\w*|decision|husband|father|partner'
+            'decision': (r'\b(?:motivation|goals?|decid\w*|decision|husband|father|partner'
                          r'|renewal|urgency|why now)\b'),
         }
         question = _staged_question(text)
@@ -319,9 +327,23 @@ class StagedFactTracker:
                     self._asked_now.append(fact)
                     self._probe(fact, turn, span=(0, len(text)))
             vague = re.search(r'\b(?:tell me more|elaborate|what do you mean)\b', text, re.I)
-            if not self._asked_now and self._last_cued_fact and vague:
-                self._asked_now = [self._last_cued_fact]
-                self._probe(self._last_cued_fact, turn, span=(0, len(text)))
+            why = re.search(r'\bwhy\b', text, re.I)
+            # A bare "why" asks about the worry she just voiced; a "why" about the
+            # move itself (wanting, switching, why now) is the decision/motivation fact.
+            motive = why and re.search(
+                r'\b(?:want\w*|interest\w*|looking|switch\w*|chang\w*|move|moving|career'
+                r'|data science|this course|this program\w*|why now)\b', text, re.I)
+            target = None
+            if not self._asked_now:
+                if motive and 'decision' in self.eligible(stage_id):
+                    target = 'decision'
+                elif (vague or why) and self._last_cued_fact:
+                    target = self._last_cued_fact
+                elif why and 'decision' in self.eligible(stage_id):
+                    target = 'decision'
+            if target is not None:
+                self._asked_now = [target]
+                self._probe(target, turn, span=(0, len(text)))
         fact = self.STAGE_FACT.get(stage_id)
         if fact:
             fit = self.classify_answer(text, fact)
@@ -336,7 +358,7 @@ class StagedFactTracker:
         if not self._substantive_now:
             return None
         requested = [f for f in dict.fromkeys(self._asked_now + self._pending_reveals)
-                     if f in self.eligible(stage_id)]
+                     if f in self.eligible(stage_id) and f not in self._told]
         if requested:
             fact = requested[0]
             return 'ST-FACT-' + fact, self.facts[fact].full_text
@@ -395,6 +417,7 @@ class StagedFactTracker:
             if r['first_probe_turn'] is None:
                 r['discovery_source'] = 'volunteered'
             self.cue(fact, 'reveal', turn, expected)
+            self._told.add(fact)
             if fact in self._pending_reveals:
                 self._pending_reveals.remove(fact)
             if r['first_reveal_turn'] is None:

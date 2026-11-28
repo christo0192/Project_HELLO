@@ -153,6 +153,27 @@ class Judge(unittest.TestCase):
         e.plan_turn('Please continue with your concern.', 30)
         self.assertEqual(e.staged_facts.records['time']['discovery_source'], 'unprompted')
 
+    def test_answer_without_an_active_objection_does_not_void_valid_probes(self):
+        # Review S04: in discovery there is no active objection; an answer section
+        # there is unknown, and the separately evidenced probe still counts.
+        text = 'Which responsibilities fill your evenings?'
+        probe = {'time': {'value': 'yes', 'span': [0, len(text)]}}
+        for answer in ({'fit': 'not_answered', 'fact_id': 'time', 'span': [0, 5]},
+                       {'fit': 'generic', 'fact_id': None, 'span': [0, 5]},
+                       {'fit': 'not_answered'}):
+            result = parse_staged_judge_output({'schema': 1, 'asked_fact': probe, 'answer': answer},
+                                               text, ('time', 'value', 'decision'), None)
+            self.assertIsNotNone(result, answer)
+            self.assertEqual(result.asked_fact, {'time': (0, len(text))})
+            self.assertEqual((result.fit, result.span), ('unknown', None))
+        # A positive fit with no active objection is still unsupported.
+        self.assertIsNone(parse_staged_judge_output(
+            {'schema': 1, 'asked_fact': probe,
+             'answer': {'fit': 'tailored', 'fact_id': 'time', 'span': [0, 5]}},
+            text, ('time',), None))
+        from r1_staged_content import STAGED_JUDGE_SYSTEM
+        self.assertIn('active_fact is null', STAGED_JUDGE_SYSTEM)
+
 
 if __name__ == '__main__':
     unittest.main()

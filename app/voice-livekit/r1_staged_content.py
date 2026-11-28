@@ -72,8 +72,26 @@ STAGED_JUDGE_SYSTEM = (
     '"answer":{"fit":"tailored","fact_id":"time","span":[11,30]}}. '
     'Probe values: yes/no/unsure. Fit: tailored/generic/not_answered/unsure. '
     'Omit unknown entries. Each positive needs its own exact zero-based, end-exclusive '
-    'Unicode code-point span in candidate_text. At most four probes and one answer.'
+    'Unicode code-point span in candidate_text. At most four probes and one answer. '
+    'When active_fact is null there is no active objection: omit answer.'
 )
+
+# Plain spoken background answers (design section 3), one per persona, with the
+# variant's own sector. Public card facts only: no hidden fact, hint or test.
+STAGED_BACKGROUND = {
+    'p1_career_switcher': ("I work in {employer}, mostly batch records and deviation paperwork. "
+                           "I've done that for eight years, and I use Excel a lot, but I haven't coded at work."),
+    'p2_recent_grad': ("I finished my master's in Information Systems in May, and now I'm a contract "
+                       "{employer} analyst. I've been applying for data science roles."),
+    'p3_data_analyst': ("I've been an analyst at {employer} for four years. I mostly work with SQL, "
+                        "Excel and Tableau, and a bit of Python."),
+    'p4_research_scholar': ("I did my PhD, and now I'm a postdoc in {employer}. "
+                            "I work a lot with Python, R and statistics."),
+}
+
+
+def staged_background(persona) -> str:
+    return STAGED_BACKGROUND[persona.id].format(employer=persona.variant.employer)
 
 
 @dataclass(frozen=True)
@@ -310,6 +328,7 @@ def staged_manifest() -> dict:
         'script_overrides': staged_script_manifest(),
         'facts': {ident: [asdict(fact) for fact in facts] for ident, facts in STAGED_FACTS.items()},
         'judge_system': STAGED_JUDGE_SYSTEM,
+        'background': STAGED_BACKGROUND,
         'fee_question': STAGED_MOVES_FEE_QUESTION,
         'pricing_openers': STAGED_PRICING_OPENERS,
     }

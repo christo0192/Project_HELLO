@@ -265,5 +265,84 @@ class Facts(unittest.TestCase):
         self.assertEqual(resolved[0]['answer_turn'], p.turn)
 
 
+class ReviewFixes(unittest.TestCase):
+    """S04 review: told facts, scoped why-questions, spoken background, contractions."""
+
+    def engine(self, ident='p1_career_switcher', variant='v1'):
+        with patch.dict(os.environ, {'R1_PROBE_FIRST': '0'}):
+            return RolePlayEngine(resolve_persona(ident, variant=variant), staged=True)
+
+    def test_a_told_fact_is_never_repeated_and_the_stage_moves_on(self):
+        e = self.engine()
+        full = e.staged_facts.facts['time'].full_text
+        spoken = []
+        for r, text in ((10, 'When can you study?'), (20, 'How many hours could you study each week?'),
+                        (360, 'Okay, what is on your mind?'), (370, 'How much time can you give each week?'),
+                        (380, 'What schedule would suit you?')):
+            p = e.plan_turn(text, r)
+            spoken.append(p.scripted_text)
+            e.record_spoken(p, p.scripted_text)
+        self.assertEqual(spoken.count(full), 1, spoken)
+        # Already told: the next relevant question goes straight to her personal test.
+        self.assertIn(e.staged_facts.facts['time'].test_text, spoken)
+        t = StagedFactTracker(resolve_persona('p1_career_switcher', variant='v1'))
+        t.observe_candidate('When can you study?', turn=1, stage_id='discovery')
+        t.record_spoken(*t.next_disclosure('discovery', turn=1), turn=1)
+        t.observe_candidate('Do your kids affect your study time?', turn=2, stage_id='discovery')
+        proposal = t.next_disclosure('discovery', turn=2)
+        self.assertFalse(proposal and '-time' in proposal[0], proposal)
+        self.assertEqual(t.records['time']['first_probe_turn'], 1)
+
+    def test_bare_why_follows_the_cued_worry_not_the_decision_fact(self):
+        e = self.engine()
+        p = e.plan_turn('Please share your concern.', 360)
+        self.assertEqual(p.move_id, 'F2-PRIMARY')
+        e.record_spoken(p, p.scripted_text)
+        p = e.plan_turn('Why do you feel that way?', 370)
+        self.assertEqual(p.line_id, 'ST-FACT-time')
+        self.assertIsNone(e.staged_facts.records['decision']['first_probe_turn'])
+        # A motivation question is still the decision/motivation fact.
+        t = StagedFactTracker(resolve_persona('p1_career_switcher', variant='v1'))
+        t.observe_candidate('Why do you want to move into data science now?', turn=1, stage_id='discovery')
+        self.assertEqual(t.next_disclosure('discovery', turn=1)[0], 'ST-FACT-decision')
+
+    def test_spoken_background_is_plain_once_and_never_a_hidden_fact(self):
+        from r1_guard import guard_text
+        hidden = {'p1_career_switcher': 'consolidat', 'p2_recent_grad': 'final',
+                  'p3_data_analyst': 'passed over', 'p4_research_scholar': 'rejected'}
+        for persona in PERSONAS:
+            for variant in persona.variants:
+                e = self.engine(persona.id, variant.id)
+                p = e.plan_turn('Tell me about your work background.', 10)
+                self.assertEqual(p.line_id, 'ST-DOMAIN')
+                self.assertNotIn(';', p.scripted_text)
+                self.assertNotIn(e.persona.profile, p.scripted_text)
+                self.assertNotIn(hidden[persona.id], p.scripted_text.lower())
+                self.assertIn(variant.employer, p.scripted_text)
+                self.assertEqual(guard_text(p.scripted_text, p.guard_ctx).text, p.scripted_text)
+
+    def test_guard_never_duplicates_the_authored_line_it_blocks(self):
+        from dataclasses import replace as dc_replace
+        from r1_guard import guard_text
+        e = self.engine()
+        p = e.plan_turn('Tell me about your work background.', 10)
+        line = 'I quit my job. Call me on 9876543210 anytime.'
+        ctx = dc_replace(p.guard_ctx, stage_safe_text=line, staged_authorized_text=line)
+        out = guard_text(line, ctx).text
+        self.assertEqual(out.count('I quit my job.'), 1, out)
+        self.assertNotIn('9876543210', out)
+
+    def test_contracted_offers_count_as_tailored_actions(self):
+        t = StagedFactTracker(resolve_persona('p1_career_switcher', variant='v1'))
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        for text in ("We'll build a catch-up plan around your evenings.",
+                     "I'll set up a weekend catch-up plan around the kids.",
+                     "You\u2019ll get a catch-up plan for the evenings you miss."):
+            self.assertEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        for text in ("We'll see, the course is flexible for everyone.",
+                     "We won't build a catch-up plan around your evenings."):
+            self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
+
+
 if __name__ == '__main__':
     unittest.main()
