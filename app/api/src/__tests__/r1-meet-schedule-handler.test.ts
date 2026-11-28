@@ -6,9 +6,9 @@
  *  - every decision at both scopes, and every answer of the create and reschedule RPCs;
  *  - `p_attested_at` and `p_created_by` (the seam, the service user, none);
  *  - an undispatched move in the exact order Recall release -> replace -> reschedule -> create ->
- *    attach; a DELETE405 dispatch race holds without leaving; never a PATCH; a link-only change;
- *    the hold of a dispatched
- *    bot and the later revival; a move into the past touches nothing;
+ *    attach, never a PATCH; a DELETE 405 dispatch race holds without leave_call (M035 D-S06-14); a
+ *    link-only change; the hold of a dispatched bot and the later revival; a move into the past
+ *    touches nothing;
  *  - too far, initial and moved (failed -> revived blocked/slot_too_far, no URL in the re-run);
  *  - re-runs: only for the same reason, the ladder and its bounds, never past start - 15 min;
  *  - unschedule, cancel before and after dispatch, Recall down, the bound spent (owed release);

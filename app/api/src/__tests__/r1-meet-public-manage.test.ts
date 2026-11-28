@@ -9,10 +9,11 @@ import { r1PublicError, r1PublicRefusalCode } from '../lib/r1/meet/public/http.j
 import { R1_PUBLIC_MOVE_CODES, R1_PUBLIC_CANCEL_CODES, R1_PUBLIC_RECONSENT_CODES } from '../lib/r1/meet/public/store.js';
 import { mintR1MeetGridToken, r1MeetManageTokenDigest } from '../lib/r1/meet/public/tokens.js';
 import { runR1MeetCalendarSync } from '../lib/r1/meet/calendar-sync.js';
+import { ensureBot } from '../lib/r1/meet/bot-flow.js';
 import { r1MeetJobs, r1MeetJobMeta } from '../lib/r1/meet/jobs.js';
 import type { R1MeetFlowDeps } from '../lib/r1/meet/recall-actions.js';
 import { fixtureId } from './support/r1-meet-harness.js';
-import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
+import { createR1MeetPublicBookingWorld, type R1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 
 const READ = 'r1_meet_public_manage_read', MOVE = 'r1_meet_public_move_booking', CANCEL = 'r1_meet_public_cancel_booking';
 const CONSENT = 'r1_meet_public_reconsent', THROTTLE = 'r1_meet_public_throttle_hit', REPLACE = 'r1_meet_set_bot';
@@ -41,6 +42,25 @@ async function fixture(withBot = false) {
   return { w, b, deps, run, calls, off, recovery, consent, moveBody };
 }
 type Harness = Awaited<ReturnType<typeof fixture>>;
+function flowOf(w: R1MeetPublicBookingWorld): R1MeetFlowDeps {
+  return { store: w.runtime, recall: w.recall, enqueue: w.enqueue, now: w.now, log: w.log, ticketSource: w.source,
+    config: { dailyBotCap: 20, botNameOverride: null, armAtCreate: false, bridgePageUrl: 'https://world.example.invalid/candidate/r1/meet',
+      recallRealtimeWebhookUrl: 'https://world.example.invalid/api/webhooks/recall/realtime', recall: { googleLoginGroupId: null }, serviceUserId: w.staffId, multiHumanPolicy: 'observe' },
+    calendar: { store: w.calendar, google: () => ({ ...w.google, meetMode: 'calendar' }), ashby: () => w.ashby, publicConfig: () => w.publicConfig } };
+}
+/** The queued ensure_bot, run by the existing worker code: a new bot for the persisted (old) slot. */
+async function converge(h: Harness) {
+  h.recovery();
+  const before = new Set(h.w.recallFake.bots.keys());
+  await expect(ensureBot(flowOf(h.w), h.b.row.id, { deferCount: 0, deferredAt: null })).resolves.toMatchObject({ outcome: 'done' });
+  const fresh = [...h.w.recallFake.bots.keys()].filter((id) => !before.has(id));
+  expect(fresh).toHaveLength(1);
+  expect(h.b.row).toMatchObject({ status: 'bot_scheduled', recall_bot_id: fresh[0], start_at: h.b.input.startAt, meet_url: h.b.input.meetUrl });
+}
+/** Exactly one replace landed: one generation, no bot, back to pending, slot unchanged. */
+function replacedOnce(h: Harness, version: number) {
+  expect(h.b.row).toMatchObject({ status: 'pending', recall_bot_id: null, version: version + 1, key_attempt: 0, start_at: h.b.input.startAt });
+}
 function setStatus(h: Harness, status: string) {
   h.b.row.status = status;
   h.b.row.reason = ({ pending: 'eligible', blocked: 'bot_cap_reached', bot_scheduled: 'eligible', bot_joining: 'eligible',
@@ -247,6 +267,7 @@ describe('move CAS and recovery preserve the persisted booking', () => {
     });
     expect(await h.run('move')).toEqual(r1PublicError('move_not_allowed'));
     expect(h.calls(MOVE)).toEqual([]); h.recovery(); expect(h.b.row.start_at).toBe(h.b.input.startAt);
+    expect(h.calls(REPLACE)).toHaveLength(2); // the one scripted CAS (plus its fake-model record), never a second CAS
   });
   it.each(R1_PUBLIC_MOVE_CODES)('SQL %s after replace queues recovery for the persisted booking', async (code) => {
     const h = await fixture(true); h.w.scriptRpc(MOVE, ok({ status: 'refused', code }));
@@ -261,16 +282,24 @@ describe('move CAS and recovery preserve the persisted booking', () => {
       if (state.startsWith('malformed')) return ok({ status: 'unexpected', email: h.w.typed.email });
       throw new Error(h.w.typed.email);
     });
+    const version = h.b.row.version;
     const result = await h.run('move'); expect(result).toEqual(r1PublicError('temporarily_unavailable')); h.recovery();
     expect(h.calls(MOVE).length).toBeLessThanOrEqual(2); // scripted transport plus fake model recording
     expect(h.b.row.start_at).toBe(state === 'lost move after' || state === 'malformed move' ? '2030-01-01T06:30:00.000Z' : h.b.input.startAt);
+    if (state.includes('replace')) {
+      // Recovery re-read the row: only an unlanded replace is sent again, so ONE generation either way.
+      replacedOnce(h, version); await converge(h);
+    }
     safe(h, result);
   });
   it.each(['deadline after release', 'flag after release', 'deadline after replace', 'flag after replace'])('%s stops new work but still recovers', async (state) => {
-    const h = await fixture(true); const change = () => state.startsWith('deadline') ? h.w.advance(20000) : h.off();
+    const h = await fixture(true), version = h.b.row.version;
+    const change = () => state.startsWith('deadline') ? h.w.advance(20000) : h.off();
     if (state.endsWith('release')) h.w.scriptRecall('DELETE', async (_req, next) => { const result = await next(); change(); return result; });
     else h.w.scriptRpc(REPLACE, async (_args, next) => { const result = await next(); change(); return result; });
-    expect(await h.run('move')).toEqual(r1PublicError('temporarily_unavailable')); expect(h.calls(MOVE)).toEqual([]); h.recovery();
+    expect(await h.run('move')).toEqual(r1PublicError('temporarily_unavailable')); expect(h.calls(MOVE)).toEqual([]);
+    // A removed bot is never left on the row: the replace is sent in recovery when admission closed first.
+    expect(h.w.recallFake.bots.has(h.b.botId!)).toBe(false); replacedOnce(h, version); await converge(h);
   });
   it.each(['deadline', 'flag'])('%s closing during Recall GET forbids DELETE', async (state) => {
     const h = await fixture(true); h.w.scriptRecall('GET', async (_req, next) => {
@@ -280,19 +309,54 @@ describe('move CAS and recovery preserve the persisted booking', () => {
     expect(h.w.recallFake.calls.map((c) => c.method)).toEqual(['GET']); expect(h.calls(REPLACE)).toEqual([]); expect(h.calls(MOVE)).toEqual([]);
     expect(h.w.queue).toEqual([]); expect(h.w.recallFake.bots.has(h.b.botId!)).toBe(true);
   });
-  it('lost DELETE reply conservatively enqueues recovery and never starts replace or move', async () => {
-    const h = await fixture(true); h.w.scriptRecall('DELETE', async (_req, next) => { await next(); throw new Error(h.w.typed.email); });
-    expect(await h.run('move')).toEqual(r1PublicError('temporarily_unavailable')); h.recovery();
-    expect(h.calls(REPLACE)).toEqual([]); expect(h.calls(MOVE)).toEqual([]);
-    expect(h.w.recallFake.bots.has(h.b.botId!)).toBe(false);
+  it('lost DELETE reply that landed: one confirming GET proves removal, so replace in recovery, never a move', async () => {
+    const h = await fixture(true), version = h.b.row.version;
+    h.w.scriptRecall('DELETE', async (_req, next) => { await next(); throw new Error(h.w.typed.email); });
+    const result = await h.run('move'); expect(result).toEqual(r1PublicError('temporarily_unavailable'));
+    expect(h.w.recallFake.calls.map((c) => c.method)).toEqual(['GET', 'DELETE', 'GET']);
+    expect(h.calls(REPLACE)).toHaveLength(1); expect(h.calls(MOVE)).toEqual([]);
+    expect(h.w.recallFake.bots.has(h.b.botId!)).toBe(false); replacedOnce(h, version); await converge(h); safe(h, result);
   });
-  it.each(['not_allowed', 'in_past', 'round_not_live', 'version_exhausted', 'not_found', 'invalid_action', 'invalid_request', 'duplicate', 'bot_conflict', 'key_attempts_exhausted'])('replace %s is bounded to one refusal with recovery', async (status) => {
+  it('lost DELETE reply that did not land: the confirming GET finds the bot, so the booking is untouched', async () => {
+    const h = await fixture(true), before = structuredClone(h.b.row);
+    h.w.scriptRecall('DELETE', new Error(h.w.typed.email));
+    const result = await h.run('move'); expect(result).toEqual(r1PublicError('temporarily_unavailable'));
+    expect(h.w.recallFake.calls.map((c) => c.method)).toEqual(['GET', 'GET']); // the scripted DELETE never reached the fake
+    expect(h.calls(REPLACE)).toEqual([]); expect(h.calls(MOVE)).toEqual([]); expect(h.w.queue).toEqual([]);
+    expect(h.b.row).toEqual(before); expect(h.w.recallFake.bots.has(h.b.botId!)).toBe(true); safe(h, result);
+  });
+  it('lost DELETE reply and an unreadable confirming GET: no replace, no job, one closed uncertainty alert', async () => {
+    const h = await fixture(true), before = structuredClone(h.b.row);
+    h.w.scriptRecall('DELETE', async (_req, next) => { await next(); throw new Error(h.w.typed.email); });
+    h.w.scriptRecall('GET', (_req, next) => next(), new Error(h.w.onFile.email));
+    const result = await h.run('move'); expect(result).toEqual(r1PublicError('temporarily_unavailable'));
+    expect(h.calls(REPLACE)).toEqual([]); expect(h.calls(MOVE)).toEqual([]); expect(h.w.queue).toEqual([]); expect(h.b.row).toEqual(before);
+    expect(h.w.logs).toEqual([{ level: 'error', meta: { error_category: 'r1_meet_public_setup_error', error_type: 'manage_release_uncertain' } }]);
+    safe(h, result);
+  });
+  it.each([48, 49])('a held bot at generation %i keeps one replace and one reschedule of headroom', async (version) => {
+    const h = await fixture(true); h.b.row.version = version;
+    const result = await h.run('move');
+    if (version === 49) { expect(result).toEqual(r1PublicError('move_not_allowed')); noRelease(h); }
+    else { expect(result.status).toBe(200); expect(h.b.row.version).toBe(50); }
+  });
+  it('recovery DB failure after a removed bot answers closed503 with one setup_error line', async () => {
+    const h = await fixture(true);
+    h.w.scriptRpc(REPLACE, new Error(h.w.typed.email), new Error(h.w.typed.phone));
+    const result = await h.run('move'); expect(result).toEqual(r1PublicError('temporarily_unavailable'));
+    expect(h.w.queue).toEqual([]); expect(h.calls(MOVE)).toEqual([]);
+    expect(h.w.logs).toEqual([{ level: 'error', meta: { error_category: 'r1_meet_public_setup_error', error_type: 'manage_recovery_failed' } }]);
+    safe(h, result);
+  });
+  it.each(['not_allowed', 'in_past', 'round_not_live', 'version_exhausted', 'not_found', 'invalid_action', 'invalid_request', 'duplicate', 'bot_conflict', 'bot_in_use', 'key_attempts_exhausted'])('replace %s is bounded to one refusal with recovery', async (status) => {
     const h = await fixture(true);
     const data = status === 'not_found' || status === 'invalid_action' ? { status }
       : status === 'invalid_request' ? { status, field: 'now' }
       : { status, booking_id: h.b.row.id, version: h.b.row.version, key_attempt: h.b.row.key_attempt, booking_status: h.b.row.status };
     h.w.scriptRpc(REPLACE, ok(data));
-    expect(await h.run('move')).toEqual(r1PublicError(['not_allowed', 'version_exhausted', 'not_found'].includes(status) ? 'move_not_allowed' : 'temporarily_unavailable'));
+    // version_exhausted cannot answer a generation the headroom guard admitted: drift, not a refusal.
+    expect(await h.run('move')).toEqual(r1PublicError(['not_allowed', 'not_found'].includes(status) ? 'move_not_allowed' : 'temporarily_unavailable'));
+    // An answered replace is never sent again; ensure_bot converges from whatever the row now says.
     expect(h.calls(REPLACE)).toHaveLength(1); expect(h.calls(MOVE)).toEqual([]); h.recovery();
   });
   it.each(['deadline', 'flag'])('%s closing after SQL move commits preserves the winning slot and recovers by ID', async (state) => {
@@ -415,10 +479,7 @@ describe('book -> S05 invite -> manage move -> S05 update', () => {
     expect((await bookR1PublicInterview({ db: w.client as any, ashby: w.ashby, config: w.publicConfig, active: () => true,
       now: w.now, monotonicNow: w.monotonicNow, sleep: w.sleep, source: w.source, log: w.log,
       google: w.google, randomUuid: () => bookingId }, { body: w.bookBody(), startedAt: 0, ip: '192.0.2.87', userAgent: null })).status).toBe(201);
-    const flow: R1MeetFlowDeps = { store: w.runtime, recall: w.recall, enqueue: w.enqueue, now: w.now, log: w.log, ticketSource: w.source,
-      config: { dailyBotCap: 20, botNameOverride: null, armAtCreate: false, bridgePageUrl: 'https://world.example.invalid/candidate/r1/meet',
-        recallRealtimeWebhookUrl: 'https://world.example.invalid/api/webhooks/recall/realtime', recall: { googleLoginGroupId: null }, serviceUserId: w.staffId, multiHumanPolicy: 'observe' },
-      calendar: { store: w.calendar, google: () => ({ ...w.google, meetMode: 'calendar' }), ashby: () => w.ashby, publicConfig: () => w.publicConfig } };
+    const flow = flowOf(w);
     const meta = r1MeetJobMeta({ attempts: 1, maxAttempts: 10, createdAt: new Date(w.now()).toISOString() });
     const sends = () => w.googleFake.calls.filter((c) => c.method !== 'GET' && c.query.sendUpdates === 'all');
     await runR1MeetCalendarSync(flow, { kind: 'calendar_sync', op: 'invite', bookingId }, meta);

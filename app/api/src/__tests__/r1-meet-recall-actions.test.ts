@@ -4,8 +4,9 @@
  *
  * Pinned (D-S06-11, D-S06-12):
  *  - exactly ONE GET before any destructive call, and then only what the bot's state allows: an
- *    undispatched bot is DELETEd (405 means leave_call only in any mode), a dispatched one gets leave_call (or
- *    nothing in `undispatched_only` mode), an ended one gets nothing, and 404 at any step is `gone`;
+ *    undispatched bot is DELETEd (a 405 there is leave_call in `any` mode and `dispatched` in
+ *    `undispatched_only` mode, M035 D-S06-14), a dispatched one gets leave_call (or nothing in
+ *    `undispatched_only` mode), an ended one gets nothing, and 404 at any step is `gone`;
  *  - the two leave_call vendor codes: `cannot_command_completed_bot` is ended, `cannot_command_unstarted_bot`
  *    is retry;
  *  - a Recall failure becomes a bounded deferral (Retry-After clamped to 5..300 s), an alert and a 300 s

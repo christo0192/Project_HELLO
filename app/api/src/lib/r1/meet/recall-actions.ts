@@ -15,11 +15,12 @@
  *   ended       its history holds `call_ended`, `done` or `fatal`, or leave_call says
  *               `cannot_command_completed_bot`: there is nothing to stop and nothing billing;
  *   deleted     it was still `ready` (or had no status): unscheduled with DELETE;
- *   left        it had been sent to its call: leave_call. A DELETE that Recall refuses with 405
- *               (`bot_already_dispatched`: Recall dispatches a scheduled bot about 10 minutes before
- *               its join time) also ends in leave_call;
- *   dispatched  mode `undispatched_only` and the bot is already on its way: nothing was sent (a move
- *               of the slot holds; the booking's next Recall event settles it);
+ *   left        it had been sent to its call: leave_call. In mode `any`, a DELETE that Recall refuses
+ *               with 405 (`bot_already_dispatched`: Recall dispatches a scheduled bot about 10 minutes
+ *               before its join time, so it can happen after our GET) also ends in leave_call;
+ *   dispatched  mode `undispatched_only` and the bot is already on its way, whether the GET said so or
+ *               the DELETE answered 405: nothing more is sent (a move of the slot holds; the booking's
+ *               next Recall event settles it). That mode never interrupts a call (M035 D-S06-14);
  *   retry       leave_call says `cannot_command_unstarted_bot`: it is between dispatch and the call,
  *               so the caller waits `R1_MEET_RELEASE_RETRY_SECONDS` and asks again.
  * Any other Recall failure is thrown as the client's `RecallError` for `r1MeetRecallFailure`.

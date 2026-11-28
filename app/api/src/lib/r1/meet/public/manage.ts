@@ -1,11 +1,19 @@
-/** Digest-only public commands. SQL owns all mutations; S05 owns every calendar send. */
+/**
+ * Digest-only public commands (unmounted). SQL owns every booking, consent and outbox write; S05
+ * owns every calendar send. Move is the only command that touches Recall, and only through the
+ * release port (one GET, then DELETE of an undispatched bot): it never creates a bot, never leaves a
+ * call and never builds the runtime lane. A bot Recall has removed is always followed by the
+ * replace CAS, even after the request budget or the public flag closed, so the booking can never
+ * keep naming a deleted bot; the existing ensure_bot job then converges from the persisted row.
+ */
 import type { z } from 'zod';
+import { isRecallError } from '../../../../integrations/recall/errors.js';
 import { minimizeIp } from '../../../audit.js';
 import type { supabase } from '../../../supabase.js';
 import type { R1MeetPublicConfig } from '../config.js';
-import { r1MeetJobs, type R1MeetJobSpec } from '../jobs.js';
-import { releaseRecallBot, type R1MeetLog, type R1MeetReleasePort } from '../recall-actions.js';
-import { createR1MeetStore } from '../runtime-store.js';
+import { R1_MEET_MAX_VERSION, r1MeetJobs, type R1MeetJobSpec } from '../jobs.js';
+import { r1MeetBotEnded, releaseRecallBot, type R1MeetLog, type R1MeetReleasePort } from '../recall-actions.js';
+import { createR1MeetStore, type R1MeetBooking } from '../runtime-store.js';
 import { loadR1PublicUsableTemplate } from './consent-template.js';
 import { r1PublicCancelled, r1PublicConsented, r1PublicError, r1PublicManaged, r1PublicMoved,
   r1PublicRefusalCode, r1PublicRefuse, type R1PublicHttpAnswer, type R1PublicTiming } from './http.js';
@@ -18,6 +26,8 @@ import { createR1MeetPublicStore, type R1MeetPublicStore, type R1PublicManageAns
 import { r1MeetManageTokenDigest, r1MeetPublicKeysConfigured, r1MeetThrottleDigest, verifyR1MeetGridToken } from './tokens.js';
 
 export const R1_PUBLIC_MANAGE_BUDGET_MS = 20000;
+/** Separate bounded allowance for repairing a booking whose bot Recall removed (or may have). */
+export const R1_PUBLIC_MANAGE_RECOVERY_MS = 5000;
 export interface R1PublicManageDeps extends Omit<R1PublicTiming, 'startedAt'> {
   readonly db: typeof supabase;
   readonly config: Extract<R1MeetPublicConfig, { status: 'on' }>;
@@ -112,6 +122,60 @@ function withoutOwnSlot(input: R1PublicSlotGridInput, row: Managed): R1PublicSlo
   return { ...input, intervals, dayCounts };
 }
 
+/** What Recall did with the held bot: untouched, possibly removed (a lost DELETE reply) or removed. */
+type HeldRelease = 'kept' | 'unknown' | 'removed';
+/** The replace CAS: never sent, answered (ok or a closed refusal), or its effect unknown. */
+type HeldReplace = 'none' | 'answered' | 'unknown';
+interface HeldBot { readonly booking: R1MeetBooking; readonly botId: string; release: HeldRelease; replace: HeldReplace }
+
+function sameBooking(booking: R1MeetBooking | null, row: Managed): booking is R1MeetBooking {
+  return booking !== null && booking.id === row.booking_id && booking.source === 'public_page'
+    && booking.status === row.booking_status && ['pending', 'blocked', 'bot_scheduled'].includes(booking.status)
+    && booking.version === row.version && booking.startAt === row.start_at && booking.endAt === row.end_at;
+}
+
+/**
+ * No move committed after Recall was asked to remove the held bot. In its own bounded allowance
+ * (it ignores a closed flag or request budget: this repairs persisted work), and IDs only:
+ *  - a lost DELETE reply gets ONE confirming GET: gone or ended means removed; a bot Recall still
+ *    has keeps its booking unchanged (nothing to repair); an unreadable answer stays uncertain and
+ *    alerts (the candidate's retry with the same token re-reads the bot);
+ *  - removed with the replace never answered (not sent, thrown, malformed): re-read the booking and,
+ *    only while it still names the removed bot at the same generation, send the single replace CAS;
+ *  - then enqueue the existing ensure_bot job, which creates the next bot from the persisted row.
+ * A recovery failure throws, so the caller answers 503 with a closed setup_error line.
+ */
+async function recoverHeldBot(deps: R1PublicManageDeps, recall: R1MeetReleasePort, held: HeldBot): Promise<void> {
+  let recovery: ReturnType<typeof bindR1PublicDbDeadline> | undefined;
+  let step = 'manage_recovery_failed';
+  try {
+    if (held.replace !== 'answered') {
+      recovery = bindR1PublicDbDeadline(deps.db, { monotonicNow: deps.monotonicNow,
+        deadlineAt: deps.monotonicNow() + R1_PUBLIC_MANAGE_RECOVERY_MS });
+      if (held.release === 'unknown') {
+        let removed: boolean;
+        try { removed = r1MeetBotEnded(await recall.getBot(held.botId)); }
+        catch (error) {
+          if (!isRecallError(error) || error.category !== 'not_found') { alert(deps, 'manage_release_uncertain'); return; }
+          removed = true;
+        }
+        if (!removed) return;
+      }
+      const runtime = createR1MeetStore(recovery.db), current = await runtime.getBooking(held.booking.id);
+      if (current !== null && current.status === 'bot_scheduled' && current.recallBotId === held.botId
+        && current.version === held.booking.version && current.keyAttempt === held.booking.keyAttempt) {
+        await runtime.setBot({ bookingId: held.booking.id, action: 'replace', expectedVersion: held.booking.version,
+          expectedKeyAttempt: held.booking.keyAttempt, nowIso: new Date(deps.now()).toISOString() });
+      }
+    }
+    step = 'manage_recovery_enqueue';
+    await deps.enqueue(r1MeetJobs.ensureBot(held.booking.id));
+  } catch {
+    alert(deps, step);
+    throw new Error('r1_public_recovery_unavailable');
+  } finally { recovery?.dispose(); }
+}
+
 export function moveR1PublicBooking(deps: R1PublicManageDeps, request: R1PublicManageRequest): Promise<R1PublicHttpAnswer> {
   return command(deps, request, r1PublicMoveSchema, async (c, body) => {
     const gridToken = verifyR1MeetGridToken(body.grid_token, deps.now(), deps.source);
@@ -124,39 +188,43 @@ export function moveR1PublicBooking(deps: R1PublicManageDeps, request: R1PublicM
     const grid = buildR1PublicSlotGrid(withoutOwnSlot(input, row));
     const slot = findR1PublicSlot(grid, body.slot_start);
     if (!slot?.available) return r1PublicError('slot_unavailable');
-    let version = row.version, recoveryOwed = false;
+    let version = row.version, held: HeldBot | undefined, moved = false;
+    const recall = deps.recall;
     try {
       if (row.has_bot) {
         c.check();
         const runtime = createR1MeetStore(c.db), booking = await runtime.getBooking(row.booking_id);
-        if (!booking || booking.source !== 'public_page' || booking.status !== row.booking_status
-          || !['pending', 'blocked', 'bot_scheduled'].includes(booking.status) || booking.version !== row.version
-          || booking.startAt !== row.start_at || booking.endAt !== row.end_at || !booking.recallBotId) return r1PublicError('move_not_allowed');
-        if (!deps.recall) return r1PublicError('temporarily_unavailable');
+        if (!sameBooking(booking, row) || booking.recallBotId === null) return r1PublicError('move_not_allowed');
+        // Replace and the reschedule each take one generation: never remove a bot that cannot be replaced.
+        if (booking.version > R1_MEET_MAX_VERSION - 2) return r1PublicError('move_not_allowed');
+        if (!recall) return r1PublicError('temporarily_unavailable');
+        const state: HeldBot = { booking, botId: booking.recallBotId, release: 'kept', replace: 'none' };
+        held = state;
         c.check();
         const released = await releaseRecallBot({
-          async getBot(id) { c.check(); const bot = await deps.recall!.getBot(id); c.check(); return bot; },
+          async getBot(id) { c.check(); const bot = await recall.getBot(id); c.check(); return bot; },
           async deleteScheduledBot(id) {
             c.check();
-            // A transport-lost DELETE may already have removed the bot. Recovery is safe for the
-            // current persisted booking even if the delete did not land; never assume rollback.
-            recoveryOwed = true;
-            return deps.recall!.deleteScheduledBot(id);
+            // From here a thrown reply may hide a removal: recovery confirms it with one GET.
+            state.release = 'unknown';
+            await recall.deleteScheduledBot(id);
           },
           async leaveCall() { throw new Error('r1_public_release_dispatched'); },
-        }, booking.recallBotId, 'undispatched_only');
-        if (released === 'dispatched') { recoveryOwed = false; return r1PublicError('move_not_allowed'); }
-        if (released === 'retry') return r1PublicError('temporarily_unavailable');
-        // From here a lost reply, CAS refusal, flag change or deadline must still recover the bot.
-        recoveryOwed = true;
+        }, state.botId, 'undispatched_only');
+        // GET said dispatched, or the DELETE answered 405: the bot is on its way, nothing was removed.
+        if (released === 'dispatched') { state.release = 'kept'; return r1PublicError('move_not_allowed'); }
+        if (released !== 'gone' && released !== 'ended' && released !== 'deleted') throw new Error('r1_public_release_unexpected');
+        state.release = 'removed';
+        // From here the booking must not keep naming the removed bot: an unsent or unanswered replace is recovered.
+        state.replace = 'unknown';
         c.check();
         const replaced = await runtime.setBot({ bookingId: booking.id, action: 'replace', expectedVersion: booking.version,
           expectedKeyAttempt: booking.keyAttempt, nowIso: c.nowIso() });
+        state.replace = 'answered';
         if (replaced.status !== 'ok') {
-          if (!['not_found', 'not_allowed', 'version_conflict', 'version_exhausted'].includes(replaced.status)) {
-            alert(deps, 'manage_replace_invalid'); return r1PublicError('temporarily_unavailable');
-          }
-          return r1PublicError('move_not_allowed');
+          // Contention is ONE refusal (no second CAS or move); ensure_bot converges from the current row.
+          if (['not_found', 'not_allowed', 'version_conflict'].includes(replaced.status)) return r1PublicError('move_not_allowed');
+          alert(deps, 'manage_replace_invalid'); return r1PublicError('temporarily_unavailable');
         }
         if (replaced.bookingId !== booking.id || replaced.version !== booking.version + 1
           || replaced.keyAttempt !== 0 || replaced.bookingStatus !== 'pending') throw new Error('r1_public_replace_inconsistent');
@@ -169,14 +237,11 @@ export function moveR1PublicBooking(deps: R1PublicManageDeps, request: R1PublicM
         expiryGraceSec: R1_PUBLIC_EXPIRY_GRACE_SEC, nowIso: c.nowIso() });
       if (result.status !== 'moved') return await c.map('move', result);
       if (result.booking_id !== row.booking_id || result.start_at !== slot.startAt || result.end_at !== slot.endAt) throw new Error('r1_public_move_inconsistent');
-      recoveryOwed = false; // SQL alone queued ensure_bot and calendar_sync for the winning slot.
+      // SQL alone queued ensure_bot and calendar_sync for the winning slot; the Meet URL is unchanged.
+      moved = true;
       return r1PublicMoved(result);
     } finally {
-      if (recoveryOwed) {
-        // Existing persisted work must recover even after the public flag/deadline closes admission.
-        try { await deps.enqueue(r1MeetJobs.ensureBot(row.booking_id)); }
-        catch { alert(deps, 'manage_recovery_enqueue'); throw new Error('r1_public_recovery_unavailable'); }
-      }
+      if (recall && held && !moved && held.release !== 'kept') await recoverHeldBot(deps, recall, held);
     }
   });
 }
