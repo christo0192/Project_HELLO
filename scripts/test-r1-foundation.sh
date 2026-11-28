@@ -122,4 +122,11 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/r1_incomplete_attempts_assert.sql"
 
-log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, and 0126 incomplete attempts'
+# 0147 (M037 S08): the staged usage bound, the hold read from r1_settings and the paused, idempotent
+# 65 -> 85 activation and its rollback. One rolled-back transaction, so hold 65 is what every later
+# suite sees; the racing callers run in scripts/test-r1-concurrency.sh.
+log 'Running R1 0147 staged capacity assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_staged_capacity_assert.sql"
+
+log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, and 0147 staged capacity'

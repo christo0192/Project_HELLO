@@ -927,6 +927,42 @@ describe('R1 internal worker routes', () => {
       }
     });
 
+    it.each([
+      [2190, 2190],
+      [2460, 2460],
+      [2490, 2490],
+      [2491, 2490],
+      [3600, 2490],
+    ])('S08 staged: with R1_STAGED_ROLEPLAY_ENABLED the bound is 2490 s (0147), seconds=%s records %s', async (seconds, expected) => {
+      process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+      rpc.mockClear();
+      const { app } = internalApp(readyTables());
+      const response = await usage(app, { participant_kind: 'agent', event: 'disconnect', seconds, event_key: `staged-${seconds}` });
+      expect(response.status).toBe(201);
+      expect(recorded()).toMatchObject({ p_seconds: expected });
+    });
+
+    it('S08 legacy: the flag off (unset, false or any other value) keeps the 2190 s clamp exactly', async () => {
+      for (const value of [undefined, 'false', '1', 'TRUE']) {
+        if (value === undefined) delete process.env.R1_STAGED_ROLEPLAY_ENABLED;
+        else process.env.R1_STAGED_ROLEPLAY_ENABLED = value;
+        rpc.mockClear();
+        const { app } = internalApp(readyTables());
+        expect((await usage(app, { participant_kind: 'candidate', event: 'disconnect', seconds: 2490, event_key: `legacy-${value}` })).status).toBe(201);
+        expect(recorded()!.p_seconds, String(value)).toBe(2190);
+      }
+      delete process.env.R1_STAGED_ROLEPLAY_ENABLED;
+    });
+
+    it('S08: the staged flag never stretches the 15 s preflight bound', async () => {
+      process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+      rpc.mockClear();
+      const { app } = internalApp(readyTables());
+      const response = await usage(app, { participant_kind: 'preflight', event: 'connect', seconds: 16, event_key: 'staged-pf' });
+      expect(response.status).toBe(400);
+      expect(recorded()).toBeUndefined();
+    });
+
     it('still refuses what is not a usable number, an unknown kind, a bad key, a stale clock, and a long preflight', async () => {
       const { app } = internalApp(readyTables());
       const base = { participant_kind: 'candidate', event: 'disconnect', seconds: 12, event_key: 'ok-key' };
