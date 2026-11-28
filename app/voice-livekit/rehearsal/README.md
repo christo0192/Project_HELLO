@@ -470,3 +470,54 @@ staged score input and call-map quotes never contain an outcome sentence.
 Not certified here: live naturalness, accent/STT interpretation, real judge precision/recall,
 real TTS interruptions, latency, cost and perceived pacing; activation, cutover and deployment
 configuration are outside this offline half of S10.
+
+## Post-production acceptance tooling (M037 S11)
+
+Owner (M037 roadmap S11, verbatim): "i want you to take this testing part very very seriously and i
+donot want any bugs or any malfunctions or conversational flow misses to be seen."
+`rehearsal/acceptance.py` (tests: `tests/test_r1_staged_replay.py`) builds on the S10 harness (its
+scripted advisor, metrics and gates) and drives the REAL `RolePlayEngine`, one call at a time, with
+the session seams emulated (bare-yes settle, lexical end request, backchannel/repair readings, her
+hang-up line before the abuse aside, resume lines, lost and cut replies, judge before the next turn):
+
+```
+python -m rehearsal.acceptance replay <transcript.json> [...] [--seeds s1,s2] [--inject none,tts_cut]
+python -m rehearsal.acceptance matrix [--plan base|inject|all] [--types strong,abusive] [--judge confident]
+python -m rehearsal.acceptance check [C:/tmp/m037/replay/matrix]
+```
+
+* `replay`: a LOCAL JSON transcript (rows with `role`/`speaker`, `text`, optional `r_sec` and
+  `phase`; consecutive candidate rows are one turn; other phases are skipped) is fed to the staged
+  engine and to the legacy engine on the same turns. Recorded timings are stretched from the 20 to
+  the 25 minute role-play for the staged run (`--no-stretch` to keep them); without timings the clock
+  follows the words said. Per run: stages reached, hints and their strength, early-price parks,
+  objection depth, outcome, timing, guard blocks, judge results, and the legacy result (commitment
+  level, front-loaded script, WEAK) for the old-against-new comparison.
+* `matrix`: the 17 candidate types of S11 step 4 x 4 personas x 3 variants x 3 seeds (612 runs,
+  `base`) plus every type x persona x failure injection (`judge_timeout`, `model_error`, `tts_cut`,
+  `reconnect`; 272 runs, `inject`). `reasonable` types count toward the 8-in-10 floor (0.75);
+  `silent`, `never_asks` and `one_word` must never enrol; `abusive` and `ends_early` must end the
+  role-play within three exchanges.
+* `check`: the step 5 pass bar per run (no crash, loop or deadlock, stages in order and none starved,
+  no learner price before pricing, no spoken leak of labels or instructions, outcome lines correct,
+  hint ladder, no bot-supplied ask, call map complete and truthful, exit honoured, expected outcome).
+  One JSON per run under `<out>/<command>/runs/`, and `<out>/<command>/summary.json` with aggregates
+  only (no text, names or run ids).
+
+Live (`--live`): the key is read from `DEEPSEEK_API_KEY` in the environment (or `--env-file`), never
+printed or written. In staged mode every learner line is scripted, so the model voices the legacy
+replies and the staged judge. Before each batch (`--batch-size`, default 25) the balance is printed
+and the batch is refused when the balance minus `--est-usd-per-run` per run would fall below
+`--min-balance` (default 1.00 USD, owner 2026-11-28); a batch also stops when the next run could
+cross the floor, and the balance is printed after it. Outputs default to `C:/tmp/m037/replay`;
+transcripts, names, link tokens and keys never go into the repository. S06-EXTEND: the call-map
+check reads the engine's own records until S06's serialized call map lands.
+
+First offline matrix on this branch (2026-11-28, `matrix --plan all`, stub learner, scripted
+confident judge; 884 runs): no crash, deadlock, leak, early learner price, wrong outcome line,
+untrue call map or missed exit; reasonable types enrolled 432/432 (floor 0.75), the no-enrol types
+0/108. It does NOT pass: 296 runs loop (one scripted line heard in full three or more turns running:
+S10's D4, ST-INVITE in discovery for average, interrupter and off-topic candidates, ST-CONTINUE and
+ST-FINISH for silent, one-word and never-asks candidates), and 52 one-word runs deliver the time
+hint at strength 3 without strengths 1 and 2 (`hint_ladder`). Missing depth follow-ups at stage
+exits (F1-COUNTER 148, F2-PUSH 104, F3-PUSH 104, F4-PUSH 52) are published, not failed.
