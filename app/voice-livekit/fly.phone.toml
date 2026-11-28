@@ -64,6 +64,12 @@ kill_timeout = 300
   dockerfile = "Dockerfile"
 
 [env]
+  # M036 stays dark until the complete bundle qualifies; children need master ON.
+  PHONE_M036_BUNDLE = "off"
+  PHONE_SAARAS_V4 = "off"
+  PHONE_BULBUL_V4 = "off"
+  PHONE_BULBUL_V4_VOICE = "simran_en_conversation"
+  PHONE_STT_FINAL_METRICS = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

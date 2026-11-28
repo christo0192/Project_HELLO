@@ -12,10 +12,13 @@ import importlib.util
 import io
 import json
 import logging
+import math
 import os
 import re
+import struct
 import sys
 import tempfile
+import types
 import unittest
 import wave
 from pathlib import Path
@@ -51,6 +54,17 @@ def fold_speech():
     import r1_session
 
     return r1_session.fold_speech
+
+
+def write_wav_with_junk(path: Path, *, oversized: bool) -> Path:
+    """Synthetic unknown RIFF chunk, optionally claiming bytes outside its container."""
+    original = write_wav(path, seconds=0.01).read_bytes()
+    payload = b"private-payload"
+    chunk = (b"JUNK" + struct.pack("<I", 0x7fffffff if oversized else len(payload))
+             + payload + b"\0" * (len(payload) % 2))
+    body = original[8:12] + chunk + original[12:]
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    return path
 
 
 class TestAudio(unittest.TestCase):
@@ -105,6 +119,13 @@ class TestAudio(unittest.TestCase):
         chunks = list(ab.frames(b"\x00\x00" * 1600, 16000, frame_ms=100))
         self.assertEqual(len(chunks[0]), 3200)
         self.assertEqual(len(chunks), 5 + 1 + 25)
+
+    def test_unknown_riff_chunk_is_skipped_but_oversized_chunk_is_usage_error(self):
+        valid = write_wav_with_junk(self.dir / "valid-junk.wav", oversized=False)
+        self.assertEqual(ab.read_wav(valid), ((1000).to_bytes(2, "little") * 160, 16000))
+        invalid = write_wav_with_junk(self.dir / "invalid-junk.wav", oversized=True)
+        with self.assertRaisesRegex(ab.UsageError, r"not a readable WAV \(RuntimeError\)"):
+            ab.read_wav(invalid)
 
 
 class TestScoring(unittest.TestCase):
@@ -308,6 +329,15 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(code, 0)  # one model: 5 s fits
         self.assertEqual(len(transport.calls), 1)
 
+    def test_ordinary_stream_budget_includes_last_frame_padding(self):
+        write_wav(self.clip, rate=16000, seconds=1 / 16000)
+        for limit, expected in ((6, ab.EXIT_USAGE), (6.02, ab.EXIT_OK)):
+            with self.subTest(limit=limit):
+                transport = FakeTransport(self.answers)
+                code, _, error = self.run_tool("--max-audio-seconds", str(limit), transport=transport)
+                self.assertEqual(code, expected, error)
+                self.assertEqual(len(transport.calls), 0 if expected == ab.EXIT_USAGE else 2)
+
     def test_a_missing_key_or_bad_input_exits_2(self) -> None:
         os.environ.pop("SARVAM_API_KEY")
         transport = FakeTransport(self.answers)
@@ -393,6 +423,254 @@ class TestModuleSurface(unittest.TestCase):
         source = TOOL.read_text(encoding="utf-8")
         names = set(re.findall(r"os\.(?:getenv|environ\.get)\(\s*[\"']([A-Z0-9_]+)", source))
         self.assertEqual(names, {"SARVAM_API_KEY"})
+
+
+class TestPhoneRehearsal(unittest.TestCase):
+    """Synthetic laboratory input; these are software tests, not accuracy evidence."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"SARVAM_API_KEY": KEY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.clip = write_wav(self.directory / "private-name.wav", seconds=0.01)
+        self.clip.with_suffix(".txt").write_text("thirty days", encoding="utf-8")
+
+    def run_phone(self, *args, transports=None):
+        output, error = io.StringIO(), io.StringIO()
+        code = ab.main([str(self.clip), "--phone", *args], transports=transports,
+                       stdout=output, stderr=error)
+        return code, output.getvalue(), error.getvalue()
+
+    def test_sequential_distinct_arms_budget_and_private_numbers_only_report(self):
+        import asyncio
+        active = 0
+        calls = []
+
+        async def transport(arm, pcm, rate, *, language, key):
+            nonlocal active
+            self.assertEqual(active, 0)
+            active += 1
+            calls.append(arm)
+            logging.getLogger("sarvam-lab").error("private-name thirty days wss://secret/?key=%s", key)
+            await asyncio.sleep(0)
+            active -= 1
+            return {"finals": ["thirty", "days"], "events": ["FINAL", "FINAL"],
+                    "final_latency_s": 0.4, "url": "wss://private/full-url"}
+
+        report = self.directory / "phone.json"
+        before = logging.root.manager.disable
+        code, output, error = self.run_phone("--json", str(report),
+                                             transports={"phone-stream": transport})
+        self.assertEqual(code, 0, error)
+        self.assertEqual(logging.root.manager.disable, before)
+        self.assertEqual(calls, list(ab.PHONE_ARMS))
+        self.assertIn("x 3 model(s) = 9.0 s", output)
+        document = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(document["models"], list(ab.PHONE_ARMS))
+        self.assertEqual(document["clips"][0]["name"], "clip-0001")
+        for arm in ab.PHONE_ARMS:
+            row = document["summary"][arm]
+            self.assertEqual(row["p90_final_latency_s"], 0.4)
+            self.assertEqual(row["extra_finals_per_clip"], 1)
+            self.assertEqual(row["empty_finals"], 0)
+        combined = output + error + report.read_text(encoding="utf-8")
+        for private in ("private-name", "thirty", "days", KEY, "wss://", "transcript", '"finals"'):
+            self.assertNotIn(private, combined)
+
+    def test_invalid_modes_and_missing_injection_fail_before_provider(self):
+        with mock.patch.object(ab, "phone_stream_transport", side_effect=AssertionError("network")):
+            for args in (("--transport", "rest"), ("--transport", "realtime"),
+                         ("--models", "saaras:v3"), ("--max-audio-seconds", "8"),
+                         ("--max-audio-seconds", "nan"), ("--max-audio-seconds", "inf"), ()):
+                with self.subTest(args=args):
+                    code, _, _ = self.run_phone(*args, transports={})
+                    self.assertEqual(code, ab.EXIT_USAGE)
+
+    def test_budget_matches_framed_samples_at_and_around_boundary(self):
+        for rate, samples in ((16000, 1), (16000, 160), (16000, 161), (22050, 1)):
+            write_wav(self.clip, rate=rate, seconds=samples / rate)
+            pcm, _ = ab.read_wav(self.clip)
+            framed_bytes = sum(len(chunk) for chunk in ab.frames(pcm, rate))
+            total = framed_bytes * len(ab.PHONE_ARMS) / (2 * rate)
+            limits = [(math.nextafter(total, 0), ab.EXIT_USAGE),
+                      (total, ab.EXIT_OK), (math.nextafter(total, math.inf), ab.EXIT_OK)]
+            if rate == 16000 and samples == 1:
+                self.assertEqual(total, 9.03)
+                limits.insert(0, (9, ab.EXIT_USAGE))
+            for limit, expected in limits:
+                with self.subTest(rate=rate, samples=samples, limit=limit):
+                    calls = []
+
+                    async def transport(arm, audio, audio_rate, **kwargs):
+                        calls.append((arm, sum(len(chunk) for chunk in ab.frames(audio, audio_rate))))
+                        return {"finals": ["yes"], "final_latency_s": 0.1}
+
+                    code, _, error = self.run_phone("--max-audio-seconds", str(limit),
+                                                    transports={"phone-stream": transport})
+                    self.assertEqual(code, expected, error)
+                    if expected == ab.EXIT_USAGE:
+                        self.assertEqual(calls, [])
+                        self.assertIn("over the audio budget", error)
+                    else:
+                        self.assertEqual(calls, [(arm, framed_bytes) for arm in ab.PHONE_ARMS])
+                        self.assertLessEqual(sum(size for _, size in calls) / (2 * rate), limit)
+
+    def test_oversized_riff_chunk_returns_sanitized_input_error_before_provider(self):
+        write_wav_with_junk(self.clip, oversized=True)
+        transport = FakeTransport(lambda *_: {"finals": ["yes"]})
+        report = self.directory / "phone.json"
+        code, output, error = self.run_phone("--json", str(report),
+                                            transports={"phone-stream": transport})
+        self.assertEqual(code, ab.EXIT_USAGE)
+        self.assertEqual(transport.calls, [])
+        self.assertFalse(report.exists())
+        self.assertEqual(output, "")
+        self.assertEqual(error, "error: invalid phone laboratory input\n")
+        for private in (str(self.directory), self.clip.name, "private-payload", KEY, "RuntimeError"):
+            self.assertNotIn(private, output + error)
+
+    def test_phone_input_and_output_failures_do_not_disclose_paths_or_payloads(self):
+        transport = FakeTransport(lambda *_: {"finals": ["yes"], "final_latency_s": 0.1})
+        cases = ["wav", "sidecar", "credential", "report"]
+        for kind in cases:
+            with self.subTest(kind=kind), mock.patch.dict(os.environ, {"SARVAM_API_KEY": KEY}):
+                write_wav(self.clip, seconds=0.01)
+                self.clip.with_suffix(".txt").write_text("yes", encoding="utf-8")
+                extra = []
+                if kind == "wav":
+                    self.clip.write_bytes(b"private-payload")
+                elif kind == "sidecar":
+                    self.clip.with_suffix(".txt").write_bytes(b"\xffprivate-payload")
+                elif kind == "credential":
+                    os.environ.pop("SARVAM_API_KEY")
+                    credentials = self.directory / "private-credentials.env"
+                    credentials.write_bytes(b"\xffprivate-payload")
+                    extra = ["--env-file", str(credentials)]
+                else:
+                    extra = ["--json", str(self.directory / "private-missing" / "report.json")]
+                code, output, error = self.run_phone(*extra, transports={"phone-stream": transport})
+                self.assertEqual(code, ab.EXIT_USAGE)
+                for private in ("private-name", "private-payload", "private-credentials", "private-missing", KEY):
+                    self.assertNotIn(private, output + error)
+
+    def test_empty_finals_and_errors_are_sanitized_and_no_final_is_distinct(self):
+        def answers(arm, call):
+            if arm == "v4-phone-params":
+                return RuntimeError("private-name thirty days wss://private key=" + KEY)
+            return {"finals": ["", "  "], "events": ["FINAL", "FINAL"],
+                    "final_latency_s": None}
+
+        report = self.directory / "failed.json"
+        code, output, error = self.run_phone("--json", str(report),
+            transports={"phone-stream": FakeTransport(answers)})
+        self.assertEqual(code, ab.EXIT_ALL_FAILED)
+        self.assertIn("status=no_finals", output)
+        self.assertIn("status=error", output)
+        doc = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(doc["summary"]["v3"]["empty_finals"], 2)
+        self.assertEqual(doc["summary"]["v3"]["no_finals"], 1)
+        self.assertIsNone(doc["summary"]["v3"]["p90_final_latency_s"])
+        combined = output + error + report.read_text(encoding="utf-8")
+        for private in ("private-name", "thirty", "days", KEY, "wss://"):
+            self.assertNotIn(private, combined)
+
+    def test_wrapper_maps_each_arm_to_model_without_touching_worker_flags(self):
+        import asyncio
+        with mock.patch.object(ab, "stream_transport", new_callable=mock.AsyncMock) as stream:
+            for arm in ab.PHONE_ARMS:
+                asyncio.run(ab.phone_stream_transport(arm, b"\0\0", 16000,
+                                                      language="hi-IN", key=KEY))
+                stream.assert_awaited_with(
+                    "saaras:v3" if arm == "v3" else "saaras:v4", b"\0\0", 16000,
+                    language="hi-IN", key=KEY, phone_arm=arm)
+            with self.assertRaises(ab.UsageError):
+                asyncio.run(ab.phone_stream_transport("other", b"", 16000,
+                                                      language="en-IN", key=KEY))
+
+    def test_nearest_rank_p90_does_not_hide_slow_tail(self):
+        clips = [{"results": {"v3": {"finals": ["yes"], "final_latency_s": i / 10}}}
+                 for i in range(1, 11)]
+        summary = {"v3": {}}
+        ab.phone_summary(clips, summary)
+        self.assertEqual(summary["v3"]["p90_final_latency_s"], 0.9)
+
+
+class TestPhoneStreamLifetime(unittest.IsolatedAsyncioTestCase):
+    async def run_stream(self, arm, *, stream_raises=False, read_raises=False):
+        import asyncio
+        import phone_stt
+        stream = mock.MagicMock()
+        stream.aclose = mock.AsyncMock()
+
+        async def receive():
+            if read_raises:
+                raise RuntimeError("synthetic stream failure")
+            yield types.SimpleNamespace(type="FINAL", alternatives=[types.SimpleNamespace(text="yes")])
+
+        stream.__aiter__.side_effect = receive
+        provider = types.SimpleNamespace(
+            _opts=types.SimpleNamespace(streaming_url="wss://synthetic/ws"),
+            aclose=mock.AsyncMock(), phone_stt_release_blocked=False,
+            phone_websocket_url=lambda: "wss://synthetic/ws?mode=transcribe&negative_speech_threshold=0.55"
+                                        "&negative_frames_count=22&negative_frames_window=28")
+        provider.stream = mock.Mock(side_effect=RuntimeError("construction") if stream_raises else None,
+                                    return_value=stream)
+        constructor = mock.Mock(return_value=provider)
+        rtc = types.SimpleNamespace(AudioFrame=mock.Mock())
+        events = types.SimpleNamespace(SpeechEventType=types.SimpleNamespace(
+            FINAL_TRANSCRIPT="FINAL", START_OF_SPEECH="START", END_OF_SPEECH="END", INTERIM_TRANSCRIPT="INTERIM"))
+        sarvam = types.SimpleNamespace(STT=constructor)
+        package = types.SimpleNamespace(sarvam=sarvam)
+        url = types.SimpleNamespace(_build_websocket_url=lambda *_: provider.phone_websocket_url())
+        modules = {"livekit": types.SimpleNamespace(rtc=rtc),
+                   "livekit.agents": types.SimpleNamespace(stt=events),
+                   "livekit.plugins": package, "livekit.plugins.sarvam": sarvam,
+                   "livekit.plugins.sarvam.stt": url}
+        before = set(asyncio.all_tasks())
+        with mock.patch.dict(sys.modules, modules), \
+             mock.patch.object(phone_stt, "build_phone_stt", return_value=provider) as atomic, \
+             mock.patch.object(ab, "frames", return_value=iter([b"\0\0"])), \
+             mock.patch.object(ab, "FRAME_MS", 1000000 if read_raises else 0):
+            if stream_raises:
+                with self.assertRaisesRegex(RuntimeError, "construction"):
+                    await ab.stream_transport("saaras:v4", b"\0\0", 16000,
+                                              language="hi-IN", key=KEY, phone_arm=arm)
+                result = None
+            else:
+                result = await ab.stream_transport("saaras:v4", b"\0\0", 16000,
+                                                   language="hi-IN", key=KEY, phone_arm=arm)
+        self.assertEqual([task for task in asyncio.all_tasks() - before if not task.done()], [])
+        provider.aclose.assert_awaited_once()
+        if not stream_raises:
+            stream.aclose.assert_awaited_once()
+        return result, constructor, atomic
+
+    async def test_each_phone_arm_constructs_only_its_own_profile(self):
+        import phone_stt
+        for arm in ab.PHONE_ARMS:
+            with self.subTest(arm=arm):
+                result, constructor, atomic = await self.run_stream(arm)
+                self.assertEqual(result["finals"], ["yes"])
+                self.assertTrue(result["phone_parameters_transmitted"])
+                self.assertIsNone(result["url"])
+                if arm == "v4-phone-params":
+                    constructor.assert_not_called()
+                    self.assertTrue(atomic.call_args.kwargs["enabled"])
+                else:
+                    atomic.assert_not_called()
+                    self.assertEqual(constructor.call_args.kwargs, {
+                        "model": "saaras:v4", "language": "hi-IN", "api_key": KEY,
+                        **(phone_stt.PHONE_PARAMS if arm == "v3" else {})})
+
+    async def test_reader_failure_cancels_feeder_and_closes_every_resource(self):
+        result, _, _ = await self.run_stream("v3", read_raises=True)
+        self.assertEqual(result["error"]["type"], "RuntimeError")
+
+    async def test_stream_construction_failure_still_closes_provider(self):
+        await self.run_stream("v4-phone-params", stream_raises=True)
 
 
 if __name__ == "__main__":
