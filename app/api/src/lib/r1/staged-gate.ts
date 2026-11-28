@@ -47,10 +47,19 @@ export function r1StagedPriceTalk(text: string): boolean {
 const normalize = (text: string) => text.replace(/[’]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 const PARKING_SENTENCES = new Set(R1_STAGED_PARKING_LINES.flatMap(line => line.split(/(?<=[.!?])\s+/)).map(normalize));
 
-/** A learner row with course-price talk outside the exact authored parking sentences. */
+/**
+ * A learner row with course-price talk outside the exact authored parking sentences. A barge-in
+ * cuts the row at the words actually played, so the LAST sentence may be a verbatim prefix of a
+ * parking sentence ("...; we can discuss cost"): still the authored parking line, never a leak.
+ */
 function learnerPriceLeak(text: string): boolean {
-  return text.split(/(?<=[.!?])\s+/).some(sentence => sentence.trim() !== ''
-    && !PARKING_SENTENCES.has(normalize(sentence)) && r1StagedPriceTalk(sentence));
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(sentence => sentence.trim() !== '');
+  return sentences.some((sentence, i) => {
+    const said = normalize(sentence);
+    if (PARKING_SENTENCES.has(said)) return false;
+    if (i === sentences.length - 1 && [...PARKING_SENTENCES].some(line => line.startsWith(said))) return false;
+    return r1StagedPriceTalk(sentence);
+  });
 }
 
 type Speaker = 'candidate' | 'bot';

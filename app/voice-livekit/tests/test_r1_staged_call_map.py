@@ -304,6 +304,32 @@ class Serializer(unittest.TestCase):
                                                complete=False, truncated=False, events=[]))
         self.assertEqual(row['roleplay_seconds'], round(float(c.r), 1))
 
+    def test_an_objection_answer_always_follows_its_audible_surface(self):
+        # S06 review: a candidate row read before the learner raised the objection (the
+        # turn the stage changed on) is not an answer to it, so it can never be the answer
+        # HR sees or the second score credits.
+        for make in (enrolled_call, early_end_call, noisy_call):
+            _, m = make().call_map()
+            for row in m['objection_summary']:
+                if row['answer_turn_index'] is not None:
+                    self.assertIsNotNone(row['surface_turn_index'], (make.__name__, row))
+                    self.assertGreater(row['answer_turn_index'], row['surface_turn_index'],
+                                       (make.__name__, row))
+
+    def test_a_staged_call_without_an_engine_record_posts_the_startup_map(self):
+        # S06 review: role-play entered but no candidate turn planned (admin is None). The
+        # final row must still say staged and incomplete, never a pins-only row the API reads
+        # as a conflicting (invalid) runtime.
+        pins = fidelity_pins(choose_persona({}, seed='s06'), staged=True)
+        row = session_facts_event(None, pins, roleplay_seconds=4)['payload']
+        self.assertEqual(row['roleplay_mode'], 'staged_v1')
+        self.assertEqual(row['call_map'], dict(schema=1, mode='staged_v1', content_version=VERSION,
+                                               complete=False, truncated=False, events=[]))
+        legacy = session_facts_event(None, fidelity_pins(choose_persona({}, seed='s06')),
+                                     roleplay_seconds=4)['payload']
+        self.assertNotIn('call_map', legacy)
+        self.assertNotIn('roleplay_mode', legacy)
+
     def test_parking_lines_match_the_api_gate_constants(self):
         fixture = json.loads(FIXTURE.read_text(encoding='utf-8'))
         self.assertEqual(fixture['parking_lines'],

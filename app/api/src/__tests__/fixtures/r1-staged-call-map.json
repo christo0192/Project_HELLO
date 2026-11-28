@@ -1699,7 +1699,7 @@
       "stage_id": "value",
       "surface_turn_index": 60,
       "test_turn_index": 62,
-      "answer_turn_index": 59,
+      "answer_turn_index": 61,
       "fit": "generic",
       "source": "rule",
       "opportunities": 1,

@@ -610,7 +610,10 @@ def staged_call_map(admin, content_version: str) -> dict:
     objection_summary = []
     for family, fact, stage in STAGED_FAMILIES:
         surface = cue_turns.get(('objection_surface', fact))
-        mine = [a for a in answers if a.get('fact_id') == fact]
+        # Only a reply AFTER the audible surface answers the objection: a candidate turn read
+        # on the turn the stage changed (before she raised it) is not an answer to it.
+        mine = [a for a in answers if a.get('fact_id') == fact and surface is not None
+                and isinstance(a.get('turn'), int) and a['turn'] > surface]
         resolved = fact in resolutions
         chosen = None
         if resolved:

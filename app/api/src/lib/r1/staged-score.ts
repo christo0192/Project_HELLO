@@ -125,6 +125,11 @@ export function computeStagedScore(parsed: R1ParsedCallMap | null, turns: readon
     let answer: number | null = null;
     if (credit !== null) {
       answer = verified(row.answer_turn_index);
+      // Only a reply after the audible surface answers the objection.
+      if (answer !== null && (row.surface_turn_index === null || answer <= row.surface_turn_index)) {
+        reasons.add('reference_invalid');
+        answer = null;
+      }
       if (answer === null) credit = null;
     }
     return { credit, weight: MAX.objection_fit / 4, turns: answer === null ? [] : [answer] };

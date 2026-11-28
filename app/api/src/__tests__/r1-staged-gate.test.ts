@@ -56,6 +56,17 @@ describe('S06 staged administration gate', () => {
     const parked = structuredClone(s);
     parked.turns = s.turns.map((t) => (t === early ? { ...t, text: `${R1_STAGED_PARKING_LINES[0]} Tell me more.` } : t));
     expect(gate(parked)).toEqual([]);
+    // S06 review: a barge-in cuts the parking line where it was heard; the cut line is still parking.
+    for (const cut of ["I'd like to finish understanding the fit first; we can discuss cost",
+      'Okay. Can we come back to cost? I want to see if this']) {
+      const heard = structuredClone(s);
+      heard.turns = s.turns.map((t) => (t === early ? { ...t, text: cut } : t));
+      expect(gate(heard)).toEqual([]);
+    }
+    // Only the last (cut) sentence may be a prefix; a full sentence about cost before it is a leak.
+    const notCut = structuredClone(s);
+    notCut.turns = s.turns.map((t) => (t === early ? { ...t, text: 'It costs a lot. Can we come back to' } : t));
+    expect(gate(notCut)).toEqual(['learner_price_before_pricing']);
     const after = s.turns.find((t) => t.speaker === 'bot' && t.turn_index > (pricing.turn_index as number))!;
     const priced = structuredClone(s);
     priced.turns = s.turns.map((t) => (t === after ? { ...t, text: 'What would the monthly payments be?' } : t));

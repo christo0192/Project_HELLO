@@ -77,6 +77,19 @@ describe('S06 staged score', () => {
     expect(score(s, s.map, rawTurns(s, 'session-other')).status).toBe('insufficient_evidence');
   });
 
+  it('credits an objection answer only when it follows the audible surface', () => {
+    const s = scenario('enrolled');
+    const map = structuredClone(s.map);
+    const f2 = (map.objection_summary as Array<Record<string, unknown>>).find((o) => o.family_id === 'F2')!;
+    // A real candidate row, but one spoken before the learner raised the objection.
+    f2.answer_turn_index = s.turns.filter((t) => t.speaker === 'candidate'
+      && t.turn_index < (f2.surface_turn_index as number)).at(-1)!.turn_index;
+    const result = score(s, map);
+    expect(result.status).toBe('insufficient_evidence');
+    expect(result.components.objection_fit.earned).toBe(30);
+    expect(result.reason_codes).toContain('reference_invalid');
+  });
+
   it('is unavailable without a usable staged map, and never throws', () => {
     const s = scenario('enrolled');
     expect(score(s, { ...s.map, truncated: true })).toMatchObject({ status: 'unavailable', reason_codes: ['staged_map_truncated'] });
