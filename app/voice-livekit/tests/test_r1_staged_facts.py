@@ -1,0 +1,161 @@
+"""S04 facts, audible provenance, depth, withheld details and dark compatibility."""
+import copy
+import os
+import re
+import unittest
+from unittest.mock import patch
+
+from r1_personas import PERSONAS, resolve_persona
+from r1_roleplay import RolePlayEngine
+from r1_staged_content import staged_facts
+from r1_tracker import StagedFactTracker
+
+
+class Facts(unittest.TestCase):
+    def tracker(self, ident='p1_career_switcher', variant='v1'):
+        return StagedFactTracker(resolve_persona(ident, variant=variant))
+
+    def test_all_sixteen_facts_and_fortyeight_authored_hints(self):
+        from r1_stages import price_talk
+        for persona in PERSONAS:
+            baseline = None
+            for variant in persona.variants:
+                p = resolve_persona(persona.id, variant=variant.id)
+                facts = staged_facts(p)
+                self.assertEqual(set(facts), {'time', 'value', 'funding', 'decision'})
+                hints = tuple(f.hints for f in facts.values())
+                if baseline is None:
+                    baseline = hints
+                self.assertEqual(hints, baseline)
+                for fact in facts.values():
+                    self.assertEqual(len(set(fact.hints)), 3)
+                    for text in (*fact.hints, fact.full_text, fact.test_text, fact.surface_text):
+                        self.assertLessEqual(len(text.split()), 45, text)
+                        self.assertNotRegex(text.lower(), r'\b(guaranteed|guarantee|emi|mentor|joint call)\b')
+                        if fact.id != 'funding':
+                            self.assertFalse(price_talk(text), text)
+                    self.assertTrue(fact.markers)
+                    self.assertTrue(fact.fit_actions)
+                funding = facts['funding']
+                self.assertEqual(funding.pricing_branch, 'upfront_reassurance' if persona.id == 'p3_data_analyst' else 'emi')
+                self.assertEqual('savings' in funding.full_text.lower(), persona.id == 'p3_data_analyst')
+
+    def test_specific_question_releases_full_fact_without_h_topic_probe(self):
+        t = self.tracker()
+        t.observe_candidate('What time could you study around your family?', turn=1, stage_id='discovery')
+        line, text = t.next_disclosure('discovery', turn=1)
+        self.assertEqual(line, 'ST-FACT-time')
+        self.assertEqual(text, t.facts['time'].full_text)
+        self.assertIsNone(t.records['time']['first_reveal_turn'])
+        t.record_spoken(line, text, turn=1)
+        self.assertEqual(t.records['time']['discovery_source'], 'unprompted')
+        self.assertIsNone(t.records['funding']['first_reveal_turn'])
+        e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        plan = e.plan_turn('What time could you study around your family?', 10)
+        e.record_spoken(plan, plan.scripted_text)
+        self.assertEqual(e.tracker.gate.released_count, 0)
+        self.assertEqual(e.staged_facts.records['time']['first_probe_turn'], 1)
+
+    def test_hint_round_robin_strengths_and_no_silent_or_repair_spend(self):
+        t = self.tracker()
+        heard = []
+        for turn in range(1, 19):
+            t.observe_candidate('The learning programme has many interesting features.', turn=turn, stage_id='discovery')
+            proposal = t.next_disclosure('discovery', turn=turn)
+            if proposal:
+                heard.append(proposal[0])
+                t.record_spoken(*proposal, turn=turn)
+        self.assertEqual(heard, [f'ST-HINT-{fact}-{strength}' for strength in range(1, 4)
+                                for fact in ('time', 'value', 'decision')])
+        self.assertIsNone(t.records['time']['first_probe_turn'])
+        self.assertEqual(t.records['time']['max_hint_strength'], 3)
+        self.assertEqual(t.records['time']['discovery_source'], 'volunteered')
+        self.assertIsNone(t.records['funding']['first_cue_turn'])
+        before = copy.deepcopy(t.records)
+        for turn in range(19, 25):
+            t.observe_candidate('Sorry?', turn=turn, stage_id='discovery', substantive=False)
+            self.assertIsNone(t.next_disclosure('discovery', turn=turn))
+        self.assertEqual(before, t.records)
+
+    def test_cue_probe_reveal_are_distinct_and_vague_question_is_scoped(self):
+        t = self.tracker()
+        t.cue('time', 'surface', 1, t.facts['time'].surface_text)
+        t.observe_candidate('Tell me more?', turn=2, stage_id='time')
+        proposal = t.next_disclosure('time', turn=2)
+        t.record_spoken(*proposal, turn=2)
+        r = t.records['time']
+        self.assertEqual((r['first_cue_turn'], r['first_probe_turn'], r['first_reveal_turn']), (1, 2, 2))
+        self.assertEqual(r['discovery_source'], 'after_hint')
+        t.observe_candidate('What time could you study?', turn=3, stage_id='time')
+        self.assertEqual(r['discovery_source'], 'after_hint')
+        u = self.tracker()
+        u.record_spoken('ST-FACT-time', u.facts['time'].full_text, turn=1)
+        u.observe_candidate('When can you study?', turn=2, stage_id='discovery')
+        self.assertEqual(u.records['time']['discovery_source'], 'after_reveal')
+        u.observe_candidate('What is your monthly budget?', turn=3, stage_id='discovery')
+        self.assertIsNone(u.records['funding']['first_probe_turn'])
+
+    def test_partial_audio_and_speculation_do_not_spend_hints_or_release_facts(self):
+        t = self.tracker()
+        for turn in (1, 2):
+            t.observe_candidate('I can explain how the programme works.', turn=turn, stage_id='discovery')
+        proposal = t.next_disclosure('discovery', turn=2)
+        t.record_spoken(proposal[0], proposal[1][:8], turn=2)
+        self.assertEqual(t.next_disclosure('discovery', turn=2), proposal)
+        t.record_spoken(*proposal, turn=2)
+        self.assertEqual(t.records['time']['max_hint_strength'], 1)
+        e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        speculative = e.speculative_copy()
+        plan = speculative.plan_turn('What time could you study?', 10)
+        speculative.record_spoken(plan, plan.scripted_text)
+        self.assertIsNone(e.staged_facts.records['time']['first_reveal_turn'])
+        plan = e.plan_turn('What time could you study?', 10)
+        e.reply_lost(plan)
+        self.assertIsNone(e.staged_facts.records['time']['first_reveal_turn'])
+
+    def test_tailoring_needs_audible_constraint_action_and_no_negated_or_echo_fit(self):
+        t = self.tracker()
+        strong = "Evenings only? Let's build the plan around those and a weekend catch-up."
+        self.assertNotEqual(t.classify_answer(strong, 'time'), 'tailored')
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        self.assertEqual(t.classify_answer(strong, 'time'), 'tailored')
+        for text in ("It's flexible, trust me.", t.facts['time'].full_text,
+                     'You have two kids and evenings and weekends only.',
+                     "We cannot build a catch-up plan around your evenings.",
+                     'If you had kids we could make a weekend plan.'):
+            self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        t.observe_candidate("It's flexible.", turn=2, stage_id='time')
+        t.observe_candidate(strong, turn=3, stage_id='time')
+        self.assertEqual([a['fit'] for a in t.answers], ['generic', 'tailored'])
+        self.assertTrue(all(a['source'] == 'rule' for a in t.answers))
+
+    def test_guard_authorizes_only_the_assigned_fact_and_strength(self):
+        from r1_guard import guard_text
+        e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        plan = e.plan_turn('What time could you study around your family?', 10)
+        self.assertEqual(guard_text(plan.scripted_text, plan.guard_ctx).text, plan.scripted_text)
+        for leaked in (e.staged_facts.facts['value'].full_text,
+                       e.staged_facts.facts['funding'].full_text):
+            result = guard_text(leaked, plan.guard_ctx)
+            self.assertTrue(result.hits)
+            self.assertNotEqual(result.text, leaked)
+        # Knowing childcare must not release the whole legacy H3 funding topic.
+        e.record_spoken(plan, plan.scripted_text)
+        self.assertIsNone(e.staged_facts.records['funding']['first_reveal_turn'])
+
+    def test_personal_tests_and_bounded_unresolved_depth(self):
+        with patch.dict(os.environ, {'R1_PROBE_FIRST': '0'}):
+            e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'), staged=True)
+        lines = []
+        for i in range(9):
+            plan = e.plan_turn('This programme has many great features for everyone.', 360 + i * 10)
+            lines.append(plan.scripted_text)
+            e.record_spoken(plan, plan.scripted_text)
+        self.assertIn(e.staged_facts.facts['time'].test_text, lines)
+        self.assertTrue(any(x['exit_reason'] == 'budget' for x in e.director.events if x['kind'] == 'stage_exited'))
+        self.assertEqual(e.director.stage_id, 'value')
+        self.assertFalse(any(x['kind'] == 'objection_resolved' for x in e.staged_facts.events))
+
+
+if __name__ == '__main__':
+    unittest.main()
