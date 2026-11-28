@@ -612,10 +612,26 @@ class StagedFactTracker:
             if result.fit != 'unknown':
                 if applies and result.fit == 'tailored':
                     self._note_fit(turn, result.fact_id, result.fit)
+                    self._judged_engagement(context, result)
                 self._append_answer(dict(turn=turn, fact_id=result.fact_id,
                     fit=result.fit, source='judge', span=result.span,
                     behavior_applied=applies and result.fit == 'tailored'))
         self.mailbox = []
+
+    def _judged_engagement(self, context, result):
+        """D3: a confident, validated tailored verdict for turn N, applied while N+1 is planned,
+        is that turn's meaningful-engagement act (rule 3b; tailoring needs her constraint). The
+        rules stay first: a turn they already counted keeps its act, only gaining the
+        constraint the judge confirmed. Never called for unsure, late or cross-stage results."""
+        turn = context['judged_turn']
+        text = context['candidate_text']
+        prior = next((a for a in self.engagement if a['turn'] == turn), None)
+        if prior is not None:
+            prior['constraint'] = True
+            return
+        if _STAGED_NOT_A_PLAN.search(text):
+            return
+        self._record_act(turn, 'plan', result.fact_id, _staged_words(text), text, source='judge')
 
     def enqueue_judge(self, raw, turn, *, envelope=None):
         if self._finalized or turn in self._received:

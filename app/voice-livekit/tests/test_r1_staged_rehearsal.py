@@ -322,12 +322,12 @@ class HeldOut(unittest.TestCase):
         for persona in ST.PERSONA_IDS:
             self.assertIn(ST.staged_metrics(self.records[(103, persona)])['outcome'], ST.YES, persona)
 
-    @unittest.expectedFailure
     def test_d3_judge_confirmed_tailored_answers_count_as_engagement(self):
-        """D3 ENGINE DEFECT (reported in S10): a confident one-turn-late judge marks an answer
-        tailored, yet ``observe_engagement`` only reads the rule reader on the candidate's own
-        turn, so the late credit never becomes a meaningful-engagement act and the call still
-        ends not_enrolled/barely_engaged. Since D1 the rules credit trace 103 themselves, so the
+        """D3 (found by S10, fixed): a confident one-turn-late judge marked an answer tailored,
+        yet ``observe_engagement`` only read the rule reader on the candidate's own turn, so the
+        late credit never became a meaningful-engagement act and the call still ended
+        not_enrolled/barely_engaged. A validated tailored verdict applied while the next turn is
+        planned is now that turn's engagement act (``StagedFactTracker._judged_engagement``). Since D1 the rules credit trace 103 themselves, so the
         rule reader is held at "generic" here: the judge is then the only source of credit, as
         for a phrasing the lexical reader misses. Design section 2: an unsure, missing or
         timed-out judge changes nothing (same outcome as no judge)."""
