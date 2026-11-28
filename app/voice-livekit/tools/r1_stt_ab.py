@@ -10,7 +10,12 @@ the SDK (livekit-agents 1.6.4, livekit-plugins-sarvam 1.6.4, aiohttp) lazily.
 Usage:
     python tools/r1_stt_ab.py CLIP.wav [CLIP.wav ...] [--models saaras:v3,saaras:v4]
         [--transport stream|rest|realtime] [--language en-IN] [--env-file PATH]
-        [--max-audio-seconds 120] [--sequential] [--no-text] [--json OUT]
+        [--max-audio-seconds 120] [--sequential] [--no-text] [--json OUT] [--phone]
+
+``--phone`` is an explicit laboratory stream mode: sequential v3, checked v4
+with phone parameters, and unpatched v4 without parameters. It always writes
+numbers-only reports with anonymous clip IDs and suppresses SDK payload logs.
+It never changes R1 defaults or activates a worker flag.
 
 Input: 16-bit PCM WAVs at any rate (stereo is downmixed).  The expected text of ``CLIP.wav`` is
 read from a sidecar ``CLIP.txt`` when there is one (no sidecar: no WER for that clip).  Use only
@@ -59,6 +64,7 @@ import base64
 import difflib
 import json
 import logging
+import math
 import os
 import re
 import statistics
@@ -66,10 +72,12 @@ import sys
 import time
 import unicodedata
 import wave
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Sequence, TextIO
 
 DEFAULT_MODELS = ("saaras:v3", "saaras:v4")
+PHONE_ARMS = ("v3", "v4-phone-params", "v4-without-params")
 TRANSPORTS = ("stream", "rest", "realtime")
 LEAD_SECONDS = 0.5
 TAIL_SECONDS = 2.5
@@ -170,7 +178,7 @@ def read_wav(path: Path) -> tuple[bytes, int]:
             rate, frames = handle.getframerate(), handle.getnframes()
             compression = handle.getcomptype()
             data = handle.readframes(frames)
-    except (wave.Error, EOFError, OSError) as exc:
+    except (wave.Error, EOFError, OSError, RuntimeError) as exc:
         raise UsageError(f"{path.name}: not a readable WAV ({type(exc).__name__})") from None
     if width != 2 or compression != "NONE":
         raise UsageError(f"{path.name}: must be 16-bit PCM (got {width * 8}-bit {compression})")
@@ -318,6 +326,29 @@ def summarise(clips: Sequence[dict[str, Any]], models: Sequence[str]) -> dict[st
     return summary
 
 
+def phone_summary(clips: Sequence[dict[str, Any]], summary: dict[str, Any]) -> None:
+    """Add laboratory observations, not material-error or consent judgements.
+
+    Fragmentation here means extra nonempty finals per clip, not per utterance.
+    Empty provider payloads discarded by the SDK cannot be observed by this tool.
+    Latency p90 uses nearest rank; small samples need human uncertainty review.
+    """
+    for arm, row in summary.items():
+        results = [clip["results"][arm] for clip in clips]
+        latencies = sorted(r["final_latency_s"] for r in results
+                           if r.get("final_latency_s") is not None)
+        row["p90_final_latency_s"] = (
+            round(latencies[max(0, (9 * len(latencies) + 9) // 10 - 1)], 3)
+            if latencies else None
+        )
+        row["empty_finals"] = sum(not str(text).strip() for r in results
+                                  for text in r.get("finals", []))
+        row["extra_finals_per_clip"] = sum(
+            max(0, sum(bool(str(text).strip()) for text in r.get("finals", [])) - 1)
+            for r in results
+        )
+
+
 def render(
     clips: Sequence[dict[str, Any]], summary: dict[str, Any], *, no_text: bool
 ) -> list[str]:
@@ -334,6 +365,10 @@ def render(
                 f"latency_s={result.get('final_latency_s')}"
             )
             lines.append(f"   {model}: {numbers}")
+            if "phone_parameters_transmitted" in result:
+                lines.append(
+                    f"      phone_parameters_transmitted={result['phone_parameters_transmitted']}"
+                )
             if result.get("error"):
                 error = result["error"]
                 lines.append(
@@ -352,6 +387,12 @@ def render(
             f"median_final_latency_s={row['median_final_latency_s']} "
             f"finals_per_clip={row['mean_finals_per_clip']} short_finals={row['short_finals']}"
         )
+        if "p90_final_latency_s" in row:
+            lines.append(
+                f"      p90_final_latency_s={row['p90_final_latency_s']} "
+                f"empty_finals={row['empty_finals']} "
+                f"extra_finals_per_clip={row['extra_finals_per_clip']}"
+            )
     return lines
 
 
@@ -368,7 +409,8 @@ def _error_of(exc: BaseException, secrets: Sequence[str]) -> dict[str, Any]:
 
 
 async def stream_transport(
-    model: str, pcm: bytes, rate: int, *, language: str, key: str
+    model: str, pcm: bytes, rate: int, *, language: str, key: str,
+    phone_arm: str | None = None,
 ) -> dict[str, Any]:
     """R1's real path: the plugin's streaming STT, fed at real-time pace."""
     from livekit import rtc
@@ -376,14 +418,51 @@ async def stream_transport(
     from livekit.plugins import sarvam
 
     result: dict[str, Any] = {"finals": [], "events": [], "final_latency_s": None, "url": None}
-    stt = sarvam.STT(model=model, language=language, api_key=key)
+    if phone_arm is not None:
+        # The explicit laboratory mode shares the production factory. Ordinary
+        # R1 construction keeps its original constructor and kwargs.
+        voice_root = str(Path(__file__).resolve().parents[1])
+        if voice_root not in sys.path:
+            sys.path.insert(0, voice_root)
+        from phone_stt import PHONE_PARAMS, build_phone_stt
+        if phone_arm == "v4-phone-params":
+            stt = build_phone_stt(
+                sarvam, enabled=True, model=model, language=language,
+                options={}, api_key=key,
+            )
+            if stt.phone_stt_release_blocked:
+                await stt.aclose()
+                raise RuntimeError("phone STT release blocked")
+        else:
+            stt = sarvam.STT(model=model, language=language, api_key=key,
+                             **(PHONE_PARAMS if phone_arm == "v3" else {}))
+        result["arm_id"] = phone_arm
+        result["model"] = model
+    else:
+        stt = sarvam.STT(model=model, language=language, api_key=key)
     try:
         from livekit.plugins.sarvam.stt import _build_websocket_url
 
-        result["url"] = _build_websocket_url(stt._opts.streaming_url, stt._opts)
+        if phone_arm is None:
+            result["url"] = _build_websocket_url(stt._opts.streaming_url, stt._opts)
+        else:
+            from urllib.parse import parse_qs, urlsplit
+            from phone_stt import PHONE_PARAMS
+            build_url = getattr(stt, "phone_websocket_url", None)
+            url = (build_url() if callable(build_url) else
+                   _build_websocket_url(stt._opts.streaming_url, stt._opts))
+            query = parse_qs(urlsplit(url).query)
+            result["phone_parameters_transmitted"] = all(
+                query.get(name) == [str(value)] for name, value in PHONE_PARAMS.items()
+            )
     except Exception:  # noqa: BLE001 - the URL is informational only
-        pass
-    stream = stt.stream()
+        if phone_arm is not None:
+            result["phone_parameters_transmitted"] = None
+    try:
+        stream = stt.stream()
+    except BaseException:
+        await stt.aclose()
+        raise
     audio_end: list[float] = []
     last_final: list[float] = []
     speech_frames = speech_frame_count(pcm, rate)
@@ -414,18 +493,36 @@ async def stream_transport(
             elif kind == agents_stt.SpeechEventType.INTERIM_TRANSCRIPT:
                 result["events"].append("INTERIM")
 
+    tasks = [asyncio.create_task(feed()), asyncio.create_task(read())]
     try:
-        await asyncio.wait_for(asyncio.gather(feed(), read()), CALL_TIMEOUT_SEC)
+        await asyncio.wait_for(asyncio.gather(*tasks), CALL_TIMEOUT_SEC)
     except Exception as exc:  # noqa: BLE001 - every failure is a result, never a crash
         result["error"] = _error_of(exc, (key,))
     finally:
-        await stream.aclose()
-        aclose = getattr(stt, "aclose", None)
-        if callable(aclose):
-            await aclose()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await stream.aclose()
+        finally:
+            aclose = getattr(stt, "aclose", None)
+            if callable(aclose):
+                await aclose()
     if audio_end and last_final:
         result["final_latency_s"] = round(last_final[-1] - audio_end[0], 3)
     return result
+
+
+async def phone_stream_transport(
+    arm: str, pcm: bytes, rate: int, *, language: str, key: str,
+) -> dict[str, Any]:
+    if arm not in PHONE_ARMS:
+        raise UsageError("unknown phone arm")
+    return await stream_transport(
+        "saaras:v3" if arm == "v3" else "saaras:v4", pcm, rate,
+        language=language, key=key, phone_arm=arm,
+    )
 
 
 async def rest_transport(
@@ -576,6 +673,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--env-file", default=None)
     parser.add_argument("--max-audio-seconds", type=float, default=120.0)
     parser.add_argument("--sequential", action="store_true")
+    parser.add_argument("--phone", action="store_true",
+                        help="sequential v3 / v4-phone-params / v4-without-params stream arms; no text")
     parser.add_argument("--no-text", action="store_true")
     parser.add_argument("--json", dest="json_out", type=Path, default=None)
     return parser.parse_args(argv)
@@ -646,17 +745,42 @@ def main(
     except SystemExit as exc:  # argparse already printed the usage
         return EXIT_USAGE if exc.code else EXIT_OK
     models = [model.strip() for model in args.models.split(",") if model.strip()]
+    if args.phone:
+        if args.transport != "stream" or args.models != ",".join(DEFAULT_MODELS):
+            print("error: --phone requires stream and its fixed three arms", file=err)
+            return EXIT_USAGE
+        if not math.isfinite(args.max_audio_seconds) or args.max_audio_seconds <= 0:
+            print("error: --phone requires a finite positive audio budget", file=err)
+            return EXIT_USAGE
+        models = list(PHONE_ARMS)
+        args.sequential = True
+        args.no_text = True
     if not models or len(set(models)) != len(models):
         print("error: --models needs one or more distinct model ids", file=err)
         return EXIT_USAGE
     try:
         clips = load_clips(args.clips)
-    except UsageError as exc:
-        print(f"error: {exc}", file=err)
+    except (UsageError, OSError, UnicodeError) as exc:
+        if not args.phone and not isinstance(exc, UsageError):
+            raise
+        print("error: invalid phone laboratory input" if args.phone else f"error: {exc}", file=err)
         return EXIT_USAGE
-    padding = LEAD_SECONDS + TAIL_SECONDS if args.transport != "rest" else 0.0
-    per_model = sum(clip["seconds"] + padding for clip in clips)
-    total = per_model * len(models)
+    if args.phone:
+        for index, clip in enumerate(clips, start=1):
+            clip["name"] = f"clip-{index:04d}"
+    if args.transport == "stream":
+        # Count exactly what the feeder sends, including the last padded frame.
+        # Keep sample/rate fractions exact until all clips and arms are summed.
+        framed_duration = sum(
+            (Fraction(sum(len(chunk) for chunk in frames(clip["pcm"], clip["rate"])),
+                      2 * clip["rate"]) for clip in clips), Fraction()
+        )
+        per_model = float(framed_duration)
+        total = float(framed_duration * len(models))
+    else:
+        padding = LEAD_SECONDS + TAIL_SECONDS if args.transport != "rest" else 0.0
+        per_model = sum(clip["seconds"] + padding for clip in clips)
+        total = per_model * len(models)
     print(
         f"budget: {per_model:.1f} s of audio x {len(models)} model(s) = {total:.1f} s "
         f"(limit {args.max_audio_seconds:.1f} s, transport {args.transport})",
@@ -665,17 +789,36 @@ def main(
     if total > args.max_audio_seconds:
         print("error: over the audio budget; raise --max-audio-seconds to go on", file=err)
         return EXIT_USAGE
-    key = read_key(args.env_file)
+    try:
+        key = read_key(args.env_file)
+    except UnicodeError:
+        if not args.phone:
+            raise
+        print("error: invalid phone laboratory credential file", file=err)
+        return EXIT_USAGE
     if not key:
         print("error: no SARVAM_API_KEY (environment or --env-file)", file=err)
         return EXIT_USAGE
-    transport = (transports or TRANSPORT_FUNCTIONS)[args.transport]
+    if args.phone:
+        # An injected test transport stays explicit: never fall through to a
+        # live provider because a fake mapping omitted the phone transport.
+        if transports is not None and not callable(transports.get("phone-stream")):
+            print("error: --phone needs an explicit phone-stream test transport", file=err)
+            return EXIT_USAGE
+        transport = transports["phone-stream"] if transports is not None else phone_stream_transport
+    else:
+        transport = (transports or TRANSPORT_FUNCTIONS)[args.transport]
     handler = logging.StreamHandler(err)
     handler.addFilter(_RedactingFilter((key,)))
     root = logging.getLogger()
     root.addHandler(handler)
     previous = root.level
+    previous_disable = root.manager.disable
     root.setLevel(logging.WARNING)
+    if args.phone:
+        # Provider exceptions/logs can contain transcripts and full URLs. The
+        # phone lab exports only the sanitized numeric result/error categories.
+        logging.disable(sys.maxsize)
     try:
         asyncio.run(
             run_all(
@@ -684,9 +827,21 @@ def main(
             )
         )
     finally:
+        if args.phone:
+            logging.disable(previous_disable)
         root.removeHandler(handler)
         root.setLevel(previous)
+    if args.phone:
+        for clip in clips:
+            for result in clip["results"].values():
+                result.pop("url", None)
+                if not result.get("error") and not any(
+                    str(text).strip() for text in result.get("finals", [])
+                ):
+                    result["status"] = "no_finals"
     summary = summarise(clips, models)
+    if args.phone:
+        phone_summary(clips, summary)
     for line in render(clips, summary, no_text=args.no_text):
         print(redact(line, (key,)), file=out)
     if args.json_out is not None:
@@ -707,7 +862,13 @@ def main(
                     if result.get("error"):
                         result["error"].pop("message", None)
         text = redact(json.dumps(document, indent=2, ensure_ascii=False), (key,))
-        args.json_out.write_text(text + "\n", encoding="utf-8")
+        try:
+            args.json_out.write_text(text + "\n", encoding="utf-8")
+        except OSError:
+            if not args.phone:
+                raise
+            print("error: unable to write phone laboratory report", file=err)
+            return EXIT_USAGE
     if any(row["clips"] and row["failures"] == row["clips"] for row in summary.values()):
         return EXIT_ALL_FAILED
     return EXIT_OK
