@@ -275,10 +275,10 @@ describe('R1BookNotice', () => {
     const onToggle = vi.fn();
     const onInIndia = vi.fn();
     render(<NoticeHarness onToggle={onToggle} onInIndia={onInIndia} />);
-    await user.click(screen.getByLabelText(/camera video and voice being recorded/));
+    await user.click(screen.getByLabelText(/my camera video on the interview web page, being recorded/));
     expect(onToggle).toHaveBeenLastCalledWith('video_audio_recording', true);
-    expect(screen.getByLabelText(/camera video and voice being recorded/)).toBeChecked();
-    await user.click(screen.getByLabelText(/camera video and voice being recorded/));
+    expect(screen.getByLabelText(/my camera video on the interview web page, being recorded/)).toBeChecked();
+    await user.click(screen.getByLabelText(/my camera video on the interview web page, being recorded/));
     expect(onToggle).toHaveBeenLastCalledWith('video_audio_recording', false);
     await user.click(screen.getByLabelText('I confirm I am located in India.'));
     expect(onInIndia).toHaveBeenLastCalledWith(true);

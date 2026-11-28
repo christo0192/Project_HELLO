@@ -81,7 +81,8 @@ export const R1_CONSENT_FALLBACK_LABELS: Readonly<Record<string, string>> = Obje
   ai_interview:
     'I agree to take part in an interview led by an AI interviewer, including a sales role-play.',
   video_audio_recording:
-    'I agree to my camera video and voice being recorded, as this notice describes.',
+    'I agree to my voice, and my camera video on the interview web page, being recorded, '
+    + 'as this notice describes.',
   ai_evaluation: 'I agree to an AI evaluation of my interview, as this notice describes.',
   data_processing:
     "I agree to the providers listed in this notice, including DeepSeek in the People's "

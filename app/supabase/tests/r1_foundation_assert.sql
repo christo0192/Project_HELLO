@@ -180,8 +180,8 @@ declare
   release constant text := '2026-12-01.1';
   candidate_locale constant text := 'en-IN';
   staff_locale constant text := 'en-IN-x-staff';
-  candidate_md5 constant text := '2c4b00a2275c42de3780bb18a91c8ed3';
-  staff_md5 constant text := '758232fe7ca56d2fce23dcaae6cef05d';
+  candidate_md5 constant text := '9a82962961515c8497a5e4d71554897a';
+  staff_md5 constant text := 'e6b23545add4c16a3e9c33326d31f203';
   -- The 0129 release 0145 superseded, with the digests its sign-off was bound to.
   superseded constant text := '2026-10-16.1';
   superseded_md5_candidate constant text := '6f950eeda8dc15b59f76be0179bf3227';
@@ -295,15 +295,21 @@ begin
            then '%hiring team can review and change%' else '%not a real job application%' end),
         -- 0145: the Google Meet interview.
         ('Google Meet', '%in a Google Meet%'),
-        ('Meet organiser', '%organised by Lexy''s account in our company Google Workspace%'),
+        -- An Ashby Meet is organised by HR, its access is undecided and it has no manage link, so
+        -- these three facts are stated only for a booking-page booking.
+        ('Meet organiser', '%If you booked on our booking page, the Google Meet is organised by Lexy''s account.%'),
+        ('other organiser', '%If someone else booked the Google Meet for you, it is organised by the person who booked it.%'),
         ('guest participant', '%joins the Google Meet as a guest participant named "Lexy"%'),
         ('unverified guest', '%may show Lexy as not signed in or as unverified%'),
-        ('open meeting', '%open to anyone who has its link. Do not share the link%'),
+        ('open meeting', '%If you booked on our booking page, the meeting is open to anyone who has its link.%'),
+        ('do not share', '%Do not share the meeting link with anyone.%'),
         ('voice only in Meet', '%In a Google Meet, only your voice is used%'),
         ('recorded by our service', '%Our service records the %, not Google%'),
         ('Google processor', '%Google (Google Meet and Google Calendar):%'),
         ('Recall.ai Tokyo', '%Recall.ai (Tokyo, Japan):%'),
-        ('manage link', '%use the manage link in your invitation%')
+        ('manage link', '%If you booked on our booking page, use the manage link in your invitation%'),
+        ('manage cutoff', '%The manage link cannot cancel in the last 30 minutes before the start%'),
+        ('booking page digests', '%We do not store what you type in readable form.%')
       ) as p(label, pat)
      where body not ilike p.pat;
     perform _r1_tests.assert(

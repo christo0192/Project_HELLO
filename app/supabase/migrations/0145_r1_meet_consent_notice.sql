@@ -3,13 +3,17 @@
 --
 -- R1 consent notices, release 2026-12-01.1 (the version is set at merge; it must sort after every
 -- shipped release): the notices of release 2026-10-16.1 (0129) describe only the browser interview
--- ("Your camera video and your voice", "your interview page"). R1 now also runs in a Google Meet:
--- the meeting is organised by Lexy's account in the company Google Workspace, the AI joins it as a
--- GUEST participant named "Lexy" (Meet may show it as not signed in or unverified), the meeting is
--- OPEN to anyone with the link, only audio is used and recorded (by our service, not by Google),
--- Recall.ai (Tokyo) runs the AI participant and Google (Meet, Calendar) hosts the meeting and
--- sends the invitation, and a public booking is cancelled or withdrawn with the manage link in
--- the invitation. One template set serves BOTH channels, so every sentence is true for each.
+-- ("Your camera video and your voice", "your interview page"). R1 now also runs in a Google Meet,
+-- booked on our public booking page (M035) or by the hiring team in Ashby (M034). The AI joins it
+-- as a GUEST participant named "Lexy" (Meet may show it as not signed in or unverified), only
+-- audio is used and recorded (by our service, not by Google), Recall.ai (Tokyo) runs the AI
+-- participant and Google (Meet, Calendar) hosts the meeting. Facts that hold for a booking-page
+-- booking only are scoped "If you booked on our booking page": Lexy's account organises the Meet
+-- (an Ashby Meet is organised by the HR scheduler, D-M034-11), the meeting is OPEN to anyone with
+-- the link (an Ashby Meet's access is runbook item B3, a question for Legal), and the manage link
+-- in the invitation cancels and withdraws (refused in the last R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES
+-- = 30 before the start; an Ashby invitation has none). One template set serves EVERY channel
+-- (browser, Ashby Meet, public Meet) and both audiences, so every sentence is true for each.
 -- Titles and required consents are 0129's; the interviewer is Lexy (D-M035-11), never Dex.
 --
 -- OPEN QUESTIONS FOR LEGAL. Where a fact is unknown the body carries a line of the exact form
@@ -28,7 +32,8 @@
 --     who consented to 2026-10-16.1 and has not started yet is asked to consent again
 --     (consent_missing -> 409 consent_required, and the page shows the current notice). An
 --     HR-attested Meet booking (M034) is NOT re-attested: HR re-books it in Ashby. A public
---     booking re-consents on its manage page (r1_meet_public_reconsent). See the runbook note
+--     booking re-consents on its manage page (r1_meet_public_reconsent, through S06's route
+--     POST /api/r1/book/manage/consent: merge S06 before this release). See the runbook note
 --     "Consent template releases" (docs/runbooks/r1-operations.md) before deploying;
 --   * SIGN-OFF: Legal and the owner sign off the exact two bodies, bound to the md5 digests in the
 --     verification block below. These are new digests: the 0129 sign-off does not carry over, so
@@ -36,8 +41,11 @@
 --   * NUMBER: 0145 was reserved for this slice. If other migrations merge while this waits, keep
 --     the release after every shipped one, renumber to the next free number before merge and
 --     record it in the M035 contracts change log (section 9).
--- The per-purpose labels shown at the point of consent stay in app/api/src/lib/r1/consent-items.ts
--- (per locale, not per release); this release does not change them (see the PR for Legal).
+-- The per-purpose labels shown at the point of consent are in app/api/src/lib/r1/consent-items.ts
+-- (per locale, not per release) with the web fallback in app/web/src/lib/r1/r1-notice-text.ts.
+-- This release CHANGES the recording label in both ("my voice, and my camera video on the
+-- interview web page"): the old "camera video and voice" is false for a Google Meet. Legal signs
+-- off those labels with these two bodies (pinned by r1-meet-consent-notice-migration.test.ts).
 set local lock_timeout = '10s';
 
 insert into screening_v2.interview_round_consent_templates
@@ -67,22 +75,30 @@ The interview starts only after you agree to every item under What you agree to.
 - Your invitation tells you which one is yours.
 - On our interview web page, the page uses your camera and microphone.
 - In a Google Meet, only your voice is used. You do not need to turn on your camera.
-- The Google Meet is organised by Lexy's account in our company Google Workspace.
+- If you booked on our booking page, the Google Meet is organised by Lexy's account.
+- Lexy's account is in our company Google Workspace.
+- If someone else booked the Google Meet for you, it is organised by the person who booked it.
 - [Question for Legal: should the notice name the Workspace domain the invitation comes from?]
 - The AI joins the Google Meet as a guest participant named "Lexy".
 - Google Meet may show Lexy as not signed in or as unverified. That is expected.
-- The meeting is open to anyone who has its link. Do not share the link with anyone.
+- If you booked on our booking page, the meeting is open to anyone who has its link.
+- [Question for Legal: what must we say about who can join a Google Meet someone else booked?]
+- Do not share the meeting link with anyone.
 - [Question for Legal: what must we say about other people who join the open meeting?]
 - Our service records the interview, not Google. Google Meet's own recording is not used.
 
 ## What we collect
 - On our interview web page: your camera video and your voice.
-- In a Google Meet: your voice, and when people join and leave the meeting.
+- In a Google Meet: your voice, the names shown in the meeting, and when people join and leave.
 - A written transcript of the conversation.
 - Scores and notes produced by the AI evaluation.
 - Technical details such as your device, browser and IP address.
 - For a Google Meet: the email address the hiring team holds for you, to send the invitation.
-- On our booking page, what you type is used only to find your application. It is not stored.
+- On our booking page, what you type is used to find your application.
+- We do not store what you type in readable form.
+- To protect the page from abuse, we keep coded values of your email, mobile number and IP address.
+- We keep those coded values for a short time only.
+- [Question for Legal: should the notice say how long the coded values are kept (two days now)?]
 
 ## What you agree to
 Each item is a separate agreement. Declining any item means the interview cannot go ahead.
@@ -107,7 +123,8 @@ Each item is a separate agreement. Declining any item means the interview cannot
 - Google (Google Meet and Google Calendar): hosts the Google Meet and sends its invitation.
 - [Question for Legal: should the notice name where Google processes Meet and Calendar data?]
 - Recall.ai (Tokyo, Japan): runs the AI participant in the Google Meet and carries its audio.
-- Recall.ai is set to keep no recording or transcript of the meeting.
+- Recall.ai is set to keep no audio, video or transcript of the meeting.
+- Recall.ai keeps the names shown in the meeting, and when people join and leave, for one hour.
 - [Question for Legal: does the transfer to Recall.ai in Japan need its own statement?]
 - Cloudflare R2: stores the video or audio recording, if one is made.
 - Fly.io (Singapore): runs the interview service.
@@ -126,7 +143,10 @@ Each item is a separate agreement. Declining any item means the interview cannot
 ## Withdraw your consent
 - You can withdraw at any time, before or during the interview.
 - On our interview web page, use the withdraw option, or contact the hiring team.
-- For a Google Meet booking, use the manage link in your invitation, or contact the hiring team.
+- If you booked on our booking page, use the manage link in your invitation to cancel and withdraw.
+- The manage link cannot cancel in the last 30 minutes before the start: contact the hiring team.
+- [Question for Legal: is contacting the team enough as the way to withdraw in those 30 minutes?]
+- If someone else booked your Google Meet, contact the hiring team to withdraw.
 - [Question for Legal: how should a candidate withdraw during the Google Meet call itself?]
 - If you withdraw during the interview, it stops straight away.
 - We then delete any video or audio recording of you.
@@ -179,22 +199,30 @@ The dry run starts only after you agree to every item under What you agree to.
 - Your invitation tells you which one is yours.
 - On our interview web page, the page uses your camera and microphone.
 - In a Google Meet, only your voice is used. You do not need to turn on your camera.
-- The Google Meet is organised by Lexy's account in our company Google Workspace.
+- If you booked on our booking page, the Google Meet is organised by Lexy's account.
+- Lexy's account is in our company Google Workspace.
+- If someone else booked the Google Meet for you, it is organised by the person who booked it.
 - [Question for Legal: should the notice name the Workspace domain the invitation comes from?]
 - The AI joins the Google Meet as a guest participant named "Lexy".
 - Google Meet may show Lexy as not signed in or as unverified. That is expected.
-- The meeting is open to anyone who has its link. Do not share the link with anyone.
+- If you booked on our booking page, the meeting is open to anyone who has its link.
+- [Question for Legal: what must we say about who can join a Google Meet someone else booked?]
+- Do not share the meeting link with anyone.
 - [Question for Legal: what must we say about other people who join the open meeting?]
 - Our service records the dry run, not Google. Google Meet's own recording is not used.
 
 ## What we collect
 - On our interview web page: your camera video and your voice.
-- In a Google Meet: your voice, and when people join and leave the meeting.
+- In a Google Meet: your voice, the names shown in the meeting, and when people join and leave.
 - A written transcript of the conversation.
 - Scores and notes produced by the AI evaluation.
 - Technical details such as your device, browser and IP address.
 - For a Google Meet: the email address we hold for you, to send the invitation.
-- On our booking page, what you type is used only to find your application. It is not stored.
+- On our booking page, what you type is used to find your application.
+- We do not store what you type in readable form.
+- To protect the page from abuse, we keep coded values of your email, mobile number and IP address.
+- We keep those coded values for a short time only.
+- [Question for Legal: should the notice say how long the coded values are kept (two days now)?]
 
 ## What you agree to
 Each item is a separate agreement. Declining any item means the dry run cannot go ahead.
@@ -218,7 +246,8 @@ Each item is a separate agreement. Declining any item means the dry run cannot g
 - Google (Google Meet and Google Calendar): hosts the Google Meet and sends its invitation.
 - [Question for Legal: should the notice name where Google processes Meet and Calendar data?]
 - Recall.ai (Tokyo, Japan): runs the AI participant in the Google Meet and carries its audio.
-- Recall.ai is set to keep no recording or transcript of the meeting.
+- Recall.ai is set to keep no audio, video or transcript of the meeting.
+- Recall.ai keeps the names shown in the meeting, and when people join and leave, for one hour.
 - [Question for Legal: does the transfer to Recall.ai in Japan need its own statement?]
 - Cloudflare R2: stores the video or audio recording, if one is made.
 - Fly.io (Singapore): runs the interview service.
@@ -237,7 +266,10 @@ Each item is a separate agreement. Declining any item means the dry run cannot g
 ## Withdraw your consent
 - You can withdraw at any time, before or during the dry run.
 - On our interview web page, use the withdraw option, or contact the project team.
-- For a Google Meet booking, use the manage link in your invitation, or contact the project team.
+- If you booked on our booking page, use the manage link in your invitation to cancel and withdraw.
+- The manage link cannot cancel in the last 30 minutes before the start: contact the project team.
+- [Question for Legal: is contacting the team enough as the way to withdraw in those 30 minutes?]
+- If someone else booked your Google Meet, contact the project team to withdraw.
 - [Question for Legal: how should a participant withdraw during the Google Meet call itself?]
 - If you withdraw during the dry run, it stops straight away.
 - We then delete any video or audio recording of you.
@@ -270,8 +302,8 @@ declare
   v_release constant text := '2026-12-01.1';
   v_keys constant jsonb :=
     '["ai_interview", "video_audio_recording", "ai_evaluation", "data_processing"]'::jsonb;
-  v_candidate_md5 constant text := '2c4b00a2275c42de3780bb18a91c8ed3';
-  v_staff_md5 constant text := '758232fe7ca56d2fce23dcaae6cef05d';
+  v_candidate_md5 constant text := '9a82962961515c8497a5e4d71554897a';
+  v_staff_md5 constant text := 'e6b23545add4c16a3e9c33326d31f203';
   v_rows integer;
   v_active integer;
   v_newest text;

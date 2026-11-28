@@ -15,6 +15,9 @@
  *     never says the evaluation may update an application status);
  *   - a label is plain ASCII on one line.
  * A new release of the notices (a greater version, BOTH audience rows) needs new items here.
+ * 0145 (M035 S10, the Google Meet release) changed the recording label: a Google Meet records
+ * only the voice, so the label no longer says "camera video and voice"; each label must also be
+ * true for the newest release (pinned by r1-meet-consent-notice-migration.test.ts).
  */
 
 /** Locale of the candidate notice. */
@@ -38,7 +41,9 @@ const CANDIDATE_ITEMS: readonly R1ConsentItem[] = Object.freeze([
   { type: 'ai_interview', label: AI_INTERVIEW_LABEL },
   {
     type: 'video_audio_recording',
-    label: 'I agree to my camera video and voice being recorded for review by the hiring team.',
+    label:
+      'I agree to my voice, and my camera video on the interview web page, being recorded '
+      + 'for review by the hiring team.',
   },
   {
     type: 'ai_evaluation',
@@ -53,7 +58,9 @@ const STAFF_ITEMS: readonly R1ConsentItem[] = Object.freeze([
   { type: 'ai_interview', label: AI_INTERVIEW_LABEL },
   {
     type: 'video_audio_recording',
-    label: 'I agree to my camera video and voice being recorded for the project team.',
+    label:
+      'I agree to my voice, and my camera video on the interview web page, being recorded '
+      + 'for the project team.',
   },
   {
     type: 'ai_evaluation',

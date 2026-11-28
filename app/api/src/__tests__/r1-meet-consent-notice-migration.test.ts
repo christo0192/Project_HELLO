@@ -37,6 +37,8 @@ const read = (name: string): string => lf(readFileSync(path.join(MIGRATIONS, nam
 
 const MIGRATION = read(FILE);
 const ASSERT_SQL = lf(readFileSync(path.join(SUPABASE, 'tests', 'r1_foundation_assert.sql'), 'utf8'));
+const RUNBOOK_FILE = path.resolve(SUPABASE, '..', '..', 'docs', 'runbooks', 'r1-operations.md');
+const RUNBOOK = lf(readFileSync(RUNBOOK_FILE, 'utf8'));
 
 const CANDIDATE = 'en-IN';
 const STAFF = 'en-IN-x-staff';
@@ -186,6 +188,24 @@ describe('0145 rows', () => {
     }
   });
 
+  it('shows a recording label true for both channels, matching the agreement line', () => {
+    // A Google Meet records only the voice: no label may agree to camera video for every channel.
+    for (const r of ROWS) {
+      expect(r.body).toMatch(
+        /^- Video and audio recording: your voice, and your camera video on our web page, may be/m,
+      );
+      const label = (R1_CONSENT_ITEMS[r.locale] ?? []).find(
+        (item) => item.type === 'video_audio_recording',
+      )?.label;
+      expect(label, r.locale).toMatch(
+        /^I agree to my voice, and my camera video on the interview web page, being recorded /,
+      );
+      for (const item of R1_CONSENT_ITEMS[r.locale] ?? []) {
+        expect(item.label).not.toMatch(/camera video and voice/);
+      }
+    }
+  });
+
   it('keeps a label for every key at the point of consent, matching an agreement line', () => {
     const agreement: Record<string, string> = {
       ai_interview: '- AI interview: ',
@@ -209,22 +229,55 @@ describe('0145 text: true for the browser interview and for the Google Meet', ()
     ['both channels', /either on our interview web page or in a Google Meet\./],
     ['browser camera', /On our interview web page, the page uses your camera and microphone\./],
     ['Meet is audio only', /In a Google Meet, only your voice is used\./],
-    ['Meet organiser', /organised by Lexy's account in our company Google Workspace\./],
+    [
+      'booking-page organiser',
+      /^- If you booked on our booking page, the Google Meet is organised by Lexy's account\.$/m,
+    ],
+    ['Lexy in the Workspace', /^- Lexy's account is in our company Google Workspace\.$/m],
+    [
+      'other organiser',
+      /^- If someone else booked the Google Meet for you, it is organised by the person who booked/m,
+    ],
     ['guest participant', /joins the Google Meet as a guest participant named "Lexy"\./],
     ['may show unverified', /Google Meet may show Lexy as not signed in or as unverified\./],
-    ['open meeting', /open to anyone who has its link\. Do not share the link with anyone\./],
+    [
+      'booking-page open meeting',
+      /^- If you booked on our booking page, the meeting is open to anyone who has its link\.$/m,
+    ],
+    ['do not share', /^- Do not share the meeting link with anyone\.$/m],
     ['recorded by our service', /^- Our service records the (interview|dry run), not Google\./m],
     ['browser collects video', /^- On our interview web page: your camera video and your voice\.$/m],
-    ['Meet collects voice', /^- In a Google Meet: your voice, and when people join and leave/m],
+    [
+      'Meet collects voice and names',
+      /^- In a Google Meet: your voice, the names shown in the meeting, and when people join and/m,
+    ],
+    ['booking page no plaintext', /^- We do not store what you type in readable form\.$/m],
+    [
+      'booking page digests',
+      /we keep coded values of your email, mobile number and IP address\.$/m,
+    ],
     ['recording consent', /your voice, and your camera video on our web page, may be recorded\./],
     ['Google processor', /^- Google \(Google Meet and Google Calendar\): hosts the Google Meet/m],
     ['Recall.ai processor', /^- Recall\.ai \(Tokyo, Japan\): runs the AI participant/m],
+    [
+      'Recall.ai keeps no media',
+      /^- Recall\.ai is set to keep no audio, video or transcript of the meeting\.$/m,
+    ],
+    [
+      'Recall.ai keeps names an hour',
+      /^- Recall\.ai keeps the names shown in the meeting, and when people join and leave, for one/m,
+    ],
     ['DeepSeek in the PRC', /DeepSeek processes and stores data in the People's Republic of China/],
     ['LiveKit fallback', /LiveKit runs on a server we operate at Fly\.io \(Singapore\) or/],
     ['Vercel hosting', /Vercel: hosts the interview web page and passes your requests/],
     ['recording retention', /^- Video or audio recording: 90 days, then it is deleted\.$/m],
     ['browser withdraw', /^- On our interview web page, use the withdraw option/m],
-    ['manage link', /^- For a Google Meet booking, use the manage link in your invitation/m],
+    [
+      'booking-page manage link',
+      /^- If you booked on our booking page, use the manage link in your invitation to cancel/m,
+    ],
+    ['manage cutoff', /^- The manage link cannot cancel in the last 30 minutes before the start:/m],
+    ['other withdraw', /^- If someone else booked your Google Meet, contact the (hiring|project) team/m],
     ['withdrawal deletes', /^- We then delete any video or audio recording of you\.$/m],
     ['not penalised', /^- Withdrawing will not count against you\.$/m],
     ['complaints first', /^- Send questions and complaints about your data to the same contact/m],
@@ -245,6 +298,19 @@ describe('0145 text: true for the browser interview and for the Google Meet', ()
     expect(row(STAFF).body).toMatch(/It is not a real job application/);
     expect(row(STAFF).body).toMatch(/It is not used to make any decision about you/);
     expect(row(STAFF).body).not.toMatch(/hiring team/);
+  });
+
+  it('states the booking-page-only facts only for a booking-page booking (an Ashby Meet differs)', () => {
+    // M034 (D-M034-11): an Ashby Meet is organised by the HR scheduler, its access is runbook item
+    // B3 and its invitation has no manage link, and HR attests consent to this same template.
+    const scoped = /organised by Lexy's account|open to anyone|use the manage link/;
+    for (const r of ROWS) {
+      const lines = r.body.split('\n').filter((line) => scoped.test(line));
+      expect(lines, r.locale).toHaveLength(3);
+      for (const line of lines) expect(line).toMatch(/^- If you booked on our booking page, /);
+      expect(r.body).not.toMatch(/It is not stored\./);
+      expect(r.body).not.toMatch(/used only to find your application/);
+    }
   });
 
   it('names Lexy and never Dex or Christy', () => {
@@ -342,6 +408,23 @@ describe('0145 LEGAL DRAFT gate', () => {
     expect(COMMENTS).toMatch(/renumber to the next free number before merge/);
     expect(COMMENTS).toContain('Consent template releases');
     expect(COMMENTS).toContain('app/api/src/lib/r1/consent-items.ts');
+    expect(COMMENTS).toMatch(/This release CHANGES the recording label/);
+    expect(COMMENTS).toMatch(/merge S06 before this release/);
+  });
+
+  it('gates the release in the runbook on S06, the Workspace check and its other facts', () => {
+    const at = RUNBOOK.indexOf('## Consent template releases');
+    expect(at).toBeGreaterThan(-1);
+    const next = RUNBOOK.indexOf('\n## ', at + 1);
+    const section = RUNBOOK.slice(at, next === -1 ? undefined : next);
+    expect(section).toMatch(/\*\*S06 merges before 0145\*\*/);
+    expect(section).toMatch(/check that S06 \(the manage-page re-consent route\) is on main/);
+    expect(section).toMatch(/\*\*Workspace check \(blocking, before Legal approves the text and again/);
+    expect(section).toMatch(/units of\s+the HR schedulers who book Lexy in Ashby/);
+    expect(section).toMatch(/`R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES` stays 30/);
+    expect(section).toMatch(/participant names and join and leave events for one hour/);
+    expect(section).toMatch(/keyed digests \(HMAC\) of the typed email and mobile number/);
+    expect(section).toMatch(/0145\s+changes the recording label/);
   });
 });
 

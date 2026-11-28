@@ -80,8 +80,8 @@ const ROWS: Row[] = rowsOf(MIGRATION);
 
 /**
  * 0129 re-releases both notices for the 20-minute role-play ("about 30 minutes"). 0123's rows stay
- * (immutable) but 0129's are the greatest active release, the one admission and the SQL assertions
- * prove.
+ * (immutable). 0129's were the greatest active release until 0145 (NEWEST_ROWS below) superseded
+ * them; a new release is pinned against NEWEST_ROWS, never against these.
  */
 const CURRENT_FILE = '0129_r1_consent_thirty_minutes.sql';
 const CURRENT = lf(readFileSync(path.join(SUPABASE, 'migrations', CURRENT_FILE), 'utf8'));
@@ -575,11 +575,12 @@ describe('P3 consent items: every key has its own label at the point of consent'
   it('says what each recording and evaluation label means for that audience', () => {
     const labelOf = (locale: string, type: string): string =>
       R1_CONSENT_ITEMS[locale].find((item) => item.type === type)?.label ?? '';
+    // 0145 (Google Meet): the voice everywhere, the camera video only on the interview web page.
     expect(labelOf(CANDIDATE_LOCALE, 'video_audio_recording')).toMatch(
-      /camera video and voice[\s\S]*hiring team/,
+      /my voice, and my camera video on the interview web page, being recorded[\s\S]*hiring team/,
     );
     expect(labelOf(STAFF_LOCALE, 'video_audio_recording')).toMatch(
-      /camera video and voice[\s\S]*project team/,
+      /my voice, and my camera video on the interview web page, being recorded[\s\S]*project team/,
     );
     expect(labelOf(CANDIDATE_LOCALE, 'ai_evaluation')).toMatch(/may update my application status/);
     expect(labelOf(STAFF_LOCALE, 'ai_evaluation')).not.toMatch(/application status/);

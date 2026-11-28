@@ -5333,7 +5333,10 @@ a release is applied:
   shows `consent_current = false` and offers the new notice (`POST /api/r1/book/manage/consent`,
   `r1_meet_public_reconsent`). A candidate who does not re-consent before Lexy is dispatched
   cannot be admitted, and a dispatched booking can no longer re-consent (`booking_dispatched`).
-  Nothing notifies the candidate on its own.
+  Nothing notifies the candidate on its own. That route is M035 S06's
+  (`app/api/src/routes/r1-book.ts` on `feat/m035-s6`); it is not on main until S06 merges, so
+  **S06 merges before 0145** (or any later release while public bookings exist), else a live
+  public booking has no re-consent path.
 
 ### The freeze rule
 
@@ -5356,7 +5359,9 @@ a release is applied:
   audience rows at one version that sorts after every shipped one (rows are immutable). Legal and
   the owner sign off the exact bodies, bound to the md5 digests in its verification block and in
   `app/supabase/tests/r1_foundation_assert.sql`; an earlier sign-off never carries over.
-- **Before merging 0145:** replace every `- [Question for Legal: ...]` line with approved text
+- **Before merging 0145:** check that S06 (the manage-page re-consent route) is on main; run the
+  Workspace check below and record its result in the PR; replace every
+  `- [Question for Legal: ...]` line with approved text
   (or remove it), remove the `LEGAL DRAFT` header, set the version, refresh both md5 digests (in
   the migration and in `r1_foundation_assert.sql`), and update the pinned sentence list in
   `app/api/src/__tests__/r1-meet-consent-notice-migration.test.ts`. If another migration took a
@@ -5365,12 +5370,30 @@ a release is applied:
 
 ### What the 0145 text relies on (a change to any of these needs a new release)
 
-- Google's own recording, transcription, Gemini notes and attendance reports are OFF for Lexy's
-  Workspace unit ("Our service records the interview, not Google").
+- Google's own recording, transcription, Gemini notes and attendance reports are OFF for every
+  account that organises an R1 Meet: Lexy's Workspace unit (booking-page Meets) and the units of
+  the HR schedulers who book Lexy in Ashby (M034 Meets). The text says "Our service records the
+  interview, not Google". Which of these settings can be set per unit is UNVERIFIED
+  (M035-ROADMAP).
+  **Workspace check (blocking, before Legal approves the text and again before
+  `R1_MEET_PUBLIC_BOOKING_ENABLED` goes on):** a Workspace admin opens Admin console > Apps >
+  Google Workspace > Google Meet > Meet video settings for each of those units and confirms that
+  recording, transcripts, Gemini note-taking and attendance tracking are off and not set to start
+  automatically. If any of them can only be set for the whole organisation and is on, the sentence
+  is false: stop, and ask Legal for new text in a new release.
+- Only a booking-page booking is organised by Lexy's account, is OPEN to anyone with the link and
+  has a manage link; the text scopes those sentences "If you booked on our booking page". An Ashby
+  Meet is organised by the HR scheduler (D-M034-11), its access is item B3, and its invitation has
+  no manage link (withdraw by contacting the hiring team).
+- `R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES` stays 30 ("cannot cancel in the last 30 minutes").
+- The booking page keeps only keyed digests (HMAC) of the typed email and mobile number and of the
+  IP in `r1_meet_public_throttle`, pruned after about two days (`throttleOlderThanSec`, 172800).
 - The Meet is OPEN and the AI joins as a guest named "Lexy" (D-M035-9); a signed-in bot would
   change the guest and "unverified" sentences.
-- Recall.ai is the Tokyo region (`ap-northeast-1`) and its recording config keeps no video and no
-  transcript, only join and leave events for one hour.
+- Recall.ai is the Tokyo region (`ap-northeast-1`) and its recording config keeps no audio, no
+  video and no transcript, only the participant names and join and leave events for one hour.
 - `R1_MEET_PUBLIC_CALENDAR_RETENTION_DAYS` stays 30 ("about 30 days after the interview").
-- The per-purpose labels at the point of consent (`app/api/src/lib/r1/consent-items.ts`) are per
-  locale, not per release; 0145 does not change them.
+- The per-purpose labels at the point of consent (`app/api/src/lib/r1/consent-items.ts`, and the
+  web fallback in `app/web/src/lib/r1/r1-notice-text.ts`) are per locale, not per release. 0145
+  changes the recording label to "my voice, and my camera video on the interview web page": Legal
+  signs off the labels with the two bodies.

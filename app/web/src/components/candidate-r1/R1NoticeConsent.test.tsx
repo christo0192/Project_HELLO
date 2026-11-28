@@ -82,7 +82,7 @@ describe('R1NoticeConsent', () => {
     expect(boxes).toHaveLength(4);
     expect(screen.getByRole('group', { name: /agree to each purpose separately/i })).toBeVisible();
     expect(screen.getByLabelText(/AI interviewer, including a sales role-play/)).toBeVisible();
-    expect(screen.getByLabelText(/camera video and voice being recorded/)).toBeVisible();
+    expect(screen.getByLabelText(/my camera video on the interview web page, being recorded/)).toBeVisible();
     expect(screen.getByLabelText(/AI evaluation of my interview/)).toBeVisible();
     expect(screen.getByLabelText(/DeepSeek in the People's Republic of China/)).toBeVisible();
     expect(screen.queryByText(/select all/i)).toBeNull();

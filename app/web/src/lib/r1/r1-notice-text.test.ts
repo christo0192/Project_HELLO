@@ -80,7 +80,11 @@ describe('consentLabel', () => {
       expect(label, key).not.toBe(`I agree to ${key.replace(/_/g, ' ')}.`);
       expect(label, key).toMatch(/^[\x20-\x7e]+$/);
     }
-    expect(consentLabel('video_audio_recording', undefined)).toMatch(/camera video and voice/);
+    // 0145 (Google Meet): a Meet records only the voice, so the camera is scoped to the web page.
+    expect(consentLabel('video_audio_recording', undefined)).toMatch(
+      /^I agree to my voice, and my camera video on the interview web page, being recorded/,
+    );
+    expect(consentLabel('video_audio_recording', undefined)).not.toMatch(/camera video and voice/);
     expect(consentLabel('data_processing', undefined)).toMatch(/DeepSeek in the People's/);
   });
 
@@ -123,8 +127,9 @@ describe('the 0145 notices (Google Meet and browser) render as plain blocks', ()
       expect(items).toEqual(bullets);
       expect(items).toContain('The AI joins the Google Meet as a guest participant named "Lexy".');
       expect(items).toContain(
-        'The meeting is open to anyone who has its link. Do not share the link with anyone.',
+        'If you booked on our booking page, the meeting is open to anyone who has its link.',
       );
+      expect(items).toContain('Do not share the meeting link with anyone.');
       expect(JSON.stringify(blocks)).not.toMatch(/[<>*_`~#]/);
       expect(JSON.stringify(blocks)).not.toMatch(/\bDex\b/);
     }
