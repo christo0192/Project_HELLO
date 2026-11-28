@@ -39,6 +39,7 @@ import recording
 import recording_api
 import worker_ready_api
 from closing import ClosingState, ClosingStateMachine
+import closing as _closing_s15  # M036 S15 policy helpers (dark)
 from observability import (
     Span,
     StructuredLogger,
@@ -2759,6 +2760,23 @@ class _QnaCloseWindow(_RevocationWindow):
         if decisions:
             return QNA_KIND_OTHER, decisions[0]
         return "unavailable", None
+
+    def consume_qna(self, text: Any) -> int:
+        """M036 S15: a turn decided WITHOUT the judge (a deterministic stop)
+        still consumes its matching speculative entries, exactly as
+        ``read_qna`` would, so a stale verdict for these words can never be
+        picked up by a later turn's substring match. Never adds an entry (no
+        judge call) and never awaits. Returns how many entries it consumed."""
+        clean = text.strip() if isinstance(text, str) else ""
+        norm = gate_judge.normalize_gate_text(clean)
+        if not norm:
+            return 0
+        consumed = 0
+        for e in self._entries:
+            if e.consumed_by is None and e.norm and (e.norm in norm or norm in e.norm):
+                e.consumed_by = "rule"
+                consumed += 1
+        return consumed
 
 
 def _turn_started_after(item: Any, anchor_ms: int | None) -> bool:
@@ -6797,6 +6815,23 @@ async def _run_native_phone_screening(
     generation_empty = asyncio.Event()
     generation_empty_reason: list[str | None] = [None]
     closing = ClosingStateMachine()
+    # M036 S15 (dark): delivered "any questions?" invite and bounded goodbye.
+    # Read once per leg. OFF keeps every closing transition byte-identical.
+    s15_on = _closing_s15.delivered_qna_close_enabled()
+    s15_invite: dict[str, Any] = {
+        "bound": False, "seq": None, "reinvite_used": False,
+        "reinvite_seq": None, "resolved": None, "awaiting_turn": False,
+        "observed": asyncio.Event(), "task": None,
+    }
+    # Every playout callback (seq, interrupted, text, fresh), newest last:
+    # toolless commits after the invite may already have played.
+    s15_recent: list[tuple[Any, bool, Any, bool]] = []
+    s15_last_text: list[Any] = [None]
+    # Whole questions whose played answer was a deferral, and the answer
+    # (handle seq + question key) still waiting for its playout callback.
+    s15_qna_deferred: set[str] = set()
+    s15_qna_answer: dict[str, Any] = {"seq": None, "key": None}
+    s15_tasks: set[asyncio.Task] = set()
     qna_rounds = {"value": 0}
     qna_answer_delivery = {"sequence": None, "delivered": False}
     # M013 S01 T09: the Q&A judge, the filler/go-ahead counter (bounded by
@@ -7611,6 +7646,14 @@ async def _run_native_phone_screening(
             # Consume the away latch so a still-set flag cannot re-trigger the
             # next pass's first wait without a fresh away transition.
             away_event.clear()
+            if s15_on and closing.state is ClosingState.WIND_DOWN_PENDING:
+                # M036 S15: silence over an undelivered invite gets the one
+                # fixed re-invite (or opens Q&A unresolved), never the
+                # screening no-answer ladder.
+                if _silence_blocked_by_speech("qna_reinvite"):
+                    continue
+                await _s15_invite_silence()
+                continue
             if (
                 _qna_silence_closes()
                 and qna_expects_question["value"]
@@ -8613,6 +8656,12 @@ async def _run_native_phone_screening(
         if qna_kind_cache.get("key") == key:
             # Read once per turn: a reopened pending close reuses the verdict.
             return str(qna_kind_cache["kind"])
+        s15_rule = _closing_s15.qna_deterministic_close(text) if s15_on else None
+        if s15_rule == _closing_s15.QNA_CLOSE_STOP:
+            # M036 S15: an explicit "Can we wind up? Thank you." ends the Q&A
+            # before (and without) the judge, whatever punctuation STT added.
+            _s15_rule_stop(text, key)
+            return QNA_KIND_DECLINE
         kind, _ = await qna_window.read_qna(text)
         judged = kind in (QNA_KIND_DECLINE, QNA_KIND_QUESTION, QNA_KIND_OTHER)
         verdict = kind if judged else None
@@ -8650,6 +8699,8 @@ async def _run_native_phone_screening(
                 kind = QNA_KIND_QUESTION
             else:
                 kind = QNA_KIND_OTHER
+        if s15_on:
+            kind = _s15_refine_qna_kind(text, kind, s15_rule, judged, after_close)
         qna_kind_cache.update(key=key, kind=kind, judged=judged, verdict=verdict)
         return kind
 
@@ -8678,6 +8729,10 @@ async def _run_native_phone_screening(
         on the question shape, the cached kind becomes QUESTION so the
         reopened Q&A answers it rather than acknowledging a judged OTHER.
         """
+        if s15_on:
+            s15_reopen = await _s15_after_close_reading(text, route)
+            if s15_reopen is not None:
+                return s15_reopen
         if route == "candidate_question":
             return True
         await _qna_kind(text, route, after_close=True)
@@ -9869,6 +9924,453 @@ async def _run_native_phone_screening(
             return False
         return True
 
+    # ── M036 S15: delivered "any questions?" invite and bounded goodbye ────
+    #
+    # Dark unless PHONE_M036_BUNDLE and PHONE_DELIVERED_QNA_CLOSE are both on
+    # (`s15_on`). One owner for the invite: it is authorized in `on_advance`
+    # (`_s15_bind_invite`), proven by its OWN playout callback
+    # (`_s15_on_delivery`), and otherwise resolved exactly once by a candidate
+    # turn (`_s15_wind_down_turn`), the silence loop (`_s15_invite_silence`)
+    # or the one fixed re-invite. A failed attempt never sets a delivered bit.
+    # SEAM (integrator): `_s15_schedule_reinvite` / `_s15_speak_reinvite` are
+    # the recovery owner for this slice; point them at the shared S02/S14
+    # recovery controller when those land.
+
+    def _s15_note(category: str, phase: str | None = None) -> None:
+        _log.info(
+            "unknown_event", error_type="phone_qna_invite",
+            error_category=category, phase=phase,
+        )
+
+    def _s15_rule_stop(text: str, key: Any) -> None:
+        """A deterministic STOP decided this turn without the judge.
+
+        Same bookkeeping as a judged turn: its speculative judge entries are
+        consumed (a stale verdict can never be reused by a later turn) and the
+        per-turn cache holds the decision.
+        """
+        qna_window.consume_qna(text)
+        _qna_note("deterministic_stop", "rule")
+        qna_kind_cache.update(key=key, kind=QNA_KIND_DECLINE, judged=False, verdict=None)
+
+    def _s15_refine_qna_kind(
+        text: str, kind: str, rule: str | None, judged: bool, after_close: bool,
+    ) -> str:
+        """Q&A kind after the judge/fallback read, with the S15 readers.
+
+        A deterministic DECLINE ("No problem, that's all", no "?") is a floor
+        under the reading, never over a QUESTION (a valid judge question
+        verdict, or a question-shaped override, always wins). An elliptical
+        topic fragment ("the salary part") only ever turns a non-question
+        OTHER into a question; it never reopens a judged or grammar decline.
+        """
+        if rule == _closing_s15.QNA_CLOSE_DECLINE and kind != QNA_KIND_QUESTION:
+            if kind != QNA_KIND_DECLINE and not after_close:
+                _qna_note("deterministic_decline", "rule")
+            return QNA_KIND_DECLINE
+        if kind == QNA_KIND_OTHER and _closing_s15.qna_elliptical_question(text):
+            if not after_close:
+                _qna_note("elliptical_question", "judge" if judged else "fallback")
+            return QNA_KIND_QUESTION
+        return kind
+
+    async def _s15_after_close_reading(text: str, route: str | None) -> bool | None:
+        """Over an authored/played goodbye: True/False decides, None = baseline.
+
+        "Can we wind up?" never reopens a closing goodbye. A topic fragment
+        reopens only when the reading itself became a question (judged
+        question, or an OTHER the fragment reader upgraded); a judged decline
+        or a statement ("the process is clear") goes to the baseline reader.
+        """
+        if _closing_s15.qna_deterministic_close(text) == _closing_s15.QNA_CLOSE_STOP:
+            qna_window.consume_qna(text)
+            return False
+        if not _closing_s15.qna_elliptical_question(text):
+            return None
+        await _qna_kind(text, route, after_close=True)
+        if qna_kind_cache.get("kind") == QNA_KIND_QUESTION:
+            _qna_note("elliptical_question", "judge" if _qna_kind_judged() else "fallback")
+            return True
+        return None
+
+    def _s15_bind_invite(boundary: dict[str, Any]) -> None:
+        """The invite was authorized: remember which speech must deliver it."""
+        if (
+            advance_reply.get("exchange") is boundary
+            and isinstance(advance_reply.get("seq"), int)
+        ):
+            lower = int(advance_reply["seq"])
+        else:
+            lower = speech_sequence[0] if reply_started.is_set() else speech_sequence[0] + 1
+        s15_invite.update(bound=True, seq=lower)
+        _s15_note("invite_authorized")
+        # Toolless commits after the reply: the invite may already have played.
+        for seq, was_interrupted, text, fresh in list(s15_recent):
+            if s15_invite["resolved"] is not None:
+                break
+            if seq >= lower:
+                _s15_consider(seq, was_interrupted, text, fresh)
+
+    def _s15_on_delivery(seq: Any, interrupted: bool) -> None:
+        """Every playout callback: record it, and judge the invite attempt."""
+        text = latest_assistant[0]
+        fresh = (
+            isinstance(text, str) and bool(text.strip())
+            and text != s15_last_text[0]
+        )
+        s15_last_text[0] = text
+        if not isinstance(seq, int):
+            return
+        s15_recent.append((seq, bool(interrupted), text, fresh))
+        del s15_recent[:-8]
+        _s15_note_qna_answer_played(seq, bool(interrupted), text, fresh)
+        if s15_invite["bound"] and s15_invite["resolved"] is None:
+            _s15_consider(seq, bool(interrupted), text, fresh)
+
+    def _s15_consider(seq: int, interrupted: bool, text: Any, fresh: bool) -> None:
+        inv = s15_invite
+        reinvite = isinstance(inv["reinvite_seq"], int)
+        lower = inv["reinvite_seq"] if reinvite else inv["seq"]
+        if not isinstance(lower, int) or seq < lower:
+            return
+        if reinvite and inv.get("reinvite_owner") == "say":
+            # The fixed say's exact handle owns its own proof.
+            return
+        inv["observed"].set()
+        outcome = _closing_s15.invite_delivery_outcome(
+            interrupted=interrupted, text=text, fresh=fresh,
+        )
+        if outcome == _closing_s15.INVITE_DELIVERED:
+            _s15_resolve(
+                "reinvite_delivered" if reinvite else "invite_delivered",
+                delivered=True,
+            )
+            return
+        if seq != speech_sequence[0]:
+            # A newer handle (watchdog fallback, regenerated invite) owns it.
+            return
+        if reinvite:
+            _s15_resolve("reinvite_" + outcome, delivered=False)
+            return
+        _s15_note("invite_" + outcome)
+        if outcome == _closing_s15.INVITE_INTERRUPTED:
+            # The candidate is talking: their turn decides (`_s15_wind_down_turn`).
+            inv["awaiting_turn"] = True
+            return
+        _s15_schedule_reinvite(seq)
+
+    def _s15_resolve(category: str, *, delivered: bool) -> None:
+        """Leave WIND_DOWN_PENDING exactly once, with truthful evidence."""
+        inv = s15_invite
+        if inv["resolved"] is not None:
+            return
+        inv["resolved"] = category
+        inv["awaiting_turn"] = False
+        inv["observed"].set()
+        task = inv.get("task")
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        if closing.state is ClosingState.WIND_DOWN_PENDING:
+            if delivered:
+                closing.invite_played()
+            else:
+                closing.invite_unresolved()
+            qna_expects_question.update(value=True, nudged=False)
+        _s15_note(category)
+
+    def _s15_may_reinvite() -> bool:
+        return (
+            closing.state is ClosingState.WIND_DOWN_PENDING
+            and s15_invite["resolved"] is None
+            and not s15_invite["reinvite_used"]
+            and not finished.is_set()
+            and not close_event.is_set()
+            and callback_flow["state"] is None
+            and not withdrawal["pending"]
+            and pending_terminal_reason.get("value") is None
+            and not candidate_end_requested.is_set()
+        )
+
+    def _s15_schedule_reinvite(failed_seq: int) -> None:
+        if s15_invite["reinvite_used"]:
+            return
+        task = s15_invite.get("task")
+        if task is not None and not task.done():
+            return
+        task = asyncio.create_task(
+            _s15_reinvite_after_settle(failed_seq, native_turn_seq[0]),
+        )
+        s15_invite["task"] = task
+        s15_tasks.add(task)
+        task.add_done_callback(s15_tasks.discard)
+
+    async def _s15_reinvite_after_settle(failed_seq: int, turn_seq: int) -> None:
+        """A drifted/empty invite: re-invite once, unless something newer owns it.
+
+        Review fix (talk-over): the re-invite waits the full 1.5 s quiet grace
+        and is dropped on ANY fresh candidate speech since the failed invite
+        (speaking now, or a speech end inside the grace, or a new turn): the
+        candidate's turn (filler -> re-invite) or the silence ladder owns the
+        invite then. It never waits out a speaker to talk right after them.
+        """
+        scheduled = _monotonic()
+        await asyncio.sleep(_closing_s15.REINVITE_SETTLE_SEC)
+        watchdog = speech_watchdog_task[0]
+        if watchdog is not None and not watchdog.done():
+            await asyncio.wait(
+                {watchdog}, timeout=PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + 2.0,
+            )
+        if speech_sequence[0] != failed_seq or native_turn_seq[0] != turn_seq:
+            return
+        ended = candidate_speaking.get("ended_mono")
+        if (
+            candidate_speaking.get("value")
+            or (isinstance(ended, (int, float)) and float(ended) >= scheduled)
+        ):
+            # Never over (or straight after) the candidate.
+            _s15_note("reinvite_yielded_to_candidate", "drifted")
+            return
+        await _s15_speak_reinvite("drifted")
+
+    async def _s15_speak_reinvite(origin: str) -> None:
+        """The one fixed re-invite through `session.say`, proven by its handle."""
+        if not _s15_may_reinvite():
+            return
+        inv = s15_invite
+        inv.update(
+            reinvite_used=True, reinvite_seq=speech_sequence[0] + 1,
+            reinvite_owner="say",
+        )
+        inv["observed"].clear()
+        _s15_note("reinvite_spoken", origin)
+        played = False
+        try:
+            speech = session.say(
+                _closing_s15.PHONE_QNA_REINVITE_TEXT, allow_interruptions=True,
+            )
+            wait = getattr(speech, "wait_for_playout", None)
+            if callable(wait):
+                value = wait()
+                if inspect.isawaitable(value):
+                    await asyncio.wait_for(value, timeout=max(
+                        PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
+                        PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
+                    ))
+                played = (
+                    not bool(getattr(speech, "interrupted", False))
+                    and not close_event.is_set()
+                )
+        except asyncio.CancelledError:
+            raise
+        except (Exception, asyncio.TimeoutError):  # noqa: BLE001
+            played = False
+        _s15_resolve(
+            "reinvite_delivered" if played else "reinvite_undelivered",
+            delivered=played,
+        )
+
+    async def _s15_invite_silence() -> None:
+        """Silence over an undelivered invite: re-invite once, else open Q&A."""
+        if s15_invite["resolved"] is not None:
+            return
+        if closing.state is not ClosingState.WIND_DOWN_PENDING:
+            return
+        if _s15_may_reinvite():
+            await _s15_speak_reinvite("silence")
+            return
+        _s15_resolve("invite_silence_unresolved", delivered=False)
+
+    def _s15_turn_kind(text: str, route: str | None) -> str | None:
+        """What a turn over an undelivered invite already says, if anything."""
+        close_kind = _closing_s15.qna_deterministic_close(text)
+        if close_kind is not None:
+            return close_kind
+        if route == "callback_deferral":
+            return "callback"
+        if (
+            phone.phone_qna_done(text) or phone.phone_qna_dismissal(text)
+            or phone.phone_qna_decline(text)
+        ):
+            return "decline"
+        if (
+            route == "candidate_question"
+            or phone.phone_qna_question_directed(text)
+            or _closing_s15.qna_elliptical_question(text)
+            or re.search(r"\b(?:questions?|doubts?|quer(?:y|ies)|ask)\b", text, re.IGNORECASE)
+        ):
+            return "question"
+        return None
+
+    async def _s15_wind_down_turn(turn_ctx: Any, text: str, route: str | None) -> bool:
+        """A candidate turn while the invite is not proven delivered.
+
+        True = this hook already authored the reply (the fixed re-invite).
+        False = the invite is resolved and the ordinary Q&A routing goes on.
+        """
+        inv = s15_invite
+        attempt_seq = inv["reinvite_seq"] if isinstance(inv["reinvite_seq"], int) else inv["seq"]
+        if (
+            inv["bound"] and inv["resolved"] is None
+            and not inv["observed"].is_set()
+            and isinstance(attempt_seq, int) and speech_sequence[0] >= attempt_seq
+        ):
+            # The final can beat the invite's own playout callback (a handle
+            # for the attempt exists, its callback has not landed yet).
+            try:
+                await asyncio.wait_for(
+                    inv["observed"].wait(),
+                    timeout=_closing_s15.INVITE_CALLBACK_WAIT_SEC,
+                )
+            except asyncio.TimeoutError:
+                _s15_note("invite_callback_wait_timeout")
+        if closing.state is not ClosingState.WIND_DOWN_PENDING:
+            return False
+        kind = _s15_turn_kind(text, route)
+        if kind is not None:
+            # An early genuine question, a decline or a callback is kept and
+            # answered by the Q&A routing; the invite stays undelivered.
+            _s15_resolve("invite_superseded_" + kind, delivered=False)
+            return False
+        if _s15_may_reinvite():
+            task = inv.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+            inv.update(
+                reinvite_used=True, reinvite_seq=speech_sequence[0] + 1,
+                reinvite_owner="reply",
+            )
+            inv["observed"].clear()
+            _s15_note("reinvite_spoken", "turn")
+            _speak_withdrawal_line(
+                turn_ctx, _closing_s15.PHONE_QNA_REINVITE_TEXT, phase="wind_down",
+            )
+            return True
+        _s15_resolve("invite_unresolved_turn", delivered=False)
+        return False
+
+    def _s15_repeat_question_rider(text: str) -> str:
+        """No loop of the same deferral: one generic deferral per question.
+
+        Review fix: fires only when this SAME whole question (not a shared
+        topic word) was asked before AND the reply that played for it was
+        itself a deferral. A different question on the same topic, a first
+        real answer, or an explicit "can you repeat that?" never gets it.
+        The answer's own playout callback (`_s15_note_qna_answer_played`)
+        records whether it deferred.
+        """
+        key = _closing_s15.qna_question_key(text)
+        s15_qna_answer.update(seq=None, key=None)
+        if not key or _closing_s15.qna_repeat_request(text):
+            return ""
+        s15_qna_answer.update(seq=speech_sequence[0] + 1, key=key)
+        if key not in s15_qna_deferred:
+            return ""
+        _qna_note("repeat_question_rider", "rule")
+        return (
+            "The candidate asked this same question earlier in the call and "
+            "it was deferred to the hiring team then: do not repeat the same "
+            "deferral wording, and do not promise anything new. In one short "
+            "sentence, in fresh words, say the hiring team will be able to "
+            "share the details. "
+        )
+
+    def _s15_note_qna_answer_played(seq: int, interrupted: bool, text: Any, fresh: bool) -> None:
+        """The first playout at/after a Q&A answer's handle: did it defer?"""
+        pending_seq = s15_qna_answer.get("seq")
+        if not isinstance(pending_seq, int) or seq < pending_seq:
+            return
+        key = s15_qna_answer.get("key")
+        s15_qna_answer.update(seq=None, key=None)
+        if key and not interrupted and fresh and _closing_s15.qna_reply_is_deferral(text):
+            s15_qna_deferred.add(str(key))
+
+    async def _s15_await_armed_goodbye() -> None:
+        """Teardown: wait for the EXACT armed goodbye handle to finish playing.
+
+        Bounded by the farewell floor (never shorter than 10 s), so a long
+        valid goodbye is not re-spoken over or cut; its own delivery callback
+        lands the proof. A re-armed deterministic close gets one more wait.
+        """
+        for _ in range(2):
+            if goodbye_delivered["value"]:
+                return
+            seq = pending_terminal_speech_seq.get("value")
+            # Not gated on `reply_started`: the closing-ack turn hook clears
+            # it, which made the baseline clean-race poll unreachable.
+            if pending_terminal_reason.get("value") != "completed":
+                return
+            if not isinstance(seq, int) or speech_sequence[0] < seq:
+                # Review fix: no goodbye speech was ever created for the armed
+                # seq, so no callback can land; no grace (baseline adds none).
+                return
+            handle = reply_handle[0] if seq == speech_sequence[0] else None
+            wait = getattr(handle, "wait_for_playout", None)
+            if close_event.is_set() or not callable(wait):
+                # No exact handle to observe: the baseline bounded grace.
+                for _ in range(20):
+                    if goodbye_delivered["value"]:
+                        return
+                    await asyncio.sleep(0.1)
+                return
+            try:
+                value = wait()
+                if inspect.isawaitable(value):
+                    # Review fix: a disconnect ends the wait at once (the room
+                    # is gone; nothing more can be heard), within the bound.
+                    playout = asyncio.ensure_future(value)
+                    gone = asyncio.ensure_future(close_event.wait())
+                    played_out = False
+                    try:
+                        await asyncio.wait(
+                            {playout, gone}, return_when=asyncio.FIRST_COMPLETED,
+                            timeout=max(
+                                PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
+                                PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
+                            ),
+                        )
+                        played_out = (
+                            playout.done() and not playout.cancelled()
+                            and playout.exception() is None
+                        )
+                    finally:
+                        for waiter in (playout, gone):
+                            if not waiter.done():
+                                waiter.cancel()
+                        await asyncio.gather(playout, gone, return_exceptions=True)
+                    if not played_out:
+                        _log.warn(
+                            "unknown_event", error_type="phone_terminal_reply",
+                            error_category="goodbye_handle_wait_failed",
+                        )
+                        return
+            except (Exception, asyncio.TimeoutError):  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_terminal_reply",
+                    error_category="goodbye_handle_wait_failed",
+                )
+                return
+            # The handle is done: give its playout callback a moment.
+            for _ in range(10):
+                if goodbye_delivered["value"]:
+                    return
+                await asyncio.sleep(0.02)
+            if pending_terminal_speech_seq.get("value") == seq:
+                return
+
+    def _s15_fixed_goodbye_played(speech: Any) -> bool:
+        """The teardown's fixed goodbye counts only if its handle played it."""
+        played = (
+            speech is not None
+            and callable(getattr(speech, "wait_for_playout", None))
+            and not bool(getattr(speech, "interrupted", False))
+        )
+        if not played:
+            _log.warn(
+                "unknown_event", error_type="phone_terminal_reply",
+                error_category="fixed_closing_undelivered",
+            )
+        return played
+
     async def on_native_turn(
         text: str, message: Any = None, turn_ctx: Any = None,
     ) -> None:
@@ -10246,6 +10748,10 @@ async def _run_native_phone_screening(
         substance = phone.phone_turn_substance(text) if patience_on else None
         # M036 S06: one punctuation-independent control read per turn (dark).
         s06_kind = phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
+        if s15_on and closing.state is ClosingState.WIND_DOWN_PENDING:
+            # M036 S15: a turn over an invite not yet proven delivered.
+            if await _s15_wind_down_turn(turn_ctx, text, route):
+                return
         qna_ack = (
             closing.state is ClosingState.CANDIDATE_QNA
             and qna_answer_delivery["delivered"] and not prior_interrupted
@@ -10560,6 +11066,8 @@ async def _run_native_phone_screening(
                     # M014 S01: the question came in pieces; quote the whole
                     # thing back as the candidate's words (never instructions).
                     grounded_answer = _qna_pieces_note(qna_text) + grounded_answer
+                if s15_on and not company_review:
+                    grounded_answer += _s15_repeat_question_rider(qna_text)
                 # F-D #2: the fallback snapshot must not thank the candidate for a
                 # QUESTION when the turn carried none. The "Thanks for the
                 # question" opener is only truthful when the candidate actually
@@ -12518,7 +13026,12 @@ async def _run_native_phone_screening(
         if next_question is None:
             if callable(getattr(events, "record_probe", None)):
                 closing.plan_completed()
-                closing.wind_down_delivered()
+                if s15_on:
+                    # M036 S15: authorization is not delivery. Stay in
+                    # WIND_DOWN_PENDING until the invite plays in full.
+                    _s15_bind_invite(boundary)
+                else:
+                    closing.wind_down_delivered()
                 # M013 S01 T09: from the "any questions?" invite on, every
                 # final is judged with phase `qna_close` (llm/shadow only).
                 qna_window.bind_bot_line(lambda: latest_assistant[0])
@@ -13237,12 +13750,21 @@ async def _run_native_phone_screening(
             spoken_fallback = phone.phone_vary_repeated_fallback(
                 fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
             )
+            if s15_on and snapshot.get("phase") in _closing_s15.QNA_NO_REASK_PREFIX_PHASES:
+                # M036 S15: no screening re-ask prefix in invite/Q&A/closing,
+                # and no byte-identical repeat of a Q&A deferral.
+                spoken_fallback = _closing_s15.qna_fallback_without_reask_prefix(
+                    fallback, last_fallback_text.get("s15_spoken", prev_fallback),
+                    snapshot.get("phase"),
+                )
             if isinstance(prev_fallback, str) and " ".join(fallback.split()) == " ".join(prev_fallback.split()):
                 last_fallback_text["repeats"] = int(last_fallback_text.get("repeats") or 0) + 1
             else:
                 last_fallback_text["repeats"] = 0
             last_fallback_text["text"] = fallback
             fallback = spoken_fallback
+            if s15_on:  # M036 S15: compare the next fallback with what was SPOKEN.
+                last_fallback_text["s15_spoken"] = fallback
             if pending_terminal_reason.get("value") is not None:
                 pending_terminal_speech_seq["value"] = speech_sequence[0] + 1
             # ── Call C RCA (2026-09-08): identity-action HANDOFF ─────────────
@@ -13506,6 +14028,8 @@ async def _run_native_phone_screening(
         interrupted: bool = False, delivered_seq: int | None = None,
     ) -> None:
         """Commit terminal intent only for its correlated speech handle."""
+        if s15_on:
+            _s15_on_delivery(delivered_seq, interrupted)  # M036 S15
         if (delivered_seq is not None
                 and delivered_seq == qna_answer_delivery["sequence"]):
             qna_answer_delivery["delivered"] = not interrupted
@@ -13903,6 +14427,9 @@ async def _run_native_phone_screening(
     # prove a coalesced continuation fragment does NOT advance it.
     setattr(agent, "_native_turn_seq", native_turn_seq)
     setattr(agent, "_closing_state_machine", closing)
+    # M036 S15 test seams (read-only on every production path).
+    setattr(agent, "_s15_invite", s15_invite)
+    setattr(agent, "_s15_tasks", s15_tasks)
     setattr(agent, "_native_finished", finished)
     setattr(agent, "_native_terminal_reason", terminal_reason)
     setattr(agent, "_native_turns", True)
@@ -14236,6 +14763,10 @@ async def _run_native_phone_screening(
             await asyncio.gather(watchdog, return_exceptions=True)
         if m036_stale is not None:  # M036 S04: nothing outlives the leg
             await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
+        if s15_tasks:  # M036 S15: no re-invite task outlives the leg.
+            for s15_task in list(s15_tasks):
+                s15_task.cancel()
+            await asyncio.gather(*s15_tasks, return_exceptions=True)
         # TOOLLESS: let any in-flight background commit finish so a boundary the
         # candidate already answered is not lost to teardown, but bound the wait
         # so a wedged commit cannot hold the leg open. A commit that does not
@@ -14294,7 +14825,12 @@ async def _run_native_phone_screening(
         # callback can still land its proof — give it a short bounded window
         # before concluding the goodbye needs re-speaking, or every clean close
         # where the ack wins the race would get a duplicate goodbye.
-        if pending_terminal_reason.get("value") == "completed" and reply_started.is_set():
+        if s15_on:
+            # M036 S15: wait on the EXACT armed goodbye handle (bounded by the
+            # farewell floor) instead of a fixed 2 s poll, so a long valid
+            # goodbye is never re-spoken or cut.
+            await _s15_await_armed_goodbye()
+        elif pending_terminal_reason.get("value") == "completed" and reply_started.is_set():
             for _ in range(20):
                 if goodbye_delivered["value"]:
                     break
@@ -14304,7 +14840,16 @@ async def _run_native_phone_screening(
             "unknown_event", error_type="phone_terminal_reply",
             error_category="fixed_closing_fallback",
         )
+        closing_speech = None
         try:
+            if s15_on and close_event.is_set():
+                # M036 S15: the room is already gone; an audible goodbye is
+                # impossible, so record it undelivered instead of claiming it.
+                _log.warn(
+                    "unknown_event", error_type="phone_terminal_reply",
+                    error_category="fixed_closing_undelivered_disconnected",
+                )
+                raise ConnectionError("phone_room_closed")
             closing_speech = session.say(
                 phone.PHONE_ASSESSMENT_CLOSING_TEXT, allow_interruptions=False,
             )
@@ -14330,7 +14875,9 @@ async def _run_native_phone_screening(
                             PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
                         ),
                     )
-            goodbye_delivered["value"] = True
+            goodbye_delivered["value"] = (
+                not s15_on or _s15_fixed_goodbye_played(closing_speech)
+            )
         except (Exception, asyncio.TimeoutError):  # noqa: BLE001
             # A failed goodbye must not change the truthful terminal reason
             # or take the leg down; the assessment is still complete.
@@ -14338,7 +14885,9 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_terminal_reply",
                 error_category="fixed_closing_failed",
             )
-        if closing.state is ClosingState.CLOSING_PENDING:
+        if closing.state is ClosingState.CLOSING_PENDING and (
+            not s15_on or goodbye_delivered["value"]
+        ):
             closing.closing_delivered()
     # Anchor for the pre-delete tail grace: the goodbye's last audio is flushed
     # relative to THIS instant. The grace itself is applied immediately before

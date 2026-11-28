@@ -256,6 +256,7 @@
         "PHONE_ROLE_PAY_CEILING": { "requiredInProduction": false, "secret": false },
         "PHONE_NATURAL_RECONNECT": { "requiredInProduction": false, "secret": false },
         "PHONE_OPENING_SEAM": { "requiredInProduction": false, "secret": false },
+        "PHONE_DELIVERED_QNA_CLOSE": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
         "PHONE_SAARAS_V4": { "requiredInProduction": false, "secret": false },

@@ -89,6 +89,8 @@ kill_timeout = 300
   # S16 natural reconnect + opening seam (rollback: "off").
   PHONE_NATURAL_RECONNECT = "off"
   PHONE_OPENING_SEAM = "off"
+  # S15 delivered Q&A invite + bounded goodbye (rollback: "off").
+  PHONE_DELIVERED_QNA_CLOSE = "off"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the
