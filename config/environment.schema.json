@@ -241,6 +241,7 @@
         "PHONE_M036_BUNDLE": { "requiredInProduction": false, "secret": false },
         "PHONE_INTERRUPTED_CREDIT_GUARD": { "requiredInProduction": false, "secret": false },
         "PHONE_WATCHDOG_SPEECH_PAUSE": { "requiredInProduction": false, "secret": false },
+        "PHONE_STALE_REPLY_CANCEL": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
         "PHONE_LLM_SDK": { "requiredInProduction": false, "secret": false },

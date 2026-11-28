@@ -31,6 +31,7 @@ import persistence
 import phone
 import phone_canary
 import phone_recovery
+import phone_stale_cancel
 import phone_stt_shadow
 import recording
 import recording_api
@@ -6305,6 +6306,65 @@ async def _run_phone_entrypoint(ctx: JobContext, room_name: str) -> None:
     )
 
 
+def _m036_sdk_stream_speech() -> Any:
+    """M036 S04: the SpeechHandle whose SDK speech task is running, or None.
+
+    livekit-agents 1.6.4 sets ``agent_activity._SpeechHandleContextVar`` on
+    every speech task (``generate_reply`` and ``say()`` alike) and the TTS task
+    inherits it, so inside ``tts_node`` this names the exact handle whose
+    frames are produced. None without the real SDK or outside a speech task.
+    """
+    import contextvars  # noqa: PLC0415
+
+    try:
+        from livekit.agents.voice import agent_activity as _activity  # noqa: PLC0415
+        var = getattr(_activity, "_SpeechHandleContextVar", None)
+        if not isinstance(var, contextvars.ContextVar):
+            return None
+        return var.get(None)
+    except Exception:  # noqa: BLE001 - no SDK context: the generation decides
+        return None
+
+
+def _m036_stale_canceller(
+    *, agent: Any, session: Any, recovery: Any, credit_guard: bool, router_active: bool,
+    **context: Any,
+) -> "phone_stale_cancel.StaleReplyCanceller | None":
+    """M036 S04: build and install the stale-reply canceller, or return None.
+
+    OFF (master or child): None, nothing installed, nothing logged. ON with a
+    missing prerequisite (S01 credit guard, S02 recovery owner, the active
+    continuation router): None, one content-free ``inert`` line naming it.
+    """
+    if not phone_stale_cancel.stale_reply_cancel_enabled():
+        return None
+    reason = phone_stale_cancel.inert_reason(
+        credit_guard=credit_guard, recovery=bool(getattr(recovery, "enabled", False)),
+        router_active=router_active,
+    )
+    if reason is not None:
+        _log.warn(
+            "unknown_event", error_type=phone_stale_cancel.LOG_TYPE,
+            error_category="inert", rejection_reason=reason,
+        )
+        return None
+    canceller = phone_stale_cancel.StaleReplyCanceller(
+        clock=_monotonic,
+        log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+        recovery=recovery,
+        flags_on=lambda: (
+            phone_stale_cancel.stale_reply_cancel_enabled()
+            and phone_recovery.watchdog_speech_pause_enabled()
+            and phone.phone_interrupted_credit_guard_enabled()
+        ),
+        stream_speech=_m036_sdk_stream_speech,
+        **context,
+    )
+    setattr(agent, "_m036_stale_cancel", canceller)
+    setattr(agent, "_m036_frame_veto", canceller.frame_vetoed)
+    return canceller
+
+
 async def _run_native_phone_screening(
     *,
     session: Any,
@@ -6904,6 +6964,55 @@ async def _run_native_phone_screening(
     # bounded wait. Held (uncommitted) for its key and joined to the reply to
     # the check-back line, so the words reach that key's single boundary.
     unsettled_reached_answer: dict[str, Any] = {"key": None, "text": ""}
+    # M036 S04 (PHONE_STALE_REPLY_CANCEL): exact-handle cancellation of a stale
+    # reply before any output. None (never installed) unless master AND child
+    # are on and S01, S02 and the continuation router are all active.
+    m036_stale = _m036_stale_canceller(
+        agent=agent, session=session, recovery=m036_recovery,
+        credit_guard=interrupted_credit_guard, router_active=overlap_router_active,
+        current_generation=lambda: expected_reply_generation[0],
+        current_handle=lambda: reply_handle[0],
+        output_started=lambda: speech_first_audio.is_set() or getattr(
+            session, "agent_state", None) == "speaking",
+        blocked=lambda: _m036_stale_blocked(),
+        previous_answer=lambda: str((active_exchange or {}).get("candidate") or ""),
+        on_cancelled=lambda generation, deadline: _m036_stale_rearm(generation, deadline),
+    )
+
+    async def _m036_stale_rearm(generation: int, deadline: float | None) -> None:
+        """M036 S04: restart the cancelled generation's first-audio deadline,
+        due ``deadline`` s from now (None: the normal full deadline)."""
+        if (
+            m036_stale is not None and not m036_stale.retired
+            and generation == expected_reply_generation[0]
+        ):
+            await on_reply_expected(rearm_only=True, m036_deadline_sec=deadline)
+
+    def _m036_stale_blocked() -> str | None:
+        """M036 S04: why the in-flight reply is a protected line (or None)."""
+        if not getattr(agent, "_screening_authorized", False):
+            return "gate"
+        if finished.is_set() or goodbye_latched["value"]:
+            return "closing"
+        if closing.state is ClosingState.CANDIDATE_QNA:
+            return "qna"
+        if closing.state is not ClosingState.SCREENING:
+            return "closing"
+        if revocation.get("confirm_pending") or revocation.get("withdrawal_latched"):
+            return "withdrawal"
+        pending_callback = getattr(agent, "callback_confirmation_pending", None)
+        if callable(pending_callback) and pending_callback():
+            return "callback"
+        if candidate_end_requested.is_set():
+            return "end_requested"
+        if (
+            reply_snapshot.get("phase") != "screening" or not reply_snapshot.get("objective")
+            or conflict_reply_pending["value"] or owed_name_confirm["value"]
+        ):
+            return "protected_phase"
+        if _advance_reply_target() is None:
+            return "no_continuation_target"
+        return None
 
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
@@ -8760,6 +8869,10 @@ async def _run_native_phone_screening(
         prior_handle_interrupted = bool(
             getattr(reply_handle[0], "interrupted", False)
         )
+        # M036 S04: the prior reply was cancelled before any output by S04.
+        m036_superseded = (
+            m036_stale.take_superseded(reply_handle[0]) if m036_stale is not None else None
+        )
         # THE PRIOR TURN WAS CUT OFF MID-SENTENCE. Read once, here, from both
         # signals — the coalesce guard below already does exactly this, and the
         # patience gates need the same fact.
@@ -8789,6 +8902,8 @@ async def _run_native_phone_screening(
                 first_audio=prior_speech_first_audio, authored=authored,
                 played=_played_text_of_cut_line(latest_assistant[0]),
             )
+        if m036_superseded is not None:  # M036 S04: cancelled before any frame
+            guard_cut_kind = CUT_NOTHING_PLAYED
         if interrupted_credit_guard and prior_delivery_complete and not prior_interrupted:
             # The previous line played in full: the key owed at that point
             # (at the cursor, or after the exchange whose advance reply it
@@ -8846,7 +8961,7 @@ async def _run_native_phone_screening(
             and not prior_speech_first_audio
             and not prior_turn_interrupted["value"]
             and not prior_handle_interrupted
-        ):
+        ) or m036_superseded is not None:  # M036 S04: same logical exchange
             exchange_state["revision"] += 1
         else:
             exchange_state["id"] += 1
@@ -11710,7 +11825,9 @@ async def _run_native_phone_screening(
     # running (the candidate audibly noticed on the first DeepSeek call).
     last_fallback_text: dict[str, Any] = {"text": None, "repeats": 0}
 
-    async def on_reply_expected(*, rearm_only: bool = False) -> None:
+    async def on_reply_expected(
+        *, rearm_only: bool = False, m036_deadline_sec: float | None = None,
+    ) -> None:
         """Arm one generation-correlated first-audio watchdog.
 
         LiveKit 1.6.4 exposes cancellation on the SpeechHandle itself.  A
@@ -11761,6 +11878,9 @@ async def _run_native_phone_screening(
             fallback_generation[0] = None
             reply_handle[0] = None
         snapshot = dict(reply_snapshot)
+        if m036_stale is not None:  # M036 S04: track this generation's reply
+            m036_stale.on_armed(generation, rearm=rearm_only,
+                                exchange=m036_exchange[0], revision=m036_exchange[1])
 
         async def monitor() -> None:
             audio_wait = asyncio.create_task(speech_first_audio.wait())
@@ -11768,7 +11888,9 @@ async def _run_native_phone_screening(
             try:
                 done, _ = await asyncio.wait(
                     (audio_wait, empty_wait),
-                    timeout=max(0.05, PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC),
+                    timeout=max(0.05, PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC
+                                if m036_deadline_sec is None  # M036 S04 restart
+                                else m036_deadline_sec),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if audio_wait in done and speech_first_audio.is_set():
@@ -11820,6 +11942,8 @@ async def _run_native_phone_screening(
                     else "no_first_audio"
                 ),
             )
+            if m036_stale is not None:  # M036 S04: hand a cancelled handle to S02
+                m036_stale.adopt_into(m036_ep, reply_handle[0])
             if m036_ep is not None:
                 m036_live = await m036_recovery.prepare(
                     m036_ep, current_handle=lambda: reply_handle[0],
@@ -11946,6 +12070,8 @@ async def _run_native_phone_screening(
                 # next utterance in the production failure.
                 if snapshot.get("phase") == "candidate_qna":
                     qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
+                if m036_stale is not None:  # M036 S04: recovery owns this output
+                    m036_stale.release_for_fallback(generation)
                 speech = session.say(fallback, allow_interruptions=True)
                 # M036 S02: bound fallback-to-first-output; a fault stops here.
                 if m036_ep is not None and not await m036_recovery.after_say(
@@ -11980,6 +12106,8 @@ async def _run_native_phone_screening(
                 error_category="stale_tts_frame_discarded",
             )
             m036_recovery.count("stale_event_rejected")  # M036 S02
+            return
+        if m036_stale is not None and m036_stale.on_first_frame(generation):  # M036 S04
             return
         speech_first_audio.set()
         stopped_wall = latency_state.get("speech_end_wall")
@@ -12639,6 +12767,8 @@ async def _run_native_phone_screening(
         if watchdog is not None and not watchdog.done():
             watchdog.cancel()
             await asyncio.gather(watchdog, return_exceptions=True)
+        if m036_stale is not None:  # M036 S04: nothing outlives the leg
+            await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
         # TOOLLESS: let any in-flight background commit finish so a boundary the
         # candidate already answered is not lost to teardown, but bound the wait
         # so a wedged commit cannot hold the leg open. A commit that does not
@@ -13649,11 +13779,19 @@ async def _run_phone_session(
         if row is not None:
             gate_pending.append(row)
 
+    def _m036_stale_agent() -> Any:
+        """M036 S04: the phone Agent once built (None before: no canceller yet)."""
+        try:
+            return agent
+        except NameError:
+            return None
+
     def _on_phone_vad_event(event: Any) -> None:
         """Record the actual local VAD boundary and bounded event fields."""
         raw_type = getattr(event, "type", None)
         event_type = getattr(raw_type, "value", raw_type)
         phone_recovery.note_vad_event(candidate_speaking, event_type, event, _monotonic())  # M036 S02
+        phone_stale_cancel.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 S04
         try:
             gate_capture.on_vad_event(event, time.time())
         except Exception:  # noqa: BLE001 — the gate record never breaks the VAD hook
@@ -13734,6 +13872,7 @@ async def _run_phone_session(
         speech_sequence[0] += 1
         created_seq = speech_sequence[0]
         reply_handle[0] = getattr(event, "speech_handle", None)
+        phone_stale_cancel.dispatch_speech_created(_m036_stale_agent(), event)  # M036 S04
         # M014 PR-B: note that a generated reply exists; the minimum endpointing
         # delay for the answer it waits for (open question: longer; yes/no and
         # terminal phases: the static minimum) is applied once THIS reply is
@@ -13917,6 +14056,7 @@ async def _run_phone_session(
     def _on_phone_transcript_activity(event):  # noqa: ANN001
         if str(getattr(event, "transcript", "") or "").strip():
             phone_recovery.note_transcript_activity(candidate_speaking, _monotonic())  # M036 S02
+            phone_stale_cancel.dispatch_transcript(_m036_stale_agent(), event)  # M036 S04
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
                 final_wall = time.time()
