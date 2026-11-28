@@ -256,6 +256,47 @@ def energy_vad():
     return Energy()
 
 
+SILERO_ONNX_NOTE = ("VAD is the Silero model on onnxruntime (livekit-plugins-silero 1.6.4, its bundled "
+                    "silero_vad.onnx) with production's inference.VAD(model='silero') defaults; production "
+                    "runs the same model and state machine in livekit-local-inference's native runtime.")
+
+
+def production_vad_defaults():
+    """The options production's `inference.VAD(model="silero")` takes when, as in
+    `agent._build_phone_vad`, none are passed. Read from the installed SDK so a
+    version bump cannot silently drift the rig's thresholds."""
+    import inspect
+    from livekit.agents import inference
+    names = ("min_speech_duration", "min_silence_duration", "prefix_padding_duration",
+             "max_buffered_speech", "activation_threshold")
+    signature = inspect.signature(inference.VAD.__init__).parameters
+    return {name: signature[name].default for name in names}
+
+
+def silero_onnx_vad(loader=None):
+    """Silero VAD through onnxruntime, for hosts where the native runtime crashes.
+
+    `silero.VAD.load()` at 16 kHz delegates to the (here stubbed) native
+    `inference.VAD`; passing the bundled model path keeps it on onnxruntime.
+    Same model, 512-sample 16 kHz window and start/end logic as production, and
+    the same thresholds (production passes none, so it takes the SDK defaults).
+    Returns None if the plugin, its model file or onnxruntime is absent.
+    """
+    try:
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            from livekit.plugins import silero
+        model = Path(silero.__file__).parent / "resources" / "silero_vad.onnx"
+        if not model.is_file():
+            return None
+        load = loader or silero.VAD.load
+        return load(onnx_file_path=str(model), sample_rate=16000, force_cpu=True,
+                    **production_vad_defaults())
+    except Exception:
+        return None
+
+
 def sdk_io(timeline, recorder, notify_start, notify_end):
     """SDK interfaces backed by a paced virtual telephone, concurrently duplex.
 
@@ -450,6 +491,8 @@ class RealProviders:
         self.environment = environment or {}
         self.fakes = fakes
         self.warnings = []
+        # Host-specific declared limitations (reported, never block PASS).
+        self.notes = []
         self.public, self.fingerprint = configuration(values, arm)
         self.sessions = []
 
@@ -550,7 +593,10 @@ class RealProviders:
             self.public["eou"] = "vad-endpointing-fallback"
             if not fake_eou:
                 self.warnings.append("EOU FALLBACK: livekit-local-inference unavailable on this host; "
-                                     "turn-detector-v1-mini replaced by VAD endpointing (latency lower bound).")
+                                     "turn-detector-v1-mini replaced by VAD endpointing (latency lower bound). "
+                                     "Every turn commits at the phase's min endpointing delay; production "
+                                     "waits up to the max delay when v1-mini scores the turn incomplete, so "
+                                     "cut-ins at mid-answer pauses are an upper bound.")
             patches.append(patch("livekit.agents.inference.TurnDetector", lambda *a, **k: "vad"))
         else:
             self.public["eou"] = "production-turn-detector-v1-mini"
@@ -560,6 +606,15 @@ class RealProviders:
                 self.public["vad"] = "energy-fallback (fake-provider test)"
                 return agent._observe_phone_vad(energy_vad(), callback)
             if not local:
+                onnx = (self.fakes.silero_onnx() if self.fakes is not None
+                        and hasattr(self.fakes, "silero_onnx") else silero_onnx_vad())
+                if onnx is not None:
+                    # Same Silero model and production thresholds on another
+                    # runtime: a declared limitation, not a parity warning.
+                    self.public["vad"] = "silero-onnx"
+                    self.public["vad_options"] = production_vad_defaults()
+                    self.notes.append(SILERO_ONNX_NOTE)
+                    return agent._observe_phone_vad(onnx, callback)
                 self.warnings.append("ENERGY VAD FALLBACK: Silero unavailable on this host; production VAD parity unqualified.")
                 self.public["vad"] = "energy-fallback"
                 return agent._observe_phone_vad(energy_vad(), callback)
@@ -899,12 +954,8 @@ class RealProviders:
 
         cache = ClipCache(self.cache_dir, self.synthesize_caller)
 
-        def feed(pcm):
-            input_audio.feed(pcm)
-            if any(abs(x) > 200 for x in samples(pcm)):
-                timeline.add("caller_voiced")
-
-        caller = Caller(cache, timeline, recorder, feed)
+        # Caller.play marks caller_voiced at each frame's scheduled slot.
+        caller = Caller(cache, timeline, recorder, input_audio.feed)
         # PREPARE BEFORE opening: synthesis latency cannot shift a barge offset.
         prepared = {index: await caller.prepare(line.text, line.behaviour) for index, line in enumerate(scenario.lines)}
         consent_pcm = await caller.prepare(scenario.consent_text, Behaviour())
@@ -1130,7 +1181,7 @@ class RealProviders:
                     "_continuation_counts", "_conflict_reask_counts")},
                 "usage": run_usage(ended, output_audio.captured_seconds, cache.synthesized_seconds,
                                    verified, billed=self.fakes is None),
-                "limitations": [*scenario.limitations, *RUN_LIMITATIONS]}
+                "limitations": [*scenario.limitations, *RUN_LIMITATIONS, *sorted(set(self.notes))]}
 
     async def self_check(self):
         """ONE TTS stream, ONE STT recognition, ONE interviewer LLM request."""

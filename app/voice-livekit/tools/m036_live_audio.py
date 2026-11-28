@@ -290,9 +290,16 @@ class Caller:
                           requested_t=target, speech=speech)
         step = round(RATE * FRAME_SECONDS) * 2
         for index, offset in enumerate(range(0, len(pcm), step)):
-            await self.sleep(max(0., start + index * FRAME_SECONDS - self.timeline.now()))
+            slot = start + index * FRAME_SECONDS
+            await self.sleep(max(0., slot - self.timeline.now()))
             frame = pcm[offset:offset + step]
-            self.recorder.add("caller", self.timeline.now(), frame)
+            # Record at the frame's SLOT, not at the (jittered) wake-up time:
+            # the consumer receives one contiguous stream, and the recorder
+            # sums overlapping frames, so wake-up placement (Windows timers
+            # overshoot by up to ~15 ms) overlapped and gapped the caller track.
+            self.recorder.add("caller", slot, frame)
+            if any(abs(x) > 200 for x in samples(frame)):
+                self.timeline.add("caller_voiced", t=slot)
             self.feed(frame)
         await self.sleep(max(0., start + len(pcm) / (2 * RATE) - self.timeline.now()))
         self.timeline.add("caller_end", turn=turn, speech=speech,

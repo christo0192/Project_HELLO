@@ -292,10 +292,13 @@ def load(selection):
         return chosen
     output = []
     for path in paths:
-        row = json.loads(path.read_text(encoding="utf-8"))
-        row["lines"] = [Line(**{**line, "behaviour": Behaviour(**line.get("behaviour", {}))})
-                        for line in row["lines"]]
-        output.append(Scenario(**row).validate())
+        data = json.loads(path.read_text(encoding="utf-8"))
+        # A scenario SET file is a JSON list of scenarios (saved once, so a
+        # later arm runs the identical selection in the identical order).
+        for row in data if isinstance(data, list) else [data]:
+            row = dict(row, lines=[Line(**{**line, "behaviour": Behaviour(**line.get("behaviour", {}))})
+                                   for line in row["lines"]])
+            output.append(Scenario(**row).validate())
     if not output or len({s.name for s in output}) != len(output):
         raise ValueError("empty or duplicate scenarios")
     return output

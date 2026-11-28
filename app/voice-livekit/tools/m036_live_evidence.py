@@ -81,10 +81,16 @@ def measure(events, *, ended_at, checks):
                      for t in order[position + 1:] if any(r["kind"] == "caller_start" for r in grouped[t])]
         horizon = following[0] if following else None
         record["caller_end"] = caller_end
-        record["stt_final"] = _first(events, "stt_final", record["caller_start"] or caller_end)
-        record["llm_first_token"] = _first(events, "llm_first_token", record["caller_start"] or caller_end)
-        record["tts_first_frame"] = _first(events, "tts_first_frame", record["caller_start"] or caller_end)
         record["bot_audio_start"] = _first(events, "bot_audio_start", caller_end, horizon)
+        # The per-stage stamps belong to THIS reply: they must fall before the
+        # bot audio they produced (or before the next caller turn when no bot
+        # audio followed). A turn whose reply was fixed copy (no LLM, e.g. the
+        # consent turn) must not borrow the next turn's LLM token.
+        after = record["caller_start"] or caller_end
+        bound = record["bot_audio_start"] + 1e-6 if record["bot_audio_start"] is not None else horizon
+        record["stt_final"] = _first(events, "stt_final", after, bound)
+        record["llm_first_token"] = _first(events, "llm_first_token", after, bound)
+        record["tts_first_frame"] = _first(events, "tts_first_frame", after, bound)
         record["bot_audio_end"] = (_first(events, "bot_audio_end", record["bot_audio_start"])
                                    if record["bot_audio_start"] is not None else None)
         if turn == "consent":

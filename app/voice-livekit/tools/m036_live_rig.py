@@ -64,13 +64,18 @@ def usage_minutes(raw):
 
 
 async def run_batch(selected, arm, out, config_hash, *, concurrency, max_minutes,
-                    resume=False, factory=None, secrets=(), verify="all", max_audio_minutes=None):
+                    resume=False, factory=None, secrets=(), verify="all", max_audio_minutes=None,
+                    partial_budget=False):
     """Injectable runner. Reservation occurs before constructing any provider.
 
     Scenarios already finished under the same identity (``--resume``) are not
     reserved again. ``max_audio_minutes`` caps billed provider audio (streamed
     STT + TTS + re-transcription): a new call starts only while the audio
     already used plus every in-flight reservation plus its own still fits.
+    ``partial_budget`` lets a selection whose whole reservation exceeds the
+    audio cap start anyway: calls run in order while they fit, and the rest
+    are written NOT RUN (audio budget) for a later ``--resume``. The cap itself
+    is never relaxed, and the wall-clock preflight still applies.
     """
     identities = {s.name: evidence.run_identity(s, arm, config_hash) for s in selected}
     pending = [s for s in selected if not (resume and evidence.finished(
@@ -78,7 +83,8 @@ async def run_batch(selected, arm, out, config_hash, *, concurrency, max_minutes
     budget = evidence.estimate(pending, verify=verify)
     if budget["reserved_wall_minutes"] > max_minutes:
         raise ValueError(f"preflight requires {budget['reserved_wall_minutes']:.2f} reserved minutes; increase --max-minutes")
-    if max_audio_minutes is not None and budget["audio_minutes"] > max_audio_minutes:
+    if (max_audio_minutes is not None and not partial_budget
+            and budget["audio_minutes"] > max_audio_minutes):
         raise ValueError(f"preflight requires {budget['audio_minutes']:.2f} provider audio minutes; "
                          "increase --max-audio-minutes or select fewer scenarios")
     evidence.save_json(Path(out) / "preflight.json", budget, secrets)
@@ -169,6 +175,9 @@ def parser():
     result.add_argument("--max-minutes", type=float, default=60., help="wall-clock cap for the whole run")
     result.add_argument("--max-audio-minutes", type=float, default=30.,
                         help="cap on billed provider audio: streamed STT + TTS + re-transcription")
+    result.add_argument("--partial-budget", action="store_true",
+                        help="start a selection whose reservation exceeds --max-audio-minutes; calls run in "
+                             "order while they fit, the rest are written NOT RUN for a later --resume")
     result.add_argument("--resume", action="store_true")
     result.add_argument("--self-check", action="store_true")
     result.add_argument("--preflight-only", action="store_true", help="offline estimate, no SDK/key needed")
@@ -201,7 +210,7 @@ async def execute(args):
         print(json.dumps({"scenarios": len(selected), **budget}, indent=2))
         evidence.save_json(out / "preflight.json", budget)
         over = (budget["reserved_wall_minutes"] > args.max_minutes
-                or budget["audio_minutes"] > args.max_audio_minutes)
+                or (budget["audio_minutes"] > args.max_audio_minutes and not args.partial_budget))
         if args.preflight_only:
             if over:
                 print(f"reservation exceeds --max-minutes {args.max_minutes} or "
@@ -262,7 +271,7 @@ async def execute(args):
             report = await run_batch(selected, args.arm, out, fingerprint,
                 concurrency=args.concurrency, max_minutes=args.max_minutes, resume=args.resume,
                 factory=factory, secrets=secrets, verify=args.verify,
-                max_audio_minutes=args.max_audio_minutes)
+                max_audio_minutes=args.max_audio_minutes, partial_budget=args.partial_budget)
             return 0 if report["aggregate"]["PASS"] == len(selected) else 3
     except Exception as exc:
         print(redact(f"rig failed: {type(exc).__name__}: {exc}", secrets), file=sys.stderr)

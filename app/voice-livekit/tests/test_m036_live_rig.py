@@ -58,6 +58,37 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(turns), 3)
         self.assertEqual(evidence.evaluate(metrics, scenarios.expectations())["status"], "PASS")
 
+    def test_stage_stamps_never_borrow_the_next_reply(self):
+        # Real 2026-11-28 smoke shape: the consent reply is fixed copy (no LLM),
+        # so its turn must not report the NEXT turn's LLM token or TTS frame.
+        events = [{"kind": "audio_observation", "t": 0.},
+                  {"kind": "caller_start", "t": 10.8, "turn": "consent"},
+                  {"kind": "caller_end", "t": 13.0, "turn": "consent"},
+                  {"kind": "stt_final", "t": 13.9, "turn": "consent"},
+                  {"kind": "tts_first_frame", "t": 14.65, "turn": "consent"},
+                  {"kind": "bot_audio_start", "t": 14.65, "turn": "consent"},
+                  {"kind": "bot_audio_end", "t": 18.5, "turn": "consent"},
+                  {"kind": "caller_start", "t": 19.5, "turn": 0},
+                  {"kind": "caller_end", "t": 20.3, "turn": 0},
+                  {"kind": "stt_final", "t": 21.0, "turn": 0},
+                  {"kind": "llm_first_token", "t": 22.0, "turn": 0},
+                  {"kind": "tts_first_frame", "t": 22.4, "turn": 0},
+                  {"kind": "bot_audio_start", "t": 22.4, "turn": 0},
+                  {"kind": "bot_audio_end", "t": 31.8, "turn": 0}]
+        _, turns = evidence.measure(events, ended_at=40., checks=checks())
+        consent, first = turns
+        self.assertIsNone(consent["llm_first_token"])
+        self.assertEqual((consent["stt_final"], consent["tts_first_frame"]), (13.9, 14.65))
+        self.assertEqual((first["stt_final"], first["llm_first_token"], first["tts_first_frame"]),
+                         (21.0, 22.0, 22.4))
+        # An unanswered turn takes no stamp from after the next caller turn.
+        lone = [{"kind": "caller_start", "t": 1., "turn": 0}, {"kind": "caller_end", "t": 2., "turn": 0},
+                {"kind": "caller_start", "t": 9., "turn": 1}, {"kind": "caller_end", "t": 10., "turn": 1},
+                {"kind": "stt_final", "t": 10.5, "turn": 1}]
+        _, turns = evidence.measure(lone, ended_at=20., checks=checks())
+        self.assertIsNone(turns[0]["stt_final"])
+        self.assertEqual(turns[1]["stt_final"], 10.5)
+
     def test_silent_bot_is_dead_air_failure(self):
         metrics, _ = evidence.measure([{"kind": "caller_end", "t": 2., "turn": 0}], ended_at=12., checks={})
         self.assertEqual(metrics["dead_air_4"], 1)
@@ -200,6 +231,35 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(start["t"], 2.8)
         self.assertAlmostEqual(start["t"] - 2., .8)
 
+    async def test_caller_track_is_recorded_at_frame_slots_despite_timer_overshoot(self):
+        class LateClock:
+            value = 0.
+            calls = 0
+
+            def now(self):
+                return self.value
+
+            async def sleep(self, delay):
+                # Windows-like timers: wake 0-15 ms late, irregularly.
+                self.calls += 1
+                self.value += delay + (.015 if self.calls % 3 else .004)
+        clock = LateClock()
+        timeline = audio.Timeline(clock.now)
+        recorder = audio.Recorder()
+        fed = []
+        pcm = audio.pcm_bytes(3000 * math.sin(2 * math.pi * 440 * i / audio.RATE) for i in range(audio.RATE))
+        caller = audio.Caller(None, timeline, recorder, fed.append, sleep=clock.sleep)
+        await caller.play(pcm, audio.Behaviour(pause=0.), turn=0)
+        start = next(e["t"] for e in timeline.events if e["kind"] == "caller_start")
+        rendered = recorder.render("caller")
+        offset = round(start * audio.RATE)
+        # Contiguous, unsummed, ungapped: exactly the fed signal at its slot.
+        self.assertEqual(rendered[offset:].tobytes(), pcm)
+        self.assertEqual(b"".join(fed), pcm)
+        voiced = [e["t"] for e in timeline.events if e["kind"] == "caller_voiced"]
+        self.assertEqual(len(voiced), 50)
+        self.assertEqual(len({round(t / .02) for t in voiced}), 50)  # one 20 ms bin each
+
     async def test_synthesis_cache_hashes_full_voice_profile(self):
         calls = []
 
@@ -292,6 +352,53 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(scenarios.load(str(path))[0].digest(), scenario.digest())
         with self.assertRaises(ValueError):
             scenarios.load("no-such-scenario")
+
+    def test_scenario_set_file_keeps_identity_and_order(self):
+        bank = scenarios.load("slow_long_pauses,clean,interrupt_every_line")
+        with temporary_directory() as directory:
+            path = Path(directory) / "scenario-set.json"
+            path.write_text(json.dumps([asdict(s) for s in bank]), encoding="utf-8")
+            loaded = scenarios.load(str(path))
+        self.assertEqual([s.name for s in loaded], [s.name for s in bank])
+        self.assertEqual([s.digest() for s in loaded], [s.digest() for s in bank])
+        with temporary_directory() as directory:
+            path = Path(directory) / "dup.json"
+            path.write_text(json.dumps([asdict(bank[0])] * 2), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                scenarios.load(str(path))
+
+
+class SileroOnnxTests(unittest.TestCase):
+    """The Windows-host VAD keeps production's model and thresholds."""
+
+    def test_loads_bundled_model_on_onnxruntime_with_production_defaults(self):
+        from unittest.mock import patch
+        from tools import m036_live_providers as providers
+        defaults = {"min_speech_duration": .05, "min_silence_duration": .25,
+                    "prefix_padding_duration": .5, "max_buffered_speech": 60.,
+                    "activation_threshold": .5}
+        seen = {}
+
+        def loader(**kwargs):
+            seen.update(kwargs)
+            return "vad"
+        with patch.object(providers, "production_vad_defaults", lambda: dict(defaults)):
+            try:
+                from livekit.plugins import silero  # noqa: F401
+            except Exception:
+                self.assertIsNone(providers.silero_onnx_vad(loader))
+                return
+            self.assertEqual(providers.silero_onnx_vad(loader), "vad")
+        # The bundled model path keeps load() off the (stubbed) native delegate.
+        self.assertTrue(seen.pop("onnx_file_path").endswith("silero_vad.onnx"))
+        self.assertEqual(seen, {**defaults, "sample_rate": 16000, "force_cpu": True})
+
+    def test_absent_plugin_returns_none_not_a_crash(self):
+        from tools import m036_live_providers as providers
+
+        def broken(**kwargs):
+            raise OSError("no onnxruntime")
+        self.assertIsNone(providers.silero_onnx_vad(broken))
 
 
 class SecurityTests(unittest.TestCase):
@@ -705,6 +812,24 @@ class ReviewFixTests(unittest.IsolatedAsyncioTestCase):
                                      factory=lambda s: Fake(light))
             self.assertEqual(calls[1:], [skipped])
             self.assertEqual(report["not_run"], [])
+        # --partial-budget: a selection over the cap STARTS, runs in order while
+        # each call fits, and leaves the rest NOT RUN; the cap is never relaxed.
+        calls.clear()
+        bank = scenarios.load("clean,one_word,short_no")
+        first = evidence.estimate(bank[:1])["audio_minutes"]
+        with temporary_directory() as directory, network_forbidden():
+            # Each call bills exactly its reservation, so after the first nothing fits.
+            spent = {"stt_seconds": first * 60, "billed": True}
+            report = await run_batch(bank, "today", directory, "p", concurrency=1, max_minutes=600,
+                                     max_audio_minutes=first * 1.01, partial_budget=True,
+                                     factory=lambda s: Fake(spent))
+            self.assertEqual(calls, [bank[0].name])
+            self.assertEqual(report["not_run"], [s.name for s in bank[1:]])
+            self.assertLessEqual(report["audio_minutes_used"], first * 1.01)
+        from tools.m036_live_rig import parser
+        args = parser().parse_args(["--out", "x", "--partial-budget"])
+        self.assertTrue(args.partial_budget)
+        self.assertFalse(parser().parse_args(["--out", "x"]).partial_budget)
         from tools.m036_live_rig import usage_minutes
         self.assertEqual(usage_minutes({"usage": {"billed": False, "stt_seconds": 600}}), 0.)
         self.assertEqual(usage_minutes({"usage": {"stt_seconds": 60, "tts_seconds": 30, "verify_seconds": 30}}), 2.)
