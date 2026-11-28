@@ -240,6 +240,7 @@
         "GEMINI_MODEL": { "requiredInProduction": true, "secret": false },
         "PHONE_M036_BUNDLE": { "requiredInProduction": false, "secret": false },
         "PHONE_INTERRUPTED_CREDIT_GUARD": { "requiredInProduction": false, "secret": false },
+        "PHONE_REPEAT_PRESENCE_REPAIR": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
         "PHONE_LLM_SDK": { "requiredInProduction": false, "secret": false },
