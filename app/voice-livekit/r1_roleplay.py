@@ -3812,6 +3812,13 @@ class RolePlayEngine:
             # too, latched rather than flag-read: "it's worth moving soon to lock in a place"
             # is urgency, never her enrolment ask; a call proposal in the same turn stands.
             ask = ask_acts(text).get(AskKind.CALL)
+        if ask is not None and ask.kind is AskKind.CALL:
+            from r1_commitment import staged_callback_request
+            if not staged_callback_request(text):
+                # D2: study scheduling ("schedule catch-up after the crunch") and the next-step
+                # question read as call asks to the legacy detector; in a staged call only a
+                # request to talk again is a callback request, in every stage.
+                ask = None
         director = self.director
         director.tick(r_sec, turn=self.turn)
         if len(self._staged_turn_clock) < 400:
@@ -3837,8 +3844,7 @@ class RolePlayEngine:
             linked=bool(re.search(r'\b(?:so|given|because|based on|you mentioned|your)\b',
                                   text, re.I)),
             enrol_ask=ask is not None and ask.kind is AskKind.ENROL,
-            # S05: only a decision/finish call request replaces an enrolment ask. Earlier
-            # "schedule a catch-up slot" study talk reads as a call to the legacy detector.
+            # A genuine callback request (D2 fence above) replaces an enrolment ask.
             withdraw_ask=self._staged_call_request(ask))
         self.scheduler.observe_candidate_turn(text, r_sec)
         # Observe the offer ledger for later use, never invoke its acceptance ladder.
@@ -4005,8 +4011,8 @@ class RolePlayEngine:
             d.exit_on_outcome(r_sec, turn=self.turn)
 
     def _staged_call_request(self, ask: Any) -> bool:
-        """A callback request, read only in decision/finish (index 4+)."""
-        return ask is not None and ask.kind is AskKind.CALL and self.director.index >= 4
+        """A genuine callback request (``staged_callback_request`` fenced ``ask``), any stage."""
+        return ask is not None and ask.kind is AskKind.CALL
 
     def _staged_close_ready(self) -> bool:
         d = self.director

@@ -415,14 +415,13 @@ class Timing(unittest.TestCase):
                     self.assertIn(record['case'], (5, 10))
                     self.assertEqual(record['spec']['timing'], 'long')
 
-    @unittest.expectedFailure
     def test_d2_weak_tier_floor_under_stress(self):
-        """D2 ENGINE DEFECT (reported, not patched in S10): in decision/finish the legacy
-        ``detect_ask`` reads a study-plan sentence such as "let's build a plan ... and schedule
-        catch-up after" as a CALL request (the S05 fence covers earlier stages only). A weak
-        candidate answering the time rescue that way has the pending enrolment ask withdrawn;
-        when the slow clock leaves no room for another ask the call ends callback_only. With it
-        fixed the weak tier is 8/10 here (the two long-turn calls are honest not_reached)."""
+        """D2 (found by S10, fixed): in decision/finish the legacy ``detect_ask`` read a
+        study-plan sentence such as "let's build a plan ... and schedule catch-up after" as a
+        CALL request (the S05 fence covered earlier stages only). A weak candidate answering the
+        time rescue that way had the pending enrolment ask withdrawn; when the slow clock left
+        no room for another ask the call ended callback_only. ``staged_callback_request`` now
+        fences every stage: only a request to talk again is a callback request."""
         self.assertEqual(self.gate('enrol_weak')['status'], 'pass', self.gate('enrol_weak'))
 
     def test_late_pickup_compresses_the_schedule_and_still_reaches_every_stage(self):

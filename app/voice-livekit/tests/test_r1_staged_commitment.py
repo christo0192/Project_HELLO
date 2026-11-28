@@ -419,6 +419,39 @@ class Asks(unittest.TestCase):
         c2.say(ASK)
         self.assertEqual(c2.outcome, 'enrolled')
 
+    def test_d2_only_a_genuine_callback_request_counts_in_every_stage(self):
+        """D2: the legacy ``detect_ask`` reads study scheduling ("let's build a plan ... and
+        schedule catch-up after") as a CALL request. In decision/finish that withdrew a pending
+        enrolment ask and could end the call callback_only. Only a request to talk again counts."""
+        from r1_commitment import staged_callback_request
+        for text in (TAILORED['p3_data_analyst']['time'], TAILORED['p1_career_switcher']['time'],
+                     "We'll plan lighter crunch weeks, then catch up after quarter-end.",
+                     'Let us set up study sessions on Tuesday and Thursday evenings.',
+                     'What would the next step be for you?', 'Can I enrol you today?',
+                     GENERIC):
+            self.assertFalse(staged_callback_request(text), text)
+        for text in ('Can we book a call next week to talk again?',
+                     'Shall I call you back tomorrow at six?',
+                     "Let's set up a quick chat with your husband on Friday.",
+                     'Are you free on Monday afternoon?',
+                     "Let's book a call to go over your study plan."):
+            self.assertTrue(staged_callback_request(text), text)
+        c = Call('p3_data_analyst')
+        c.say(ASK)
+        c.discovery()
+        c.objections()
+        self.assertEqual(c.stage, 'decision_close')
+        c.say(TAILORED['p3_data_analyst']['time'])  # study talk in the decision stage
+        self.assertEqual(c.e.director.pending_enrol_ask_turn, 1)
+        self.assertIsNone(c.e._staged_enrol['call_ask_turn'])
+        c.decision()
+        self.assertIn(c.final()['outcome'], ('enrolled', 'conditional_enrolment'))
+        # A genuine call request still replaces the pending ask, in any stage.
+        c = Call()
+        c.say(ASK)
+        c.say('Can we book a call next week to talk again?')
+        self.assertIsNone(c.e.director.pending_enrol_ask_turn)
+
     def test_call_talk_before_decision_is_not_a_callback_request(self):
         c, out = full_call(close=(GENERIC,) * 40)  # tailored time answers say "schedule a catch-up"
         self.assertIsNone(out['call_ask_turn'])
