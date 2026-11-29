@@ -483,7 +483,14 @@ class SileroOnnxTests(unittest.TestCase):
         with patch.object(providers, "production_vad_defaults", lambda: dict(defaults)):
             try:
                 from livekit.plugins import silero  # noqa: F401
+                from pathlib import Path
+                bundled = (Path(getattr(silero, "__file__", "") or "").parent
+                           / "resources" / "silero_vad.onnx").is_file()
             except Exception:
+                bundled = False
+            if not bundled:
+                # No real plugin with its bundled model here (bare CI, or a
+                # sibling test's stub module installed first): None, no crash.
                 self.assertIsNone(providers.silero_onnx_vad(loader))
                 return
             self.assertEqual(providers.silero_onnx_vad(loader), "vad")

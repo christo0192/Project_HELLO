@@ -4020,6 +4020,12 @@ def _m036_effective_children() -> dict[str, bool]:
     }
 
 
+#: Log-field values (never reply-snapshot phases): the S11 start-up line's
+#: master state and the bundle playout bound's site for a generated reply.
+_M036_MASTER_LOG_PHASE = {True: "master_on", False: "master_off"}
+_M036_STALL_SITE_REPLY = "screening_reply"
+
+
 def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport | None":
     """M036 S11: one content-free start-up line for the phone bundle profile.
 
@@ -4047,7 +4053,7 @@ def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport | None":
         "unknown_event",
         error_type="phone_m036_bundle_profile",
         error_category=report.status,
-        phase="master_on" if report.master else "master_off",
+        phase=_M036_MASTER_LOG_PHASE[bool(report.master)],
         schema=report.fingerprint,
         option_count=report.effective_count,
     )
@@ -7540,7 +7546,7 @@ async def _run_native_phone_screening(
                     return
                 _log.warn(
                     "unknown_event", error_type=phone_recovery.LOG_TYPE,
-                    error_category="output_stalled", phase="screening_reply",
+                    error_category="output_stalled", phase=_M036_STALL_SITE_REPLY,
                     duration_sec=round(_monotonic() - started, 3),
                 )
                 try:
