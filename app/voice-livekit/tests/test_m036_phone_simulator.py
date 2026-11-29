@@ -1649,6 +1649,21 @@ class TestScorerCommandStage(unittest.TestCase):
         report, _ = self._evaluate(lambda *a, **k: done)
         self.assertEqual(report["scoring"]["status"], "MEASURED")
 
+    def test_the_scorer_gets_the_test_switch_the_isolated_evaluation_env_turns_off(self):
+        # The evaluation child runs on profile_environment("off"), which pins
+        # PHONE_M036_SIMULATION=off; the fresh scorer refuses to run without
+        # it ON, so every --scorer-command run was FAILED (found end to end).
+        # Only the switch is added; nothing else of the child env changes.
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr="")
+        with patch.dict(os.environ, {"PHONE_M036_SIMULATION": "off", "PHONE_M036_BUNDLE": "off"}):
+            _, runner = self._evaluate(lambda *a, **k: done)
+            env = runner.call_args.kwargs["env"]
+            self.assertEqual(env["PHONE_M036_SIMULATION"], "on")
+            self.assertEqual(env["PHONE_M036_BUNDLE"], "off")
+            self.assertEqual({k: v for k, v in env.items() if k != "PHONE_M036_SIMULATION"},
+                             {k: v for k, v in os.environ.items() if k != "PHONE_M036_SIMULATION"})
+            self.assertEqual(os.environ["PHONE_M036_SIMULATION"], "off", "the parent env is not mutated")
+
 
 if __name__ == "__main__":
     unittest.main()

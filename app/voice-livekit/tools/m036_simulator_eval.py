@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -331,9 +332,14 @@ def run_scorer_command(scorer_command: list[str] | None, out: Path, *, cases: in
         return scoring
     timeout = max(SCORER_MIN_TIMEOUT_SEC, SCORER_SECONDS_PER_CASE * cases)
     scoring["timeout_sec"] = timeout
+    # The evaluation child runs on the isolated profile_environment("off"),
+    # which pins PHONE_M036_SIMULATION=off; the test-only scorer refuses to
+    # run without it. The simulator itself only runs under that switch, so the
+    # scorer it launches gets it back. Nothing else of the env changes.
+    env = {**os.environ, "PHONE_M036_SIMULATION": "on"}
     try:
         completed = subprocess.run([*scorer_command, str(out / "evaluation" / "scoring-cases")],
-                                   capture_output=True, text=True, timeout=timeout)
+                                   capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         scoring.update(status="FAILED", returncode=None, reason="scorer_timeout")
         return scoring
