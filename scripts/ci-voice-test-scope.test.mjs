@@ -201,6 +201,7 @@ const VOICE_STEPS = [
   'Endpointing real-SDK contract (livekit-agents 1.6.4)',
   'STT shadow real-SDK contract (livekit-agents 1.6.4)',
   'M036 phone simulator real-SDK suite (livekit-agents 1.6.4)',
+  'S15 fixed-reply and unheard-invite real-SDK tests (livekit-agents 1.6.4)',
   'Saaras v4 phone real-SDK contract (livekit-agents 1.6.4)',
   'Bulbul v4 phone real-SDK contract (livekit-agents 1.6.4)',
   'Stale-reply cancellation real-SDK contract (livekit-agents 1.6.4)',
