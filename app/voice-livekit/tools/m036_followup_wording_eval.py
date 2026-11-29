@@ -487,6 +487,8 @@ def _ack_guarded(text: str, record: dict) -> tuple[str, bool]:
         objective=objective, candidate_texts=[*users, answer],
         neutral=warm.phone_warm_neutral_ack(None), last_answer=answer, asked=objective,
         followup=True,  # production: followup=model_followup (always True here)
+        # production: the held part's asked-check (agent.py sets it per generation)
+        followup_part=slots.followup_part_pattern(record["slot"]),
     )
     out = guard.feed(text) + guard.flush()
     return out, " ".join(out.split()) != " ".join(text.split())

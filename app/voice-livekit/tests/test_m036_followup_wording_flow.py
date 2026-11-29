@@ -172,6 +172,26 @@ class TestAuthoring(_Case):
         self.assertIs(armed, True)
         self.assertIs(after, False, "the next authorization clears it")
 
+    def test_the_missing_parts_check_is_handed_to_the_guard_and_cleared(self):
+        """Final review M1: the held part's asked-check rides with the one
+        generation, so the S09 guard keeps a sentence naming that part."""
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, "I used to handle around 120 calls daily.")
+                part = getattr(agent, "_m036_model_followup_part", None)
+                self.deliver(hooks, "Got it. And how much talk time did you average?")
+                await self.turn(hooks, "About three hours.")
+                return part, getattr(agent, "_m036_model_followup_part", None)
+            finally:
+                await self.close(hooks)
+        self.QUESTIONS = PAIR("q3")
+        part, after = self.run_virtual(scenario, MODEL)
+        self.assertIs(part, slots.followup_part_pattern("q3.talk_time"))
+        self.assertIsNotNone(part)
+        self.assertIsNone(after, "the next authorization clears it")
+
 
 class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
     """M1: the S09 stream guards (name cap, acknowledgement guard) on a
@@ -209,7 +229,7 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
     JUDGED = ("Right, so the calling volume was a big part of your day. "
               "Are you living in Bangalore?")
 
-    async def _run_reply(self, reply, env, model_followup, policy):
+    async def _run_reply(self, reply, env, model_followup, policy, part=None):
         saved = warm.TestFixCLlmNodeWiring.REPLY
         warm.TestFixCLlmNodeWiring.REPLY = reply
         try:
@@ -221,6 +241,8 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
                 agent._turn_policy = policy
                 if model_followup:
                     agent._m036_model_followup = True
+                if part is not None:
+                    agent._m036_model_followup_part = slots.followup_part_pattern(part)
                 return agent
             harness._agent = agent_factory
             return await harness._run(env)
@@ -239,6 +261,26 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
         for env in (warm.OFF, warm.MASTER_OFF):
             with self.subTest(env=sorted(env.items())[:2]):
                 self.assertEqual(await self._run_reply(self.JUDGED, env, True, "clarification"), self.JUDGED)
+
+    CUELESS = ("Got it, that's a lot. And your talk time on those calls through the day. "
+               "Just a rough figure works.")
+
+    async def test_a_cueless_question_naming_the_missing_part_survives_the_guarded_node(self):
+        """Final review M1, through the real guarded `llm_node`: the judged
+        acknowledgement is replaced, the question sentence (no "?", no cue
+        word, not the last sentence) is kept because it names the part."""
+        out = await self._run_reply(self.CUELESS, warm.WARM_ONLY, True, "clarification", part="q3.talk_time")
+        self.assertEqual(out, "Got it, thank you. And your talk time on those calls through the day. "
+                              "Just a rough figure works.")
+        # Never a follow-up: read exactly as before (the part is ignored).
+        self.assertEqual(
+            await self._run_reply(self.CUELESS, warm.WARM_ONLY, False, "clarification", part="q3.talk_time"),
+            self.CUELESS)
+        for env in (warm.OFF, warm.MASTER_OFF):
+            with self.subTest(env=sorted(env.items())[:2]):
+                self.assertEqual(
+                    await self._run_reply(self.CUELESS, env, True, "clarification", part="q3.talk_time"),
+                    self.CUELESS)
 
 
 class TestProductionHookInTheGuardedNode(unittest.IsolatedAsyncioTestCase):

@@ -8197,6 +8197,7 @@ async def _run_native_phone_screening(
         if model_followup_armed[0]:  # M036 S13: one model follow-up generation only
             model_followup_armed[0] = False
             setattr(agent, "_m036_model_followup", False)
+            setattr(agent, "_m036_model_followup_part", None)
         authorize = getattr(agent, "authorize_generation", None)
         if callable(authorize):
             # FIX B (2026-09-06): pass the phase so the objective guard can widen
@@ -11073,6 +11074,10 @@ async def _run_native_phone_screening(
         else:
             model_followup_armed[0] = True
             setattr(agent, "_m036_model_followup", True)
+            # The S09 ack guard keeps a sentence naming this missing part.
+            setattr(agent, "_m036_model_followup_part", phone_question_slots.followup_part_pattern(
+                general_followup.get("slot"),
+            ))
             general_followup["model_line"] = None
         if turn_ctx is not None:
             text = _model_followup_text(template)

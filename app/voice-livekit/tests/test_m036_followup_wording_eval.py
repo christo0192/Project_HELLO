@@ -76,6 +76,17 @@ class TestClassifier(unittest.TestCase):
                          "Thanks for explaining that, got it. And roughly how long did you stay at each company?")
         self.assertEqual(row["verdict"], "delivered")
 
+    def test_classify_hands_the_missing_part_to_the_guard(self):
+        """Final review M1: production hands the held part's asked-check to
+        the guard, so the tool must too: a judged question sentence without
+        "?" or a cue word that names the part is kept."""
+        record = {"slot": "q5.durations", "index": 0, "answer": "I left for better growth and salary.",
+                  "plan_question": tool.PLAN["q5"], "next_question": tool.PLAN["q6"]}
+        # The question sentence shares no two words with the plan question.
+        line = "Okay. On such a busy stretch, your time at each firm in years. Even a guess is fine."
+        row = tool.classify(record, line)
+        self.assertEqual(row["spoken"], line)
+
     def test_report_reads_blind_labels_and_wilson(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

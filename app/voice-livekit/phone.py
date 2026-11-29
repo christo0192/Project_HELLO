@@ -18361,8 +18361,11 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         last_answer=self._generation_candidate_text,
                         asked=last_assistant,
                         # M036 S13 tune: the follow-up judgement patterns
-                        # read a model follow-up's acknowledgement only.
+                        # read a model follow-up's acknowledgement only; a
+                        # sentence naming the missing part is the question.
                         followup=model_followup,
+                        followup_part=getattr(self, "_m036_model_followup_part", None)
+                        if model_followup else None,
                     )
             except Exception:  # noqa: BLE001 - a guard must never break a reply
                 return result

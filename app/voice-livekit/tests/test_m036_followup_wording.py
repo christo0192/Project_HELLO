@@ -423,7 +423,7 @@ JUDGED = [
      "Ah, the team shutting down is a big reason. And roughly how long did you stay at each company?",
      "Ah, got it. And roughly how long did you stay at each company?"),
     (Q5, "I left because the company shut down its sales team.",
-     "That's a tough one, the team shutting down. And roughly how long were you at each of those companies?",
+     "That's understandable, the team shutting down. And roughly how long were you at each of those companies?",
      wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long were you at each of those companies?"),
 ]
 
@@ -442,15 +442,32 @@ CLEAN = [
 ]
 
 
-def _guard(objective, answer, line, *, followup, step=3, neutral=None):
+def _part(objective, answer):
+    """The missing part production holds for this answer (phone.py passes its
+    asked-check to the guard of a model follow-up)."""
+    key = slots.select_missing_slot(slots.resolve_question_spec(objective), [answer], objective)
+    return slots.followup_part_pattern(key)
+
+
+def _guard(objective, answer, line, *, followup, step=3, neutral=None, chunks=None):
     users = ["I have been in inside sales for three years, most recently as a counsellor at an edtech company."]
+    extra = {"followup_part": _part(objective, answer)} if followup else {}
     guard = wf.PhoneWarmAckGuard(
         wf.phone_warm_ack_support(users, answer, objective, objective), objective=objective,
         candidate_texts=[*users, answer], neutral=neutral or wf.PHONE_WARM_NEUTRAL_ACK,
-        last_answer=answer, asked=objective, followup=followup,
+        last_answer=answer, asked=objective, followup=followup, **extra,
     )
-    out = "".join(guard.feed(line[i:i + step]) for i in range(0, len(line), step)) + guard.flush()
+    if chunks is None:
+        chunks = [line[i:i + step] for i in range(0, len(line), step)]
+    out = "".join(guard.feed(c) for c in chunks) + guard.flush()
     return out, guard.dropped
+
+
+def _chunkings(line):
+    """Fixed steps plus word-sized chunks (as a token stream arrives)."""
+    yield "words", re.findall(r"\s*\S+", line)
+    for step in (1, 3, 7, 1000):
+        yield step, [line[i:i + step] for i in range(0, len(line), step)]
 
 
 class TestFollowupAcknowledgementJudgement(unittest.TestCase):
@@ -506,3 +523,101 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
                 self.assertNotIn(".*", pattern.pattern)
                 self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
                 self.assertIsNone(pattern.search("And roughly how long did you stay at each company?"))
+
+    # Final review (M1): a question sentence without "?" or a cue word, not
+    # the last sentence, is still the question when it names the MISSING
+    # part, judged or not. Every chunking gives the same spoken line.
+    QUESTION_KEPT = [
+        (Q3, CALLS, "Got it. And on such a busy day, your talk time on those calls, roughly. Just a rough figure works.",
+         None),
+        (Q3, CALLS, "Got it. And on a busy day, your average talk time on those calls. A rough number is fine.", None),
+        (Q3, CALLS, "Okay, 120 calls. Through the day, your talk time on calls in hours. Even a guess helps.", None),
+        (Q3, CALLS, "Got it, 120 calls, that's a lot. And your talk time on those calls through the day. "
+                    "Just a rough figure works.",
+         "Got it, 120 calls, thank you. And your talk time on those calls through the day. Just a rough figure works."),
+        (Q5, GROWTH, "Okay. Growth is a clear reason to move, and your time at each company, roughly. "
+                     "Even a guess is fine.", None),
+        (Q5, GROWTH, "Growth makes sense. Your time at each company in years, roughly. Even a guess is fine.",
+         wf.PHONE_WARM_NEUTRAL_ACK + " Your time at each company in years, roughly. Even a guess is fine."),
+    ]
+
+    def test_a_cueless_question_sentence_naming_the_missing_part_is_kept(self):
+        for objective, answer, line, expected in self.QUESTION_KEPT:
+            expected = line if expected is None else expected
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    out, _dropped = _guard(objective, answer, line, followup=True, chunks=chunks)
+                    self.assertEqual(out, expected)
+                    # Outside a follow-up: exactly as before this branch.
+                    self.assertEqual(_guard(objective, answer, line, followup=False, chunks=chunks), (line, 0))
+
+    def test_a_judged_sentence_that_does_not_name_the_missing_part_is_still_replaced(self):
+        """The judged acknowledgement shares words with the planned question
+        (calls, day) but not the missing part: it is not the question."""
+        line = ("Right, so you were handling a fair volume of calls each day. "
+                "And roughly how much talk time did you average on those?")
+        for name, chunks in _chunkings(line):
+            with self.subTest(chunking=name):
+                self.assertEqual(
+                    _guard(Q3, CALLS, line, followup=True, chunks=chunks),
+                    ("Right, thank you. And roughly how much talk time did you average on those?", 1))
+
+    def test_an_unknown_missing_part_fails_open_to_the_question_overlap(self):
+        """No missing part known (never in production): a judged sentence
+        sharing two words with the planned question is the question, as
+        before this branch."""
+        line = "Got it, so on a busy day, your calls per day. Just a rough figure works."
+        guard = wf.PhoneWarmAckGuard(
+            wf.phone_warm_ack_support(CALLS, Q3), objective=Q3, candidate_texts=[CALLS],
+            last_answer=CALLS, asked=Q3, followup=True,
+        )
+        self.assertEqual(guard.feed(line) + guard.flush(), line)
+
+    # Final review (M2): sympathy after a hardship is not a judgement.
+    FATHER = "My father was seriously ill, so I had to leave and take care of him."
+    SHUTDOWN = "The company shut down during covid, so I had no choice but to move."
+    SYMPATHY = [
+        (Q5, FATHER, "I'm sorry to hear about your father, that's a tough situation. "
+                     "And roughly how long did you stay at each company?"),
+        (Q5, FATHER, "That's tough, I'm sorry. And roughly how long did you stay at each company?"),
+        (Q5, SHUTDOWN, "That's tough, having a company shut down like that. "
+                       "Roughly how long did you stay at each of those companies?"),
+        (Q5, FATHER, "I'm sorry to hear that. And roughly how long did you stay at each company?"),
+        (Q5, SHUTDOWN, "That sounds like a tough time, I'm sorry. And roughly how long were you at each company?"),
+    ]
+
+    def test_sympathy_after_a_hardship_is_kept(self):
+        for objective, answer, line in self.SYMPATHY:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+        for clause in ("that's a tough one", "a tough reason", "a tough move", "a tough day"):
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+
+    # Final review (N1, N2): the candidate's own JUDGING word exempts a
+    # match, not a shared noun; innocent "thanks a lot" / "full day" are not
+    # judgements.
+    def test_only_the_candidates_own_judging_word_exempts_a_match(self):
+        answer = "Calls were a part of my job, I did around 120 calls a day."
+        self.assertIsNotNone(_part(Q3, answer))
+        line = "Right, so calls were a big part of your day. And roughly how much talk time did you average per day?"
+        self.assertEqual(
+            _guard(Q3, answer, line, followup=True),
+            ("Right, thank you. And roughly how much talk time did you average per day?", 1))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("a big part of your day", {"part", "day"}))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("a big part of your day", {"big", "part"}))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("that was a lot", {"was"}))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("that was a lot", {"lot"}))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("so it was a busy job", {"busy"}))
+
+    def test_innocent_phrases_are_not_judgements(self):
+        for clause in ("Thanks a lot.", "That helps a lot, thanks.", "Thank you, that helped a lot.",
+                       "So you've done full day shifts before."):
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+        for clause in ("So that was a lot of calls.", "Okay, a lot to handle."):
+            with self.subTest(clause=clause):
+                self.assertTrue(wf.phone_warm_followup_ack_judged(clause, set()))
+        line = "Thanks a lot. And roughly how much talk time did you average per day?"
+        self.assertEqual(_guard(Q3, CALLS, line, followup=True), (line, 0))

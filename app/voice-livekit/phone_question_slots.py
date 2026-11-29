@@ -1106,6 +1106,14 @@ def _second_ask(part: str) -> bool:
     return False
 
 
+def followup_part_pattern(slot_key: Any) -> "re.Pattern[str] | None":
+    """The asked-check of one missing part (``FOLLOWUP_CHECKS``), or None.
+    The S09 acknowledgement guard of a model follow-up reads it so a
+    sentence naming the missing part is kept as the question."""
+    check = FOLLOWUP_CHECKS.get(slot_key) if isinstance(slot_key, str) else None
+    return check.asked if check is not None else None
+
+
 def followup_question_text(line: Any) -> str | None:
     """The question sentence(s) of a bot line, original case (the model's own
     words, for a replay), or None when the line has no question sentence."""
