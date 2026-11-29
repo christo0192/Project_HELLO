@@ -117,6 +117,41 @@ class TestFullConversation(_Base):
         system = [m for m in result["prompt_snapshots"][0]["messages"] if m["role"] in {"system", "developer"}]
         self.assertTrue(system and system[0]["content"])
 
+    def test_bundle_on_keeps_a_stable_request_prefix_across_turns(self):
+        """Lane H (prompt cache): with every child on, consecutive speaker
+        requests of one call share their prefix up to the conversation tail.
+        The static system prompt is byte-identical on every main-phase turn
+        (nothing per turn, such as dated facts, name counters or a clock,
+        is written into it), and everything before this turn's first per-turn
+        instruction is exactly the previous request's history, so DeepSeek's
+        prefix cache can serve it. The 115-call replay measured this on
+        every ON pair that did not cross the context bound."""
+        result = self.run_call(arm="on")
+        self.assertEqual(result["outcome"], "completed", result.get("error"))
+        bodies = [b["messages"] for b in result["prompt_snapshots"] if b and b.get("messages")]
+
+        def key(m):
+            return json.dumps([m.get("role"), m.get("content")], sort_keys=True)
+
+        main = [m for m in bodies if str(m[0].get("content") or "").startswith("WHO YOU ARE")]
+        self.assertGreaterEqual(len(main), 3, "need several main-phase turns")
+        self.assertEqual(len({key(m[0]) for m in main}), 1, "static system prompt changed between turns")
+        for m in main:
+            # Per-turn guidance only at the END (the newest instruction last
+            # or just before the candidate's line), never inside the history.
+            late = [j for j in range(1, len(m)) if m[j].get("role") in ("system", "developer")]
+            self.assertTrue(all(j >= len(m) - 3 for j in late), [(j, len(m)) for j in late])
+        pairs = 0
+        for prev, nxt in zip(main, main[1:]):
+            cut = next((j for j in range(1, len(prev)) if prev[j].get("role") in ("system", "developer")),
+                       len(prev))
+            if len(nxt) < cut:
+                continue  # the bounded window slid (a long call): not reached here
+            pairs += 1
+            self.assertEqual([key(m) for m in nxt[:cut]], [key(m) for m in prev[:cut]],
+                             "a per-turn change sits inside the cacheable prefix")
+        self.assertGreaterEqual(pairs, 2)
+
     def test_master_off_arm_keeps_off_policy_on_every_shared_state_and_isolation_passes(self):
         """Every speaker request's full policy (all instructions, per-turn ones
         included, and kwargs) on every conversation state both arms reached,
