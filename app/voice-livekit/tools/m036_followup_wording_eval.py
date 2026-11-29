@@ -238,7 +238,7 @@ PERSONAS = {
 }
 
 MARKER = "The candidate has answered part of the current question."
-REASK_MARKER = "Your last line was cut off before the candidate heard all of it."
+REASK_MARKER = "The candidate spoke over your last line, so they did not hear all of it."
 
 
 def shape(slot_key: str) -> str:

@@ -3368,11 +3368,13 @@ PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL = (
 )
 #: The one inherited interrupted re-ask of a cut model-worded follow-up.
 PHONE_GENERAL_FOLLOWUP_MODEL_REASK_INSTRUCTION = (
-    "Your last line was cut off before the candidate heard all of it. "
+    "The candidate spoke over your last line, so they did not hear all of it. "
     "They have already covered {covered}; they have not yet said {missing}. "
-    "In your own words, ask ONE short question about only that missing part, and wait. "
-    "They have not answered it yet, so do not thank them or react as if they had, "
-    "do not ask about anything else, and do not mention the line or the audio."
+    "In your own words, with at most a very short, easy lead-in, ask ONE short, direct "
+    "question about only that missing part, ending with a question mark, and wait. "
+    "They have not answered it yet, so do not thank them or react as if they had. "
+    "Do not apologise, do not say you were cut off, interrupted or unclear, do not "
+    "refer to the line, the call or the audio, and do not ask about anything else."
 )
 #: A candidate-requested repeat when the bot's own follow-up question is not
 #: available to replay (S06 otherwise replays the model's own words).

@@ -834,12 +834,24 @@ PART_LABEL: dict[str, str] = {
 
 #: Missing slot -> one extra acknowledgement rule, only where the measured
 #: model lines (tools/m036_followup_wording_eval.py, 2026-11-29) commented on
-#: the covered part (a volume, a reason, a place). Guidance for the
-#: acknowledgement only: never question text.
+#: the covered part (a volume, a reason, a place, a course). Guidance for the
+#: acknowledgement only: never question text. Each row is the variant that
+#: measured best; a "six words or fewer" variant was measured and dropped
+#: (q3 / q5: more "you've covered the ..." meta talk, no fewer verdicts).
 PART_ACK_NOTE: dict[str, str] = {
     "q3.talk_time": "Do not describe how many calls that was (nothing like busy, a lot, high volume or a good number).",
-    "q5.durations": "Do not rate their reasons for moving (nothing like fair, common, understandable or a good reason).",
+    "q5.durations": (
+        "Do not rate or explain their reasons for moving: name the reason in a few plain "
+        "words and stop there, never saying it makes sense, is common, usual, fair, valid, "
+        "understandable or a good reason."
+    ),
     "q4.prior_day_shift": "Do not comment on the office, the area or the commute (nothing like great, good, handy or convenient).",
+    "q9.area": "Do not comment on the city or the area (nothing like lovely, great, nice or a good spot).",
+    "q9.relocation": "Do not comment on the city or the area (nothing like lovely, great, nice or a good spot).",
+    "q10.tech": (
+        "Do not compare or comment on the courses they named: keep the acknowledgement to "
+        "six words or fewer, only naming them."
+    ),
 }
 
 DELIVERED = "delivered"
