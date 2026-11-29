@@ -1187,4 +1187,3 @@ def playout_stall_bound(text: Any) -> float:
     """Seconds a started line may take to finish playing before it is a stall."""
     chars = len(text) if isinstance(text, str) else 0
     return min(PLAYOUT_STALL_MAX_SEC, PLAYOUT_STALL_BASE_SEC + chars / PLAYOUT_STALL_CHARS_PER_SEC)
-
