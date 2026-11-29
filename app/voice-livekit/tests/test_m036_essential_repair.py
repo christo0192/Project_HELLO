@@ -743,6 +743,35 @@ class TestEssentialRepairCoordinator(_S07Coordinator):
 _T0_MS = 1_790_000_000_000
 
 
+class TestCorrectionAfterAnEarlierAnswer(_S07Coordinator):
+    """Lane D, provider-mode evidence (real_correction): after S07's repair
+    the correction itself reached no boundary (lost from the scored record).
+    With S01 on it rides the notice boundary as one carried turn, before the
+    real notice answer; the earlier answer's boundary is never rewritten."""
+
+    QUESTIONS = (("k1", OFFICE_Q), ("k2", NOTICE_Q), ("k3", CURRENT_Q))
+    S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
+
+    def test_the_correction_is_kept_as_evidence_on_the_notice_boundary(self):
+        first = "I worked in operations for six years."
+        correction = "Sorry, correction: five years, not six."
+        answer = "My notice period is thirty days."
+        scenario = lambda clock: self.run_turns(clock, [first, correction, answer])  # noqa: E731
+        on = self.run_virtual(scenario, self.S01_ON)
+        self.assertEqual(on["keys"], ["k1", "k2"])
+        self.assertEqual(on["s07"], ["essential_hold"])
+        k1, k2 = on["boundaries"]
+        self.assertEqual([text for speaker, text in k1[3] if speaker == "candidate"], [first])
+        self.assertEqual([text for speaker, text in k2[3] if speaker == "candidate"], [correction, answer])
+        self.assertEqual(k2[3][-1], ("candidate", answer))
+        self.assertEqual(on["outcomes"][1], "asked_answered")
+        # S07 alone (S01 off): the repair still happens, no carried turn.
+        alone = self.run_virtual(scenario, ON)
+        self.assertEqual(alone["keys"], ["k1", "k2"])
+        self.assertEqual([text for speaker, text in alone["boundaries"][1][3] if speaker == "candidate"],
+                         [answer])
+
+
 class TestEssentialRepairDeliveryAndTime(_S07Coordinator):
     """Review findings 2 and 4: an ask without delivery proof, or a probe
     past the shared time admission, is never repaired (equals OFF)."""

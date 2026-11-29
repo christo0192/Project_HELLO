@@ -9888,11 +9888,23 @@ async def _run_native_phone_screening(
             return False
         spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
         answer_reask_counts[question.key] = seen + 1
+        correction = phone.phone_essential_self_correction(question.text, text) is not None
+        if correction and interrupted_credit_guard:
+            # Lane D: the correction belongs to the previous, already durable
+            # answer, which is never rewritten. With S01's evidence channel on
+            # it rides this question's boundary as one carried turn (never its
+            # answer), so the scored record keeps it.
+            origin = advance_reply.get("exchange")
+            if (
+                isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+                and cursor > origin["expected_index"]
+            ):
+                _m036_carry_continuation(origin, text)
         _author_essential_repair(
             turn_ctx, question, kind,
             # Lane D: the reply corrected an earlier answer; thank, never
             # "didn't catch that".
-            correction=phone.phone_essential_self_correction(question.text, text) is not None,
+            correction=correction,
         )
         _log.info(
             "unknown_event", error_type="phone_essential_repair",
