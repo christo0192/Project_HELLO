@@ -1390,7 +1390,10 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # "the move stands out", "you weren't hopping around", "honest of you".
     r"|\byou\s+(?:clearly|obviously|definitely)\s+(?:know|knew|kept|have|had|handled|managed|stuck|did|are|were|can)\b"
     r"|\bstands?\s+out\b|\b(?:job[\s-]?)?hopp(?:ing|er|ed)\b"
-    r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b",
+    r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b"
+    # Praise of their background: "a good grounding", "a solid background".
+    r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right)\s+"
+    r"(?:background|grounding|foundation|exposure)\b",
     # Reassurance that a gap or a "no" is fine: "that's completely fine",
     # "not a problem at all", "plenty of people come into this fresh".
     r"\b(?:that's|that\s+is|it's|it\s+is)\s+(?:completely|totally|perfectly|absolutely)\s+"

@@ -293,7 +293,8 @@ class TestPartLabels(unittest.TestCase):
         no verdict on suitability or the outcome, no promise, no pay verdict,
         one question."""
         text = agent.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.lower()
-        for phrase in ("specific", "generic thank-you", "fresh", "never repeats", "did not say",
+        for phrase in ("specific", "the answer they just gave", "not from an earlier answer",
+                       "generic thank-you", "fresh", "never repeats", "did not say",
                        "suitable", "chances", "outcome", "promises", "pay expectation",
                        "one short follow-up question", "do not ask a second question",
                        "do not ask again about what they already covered"):
@@ -548,6 +549,16 @@ HARD = [
      "That's good to hear, edtech counselling is right in the space we work in. "
      "Which courses or products were you actually selling there?",
      "That's good to hear, got it. Which courses or products were you actually selling there?"),
+    # Final round 1: praise of their background (an earlier answer).
+    (Q8, "Yes, I'm sure I can start by then.",
+     "Nice, Meera, inside sales with students sounds like a good grounding. "
+     "And what's your notice period at your current company?",
+     "Nice, Meera, got it. And what's your notice period at your current company?"),
+    (Q2, "Target tha 16 sales per month.",
+     "Tele-counselling for an online university, that's a good background. "
+     "And how did your actual numbers usually stack up against that target?",
+     "Tele-counselling for an online university, got it. "
+     "And how did your actual numbers usually stack up against that target?"),
     (Q10, "No, I haven't.",
      "That's honest of you, and good to know. "
      "So what kind of courses or products did you actually sell at the edtech company?",
