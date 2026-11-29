@@ -1,0 +1,396 @@
+"""S13 model-worded follow-ups through the real coordinator. Synthetic, no providers.
+
+`PHONE_FOLLOWUP_WORDING=model` (default): the code tells the model which part
+is missing and what the answer already covered; the model words the
+follow-up; after the line exists a pure check reads the bot's ACTUAL line and
+says whether it asked the missing part. On drift the one follow-up is spent
+and the call moves on exactly as when no follow-up is possible. Code never
+authors, substitutes or appends follow-up question text. `fixed` is the
+rollback (pinned by tests.test_m036_s13_fixed_golden).
+
+The bot lines below are scripted stand-ins for model output (varied: clean,
+drifted, two questions, next topic, no question); they are never evidence of
+what the model says (that is the measurement harness).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import unittest
+from unittest.mock import patch
+
+from tests import test_m036_general_followups as s13
+from tests import test_m036_s13_fixed_golden as golden
+from tests import test_m036_warm_facts as warm
+import agent as agent_mod
+import phone
+import phone_question_slots as slots
+import phone_warm_facts
+
+MODEL = {**s13.ON, "PHONE_FOLLOWUP_WORDING": "model"}
+DEFAULT = {k: v for k, v in s13.ON.items() if k != "PHONE_FOLLOWUP_WORDING"}
+FIXED = golden.FIXED
+Q = s13.Q
+NEXT_Q = s13.NEXT_Q
+PAIR = golden._PAIR
+RIDER = phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
+
+
+def model_instruction(missing, covered):
+    joined = covered[0] if len(covered) == 1 else ", ".join(covered[:-1]) + " and " + covered[-1]
+    return agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(covered=joined, missing=missing)
+
+
+def fixed_texts():
+    """Every fixed follow-up sentence, formatted for both q4 places and both
+    q9 cities, alone and after the lead."""
+    plans = dict(Q)
+    plans["q4b"] = Q["q4"].replace("Koramangala Bangalore", "HSR Layout")
+    plans["q9b"] = Q["q9"].replace("Bangalore", "Hyderabad")
+    out = set()
+    for text in plans.values():
+        resolved = slots.resolve_question_spec(text)
+        if resolved is None:
+            continue
+        shape = resolved[0].spec_id.split(".")[0]
+        for slot in resolved[0].slots:
+            ask = slots.followup_ask(resolved, shape + "." + slot.slot_id)
+            if ask is not None:
+                out |= {ask[0], ask[1]}
+    return sorted(out)
+
+
+FIXED_TEXTS = fixed_texts()
+
+
+class ModelRun(golden.GoldenRun):
+    """The S13 harness. `bot` scripts the model's follow-up line(s): when a
+    model follow-up is held, the next delivered line is the scripted one,
+    reported first through the production hook the guarded node calls once a
+    generation passed its checks."""
+
+    bot: list = []
+
+    async def run_turns(self, clock, turns, *, bot=(), **kwargs):
+        self._bot = list(bot)
+        result = await super().run_turns(clock, turns, **kwargs)
+        # The one per-call mode line (model only, M5) is counted apart.
+        result["wording_logs"] = [c for c in result["s13"] if c.startswith("followup_wording_")]
+        result["s13"] = [c for c in result["s13"] if not c.startswith("followup_wording_")]
+        return result
+
+    def deliver(self, hooks, text):
+        agent = hooks["agent"]
+        held = agent._general_followup
+        if getattr(self, "_bot", None) and held.get("wording") == "model" and held.get("key") is not None:
+            text = self._bot.pop(0)
+            hook = getattr(agent, "_on_model_followup_line", None)
+            if callable(hook) and text:
+                hook(text)
+        super().deliver(hooks, text)
+
+
+class _Case(ModelRun):
+    def go(self, questions, turns, profile=MODEL, **options):
+        self.QUESTIONS = questions
+
+        def scenario(clock):
+            return self.run_turns(clock, turns, **options)
+        return self.run_virtual(scenario, profile)
+
+
+class TestAuthoring(_Case):
+    def test_model_mode_hands_the_model_facts_not_a_sentence(self):
+        first = "I used to handle around 120 calls daily."
+        result = self.go(PAIR("q3"), [first, "About three hours."],
+                         bot=["120 calls is a full day. And how much talk time did you average?"])
+        held = result["trace"][0]
+        missing = "about how much talk time they averaged per day"
+        covered = ["roughly how many calls they handled per day"]
+        self.assertIn(model_instruction(missing, covered) + RIDER, held["instructions"])
+        for text in FIXED_TEXTS:
+            self.assertNotIn(text, held["instructions"])
+        # The ordinary snapshot: opener + the planned question (D5 recovery).
+        self.assertTrue(held["fallback"].endswith(result["questions"][0]), held["fallback"])
+        self.assertEqual(held["objective"], result["questions"][0])
+        authorized = [row for row in result["authorized"]
+                      if row[1].get("control_text") == agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL]
+        self.assertEqual(len(authorized), 1)
+        self.assertEqual(authorized[0][0], result["questions"][0])
+        self.assertEqual(result["s13"], ["general_hold", "general_followup_delivered",
+                                         "general_response_accepted"])
+        self.assertEqual(result["keys"], ["k1"])
+        words = self.words(result, "k1")
+        self.assertIn(first, words)
+        self.assertIn("About three hours.", words)
+        self.assertEqual(result["trace"][1]["objective"], result["questions"][1])
+
+    def test_default_value_is_model(self):
+        result = self.go(PAIR("q3"), ["I used to handle around 120 calls daily.", "About three hours."],
+                         profile=DEFAULT, bot=["Got it. And how much talk time did you average?"])
+        self.assertIn("general_followup_delivered", result["s13"])
+        self.assertEqual(result["wording_logs"], ["followup_wording_model"])
+        fixed = self.go(PAIR("q3"), ["I used to handle around 120 calls daily.", "About three hours."],
+                        profile=FIXED)
+        self.assertEqual(fixed["wording_logs"], [], "fixed logs nothing new (M5)")
+
+    def test_descriptions_never_reach_the_control_text_and_a_natural_ask_is_not_an_echo(self):
+        control = agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL
+        for label in slots.PART_LABEL.values():
+            self.assertNotIn(label.split("{")[0][:30], control)
+        line = "MBA programs, got it. And do you have any experience selling tech courses?"
+        reason = phone.phone_generated_reply_rejection_reason(
+            line, Q["q10"], allow_closing=False, control_text=control,
+            candidate_text="I sold MBA programs.", enforce_objective=True)
+        self.assertNotEqual(reason, "instruction_echo")
+        for text in (agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION, control,
+                     agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_REASK_INSTRUCTION,
+                     agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_REPEAT_INSTRUCTION):
+            self.assertNotRegex(text.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
+            self.assertNotRegex(text, r"\d")
+
+    def test_one_generation_attribute_is_set_and_cleared(self):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, "I used to handle around 120 calls daily.")
+                armed = agent._m036_model_followup
+                self.deliver(hooks, "Got it. And how much talk time did you average?")
+                await self.turn(hooks, "About three hours.")
+                return armed, agent._m036_model_followup
+            finally:
+                await self.close(hooks)
+        self.QUESTIONS = PAIR("q3")
+        armed, after = self.run_virtual(scenario, MODEL)
+        self.assertIs(armed, True)
+        self.assertIs(after, False, "the next authorization clears it")
+
+
+class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
+    """M1: the S09 stream guards (name cap, acknowledgement guard) on a
+    clarification-policy generation: off today; on for a model-worded
+    follow-up generation only."""
+
+    REPLY = warm.TestFixCLlmNodeWiring.REPLY
+
+    async def _run_with(self, env, model_followup):
+        harness = warm.TestFixCLlmNodeWiring("test_off_and_master_off_stream_is_unchanged")
+        build = harness._agent
+
+        def agent_factory():
+            agent = build()
+            agent._turn_policy = "clarification"
+            if model_followup:
+                agent._m036_model_followup = True
+            return agent
+        harness._agent = agent_factory
+        out = await harness._run(env)
+        self.categories = harness.categories
+        return out
+
+    async def test_clarification_stream_is_untouched_unless_it_is_a_model_follow_up(self):
+        self.assertEqual(await self._run_with(warm.WARM_ONLY, False), self.REPLY)
+        self.assertEqual(self.categories, [])
+        out = await self._run_with(warm.WARM_ONLY, True)
+        self.assertEqual(out, "No worries at all, Ravi. Are you living in Bangalore?")
+        self.assertEqual(self.categories, ["ack_unsupported_dropped"])
+
+    async def test_off_and_master_off_stream_is_unchanged(self):
+        for env in (warm.OFF, warm.MASTER_OFF):
+            self.assertEqual(await self._run_with(env, True), self.REPLY)
+
+
+class TestDeliveryVerdicts(_Case):
+    FIRST = "I used to handle around 120 calls daily."
+
+    def run_line(self, line, reply="About three hours.", questions=None, first=None):
+        return self.go(questions or PAIR("q3"), [first or self.FIRST, reply], bot=[line])
+
+    def test_delivered_line_reads_the_reply_against_the_part(self):
+        result = self.run_line("That's a busy day! And how much talk time did that add up to?")
+        self.assertEqual(result["s13"], ["general_hold", "general_followup_delivered",
+                                         "general_response_accepted"])
+
+    def test_every_drift_is_spent_and_the_call_moves_on(self):
+        delivered = self.run_line("Got it. And how much talk time did you average?")
+        cases = {
+            "other_part": "Got it. And how many calls was that per day?",
+            "two_questions": "Okay. How much talk time did you get, and how many calls did you make?",
+            "guessed_figure": "So about four hours of talk time then?",
+            "no_question": "Thanks for sharing that with me.",
+        }
+        for reason, line in cases.items():
+            with self.subTest(reason=reason):
+                result = self.run_line(line)
+                self.assertEqual(result["s13"], ["general_hold", "general_followup_drift",
+                                                 "general_slot_unread"])
+                drift = [row[2] for row in result["logs"]
+                         if row[2].get("error_category") == "general_followup_drift"]
+                self.assertEqual(drift[0].get("rejection_reason"), reason)
+                for key in ("keys", "outcomes", "answer_reasks", "interrupt_reasks", "drift_reasks",
+                            "ledger", "held"):
+                    self.assertEqual(result[key], delivered[key], key)
+                self.assertIn(self.FIRST, self.words(result, "k1"))
+                self.assertIn("About three hours.", self.words(result, "k1"))
+                self.assertEqual(result["trace"][1]["objective"], result["questions"][1], "no re-ask")
+                for text in FIXED_TEXTS:
+                    self.assertNotIn(text, result["trace"][1]["instructions"])
+
+    def test_unconfirmed_is_logged_apart_from_drift(self):
+        result = self.run_line("Got it. How long have you been doing inside sales?")
+        self.assertEqual(result["s13"], ["general_hold", "general_followup_unconfirmed",
+                                         "general_slot_unread"])
+
+    def test_next_topic_drift(self):
+        questions = (("k1", Q["q7"]), ("k2", Q["q8"]), ("k3", NEXT_Q))
+        result = self.go(questions, ["I am open to negotiation.", "One month."],
+                         bot=["Okay. How much notice do you need to give?"])
+        drift = [row[2].get("rejection_reason") for row in result["logs"]
+                 if row[2].get("error_category") == "general_followup_drift"]
+        self.assertEqual(drift, ["next_topic"])
+        self.assertEqual(result["keys"][0], "k1")
+
+    def test_a_yes_to_a_drifted_binary_question_is_never_credited(self):
+        questions = PAIR("q10")
+        good = self.go(questions, ["I sold MBA programs for working professionals.", "Yes."],
+                       bot=["MBA programs, okay. And have you sold any tech courses?"])
+        self.assertIn("general_response_accepted", good["s13"])
+        drifted = self.go(questions, ["I sold MBA programs for working professionals.", "Yes."],
+                          bot=["MBA programs, okay. Which other courses did you handle?"])
+        self.assertNotIn("general_response_accepted", drifted["s13"])
+        self.assertIn("general_slot_unread", drifted["s13"])
+
+    def test_every_log_field_is_allowlisted(self):
+        import observability
+        allowed = set(observability._ALLOWED_META_KEYS) | {"error_type"}
+        result = self.run_line("Got it. And how many calls was that per day?")
+        for _method, _args, fields in result["logs"]:
+            if fields.get("error_type") == "phone_general_followup":
+                self.assertLessEqual(set(fields), allowed, fields)
+
+
+class TestRecoveryAndRepeat(_Case):
+    FIRST = "I used to handle around 120 calls daily."
+
+    def test_a_rejected_generation_speaks_the_ordinary_snapshot_never_fixed_text(self):
+        result = self.go(PAIR("q3"), [self.FIRST, "About three hours."], recover=True)
+        spoken = [row["text"] for row in result["says"]]
+        self.assertEqual(len(spoken), 2)
+        self.assertTrue(spoken[1].endswith(result["questions"][0]), spoken[1])  # D5, stated plainly
+        for text in FIXED_TEXTS:
+            self.assertFalse(any(text in line for line in spoken), text)
+        self.assertIn("general_followup_recovered", result["s13"])
+
+    def test_once_the_models_line_passed_recovery_replays_its_own_question(self):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, self.FIRST)
+                line = "Busy days! And how much talk time did you average on those calls?"
+                agent._on_model_followup_line(line)
+                return dict(agent._endpointing_reply_snapshot)
+            finally:
+                await self.close(hooks)
+        self.QUESTIONS = PAIR("q3")
+        snapshot = self.run_virtual(scenario, MODEL)
+        clause = "And how much talk time did you average on those calls?"
+        self.assertEqual(snapshot["fallback_without_prefix"], clause)  # M2: tail veto / yield
+        self.assertTrue(snapshot["fallback"].endswith(clause))
+        self.assertNotIn(Q["q3"], snapshot["fallback"])
+
+    def test_requested_repeat_replays_the_models_own_question(self):
+        line = "Busy days! And how much talk time did you average on those calls?"
+        result = self.go(PAIR("q3"), [self.FIRST, "Sorry, can you repeat that please", "Three hours."],
+                         bot=[line])
+        repeat = result["trace"][1]
+        clause = "And how much talk time did you average on those calls?"
+        self.assertTrue(repeat["fallback"].endswith(clause), repeat["fallback"])
+        self.assertNotIn(result["questions"][0], repeat["fallback"])
+        self.assertIn(clause, repeat["instructions"])
+        for text in FIXED_TEXTS:
+            self.assertNotIn(text, repeat["instructions"])
+        self.assertEqual(result["keys"], ["k1"])
+
+    def test_cut_follow_up_is_re_asked_in_the_models_words_once(self):
+        result = self.go(PAIR("q3"), [self.FIRST, "About three hours."],
+                         fragment=(0, "mostly inbound ones"))
+        reask = result["trace"][0]
+        self.assertIn("they have not yet said about how much talk time they averaged per day", reask["instructions"])
+        self.assertIn("general_interrupted_reask", result["s13"])
+        self.assertEqual(result["interrupt_reasks"], {"k1": 1})
+        for text in FIXED_TEXTS:
+            self.assertNotIn(text, reask["instructions"])
+            self.assertNotIn(text, reask["fallback"] or "")
+
+
+class TestDeliveryGateValve(_Case):
+    def test_a_declined_amount_after_a_model_follow_up_is_not_re_asked(self):
+        result = self.go(PAIR("q7"), ["Negotiable.", "I'd rather not say."],
+                         bot=["Okay, you're flexible. And what figure did you have in mind?"])
+        self.assertEqual(result["drift_reasks"], {})
+        self.assertEqual(result["keys"], ["k1"])
+        self.assertEqual(result["trace"][1]["objective"], result["questions"][1])
+        self.assertIn("general_followup_delivery_valve", result["s13"])
+
+    def test_valve_stays_closed_on_the_hold_turn_and_in_fixed_mode(self):
+        result = self.go(PAIR("q7"), ["Negotiable."], bot=[])
+        self.assertNotIn("general_followup_delivery_valve", result["s13"])
+        fixed = self.go(PAIR("q7"), ["Negotiable.", "I'd rather not say."], profile=FIXED)
+        self.assertNotIn("general_followup_delivery_valve", fixed["s13"])
+
+
+class TestForbiddenStringSweep(_Case):
+    """M4: no fixed follow-up sentence anywhere in model mode, on every path."""
+
+    def test_no_fixed_sentence_on_any_path(self):
+        first = "I used to handle around 120 calls daily."
+        runs = [
+            ([first, "About three hours."], {"bot": ["Okay. And how much talk time?"]}),
+            ([first, "About three hours."], {"fragment": (0, "Most of them were inbound calls from parents.")}),
+            ([first, "About three hours."], {"fragment": (0, "mostly inbound ones")}),
+            ([first, "Can you repeat that please", "Three hours."], {"bot": ["Okay. And how much talk time?"]}),
+            ([first, "Can you repeat that please", "Three hours."], {}),
+            ([first, "Mostly inbound ones.", "About three hours."], {"interrupt_probe": True}),
+            ([first, "About three hours."], {"recover": True}),
+            ([first], {"end": "hangup"}),
+            ([first, "Hmm okay."], {}),
+        ]
+        for turns, options in runs:
+            with self.subTest(turns=turns, options=sorted(options)):
+                result = self.go(PAIR("q3"), turns, **options)
+                surfaces = [row["instructions"] for row in result["trace"]]
+                surfaces += [str(row.get("fallback")) for row in result["trace"]]
+                surfaces += [repr(row) for row in result["authorized"]]
+                surfaces += [row["text"] for row in result["says"]] + result["generate_reply"]
+                for text in FIXED_TEXTS:
+                    for surface in surfaces:
+                        self.assertNotIn(text, surface)
+
+
+class TestOffIsUntouched(_Case):
+    def test_child_and_master_off_ignore_the_value(self):
+        turns = ["I used to handle around 120 calls daily.", "About three hours."]
+        for base in (s13.CHILD_OFF, s13.MASTER_OFF, s13.PREREQ_OFF):
+            runs = []
+            for value in (None, "model", "fixed", "garbage"):
+                profile = dict(base)
+                if value is not None:
+                    profile["PHONE_FOLLOWUP_WORDING"] = value
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("PHONE_FOLLOWUP_WORDING", None)
+                    runs.append(self.go(PAIR("q3"), turns, profile=profile))
+            for other in runs[1:]:
+                self.assertEqual(other, runs[0])
+
+    def test_invalid_value_runs_model_and_says_so(self):
+        result = self.go(PAIR("q3"), ["I used to handle around 120 calls daily.", "About three hours."],
+                         profile={**s13.ON, "PHONE_FOLLOWUP_WORDING": "FIXED"},
+                         bot=["Okay. And how much talk time did you average?"])
+        self.assertEqual(result["wording_logs"], ["followup_wording_invalid"])
+        self.assertIn("general_followup_delivered", result["s13"])
+
+
+if __name__ == "__main__":
+    unittest.main()
