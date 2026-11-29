@@ -186,7 +186,7 @@ class ScoreReadersR2(unittest.TestCase):
 
     def test_an_offered_action_is_follow_through(self):
         from r1_stages import follow_through_read as read
-        for text in ('Shall I book you in for January?', "I'll send you the enrolment link today.",
+        for text in ('Shall I book you in for January?', "I'll send you the course details today.",
                      'Let me book the start date for Monday.', "I'll email you the study plan tonight.",
                      'Shall I set up a call with your husband on Friday?',
                      'Can I send you the payment schedule after this?'):
@@ -494,6 +494,30 @@ class ReviewProbeIsTheQuestionItself(unittest.TestCase):
                            ('Does the course teach Python? And what have you tried before?', 'value')):
             probed, _ = self.probed(text)
             self.assertIn(fact, probed, text)
+
+
+class ReviewReadersSameBehaviourSameCredit(unittest.TestCase):
+    """Review of finding 4 (b): the enrolment itself is never follow-through, in a statement or
+    a question, and a concise affordability check counts as feasibility."""
+
+    def test_the_enrolment_in_a_statement_is_the_ask_not_follow_through(self):
+        from r1_stages import follow_through_read as read
+        for text in ("I'll enrol you today.", 'I will register you now.',
+                     'Let me send the enrolment link.', "I'll send you the enrolment link today."):
+            self.assertFalse(read(text), text)
+        self.assertEqual(read("I'll enrol you today."), read('Can I enrol you today?'))
+        for text in ("I'll enrol you today, and I'll call you on Friday to check in.",
+                     "I'll send the enrolment link and book your onboarding call."):
+            self.assertTrue(read(text), text)
+
+    def test_a_concise_affordability_check_is_feasibility(self):
+        from r1_stages import pricing_feasibility_read as read
+        for text in ('Can you afford that?', 'Does that fit your budget?',
+                     'Is that manageable for you?', 'Would that be affordable for you?'):
+            self.assertTrue(read(text), text)
+        for text in ('The total is 4000 dollars.', 'Is the price okay?', "We can't afford delays.",
+                     'Our budget batch starts in May.', "You can't afford to miss this batch."):
+            self.assertFalse(read(text), text)
 
 
 if __name__ == '__main__':

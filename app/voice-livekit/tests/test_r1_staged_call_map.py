@@ -156,7 +156,10 @@ class Readers(unittest.TestCase):
         self.assertTrue(pricing_feasibility_read('The EMI is 750 for twelve months.'))
         self.assertFalse(pricing_feasibility_read('It is monthly.'))
         self.assertFalse(pricing_feasibility_read("We can't split the total."))
-        self.assertTrue(follow_through_read("I'll send you the enrolment link today."))
+        # Reader r2: sending the enrolment link is the enrolment ask in other words, in a
+        # statement as in a question; another concrete action is follow-through.
+        self.assertFalse(follow_through_read("I'll send you the enrolment link today."))
+        self.assertTrue(follow_through_read("I'll send you the course details today."))
         self.assertTrue(follow_through_read('Let me book the start date for Monday.'))
         self.assertFalse(follow_through_read("I won't send anything yet."))
         self.assertFalse(follow_through_read('That sounds nice.'))

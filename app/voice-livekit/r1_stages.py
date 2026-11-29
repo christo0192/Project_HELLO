@@ -127,16 +127,21 @@ _FEASIBILITY_CHECK = re.compile(
     r"\b(?:fits?|suits?|manag\w*|afford\w*|work(?:s|ing)? (?:out )?for|within|budget\w*"
     r"|comfortable|doable|realistic|reasonable for|easier|help(?:s)? (?:you|your|with))\b", re.I)
 _FIGURE = re.compile(r"\d|\b(?:hundred|thousand)\b", re.I)
-# Follow-through: an action he will take. A statement offers it; a question offers it only when
-# its object is not the enrolment itself ("Can I enrol you?", "Shall I send the enrolment link?"
-# are the enrolment ask, which the score credits once, separately).
+# A concise affordability check put to her ("Can you afford that?", "Does that fit your
+# budget?"): the check is the feasibility, with or without a payment term. "You can't afford to
+# miss this" is pressure, not a check.
+_AFFORD_CHECK = re.compile(
+    r"\b(?:afford\w*\b(?!\s+to\b)|budget\w*\b|manageable\b|within your means\b)", re.I)
+_TO_HER = re.compile(r"\b(?:you|your|you're|you'd)\b", re.I)
+# Follow-through: an action he will take, offered in a statement or a question, whose object is
+# not the enrolment itself ("I'll enrol you", "Can I enrol you?", "Shall I send the enrolment
+# link?" are the enrolment ask, which the score credits once, separately).
 _FOLLOW_VERBS = (r"send|share|e-?mail|text|whatsapp|set up|schedule|book|block|reserve"
                  r"|arrange|call|follow up|confirm")
 _FOLLOW_ACTION = '(?:' + _FOLLOW_VERBS + ')'
 _FOLLOW_STATEMENT = re.compile(
     r"\b(?:i['\u2019]ll|i will|let me|we['\u2019]ll|we will|we can|i can|i['\u2019]m going to"
-    r"|we['\u2019]re going to)\s+(?:\w+\s+){0,3}(?:" + _FOLLOW_VERBS
-    + r"|enrol\w*|register|start)\b", re.I)
+    r"|we['\u2019]re going to)\s+(?:\w+\s+){0,3}(?:" + _FOLLOW_VERBS + r"|start)\b", re.I)
 _FOLLOW_OFFER = re.compile(
     r"\b(?:shall|should|can|could|may) (?:i|we)\s+(?:\w+\s+){0,3}" + _FOLLOW_ACTION + r"\b", re.I)
 _ENROL_OBJECT = re.compile(
@@ -149,6 +154,8 @@ def pricing_feasibility_read(text: str) -> bool:
     or a lump sum with a fit check; a quoted total alone is not feasibility. Not negated."""
     if _NEGATED_PLAN.search(text):
         return False
+    if _AFFORD_CHECK.search(text) and _TO_HER.search(text):
+        return True
     check = bool(_FEASIBILITY_CHECK.search(text))
     if _MONTHLY_TERM.search(text):
         return check or bool(_FIGURE.search(text))
@@ -160,9 +167,8 @@ def follow_through_read(text: str) -> bool:
     ("next steps", "start date") or the enrolment ask in other words is not one."""
     if _NEGATED_PLAN.search(text):
         return False
-    if _FOLLOW_STATEMENT.search(text):
-        return True
-    return bool(_FOLLOW_OFFER.search(_ENROL_OBJECT.sub(' ', text)))
+    rest = _ENROL_OBJECT.sub(' ', text)
+    return bool(_FOLLOW_STATEMENT.search(rest) or _FOLLOW_OFFER.search(rest))
 
 
 @dataclass(frozen=True)
