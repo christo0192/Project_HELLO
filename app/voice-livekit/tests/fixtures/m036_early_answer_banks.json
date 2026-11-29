@@ -9,14 +9,6 @@
    "coverage": "full"
   },
   {
-   "id": "P02",
-   "kind": "notice",
-   "said_while": "q5",
-   "text": "Currently I'm serving notice, my notice period is 60 days.",
-   "span": "60 days",
-   "coverage": "full"
-  },
-  {
    "id": "P03",
    "kind": "notice",
    "said_while": "q1",
@@ -46,14 +38,6 @@
    "said_while": "q7",
    "text": "I can join immediately.",
    "span": "join immediately",
-   "coverage": "full"
-  },
-  {
-   "id": "P07",
-   "kind": "notice",
-   "said_while": "q6",
-   "text": "My notice is 90 days but it is negotiable.",
-   "span": "90 days",
    "coverage": "full"
   },
   {
@@ -289,14 +273,6 @@
    "coverage": "full"
   },
   {
-   "id": "R02",
-   "kind": "notice",
-   "said_while": "q7",
-   "text": "Notice period is 30 days, buyout possible.",
-   "span": "30 days",
-   "coverage": "full"
-  },
-  {
    "id": "R03",
    "kind": "expected_ctc",
    "said_while": "q6",
@@ -389,6 +365,182 @@
    "kind": "location",
    "said_while": "q4",
    "text": "Yes, always I worked day shifts. And it would be great if it would be the Koramangala location, because I'm staying in Koramangala only.",
+   "span": "Koramangala",
+   "coverage": "full"
+  },
+  {
+   "id": "W92",
+   "kind": "notice",
+   "said_while": "q4",
+   "text": "In my company the notice period is 90 days.",
+   "span": "90 days",
+   "coverage": "full"
+  },
+  {
+   "id": "W93",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "I'm expecting 6 lakhs.",
+   "span": "6 lakhs",
+   "coverage": "partial"
+  },
+  {
+   "id": "W94",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "My expectation is 6 to 7 LPA.",
+   "span": "6 to 7 LPA",
+   "coverage": "partial"
+  },
+  {
+   "id": "W95",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "I'm looking for 40% hike.",
+   "span": "40% hike",
+   "coverage": "partial"
+  },
+  {
+   "id": "W96",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "I'm expecting around 6 LPA, flexible.",
+   "span": "around 6 LPA",
+   "coverage": "full"
+  },
+  {
+   "id": "W97",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "Mujhe 6 LPA expect hai, negotiable.",
+   "span": "6 LPA",
+   "coverage": "full"
+  },
+  {
+   "id": "W98",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "I stay in Electronic City phase 2, but my parents are in Chennai.",
+   "span": "Electronic City",
+   "coverage": "full"
+  },
+  {
+   "id": "W99",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "Yes, day shifts are fine, I'm staying in Koramangala.",
+   "span": "Koramangala",
+   "coverage": "full"
+  },
+  {
+   "id": "W100",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "Day shift is okay for me, I stay in Koramangala.",
+   "span": "Koramangala",
+   "coverage": "full"
+  },
+  {
+   "id": "W101",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "Yes I have done day shifts, I am staying in BTM Layout so office is close.",
+   "span": "BTM",
+   "coverage": "full"
+  },
+  {
+   "id": "W102",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "I live in Koramangala, so commute is not a problem.",
+   "span": "Koramangala",
+   "coverage": "full"
+  },
+  {
+   "id": "W103",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "I stay in Koramangala, it's near the office.",
+   "span": "Koramangala",
+   "coverage": "full"
+  },
+  {
+   "id": "W104",
+   "kind": "notice",
+   "said_while": "q4",
+   "text": "Yes sure, I'm an immediate joiner, no issues.",
+   "span": "immediate joiner",
+   "coverage": "full"
+  },
+  {
+   "id": "W105",
+   "kind": "notice",
+   "said_while": "q4",
+   "text": "My notice period is 30 days, so I can join next month.",
+   "span": "30 days",
+   "coverage": "full"
+  },
+  {
+   "id": "W106",
+   "kind": "notice",
+   "said_while": "q4",
+   "text": "Notice period 30 days ma'am.",
+   "span": "30 days",
+   "coverage": "full"
+  },
+  {
+   "id": "W107",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "I'm expecting 6 LPA and I'm flexible on that.",
+   "span": "6 LPA",
+   "coverage": "full"
+  },
+  {
+   "id": "W108",
+   "kind": "notice",
+   "said_while": "q4",
+   "text": "My notice period is 30 days, that is one month.",
+   "span": "30 days",
+   "coverage": "full"
+  },
+  {
+   "id": "W109",
+   "kind": "notice",
+   "said_while": "q4",
+   "text": "Notice period is two months.",
+   "span": "two months",
+   "coverage": "full"
+  },
+  {
+   "id": "W110",
+   "kind": "expected_ctc",
+   "said_while": "q4",
+   "text": "I'm expecting 6 LPA, negotiable.",
+   "span": "6 LPA",
+   "coverage": "full"
+  },
+  {
+   "id": "W111",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "I'm staying in Hyderabad, and I'm ready to relocate.",
+   "span": "Hyderabad",
+   "coverage": "full"
+  },
+  {
+   "id": "W112",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "I live in HSR Layout.",
+   "span": "HSR",
+   "coverage": "full"
+  },
+  {
+   "id": "W113",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "I used to live in Chennai, now I stay in Koramangala.",
    "span": "Koramangala",
    "coverage": "full"
   }
@@ -995,6 +1147,477 @@
    "id": "J34",
    "kind": "notice",
    "text": "My notice period is 30 days because they may extend it to 60 days."
+  },
+  {
+   "id": "P02x",
+   "kind": "notice",
+   "text": "Currently I'm serving notice, my notice period is 60 days."
+  },
+  {
+   "id": "P07x",
+   "kind": "notice",
+   "text": "My notice is 90 days but it is negotiable."
+  },
+  {
+   "id": "R02x",
+   "kind": "notice",
+   "text": "Notice period is 30 days, buyout possible."
+  },
+  {
+   "id": "V01",
+   "kind": "notice",
+   "text": "I'm an immediate joiner. I'll need fifteen days though to wrap things up."
+  },
+  {
+   "id": "V02",
+   "kind": "notice",
+   "text": "I'm an immediate joiner. But I need 15 days."
+  },
+  {
+   "id": "V03",
+   "kind": "notice",
+   "text": "Immediate joiner, but give me two weeks to settle."
+  },
+  {
+   "id": "V04",
+   "kind": "notice",
+   "text": "My notice period is 30 days. Officially it is 90 days."
+  },
+  {
+   "id": "V05",
+   "kind": "notice",
+   "text": "Notice period is 30 days. They will release me only after 60 days."
+  },
+  {
+   "id": "V06",
+   "kind": "notice",
+   "text": "My notice period is two months, my company will buy out only one."
+  },
+  {
+   "id": "V07",
+   "kind": "notice",
+   "text": "As per policy notice is 60 days."
+  },
+  {
+   "id": "V08",
+   "kind": "notice",
+   "text": "Sir notice period is 30 these."
+  },
+  {
+   "id": "V09",
+   "kind": "notice",
+   "text": "Notice period is like 30 days or so."
+  },
+  {
+   "id": "V10",
+   "kind": "notice",
+   "text": "Notice period around 30 days."
+  },
+  {
+   "id": "V11",
+   "kind": "notice",
+   "text": "Notice period is 30 days, 45 max."
+  },
+  {
+   "id": "V12",
+   "kind": "notice",
+   "text": "My notice period is 30 days, extendable."
+  },
+  {
+   "id": "V13",
+   "kind": "notice",
+   "text": "I am serving notice period, 30 days."
+  },
+  {
+   "id": "V14",
+   "kind": "notice",
+   "text": "I'm on notice, 20 days to go."
+  },
+  {
+   "id": "V15",
+   "kind": "notice",
+   "text": "I put my papers, notice is 30 days, 10 days pending."
+  },
+  {
+   "id": "V16",
+   "kind": "notice",
+   "text": "I'll join within 30 days of getting the offer letter, my notice is 90 days but they may reduce it."
+  },
+  {
+   "id": "V17",
+   "kind": "notice",
+   "text": "Notice period hai 30 din ka."
+  },
+  {
+   "id": "V18",
+   "kind": "notice",
+   "text": "Notice period teen mahine."
+  },
+  {
+   "id": "V19",
+   "kind": "notice",
+   "text": "Notice period is 3 months hmm two months"
+  },
+  {
+   "id": "V20",
+   "kind": "notice",
+   "text": "Joining I can do in 2 weeks after the confirmation of my relieving."
+  },
+  {
+   "id": "V21",
+   "kind": "notice",
+   "text": "Bonus comes in March, I can join after that, notice is 30 days."
+  },
+  {
+   "id": "V22",
+   "kind": "notice",
+   "text": "My notice period is 30 days in the probation and 90 days after that."
+  },
+  {
+   "id": "V23",
+   "kind": "notice",
+   "text": "Notice period is 60 days. Sorry, 90."
+  },
+  {
+   "id": "V24",
+   "kind": "notice",
+   "text": "My friend's notice is 30 days, mine is longer."
+  },
+  {
+   "id": "V25",
+   "kind": "notice",
+   "text": "I can join in two days for the training."
+  },
+  {
+   "id": "V26",
+   "kind": "notice",
+   "text": "I can join in 30 days if you give me the offer by Friday."
+  },
+  {
+   "id": "V27",
+   "kind": "notice",
+   "text": "I can start in a week only if the offer is good."
+  },
+  {
+   "id": "V28",
+   "kind": "notice",
+   "text": "No notice. I mean I have to discuss with my manager."
+  },
+  {
+   "id": "V29",
+   "kind": "notice",
+   "text": "I'm free right now. I can join from Monday."
+  },
+  {
+   "id": "V30",
+   "kind": "notice",
+   "text": "I am an immediate joiner, I just need to give one week notice."
+  },
+  {
+   "id": "V31",
+   "kind": "notice",
+   "text": "I can join immediately once I get the offer letter, after serving my thirty days notice."
+  },
+  {
+   "id": "V32",
+   "kind": "notice",
+   "text": "I need to serve 30 days. I can join immediately after that."
+  },
+  {
+   "id": "V33",
+   "kind": "expected_ctc",
+   "text": "I am expecting 60 thousand per month."
+  },
+  {
+   "id": "V34",
+   "kind": "expected_ctc",
+   "text": "Expecting 6 LPA. Currently 4.5."
+  },
+  {
+   "id": "V35",
+   "kind": "expected_ctc",
+   "text": "My expected is 5 lakh fixed, plus incentives."
+  },
+  {
+   "id": "V36",
+   "kind": "expected_ctc",
+   "text": "I'm expecting 6 LPA, my wife is expecting too so I need it."
+  },
+  {
+   "id": "V37",
+   "kind": "expected_ctc",
+   "text": "Expecting 30 percent. Or 6 LPA whichever is higher."
+  },
+  {
+   "id": "V38",
+   "kind": "expected_ctc",
+   "text": "I'm expecting six. Six lakhs per annum."
+  },
+  {
+   "id": "V39",
+   "kind": "expected_ctc",
+   "text": "I'm looking for a stable job, 5 LPA is what I get now."
+  },
+  {
+   "id": "V40",
+   "kind": "expected_ctc",
+   "text": "I am expecting at least 5 lakhs in hand."
+  },
+  {
+   "id": "V41",
+   "kind": "expected_ctc",
+   "text": "Expecting 6 LPA, but I need to discuss with my family."
+  },
+  {
+   "id": "V42",
+   "kind": "expected_ctc",
+   "text": "I'm looking for 6 lakh. Sorry, 7 lakh."
+  },
+  {
+   "id": "V43",
+   "kind": "expected_ctc",
+   "text": "My ask is 6 LPA for the first year, 8 from second year."
+  },
+  {
+   "id": "V44",
+   "kind": "expected_ctc",
+   "text": "I was expecting 6 LPA there."
+  },
+  {
+   "id": "V45",
+   "kind": "expected_ctc",
+   "text": "I'm expecting 6 lakhs as joining bonus."
+  },
+  {
+   "id": "V46",
+   "kind": "expected_ctc",
+   "text": "I'm expecting 6 L P A."
+  },
+  {
+   "id": "V47",
+   "kind": "expected_ctc",
+   "text": "Expectation 16 LPA no 6 LPA."
+  },
+  {
+   "id": "V48",
+   "kind": "expected_ctc",
+   "text": "I am expecting 60 LPA."
+  },
+  {
+   "id": "V49",
+   "kind": "location",
+   "text": "I'm staying in Koramangala PG for now."
+  },
+  {
+   "id": "V50",
+   "kind": "location",
+   "text": "I'm staying in Koramangala, my office is in Whitefield."
+  },
+  {
+   "id": "V51",
+   "kind": "location",
+   "text": "I stay in Koramangala on weekdays and Mysore on weekends."
+  },
+  {
+   "id": "V52",
+   "kind": "location",
+   "text": "I'm living in Koramangala till this month end."
+  },
+  {
+   "id": "V53",
+   "kind": "location",
+   "text": "I stay near Koramangala, about 20 km away."
+  },
+  {
+   "id": "V54",
+   "kind": "location",
+   "text": "We are staying in Koramangala with my uncle temporarily."
+  },
+  {
+   "id": "V55",
+   "kind": "location",
+   "text": "I live in Bangalore outskirts, Hosur actually."
+  },
+  {
+   "id": "V56",
+   "kind": "location",
+   "text": "I live in Mysore road, Bangalore."
+  },
+  {
+   "id": "V57",
+   "kind": "location",
+   "text": "I am based out of Bangalore but currently in Chennai."
+  },
+  {
+   "id": "V58",
+   "kind": "location",
+   "text": "I live in Koramangala. Uh I mean I used to."
+  },
+  {
+   "id": "V59",
+   "kind": "location",
+   "text": "I'm staying in Kormangla."
+  },
+  {
+   "id": "V60",
+   "kind": "location",
+   "text": "I live in Hebbal or Yelahanka, near the airport."
+  },
+  {
+   "id": "V61",
+   "kind": "location",
+   "text": "I stay in BTM, recently shifted from Pune, will go back next year."
+  },
+  {
+   "id": "V62",
+   "kind": "location",
+   "text": "Living in Whitefield, but planning to shift closer to office."
+  },
+  {
+   "id": "V63",
+   "kind": "location",
+   "text": "My home is in Koramangala but I stay in Hyderabad for work."
+  },
+  {
+   "id": "V64",
+   "kind": "location",
+   "text": "I stay in Hyderabad and I am not willing to relocate."
+  },
+  {
+   "id": "V65",
+   "kind": "location",
+   "text": "I'm staying in Hyderabad. Relocation is difficult."
+  },
+  {
+   "id": "V66",
+   "kind": "location",
+   "text": "I live in Pune Camp area.",
+   "city": "pune"
+  },
+  {
+   "id": "V67",
+   "kind": "location",
+   "text": "I live in Bangalore, Koramangala and Whitefield both, I have two houses."
+  },
+  {
+   "id": "V68",
+   "kind": "notice",
+   "text": "I am on notice period right now, 30 days."
+  },
+  {
+   "id": "V69",
+   "kind": "notice",
+   "text": "I have resigned, my notice is 30 days."
+  },
+  {
+   "id": "V70",
+   "kind": "notice",
+   "text": "My notice period is 30 days, but I need 10 more days after that."
+  },
+  {
+   "id": "V71",
+   "kind": "notice",
+   "text": "I'm an immediate joiner, give me a week though."
+  },
+  {
+   "id": "V72",
+   "kind": "notice",
+   "text": "Notice period is 45 days, approximately."
+  },
+  {
+   "id": "V73",
+   "kind": "notice",
+   "text": "My notice is 2 months, it can be reduced."
+  },
+  {
+   "id": "V74",
+   "kind": "notice",
+   "text": "I can join once my bonus is paid, notice is 60 days."
+  },
+  {
+   "id": "V75",
+   "kind": "notice",
+   "text": "Notice period is 30 days. Wait, no, 45."
+  },
+  {
+   "id": "V76",
+   "kind": "notice",
+   "text": "I can join in 3 days for the assessment."
+  },
+  {
+   "id": "V77",
+   "kind": "notice",
+   "text": "Notice is 30 days, at most 45."
+  },
+  {
+   "id": "V78",
+   "kind": "expected_ctc",
+   "text": "I'm expecting 6 LPA from the second year."
+  },
+  {
+   "id": "V79",
+   "kind": "expected_ctc",
+   "text": "Expecting 6 LPA, plus incentives on top."
+  },
+  {
+   "id": "V80",
+   "kind": "expected_ctc",
+   "text": "I am expecting 6 LPA, I have to check with my family."
+  },
+  {
+   "id": "V81",
+   "kind": "expected_ctc",
+   "text": "I'm expecting 45 LPA."
+  },
+  {
+   "id": "V82",
+   "kind": "expected_ctc",
+   "text": "My expectation is 6 LPA. 7 would be better."
+  },
+  {
+   "id": "V83",
+   "kind": "location",
+   "text": "I'm living in Whitefield until December."
+  },
+  {
+   "id": "V84",
+   "kind": "location",
+   "text": "I stay in HSR Layout for the time being."
+  },
+  {
+   "id": "V85",
+   "kind": "location",
+   "text": "I live in Koramangala, I used to live in Pune before that, now I moved again."
+  },
+  {
+   "id": "V86",
+   "kind": "location",
+   "text": "I stay in Koramangala. I'm shifting next month though."
+  },
+  {
+   "id": "V87",
+   "kind": "location",
+   "text": "I live in Indiranagar, 15 km from there."
+  },
+  {
+   "id": "V88",
+   "kind": "location",
+   "text": "I live in Mysore highway area."
+  },
+  {
+   "id": "V89",
+   "kind": "location",
+   "text": "I stay in Hebbal and also Jayanagar."
+  },
+  {
+   "id": "V90",
+   "kind": "location",
+   "text": "I'm staying in Chennai. Relocation I have to think."
+  },
+  {
+   "id": "V91",
+   "kind": "location",
+   "text": "I live in Bangalore but currently in Hyderabad for a project."
   }
  ]
 }

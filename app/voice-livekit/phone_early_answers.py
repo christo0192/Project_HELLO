@@ -109,6 +109,31 @@ REARM_LEAD = (
     "add nothing they did not say. "
 )
 
+#: Review MF8: a dispute of what was said back (facts only; the model words it).
+DISPUTE_ASK_LEAD = (
+    "The candidate says a detail you said back is not right ({facts}). Acknowledge that "
+    "briefly in your own words and ask them, in a few words, what the correct detail is. Ask "
+    "nothing else in this reply and do not move on yet."
+)
+DISPUTE_VALUE_LEAD = (
+    "The candidate has just corrected a detail you said back ({facts}); the correct detail is "
+    "in their last words. Acknowledge the correction in a few words, saying back their new "
+    "detail in their own words, and add nothing they did not say. "
+)
+DISPUTE_FOLLOWUP_LEAD = (
+    "The candidate has just given the correct detail you asked for ({facts} was not right). "
+    "Acknowledge it in a few words, saying it back in their own words, and add nothing they "
+    "did not say. "
+)
+DISPUTE_ASK_AGAIN = (
+    "Then ask one clear question that reaches this authorized objective in your own words: "
+)
+#: The generation control while a dispute is held (the cursor does not move).
+DISPUTE_CONTROL = (
+    "The candidate corrected a detail you said back. Acknowledge it warmly and briefly. Do "
+    "not advance to a new topic and do not invent any detail."
+)
+
 # ── objective recognition ─────────────────────────────────────────────────
 
 _SPEC_KIND = {
@@ -197,10 +222,29 @@ _JOIN_DUR_RE = re.compile(
     r"\b(?:i\s+can|i\s+will|i'll|i\s+would\s+be\s+able\s+to|i\s+am\s+able\s+to|i'm\s+able\s+to|"
     r"able\s+to|can)\s+(?:join|start)\s+(?:in|within|after)\s+(?P<v>" + _NUM + r"\s*" + _UNIT_DUR + r")\b",
     re.I)
-#: Notice already served, finished, remaining or "back": never a notice period.
+#: Notice already served, finished, remaining, "back", or being served now
+#: (review MF5): never a notice period.
 _SERVED_RE = re.compile(
-    r"\b(?:back|served|over|ended|finished|completed|relieved|resigned|free\s+for|already|left|"
-    r"remaining|last\s+working\s+day|lwd|more\s+days|done)\b", re.I)
+    r"\b(?:back|served|serving|over|ended|finished|completed|relieved|resign\w*|free\s+for|already|left|"
+    r"remaining|last\s+working\s+day|lwd|more\s+days|done|on\s+notice|to\s+go|pending|"
+    r"put\s+(?:down\s+|in\s+)?(?:my\s+)?papers|papers\s+(?:down|in))\b", re.I)
+#: Review MF1 / N2: a qualifier anywhere in the turn leaves the notice value open.
+_NOTICE_QUALIFIER_RE = re.compile(
+    r"\b(?:around|about|approx\w*|nearly|roughly|or\s+so|extend\w*|buy\s*-?\s*out|negotiab\w*|"
+    r"reduc\w*|early\s+release|max|maximum|at\s+(?:the\s+)?most|at\s+least|minimum|tops|up\s+to|"
+    r"officially|on\s+paper|policy|probation|discuss|check\s+with|confirm\w*)\b|"
+    r"\blike\s+(?=\d|a\s+month|(?:one|two|three|four|five|six|fifteen|twenty|thirty|forty|forty|"
+    r"forty-five|sixty|ninety)\b)", re.I)
+#: Review MF5: joining after an event (not a duration) is not a notice value.
+_JOIN_EVENT_RE = re.compile(
+    r"\b(?:join|joining|start|starting)\b[^.;?]{0,40}?\b(?:after|once|when|post|following|from)\b"
+    r"(?!\s+(?:\d|a\s+(?:week|month|day)|an?\s+|(?:one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"fifteen|twenty|thirty|forty|forty-five|sixty|ninety)\b|next\b|tomorrow\b|today\b|now\b))", re.I)
+#: Joining in N days FOR something else (a training, an interview).
+_JOIN_SCOPE_RE = re.compile(
+    r"\bjoin\w*\b[^.;?]{0,30}?\bfor\s+(?:the\s+|a\s+|an\s+)?(?:training|interview|call|meeting|session|"
+    r"round|assessment|test|discussion)\b", re.I)
+_HINDI_UNIT_RE = re.compile(r"\b(?:din|mahine|mahina|hafte|hafta)\b", re.I)
 _NEG_RE = re.compile(
     r"\b(?:not|never|no|nope|don'?t|doesn'?t|didn'?t|isn'?t|aren'?t|wasn'?t|haven'?t|hasn'?t|"
     r"can'?t|cannot|won'?t|wouldn'?t|couldn'?t|shouldn'?t|unable|nahi|nahin|difficult|hard\s+to|"
@@ -208,7 +252,8 @@ _NEG_RE = re.compile(
 _HEDGE_RE = re.compile(
     r"\b(?:maybe|may\s+be|i\s+think|i\s+guess|not\s+sure|can'?t\s+say|probably|approximately|"
     r"perhaps|possibly|might|i\s+believe|roughly|tentative\w*|not\s+confirmed|let\s+me\s+check|"
-    r"i'?ll\s+check|depends|depending|provided)\b", re.I)
+    r"i'?ll\s+check|depends|depending|provided|discuss\w*|check\s+with|consult\w*|think\s+about|"
+    r"let\s+me\s+think)\b", re.I)
 _SELECTION_IF_RE = re.compile(
     r"\bif\s+(?:i\s+am|i'?m|i\s+get|i\s+got|we\s+get|everything|things|it|all)\s+(?:gets?\s+)?"
     r"(?:selected|shortlisted|offered|an\s+offer|the\s+offer|goes|go|works|move|moves|moving|"
@@ -240,7 +285,9 @@ _SENTENCE_RE = re.compile(r"(?:[^.?!;]|(?<=\d)\.(?=\d))+[.?!;]*")
 _CLAUSE_SPLIT_RE = re.compile(
     r",\s*(?=(?:but|and|so|also|plus|however|whereas|though|although)\b)|\bbut\b|\bhowever\b|"
     r"\bwhereas\b|\balthough\b|\bthough\b|\bbecause\b|"
-    r"\band\s+(?=(?:i|i'm|i'?ve|my|we|we're)\b)", re.I)
+    r"\band\s+(?=(?:i|i'm|i'?ve|my|we|we're)\b)|"
+    r",\s*(?=(?:it'?s|it\s+is|that'?s|that\s+is|which|now)\b)|"
+    r"\s+so\s+(?=(?:the\s+)?(?:office|commute|travel\w*|distance|location|reaching)\b)", re.I)
 _NO_NOTICE_RE = re.compile(r"\bno\s+notice\s+period\b", re.I)
 _HINDI_NUM_UNIT_RE = re.compile(
     r"\b(?:ek|do|teen|char|chaar|paanch|panch|chhe|saat|aath|das|pandrah|bees|tees|saath|nabbe)\s+"
@@ -280,6 +327,44 @@ _INHAND_RE = re.compile(r"\b(?:in\s*-?\s*hand|take\s*-?\s*home|per\s+month|a\s+m
 _STANCE_RE = re.compile(
     r"\b(?:negotiab\w*|non-?\s?negotiable|negotiat\w*|flexib\w*|open\s+to\s+(?:negotiat\w*|discuss\w*|"
     r"adjust\w*)|room\s+for\s+(?:negotiat\w*|discussion)|fixed\s+on\s+(?:that|this|it)|firm\s+on)\b", re.I)
+#: Review: pay that varies over time or is monthly / variable is not one expected CTC.
+_PAY_SENTENCE_RE = re.compile(
+    r"\b(?:incentives?|variable|bonus|commission|in\s*-?\s*hand|take\s*-?\s*home|monthly|per\s+month|"
+    r"a\s+month)\b", re.I)
+_PAY_TIME_RE = re.compile(
+    r"\b(?:first|second|third|1st|2nd|3rd)\s+year\b|\bnext\s+year\b|\bfrom\s+next\b|"
+    r"\bafter\s+(?:a|one|the\s+first)\s+year\b|\bafter\s+(?:probation|confirmation)\b", re.I)
+#: A number with a unit or a counted noun after it is not a bare number.
+_UNIT_AFTER_RE = re.compile(
+    r"\s*(?:%|percent|per\s+cent|lpa|l\.p\.a|lakhs?|lacs?|lakh|crores?|cr\b|k\b|thousand|years?|yrs?|"
+    r"months?|days?|weeks?|hours?|hrs?|minutes?|mins?|calls?|members?|people|times?|x\b|am\b|pm\b|"
+    r"st\b|nd\b|rd\b|th\b|plus\b|\+)", re.I)
+_DIGITS_RE = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\b")
+#: Corrections and changes AFTER a mapped value in the same turn (review
+#: MF1 / MF4): a cue followed by a value of the same kind, or a later past
+#: marker or move for a place, means ask.
+_LATE_CUE_RE = re.compile(
+    r"\b(?:actually|sorry|correction|i\s+mean|i\s+meant|my\s+mistake|or\s+rather|rather|wait|"
+    r"make\s+(?:that|it)|not\s+\w+\s+but|no\s+no)\b|(?:^|[.,;!?])\s*no\s*(?=[.,;!?]|$)", re.I)
+_LOC_LATE_RE = re.compile(
+    r"\b(?:used\s+to|was\s+(?:living|staying)|were\s+(?:living|staying)|old\s+(?:place|house|home|"
+    r"address)|previously|not\s+anymore|no\s+longer|moved|shifted|relocated|shifting|moving|"
+    r"going\s+back|go\s+back|leaving|returning)\b", re.I)
+_LOC_VALUE_WORD_RE = re.compile(
+    r"\b(?:liv\w*|stay\w*|resid\w*|based|moved|shifted|relocated|place|house|home|area)\b", re.I)
+#: A later notice change with no new number still opens the value (review MF2).
+_NOTICE_CHANGE_RE = re.compile(
+    r"\b(?:extend\w*|reduc\w*|buy\s*-?\s*out|serving|resign\w*|relieve\w*|release\w*|on\s+notice|"
+    r"papers)\b", re.I)
+_NOTICE_CONTEXT_RE = re.compile(
+    r"\b(?:need|needs|take|takes|require\w*|join\w*|start\w*|notice|wrap\w*|serve|relieve\w*|"
+    r"release\w*|before|after|immediate\w*)\b", re.I)
+_NUMBER_ANY_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|"
+    r"thirty|forty|fifty|sixty|ninety)\b", re.I)
+_STANCE_NEG_RE = re.compile(
+    r"\b(?:not|non|never|no|isn'?t|can'?t|cannot|won'?t)\b[^.]{0,20}?\b(?:negotiab\w*|negotiat\w*|"
+    r"flexib\w*)|\bnon-?\s?negotiable\b|\b(?:fixed|firm)\s+on\b", re.I)
 
 # Location.
 _BLR_AREAS = frozenset((
@@ -289,7 +374,7 @@ _BLR_AREAS = frozenset((
     "mahadevapura nagawara kammanahalli bommanahalli hoodi peenya jalahalli majestic magadi "
     "uttarahalli kanakapura bommasandra chandapura attibele varthur kadugodi devanahalli "
     "thanisandra horamavu ramamurthy jakkur vidyaranyapura nagarbhavi basaveshwaranagar hulimavu "
-    "arekere begur kudlu haralur brookefield"
+    "arekere begur kudlu haralur brookefield belandur"
 ).split())
 _BLR_AREA_PHRASES = ("jp nagar", "electronic city", "kr puram", "hbr layout", "kalyan nagar",
                      "rt nagar", "hsr layout", "btm layout", "indira nagar", "mg road")
@@ -334,6 +419,34 @@ _RELOCATE_YES_RE = re.compile(
     r"fine|okay|ok|possible)\b", re.I)
 _RELOCATE_NO_RE = re.compile(
     r"\b(?:not|cannot|can'?t|won'?t|unable)\b[^.]{0,15}\b(?:relocat\w*|shift\w*|move)\b", re.I)
+#: Review MF4: a temporary residence anywhere in the turn is not where they live.
+_TEMPORAL_RE = re.compile(
+    r"\b(?:till|until|untill|for\s+now|for\s+the\s+time\s+being|month\s+end|end\s+of\s+(?:this|the)\s+"
+    r"month|for\s+(?:a\s+)?(?:few|couple\s+of|some)\s+(?:days|weeks|months)|for\s+some\s+time|"
+    r"for\s+a\s+while|temporar\w*|pg|paying\s+guest|hostel|guest\s+house)\b", re.I)
+#: Review N3: "near X, 20 km away" is not an area answer.
+_DISTANCE_RE = re.compile(
+    r"\b\d+\s*(?:km|kms|kilomet\w*|minutes?|mins?|hours?|hrs?)\b|\b(?:one|two|three|four|five|ten|"
+    r"fifteen|twenty|thirty|forty|fifty)\s+(?:km|kms|kilomet\w*|minutes?|mins?|hours?)\b|"
+    r"\bfar\s+from\b|\baway\b", re.I)
+#: Review MF10: "<city> road" (and friends) is a locality, never the city.
+_LOCALITY_SUFFIX = frozenset((
+    "road rd highway layout nagar circle cross main colony street stage phase block sector extension "
+    "junction gate bypass side area camp outskirts"
+).split())
+#: Review N1: "day shift(s)" is the work schedule, never a move.
+_WORKSHIFT_RE = re.compile(
+    r"\b(?:day|night|rotational|rotating|general|morning|evening|late|early|fixed|weekend|split|"
+    r"double|us|uk)\s+shifts?\b", re.I)
+_NO_ISSUE_RE = re.compile(
+    r"\b(?:no\s+issues?|no\s+problems?|not\s+(?:a|an|any)\s+(?:problem|issue)|no\s+worries)\b", re.I)
+#: Alias groups a say-back may use for the same place (review MF6).
+_PLACE_ALIASES = (
+    frozenset({"bangalore", "bengaluru", "blr", "bengalooru"}), frozenset({"mumbai", "bombay"}),
+    frozenset({"gurgaon", "gurugram"}), frozenset({"mysore", "mysuru"}), frozenset({"kolkata", "calcutta"}),
+    frozenset({"kochi", "cochin"}), frozenset({"mangalore", "mangaluru"}),
+    frozenset({"vizag", "visakhapatnam"}),
+)
 
 #: Keyword prefilter: no match, no further work.
 _PREFILTER = {
@@ -367,8 +480,9 @@ class Extract:
     clause: str = ""
 
 
-def _clauses(text: str) -> list[tuple[str, str, bool]]:
-    """(clause, its sentence, the sentence is a question)."""
+def _clauses(text: str) -> list[tuple[str, str, bool, int]]:
+    """(clause, its sentence, the sentence is a question, end offset of the
+    clause in ``text``)."""
     out = []
     for m in _SENTENCE_RE.finditer(text):
         sentence = m.group(0).strip()
@@ -376,10 +490,72 @@ def _clauses(text: str) -> list[tuple[str, str, bool]]:
             continue
         question = sentence.endswith("?") or bool(_INTERROGATIVE_RE.match(sentence))
         body = sentence.rstrip(".?!;")
+        base = m.start() + (len(m.group(0)) - len(m.group(0).lstrip()))
+        cursor = 0
         for clause in _CLAUSE_SPLIT_RE.split(body):
             if clause and clause.strip(" ,"):
-                out.append((clause.strip(" ,"), sentence, question))
+                piece = clause.strip(" ,")
+                at = body.find(piece, cursor)
+                at = cursor if at < 0 else at
+                cursor = at + len(piece)
+                out.append((piece, sentence, question, base + cursor))
     return out
+
+
+_WORD_VALUE = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+    "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_DUR_UNIT_RE = re.compile(r"^(?P<n>.*?)\s*(?:\+\s*)?(?P<u>day|week|month|din|mahin|haft)\w*$", re.I)
+
+
+def _num_value(text: str) -> float | None:
+    low = " ".join(text.casefold().replace("-", " ").split())
+    if re.fullmatch(r"\d+(?:\.\d+)?", low):
+        return float(low)
+    half = 0.5 if low.endswith("and a half") else 0.0
+    low = low[:-len("and a half")].strip() if half else low
+    total = 0.0
+    for word in low.split():
+        if word == "hundred":
+            total = max(total, 1.0) * 100
+        elif word in _WORD_VALUE:
+            total += _WORD_VALUE[word]
+        else:
+            return None
+    return total + half if low else None
+
+
+def _durations(text: str) -> list[float]:
+    """Every duration in ``text``, in days (a month is 30, a week 7)."""
+    out = []
+    for m in _DUR_RE.finditer(text):
+        raw = (m.group("v") or m.group("h") or "").strip()
+        parts = _DUR_UNIT_RE.match(raw)
+        if parts is None:
+            continue
+        value = _num_value(parts.group("n"))
+        if value is None:
+            continue
+        unit = parts.group("u").casefold()
+        factor = 30 if unit in ("month", "mahin") else (7 if unit in ("week", "haft") else 1)
+        out.append(round(value * factor, 3))
+    return out
+
+
+def _bare_number(text: str) -> bool:
+    """A digit-number with no unit after it and outside every value phrase."""
+    covered = [m.span() for regex in (_MONEY_RE, _MONEY_ANY_RE, _HIKE_RE, _DUR_RE)
+               for m in regex.finditer(text)]
+    for m in _DIGITS_RE.finditer(text):
+        if any(start <= m.start() < end for start, end in covered):
+            continue
+        if _UNIT_AFTER_RE.match(text, m.end()):
+            continue
+        return True
+    return False
 
 
 def _span(text: str) -> str:
@@ -432,17 +608,53 @@ def _notice_clause(clause: str, sentence: str) -> Extract | None:
         if durations:
             return Extract("ask", "two_values")
         return Extract("map", "immediate", _span(imm.group("v")), "immediate", clause=clause)
-    if len({d.casefold() for d in durations}) > 1:
+    if len({round(day, 1) for day in _durations(sentence)} or {d.casefold() for d in durations}) > 1:
         return Extract("ask", "two_values")
     if notice and durations:
         span = _span(durations[0])
-        value = _number_value(span, "time_d") or _number_value(span, "time_y") or span.casefold()
-        return Extract("map", "notice_duration", span, value, clause=clause)
+        return Extract("map", "notice_duration", span, _days_value(span), clause=clause)
     if joined:
         span = _span(joined.group("v"))
-        value = _number_value(span, "time_d") or _number_value(span, "time_y") or span.casefold()
-        return Extract("map", "join_duration", span, value, clause=clause)
+        return Extract("map", "join_duration", span, _days_value(span), clause=clause)
     return Extract("ask", "topic_no_value")
+
+
+def _days_value(span: str) -> str:
+    """Comparable notice value: the duration in days ("30 days" == "one month")."""
+    days = _durations(span)
+    return "d:%g" % days[0] if days else span.casefold()
+
+
+def _notice_turn_veto(best: Extract, split: str, after: str, sentence: str = "") -> str | None:
+    """Review MF1 / MF5 / N2: turn-level reasons a notice map must ask.
+
+    Qualifiers are read from the value's own clause to its sentence end (a pay "negotiable"
+    elsewhere in the turn is about pay); a notice-only change word anywhere."""
+    days = _durations(split)
+    if best.category == "immediate":
+        if days:
+            return "duration_with_immediate"
+    else:
+        own = _durations(best.span)
+        if not own or any(abs(day - own[0]) > 0.01 for day in days):
+            return "two_values_in_turn"
+    at = sentence.find(best.clause) if best.clause and sentence else -1
+    own_tail = sentence[at:] if at >= 0 else (best.clause or sentence or split)
+    if _NOTICE_QUALIFIER_RE.search(own_tail) or _NOTICE_CHANGE_RE.search(split):
+        return "qualified"
+    if _SERVED_RE.search(own_tail):
+        return "served_or_remaining"
+    if _JOIN_EVENT_RE.search(split) or _JOIN_SCOPE_RE.search(split):
+        return "join_after_event"
+    if _HINDI_UNIT_RE.search(split) or _HINDI_NUM_UNIT_RE.search(split):
+        return "hindi_number_word"
+    cue = _LATE_CUE_RE.search(after)
+    if cue is not None and (_NUMBER_ANY_RE.search(after, cue.end()) or _durations(after[cue.end():])
+                            or re.search(r"immediate|notice|join", after[cue.end():], re.I)):
+        return "corrected_in_turn"
+    if _bare_number(split) and re.search(r"\b\d+(?:\.\d+)?\s*(?:max|maximum|tops)\b", split, re.I):
+        return "qualified"
+    return None
 
 
 def _notice_plausible(extract: Extract) -> bool:
@@ -521,6 +733,20 @@ def _expected_clause(clause: str, sentence: str) -> Extract | None:
     return Extract("map", "labelled_value", span, value, clause=clause)
 
 
+def _expected_turn_veto(best: Extract, sentence: str, split: str, after: str) -> str | None:
+    """Review: turn-level reasons an expected-CTC map must ask."""
+    if _PAY_SENTENCE_RE.search(sentence):
+        return "monthly_or_variable"
+    if _PAY_TIME_RE.search(split):
+        return "pay_over_time"
+    if _bare_number(split):
+        return "bare_number_in_turn"
+    cue = _LATE_CUE_RE.search(after)
+    if cue is not None and _NUMBER_ANY_RE.search(after, cue.end()):
+        return "corrected_in_turn"
+    return None
+
+
 _HEDGE_PREFIX_RE = re.compile(r"(?:around|about|minimum|at\s+least|nearly|close\s+to|only)\s+$", re.I)
 
 
@@ -541,7 +767,7 @@ def _expected_plausible(extract: Extract) -> bool:
     if extract.category == "hike_percent":
         value = _first_number(low.split("%")[0].split("percent")[0].split("per cent")[0])
         try:
-            return 1 <= float(value) <= 200
+            return 1 <= float(value) <= 100
         except ValueError:
             return False
     pairs, _ = phone_warm_facts._number_claims(low)
@@ -550,7 +776,8 @@ def _expected_plausible(extract: Extract) -> bool:
         return False
     if len(values) >= 2 and min(values) > 0 and max(values) / min(values) > 3:
         return False
-    return all(0.5 <= v <= 100 for v in values)
+    # Review: 60 LPA for this role family is an STT slip or a misheard number.
+    return all(0.5 <= v <= 30 for v in values)
 
 
 def _place_class(place: str, city: str | None) -> tuple[str, str] | None:
@@ -559,6 +786,9 @@ def _place_class(place: str, city: str | None) -> tuple[str, str] | None:
     words = low.split()
     city_tokens = set((city or "").split())
     bangalore = bool(city_tokens & _BANGALORE)
+    if len(words) > 1 and words[1] in _LOCALITY_SUFFIX and (
+            words[0] in _OTHER_CITIES or words[0] in city_tokens):
+        return None  # review MF10: "Mysore road" is a locality, never the city
     others = {w for w in words if w in _OTHER_CITIES and w not in city_tokens
               and not (bangalore and w in _BANGALORE)}
     if bangalore:
@@ -603,7 +833,14 @@ def _location_clause(clause: str, sentence: str, city: str | None) -> Extract | 
         if _ORIGIN_RE.search(clause):
             return Extract("ask", "origin_not_residence")
         if _PAST_MOVE_RE.search(clause) and not _FUTURE_CUE_RE.search(clause):
-            return Extract("ask", "past_move")  # "I shifted to Bangalore": already moved
+            # "I shifted to Bangalore": already moved (neutral). Review MF3: a
+            # move to a NAMED area or another city is a real change of place.
+            moved = _PAST_MOVE_PLACE_RE.search(clause)
+            found = _place_class(moved.group("place"), city) if moved is not None else None
+            if found is not None and found[0] in ("local_area", "away_city"):
+                return Extract("ask", "past_move_place",
+                               value=found[0].split("_")[0] + ":" + found[1])
+            return Extract("ask", "past_move")
         if _WANT_FUTURE_RE.search(clause) or _hypothetical(clause):
             # A move is a real contest; a wish about the office is not.
             if _MOVE_RE.search(clause):
@@ -636,11 +873,88 @@ def _location_clause(clause: str, sentence: str, city: str | None) -> Extract | 
         tail = rest.split()[len(city_words):] if category == "local_city" else rest.split()
         if category != "local_city" or any(w not in {"only", "itself", "city"} for w in tail[:3]):
             return Extract("ask", "presence_not_residence")
+    if category == "local_city":
+        # Review: "Pune Camp area" / "Bangalore outskirts" says more than the
+        # city: never a city-only answer (the area part may already be given).
+        rest = " ".join(_PLACE_WORD_RE.findall(place.casefold())).split()
+        tail = rest[len((city or token).split()):] if rest[:1] != [token] else rest[1:]
+        if any(w not in {"only", "itself", "city", "currently", "right", "now", "and", "but", "so",
+                         "with", "my", "family", "since", "last", "year", "years", "the"} for w in tail[:3]):
+            return Extract("ask", "city_with_more_detail")
     found_match = reside or im_in
     whole = clause[found_match.start():found_match.end()].split(",")[0]
     cut = whole.casefold().find(token) if token else -1
-    span = _span(whole[:cut + len(token)] if cut >= 0 else whole)
+    if cut >= 0:
+        whole = clause[found_match.start():].split(",")[0]
+    end = cut + len(token)
+    if cut >= 0:
+        # Never cut inside a place phrase ("BTM Layout 2nd stage").
+        more = _PLACE_TAIL_RE.match(whole, end)
+        end = more.end() if more is not None else end
+    span = _span(whole[:end] if cut >= 0 else whole)
     return Extract("map", category, span, category.split("_")[0] + ":" + token, clause=clause)
+
+
+_PAST_MOVE_PLACE_RE = re.compile(
+    r"\b(?:shifted|moved|relocated|came)\s+(?:to|in|into)\s+(?:the\s+)?(?P<place>[a-z][a-z .'-]{1,40})", re.I)
+_PLACE_TAIL_RE = re.compile(
+    r"(?:\s+(?:road|layout|nagar|main|cross|stage|phase|block|sector|extension|colony|circle))+"
+    r"(?:\s+(?:\d+(?:st|nd|rd|th)?|one|two|three|four|five|i{1,3}))?", re.I)
+
+
+def _location_turn_veto(best: Extract, maps: list, best_sentence: str, clauses: tuple,
+                        split: str, after: str, city: str | None) -> str | None:
+    """Review MF4 / MF10 / N3: turn-level reasons a place map must ask."""
+    if _TEMPORAL_RE.search(split):
+        return "temporary_residence"
+    if _DISTANCE_RE.search(best_sentence):
+        return "near_with_distance"
+    city_tokens = set((city or "").split())
+    bangalore = bool(city_tokens & _BANGALORE)
+    plan_aliases = set(city_tokens) | (set(_BANGALORE) if bangalore else set())
+    statement_areas: set[str] = set()
+    sentence_areas = _clause_location_tokens(best_sentence) - plan_aliases - set(_OTHER_CITIES)
+    if len(_dedupe_places(sentence_areas)) > 1:
+        return "two_places"
+    for clause, sentence, question, _end in clauses:
+        if question:
+            continue
+        low = clause.casefold()
+        tokens = _clause_location_tokens(low) - plan_aliases
+        if not tokens:
+            continue
+        if bangalore:
+            statement_areas |= {t for t in tokens if t not in _OTHER_CITIES}
+        others = {t for t in tokens if t in _OTHER_CITIES}
+        if not others:
+            continue
+        if _ORIGIN_RE.search(clause) or _PAST_RE.search(clause) or _THIRD_RE.search(
+                _WITH_FAMILY_RE.sub(" ", clause)):
+            continue
+        own = best.value.split(":", 1)[-1]
+        if best.category in ("local_area", "local_city") or others - {own}:
+            return "other_city_in_turn"
+    if best.category == "local_city" and statement_areas:
+        return "city_with_area"
+    if best.category == "away_city" and "relocation" not in best.parts and re.search(
+            r"relocat\w*|\bshift(?:ing)?\b|\bmov(?:e|ing)\b", split, re.I):
+        return "relocation_unclear"
+    if best.category == "away_city":
+        # "...and I'm fine moving to Bangalore" is the relocation answer itself.
+        after = _RELOCATE_YES_RE.sub(" ", _RELOCATE_NO_RE.sub(" ", after))
+    if _LOC_LATE_RE.search(after):
+        return "changed_in_turn"
+    cue = _LATE_CUE_RE.search(after)
+    if cue is not None:
+        rest = after[cue.end():]
+        if _clause_location_tokens(rest) or _LOC_VALUE_WORD_RE.search(rest):
+            return "corrected_in_turn"
+    return None
+
+
+def _dedupe_places(tokens: set) -> set:
+    """Area phrases subsume their own words ("hsr layout" and "hsr")."""
+    return {t for t in tokens if not any(t != other and t in other.split() for other in tokens)}
 
 
 #: Per-clause topic words: a clause without them cannot carry the kind.
@@ -664,15 +978,18 @@ def _filler(match: "re.Match[str]") -> str:
 
 
 @functools.lru_cache(maxsize=8)
-def _prepare(text: str) -> tuple[str, tuple, bool]:
-    """(normalised text, clauses, has non-Latin letters): once per turn text."""
+def _prepare(text: str) -> tuple[str, tuple, bool, str]:
+    """(normalised text, clauses, has non-Latin letters, the clause text):
+    once per turn text. "day shift(s)" is the schedule, never a move, and "no
+    issues" / "not a problem" is a yes, never a negation (review N1)."""
     clean = phone_question_slots._normalise(text)
     if not clean:
-        return "", (), False
+        return "", (), False, ""
     non_latin = not clean.isascii() and any(
         ch.isalpha() for ch in _NON_ASCII_RE.findall(clean))
     split = _FILLERS_RE.sub(_filler, clean)
-    return clean, tuple(_clauses(split)), non_latin
+    split = _NO_ISSUE_RE.sub("fine", _WORKSHIFT_RE.sub("workslot", split))
+    return clean, tuple(_clauses(split)), non_latin, split
 
 
 def extract(kind: str, text: Any, *, city: str | None = None) -> Extract | None:
@@ -685,16 +1002,18 @@ def extract(kind: str, text: Any, *, city: str | None = None) -> Extract | None:
     """
     if kind not in _PREFILTER or not isinstance(text, str):
         return None
-    clean, clauses, non_latin = _prepare(text)
+    clean, clauses, non_latin, split = _prepare(text)
     if not clean or _PREFILTER[kind].search(clean) is None:
         return None
     if non_latin:
         return Extract("ask", "non_latin_script")
     maps: list[Extract] = []
+    #: id(map) -> (end offset of its clause in ``split``, its sentence)
+    where: dict[int, tuple[int, str]] = {}
     asks: list[Extract] = []
     relocation: list[str] = []
     topic = _CLAUSE_TOPIC[kind]
-    for clause, sentence, question in clauses:
+    for clause, sentence, question, end in clauses:
         if topic is not None and topic.search(clause) is None:
             continue
         if kind == NOTICE:
@@ -724,6 +1043,7 @@ def extract(kind: str, text: Any, *, city: str | None = None) -> Extract | None:
                 asks.append(Extract("ask", "garbled_or_implausible"))
                 continue
             maps.append(result)
+            where[id(result)] = (end, sentence)
         else:
             asks.append(result)
     if not maps:
@@ -736,23 +1056,32 @@ def extract(kind: str, text: Any, *, city: str | None = None) -> Extract | None:
         values = {m.value for m in maps if m.category == "local_area"} or {m.value for m in maps}
         if len(values) > 1:
             return Extract("ask", "contradictory")
+        best = next((m for m in maps if m.category == "local_area"), maps[-1])
         vetoes = [a for a in asks if a.category not in _NEUTRAL[kind] and not (
-            a.category == "relocation_stance" and "away_city" in categories)]
+            a.category == "relocation_stance" and "away_city" in categories) and not (
+            a.category == "past_move_place" and a.value == best.value)]
         if vetoes:
             return Extract("ask", "refused_in_turn:" + vetoes[0].category)
-        best = next((m for m in maps if m.category == "local_area"), maps[-1])
         parts = set()
         if best.category == "away_city" and relocation and len(set(relocation)) == 1:
             parts.add("relocation")
         elif best.category == "away_city" and len(set(relocation)) > 1:
             return Extract("ask", "contradictory")
-        return Extract("map", best.category, best.span, best.value, frozenset(parts), best.clause)
+        end, sentence = where[id(best)]
+        best = Extract("map", best.category, best.span, best.value, frozenset(parts), best.clause)
+        veto = _location_turn_veto(best, maps, sentence, clauses, split, split[end:], city)
+        return Extract("ask", "turn:" + veto) if veto else best
     if len({m.value for m in maps}) > 1:
         return Extract("ask", "contradictory")
     vetoes = [a for a in asks if a.category not in _NEUTRAL[kind]]
     if vetoes:
         return Extract("ask", "refused_in_turn:" + vetoes[0].category)
     best = maps[-1]
+    end, sentence = where[id(best)]
+    veto = (_notice_turn_veto(best, split, split[end:], sentence) if kind == NOTICE
+            else _expected_turn_veto(best, sentence, split, split[end:]))
+    if veto:
+        return Extract("ask", "turn:" + veto)
     parts = set()
     if kind == EXPECTED_CTC and _STANCE_RE.search(clean):
         parts.add("stance")
@@ -769,9 +1098,26 @@ def _clause_location_tokens(clause: str) -> set[str]:
     return tokens
 
 
+def _allowed_places(said: set) -> set:
+    """The place words a say-back may use: the candidate's own, their aliases,
+    and, for a local answer, the plan city itself (review MF6). Area names
+    are recognised for Bangalore plans only, so an area means Bangalore."""
+    allowed = set(said)
+    for group in _PLACE_ALIASES:
+        if allowed & group:
+            allowed |= group
+    if said & (_BLR_AREAS | set(_BLR_AREA_PHRASES)):
+        allowed |= _BANGALORE
+    return allowed
+
+
+def _notice_days_ok(spoken_days: list, own_days: list) -> bool:
+    return all(any(abs(day - own) < 0.01 for own in own_days) for day in spoken_days)
+
+
 def sayback_heard(line: Any, facts: Any) -> bool:
-    """The delivered bot line carried every said-back value (number-equal or
-    the place word itself). Pure."""
+    """The delivered bot line carried every said-back value (the place word,
+    an equal duration in any unit, or the number). Pure."""
     if not isinstance(line, str) or not line.strip() or not facts:
         return False
     spoken = phone_question_slots._normalise(line).casefold()
@@ -784,6 +1130,10 @@ def sayback_heard(line: Any, facts: Any) -> bool:
                 return False
         elif "immediate" in low:
             if "immediate" not in spoken:
+                return False
+        elif kind == NOTICE:
+            own, said = _durations(low), _durations(spoken)
+            if not own or not any(abs(day - own[0]) < 0.01 for day in said):
                 return False
         else:
             wanted = {(f, v) for f, v, _ in phone_warm_facts._number_claims(low)[0]}
@@ -803,35 +1153,193 @@ class SayBack:
     span: str
 
 
+#: A sentence about the role, the office or the company states a role fact,
+#: never the candidate's own value (review MF7): S23 never judges it.
+_ROLE_FACT_RE = re.compile(
+    r"\b(?:office|offices|branch|centre|center|campus|company|role|job|team|shift|shifts|facility|"
+    r"located|location|site|headquarters|hq|we|we're|our|us|interview|training)\b", re.I)
+_YOU_RE = re.compile(r"\b(?:you|you're|youre|your|you've|you'd|you'll|yours)\b", re.I)
+
+
 def sayback_mismatch(clause: Any, facts: Any, current_answer: Any = "") -> bool:
     """True when an acknowledgement clause states a value of a said-back kind
     that is neither the candidate's own earlier value nor in the answer just
     given ("60 days" when they said 30; "Whitefield" when they said
-    Koramangala). Pure; only used while a say-back rider is armed."""
+    Koramangala). A clause about the role or the office is never judged, the
+    plan city is allowed with a local answer, and an equal duration in other
+    units passes. Pure; only used while a say-back rider is armed."""
     if not isinstance(clause, str) or not clause.strip() or not facts:
+        return False
+    if _ROLE_FACT_RE.search(clause) and not _YOU_RE.search(clause):
         return False
     current = current_answer if isinstance(current_answer, str) else ""
     claims, _ = phone_warm_facts._number_claims(clause)
     for fact in facts:
         kind, span = getattr(fact, "kind", None), getattr(fact, "span", "")
         allowed = span + " " + current
-        if kind in (NOTICE, EXPECTED_CTC):
-            family = {"money"} if kind == EXPECTED_CTC else {"time_d", "time_y"}
+        if kind == NOTICE:
+            if not _notice_days_ok(_durations(clause), _durations(allowed)):
+                return True
+        elif kind == EXPECTED_CTC:
             ok_pairs, _ = phone_warm_facts._number_claims(allowed)
             ok = {(f, v) for f, v, _ in ok_pairs} | {(f, raw) for f, _, raw in ok_pairs}
             for fam, value, raw in claims:
-                if fam in family and (fam, value) not in ok and (fam, raw) not in ok:
+                if fam == "money" and (fam, value) not in ok and (fam, raw) not in ok:
                     return True
-            if kind == EXPECTED_CTC and re.search(r"%|percent|per\s+cent", clause, re.I):
+            if re.search(r"%|percent|per\s+cent", clause, re.I):
                 said = set(re.findall(r"\d+(?:\.\d+)?", allowed))
                 for number in re.findall(r"(\d+(?:\.\d+)?)\s*(?:%|percent|per\s+cent)", clause, re.I):
                     if number not in said:
                         return True
         elif kind == LOCATION:
-            said = _clause_location_tokens(allowed)
-            if _clause_location_tokens(clause) - said:
+            said = _allowed_places(_clause_location_tokens(allowed))
+            # The destination of a move ("open to relocating to Bangalore")
+            # is the role's city, never a claim about where they live.
+            judged = _RELOCATION_DESTINATION_RE.sub(" ", clause)
+            if _clause_location_tokens(judged) - said:
                 return True
     return False
+
+
+_RELOCATION_DESTINATION_RE = re.compile(
+    r"\b(?:relocat(?:e|ing|ion)|move|moving|shift|shifting|come|coming)\s+(?:over\s+)?(?:to|into)\s+"
+    r"(?:the\s+)?[a-z]+(?:\s+[a-z]+)?", re.I)
+
+
+# ── later turns (review MF2 / MF3) ────────────────────────────────────────
+
+_LOC_PAST_RESIDENCE_RE = re.compile(
+    r"\b(?:used\s+to\s+(?:live|stay)|old\s+(?:place|house|home|address)|was\s+(?:living|staying)|"
+    r"were\s+(?:living|staying)|no\s+longer|not\s+anymore|going\s+back|go\s+back|leaving|returning|"
+    r"moving\s+out)\b", re.I)
+_LOC_FUTURE_MOVE_RE = re.compile(
+    r"\b(?:shifting|moving|relocating)\s+(?:next|soon|in\s+a|this|after|by)\b|"
+    r"\b(?:will|'ll|going\s+to|gonna|planning\s+to|plan\s+to|have\s+to)\s+(?:shift|move|relocate)\b", re.I)
+
+
+def _later_sentences(text: str) -> list[str]:
+    clean = phone_question_slots._normalise(text)
+    return [m.group(0).strip() for m in _SENTENCE_RE.finditer(_FILLERS_RE.sub(_filler, clean))
+            if m.group(0).strip()]
+
+
+def _sentence_contests(kind: str, sentence: str, before: Extract, city: str | None,
+                       strict: bool) -> bool:
+    cue = _CORRECTION_CUE_RE.search(sentence) or _LATE_CUE_RE.search(sentence)
+    if kind == NOTICE:
+        days = _durations(sentence)
+        own = _durations(before.span)
+        other_days = [day for day in days if not own or abs(day - own[0]) > 0.01]
+        if strict:
+            return bool(cue and (other_days or (
+                "immediate" in sentence.casefold() and before.category != "immediate")))
+        if _NOTICE_CHANGE_RE.search(sentence):
+            return True
+        if cue and (other_days or _NUMBER_ANY_RE.search(sentence, cue.end())):
+            return True
+        return bool(other_days and _NOTICE_CONTEXT_RE.search(sentence))
+    if kind == EXPECTED_CTC:
+        money = _MONEY_RE.search(sentence) or _MONEY_ANY_RE.search(sentence) or _HIKE_RE.search(sentence)
+        if strict:
+            return bool(cue and money)
+        if cue and (money or _NUMBER_ANY_RE.search(sentence, cue.end())):
+            return True
+        if _STANCE_RE.search(sentence) and (cue or _STANCE_NEG_RE.search(sentence)):
+            return True
+        return False
+    tokens = _clause_location_tokens(sentence)
+    city_tokens = set((city or "").split())
+    aliases = _allowed_places(city_tokens) if city_tokens else set()
+    own = _allowed_places(_clause_location_tokens(before.span))
+    new_places = tokens - own - aliases
+    if strict:
+        return bool(cue and new_places)
+    if _LOC_PAST_RESIDENCE_RE.search(sentence) or _LOC_FUTURE_MOVE_RE.search(sentence):
+        return True
+    if cue and (tokens or _LOC_VALUE_WORD_RE.search(sentence)):
+        return True
+    moved = _PAST_MOVE_PLACE_RE.search(sentence)
+    if moved is not None:
+        # "moved to Whitefield" is a new place; "shifted to Bangalore" (the
+        # plan city that holds the area on record) is not.
+        destination = _clause_location_tokens(moved.group("place"))
+        return bool(destination - own - aliases)
+    return False
+
+
+def later_contest(kind: str, text: Any, before: Extract, city: str | None = None, *,
+                  strict: bool = False) -> bool:
+    """A later turn with no strict value still changes an earlier value.
+
+    Not strict (before the question is reached): any correction cue with a
+    value of the same family, a notice change word, a negated stance, a past
+    residence or a move to a new place opens the value, so the question is
+    asked normally. Strict (after a skip, for the correction rider): a cue
+    with a NEW value of the same family. Pure.
+    """
+    if not isinstance(text, str) or not text.strip() or before is None:
+        return False
+    return any(_sentence_contests(kind, sentence, before, city, strict)
+               for sentence in _later_sentences(text))
+
+
+def _contest_span(kind: str, text: str, before: Extract, city: str | None) -> str:
+    """The candidate's own words of the correcting sentence (bounded)."""
+    for sentence in _later_sentences(text):
+        if _sentence_contests(kind, sentence, before, city, True):
+            return _span(sentence.rstrip(".?!;"))
+    return _span(text)
+
+
+# ── disputes and partial asks (review MF8 / MF9 / N7) ─────────────────────
+
+@dataclass(frozen=True)
+class Dispute:
+    #: the said-back (kind, the candidate's earlier words) being disputed
+    facts: tuple
+    #: the turn also gave a different value of that kind
+    has_value: bool
+
+
+_DISPUTE_RE = re.compile(
+    r"\b(?:(?:that'?s|that\s+is|it'?s|it\s+is|this\s+is)\s+(?:not\s+(?:right|correct|true|it|what\s+i\s+"
+    r"(?:said|meant))|wrong|incorrect)|not\s+(?:right|correct)|(?:you'?re|you\s+are|you\s+got\s+"
+    r"(?:it|that))\s+wrong|i\s+(?:didn'?t|did\s+not|never)\s+(?:say|said|tell|told|mean|meant)|"
+    r"no\s+longer|not\s+anymore)\b", re.I)
+_DISPUTE_LEAD_RE = re.compile(
+    r"^\W*(?:(?:uh+|um+|hmm+|oh|sir|ma'?am|madam)\W+)*(?:no|nope|nahi|nahin|not|actually|sorry|wait|"
+    r"correction)\b", re.I)
+_DEFER_RE = re.compile(
+    r"\b(?:let\s+me\s+think|think\s+about|later|not\s+sure|no\s+idea|can'?t\s+say|get\s+back|"
+    r"will\s+(?:let|tell)\s+you|i\s+don'?t\s+know|maybe)\b", re.I)
+_PART_OBJECT_ANCHORS = {
+    "q7.stance": ("negotiat", "flexib"),
+    "q9.area": ("which part", "part of the city", "which area", "what area", "locality", "where in",
+                "where exactly", "which locality"),
+    "q9.relocation": ("relocat", "move to", "shift to", "moving to", "shifting to"),
+}
+
+
+def _dispute_value(kind: str, clean: str, span: str) -> tuple[bool, bool]:
+    """(the turn names this kind's value family, the value differs from the span)."""
+    if kind == LOCATION:
+        tokens = _clause_location_tokens(clean)
+        own = _allowed_places(_clause_location_tokens(span))
+        named = bool(tokens) or bool(re.search(r"\b(?:liv\w*|stay\w*|moved|shifted|relocated)\b",
+                                               clean, re.I))
+        return named, bool(tokens - own)
+    if kind == NOTICE:
+        days, own = _durations(clean), _durations(span)
+        named = bool(days) or bool(re.search(r"\b(?:notice|immediate\w*|join\w*)\b", clean, re.I))
+        fresh = any(not own or abs(day - own[0]) > 0.01 for day in days) or (
+            "immediate" in clean.casefold() and "immediate" not in span.casefold())
+        return named, fresh
+    pairs, _ = phone_warm_facts._number_claims(clean)
+    own_pairs, _ = phone_warm_facts._number_claims(span)
+    money = {value for fam, value, _ in pairs if fam == "money"}
+    own_money = {value for fam, value, _ in own_pairs if fam == "money"}
+    named = bool(money) or bool(re.search(r"\b(?:lpa|lakhs?|ctc|expect\w*|package|salary)\b", clean, re.I))
+    return named, bool(money - own_money)
 
 
 # ── the per-leg ledger ────────────────────────────────────────────────────
@@ -870,6 +1378,8 @@ class EarlyAnswerLedger:
     partial: dict = field(default_factory=dict)
     sayback: dict | None = None
     rearm: list = field(default_factory=list)
+    #: new turns an unheard say-back may still wait for a plain reply (N6)
+    rearm_ttl: int = 0
     #: (plan question key, spoken text) -> Objective | None, computed once per leg
     objectives: dict = field(default_factory=dict)
     #: observation order; queued (deferred) observations keep their place
@@ -877,6 +1387,13 @@ class EarlyAnswerLedger:
     deferred: list = field(default_factory=list)
     correction: tuple | None = None
     counters: dict = field(default_factory=dict)
+    #: review MF8: the exchange right after a PLAYED say-back may dispute it
+    dispute_window: dict | None = None
+    #: the held dispute exchange (re-applied on a further final of it)
+    dispute_held: dict | None = None
+    #: a bare dispute asked for the right detail: the next turn gives it
+    dispute_followup: dict | None = None
+    disputed: set = field(default_factory=set)
 
     def objective(self, question: Any) -> Objective | None:
         cache_key = (getattr(question, "key", None), getattr(question, "spoken_text", None))
@@ -932,15 +1449,28 @@ class EarlyAnswerLedger:
             if index <= answering_index:
                 continue
             got = extract(objective.kind, text, city=objective.city)
+            previous = self.entries.get(key)
+            if (
+                previous is not None and previous.exchange_id != exchange_id and not previous.contested
+                and (got is None or (got.decision != "map" and got.category in _NEUTRAL[objective.kind]))
+                and later_contest(objective.kind, text, previous.extract, objective.city)
+            ):
+                # Review MF2 / MF3: a later turn corrects or moves away without
+                # a strict value: latest wins, so the question is asked normally.
+                previous.contested = True
+                events.append(("contested", objective.kind, index))
+                continue
             if got is None:
                 continue
-            previous = self.entries.get(key)
             if previous is not None and previous.exchange_id == exchange_id and previous.seq > seq:
                 continue  # a newer read of this exchange already decided
             if got.decision != "map":
                 events.append(("observed_ask", objective.kind, index))
                 if got.category in _NEUTRAL[objective.kind]:
                     continue  # a mention of something else never contests a value
+                if (got.category == "past_move_place" and previous is not None
+                        and got.value == previous.extract.value):
+                    continue  # moved to the very place on record
                 if previous is not None and previous.exchange_id != exchange_id and not previous.contested:
                     previous.contested = True
                     events.append(("contested", objective.kind, index))
@@ -968,10 +1498,18 @@ class EarlyAnswerLedger:
     def _observe_correction(self, key, objective, text, events, index) -> None:
         exchange_id, before = self.skipped[key]
         got = extract(objective.kind, text, city=objective.city)
-        if got is None or got.decision != "map" or got.value == before.value:
+        if got is not None and got.decision == "map":
+            if got.value == before.value:
+                return
+            self.skipped[key] = (exchange_id, got)
+            self.correction = (LABEL[objective.kind], got.span)
+        elif later_contest(objective.kind, text, before, objective.city, strict=True):
+            # Review MF2: a correction with no strict value ("not Koramangala,
+            # I meant Kammanahalli"): the model hears the candidate's own words.
+            self.correction = (LABEL[objective.kind], _contest_span(objective.kind, text, before,
+                                                                    objective.city))
+        else:
             return
-        self.skipped[key] = (exchange_id, got)
-        self.correction = (LABEL[objective.kind], got.span)
         events.append(("corrected_after_skip", objective.kind, index))
         self._count("corrected_after_skip")
 
@@ -1034,18 +1572,59 @@ class EarlyAnswerLedger:
         its own reply instead. Returns "sayback_played" / "sayback_unheard".
         """
         armed = self.sayback
-        self.rearm = []
+        window = self.dispute_window
+        if window is not None and window["exchange_id"] != exchange_id:
+            self.dispute_window = None
         if armed is None or armed["exchange_id"] == exchange_id:
+            if armed is None and self.rearm:
+                # N6: an unheard say-back waits one more turn for a plain
+                # reply (an S06 repeat or a clarification turn is not one).
+                self.rearm_ttl -= 1
+                if self.rearm_ttl < 0:
+                    self.rearm, self.rearm_ttl = [], 0
             return None
         self.sayback = None
         if prior_first_audio and sayback_heard(delivered_line, armed["facts"]):
+            # MF8: this exchange may dispute what it just heard.
+            self.dispute_window = {"exchange_id": exchange_id, "facts": list(armed["facts"])}
             return "sayback_played"
-        self.rearm = list(armed["facts"])
+        self.rearm, self.rearm_ttl = list(armed["facts"]), 1
         return "sayback_unheard"
 
     def take_rearm(self) -> list:
-        facts, self.rearm = self.rearm, []
+        facts, self.rearm, self.rearm_ttl = self.rearm, [], 0
         return facts
+
+    def dispute_check(self, text: Any, exchange_id: int) -> "Dispute | None":
+        """Review MF8: the turn right after a played say-back disputes it.
+
+        An explicit dispute ("that's not right", "I didn't say that"), or a
+        leading no / actually / sorry with a value of a said-back kind that is
+        not the one said back. Facts only: which said-back details are
+        disputed and whether a new value came with it. Pure."""
+        window = self.dispute_window
+        if window is None or window["exchange_id"] != exchange_id or not isinstance(text, str):
+            return None
+        held = self.dispute_held is not None and self.dispute_held.get("exchange_id") == exchange_id
+        facts = [fact for fact in window["facts"] if held or fact[0] not in self.disputed]
+        if not facts:
+            return None
+        clean = phone_question_slots._normalise(text)
+        head = clean[:200]
+        explicit = _DISPUTE_RE.search(head) is not None
+        lead = _DISPUTE_LEAD_RE.match(clean) is not None
+        valued, new_value = [], False
+        for kind, span in facts:
+            got, fresh = _dispute_value(kind, clean, span)
+            if got:
+                valued.append((kind, span))
+                new_value = new_value or fresh
+        if explicit:
+            return Dispute(tuple(valued or facts), new_value)
+        if lead and valued and (new_value or _LOC_PAST_RESIDENCE_RE.search(clean)
+                                or re.search(r"\b(?:moved|shifted|relocated)\b", clean, re.I)):
+            return Dispute(tuple(valued), new_value)
+        return None
 
     def take_correction(self) -> tuple[str, str] | None:
         correction, self.correction = self.correction, None
@@ -1062,7 +1641,8 @@ class EarlyAnswerLedger:
         armed = self.partial_for(question)
         if armed is None or not armed.missing:
             return False
-        anchors = phone_question_slots.ASKED_ANCHORS.get(armed.missing, ())
+        # Review N7: the part's own object, never a bare "open" or "area".
+        anchors = _PART_OBJECT_ANCHORS.get(armed.missing, ())
         asked = phone_question_slots._question_clause(prompt)
         return bool(asked) and any(anchor in asked for anchor in anchors)
 
@@ -1072,6 +1652,10 @@ class EarlyAnswerLedger:
         if armed is None or not isinstance(text, str):
             return False
         clean = phone_question_slots._normalise(text)
+        # Review MF9: a decline, a deferral or "let me think" never answers
+        # the part, whatever word leads it (S13's own decline reader first).
+        if phone_question_slots._DECLINE_RE.search(clean) or _DEFER_RE.search(clean):
+            return False
         # A leading yes / no answers the one binary part the line asked
         # ("Yeah, obviously." to "would you be willing to relocate?").
         lead = bool(phone_question_slots._AFFIRM_RE.match(clean) or phone_question_slots._NEGATE_RE.match(clean))

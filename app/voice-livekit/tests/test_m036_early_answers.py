@@ -102,8 +102,10 @@ class TestBanks(unittest.TestCase):
         self.assertEqual(wrong, [])
 
     def test_banks_are_large_enough(self):
-        self.assertGreaterEqual(len(BANKS["positives"]), 44)
-        self.assertGreaterEqual(len(BANKS["negatives"]), 110)
+        self.assertGreaterEqual(len(BANKS["positives"]), 64)
+        # The adversarial review's probe set (V*) is part of the negatives.
+        self.assertGreaterEqual(len(BANKS["negatives"]), 210)
+        self.assertGreaterEqual(sum(case["id"].startswith("V") for case in BANKS["negatives"]), 80)
 
 
 class TestExtractorDetails(unittest.TestCase):
