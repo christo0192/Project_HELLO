@@ -154,6 +154,48 @@ paired outputs remain private adjudication material, and the exports do not
 establish a complete resume or authenticated delivery provenance. The CLI still
 offers recorded-output mode only.
 
+## Fresh-inference simulator scorer (test only)
+
+`app/api/scripts/m036-score-fresh.ts` scores the simulator's exported OFF/ON
+transcripts (`<out>/evaluation/scoring-cases/`) by FRESH inference. It refuses
+to run unless `PHONE_M036_SIMULATION=on`. It drives `replayScorePairs` with a
+`production-model` adapter: each transcript is scored with the S05 policy
+absent (`baseline`, flag effectively off) and present (`stt-aware`, flag on),
+through the production prompt builders, parsers and bounded repair, and the
+production DeepSeek runner with the scoring model, reasoning effort, endpoint,
+timeout and output limit read from `app/api/fly.toml` `[env]`. The role
+scorecard is the immutable metric snapshot of the SOURCE call export
+(`<source-dir>/<source_id>.json`); no snapshot means unavailable. The
+simulator's boundary ledger is passed as delivery provenance, as production
+passes `phone_session_progress`.
+
+Safety: the API key is read from `--env-file` by path and never printed; the
+database settings the shared env module requires are overwritten with
+synthetic unroutable values and no database, service, route or ATS module is
+imported (static or dynamic, pinned by a test); a hard request cap
+(`--max-requests`, default 60) refuses every request past it and every request
+to another endpoint. Full results (with evidence excerpts) are written only to
+`<out>/evaluation/scorer-fresh.json`; stdout (stored by the simulator as
+`scorer-output.json`) is ASCII aggregates only: scores, statuses, verdicts and
+mandatory-question counts by case index, with no transcript text or call id.
+`mandatory` reports, per case, which mandatory questions the production
+evidence rule (`ANSWERED_DISPOSITIONS`) counts as answered; a NULL disposition
+is reported unmeasured, as production treats it.
+
+```powershell
+Set-Location app/api
+$env:PHONE_M036_SIMULATION = 'on'
+node node_modules/tsx/dist/cli.mjs scripts/m036-score-fresh.ts --fresh-inference `
+  --env-file C:\tmp\rca-spa\sim.env --source-dir C:\tmp\rca-spa\calls --max-requests 60 `
+  <simulator out>\evaluation\scoring-cases
+```
+
+As a simulator `--scorer-command` (the cases folder is appended last):
+`'["node", "<api>/node_modules/tsx/dist/cli.mjs", "<api>/scripts/m036-score-fresh.ts", "--fresh-inference", "--env-file", "C:/tmp/rca-spa/sim.env", "--source-dir", "C:/tmp/rca-spa/calls", "--max-requests", "60"]'`.
+Exit 0 means every case scored; 2 means a case failed or the cap was reached.
+`modelQualityVerified` stays false: scores are model output for human review,
+not proof of fairness.
+
 ## Local verification and remaining gates
 
 The 115 local exports all paired in recorded-output-contract mode: no unavailable

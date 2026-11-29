@@ -350,6 +350,10 @@ Evidence sources:
 - **SCORE** = S05 non-writing scorer replay (`app/api/scripts/m036-score-replay.ts`:
   `paired`, `changedVerdicts`, `changedAssessments`, `policyPromptPairsChanged`)
   plus manual review of every changed verdict - `docs/runbooks/phone-m036-s05.md`.
+  For simulated OFF/ON transcripts the fresh-inference adapter
+  (`app/api/scripts/m036-score-fresh.ts`, test switch `PHONE_M036_SIMULATION`)
+  scores each transcript with `PHONE_SCORE_STT_AWARE` effectively off and on
+  on the production scoring model.
 - **STT** / **TTS** = S03 three-arm streamed STT rehearsal and S10 v3/v4 TTS
   rehearsal - `phone-m036-s03.md`, `phone-m036-s10.md`.
 - **OWNER** = the fifteen-scenario production battery (section 4 step 5).
