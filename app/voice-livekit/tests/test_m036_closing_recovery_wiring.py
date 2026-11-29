@@ -62,6 +62,10 @@ class TestReinviteYieldsToRecoveryOwner(s15._S15Case):
         self.assertIsNone(controller.active)
         out, _ = await self._turn(hooks, "Sure.")
         self.assertIn(s15.REINVITE.lower(), out)
+        self.assertEqual(self._invite_logs(hooks).count("reinvite_scheduled"), 1)
+        # Lane A: authored is not spoken; it is logged once its words played.
+        self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        await self._deliver(agent, hooks, s15.REINVITE, 2)
         self.assertEqual(self._invite_logs(hooks).count("reinvite_spoken"), 1)
 
     async def test_without_an_episode_the_reinvite_still_speaks(self):

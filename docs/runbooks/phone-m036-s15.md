@@ -96,12 +96,17 @@ Content-free categories only (no text, names or numbers):
 
 - `phone_qna_invite`: `invite_authorized`, `invite_delivered`,
   `invite_interrupted`, `invite_drifted`, `invite_empty`,
-  `invite_superseded_{question,decline,stop,callback}`, `reinvite_spoken`
-  (`phase` = `turn` / `drifted` / `silence`), `reinvite_delivered`,
+  `invite_superseded_{question,decline,stop,callback}`, `reinvite_scheduled`
+  (authored; `phase` = `turn` / `drifted` / `silence`), `reinvite_spoken`
+  (only once its words actually played: played in full, or cut after part
+  of it played), `reinvite_delivered`,
   `reinvite_undelivered`, `reinvite_interrupted`, `reinvite_empty`,
   `invite_callback_wait_timeout`, `invite_silence_unresolved`,
   `invite_unresolved_turn`, `reinvite_yielded_to_candidate`,
   `reinvite_yielded_to_recovery` (bundle wiring, below).
+- `phone_llm_node`: `fixed_reply_streamed` (the turn re-invite, and the
+  S06 x S15 repeat of the invite, are fixed copy: the agent streams the
+  line verbatim for that reply with no model call; lane A, 2026-11-29).
 - `phone_qna_close`: `deterministic_stop`, `deterministic_decline`,
   `elliptical_question`, `repeat_question_rider`.
 - `phone_terminal_reply`: `goodbye_handle_wait_failed`,
