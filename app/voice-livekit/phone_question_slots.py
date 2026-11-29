@@ -838,6 +838,10 @@ PART_LABEL: dict[str, str] = {
 #: acknowledgement only: never question text. Each row is the variant that
 #: measured best; a "six words or fewer" variant was measured and dropped
 #: (q3 / q5: more "you've covered the ..." meta talk, no fewer verdicts).
+#: q3.talk_time and q5.durations (tune): the acknowledgement does not name the
+#: covered part at all, only a short plain lead-in; two "name it plainly"
+#: variants still judged it (a sized call volume, a rated reason for moving).
+#: The model still words its own question.
 PART_ACK_NOTE: dict[str, str] = {
     "q3.talk_time": (
         "Do not mention their calls, the phone, their day or their workload at all this "
