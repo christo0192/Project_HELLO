@@ -301,5 +301,142 @@ class TestLogLine(unittest.TestCase):
             self.assertIn(call.kwargs["rejection_reason"], rl.REASONS | {"answer_call_would_refuse"})
 
 
+
+# ── Part 2: the real native coordinator (S12 virtual clock) ─────────────
+
+import asyncio
+import functools
+
+# The suite modules install the SDK stubs before agent is imported.
+from tests.test_m036_repeat_presence import _S06Coordinator
+from tests.test_phone_gate import _FakeSpeech, _default_state, _make_native_coordinator
+import agent as agent_mod
+import phone_m036_bundle
+
+_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+S20_ON = {**_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "on"}
+S20_OFF = {**_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "off"}
+S20_MASTER_OFF = {**_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "on"}
+S20_CHILD_OFF = {**_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "off"}
+
+NONANSWER = "If I answer that, will you tell me the salary band first?"
+ANSWERS = (
+    "I have worked in operations for six years at a logistics firm.",
+    "My notice period is thirty days.",
+    "I am based in Pune and can relocate.",
+    "I want a larger team and more ownership.",
+)
+QUESTIONS = (
+    ("k1", "Tell me about your recent role."),
+    ("k2", "What is your notice period?"),
+    ("k3", "Which city are you based in?"),
+    ("k4", "Why are you looking for a change?"),
+)
+
+
+class _S20Coordinator(_S06Coordinator):
+    async def coordinator(self, **kwargs):
+        state = _default_state(questions=[
+            {"key": key, "text": text, "mandatory": True, "hint": None} for key, text in QUESTIONS
+        ])
+        start = functools.partial(agent_mod._run_native_phone_screening, latency_state={})
+        with patch.object(agent_mod, "_run_native_phone_screening", start):
+            result = await _make_native_coordinator(turn_mode="toolless", state=state, **kwargs)
+        agent, session, state, client, hooks = result
+        hooks["latest_assistant"][0] = QUESTIONS[0][1]
+        hooks["latest_assistant_anchor"][0] = 1
+        hooks["assistant_delivery_complete"].clear()
+        return result
+
+    async def s20_schedule(self, clock, turns, *, seed=None):
+        result = await self.schedule(clock, turns, seed=seed)
+        return result
+
+    def snapshot(self, agent, client, hooks):  # type: ignore[override]
+        out = super().snapshot(agent, client, hooks)
+        out["drift"] = dict(agent._ask_drift_reask_counts)
+        out["outcomes"] = [row.get("disposition") for row in client.boundaries]
+        log = hooks["log"]
+        calls = log.info.call_args_list + log.warn.call_args_list
+        out["commit_fences"] = [
+            c.kwargs.get("error_category") for c in calls
+            if c.kwargs.get("error_type") == "phone_toolless_commit"
+        ]
+        out["gate"] = [
+            c.kwargs.get("error_category") for c in calls
+            if c.kwargs.get("error_type") == "phone_answer_gate"
+        ]
+        out["ledger"] = [
+            (c.kwargs.get("error_category"), c.kwargs.get("rejection_reason"), c.kwargs.get("phase"))
+            for c in calls if c.kwargs.get("error_type") == rl.LOG_TYPE
+        ]
+        return out
+
+    def run_s20(self, turns, **kwargs):
+        async def scenario(clock):
+            return await self.s20_schedule(clock, turns, **kwargs)
+        baseline = self.run_virtual(scenario, S20_OFF)
+        self.assertEqual(baseline["ledger"], [], "OFF: the ledger never logs")
+        for profile in (S20_MASTER_OFF, S20_CHILD_OFF):
+            self.assertEqual(self.run_virtual(scenario, profile), baseline, profile)
+        return baseline, self.run_virtual(scenario, S20_ON)
+
+
+class TestCoordinatorInstall(_S20Coordinator):
+    def test_ledger_installed_only_when_effective(self):
+        async def scenario(clock):
+            agent, *_rest, hooks = await self.coordinator()
+            try:
+                return agent._m036_repair_ledger
+            finally:
+                await self.close(hooks)
+        for profile in (S20_OFF, S20_MASTER_OFF, S20_CHILD_OFF):
+            with self.subTest(profile=profile):
+                self.assertIsNone(self.run_virtual(scenario, profile))
+        self.assertIsInstance(self.run_virtual(scenario, S20_ON), rl.RepairLedger)
+
+
+class TestAnswerGateRouting(_S20Coordinator):
+    def test_answer_only_flow_equals_today(self):
+        off, on = self.run_s20([NONANSWER, NONANSWER, NONANSWER])
+        for result in (off, on):
+            self.assertEqual(result["answer_reasks"], {"k1": 2})
+            self.assertEqual(result["keys"], ["k1"])
+            self.assertEqual(result["gate"], ["nonanswer_reask", "nonanswer_reask",
+                                              "reask_cap_reached_advancing"])
+        self.assertEqual(on["outcomes"], off["outcomes"])
+        self.assertIn(("answer_admitted", "admitted", "answer_gate"), on["ledger"])
+        self.assertIn(("answer_refused", "answer_key_spent", "answer_gate"), on["ledger"])
+
+    def test_delivery_first_keeps_the_last_slot_and_the_commit_lands(self):
+        # Review R2 + the Astra mismatch: after one delivery re-ask the gate
+        # refuses the second answer re-ask (the slot is kept for delivery) and
+        # authors the next question; the commit fence must consume the hook's
+        # verdict (the legacy count expression still says "under cap").
+        seed = {"_interrupted_reask_counts": {"k1": 1}}
+        off, on = self.run_s20([NONANSWER, NONANSWER], seed=seed)
+        self.assertEqual(off["answer_reasks"], {"k1": 2})
+        self.assertEqual(off["keys"], [])
+        self.assertEqual(on["answer_reasks"], {"k1": 1})
+        self.assertEqual(on["keys"], ["k1"], "exactly one commit; the cursor advanced")
+        self.assertEqual(on["outcomes"], ["asked_unanswered"])
+        self.assertNotIn("nonanswer_commit_skipped", on["commit_fences"])
+        self.assertIn(("answer_refused", "answer_reserved_for_delivery", "answer_gate"), on["ledger"])
+        self.assertEqual(on["objective"], QUESTIONS[1][1])
+
+    def test_per_call_ceiling_is_logged_not_enforced_on_the_inherited_gate(self):
+        turns = []
+        for answer in ANSWERS[:3]:
+            turns += [NONANSWER, answer]
+        turns += [NONANSWER]
+        off, on = self.run_s20(turns)
+        self.assertEqual(on["answer_reasks"], off["answer_reasks"])
+        self.assertEqual(on["answer_reasks"], {"k1": 1, "k2": 1, "k3": 1, "k4": 1})
+        self.assertEqual(on["keys"], off["keys"])
+        self.assertEqual(on["keys"], ["k1", "k2", "k3"])
+        reasons = [reason for _c, reason, _f in on["ledger"]]
+        self.assertIn("answer_call_would_refuse", reasons)
+
+
 if __name__ == "__main__":
     unittest.main()

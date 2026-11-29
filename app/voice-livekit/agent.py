@@ -7994,6 +7994,25 @@ async def _run_native_phone_screening(
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
         return min(2, cap) if interrupted_credit_guard else cap
+
+    # M036 S20 (PHONE_REPAIR_BUDGET, dark): one shared repair ledger, read once
+    # per call. While installed it is the ONLY writer of the re-ask counters
+    # above (held by reference, so test seeds still apply) and every re-ask
+    # site and commit fence reads its one predicate / immutable verdicts.
+    # None = OFF: every site runs its inherited counter code unchanged.
+    repair_ledger = (
+        phone_repair_ledger.RepairLedger(
+            answer_counts=answer_reask_counts, drift_counts=ask_drift_reask_counts,
+            interrupted_counts=interrupted_reask_counts,
+            continuation_counts=continuation_counts,
+            repeat_exchanges=repeat_counted_exchanges,
+            probe_ledger=spontaneous_probe_ledger, answer_cap=_answer_reask_cap,
+            log=lambda *args, **fields: _log.info(*args, **fields),
+            combined_cap=combined_reask_cap, interrupted_cap=INTERRUPTED_REASK_CAP,
+            continuation_cap=PHONE_CONTINUATION_ASK_CAP,
+        )
+        if phone_repair_ledger.repair_budget_enabled() else None
+    )
     # A Q&A question split across pauses: earlier fragments are carried here
     # until the closing fragment arrives, so the judge reads the whole question.
     qna_carry: dict[str, str] = {"text": ""}
@@ -14038,18 +14057,29 @@ async def _run_native_phone_screening(
                 # machineries compose — a mandatory question bounds-and-advances
                 # even when the coverage judge is permanently dead, and no single
                 # key can be held more than `combined_reask_cap` times total.
-                if (
-                    seen < _answer_reask_cap()
-                    and seen
-                    + ask_drift_reask_counts.get(question.key, 0)
-                    + interrupted_reask_counts.get(question.key, 0)
-                    < combined_reask_cap
-                ):
+                if repair_ledger is not None:
+                    # M036 S20: the ledger's one answer predicate decides.
+                    gate_verdict = repair_ledger.decide(
+                        "answer_gate", question.key, exchange_state["id"],
+                    )
+                    gate_open = gate_verdict.admitted
+                else:
+                    gate_open = (
+                        seen < _answer_reask_cap()
+                        and seen
+                        + ask_drift_reask_counts.get(question.key, 0)
+                        + interrupted_reask_counts.get(question.key, 0)
+                        < combined_reask_cap
+                    )
+                if gate_open:
                     # Under the cap: HOLD the cursor and re-ask the SAME owed
                     # question. Do not authorize the next objective, do not
                     # schedule the boundary commit — leaving `pending` untouched
                     # so no stale exchange can commit under this still-owed key.
-                    answer_reask_counts[question.key] = seen + 1
+                    if repair_ledger is not None:
+                        repair_ledger.take(gate_verdict)
+                    else:
+                        answer_reask_counts[question.key] = seen + 1
                     setattr(agent, "_turn_policy", "answer_reask")
                     set_question_reply_snapshot(question, text)
                     authorize_generated_reply(
@@ -14485,6 +14515,13 @@ async def _run_native_phone_screening(
                 pending["answer_evidence"] = False
         if general_followups:  # M036 S13: the boundary of an accepted follow-up reply
             _general_followup_boundary(pending, question, turn_dims)
+        if repair_ledger is not None:
+            # M036 S20 (review R4): the hook populated this boundary and is
+            # authoring the next question, so its commit must land exactly
+            # once. Overwritten every turn: a stamp never leaks forward.
+            pending[phone_repair_ledger.BOUNDARY_KEY] = repair_ledger.stamp(
+                phone_repair_ledger.ADVANCE, question.key, exchange_state["id"], "advanced",
+            )
         last_advance["text"] = None
         latest_candidate_anchor[0] = None
         setattr(agent, "_turn_policy", "substantive")
@@ -14885,6 +14922,13 @@ async def _run_native_phone_screening(
                 error_category="commit_halted_persistence",
             )
 
+    def _m036_record_unanswered(boundary: dict[str, Any]) -> None:
+        """M036 S20: a boundary the hook advanced past without an answer is
+        recorded as unanswered (asked_unanswered / skipped / not delivered by
+        its own delivery bit), never as an answer to its key."""
+        boundary["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
+        boundary["answer_evidence"] = False
+
     async def commit_after_reply(
         exchange: dict[str, Any] | None = None,
     ) -> None:
@@ -15120,17 +15164,39 @@ async def _run_native_phone_screening(
                 error_category="conflict_consumed_commit_skipped",
             )
             return
+        # M036 S20 (review R4): the hook's immutable verdict for THIS boundary
+        # (its own key and exchange) is authoritative for the two fences below
+        # that would otherwise re-derive the decision from text and counters.
+        repair_action = (
+            phone_repair_ledger.RepairLedger.boundary_action(boundary)
+            if repair_ledger is not None else None
+        )
+        if repair_action == phone_repair_ledger.HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_toolless_commit",
+                error_category="repair_hold_commit_skipped",
+            )
+            return
         if (
             phone.phone_patience_gate_enabled()
             and not guarded_advance
             and phone.phone_turn_substance(candidate_text)
             != phone.PHONE_SUBSTANCE_SUBSTANTIVE
         ):
-            _log.info(
-                "unknown_event", error_type="phone_toolless_commit",
-                error_category="non_substantive_commit_skipped",
-            )
-            return
+            if repair_action == phone_repair_ledger.ADVANCE:
+                # The hook already authored the next question: the commit
+                # lands, recorded honestly as unanswered (never as an answer).
+                _m036_record_unanswered(boundary)
+                _log.info(
+                    "unknown_event", error_type="phone_toolless_commit",
+                    error_category="non_substantive_committed_unanswered",
+                )
+            else:
+                _log.info(
+                    "unknown_event", error_type="phone_toolless_commit",
+                    error_category="non_substantive_commit_skipped",
+                )
+                return
         # ANSWER-GATE defense-in-depth (owner directive, 2026-09-05). The live
         # turn hook already holds the cursor for an under-cap non-answer (it
         # never populates `pending`, so no commit is scheduled). This mirrors the
@@ -15154,13 +15220,40 @@ async def _run_native_phone_screening(
                 else None
             )
             if (
-                phone.phone_answer_disposition(
+                repair_ledger is not None
+                and phone.phone_answer_disposition(
                     commit_question.objective_text, commit_kind, candidate_text,
                 ) == phone.PHONE_ANSWER_NONANSWER
                 # Finding D: mirror the live hook's mixed-intent bypass — a
                 # boundary whose utterance carries high-confidence answer
                 # evidence for its own objective COMMITS (the hook advanced it
                 # deliberately); only an evidence-free nonanswer is fenced.
+                and not phone.phone_answer_covers_objective(
+                    commit_question.objective_text, candidate_text,
+                )
+            ):
+                # M036 S20: the hook's verdict decides; with none (a seeded
+                # boundary), the hook's own one predicate does.
+                if repair_action == phone_repair_ledger.ADVANCE or (
+                    repair_action is None
+                    and not repair_ledger.answer_open(commit_question.key)
+                ):
+                    _m036_record_unanswered(boundary)
+                    _log.info(
+                        "unknown_event", error_type="phone_toolless_commit",
+                        error_category="nonanswer_committed_unanswered",
+                    )
+                else:
+                    _log.info(
+                        "unknown_event", error_type="phone_toolless_commit",
+                        error_category="nonanswer_commit_skipped",
+                    )
+                    return
+            elif (
+                repair_ledger is None
+                and phone.phone_answer_disposition(
+                    commit_question.objective_text, commit_kind, candidate_text,
+                ) == phone.PHONE_ANSWER_NONANSWER
                 and not phone.phone_answer_covers_objective(
                     commit_question.objective_text, candidate_text,
                 )
@@ -16474,6 +16567,7 @@ async def _run_native_phone_screening(
     setattr(agent, "_clarification_decision", clarification_decision)
     setattr(agent, "_clarification_consumed", clarification_consumed)
     setattr(agent, "_spontaneous_probe_ledger", spontaneous_probe_ledger)
+    setattr(agent, "_m036_repair_ledger", repair_ledger)  # M036 S20 (None = OFF)
     setattr(agent, "_general_followup", general_followup)
     setattr(agent, "_probe_clock", probe_clock)
     setattr(agent, "_commit_tasks", commit_tasks)
