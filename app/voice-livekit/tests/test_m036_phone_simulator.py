@@ -827,11 +827,31 @@ class TestCarriedContinuationAudit(unittest.TestCase):
                 self.assertFalse(audit_mod.is_pure_control_utterance(text))
 
     def test_the_session_passes_the_workers_carry_label_count_to_the_audit(self):
-        import inspect
+        """Behaviour, not a source pin: the worker's carry-log count reaches
+        the audit as ``carry_labels``, and no count means zero labels."""
+        import types
+        from tools import m036_simulator_audit as audit_module
         from tools import m036_simulator_session as session_mod
-        source = inspect.getsource(session_mod.assemble_result)
-        self.assertIn("carry_labels=", source)
-        self.assertIn("phone_interrupted_recovery:continuation_carried", source)
+
+        class Seen(Exception):
+            pass
+
+        def spy(*args, **kwargs):
+            raise Seen(kwargs.get("carry_labels"))
+
+        ns = types.SimpleNamespace
+        kwargs = dict(variant="on", seed=17, failure="none", persona="source",
+                      api=ns(ledger=lambda: {"items": [], "boundaries": []}), trace=[],
+                      script=ns(accounted=[], lines=[]), tts=ns(requests=[]), out=ns(segments=[]),
+                      meter=ns(observations=[]), captured={}, outcome="completed", error=None, leaked=0,
+                      deleted_rooms=[], persistence_calls=0, adapter="x", speed=1.0,
+                      phone_mod=ns(phone_closing_goodbye_shape=lambda text: False))
+        with patch.object(audit_module, "audit_call", spy), patch.object(audit_module, "legal_texts", lambda m: {}):
+            for counts, want in (({"phone_interrupted_recovery:continuation_carried": 2, "other": 5}, 2),
+                                 ({"other": 5}, 0), (None, 0)):
+                with self.subTest(counts=counts), self.assertRaises(Seen) as seen:
+                    session_mod.assemble_result(synthetic_call(gate=False), log_counts=counts, **kwargs)
+                self.assertEqual(seen.exception.args[0], want)
 
 
 class TestAuditClassification(unittest.TestCase):
