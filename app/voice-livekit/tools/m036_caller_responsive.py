@@ -511,6 +511,14 @@ class ResponsiveCandidateScript:
             return self._sayback_reply(sayback, situation_rng)
         is_repair = kind == "repair_request" or any(i.kind == "repair_lead" for i in intents)
         answered = key in self.content_keys
+        planned_followup = bool(turn.snapshot_fallback) and val.plan_overlap(
+            turn.snapshot_fallback, self.question.get(key, "")) < 0.85
+        if kind == "ask" and answered and planned_followup:
+            # The words name the plan question, but the bot planned a reply
+            # that is not the plan question itself: a follow-up for a missing
+            # part ("and how open are you to negotiating?"), not a re-ask.
+            kind = "followup"
+            row["planned_followup"] = True
         if kind in {"ask", "followup_or_ask"} and answered and not is_repair and not (
                 kind == "followup_or_ask" and not self._repeats_plan_question(main, key)):
             return await self._reask(main, key, head, rec, turn, sayback)

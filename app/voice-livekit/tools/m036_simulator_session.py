@@ -705,7 +705,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             if str(ev.new_state) == "speaking":
                 agent = getattr(self, "_m036_agent", None)
                 snap = dict(getattr(agent, "_endpointing_reply_snapshot", {}) or {})
-                marks["snapshot"] = {"objective": snap.get("objective"), "phase": snap.get("phase")}
+                marks["snapshot"] = {"objective": snap.get("objective"), "phase": snap.get("phase"),
+                                     "fallback": snap.get("fallback_without_prefix") or snap.get("fallback")}
 
         def _m036_item(self, ev):
             item = ev.item
@@ -813,7 +814,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         return caller_validity.BotTurn(
             heard=" ".join(h for h in heard if h), full=" ".join(r["text"] for r in rows), phase=phase(),
             server_key=current_key(), keys=tuple(api.keys), plan_text=tuple((q.key, q.text) for q in call.questions),
-            snapshot_objective=snapshot.get("objective"), snapshot_phase=snapshot.get("phase"), pace=pace,
+            snapshot_objective=snapshot.get("objective"), snapshot_phase=snapshot.get("phase"),
+            snapshot_fallback=snapshot.get("fallback"), pace=pace,
             lost_audio=lost)
 
     def server_view():

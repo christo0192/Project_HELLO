@@ -1019,7 +1019,8 @@ class RealProviders:
             if event.new_state == "speaking" and responsive is not None:
                 # The reply snapshot at bot audio start (fresh on every reply path).
                 snap = getattr(bot, "_endpointing_reply_snapshot", None) or {}
-                responsive["snapshot"] = {"objective": snap.get("objective"), "phase": snap.get("phase")}
+                responsive["snapshot"] = {"objective": snap.get("objective"), "phase": snap.get("phase"),
+                                          "fallback": snap.get("fallback_without_prefix") or snap.get("fallback")}
             if event.new_state == "speaking" and endpointing is not None:
                 snapshot = getattr(bot, "_endpointing_reply_snapshot", None) or {}
                 try:
@@ -1395,7 +1396,8 @@ class RealProviders:
             snap = responsive["snapshot"]
             return caller_validity.BotTurn(heard=view["heard"], full=view["full"], phase="screening", server_key=key,
                                            keys=keys, plan_text=plan_text, snapshot_objective=snap.get("objective"),
-                                           snapshot_phase=snap.get("phase"), pace=pace, lost_audio=view["lost"])
+                                           snapshot_phase=snap.get("phase"), snapshot_fallback=snap.get("fallback"),
+                                           pace=pace, lost_audio=view["lost"])
 
         def server():
             return caller_audit.server_view({"boundaries": [

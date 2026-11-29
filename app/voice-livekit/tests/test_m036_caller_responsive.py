@@ -507,6 +507,26 @@ class TestResponsiveFlows(unittest.TestCase):
         self.assertEqual(line["line_state"], "generated")
         self.assertNotIn("not sure", line["text"].lower())
 
+    def test_a_planned_missing_part_followup_is_not_a_reask(self):
+        script = resp.ResponsiveCandidateScript(self.call, card=self.card, seed=17)
+        bot = FakeBot(self.call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.cursor = 1
+        bot.hear(run(script.respond(bot.say(PLAN[1][1]), bot.server())))
+        while script.has_pending():
+            bot.hear(run(script.respond(bot.cont(), bot.server())))
+        text = "And what is your notice period if an earlier joining were needed?"
+        planned = val.BotTurn(heard=text, full=text, server_key="q2", keys=bot.keys, plan_text=bot.plan_text,
+                              snapshot_fallback="Could you join earlier than that if needed?")
+        line = run(script.respond(planned, bot.server()))
+        self.assertEqual(script.counters["bot_reask_after_answer"], {})
+        self.assertFalse(line["text"].startswith(("Like I said", "As I said")))
+        forgotten = val.BotTurn(heard=PLAN[1][1], full=PLAN[1][1], server_key="q2", keys=bot.keys,
+                                plan_text=bot.plan_text, snapshot_fallback=PLAN[1][1])
+        run(script.respond(forgotten, bot.server()))
+        self.assertEqual(script.counters["bot_reask_after_answer"], {"q2": 1})
+
     def test_consent_reask_gets_a_clearer_yes_not_the_same_word_again(self):
         call = make_call([(CONSENT, "Please.", True), (PLAN[0][1], "I sell courses.", False)])
         card = persona.deterministic_card(call)

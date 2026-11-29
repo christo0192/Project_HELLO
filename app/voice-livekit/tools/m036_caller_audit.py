@@ -296,7 +296,8 @@ def symptoms(call: Any, result: dict, table: dict | None = None) -> dict:
             out["presence_turns"] += 1
             if set(tokens(text)) & {"yes", "here", "hear", "haan", "ji", "hello"}:
                 out["presence_answered"] += 1
-        if row.get("provenance", "").startswith("historical") and main and main.kind == "ask":
+        if (row.get("provenance", "").startswith("historical") and main and main.kind == "ask"
+                and row.get("decision_reason") != "late_addition"):
             ids = [i for i in row.get("source_turn_ids", []) if i in facts]
             owners = {facts[i].question_key for i in ids if not facts[i].follows_candidate}
             if owners and main.key not in owners and not all(

@@ -136,6 +136,9 @@ class BotTurn:
     plan_text: tuple = ()          # ((key, question text), ...)
     snapshot_objective: str | None = None
     snapshot_phase: str | None = None
+    #: The reply the bot planned (snapshot ``fallback_without_prefix``): a
+    #: follow-up plan differs from the plan question, a plain re-ask does not.
+    snapshot_fallback: str | None = None
     pace: str = "after_bot_turn"
     #: Some forwarded bot words were never played (stall, TTS error, cut).
     lost_audio: bool = False
