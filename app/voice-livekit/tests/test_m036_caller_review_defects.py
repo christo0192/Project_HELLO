@@ -364,6 +364,28 @@ class TestInPlaceFidelity(unittest.TestCase):
         second = " ".join(x.get("text") or "" for x in ask(script, bot, "Thanks. Anything else on that?"))
         self.assertIn("join a little earlier", first + " " + second)
 
+    def test_the_replys_own_continuation_comes_before_the_late_fact(self):
+        from tools.m036_simulator_audit import _contains
+        call = T.make_call([(CONSENT, "Yes.", True), (PLAN[0][1], "I sell online courses to adults.", False),
+                            (PLAN[1][1], "Thirty days.", False), (PLAN[2][1], "Four lakhs per annum.", False),
+                            (None, "plus a small monthly incentive on top", False)])
+        card = persona.deterministic_card(call)
+        script = resp.ResponsiveCandidateScript(call, card=card, seed=17)
+        bot = T.FakeBot(call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.commit([bot.hear(run(script.respond(bot.say(PLAN[0][1]), bot.server())))["text"]])
+        bot.commit([])
+        lines = ask(script, bot, PLAN[2][1])
+        while script.peek() is not None and script.peek().follows_candidate:
+            more = bot.hear(run(script.respond(bot.cont(), bot.server())))
+            if not (more.get("text") or "").strip():
+                break
+            lines.append(more)
+        merged = " ".join(x.get("text") or "" for x in lines)
+        self.assertTrue(_contains(merged, "Thirty days."), merged)
+        self.assertEqual(lines[-1]["decision_reason"], "late_addition")
+
     def test_unchanged_bot_is_fully_in_place(self):
         call = T.basic_call()
         card = T.basic_card(call)

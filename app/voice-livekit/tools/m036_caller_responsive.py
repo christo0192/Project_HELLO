@@ -463,6 +463,13 @@ class ResponsiveCandidateScript:
         if self.hangup:
             return self._silence(f"hang_up_{self.hangup}", self.hangup)
         if self.pending:
+            head = self.peek()
+            if (self.pending[0].get("decision_reason") == "late_addition" and head is not None
+                    and head.follows_candidate and not head.gate and not self._passed_leftover(head, turn)
+                    and self.lines and self.lines[-1].get("line_state") == "recorded"):
+                # The reply's own recorded continuation goes first; the late
+                # facts must END the merged turn (det OFF finding).
+                return self._recorded([head], "split_continuation")
             line = self.pending.pop(0)
             self.lines.append(line)
             return line
