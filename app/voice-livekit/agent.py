@@ -9255,6 +9255,18 @@ async def _run_native_phone_screening(
         expected = target.get("expected_index")
         if isinstance(expected, int) and cursor > expected:
             return "merged_after_commit"
+        if (
+            interrupted_credit_guard
+            and target.get("m036_commit_read_exchange") is not None
+            and target.get("m036_commit_read_exchange") == target.get("exchange_id")
+        ):
+            # S01 (lane D): this exchange's commit is in flight and has ALREADY
+            # read its candidate text, so words appended here would reach no
+            # boundary (simulator 15b52538 / 197da234: the q1 commit landed
+            # 3 ms after the barge-in over q2). Treat them like words after the
+            # commit: the caller carries them to the next boundary, and the
+            # in-flight commit (and any retry of it) keeps the text it read.
+            return "merged_after_commit"
         prior = str(target.get("candidate") or "").strip()
         if fragment.casefold() not in prior.casefold():
             target["candidate"] = (prior + " " + fragment).strip()[:8000]
@@ -13345,6 +13357,13 @@ async def _run_native_phone_screening(
             {"speaker": "candidate", "text": candidate, "turn_started_at_ms": _turn_anchor_ms(message) if message is not None else None},
         ]
         if interrupted_credit_guard:
+            if boundary is not pending and boundary.get("exchange_id") is not None:
+                # S01 (lane D): the commit has now read this exchange's text.
+                # A continuation merged from here on can no longer reach this
+                # boundary, so `_merge_into_previous_exchange_text` carries it
+                # to the next one instead. Keyed by exchange id so a stale mark
+                # can never apply to a later exchange.
+                boundary["m036_commit_read_exchange"] = boundary.get("exchange_id")
             # S01: continuation words of an already-durable answer, carried to
             # the next boundary (after its bot line; the RPC requires a bot
             # first turn and a candidate last turn).
