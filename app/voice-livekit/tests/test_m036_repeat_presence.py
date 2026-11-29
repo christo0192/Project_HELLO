@@ -33,7 +33,14 @@ ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "on"}
 OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "off"}
 MASTER_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "on"}
 CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "off"}
-ANSWER = "I have worked in operations for six years."
+#: Final review finding 1: every child ON (provider-switch children stay off,
+#: as in the other all-children runs), so a hold race shows in the bundle.
+FULL_BUNDLE = {
+    **{name: "on" for name in phone_m036_bundle.CHILD_NAMES},
+    "PHONE_M036_BUNDLE": "on", "PHONE_SAARAS_V4": "off",
+    "PHONE_BULBUL_V4": "off", "PHONE_STT_FINAL_METRICS": "off",
+}
+ANSWER ="I have worked in operations for six years."
 LONG_REPEAT = (
     "In my last role I handled about ninety inbound calls a day and whenever a "
     "customer asked me to repeat the plan details I would patiently explain the "
@@ -671,6 +678,104 @@ class TestLateRepeatAfterBareAck(_S06Coordinator):
         off, on = self.run_late("Yeah", "Sorry, can you please come again?",
                                 predates=False, cut=False)
         self.assertNotIn("late_repeat_hold", on["categories"])
+        # S06's ordinary repeat re-asks the heard Q2 ("Of course. ..."), so
+        # the bot lines differ by design; every candidate word is filed under
+        # the same key as the baseline.
+        self.assertEqual(on["keys"], off["keys"])
+        self.assertEqual(self.candidate_words(on), self.candidate_words(off))
+
+    @staticmethod
+    def candidate_words(result):
+        return [(row[0], [text for who, text in row[3] if who == "candidate"])
+                for row in result["boundaries"]]
+
+    # Final review finding 1: a held acknowledgement must never move a later,
+    # NON-repeat final onto the wrong key. Every such second final files its
+    # words exactly as the baseline does (S06 alone and the full bundle).
+
+    @staticmethod
+    def filed(result):
+        return {
+            "boundaries": result["boundaries"],
+            "keys": result["keys"],
+            "after_keys": result["after_request"]["keys"],
+            "after_objective": result["after_request"]["objective"],
+            "answer_reasks": result["answer_reasks"],
+        }
+
+    def test_non_repeat_second_finals_file_like_the_baseline(self):
+        cases = (
+            ("q2 heard in full, then its answer", "Yes",
+             "My notice period is thirty days.", {"predates": False, "cut": False}),
+            ("barge-in answer cuts q2", "Yes",
+             "My notice period is thirty days.", {"predates": False, "cut": True}),
+            ("continuation begun before q2", "Yeah",
+             "and I am fine with the office as well", {}),
+            ("presence check begun before q2", "Yeah", "Hello?", {}),
+            ("backchannel during q2", "Yes", "Hmm okay", {"predates": False}),
+        )
+        for name, first, second, kwargs in cases:
+            with self.subTest(case=name):
+                off, on = self.run_late(first, second, answer="That is all.", **kwargs)
+                self.assertEqual(self.filed(on), self.filed(off))
+                self.assertNotIn("late_repeat_hold", on["categories"])
+
+    async def backchannel_then_barge_in(self, clock, first, second):
+        """q1 answered "Yes"; a short noise overlaps q2's first audio (the
+        hold starts); the candidate hears q2 and barges in with its answer."""
+        speaking = {"value": False}
+        agent, session, state, client, hooks = await self.coordinator(
+            candidate_speaking=speaking)
+        try:
+            hooks["assistant_delivery_complete"].set()
+            await self.turn(hooks, first)
+            hooks["speech_sequence"][0] += 1
+            hooks["reply_started"].set()
+            hooks["assistant_delivery_complete"].clear()
+            await asyncio.sleep(.5)
+            speaking["value"] = True
+            await asyncio.sleep(.2)
+            hooks["speech_first_audio"].set()
+            hooks["latest_assistant_anchor"][0] = int(agent_mod.time.time() * 1000)
+            hooks["latest_assistant"][0] = self.ADVANCE
+            await asyncio.sleep(.3)
+            speaking["value"] = False
+            speaking["ended_mono"] = agent_mod._monotonic()
+            await asyncio.sleep(1.2)
+            speaking["value"] = True
+            started = agent_mod.time.time()
+            hooks["reply_handle"][0] = _FakeSpeech(interrupted=True)
+            await asyncio.sleep(1.5)
+            speaking["value"] = False
+            speaking["ended_mono"] = agent_mod._monotonic()
+            await asyncio.sleep(.6)
+            context = types.SimpleNamespace(items=[])
+            try:
+                await hooks["on_native_turn"](second, types.SimpleNamespace(
+                    text_content=second, metrics={"started_speaking_at": started}), context)
+            except sys.modules["livekit.agents"].StopResponse:
+                pass
+            await asyncio.sleep(1.5)
+            return self.snapshot(agent, client, hooks)
+        finally:
+            await self.close(hooks)
+
+    def test_barge_in_answer_after_held_yes_lands_on_the_next_key(self):
+        async def scenario(clock):
+            return await self.backchannel_then_barge_in(
+                clock, "Yes", "My notice period is thirty days.")
+        off = self.run_virtual(scenario, OFF)
+        self.assertEqual(off["keys"], ["k1", "k2"])
+        on = self.run_virtual(scenario, ON)
+        self.assertEqual(on["boundaries"], off["boundaries"])
+        self.assertEqual(on["keys"], off["keys"])
+        # Full bundle: q1 keeps only "Yes"; the notice answer is q2's.
+        bundle = self.run_virtual(scenario, FULL_BUNDLE)
+        self.assertEqual(bundle["keys"], ["k1", "k2"])
+        rows = {row[0]: [text for who, text in row[3] if who == "candidate"]
+                for row in bundle["boundaries"]}
+        self.assertEqual(rows["k1"], ["Yes"])
+        self.assertIn("My notice period is thirty days.", " ".join(rows["k2"]))
 
 
 if __name__ == "__main__":  # pragma: no cover

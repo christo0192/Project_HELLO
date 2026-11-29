@@ -7602,7 +7602,7 @@ async def _run_native_phone_screening(
     # that next final, so "Sorry, can you come again?" repeats the question
     # the candidate actually heard instead of the next one. `entries` counts
     # turn-hook entries (the commit's release signal).
-    s06_late = {"entries": 0, "holding": None}
+    s06_late = {"entries": 0, "holding": None, "wake": asyncio.Event()}
     # M036 S07: narrow essential-answer repair (dark; requires S06). Read once
     # per call. The shared bot-initiated probe allowance (one per key, three
     # per call, essential subset two) lives in one idempotent ledger.
@@ -9721,6 +9721,8 @@ async def _run_native_phone_screening(
             return
         entries = s06_late["entries"]
         started = _monotonic()
+        wake = s06_late["wake"]
+        wake.clear()
         s06_late["holding"] = exchange
         try:
             while _monotonic() - started < PHONE_REPEAT_LATE_HOLD_MAX_SEC:
@@ -9732,7 +9734,10 @@ async def _run_native_phone_screening(
                         _monotonic() - float(ended) >= PHONE_REPEAT_LATE_FINAL_GRACE_SEC
                     ):
                         break
-                await asyncio.sleep(0.05)
+                try:  # woken at once by the next final's release
+                    await asyncio.wait_for(wake.wait(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    pass
         finally:
             if s06_late["holding"] is exchange:
                 s06_late["holding"] = None
@@ -9742,11 +9747,39 @@ async def _run_native_phone_screening(
             duration_sec=round(max(0.0, _monotonic() - started), 3),
         )
 
-    def _s06_late_repeat_claim(
+    async def _s06_late_repeat_release(held: dict[str, Any]) -> None:
+        """M036 S06 (final review 1): release a held commit and let it land.
+
+        A next final that is NOT the late repeat request must see the cursor
+        exactly where the baseline has it (the acknowledgement already
+        committed), or its words are filed under the held key. Called at the
+        top of the turn hook, before any cursor or reply-state read, so the
+        hook then runs as the baseline hook would, only later by the commit
+        round trip. Bounded by the inherited overlap commit wait.
+        """
+        started = _monotonic()
+        s06_late["entries"] += 1
+        s06_late["wake"].set()
+        settled = await _await_exchange_commit(held)
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category=(
+                "late_repeat_release_settled" if settled
+                else "late_repeat_release_unsettled"
+            ),
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+
+    def _s06_late_repeat_eligible(
         text: str, message: Any, *, prior_interrupted: bool,
-        prior_speech_first_audio: bool, identity_response: bool,
-    ) -> tuple[Any, str] | None:
+        prior_speech_first_audio: bool,
+    ) -> dict[str, Any] | None:
         """M036 S06 (fix-C): a repeat request about the HELD acknowledgement's key.
+
+        Pure decision (log only): evaluated at the top of the turn hook,
+        before any cursor read, so a final that is not claimed can first let
+        the held commit land (`_s06_late_repeat_release`). Nothing protected
+        may own the turn (an awaited name check counts as protected).
 
         Claimed only while that exchange's commit is held, when the request
         is a pure repeat / line-quality control, nothing protected owns the
@@ -9758,7 +9791,7 @@ async def _run_native_phone_screening(
         are the existing ones (a routed request stays uncounted, as baseline).
         """
         held = s06_late.get("holding")
-        if not isinstance(held, dict) or identity_response:
+        if not isinstance(held, dict):
             return None
         kind = phone.phone_repeat_presence_kind(text)
         if kind not in {"repeat", "line"}:
@@ -9801,6 +9834,12 @@ async def _run_native_phone_screening(
                 error_category="late_repeat_exhausted", turn_index=seen,
             )
             return None
+        return {"held": held, "owed": owed, "kind": kind, "debit": debit, "seen": seen}
+
+    def _s06_late_repeat_apply(claim: dict[str, Any]) -> tuple[Any, str]:
+        """M036 S06 (fix-C): bind the eligible late repeat to the held key."""
+        held, owed, kind = claim["held"], claim["owed"], claim["kind"]
+        debit, seen = claim["debit"], claim["seen"]
         decision = phone.phone_clarification_decision(
             exchange_id=held["exchange_id"], revision=held["input_revision"],
             question_key=owed.key, repeat_kind=kind, repeat_budget_available=True,
@@ -10932,6 +10971,23 @@ async def _run_native_phone_screening(
             _uncount_continuation_fragment()
             _m036_reconnect_respeak_cut_q1()
             _stop_turn("reconnect_rejoin_ack")
+        # M036 S06 (fix-C, final review 1): while a bare acknowledgement's
+        # commit is held, decide FIRST whether this final is the late repeat
+        # request that claims that key. Any other final lets the held commit
+        # land before the reads below, so the cursor, the cut-line credit and
+        # the exchange identity are the baseline's (dark).
+        s06_late_claim: dict[str, Any] | None = None
+        if repeat_presence_repair and isinstance(s06_late.get("holding"), dict):
+            s06_late_claim = _s06_late_repeat_eligible(
+                text, message,
+                prior_interrupted=bool(
+                    prior_turn_interrupted["value"]
+                    or getattr(reply_handle[0], "interrupted", False)
+                ),
+                prior_speech_first_audio=speech_first_audio.is_set(),
+            )
+            if s06_late_claim is None:
+                await _s06_late_repeat_release(s06_late["holding"])
         # Per-turn speech evidence. A second STT final can arrive while the
         # first fragment's reply is being created; retain that signal so the
         # shared per-turn snapshot can be extended without a new reply.
@@ -11098,10 +11154,9 @@ async def _run_native_phone_screening(
             # M036 S06 (fix-C): a new final releases a held acknowledgement's
             # commit; a repeat request about that key claims it first (dark).
             s06_late["entries"] += 1
-            late_repeat = _s06_late_repeat_claim(
-                text, message, prior_interrupted=prior_interrupted,
-                prior_speech_first_audio=prior_speech_first_audio,
-                identity_response=identity_response,
+            late_repeat = (
+                _s06_late_repeat_apply(s06_late_claim)
+                if s06_late_claim is not None and not identity_response else None
             )
             if late_repeat is not None:
                 late_question, late_kind = late_repeat
