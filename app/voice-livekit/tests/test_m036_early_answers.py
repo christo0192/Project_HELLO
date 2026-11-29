@@ -247,6 +247,36 @@ class TestSayBackFidelity(unittest.TestCase):
         self.assertTrue(ea.sayback_mismatch("So a 40 percent hike,", pay))
         self.assertFalse(ea.sayback_mismatch("So a 30% hike,", pay))
 
+    def _guarded(self, reply, facts, answer, step=3):
+        said = [answer, *(span for _, span in facts)]
+        guard = phone.phone_warm_facts.PhoneWarmAckGuard(
+            phone.phone_warm_facts.phone_warm_ack_support(*said, h.Q10),
+            objective=h.Q10, candidate_texts=said, last_answer=" ".join(said),
+            extra_check=phone._m036_sayback_check((ea.sayback_facts(facts), answer)),
+        )
+        out = "".join(guard.feed(reply[i:i + step]) for i in range(0, len(reply), step))
+        return out + guard.flush()
+
+    def test_s09_guard_drops_an_invented_sayback_and_keeps_the_own_value(self):
+        facts = [(ea.LOCATION, "I'm staying in Koramangala"), (ea.NOTICE, "30 days")]
+        answer = "My notice period is 30 days."
+        for step in (1, 4, 1000):
+            with self.subTest(step=step):
+                own = "Got it, 30 days, and you're staying in Koramangala. " + h.Q10
+                self.assertEqual(self._guarded(own, facts, answer, step), own)
+                invented = "Got it, and you're staying in Whitefield. " + h.Q10
+                out = self._guarded(invented, facts, answer, step)
+                self.assertNotIn("Whitefield", out)
+                self.assertIn(h.Q10, out)
+                moved = "Noted, 60 days' notice. " + h.Q10
+                self.assertNotIn("60 days", self._guarded(moved, facts, answer, step))
+
+    def test_without_a_sayback_the_guard_is_unchanged(self):
+        reply = "Got it, and you're staying in Whitefield. " + h.Q10
+        plain = phone.phone_warm_facts.PhoneWarmAckGuard(set(), objective=h.Q10)
+        out = "".join(plain.feed(reply[i:i + 3]) for i in range(0, len(reply), 3)) + plain.flush()
+        self.assertEqual(out, reply)
+
     def test_the_answer_just_given_is_allowed(self):
         pay = [ea.SayBack(ea.EXPECTED_CTC, "6 LPA")]
         self.assertFalse(ea.sayback_mismatch("Thanks, 4 LPA now and 6 LPA expected,", pay,
