@@ -4767,6 +4767,63 @@ def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     return bounded
 
 
+def _phone_item_text(item: Any) -> str | None:
+    """The plain text of one chat item (SDK ``ChatMessage`` or a dict)."""
+    if isinstance(item, dict):
+        content = item.get("content")
+    else:
+        text = getattr(item, "text_content", None)
+        if isinstance(text, str):
+            return text
+        content = getattr(item, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and all(isinstance(part, str) for part in content):
+        return "\n".join(content)
+    return None
+
+
+def _phone_item_role(item: Any) -> str:
+    role = item.get("role") if isinstance(item, dict) else getattr(item, "role", "")
+    return str(role or "").lower()
+
+
+def phone_m036_fixed_copy_after_reply(chat_ctx: Any, instruction: Any) -> Any:
+    """M036 S06 / S07 / S13: put this turn's fixed-copy instruction AFTER the
+    candidate's line it answers.
+
+    The coordinator adds a per-turn instruction inside the user-turn hook,
+    before the SDK appends the candidate's line, so the request ends
+    ``[..., instruction, candidate line]``. In the 115-call replay the model
+    then followed a "Say this, in these words" line in 24 of 29 such requests
+    (it answered the candidate's line instead: bbca7083 asked "any
+    questions?" in place of the pay repair; dd2d5b18 jumped to the notice
+    question), against 88 of 89 when the instruction came last.
+
+    ``instruction`` is the exact text the coordinator registered, and it does
+    so only from those slices' own fixed-copy branches (each under its own
+    child flag), so with the bundle or the child off this returns
+    ``chat_ctx`` itself. Only a context whose last two items are exactly
+    ``[that instruction, a user line]`` is changed; the result is a copy with
+    the two swapped (no item is added, dropped or edited, and the durable
+    history is untouched).
+    """
+    if not isinstance(instruction, str) or not instruction:
+        return chat_ctx
+    items = getattr(chat_ctx, "items", None)
+    copy_ctx = getattr(chat_ctx, "copy", None)
+    if not isinstance(items, list) or len(items) < 2 or not callable(copy_ctx):
+        return chat_ctx
+    held, line = items[-2], items[-1]
+    if _phone_item_role(line) != "user" or _phone_item_role(held) not in {"system", "developer"}:
+        return chat_ctx
+    if _phone_item_text(held) != instruction:
+        return chat_ctx
+    reordered = copy_ctx()
+    reordered.items = [*items[:-2], line, held]
+    return reordered
+
+
 def _phone_turn_ctx_bindable(turn_ctx: Any) -> bool:
     """True when ``turn_ctx`` can carry a per-turn developer instruction.
 
@@ -17648,6 +17705,19 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 return
 
             generation_ctx = bounded_phone_chat_context(chat_ctx)
+            # M036 S06/S07/S13 (lane H): this turn's fixed-copy instruction is
+            # sent after the candidate's line, never before it. Registered only
+            # by those slices' own branches; consumed by the reply it orders.
+            fixed_copy = getattr(self, "_m036_fixed_copy_last", None)
+            if fixed_copy is not None:
+                reordered = phone_m036_fixed_copy_after_reply(generation_ctx, fixed_copy)
+                if reordered is not generation_ctx:
+                    self._m036_fixed_copy_last = None
+                    generation_ctx = reordered
+                    _log.info(
+                        "unknown_event", error_type="phone_m036_instruction_order",
+                        error_category="fixed_copy_after_reply",
+                    )
             # F-B: the phone OpenAI-compat lane (DeepSeek/Sarvam etc.) rejects the
             # `developer` role with a non-retryable 400. Rewrite it to `system`
             # on the OUTGOING request context only. The native google/Gemini path
