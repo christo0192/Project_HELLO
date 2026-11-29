@@ -18567,25 +18567,38 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             first_frame_seen = False
             frame_generation = self._reply_generation
             # M036 S10 (lane G): an over-long silent run inside a v4 reply is
-            # not played (see `phone_tts.SilenceRunTrimmer`). Off: None.
+            # not played once speech follows it; a run no speech follows is
+            # released at the reply's end, unchanged (see
+            # `phone_tts.SilenceRunTrimmer`). Off: None, every frame as is.
             trimmer = None
             if phone_bulbul_v4_enabled():
                 from phone_tts import SilenceRunTrimmer
                 trimmer = SilenceRunTrimmer()
 
-            def _m036_trim(frame: Any) -> bool:
-                """True when ``frame`` is dropped as over-long silence."""
+            def _m036_admit(frame: Any) -> list[Any]:
+                """The frames to send now for ``frame`` (itself when off)."""
                 if trimmer is None:
-                    return False
+                    return [frame]
                 runs = trimmer.runs_trimmed
-                if trimmer.keep(frame):
-                    return False
+                out = trimmer.admit(frame)
                 if trimmer.runs_trimmed != runs:
                     _log.warn(
                         "unknown_event", error_type="phone_tts_silence",
                         error_category="silence_run_trimmed",
                     )
-                return True
+                return out
+
+            def _m036_release() -> list[Any]:
+                """End of the reply: a held run no speech followed (S10 on)."""
+                if trimmer is None:
+                    return []
+                held = trimmer.release()
+                if held:
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="silence_run_released",
+                    )
+                return held
 
             def _generation_current() -> bool:
                 return (
@@ -18632,11 +18645,14 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if inspect.isawaitable(result):
                     result = await result
                 async for frame in result:
-                    if _m036_trim(frame):
-                        continue
+                    for out in _m036_admit(frame):
+                        if not await _note_first_frame():
+                            return
+                        yield out
+                for out in _m036_release():
                     if not await _note_first_frame():
                         return
-                    yield frame
+                    yield out
                 return
 
             async def _one_text(payload: str) -> Any:
@@ -18657,11 +18673,18 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if inspect.isawaitable(result):
                     result = await result
                 async for frame in result:
-                    if _m036_trim(frame):
-                        continue
+                    for out in _m036_admit(frame):
+                        if not await _note_first_frame():
+                            return
+                        yield out
+
+            async def _release_held() -> Any:
+                # M036 S10 (lane G): the reply's end. A held silent run no
+                # speech followed plays unchanged (S10 off: nothing held).
+                for out in _m036_release():
                     if not await _note_first_frame():
                         return
-                    yield frame
+                    yield out
 
             # FIRST-FRAGMENT-ONLY early flush. Read the source until the first
             # clause boundary (or `min_chars`) THAT ALSO CARRIES A LETTER; that
@@ -18772,6 +18795,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # it carries a letter (else nothing speakable).
                 if any(c.isalpha() for c in first):
                     async for frame in _drive(_one_text(first)):
+                        yield frame
+                    async for frame in _release_held():
                         yield frame
                 return
 
@@ -18964,6 +18989,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
 
                     async for frame in _drive(_rest()):
                         yield frame
+                async for frame in _release_held():
+                    yield frame
             finally:
                 _abandon_pending_chunk_task()
 

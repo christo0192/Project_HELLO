@@ -136,8 +136,15 @@ def build_phone_tts(provider: Any, *, enabled: bool, model: str, speaker: str,
 # "speaking" (no turn can start, barge-in needs words), until the S02 playout
 # bound cuts the line. Natural pauses between v4 sentences are well under a
 # second. ``SilenceRunTrimmer`` keeps every voiced frame and the first
-# ``V4_SILENCE_KEEP_SEC`` of any silent run; the rest of the run is dropped, so
-# whatever speech follows plays at once. Per reply, no timers, no retries.
+# ``V4_SILENCE_KEEP_SEC`` of any silent run. The rest of the run is HELD, not
+# dropped: it is discarded only when a voiced frame follows it (proof the words
+# go on), so that speech plays at once. A run no voiced frame follows before the
+# reply ends is released unchanged (``release``): the line then stalls exactly
+# as it did before this trimmer, and the S02 playout bound reports it as not
+# delivered (a gate line fails the gate, a reply line is cut). The trimmer can
+# therefore never make a line whose words were never spoken look complete
+# (review lane G, finding 3: a Legal line must never count as delivered on
+# silence). Per reply, no timers, no retries.
 V4_SILENCE_PEAK = 64
 V4_SILENCE_KEEP_SEC = 1.0
 
@@ -168,28 +175,39 @@ def _frame_seconds(frame: Any) -> float:
 
 
 class SilenceRunTrimmer:
-    """Drops the tail of any silent run longer than ``keep_sec`` in one reply."""
+    """Discards the over-long part of a silent run once speech follows it."""
 
     def __init__(self, *, keep_sec: float = V4_SILENCE_KEEP_SEC,
                  peak: int = V4_SILENCE_PEAK) -> None:
         self.keep_sec = float(keep_sec)
         self.peak = int(peak)
         self.run = 0.0
+        self.held: list[Any] = []
         self.trimmed = 0.0
         self.runs_trimmed = 0
+        self.runs_released = 0
 
-    def keep(self, frame: Any) -> bool:
-        """True: send the frame. False: it is the over-long part of a silence."""
+    def admit(self, frame: Any) -> list[Any]:
+        """The frames to send now, in order (empty while a run is held)."""
         peak = _frame_peak(frame)
         if peak is None or peak > self.peak:
+            if self.held:
+                # Speech follows the held run: the words go on, so the long
+                # silence before them is not played.
+                self.trimmed += sum(_frame_seconds(held) for held in self.held)
+                self.runs_trimmed += 1
+                self.held = []
             self.run = 0.0
-            return True
-        seconds = _frame_seconds(frame)
-        limit = self.keep_sec + 1e-6  # float sums of 20 ms frames
-        if self.run <= limit < self.run + seconds:
-            self.runs_trimmed += 1
-        self.run += seconds
-        if self.run <= limit:
-            return True
-        self.trimmed += seconds
-        return False
+            return [frame]
+        self.run += _frame_seconds(frame)
+        if self.run <= self.keep_sec + 1e-6:  # float sums of 20 ms frames
+            return [frame]
+        self.held.append(frame)
+        return []
+
+    def release(self) -> list[Any]:
+        """End of the reply: a held run no speech followed, unchanged."""
+        held, self.held = self.held, []
+        if held:
+            self.runs_released += 1
+        return held
