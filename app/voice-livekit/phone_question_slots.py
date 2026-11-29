@@ -796,3 +796,330 @@ def followup_ask(
     except (KeyError, IndexError):
         return None
     return FOLLOWUP_LEAD + " " + ask, ask
+
+
+# ── M036 S13 model-worded follow-ups (PHONE_FOLLOWUP_WORDING=model) ─────
+#
+# The code tells the model WHICH part is missing (a neutral third-person
+# description, never a question sentence, never the candidate's words or a
+# number) and which parts the answer already covered; the model words the
+# follow-up. After the line exists, a deterministic check reads the bot's
+# actual line and says whether it asked the missing part. Nothing here
+# authors, substitutes or appends question text. `FOLLOWUP_WORDING`,
+# `FOLLOWUP_LEAD`, `followup_ask` and `ASKED_ANCHORS` above are unchanged
+# (the fixed rollback value and S23 still use them).
+
+#: slot key -> the neutral description of that part. One table, shared by name
+#: with S23 (its rows q7.stance, q9.area and q9.relocation are S23's design
+#: strings). `{place}` / `{city}` come only from the plan question.
+PART_LABEL: dict[str, str] = {
+    "q2.actual_result": "how their actual results compared with the targets they were expected to reach",
+    "q2.target_basis": "the targets they were expected to reach",
+    "q3.talk_time": "about how much talk time they averaged per day",
+    "q3.call_count": "roughly how many calls they handled per day",
+    "q4.prior_day_shift": "whether they have worked day shifts before",
+    "q4.office_ok": "whether they would be comfortable working day shifts from the {place} office",
+    "q5.durations": "roughly how long they stayed at each company",
+    "q5.reasons": "what led them to move from one company to the next",
+    "q7.amount": "the expected annual CTC they have in mind for this role",
+    "q7.stance": "how open they are to negotiating that expected CTC",
+    "q8.notice": "their current notice period",
+    "q8.availability": "when they could join",
+    "q9.city": "where they currently live",
+    "q9.area": "which part of {city} they live in",
+    "q9.relocation": "whether they are willing to relocate to {city}",
+    "q10.products": "which courses or products they handled in that role",
+    "q10.tech": "whether they have any experience selling tech courses",
+}
+
+DELIVERED = "delivered"
+#: Structural drift: the line did not ask (only) the missing part.
+DRIFT_REASONS = ("no_question", "two_questions", "other_part", "next_topic", "guessed_figure")
+#: The line may have asked the part, but the check could not confirm it.
+UNCONFIRMED = "unconfirmed"
+
+#: Bounded gap (never `.*`): the check stays linear on any input.
+_G = r"[^?.!]{0,60}"
+_PAY = r"(?:ctc|salary|package|pay|compensation|figure|number|amount|range|ballpark|lpa|lakhs?)"
+_TARGET = r"(?:targets?|quotas?|goals?|numbers?)"
+
+
+@dataclass(frozen=True)
+class PartCheck:
+    #: Permissive: did a question sentence ask this (missing) part?
+    asked: "re.Pattern[str] | None"
+    #: Strict, ask-shaped: did a question sentence ask this (OTHER) part again?
+    reasked: "re.Pattern[str] | None"
+
+
+def _rx(pattern: str) -> "re.Pattern[str]":
+    return re.compile(pattern, re.I)
+
+
+FOLLOWUP_CHECKS: dict[str, PartCheck] = {
+    "q2.actual_result": PartCheck(_rx(
+        r"\b(?:able|manage[ds]?)\s+to\s+(?:hit|meet|reach|achieve|beat|cross|exceed|make)\b"
+        r"|\b(?:hit|meet|reach|beat|exceed|achieve|cross|make)\s+(?:it|them|that|those|your|the)\b"
+        r"|\bresults?\b|\bperform\w*|\bachiev\w*|\bcompar\w*|\bstack(?:ed)?\s+up\b|\bon\s+target\b"
+        r"|\b(?:hit|hitting|meet|met|meeting|reach\w*|beat|beating|exceed\w*|cross\w*|miss\w*|make|made|fall|fell|short)\b"
+        + _G + r"\b" + _TARGET + r"\b"
+        r"|\bagainst\s+(?:the|that|those|your|these|it)\b"
+        r"|\bhow\s+(?:did\s+you\s+(?:do|fare|go)|close\s+did\s+you\s+get|did\s+it\s+go|did\s+that\s+go)\b"
+        r"|\bactually\s+(?:hit|reach|do|did|get|got|make|made|close|closed|achiev\w*|deliver\w*)\b"),
+        None),
+    "q2.target_basis": PartCheck(None, _rx(
+        r"\bwhat\s+(?:was|were|are|is)\s+(?:your|the)\s+(?:monthly\s+|quarterly\s+|annual\s+|sales\s+)?"
+        + _TARGET + r"\b|\bhow\s+(?:much|many|big|high)\s+(?:was|were)\s+(?:your|the)\s+" + _TARGET + r"\b")),
+    "q3.talk_time": PartCheck(_rx(
+        r"\btalk[\s-]*time\b"
+        r"|\bhow\s+(?:much\s+time|many\s+(?:hours|minutes))\b"
+        r"|\bhow\s+long\b" + _G + r"\b(?:phone|calls?|talking|speaking|per\s+day|a\s+day|each\s+day|daily)\b"
+        r"|\b(?:hours?|minutes?)\b" + _G + r"\b(?:on\s+(?:the\s+)?(?:phone|calls?)|talking|speaking)\b"
+        r"|\b(?:talking|speaking|call)\s+(?:time|duration|hours)\b"),
+        _rx(r"\b(?:how\s+much|what\s+(?:was|is)\s+your)\s+(?:daily\s+|average\s+)?talk[\s-]*time\b"
+            r"|\bhow\s+(?:long|many\s+hours|many\s+minutes)\s+(?:did|do|were|would)\s+you\s+"
+            r"(?:spend|talk|speak|be\s+on|stay\s+on)\b")),
+    "q3.call_count": PartCheck(_rx(
+        r"\bhow\s+many\s+(?:calls|dials|connects|conversations)\b|\bkitne\s+calls?\b"
+        r"|\bhow\s+many\s+(?:people|leads|prospects|customers|parents|students)\b" + _G
+        + r"\b(?:speak|talk|call|calls|reach|dial|day|daily)\w*\b"
+        r"|\b(?:number|count|volume)\s+of\s+(?:calls|dials|connects|conversations)\b|\bcall\s+(?:count|volume)\b"
+        r"|\bcalls?\s+(?:a|per|each|in\s+a)\s+day\b|\bdaily\s+calls?\b"),
+        _rx(r"\bhow\s+many\s+(?:calls|dials|connects|conversations)\b|\b(?:number|count|volume)\s+of\s+(?:calls|dials)\b"
+            r"|\bwhat\s+(?:was|is)\s+your\s+(?:daily\s+)?call\s+(?:count|volume)\b")),
+    "q4.prior_day_shift": PartCheck(_rx(
+        r"\bday[\s-]*(?:shifts?|time\s+shifts?|timings?)\b" + _G
+        + r"\b(?:before|earlier|previously|in\s+the\s+past|past|experience|worked|done|handled|prior|last)\b"
+        r"|\b(?:worked|work|done|handled|experience\s+(?:with|in|of|working))\b" + _G + r"\bday[\s-]*(?:shifts?|time|timings?)\b"
+        r"|\b(?:was|were)\s+(?:your|that|the)\s+(?:last|previous|earlier|past)\s+(?:job|role|work)\s+(?:a\s+)?day[\s-]*(?:shift|time|timings?)\b"
+        r"|\b(?:general|morning|daytime)\s+shifts?\b" + _G + r"\b(?:before|worked|done)\b"),
+        _rx(r"\b(?:have|had)\s+you\s+(?:ever\s+)?(?:worked|done|handled|been\s+on)\b" + _G + r"\bshifts?\b"
+            r"|\bshifts?\s+(?:before|earlier|previously)\b|\bworked\s+(?:day\s+)?shifts?\b")),
+    "q4.office_ok": PartCheck(_rx(
+        r"\b(?:comfortable|okay|ok|fine|willing|able|open|happy|work\s+for\s+you|manage|suit\w*|doable|work\s+out)\b"
+        + _G + r"\b(?:office|location|commut\w*|on[\s-]?site|in\s+person)\b"
+        r"|\b(?:office|location|commut\w*|on[\s-]?site)\b" + _G
+        + r"\b(?:comfortable|okay|fine|work\s+for\s+you|suit\w*|manage|doable|willing|able)\b"
+        r"|\bwork(?:ing)?\s+from\s+(?:the|our)\b" + _G + r"\boffice\b"),
+        _rx(r"\b(?:comfortable|okay|ok|fine|willing|able|open|happy)\b" + _G + r"\b(?:office|commut\w*|on[\s-]?site)\b"
+            r"|\bwork(?:ing)?\s+from\s+(?:the|our)\b" + _G + r"\boffice\b")),
+    "q5.durations": PartCheck(_rx(
+        r"\bhow\s+long\b" + _G + r"\b(?:each|there|stay\w*|were\s+you\s+(?:at|with|in)|company|companies|place|role|job|org\w*)\b"
+        r"|\b(?:duration|tenure)s?\b"
+        r"|\bhow\s+many\s+(?:years|months)\b" + _G + r"\b(?:each|there|at|with|in|company|companies|place|role)\b"
+        r"|\bstay(?:ed)?\b" + _G + r"\b(?:each|there|with|at|in)\b"
+        r"|\btime\s+(?:at|with|in)\s+(?:each|those|these|the)\b"),
+        _rx(r"\bhow\s+long\s+(?:did|were|had|have)\s+you\s+(?:stay|stayed|work|worked|been\s+(?:at|with)|at|with|in)\b"
+            r"|\b(?:duration|tenure)s?\b|\bhow\s+many\s+(?:years|months)\s+(?:did|were)\s+you\b")),
+    "q5.reasons": PartCheck(_rx(
+        r"\bwhy\b" + _G + r"\b(?:leave|left|leaving|move|moved|moving|switch\w*|change\w*|quit|go|went|exit\w*)\b"
+        r"|\bwhat\s+(?:led|made|prompted|caused|drove|pushed|triggered|motivated)\b"
+        r"|\breasons?\s+(?:for|behind|you)\b|\bwhat\s+(?:was|were)\s+(?:the\s+)?(?:reasons?|behind)\b"
+        r"|\bmade\s+you\s+(?:move|leave|switch|change|decide)\b"
+        r"|\bwhat\s+(?:got|had)\s+you\s+(?:to\s+)?(?:move|moving|leave|leaving|switch\w*)\b"),
+        _rx(r"\bwhy\s+(?:did|do|were|had)\s+you\s+(?:leave|move|switch|change|quit)\b"
+            r"|\bwhat\s+(?:led|made|prompted|caused|drove|pushed)\s+you\b|\breasons?\s+(?:for|behind)\b")),
+    "q7.amount": PartCheck(_rx(
+        r"\b(?:expected|expecting|expectations?)\b" + _G + r"\b" + _PAY + r"\b"
+        r"|\b" + _PAY + r"\b" + _G + r"\b(?:expect\w*|in\s+mind|looking\s+(?:for|at)|hoping|aiming|thinking)\b"
+        r"|\bhow\s+much\b" + _G + r"\b(?:ctc|salary|package|pay|compensation|expect\w*|in\s+mind|looking\s+for)\b"
+        r"|\bwhat\s+(?:kind\s+of\s+|sort\s+of\s+)?(?:figure|number|amount|range|package|ctc|salary|compensation)\b"
+        r"|\bwhat\s+(?:are|would)\s+you\s+(?:be\s+)?expecting\b(?!" + _G + r"\b(?:from|day)\b)"),
+        _rx(r"\bwhat\s+(?:is|was|would\s+be)\s+your\s+expected\b"
+            r"|\bhow\s+much\s+(?:are|would|do|did)\s+you\s+(?:expect|want|need|looking|have\s+in\s+mind)"
+            r"|\bwhat\s+(?:figure|number|amount|ctc|salary|package)\s+(?:are|do|would|did)\s+you\b"
+            r"|\bwhat\s+are\s+you\s+expecting\b|\bwhat\s+(?:ctc|salary|package)\s+(?:are\s+you\s+)?expect\w*")),
+    "q7.stance": PartCheck(_rx(
+        r"\bnegotia\w*|\bflexib\w*|\bhow\s+open\b"
+        r"|\bopen\s+to\s+(?:discuss\w*|negotia\w*|adjust\w*|some|a\s+bit|movement|flexib\w*|talk\w*|a\s+conversation)"
+        r"|\bwiggle\s+room\b|\bleeway\b|\broom\s+(?:to|for)\s+(?:negotia\w*|move|adjust\w*|discussion|movement)\b"
+        r"|\bset\s+in\s+stone\b|\bnon[\s-]?negotiable\b|\bfirm\s+on\b|\b(?:is|that)\s+(?:that\s+)?(?:figure|number|amount)\s+final\b"
+        r"|\bfinal\s+for\s+you\b|\b(?:come\s+down|budge|bend|lower\s+it|adjust\s+(?:it|that|the))\b"),
+        _rx(r"\bnegotia\w*|\bflexib\w*|\bhow\s+open\s+(?:are|would)\s+you\b|\bwiggle\s+room\b|\bset\s+in\s+stone\b")),
+    "q8.notice": PartCheck(_rx(
+        r"\bnotice\b|\b(?:serve|serving)\b|\b(?:release|relieve)\w*\b|\blet\s+you\s+go\b"),
+        _rx(r"\bnotice\s+period\b|\bhow\s+long\s+(?:is|would\s+be)\s+your\s+notice\b")),
+    "q8.availability": PartCheck(None, _rx(
+        r"\bhow\s+(?:soon|quickly|early)\b(?!" + _G + r"\b(?:release|relieve|notice|serve))"
+        r"|\bwhen\s+(?:could|can|would|will)\s+you\s+(?:join|start)\b"
+        r"|\b(?:start|join)\s+by\b|\bjoin\s+immediately\b|\bavailab\w*\s+to\s+(?:join|start)\b")),
+    "q9.city": PartCheck(None, _rx(
+        r"^(?:and\s+|so\s+)?(?:are|do)\s+you\s+(?:currently\s+|still\s+)?(?:live|living|based|staying|stay|reside|residing)"
+        r"\s+in\s+[a-z]+\s*\?$")),
+    "q9.area": PartCheck(_rx(
+        r"\bwhich\s+(?:part|area|side|locality|neighbou?rhood|zone)\b|\bwhere\s+(?:in|exactly|abouts|do\s+you\s+(?:stay|live))\b"
+        r"|\b(?:part|area|locality|neighbou?rhood|side|zone)\s+of\b|\bwhat\s+(?:area|part|locality|neighbou?rhood)\b"),
+        _rx(r"\bwhich\s+(?:part|area|locality|neighbou?rhood)\b|\bwhat\s+(?:area|part|locality)\b|\bwhere\s+(?:in|exactly)\b")),
+    "q9.relocation": PartCheck(_rx(
+        r"\brelocat\w*|\b(?:move|moving|shift|shifting)\s+(?:to|over\s+to|base\s+to|cities|here)\b|\bcome\s+(?:over\s+)?to\b"
+        r"|\bbe\s+based\s+(?:in|out\s+of)\b|\b(?:open\s+to|consider)\s+(?:mov|shift|relocat)\w*"
+        r"|\bbe\s+an?\s+option\b"),
+        _rx(r"\brelocat\w*|\b(?:move|moving|shift|shifting)\s+to\b")),
+    "q10.products": PartCheck(_rx(
+        r"\bwhich\s+(?:courses?|programs?|programmes?|products?|kinds?|types?|sorts?|ones)\b"
+        r"|\bwhat\s+(?:courses?|programs?|programmes?|products?|kinds?|types?|sorts?)\b"
+        r"|\bwhat\s+(?:were|did|was)\s+you\s+(?:mostly\s+|mainly\s+|usually\s+|primarily\s+)?"
+        r"(?:sell|selling|sold|pitch|pitching|handle|handling|offer|offering)\b"
+        r"|\bwhat\s+was\s+(?:the|your)\s+(?:main|primary|key)\s+(?:course|product|program)\b"
+        r"|\b(?:courses?|programs?|programmes?|products?)\b" + _G
+        + r"\b(?:handle|handled|handling|sell|sold|selling|work(?:ed)?\s+(?:on|with)|pitch\w*|offer\w*|deal\w*)\b"),
+        _rx(r"\b(?:which|what)\s+(?:other\s+)?(?:courses|programs?|products?)(?:\s+or\s+(?:courses|programs?|products?))?"
+            r"\s+(?:did|do|have)\s+you\s+(?:handle|sell|sold|work)\w*\b(?![^?.!]{0,25}\btech)")),
+    "q10.tech": PartCheck(_rx(
+        r"\btech(?:nology)?\b|\btech[\s-]+(?:courses?|programs?|products?|side)\b|\btechnical\s+(?:courses?|programs?)\b"
+        r"|\b(?:coding|programming|software|data\s+science|data\s+analytics|full[\s-]?stack)\b"
+        r"|\b(?:ai|it)\s+(?:courses?|programs?|products?)\b"),
+        _rx(r"\b(?:do|did|have)\s+you\b" + _G + r"\b(?:sell|sold|selling|experience)\b" + _G + r"\btech(?:nology)?\b"
+            r"|\bany\s+(?:experience\s+)?(?:with\s+|in\s+)?(?:selling\s+)?tech(?:nology)?\b")),
+}
+
+#: A rhetorical tag ends an acknowledgement; it is never the ask.
+_TAG_RE = re.compile(
+    r",\s*(?:right|isn't\s+it|is\s+it|no|na|yeah|correct|ok|okay)\s*\?$"
+    r"|^\W*(?:makes\s+sense|right|okay|ok|correct|isn't\s+it)\W*\?$", re.I)
+#: A second interrogative joined into the same question sentence ("..., and
+#: is the commute okay?"), counted only after an earlier interrogative (a
+#: wh-word, or an auxiliary opening the sentence), so "Okay, and how much...?"
+#: stays one question.
+_SECOND_ASK_RE = re.compile(
+    r",?\s+(?:and|or|also|plus)\s+(?:what|how|which|where|when|why|do|did|does|are|were|would|could|"
+    r"have|has|is|was|will|can)\b", re.I)
+_FIRST_ASK_RE = re.compile(
+    r"\b(?:what|how|which|where|when|why|whom?)\b"
+    r"|^(?:(?:and|so|okay|ok|right|also)\W+)*(?:do|did|does|are|were|would|could|have|has|is|was|will|can)\b", re.I)
+#: Figures a follow-up must never guess (digits, cardinals from two up, lakh, crore).
+_FIGURE_RE = re.compile(
+    r"\d+(?:\.\d+)?|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|"
+    r"forty|fifty|sixty|seventy|eighty|ninety|hundred|lakhs?|crores?)\b", re.I)
+#: The check reads at most this many characters of a line, and of each
+#: question sentence in it (latency bound).
+_DELIVERY_MAX_CHARS = 400
+_ASK_MAX_CHARS = 200
+
+
+def _spec_placeholders(resolved: tuple[QuestionSpec, "re.Match[str]"]) -> dict[str, str]:
+    _, signature = resolved
+    return {
+        name: " ".join(str(value).split())
+        for name, value in signature.groupdict().items() if value
+    }
+
+
+def _slot_keys(resolved: tuple[QuestionSpec, "re.Match[str]"]) -> list[str]:
+    spec, _ = resolved
+    shape = spec.spec_id.split(".")[0]
+    return [shape + "." + slot.slot_id for slot in spec.slots]
+
+
+def part_label(resolved: tuple[QuestionSpec, "re.Match[str]"] | None, slot_key: Any) -> str | None:
+    """The neutral description of ``slot_key`` (placeholders filled from the
+    plan question only); None for an unknown key or a missing group."""
+    if resolved is None or not isinstance(slot_key, str):
+        return None
+    template = PART_LABEL.get(slot_key)
+    if template is None or slot_key not in _slot_keys(resolved):
+        return None
+    try:
+        return template.format(**_spec_placeholders(resolved))
+    except (KeyError, IndexError):
+        return None
+
+
+def followup_facts(
+    resolved: tuple[QuestionSpec, "re.Match[str]"] | None, slot_key: Any, fragments: Any,
+) -> tuple[str, tuple[str, ...]] | None:
+    """(missing description, descriptions of the OTHER parts this answer
+    already covered), or None. "Covered" is read over the same fragments the
+    selector used; declined, uncertain and not-applicable parts are left out."""
+    missing = part_label(resolved, slot_key)
+    if missing is None:
+        return None
+    results = evaluate_slots(resolved, fragments)
+    shape = resolved[0].spec_id.split(".")[0]
+    covered: list[str] = []
+    for slot in resolved[0].slots:
+        key = shape + "." + slot.slot_id
+        if key == slot_key or results.get(slot.slot_id, SlotResult(UNCERTAIN)).status != ANSWERED:
+            continue
+        label = part_label(resolved, key)
+        if label is not None:
+            covered.append(label)
+    return missing, tuple(covered)
+
+
+def _line_sentences(line: Any) -> list[str]:
+    raw = line[-(_DELIVERY_MAX_CHARS * 2):] if isinstance(line, str) else line
+    clean = _normalise(raw)[-_DELIVERY_MAX_CHARS:]
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", clean) if part.strip()]
+
+
+def _ask_sentences(line: Any) -> list[str]:
+    sentences = _line_sentences(line)
+    asks = [part for part in sentences if part.endswith("?") and not _TAG_RE.search(part)]
+    return [part[-_ASK_MAX_CHARS:] for part in (asks or sentences[-1:])]
+
+
+def _second_ask(part: str) -> bool:
+    for match in _SECOND_ASK_RE.finditer(part):
+        if _FIRST_ASK_RE.search(part[:match.start()]):
+            return True
+    return False
+
+
+def followup_question_text(line: Any) -> str | None:
+    """The question sentence(s) of a bot line, original case (the model's own
+    words, for a replay), or None when the line has no question sentence."""
+    asks = [part for part in _line_sentences(line) if part.endswith("?") and not _TAG_RE.search(part)]
+    return " ".join(asks) if asks else None
+
+
+def followup_delivery(
+    resolved: tuple[QuestionSpec, "re.Match[str]"] | None, slot_key: Any, line: Any, *,
+    question_acts: int, candidate_fragments: Any = (), next_anchors: Any = (),
+) -> str:
+    """Did the bot's actual line ask the missing part, and only that part?
+
+    ``DELIVERED``, one of ``DRIFT_REASONS``, or ``UNCONFIRMED`` (the missing
+    part's pattern did not match). Pure and bounded: reads only the question
+    sentences of the last 400 characters. ``question_acts`` is the production
+    question-act count of the line; ``next_anchors`` are the next plan
+    question's delivery anchors (asking that topic instead is drift).
+    """
+    check = FOLLOWUP_CHECKS.get(slot_key) if isinstance(slot_key, str) else None
+    if resolved is None or check is None or check.asked is None:
+        return UNCONFIRMED
+    asks = [part.casefold() for part in _ask_sentences(line)]
+    if not asks or (question_acts <= 0 and not any(part.endswith("?") for part in asks)):
+        return "no_question"
+    if question_acts > 1:
+        return "two_questions"
+    own = [part for part in asks if check.asked.search(part)]
+    for key in _slot_keys(resolved):
+        other = FOLLOWUP_CHECKS.get(key)
+        if key == slot_key or other is None or other.reasked is None:
+            continue
+        for part in asks:
+            if other.reasked.search(part):
+                # Asking another part again: alone it is the wrong part; in
+                # the same sentence as the missing part it is two questions.
+                return "two_questions" if part in own else "other_part"
+    if not own:
+        anchors = [a for a in (next_anchors or ()) if isinstance(a, str) and a]
+        if any(anchor in part for part in asks for anchor in anchors):
+            return "next_topic"
+        return UNCONFIRMED
+    if any(_second_ask(part) for part in own):
+        return "two_questions"
+    said = {m.group(0).casefold() for f in (candidate_fragments or ()) for m in _FIGURE_RE.finditer(_normalise(f))}
+    if any(m.group(0).casefold() not in said for part in own for m in _FIGURE_RE.finditer(part)):
+        return "guessed_figure"
+    return DELIVERED
+
+
+def followup_restates_figure(line: Any, candidate_fragments: Any = ()) -> bool:
+    """Soft defect (log only): the question text repeats a figure the
+    candidate said."""
+    said = {m.group(0).casefold() for f in (candidate_fragments or ()) for m in _FIGURE_RE.finditer(_normalise(f))}
+    return any(
+        m.group(0).casefold() in said for part in _ask_sentences(line) for m in _FIGURE_RE.finditer(part)
+    )

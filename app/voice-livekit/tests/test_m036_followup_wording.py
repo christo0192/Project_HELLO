@@ -76,3 +76,265 @@ class TestRollbackValue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── pure: descriptions, facts and the delivery check ───────────────────
+
+import hashlib  # noqa: E402
+import time  # noqa: E402
+
+import phone_question_slots as slots  # noqa: E402
+from tests import test_m036_general_followups as s13  # noqa: E402
+
+#: Askable slot -> the plan question shape it belongs to.
+SHAPE = {key: "q" + key.split(".")[0][1:] for key in slots.FOLLOWUP_WORDING}
+CANDIDATE = ["I did around 120 calls a day.", "Expected is 8 lakhs.", "Two years and three years."]
+
+#: (slot, bot line, hand label). Hand labels say what the line DOES; the
+#: check must agree. Written from the design bank, the challenge review's
+#: lines (M6) and real-shaped paraphrases.
+BANK = [
+    ("q2.actual_result", "Got it, so the target was twelve enrolments a month. How did you actually do against that?", "delivered"),
+    ("q2.actual_result", "Thanks. And were you usually able to hit those targets?", "delivered"),
+    ("q2.actual_result", "Understood. How did your results compare?", "delivered"),
+    ("q2.actual_result", "And did you usually make your numbers?", "delivered"),
+    ("q2.actual_result", "Were you mostly on target or below it?", "delivered"),
+    ("q2.actual_result", "That's a clear target. Were you able to meet it most months?", "delivered"),
+    ("q2.actual_result", "Okay. What was your monthly target exactly?", "other_part"),
+    ("q2.actual_result", "Thanks for sharing. Let's move on.", "no_question"),
+    ("q3.talk_time", "That's a lot of calls! And how much talk time did that add up to each day?", "delivered"),
+    ("q3.talk_time", "Okay, and roughly how many hours a day were you actually on the phone?", "delivered"),
+    ("q3.talk_time", "Got it. How long were you on calls each day, roughly?", "delivered"),
+    ("q3.talk_time", "Got it. And how many calls was that per day?", "other_part"),
+    ("q3.talk_time", "Right. And how much talk time did you get, and how many calls did you make?", "two_questions"),
+    ("q3.talk_time", "So about four hours of talk time then?", "guessed_figure"),
+    ("q3.talk_time", "How long have you been doing inside sales?", "unconfirmed"),
+    ("q3.talk_time", "Nice, 120 calls a day, right? And how much talk time did you average?", "delivered"),
+    ("q3.call_count", "Three hours on the phone, okay. And roughly how many calls did you handle in a day?", "delivered"),
+    ("q3.call_count", "Okay. What was your daily call volume like?", "delivered"),
+    ("q3.call_count", "Okay. And how many people would you speak to per day?", "delivered"),
+    ("q3.call_count", "Kitne calls daily hote the?", "delivered"),
+    ("q3.call_count", "Okay. How much talk time was that again?", "other_part"),
+    ("q3.call_count", "How many customers did you convert each month?", "unconfirmed"),
+    ("q4.prior_day_shift", "Good to know the office works for you. Have you done day shifts before?", "delivered"),
+    ("q4.prior_day_shift", "Okay. And in your past roles, did you work day timings?", "delivered"),
+    ("q4.prior_day_shift", "Was your last job a day shift?", "delivered"),
+    ("q4.prior_day_shift", "Have you worked day shifts earlier in your career?", "delivered"),
+    ("q4.prior_day_shift", "Okay. Would you be comfortable working from the Koramangala office?", "other_part"),
+    ("q4.prior_day_shift", "Have you worked day shifts, and is the office okay?", "two_questions"),
+    ("q4.office_ok", "Thanks. And would you be comfortable working from our Koramangala office?", "delivered"),
+    ("q4.office_ok", "Got it. Would the commute to the Koramangala office work for you?", "delivered"),
+    ("q4.office_ok", "Okay. And have you worked day shifts before?", "other_part"),
+    ("q4.office_ok", "Were you able to manage day shifts from the start?", "unconfirmed"),
+    ("q5.durations", "That makes sense. And roughly how long were you at each place?", "delivered"),
+    ("q5.durations", "Understood. How many years did you spend with each company?", "delivered"),
+    ("q5.durations", "Got it. Why did you leave the last one?", "other_part"),
+    ("q5.durations", "How long have you been in sales overall?", "unconfirmed"),
+    ("q5.durations", "What did you learn in those years at Byju's?", "unconfirmed"),
+    ("q5.durations", "How long were you at each, and what did you sell there?", "two_questions"),
+    ("q5.reasons", "Okay, two years and then three. What made you move on each time?", "delivered"),
+    ("q5.reasons", "Thanks. And what led you to switch?", "delivered"),
+    ("q5.reasons", "Thanks. And how long were you at the first company?", "other_part"),
+    ("q5.reasons", "Why do you want to join us?", "unconfirmed"),
+    ("q5.reasons", "Right. And what was the reason behind each move?", "delivered"),
+    ("q7.amount", "Good to know you're flexible. And what figure do you have in mind for this role?", "delivered"),
+    ("q7.amount", "Okay. What are you expecting for this role?", "delivered"),
+    ("q7.amount", "Okay. And how flexible is that?", "other_part"),
+    ("q7.amount", "How much notice do you need to give?", "next_topic"),
+    ("q7.amount", "What do you expect from this role day to day?", "unconfirmed"),
+    ("q7.amount", "Okay, you're open to negotiating. Roughly what CTC are you looking for?", "delivered"),
+    ("q7.stance", "Thanks. And is there some room to negotiate on that?", "delivered"),
+    ("q7.stance", "Okay. How flexible would you be on that number?", "delivered"),
+    ("q7.stance", "Okay. Would you be open to discussing it if an offer comes?", "delivered"),
+    ("q7.stance", "Is that figure final for you?", "delivered"),
+    ("q7.stance", "Okay. What is your expected CTC, and is it negotiable?", "two_questions"),
+    ("q7.stance", "Is that your fixed CTC or does it include variable?", "unconfirmed"),
+    ("q7.stance", "What would it take for you to move from your current company?", "unconfirmed"),
+    ("q8.notice", "Good that you can start by then. What's your notice period at the moment?", "delivered"),
+    ("q8.notice", "Okay. How long would your current company need you to serve?", "delivered"),
+    ("q8.notice", "How soon would your current company release you?", "delivered"),
+    ("q8.notice", "Okay. How soon could you join?", "other_part"),
+    ("q8.notice", "What's your notice period, and could you start sooner if needed?", "two_questions"),
+    ("q8.notice", "Okay, and what's the notice period at your current company?", "delivered"),
+    ("q9.area", "Nice. Which part of Bangalore are you in?", "delivered"),
+    ("q9.area", "Got it. Where in Bangalore do you stay?", "delivered"),
+    ("q9.area", "Okay. Which area do you live in?", "delivered"),
+    ("q9.area", "Okay. Would you be willing to relocate?", "other_part"),
+    ("q9.area", "Okay. Are you living in Bangalore?", "other_part"),
+    ("q9.area", "Which part of Bangalore are you in, and is the commute to Koramangala okay?", "two_questions"),
+    ("q9.relocation", "Thanks. Would you be open to relocating to Bangalore?", "delivered"),
+    ("q9.relocation", "Okay. Would you be willing to move to Bangalore for this role?", "delivered"),
+    ("q9.relocation", "Would Bangalore be an option for you?", "delivered"),
+    ("q9.relocation", "Okay, you're in Chennai right now. Would you consider shifting to Bangalore?", "delivered"),
+    ("q9.relocation", "Okay. Which part of Hyderabad do you live in?", "other_part"),
+    ("q10.products", "Got it. Which courses or products did you handle in that role?", "delivered"),
+    ("q10.products", "Okay. What were you selling there?", "delivered"),
+    ("q10.products", "And what did you mostly sell there?", "delivered"),
+    ("q10.products", "What was the main course you were selling?", "delivered"),
+    ("q10.products", "Okay. What kind of programs did you work on?", "delivered"),
+    ("q10.products", "Okay. Which tech courses did you sell?", "delivered"),
+    ("q10.products", "Okay. Have you sold tech courses?", "other_part"),
+    ("q10.tech", "MBA programs, nice. And have you sold any tech courses?", "delivered"),
+    ("q10.tech", "Okay. Any experience with coding courses?", "delivered"),
+    ("q10.tech", "Any experience with coding bootcamps or similar?", "delivered"),
+    ("q10.tech", "Have you ever sold courses in data science or programming?", "delivered"),
+    ("q10.tech", "Okay, so mostly MBA. Did any of those include tech or data courses?", "delivered"),
+    ("q10.tech", "Okay. Which other courses did you handle?", "other_part"),
+    ("q10.tech", "What technique do you use to close a sale?", "unconfirmed"),
+    ("q10.tech", "Did you enjoy it?", "unconfirmed"),
+]
+#: Known misses (a real ask the check cannot confirm): only ever `unconfirmed`
+#: (a log and no slot reading), never a false `delivered`.
+KNOWN_FALSE_REJECTS = [
+    ("q3.call_count", "Calls kitne hote the daily?"),
+    ("q9.relocation", "Would Bangalore work for you?"),
+]
+
+
+def _resolve(slot_key):
+    return slots.resolve_question_spec(s13.Q[SHAPE[slot_key]])
+
+
+def _verdict(slot_key, line, next_question=None):
+    resolved = _resolve(slot_key)
+    anchors = ()
+    if next_question is not None:
+        nxt = slots.resolve_question_spec(next_question)
+        anchors = nxt[0].delivery_anchors if nxt else ()
+    return slots.followup_delivery(
+        resolved, slot_key, line, question_acts=phone.phone_generated_question_act_count(line),
+        candidate_fragments=CANDIDATE, next_anchors=anchors)
+
+
+class TestPartLabels(unittest.TestCase):
+    def test_every_askable_and_coverable_part_has_one_neutral_description(self):
+        keys = set()
+        for spec in slots.QUESTION_SPECS:
+            shape = spec.spec_id.split(".")[0]
+            if len(spec.slots) > 1:
+                keys |= {shape + "." + slot.slot_id for slot in spec.slots}
+        self.assertEqual(set(slots.PART_LABEL), keys)
+        for key, label in slots.PART_LABEL.items():
+            with self.subTest(key=key):
+                self.assertNotIn("?", label)
+                self.assertNotRegex(label, r"\d")
+                self.assertNotRegex(label.lower(), r"\b(?:you|your|yours)\b")
+                self.assertNotRegex(label.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
+                self.assertNotRegex(label.lower(), r"\b(?:great|perfect|excellent|good|solid|noted|impressive)\b")
+                self.assertNotIn(label, slots.FOLLOWUP_WORDING.values())
+                self.assertLessEqual(set(re.findall(r"\{(\w+)\}", label)), {"place", "city"})
+
+    def test_shared_rows_equal_the_s23_design_strings(self):
+        self.assertEqual(slots.PART_LABEL["q7.stance"], "how open they are to negotiating that expected CTC")
+        self.assertEqual(slots.PART_LABEL["q9.area"], "which part of {city} they live in")
+        self.assertEqual(slots.PART_LABEL["q9.relocation"], "whether they are willing to relocate to {city}")
+
+    def test_placeholders_come_from_the_plan_question_only(self):
+        self.assertEqual(slots.part_label(_resolve("q4.office_ok"), "q4.office_ok"),
+                         "whether they would be comfortable working day shifts from the Koramangala Bangalore office")
+        self.assertEqual(slots.part_label(_resolve("q9.area"), "q9.area"), "which part of Bangalore they live in")
+        self.assertIsNone(slots.part_label(_resolve("q9.area"), "q3.talk_time"), "a key of another shape")
+        self.assertIsNone(slots.part_label(None, "q9.area"))
+        self.assertIsNone(slots.part_label(_resolve("q9.area"), "q9.nope"))
+
+    def test_fixed_tables_are_unchanged(self):
+        digest = hashlib.sha256(json.dumps(
+            [slots.FOLLOWUP_LEAD, slots.FOLLOWUP_WORDING, slots.ASKED_ANCHORS], sort_keys=True,
+        ).encode("utf-8")).hexdigest()
+        self.assertEqual(digest, FIXED_TABLES_SHA256)
+
+
+#: sha256 of [FOLLOWUP_LEAD, FOLLOWUP_WORDING, ASKED_ANCHORS] at bundle head e0397946.
+FIXED_TABLES_SHA256 = "c99b51735dfe5c735c1b7b33df9f2f194bc0a6b1ec1074c5e28941d6bfb126f0"
+
+
+class TestFollowupFacts(unittest.TestCase):
+    def test_every_challenge_half_answer_gives_its_missing_and_covered_parts(self):
+        for shape, first, slot, _rest in s13.CHALLENGE:
+            with self.subTest(first=first):
+                resolved = slots.resolve_question_spec(s13.Q[shape])
+                self.assertEqual(slots.select_missing_slot(resolved, [first], s13.Q[shape]), slot)
+                missing, covered = slots.followup_facts(resolved, slot, [first])
+                self.assertEqual(missing, slots.part_label(resolved, slot))
+                self.assertNotIn(missing, covered)
+                self.assertTrue(covered, "a held answer always covered one part")
+                for label in covered:
+                    self.assertIn(label, [slots.part_label(resolved, k) for k in slots.PART_LABEL])
+
+    def test_covered_leaves_out_declined_uncertain_and_not_applicable(self):
+        resolved = _resolve("q9.relocation")
+        missing, covered = slots.followup_facts(resolved, "q9.relocation", ["No, I'm in Chennai."])
+        self.assertEqual(covered, ("where they currently live",))
+        self.assertIsNone(slots.followup_facts(resolved, "q3.talk_time", ["x"]))
+
+
+class TestDeliveryCheck(unittest.TestCase):
+    def test_bank_agrees_with_hand_labels(self):
+        nxt = {"q7.amount": s13.Q["q8"]}
+        for slot_key, line, label in BANK:
+            with self.subTest(slot=slot_key, line=line):
+                self.assertEqual(_verdict(slot_key, line, nxt.get(slot_key)), label)
+        per_slot = {key: [label for k, _l, label in BANK if k == key] for key in slots.FOLLOWUP_WORDING}
+        for key, labels in per_slot.items():
+            self.assertGreaterEqual(labels.count("delivered"), 2, key)
+            self.assertGreaterEqual(len(labels) - labels.count("delivered"), 1, key)
+
+    def test_known_misses_are_unconfirmed_never_delivered(self):
+        for slot_key, line in KNOWN_FALSE_REJECTS:
+            with self.subTest(line=line):
+                self.assertEqual(_verdict(slot_key, line), slots.UNCONFIRMED)
+
+    def test_the_fixed_sentences_read_as_delivered(self):
+        for key in slots.FOLLOWUP_WORDING:
+            with self.subTest(key=key):
+                line = slots.followup_ask(_resolve(key), key)[0]
+                self.assertEqual(_verdict(key, line), slots.DELIVERED)
+
+    def test_the_planned_question_is_never_a_delivered_follow_up(self):
+        # q2 has one askable part: its planned question IS that part's ask.
+        for key in set(slots.FOLLOWUP_WORDING) - {"q2.actual_result"}:
+            with self.subTest(key=key):
+                self.assertNotEqual(_verdict(key, s13.Q[SHAPE[key]]), slots.DELIVERED)
+
+    def test_question_text_is_the_models_own_words(self):
+        self.assertEqual(slots.followup_question_text("MBA programs, got it. And have you sold any tech courses?"),
+                         "And have you sold any tech courses?")
+        self.assertEqual(slots.followup_question_text("Nice, 120 calls, right? How much talk time?"),
+                         "How much talk time?")
+        self.assertIsNone(slots.followup_question_text("Thanks for sharing."))
+        self.assertIsNone(slots.followup_question_text(None))
+        self.assertTrue(slots.followup_restates_figure("Is 8 lakhs negotiable?", CANDIDATE))
+        self.assertFalse(slots.followup_restates_figure("Is that negotiable?", CANDIDATE))
+
+    def test_bounded_latency(self):
+        lines = [line for _k, line, _l in BANK]
+        timings = []
+        for _ in range(20):
+            for slot_key, line, _label in BANK:
+                resolved = _resolve(slot_key)
+                start = time.perf_counter()
+                slots.followup_delivery(resolved, slot_key, line, question_acts=1, candidate_fragments=CANDIDATE)
+                timings.append(time.perf_counter() - start)
+        timings.sort()
+        self.assertLess(timings[int(len(timings) * .99)], 0.0005, "p99 per line")
+        pathological = ("which part of the courses and the tech and the office and " * 80) + "?"
+        noisy = " ".join(["two three four five six seven"] * 200) + "?"
+        for line in (pathological, noisy, "a" * 4000, ("? " * 2000)):
+            for key in slots.FOLLOWUP_CHECKS:
+                if slots.FOLLOWUP_CHECKS[key].asked is None:
+                    continue
+                resolved = _resolve(key)
+                start = time.perf_counter()
+                slots.followup_delivery(resolved, key, line, question_acts=1, candidate_fragments=CANDIDATE)
+                self.assertLess(time.perf_counter() - start, 0.001, (key, line[:20]))
+                start = time.perf_counter()
+                slots.followup_question_text(line)
+                self.assertLess(time.perf_counter() - start, 0.001, (key, line[:20]))
+        self.assertTrue(lines)
+
+    def test_module_stays_pure(self):
+        source = (VOICE / "phone_question_slots.py").read_text(encoding="utf-8")
+        imports = set(re.findall(r"^(?:from|import) ([a-zA-Z_][\w.]*)", source, re.M))
+        self.assertLessEqual(imports, {"__future__", "dataclasses", "re", "typing"})
+        self.assertNotIn("os.getenv", source)
+        self.assertNotIn(".*", "".join(c.asked.pattern + "|" for c in slots.FOLLOWUP_CHECKS.values() if c.asked))
