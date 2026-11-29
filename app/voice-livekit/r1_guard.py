@@ -2943,6 +2943,10 @@ _STAGED_A_LOT_TO_THINK = re.compile(
     r"\b(?:take in|hear|a lot (?:for (?:me|us) )?to (?:settle|weigh|think|process|digest|decide"
     r"|consider|commit|discuss|cover|go through))\b", re.I)
 _STAGED_TOO_MUCH_NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bhardly)\s+(?:\w+\s+){0,2}$", re.I)
+# Integration review: a question ("Is five hundred a month a lot?") asks; it claims nothing. A
+# statement with a question tag ("..., isn't it?") still claims it.
+_STAGED_FIGURE_QUESTION = re.compile(
+    r"^\W*(?:is|are|was|would|will|could|can|does|do|should|how|what)\b[^?]*\?\s*$", re.I)
 
 
 def _staged_budget_range(ctx: GuardContext) -> tuple[int, int] | None:
@@ -2964,7 +2968,8 @@ def _staged_budget_contradiction(sentence: str, ctx: GuardContext) -> bool:
     budget = _staged_budget_range(ctx)
     match = _STAGED_TOO_MUCH.search(sentence)
     if (budget is None or match is None or _STAGED_LUMP.search(sentence)
-            or _STAGED_TOO_MUCH_NEGATED.search(sentence[:match.start()])):
+            or _STAGED_TOO_MUCH_NEGATED.search(sentence[:match.start()])
+            or _STAGED_FIGURE_QUESTION.search(sentence)):
         return False
     low, high = budget
     figures = {f for f in staged_figures(sentence) if f >= 100}

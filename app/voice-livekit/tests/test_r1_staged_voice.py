@@ -2368,6 +2368,17 @@ class IntegrationBudgetConsistency(unittest.TestCase):
                 self.assertTrue(kept("That's a stretch for me right now.",
                                      self.ctx(advisor=advisor, known=('funding',))))
 
+    def test_a_question_about_the_figure_is_kept(self):
+        # Integration review: asking whether it is a lot claims nothing against her own facts.
+        ctx = self.ctx()
+        for text in ('Is five hundred a month a lot for most people?',
+                     'Would five hundred a month be a stretch for someone like me?',
+                     'How heavy is five hundred a month over a year?'):
+            with self.subTest(text=text):
+                self.assertTrue(kept(text, ctx), text)
+        # A statement with a question tag still calls her own range too much.
+        self.assertFalse(kept("Five hundred a month is a lot, isn't it?", ctx))
+
     def test_a_persona_without_a_monthly_range_is_untouched(self):
         ctx = self.ctx(persona='p3_data_analyst', known=('funding',))
         self.assertTrue(kept('Five hundred a month is a lot for me to take on.', ctx))
