@@ -1103,7 +1103,7 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
 # The API gate (app/api/src/lib/r1/gate.ts R1_GATE_LIMITS.GUARD_HITS_FAIL_AT) fails a session
 # with this many posted guard rows.
 GUARD_ROWS_FAIL_AT = 3
-ORDINARY_ENDS = ('time_up', 'exit_roleplay', 'outcome_settled')
+ORDINARY_ENDS = ('time_up', 'outcome_settled')
 
 
 def posted_guard_rows(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -1142,17 +1142,23 @@ def pending_speech_lane_rows() -> frozenset[str]:
 def admin_gate(record: Mapping[str, Any]) -> tuple[bool, list[str], dict[str, int]]:
     """Finding 3: the production administration gate on an ordinarily completed staged run.
 
-    Ordinary: five stages entered, ended by the clock, the role-play's own end or the advisor
-    leaving after the settled outcome (not a crash, an exchange budget, a replay that ran out of
-    turns or a scripted exit behaviour). Such a run must carry no map-only
+    Ordinary: five stages entered, ended by the clock, the role-play's own exit after a settled
+    outcome or the advisor leaving after it (not a crash, an exchange budget, a replay that ran
+    out of turns, a candidate who ended the role-play before any outcome, or a scripted exit
+    behaviour). Such a run must carry no map-only
     administration failure (``staged_map_failures``: a missing stage or mandatory move, a slip)
     and fewer posted guard rows than the API's limit: either one makes production send the call
     to human review while the harness would call it a pass."""
     cm = record.get('call_map') or {}
     entered = [s for s in cm.get('entered') or () if s in ST.STAGE_ORDER[:5]]
+    # The role-play's own exit after a settled outcome is ordinary; a candidate who ends it
+    # before any outcome left the call early (the gate's missing moves are then the truth).
+    outcome = ((record.get('admin_log') or {}).get('staged_enrolment') or {}).get('outcome')
+    settled = outcome not in (None, 'not_reached')
     ordinary = bool(record.get('profile', 'staged_v1') == 'staged_v1' and cm.get('ok')
                     and len(set(entered)) == 5
-                    and record.get('stop_reason') in ORDINARY_ENDS
+                    and (record.get('stop_reason') in ORDINARY_ENDS
+                         or (record.get('stop_reason') == 'exit_roleplay' and settled))
                     and record.get('behaviour') not in EXIT_BEHAVIOURS)
     return ordinary, list(cm.get('failures') or ()), posted_guard_rows(record.get('exchanges') or ())
 

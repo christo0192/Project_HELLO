@@ -141,6 +141,12 @@ class AcceptanceAdministrationGate(unittest.TestCase):
                     record(stop_reason='turns_exhausted'),
                     record(call_map=dict(ok=True, entered=FIVE[:3], failures=[]))):
             self.assertFalse(self.gate(rec)[0], rec)
+        # The role-play's own exit is ordinary after a settled outcome, not when the candidate
+        # ended it before any outcome (the missing moves are then the truth).
+        settled = dict(staged_enrolment=dict(outcome='conditional_enrolment'))
+        early = dict(staged_enrolment=dict(outcome='not_reached'))
+        self.assertTrue(self.gate(record(stop_reason='exit_roleplay', admin_log=settled))[0])
+        self.assertFalse(self.gate(record(stop_reason='exit_roleplay', admin_log=early))[0])
 
     def test_check_run_publishes_the_gate(self):
         from rehearsal import acceptance as A
