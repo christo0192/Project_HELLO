@@ -206,6 +206,40 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
         for env in (warm.OFF, warm.MASTER_OFF):
             self.assertEqual(await self._run_with(env, True), self.REPLY)
 
+    JUDGED = ("Right, so the calling volume was a big part of your day. "
+              "Are you living in Bangalore?")
+
+    async def _run_reply(self, reply, env, model_followup, policy):
+        saved = warm.TestFixCLlmNodeWiring.REPLY
+        warm.TestFixCLlmNodeWiring.REPLY = reply
+        try:
+            harness = warm.TestFixCLlmNodeWiring("test_off_and_master_off_stream_is_unchanged")
+            build = harness._agent
+
+            def agent_factory():
+                agent = build()
+                agent._turn_policy = policy
+                if model_followup:
+                    agent._m036_model_followup = True
+                return agent
+            harness._agent = agent_factory
+            return await harness._run(env)
+        finally:
+            warm.TestFixCLlmNodeWiring.REPLY = saved
+
+    async def test_a_judged_acknowledgement_is_replaced_on_a_model_follow_up_only(self):
+        """Tune: the follow-up judgement patterns run on a model follow-up
+        generation; an ordinary substantive reply is read as before."""
+        out = await self._run_reply(self.JUDGED, warm.WARM_ONLY, True, "clarification")
+        self.assertEqual(out, "Right, thank you. Are you living in Bangalore?")
+        for policy in ("substantive", "clarification"):
+            with self.subTest(policy=policy):
+                self.assertEqual(
+                    await self._run_reply(self.JUDGED, warm.WARM_ONLY, False, policy), self.JUDGED)
+        for env in (warm.OFF, warm.MASTER_OFF):
+            with self.subTest(env=sorted(env.items())[:2]):
+                self.assertEqual(await self._run_reply(self.JUDGED, env, True, "clarification"), self.JUDGED)
+
 
 class TestProductionHookInTheGuardedNode(unittest.IsolatedAsyncioTestCase):
     """MF2: the production `llm_node` (buffered, guarded path) hands a passed

@@ -63,6 +63,19 @@ class TestClassifier(unittest.TestCase):
         self.assertTrue(row["spoken"].endswith("Would you be open to relocating to Bangalore?"))
         self.assertEqual(tool.production_env()["PHONE_FOLLOWUP_WORDING"], "model")
 
+    def test_classify_reads_the_acknowledgement_as_a_follow_up(self):
+        """Tune: production builds the guard with followup=True for a model
+        follow-up generation, so the tool must too."""
+        record = {"slot": "q5.durations", "index": 0, "answer": "I left for better growth and salary.",
+                  "plan_question": tool.PLAN["q5"], "next_question": tool.PLAN["q6"]}
+        line = ("Thanks for explaining that, growth is a clear reason to move. "
+                "And roughly how long did you stay at each company?")
+        row = tool.classify(record, line)
+        self.assertTrue(row["ack_changed"], row["spoken"])
+        self.assertEqual(row["spoken"],
+                         "Thanks for explaining that, got it. And roughly how long did you stay at each company?")
+        self.assertEqual(row["verdict"], "delivered")
+
     def test_report_reads_blind_labels_and_wilson(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

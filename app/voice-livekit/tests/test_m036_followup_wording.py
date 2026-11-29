@@ -352,3 +352,151 @@ class TestDeliveryCheck(unittest.TestCase):
         self.assertLessEqual(imports, {"__future__", "dataclasses", "re", "typing"})
         self.assertNotIn("os.getenv", source)
         self.assertNotIn(".*", "".join(c.asked.pattern + "|" for c in slots.FOLLOWUP_CHECKS.values() if c.asked))
+
+
+# ── Tune: the S09 acknowledgement guard on a model follow-up only ──
+#
+# Measured q3.talk_time / q5.durations follow-ups judged the part already
+# covered in their acknowledgement ("growth is a clear reason to move", "a
+# big part of your day"). On a model follow-up generation ONLY, the guard
+# also treats those evaluative phrases as an unsupported clause: the
+# acknowledgement sentence is replaced (neutral line or a short closure) and
+# the model's own question is kept word for word. Every other reply is read
+# exactly as before.
+
+import phone_warm_facts as wf  # noqa: E402
+
+Q3 = "In your most recent role, how much talk time did you average and how many calls did you handle per day?"
+Q5 = ("Looking back at your company history, how long did you stay in each, and what led you to "
+      "move from one to the next?")
+CALLS = "I used to handle around 120 calls daily."
+GROWTH = "I left for better growth and salary."
+
+#: (objective, candidate answer, generated line, expected spoken line).
+#: Real DeepSeek lines from the S13 measurement (finalizer and builder sets).
+JUDGED = [
+    (Q3, CALLS, "Got it, so a high-volume calling role. And roughly how much talk time did you average per day?",
+     "Got it, thank you. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "That's a proper calling routine, thanks for that. And on an average day, how much talk time were you logging?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And on an average day, how much talk time were you logging?"),
+    (Q3, CALLS, "Right, so the calling volume was a big part of your day. And on average, how much talk time were you clocking per day?",
+     "Right, thank you. And on average, how much talk time were you clocking per day?"),
+    (Q3, CALLS, "Right, so you were handling a fair volume of calls each day. And roughly how much talk time did you average on those?",
+     "Right, thank you. And roughly how much talk time did you average on those?"),
+    (Q3, CALLS, "Okay, so you've been on the phones quite a bit in your last role. And roughly how much talk time did you average in a day?",
+     "Okay, thank you. And roughly how much talk time did you average in a day?"),
+    (Q3, CALLS, "Okay, so you were on the phone through the day. Roughly how much talk time did you average per day?",
+     "Okay, thank you. Roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Right, so your day was built around calls. And roughly how much of that time was actual talk time with customers?",
+     "Right, thank you. And roughly how much of that time was actual talk time with customers?"),
+    (Q3, CALLS, "Got it, that's a good volume of calls. And roughly how much talk time did you average per day?",
+     "Got it, thank you. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Got it, so it was a calling-heavy role. And roughly how much talk time did you average per day?",
+     "Got it, thank you. And roughly how much talk time did you average per day?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth opportunities are a common reason. And roughly how long did you stay at each of those companies?",
+     "Thanks for explaining that, got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth is a clear reason to move. And roughly how long did you stay at each company?",
+     "Thanks for explaining that, got it. And roughly how long did you stay at each company?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth opportunities make a difference. And roughly how long did you stay at each of those companies?",
+     "Thanks for explaining that, got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Thanks for explaining that, moving for a better role and pay is a common reason. Roughly how long did you stay at each company?",
+     "Thanks for explaining that, got it. Roughly how long did you stay at each company?"),
+    (Q5, "I left due to relocation of my family.",
+     "Thanks for sharing that, family relocation is a big move. And roughly how long were you with each of those companies?",
+     "Thanks for sharing that, got it. And roughly how long were you with each of those companies?"),
+    (Q5, GROWTH, "Makes sense, thank you. And roughly how long did you stay at each of those companies?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each of those companies?"),
+    (Q5, "I left my last company for career growth.", "Career growth, that's clear. And roughly how long did you stay at each of those companies?",
+     "Career growth, got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Growth makes sense as a reason. And roughly how long did you stay at each company?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each company?"),
+    (Q5, "I left due to relocation of my family.",
+     "That makes sense, family relocation explains the move. And roughly how long did you stay at each of those companies?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each of those companies?"),
+    (Q5, "I left because the company shut down its sales team.",
+     "Ah, the team shutting down is a big reason. And roughly how long did you stay at each company?",
+     "Ah, got it. And roughly how long did you stay at each company?"),
+    (Q5, "I left because the company shut down its sales team.",
+     "That's a tough one, the team shutting down. And roughly how long were you at each of those companies?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long were you at each of those companies?"),
+]
+
+#: Clean model follow-ups (measured): never changed in follow-up mode.
+CLEAN = [
+    (Q3, CALLS, "Right, thanks for that. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Okay, so you've covered how many calls you handled. And roughly how much talk time would you average per day?"),
+    (Q3, CALLS, "Got it, so mostly inbound calls. And what did your average talk time look like on those?"),
+    (Q3, CALLS, "Okay, that gives me a sense of the call load. And roughly how much talk time did you average in a day?"),
+    (Q5, GROWTH, "Okay, thanks for sharing that. Roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Thanks for sharing that, growth and learning. And roughly how long did you stay at each of those companies?"),
+    (Q5, "I switched for a better package.",
+     "Okay, so the moves were for a better package. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "That's helpful to know. Roughly how long did you stay at each company?"),
+]
+
+
+def _guard(objective, answer, line, *, followup, step=3, neutral=None):
+    users = ["I have been in inside sales for three years, most recently as a counsellor at an edtech company."]
+    guard = wf.PhoneWarmAckGuard(
+        wf.phone_warm_ack_support(users, answer, objective, objective), objective=objective,
+        candidate_texts=[*users, answer], neutral=neutral or wf.PHONE_WARM_NEUTRAL_ACK,
+        last_answer=answer, asked=objective, followup=followup,
+    )
+    out = "".join(guard.feed(line[i:i + step]) for i in range(0, len(line), step)) + guard.flush()
+    return out, guard.dropped
+
+
+class TestFollowupAcknowledgementJudgement(unittest.TestCase):
+    def test_a_judged_acknowledgement_is_replaced_and_the_question_kept(self):
+        for objective, answer, line, expected in JUDGED:
+            self.assertTrue(line.endswith("?"))
+            for step in (1, 3, 7, 1000):
+                with self.subTest(line=line, step=step):
+                    out, dropped = _guard(objective, answer, line, followup=True, step=step)
+                    self.assertEqual(out, expected)
+                    self.assertEqual(dropped, 1)
+                    asked = re.split(r"(?<=[.!])\s+", line)[-1]
+                    self.assertTrue(out.endswith(asked), "the model's question is never changed")
+
+    def test_the_same_lines_are_untouched_outside_a_follow_up(self):
+        """Flag discipline: any other reply (followup=False, the default) is
+        read exactly as before this change."""
+        for objective, answer, line, _expected in JUDGED + [c + (None,) for c in CLEAN]:
+            with self.subTest(line=line):
+                self.assertEqual(_guard(objective, answer, line, followup=False), (line, 0))
+                guard = wf.PhoneWarmAckGuard(wf.phone_warm_ack_support(answer), objective=objective)
+                self.assertFalse(guard._followup)
+
+    def test_clean_follow_ups_are_untouched(self):
+        for objective, answer, line in CLEAN:
+            for step in (1, 3, 1000):
+                with self.subTest(line=line, step=step):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, step=step), (line, 0))
+
+    def test_the_question_and_the_last_sentence_are_never_changed(self):
+        for objective, answer, line in (
+            (Q3, CALLS, "Thanks. And given how busy that was, how much talk time did you average?"),
+            (Q3, CALLS, "Got it. Was that a high-volume role, and how much talk time did you average?"),
+            (Q5, GROWTH, "Growth is a clear reason to move, and roughly how long did you stay at each company?"),
+            (Q5, GROWTH, "Growth is a clear reason to move."),
+            (Q3, CALLS, "That's a big part of your day"),
+        ):
+            for step in (1, 3, 1000):
+                with self.subTest(line=line, step=step):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, step=step), (line, 0))
+
+    def test_the_candidates_own_word_is_not_a_judgement(self):
+        answer = "It was a really busy job, I handled around 120 calls daily."
+        line = "Okay, a busy job then. And roughly how much talk time did you average per day?"
+        self.assertEqual(_guard(Q3, answer, line, followup=True), (line, 0))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("so it was a busy job", set()))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("so it was a busy job", {"busy"}))
+
+    def test_the_pattern_set_is_small_linear_and_has_no_question_words(self):
+        self.assertLessEqual(len(wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS), 12)
+        for pattern in wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS:
+            with self.subTest(pattern=pattern.pattern):
+                self.assertNotIn(".*", pattern.pattern)
+                self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
+                self.assertIsNone(pattern.search("And roughly how long did you stay at each company?"))

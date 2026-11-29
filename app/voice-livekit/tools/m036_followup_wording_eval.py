@@ -464,6 +464,7 @@ def _ack_guarded(text: str, record: dict) -> tuple[str, bool]:
         warm.phone_warm_ack_support(users, answer, objective, objective),
         objective=objective, candidate_texts=[*users, answer],
         neutral=warm.phone_warm_neutral_ack(None), last_answer=answer, asked=objective,
+        followup=True,  # production: followup=model_followup (always True here)
     )
     out = guard.feed(text) + guard.flush()
     return out, " ".join(out.split()) != " ".join(text.split())

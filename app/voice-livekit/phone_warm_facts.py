@@ -1341,6 +1341,63 @@ def _ack_overlap_words(text: Any) -> set[str]:
     }
 
 
+#: M036 S13 tune (model-worded follow-up generations ONLY): an
+#: acknowledgement that judges the part already covered. Measured on
+#: q3.talk_time ("a big part of your day", "a fair volume of calls") and
+#: q5.durations ("growth is a clear reason to move", "makes sense"). Read
+#: only before the question starts, like every acknowledgement flag; bounded
+#: gaps, no ``.*``. A phrase whose words the candidate said is not flagged.
+PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in (
+    # The reason for moving, rated.
+    r"\b(?:clear|common|valid|good|great|fair|solid|strong|big|natural|logical|sensible|"
+    r"understandable|usual|typical|normal|obvious|genuine|practical|smart|tough|legitimate|"
+    r"reasonable|important)\s+(?:reasons?|move|moves|step|motivations?|motivators?|choice|decision)\b",
+    r"\bmakes?\s+(?:(?:a\s+lot\s+of|total|complete|perfect|good|real)\s+)?sense\b",
+    r"\bmakes?\s+a\s+(?:big\s+|real\s+)?difference\b",
+    r"\bexplains?\s+(?:the|your)\s+moves?\b",
+    r"\bthat'?s\s+(?:very\s+|totally\s+|completely\s+|perfectly\s+)?(?:clear|understandable|fair|"
+    r"reasonable|natural|common|normal|(?:a\s+)?tough(?:\s+one)?)\b",
+    # The call volume, sized.
+    r"\b(?:high|heavy|huge|big|good|fair|solid|decent|healthy|serious|steady|hefty|massive|strong|"
+    r"full|busy|tough|demanding|intense)[\s-]+(?:volumes?|numbers?|loads?|amount|workload|pace|"
+    r"schedule|day|days)\b",
+    r"\b(?:busy|hectic|packed|demanding|intense|(?:calling|call|phone)[\s-]heavy|high[\s-]volume|"
+    r"proper\s+calling)\b",
+    r"\b(?:a\s+lot|lots|plenty|loads|quite\s+a\s+(?:few|lot|bit)|a\s+fair\s+bit|a\s+good\s+bit|"
+    r"a\s+big\s+part|the\s+bulk|a\s+fair\s+amount|a\s+good\s+amount|a\s+good\s+number)\b",
+    r"\b(?:through|throughout|all)\s+(?:the|your)\s+day\b",
+    r"\bbuilt\s+around\b",
+))
+#: A follow-up's judged sentence about "a better role", "your last role" or
+#: "the team shutting down" is the candidate's past, not the role on offer:
+#: only these forms keep the verified-context exemption (narrower than
+#: _ACK_CONTEXT_SUBJECT_RE).
+_ACK_FOLLOWUP_CONTEXT_SUBJECT_RE = re.compile(
+    r"\b(?:(?:this|our)\s+(?:role|job|position|team|company|process|hiring)|"
+    r"the\s+(?:role|position|opening|hiring\s+process)|"
+    r"we|we're|we'll|our|us|resume|résumé|cv|profile|i'll|i will|i'd rather|honestly|"
+    r"happy to|i don't have)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_followup_ack_judged(clause: Any, candidate_words: Any) -> bool:
+    """True when an acknowledgement clause of a model-worded follow-up judges
+    the part already covered (a rated reason, a sized call volume). A match
+    whose longer words (four letters or more) the candidate said is their own
+    word, not a judgement. Pure."""
+    if not isinstance(clause, str) or not clause.strip():
+        return False
+    said = candidate_words if isinstance(candidate_words, (set, frozenset)) else set()
+    for pattern in PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS:
+        for match in pattern.finditer(clause):
+            longer = [w for w in _ack_words(match.group(0)) if len(w) > 3]
+            if longer and all(w in said for w in longer):
+                continue
+            return True
+    return False
+
+
 def phone_warm_neutral_ack(index: Any) -> str:
     """The neutral acknowledgement for the ``index``-th replacement."""
     try:
@@ -1370,14 +1427,26 @@ class PhoneWarmAckGuard:
       waits for the next sentence to start before it is replaced.
 
     After the question starts, text passes through unchanged.
+
+    ``followup`` (M036 S13 tune; True only for a model-worded follow-up
+    generation): a clause that judges the part already covered
+    (``phone_warm_followup_ack_judged``) is flagged too. Its sentence is not
+    taken for the question by sharing words with it (only a question cue
+    protects it), and only the narrower verified-context subjects exempt it.
+    False (the default, every other reply): byte-identical to before.
     """
 
     def __init__(
         self, support: set[str], *, objective: Any = "",
         candidate_texts: Any = None, neutral: str = PHONE_WARM_NEUTRAL_ACK,
-        last_answer: Any = None, asked: Any = "",
+        last_answer: Any = None, asked: Any = "", followup: bool = False,
     ) -> None:
         self._support = set(support or ())
+        self._followup = followup is True
+        self._candidate_words = phone_warm_ack_support(candidate_texts) \
+            if self._followup and candidate_texts is not None else set()
+        #: The held sentence was flagged by a follow-up judgement.
+        self._held_judged = False
         self._objective_words = _ack_overlap_words(objective)
         self._numbers = (
             phone_warm_ack_number_facts(candidate_texts)
@@ -1416,10 +1485,17 @@ class PhoneWarmAckGuard:
             or phone_warm_ack_number_unsupported(clause, self._numbers) \
             or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked)
 
+    def _judged(self, clause: str) -> bool:
+        return self._followup and phone_warm_followup_ack_judged(clause, self._candidate_words)
+
     def _protected(self, text: str) -> bool:
         if _ACK_ASK_CUE_RE.search(text):
             return True
         if not self._objective_words:
+            return False
+        if self._followup and (self._held_judged or self._judged(text)):
+            # A judged acknowledgement that shares words with the question
+            # ("a fair volume of calls each day") is not the question.
             return False
         sentence = self._sentence + "".join(self._held) + text
         return len(_ack_overlap_words(sentence) & self._objective_words) \
@@ -1440,6 +1516,7 @@ class PhoneWarmAckGuard:
         self._done = True
         held, self._held = "".join(self._held), []
         self._held_flagged = False
+        self._held_judged = False
         self._out(out, held + rest)
         self._buf = ""
 
@@ -1462,9 +1539,11 @@ class PhoneWarmAckGuard:
         the next sentence starts, so the last sentence is never changed)."""
         clauses, self._held = self._held, []
         flagged, self._held_flagged = self._held_flagged, False
+        judged, self._held_judged = self._held_judged, False
         sentence = "".join(clauses)
         spoken = self._sentence
-        if not flagged or _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence):
+        context = _ACK_FOLLOWUP_CONTEXT_SUBJECT_RE if judged else _ACK_CONTEXT_SUBJECT_RE
+        if not flagged or context.search(spoken + sentence):
             self._out(out, sentence)
             return
         if spoken.strip():
@@ -1525,6 +1604,8 @@ class PhoneWarmAckGuard:
                 self._release(out, clause + self._buf)
                 break
             flagged = self._flagged(clause)
+            if self._judged(clause):
+                flagged = self._held_judged = True
             if self._held_flagged or flagged:
                 # Held to the end of its sentence: a question cue later in
                 # the same sentence keeps every word of it.
