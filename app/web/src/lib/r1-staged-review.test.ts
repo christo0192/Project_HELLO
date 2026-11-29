@@ -297,14 +297,34 @@ describe('stagedScoreOf', () => {
 
   it('reads a complete score with its components and coverage', () => {
     expect(stagedScoreOf(score())).toEqual({
-      status: 'complete', overall: 71, facts: 3, answers: 4,
+      status: 'complete', overall: 71, facts: 3, answers: 4, administrationFailed: false,
       components: [
-        { key: 'discovery', label: 'Discovery across the call', earned: 18.75, max: 25, turnIndices: [11, 13] },
-        { key: 'objection_fit', label: 'Objection fit', earned: 25, max: 40, turnIndices: [] },
-        { key: 'pricing_fit', label: 'Pricing fit', earned: 10, max: 20, turnIndices: [] },
-        { key: 'next_step', label: 'Next step', earned: 10, max: 15, turnIndices: [19] },
+        { key: 'discovery', label: 'Discovery across the call', earned: 18.75, max: 25, turnIndices: [11, 13], partial: false },
+        { key: 'objection_fit', label: 'Objection fit', earned: 25, max: 40, turnIndices: [], partial: false },
+        { key: 'pricing_fit', label: 'Pricing fit', earned: 10, max: 20, turnIndices: [], partial: false },
+        { key: 'next_step', label: 'Next step', earned: 10, max: 15, turnIndices: [19], partial: false },
       ],
     });
+  });
+
+  it('marks a component with only some parts known, so it never reads as a low finished score', () => {
+    const read = stagedScoreOf(score({ status: 'insufficient_evidence', overall: null,
+      reason_codes: ['answers_incomplete', 'pricing_incomplete'],
+      components: { discovery: part(18.75, 25), objection_fit: part(12.5, 40), pricing_fit: part(null, 20), next_step: part(5, 15) } }))!;
+    // Objection fit has known parts and an incomplete reason; pricing has none known; the others are whole.
+    expect(read.components.map((item) => [item.key, item.partial])).toEqual([
+      ['discovery', false], ['objection_fit', true], ['pricing_fit', false], ['next_step', false],
+    ]);
+    expect(read.administrationFailed).toBe(false);
+    // A complete score is never partial, whatever reason codes come with it.
+    expect(stagedScoreOf(score({ reason_codes: ['answers_incomplete'] }))!.components.every((item) => !item.partial)).toBe(true);
+  });
+
+  it('says when the total was withheld because the role-play did not run as designed', () => {
+    const read = stagedScoreOf(score({ status: 'insufficient_evidence', overall: null, reason_codes: ['administration_failed'] }))!;
+    expect(read).toMatchObject({ status: 'insufficient_evidence', overall: null, administrationFailed: true });
+    expect(read.components.map((item) => item.earned)).toEqual([18.75, 25, 10, 10]);
+    expect(stagedScoreOf(score({ reason_codes: 'administration_failed' }))!.administrationFailed).toBe(false);
   });
 
   it('never shows a total for an incomplete score, and keeps unknown components null', () => {
@@ -446,6 +466,8 @@ describe('the API review projection, as sent', () => {
     const early = stagedScoreOf({ staged_score: projected('early_end').score })!;
     expect(early.status).toBe('insufficient_evidence');
     expect(early.overall).toBeNull();
+    // F2 tailored and F3 generic are known, F1 and F4 never reached: points known, the rest unavailable.
+    expect(early.components.find((item) => item.key === 'objection_fit')).toMatchObject({ earned: 12.5, partial: true });
   });
 
   it('reads an early-ended map: the stages it never reached, the system end and why there was no decision', () => {

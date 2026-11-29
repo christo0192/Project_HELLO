@@ -5,7 +5,9 @@
  * made of, each with the turns it rests on.
  *
  * An incomplete score has no total: "Insufficient evidence" and the components that are known, never a
- * rescaled figure. A component with no evidence says so; it is not a zero.
+ * rescaled figure. A component with no evidence says so; it is not a zero. A component with only some of
+ * its parts known prints the points known and says the rest is unavailable, so it never reads as a low
+ * finished score. A role-play that was not run as designed says why there is no total.
  *
  * Enrolment is a separate line, not a success verdict, and a made-up offer never hides behind a yes:
  * the red flags for HR are counted on the same line, in darker ink (a flag takes no hue: StatusBadge).
@@ -69,6 +71,10 @@ export function StagedScoreBlock({ score, enrolment, redFlags, canOpenTurn, onOp
                 ))}
                 {part.earned === null ? (
                   <span className="text-ink-tertiary">No evidence</span>
+                ) : part.partial ? (
+                  <span className="text-ink-secondary">
+                    <span className="tabular-nums text-ink">{figure(part.earned)}</span> points known, rest unavailable
+                  </span>
                 ) : (
                   <span className="tabular-nums text-ink">
                     {figure(part.earned)}/{part.max}
@@ -78,6 +84,10 @@ export function StagedScoreBlock({ score, enrolment, redFlags, canOpenTurn, onOp
             </div>
           ))}
         </dl>
+
+        {score.administrationFailed && (
+          <p className="mt-2 text-sm text-ink-secondary">No total: the role-play did not run as designed.</p>
+        )}
 
         {(score.facts !== null || score.answers !== null) && (
           <p className="mt-2 text-meta text-ink-tertiary">
