@@ -99,6 +99,8 @@ kill_timeout = 300
   PHONE_ANSWER_ASSEMBLY = "off"
   PHONE_REPAIR_BUDGET = "off"
   PHONE_SPEECH_ADMISSION = "off"
+  # S23 early-answer mapping (rollback: "off").
+  PHONE_EARLY_ANSWER_MAPPING = "off"
   PHONE_SPEECH_YIELD_SEC = "1.2"
   PHONE_SPEECH_YIELD_MAX_FALSE = "2"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact

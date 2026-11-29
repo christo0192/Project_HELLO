@@ -33,6 +33,7 @@ import phone_canary
 import phone_answer_assembly  # M036 S22
 import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
+import phone_early_answers  # M036 S23
 import phone_recovery
 import phone_repair_ledger  # M036 S20
 import phone_speech_admission  # M036 S21
@@ -3147,6 +3148,9 @@ PHONE_CARRIED_TURNS_CAP = 4
 #: Longest the overlap router waits for the previous answer's in-flight commit
 #: to move the cursor (it learns the owed question from the cursor).
 PHONE_OVERLAP_COMMIT_WAIT_SEC = 3.0
+#: M036 S23: listening for later questions' answers runs this long after the
+#: turn hook (off the reply path); a further final drains it first.
+PHONE_EARLY_ANSWER_DEFER_SEC = 0.25
 #: M036 S01 (fix integration 2, F2): longest a turn waits for the in-flight
 #: commit of the exchange whose reply it answers (normally one API round trip).
 #: Past it the turn is pinned to the question owed after that exchange, so a
@@ -4330,6 +4334,11 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_SPEECH_ADMISSION": bool(
             phone_speech_admission.speech_admission_enabled()
             and recovery and phone_repair_ledger.repair_budget_enabled()
+        ),
+        # S23 rides S09's acknowledgement guard (the say-back fidelity check).
+        "PHONE_EARLY_ANSWER_MAPPING": bool(
+            phone_early_answers.early_answer_mapping_enabled()
+            and phone_warm_facts.phone_warm_factual_replies_enabled()
         ),
     }
 
@@ -8066,6 +8075,13 @@ async def _run_native_phone_screening(
     # per call, essential subset two) lives in one idempotent ledger.
     essential_answer_repair = phone.phone_essential_answer_repair_enabled()
     spontaneous_probe_ledger = phone.PhoneSpontaneousProbeLedger()
+    # M036 S23: early-answer mapping (dark; requires S09's acknowledgement
+    # guard). One ledger per call leg; None means every S23 branch is skipped.
+    early_answers = (
+        phone_early_answers.EarlyAnswerLedger()
+        if phone_early_answers.early_answer_mapping_enabled()
+        and phone_warm_facts.phone_warm_factual_replies_enabled() else None
+    )
     probe_clock: dict[str, Any] = {"started_mono": _monotonic(), "episode_mono": {}}
     # M036 S13: bounded general missing-slot follow-ups (dark; requires S06).
     # Read once per call. `general_followup` holds the uncommitted words of
@@ -11354,6 +11370,203 @@ async def _run_native_phone_screening(
         _general_followup_log("general_barge_in_answered")
         return True
 
+    def _early_log(category: str, kind: str | None = None, index: int | None = None) -> None:
+        """M036 S23: content-free (a category, a topic kind, a plan index)."""
+        _log.info(
+            "unknown_event", error_type="phone_m036_early_answer",
+            error_category=category, phase=kind, option_count=index,
+        )
+
+    def _early_events(events: list) -> None:
+        for category, kind, index in events:
+            if category in {"observed_map", "contested", "replaced_by_correction",
+                            "corrected_after_skip"}:
+                _early_log(category, kind, index)
+
+    def _early_drain() -> None:
+        """M036 S23: the deferred listening (never raises; never on a reply)."""
+        if early_answers is None:
+            return
+        try:
+            _early_events(early_answers.drain())
+        except Exception:  # noqa: BLE001 - listening must never break a call
+            early_answers.deferred.clear()
+            _early_log("observe_failed")
+
+    def _early_defer(text: str, answering_index: int, skip_kinds: tuple = ()) -> None:
+        if early_answers is None:
+            return
+        early_answers.defer(
+            text, plan=state, answering_index=answering_index,
+            exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+            skip_kinds=skip_kinds,
+        )
+        try:
+            asyncio.get_running_loop().call_later(PHONE_EARLY_ANSWER_DEFER_SEC, _early_drain)
+        except RuntimeError:
+            _early_drain()
+
+    def _early_turn_start(text: str, answering_index: int, *, first_audio: bool,
+                          protected: bool) -> None:
+        """M036 S23 (A1): settle the last say-back, then queue this turn's read."""
+        if early_answers is None:
+            return
+        _early_drain()  # a further final arrived before the deferred read ran
+        setattr(agent, "_m036_early_sayback", None)
+        settled = early_answers.on_new_turn(
+            exchange_state["id"], prior_first_audio=first_audio,
+            delivered_line=latest_assistant[0],
+        )
+        if settled is not None:
+            _early_log(settled)
+        if not protected:
+            _early_defer(text, answering_index)
+
+    def _early_observe_now(text: str, answering_index: int) -> None:
+        """M036 S23 (A3, before the skip decision): the kinds this turn decides
+        on now (the next key's, and any skipped key's correction) are read
+        synchronously; the rest is deferred."""
+        if early_answers is None:
+            return
+        kinds: set[str] = set()
+        upcoming = state.question_at(answering_index + 1)
+        objective = early_answers.objective(upcoming) if upcoming is not None else None
+        if objective is not None:
+            kinds.add(objective.kind)
+        for question in state.questions:
+            if question.key in early_answers.skipped:
+                skipped_objective = early_answers.objective(question)
+                if skipped_objective is not None:
+                    kinds.add(skipped_objective.kind)
+        try:
+            if kinds:
+                _early_events(early_answers.observe(
+                    text, plan=state, answering_index=answering_index,
+                    exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+                    kinds=tuple(sorted(kinds)),
+                ))
+        except Exception:  # noqa: BLE001
+            _early_log("observe_failed")
+            return
+        _early_defer(text, answering_index, skip_kinds=tuple(sorted(kinds)))
+
+    def _early_dispute_turn(turn_ctx: Any, text: str, question: Any) -> bool:
+        """M036 S23 (review MF8): hold a turn that disputes the say-back.
+
+        True: the turn is held (nothing commits; the cursor stays on the
+        question the say-back reply asked) and the model is told, as facts
+        only, which detail is disputed. A bare dispute asks for the right
+        detail and the NEXT turn (which gives it) is held once more to
+        acknowledge it and ask the owed question again. Bounded: once per
+        said-back kind per leg; a further final of a held exchange keeps the
+        same instruction. No repair budget is touched."""
+        exchange_id = exchange_state["id"]
+        held = early_answers.dispute_held
+        followup = early_answers.dispute_followup
+        ask = phone_early_answers.DISPUTE_ASK_AGAIN + question.spoken_text
+        if held is not None and held["exchange_id"] == exchange_id:
+            instruction, category, kind = held["instruction"], "sayback_dispute_kept", held["kind"]
+        elif followup is not None and followup["after"] != exchange_id:
+            early_answers.dispute_followup = None
+            _early_drain()
+            early_answers.take_correction()  # acknowledged here, never twice
+            kind = followup["facts"][0][0]
+            instruction = phone_early_answers.DISPUTE_FOLLOWUP_LEAD.format(
+                facts=phone_early_answers.facts_text(followup["facts"]),
+            ) + ask
+            category = "sayback_dispute_followup"
+        else:
+            dispute = early_answers.dispute_check(text, exchange_id)
+            if dispute is None:
+                return False
+            _early_drain()
+            early_answers.take_correction()  # acknowledged here, never twice
+            facts = list(dispute.facts)
+            kind = facts[0][0]
+            early_answers.disputed.update(fact_kind for fact_kind, _ in facts)
+            if dispute.has_value:
+                instruction = phone_early_answers.DISPUTE_VALUE_LEAD.format(
+                    facts=phone_early_answers.facts_text(facts),
+                ) + ask
+            else:
+                instruction = phone_early_answers.DISPUTE_ASK_LEAD.format(
+                    facts=phone_early_answers.facts_text(facts),
+                )
+                early_answers.dispute_followup = {"after": exchange_id, "facts": facts}
+            category = "sayback_disputed"
+        early_answers.dispute_held = {"exchange_id": exchange_id, "instruction": instruction,
+                                      "kind": kind}
+        setattr(agent, "_m036_early_sayback", None)
+        setattr(agent, "_turn_policy", "answer_reask")
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(
+            question.spoken_text, control_text=phone_early_answers.DISPUTE_CONTROL,
+        )
+        add_turn_instruction(turn_ctx, instruction)
+        _early_log(category, kind)
+        return True
+
+    def _early_compose_rider(
+        next_question: Any, skipped: list, partial: Any, text: str, inherited: str,
+    ) -> str:
+        """M036 S23 (A4): the plain-advance instruction with the facts riders.
+
+        Facts only: a topic label and the candidate's own words; the model
+        words the acknowledgement and the question. Rebuilt from this
+        boundary's covered keys on every revision of the exchange (never a
+        one-shot that a regenerated reply could lose). Returns "" when there
+        is nothing to add (the inherited instruction stands)."""
+        style = phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
+        fresh = [(coverage.kind, coverage.span) for _, coverage in skipped]
+        facts = list(fresh)
+        for kind, span in early_answers.take_rearm():  # re-armed ONCE, never again
+            if (kind, span) not in facts:
+                facts.append((kind, span))
+        correction = early_answers.take_correction()
+        lead = (
+            phone_early_answers.CORRECTION_LEAD.format(label=correction[0], span=correction[1])
+            if correction is not None else ""
+        )
+        known = list(facts)
+        if partial is not None and next_question is partial[0]:
+            coverage = partial[1]
+            known.append((coverage.kind, coverage.span))
+            early_answers.arm_partial(next_question, coverage)
+            instruction = (
+                lead + phone_early_answers.PARTIAL_LEAD.format(
+                    facts=phone_early_answers.facts_text(known), part=coverage.part_text,
+                ) + next_question.spoken_text + style
+            )
+        elif facts:
+            ask = (
+                "Then ask naturally whether they have any questions about the role, "
+                "team, company, or process. Do not say goodbye yet."
+                if next_question is None else
+                "Then ask one clear question that reaches this authorized objective "
+                "in your own words. Do not introduce another topic: " + next_question.spoken_text
+            )
+            values = phone_early_answers.values_text(facts)
+            instruction = lead + phone_early_answers.SAYBACK_LEAD.format(
+                facts=phone_early_answers.facts_text(facts), values=values,
+            ) + ask + style + phone_early_answers.SAYBACK_REMINDER.format(values=values)
+        elif lead:
+            return lead + inherited  # a correction rides the inherited instruction
+        else:
+            return ""
+        for question, _ in skipped:
+            early_answers.note_skipped(question, exchange_state["id"])
+        if fresh:
+            early_answers.arm_sayback(fresh, exchange_state["id"])
+        # S09's guard reads these words as the candidate's own (support, the
+        # number check, the drift suppression) and checks the say-back's
+        # values against them (M8); cleared by the next turn hook.
+        spans = " ".join(span for _, span in known)
+        setattr(agent, "_m036_early_sayback", (phone_early_answers.sayback_facts(known), text))
+        current = getattr(agent, "_generation_candidate_text", None)
+        if isinstance(current, str) and spans:
+            setattr(agent, "_generation_candidate_text", (current + " " + spans)[:800])
+        return instruction
+
     def _general_followup_turn(
         turn_ctx: Any, text: str, question: Any, prompt: Any, *, eligible: bool,
         delivered: bool, message: Any = None, dims: dict[str, Any] | None = None,
@@ -11391,7 +11604,16 @@ async def _run_native_phone_screening(
         if resolved is None:
             return False  # unsupported (candidate-specific) question: baseline
         # Only a part the delivered line actually asked can have been missed.
-        slot = phone_question_slots.select_missing_slot(resolved, [text], prompt or "")
+        # M036 S23: the part the candidate already gave earlier is known.
+        early_fragments = (
+            early_answers.fragments_for(question) if early_answers is not None else []
+        )
+        if early_fragments and early_answers.partial_answered(question, text):
+            # The reply answered the one remaining part that was asked.
+            return False
+        slot = phone_question_slots.select_missing_slot(
+            resolved, [*early_fragments, text], prompt or "",
+        )
         if slot is None:
             return False
         if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
@@ -12389,6 +12611,14 @@ async def _run_native_phone_screening(
         reply_snapshot.clear()
         compensation_slots.update(phone.phone_compensation_slots(text))
         authorize_generated_reply(None)
+        if early_answers is not None:  # M036 S23 (A1): listen ahead, deferred
+            _early_turn_start(
+                text,
+                _m036_owed_index_after(m036_pinned_origin)
+                if m036_pinned_origin is not None else cursor,
+                first_audio=prior_speech_first_audio,
+                protected=_repeat_presence_protected() is not None,
+            )
         if finished.is_set():
             # M013 S01 T09: one late question after the goodbye played is
             # answered (with the goodbye again) while the room is still open.
@@ -14244,6 +14474,17 @@ async def _run_native_phone_screening(
             and await _repeat_presence_turn(turn_ctx, text, s06_kind, owned_elsewhere=False)
         ):
             return
+        # M036 S23 (review MF8): the turn right after a played say-back that
+        # disputes it is never the next question's answer: held, model-worded.
+        if (
+            early_answers is not None
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and not conflict_reply_pending["value"]
+            and guarded_decision is None and not identity_response and s06_kind is None
+            and _repeat_presence_protected() is None
+            and _early_dispute_turn(turn_ctx, text, question)
+        ):
+            return
         # Finding B: True when the delivery gate's bounded re-asks for a
         # MANDATORY ask were exhausted THIS turn and the plan advances anyway
         # — the durable disposition records `skipped_bounded`, the explicit
@@ -14267,6 +14508,15 @@ async def _run_native_phone_screening(
         # Deferred while a conflict clarification owns the turn (that branch
         # returns earlier; the predicate here is belt-and-braces symmetry with
         # the answer gate). Kill switch: PHONE_DELIVERY_GATE=off.
+        # M036 S23: the delivered line asked the remaining part of a partly
+        # answered key (S13's own anchors on its question clause).
+        early_partial_delivered = bool(
+            early_answers is not None and early_answers.partial_ask_delivered(question, prompt)
+        )
+        # (M11) the turn's OWN words answer that remaining part (strict).
+        early_partial_answered = bool(
+            early_partial_delivered and early_answers.partial_answered(question, text)
+        )
         if (
             turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_delivery_gate_enabled()
@@ -14274,6 +14524,11 @@ async def _run_native_phone_screening(
             and guarded_decision is None
         ):
             ask_on_objective = ask_covers_objective or (coverage_hint is True)
+
+            def _log_early_partial_valve() -> bool:
+                # M036 S23: content-free; True so the valve opens.
+                _early_log("early_partial_delivery_valve")
+                return True
 
             def _log_drift_notice_valve() -> bool:
                 # M036 S07 (rig lane F): content-free; True so the valve opens.
@@ -14308,6 +14563,9 @@ async def _run_native_phone_screening(
                     )
                     and _log_drift_notice_valve()
                 )
+                # M036 S23: the line asked only the part still missing; the
+                # known part was given earlier (never asked twice).
+                and not (early_partial_delivered and _log_early_partial_valve())
                 # Baseline-fix 2a (session 4355b045, 2026-09-08): a MANDATORY
                 # question (compensation / notice-period — the only classes this
                 # delivery-drift branch fires on) that already exhausted its
@@ -14364,7 +14622,8 @@ async def _run_native_phone_screening(
                         turn_ctx,
                         "The required question below was never actually asked. "
                         "Ask the SAME topic now in your own words and wait; do "
-                        "not move on: " + question.spoken_text,
+                        "not move on: " + question.spoken_text
+                        + (early_answers.known_note(question) if early_answers is not None else ""),
                     )
                     _log.info(
                         "unknown_event", error_type="phone_delivery_gate",
@@ -14504,6 +14763,14 @@ async def _run_native_phone_screening(
                             "promises or commitments. Then "
                         )
                     missing_slot_note = ""
+                    if early_answers is not None:
+                        # M036 S23: a say-back that never played rides this re-ask once.
+                        rearmed = early_answers.take_rearm()
+                        if rearmed:
+                            reask_lead = phone_early_answers.REARM_LEAD.format(
+                                facts=phone_early_answers.facts_text(rearmed),
+                                values=phone_early_answers.values_text(rearmed),
+                            ) + (reask_lead or "Then ")
                     if question_kind == "compensation" and compensation_slots:
                         known_slots = ", ".join(sorted(compensation_slots))
                         missing_slots = [
@@ -14525,7 +14792,8 @@ async def _run_native_phone_screening(
                            "The candidate has not yet answered this question. "
                            "Gently re-ask")
                         + " the SAME topic in your own words and wait; do not "
-                        "move on: " + question.spoken_text + missing_slot_note,
+                        "move on: " + question.spoken_text + missing_slot_note
+                        + (early_answers.known_note(question) if early_answers is not None else ""),
                     )
                     _log.info(
                         "unknown_event", error_type="phone_answer_gate",
@@ -14798,13 +15066,58 @@ async def _run_native_phone_screening(
             if m036_pinned_origin is not None else cursor
         )
         probe_index = pending_index + 1
+        # M036 S23: a later factual question already answered earlier in the
+        # call (strict, high confidence) is skipped here, and only here; every
+        # other path that reaches it asks it normally.
+        early_skipped: list[tuple[Any, Any]] = []
+        early_partial: tuple[Any, Any] | None = None
+        early_skip_ok = False
+        if early_answers is not None:
+            _early_observe_now(text, pending_index)
+            early_answers.clear_partial()
+            early_skip_ok = bool(
+                turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and judge_instruction is None and not judge_is_name_confirm
+                and guarded_decision is None and not delivery_cap_exhausted
+                and not interrupted_cap_forced_advance
+                and not conflict_reply_pending["value"]
+                # A conflict clarification reply belongs to that loop (its
+                # boundary is fenced): never a skip.
+                and exchange_state["id"] not in conflict_consumed_exchange_ids
+                and s06_kind is None and not identity_response
+                and _repeat_presence_protected() is None
+            )
         # A candidate may volunteer a later structured objective early. Skip
         # only contiguous, high-confidence matches; ambiguous objectives remain
         # owed. The same source exchange is committed for each key in order.
         while len(covered_following) < 3:
             future = state.question_at(probe_index)
-            if future is None or not phone.phone_answer_covers_objective(future.objective_text, text):
+            if future is None:
                 break
+            if early_answers is None:
+                if not phone.phone_answer_covers_objective(future.objective_text, text):
+                    break
+            else:
+                early_coverage = early_answers.coverage(future)
+                early_kind = early_coverage.kind or None
+                if early_coverage.status == phone_early_answers.FULL and early_skip_ok:
+                    early_skipped.append((future, early_coverage))
+                    _early_log("skip_full", early_kind, probe_index)
+                elif (
+                    not phone.phone_answer_covers_objective(future.objective_text, text)
+                    or early_answers.vetoes_inherited(future, text)
+                ):
+                    # D5/M7: the inherited same-turn skip is narrowed only by
+                    # a real refusal; a partly known key is asked for its
+                    # missing part only.
+                    if early_coverage.status == phone_early_answers.PARTIAL and early_skip_ok:
+                        early_partial = (future, early_coverage)
+                        _early_log("skip_partial", early_kind, probe_index)
+                    elif early_coverage.status in (phone_early_answers.FULL, phone_early_answers.PARTIAL):
+                        _early_log("skip_deferred", early_kind, probe_index)
+                    elif phone.phone_answer_covers_objective(future.objective_text, text):
+                        _early_log("inherited_vetoed", early_kind, probe_index)
+                    break
             covered_following.append(future.key)
             probe_index += 1
 
@@ -14830,7 +15143,9 @@ async def _run_native_phone_screening(
             # delivery gate above exhausted its bounded re-asks (FIX 1) — that
             # deliberate fall-through now records ask_delivered=False loudly
             # instead of laundering it into True.
-            "ask_delivered": bool(ask_covers_objective or coverage_hint is True),
+            "ask_delivered": bool(
+                ask_covers_objective or coverage_hint is True or early_partial_delivered
+            ),
             "coverage_hint": coverage_hint,
             "covered_following_keys": covered_following,
             # Finding D (Codex review §6): the independent turn dimensions ride
@@ -14911,6 +15226,10 @@ async def _run_native_phone_screening(
                 pending["answer_evidence"] = False
         if general_followups:  # M036 S13: the boundary of an accepted follow-up reply
             _general_followup_boundary(pending, question, turn_dims)
+        if early_partial_answered:
+            # M036 S23 (M11): the turn's OWN words answer the asked remaining part.
+            pending["answer_evidence"] = True
+            pending["topic_relation"] = "related"
         if repair_ledger is not None:
             # M036 S20 (review R4): the hook populated this boundary and is
             # authoring the next question, so its commit must land exactly
@@ -14947,6 +15266,14 @@ async def _run_native_phone_screening(
                     + phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
                 )
                 planned_objective = next_question.spoken_text
+            early_rider = False
+            if early_answers is not None and judge_instruction is None:
+                early_rider = _early_compose_rider(
+                    next_question, early_skipped, early_partial, text, planned_instruction,
+                )
+                if early_rider:
+                    planned_instruction = early_rider
+                    early_rider = True
             turn_instruction = judge_instruction or planned_instruction
             # W-name (2026-09-05): the driving instruction's remedy text/phase
             # depends on WHICH channel armed it — identity (name-confirm) vs
@@ -14977,6 +15304,7 @@ async def _run_native_phone_screening(
                 next_question is not None
                 and phone.phone_is_compensation_objective(next_question.text)
                 and compensation_slots
+                and not (early_rider and early_partial is not None)
             ):
                 missing = [
                     slot for slot in ("current", "expected")
@@ -15050,6 +15378,7 @@ async def _run_native_phone_screening(
             preloaded_matches = (
                 phone.phone_objective_preemptive_enabled()
                 and judge_instruction is None
+                and not (early_answers is not None and early_rider)
                 # A mixed-intent turn always injects: the preloaded objective
                 # context carries no answer-their-question directive. R1: the
                 # DIRECTED predicate, so an answer-form opening keeps riding

@@ -60,6 +60,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_ANSWER_ASSEMBLY` | S22 (structural stage 3: answer seal + carried-word provenance only; the assembly window was not built, so answer ownership is still an open go-live item) | S01 (inert otherwise; it seals S01's boundary payload and names the owner of S01's carried turns) | - |
 | voice | `PHONE_REPAIR_BUDGET` | S20 (shared repair ledger) | - (routes S01, S06, S07, S13 and the inherited gates through one ledger; records S02 / S14 / S18 / S15 / S16 and the silence ladder) | - |
 | voice | `PHONE_SPEECH_ADMISSION` | S21 (speech admission: one output lease owned by S02) | S02, S20 (inert otherwise; admits the S02 / S14 / S18 / S16 re-says, the S15 re-invite, the silence ladder and the legal / closing lines; the normal generated reply is not routed) | - |
+| voice | `PHONE_EARLY_ANSWER_MAPPING` | S23 | S09 `PHONE_WARM_FACTUAL_REPLIES` (inert otherwise; the say-back of an earlier answer is checked by S09's acknowledgement guard) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
@@ -99,6 +100,31 @@ rescore. The SQL readers of dispositions (the 0090 funnel answered count, the
 0114 repair) are unchanged and still undercount such calls. Rig call 00ace925:
 6/10 today, 8/10 with the child on.
 
+`PHONE_EARLY_ANSWER_MAPPING` (voice, S23): when the candidate already stated a
+clear value for a LATER factual question (notice period, expected CTC,
+location) while answering an earlier one, the bot does not ask it again. The
+model acknowledges the value in passing, in its own words and with the
+candidate's own value, then asks the next unanswered question; a partly
+answered question is asked for its missing part only. Strict rules decide
+("when unsure, ask"); current CTC and years of experience are not mapped. The
+skipped key is filed through 0086's own forward-skip row
+(`volunteered_with_evidence`, no migration, no API change); that row points at
+the source boundary's turn range while the words came earlier, which is
+harmless because turn ranges are never read (the scorer reads answers from
+the transcript). Log line `phone_m036_early_answer` (content-free:
+`skip_full`, `skip_partial`, `skip_deferred`, `inherited_vetoed`,
+`sayback_played`, `sayback_unheard`, `sayback_mismatch`, `corrected_after_skip`,
+`contested`, `sayback_disputed`, `sayback_dispute_followup`,
+`sayback_dispute_kept`). A later correction or move ("not Koramangala, I
+meant ...", "I shifted to ...") before the question is reached reopens the
+value, so the question is asked normally. A turn right after a played say-back
+that disputes it ("no, that's not right") is held (nothing commits, no repair
+budget is spent): the model acknowledges it and, if no new value came with
+it, asks for the right detail, then asks the owed question again. The skipped
+key's row stays as written (rows are write-once); the transcript keeps the
+correction. A call that ends right after the say-back turn files no skip (the
+terminal flush carries no covered keys); the words stay in the transcript.
+
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).
 
@@ -115,6 +141,7 @@ child that depends on it.
 | S02 `PHONE_WATCHDOG_SPEECH_PAUSE` | S04, S14, S15, S18, S21 |
 | S06 `PHONE_REPEAT_PRESENCE_REPAIR` | S07, S13 |
 | S20 `PHONE_REPAIR_BUDGET` | S21 |
+| S09 `PHONE_WARM_FACTUAL_REPLIES` | S23 |
 | voice or API `PHONE_DATED_ROLE_FACTS`, or API `PHONE_SCORE_STT_AWARE` | the whole pair: voice `PHONE_DATED_ROLE_FACTS`, API `PHONE_DATED_ROLE_FACTS` and `PHONE_SCORE_STT_AWARE` |
 | any other single child | nothing else |
 
@@ -142,8 +169,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `8b69-d4a3-f5dc-bc1c` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `7696-0566-34ae-908c` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `fc4c-09c1-d3fd-0bd8` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `d21f-4aa2-0275-e815` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -266,8 +293,8 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=8b69-d4a3-f5dc-bc1c`,
-     `option_count=21` (one per voice child in the "Child flags" table above;
+     Every machine must show `bundle_on`, `schema=fc4c-09c1-d3fd-0bd8`,
+     `option_count=22` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
@@ -306,7 +333,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=7696-0566-34ae-908c` (phone worker) and
+4. Verify `bundle_off` with `schema=d21f-4aa2-0275-e815` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.

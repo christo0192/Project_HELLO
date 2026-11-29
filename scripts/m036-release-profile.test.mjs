@@ -17,8 +17,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '8b69-d4a3-f5dc-bc1c';
-const VOICE_ALL_OFF = '7696-0566-34ae-908c';
+const VOICE_ALL_ON = 'fc4c-09c1-d3fd-0bd8';
+const VOICE_ALL_OFF = 'd21f-4aa2-0275-e815';
 const API_ALL_ON = 'e796-9c22-f19e-b8df';
 const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
 
@@ -73,6 +73,7 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
     PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS'],
     // M036 S21 needs S20's ledger.
     PHONE_REPAIR_BUDGET: ['PHONE_REPAIR_BUDGET', 'PHONE_SPEECH_ADMISSION'],
+    PHONE_WARM_FACTUAL_REPLIES: ['PHONE_WARM_FACTUAL_REPLIES', 'PHONE_EARLY_ANSWER_MAPPING'],
   };
   for (const name of voiceChildren) {
     assert.deepEqual(surgicalClosure(name, { app: 'voice', contract }), expected[name] ?? [name], name);
@@ -196,6 +197,7 @@ check('validate accepts only tested states: all-on, all-off or ONE tabled surgic
     'PHONE_INTERRUPTED_CREDIT_GUARD', 'PHONE_STALE_REPLY_CANCEL', 'PHONE_REPEAT_PRESENCE_REPAIR',
     'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS', 'PHONE_SUSTAINED_SPEECH_YIELD',
     'PHONE_ANSWER_ASSEMBLY',
+    'PHONE_EARLY_ANSWER_MAPPING',
   ]) multi = multi.replace(`${name}=on`, `${name}=off`);
   const untested = 'untested_state: not all-on, all-off or one tabled surgical-OFF state';
   assert.ok(validatePair(multi, allOnApi, { contract }).errors.includes(untested));

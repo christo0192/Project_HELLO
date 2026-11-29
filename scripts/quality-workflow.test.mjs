@@ -83,6 +83,7 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.ok(compile.includes('app/voice-livekit/phone_answer_assembly.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_repair_ledger.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_speech_admission.py'));
+  assert.ok(compile.includes('app/voice-livekit/phone_early_answers.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_question_slots.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_warm_facts.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_m036_bundle.py'));

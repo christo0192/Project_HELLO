@@ -87,6 +87,8 @@ CHILDREN: tuple[Child, ...] = (
     Child("PHONE_REPAIR_BUDGET", "S20"),
     # M036 S21: S02 admits every routed non-reply output (one output lease).
     Child("PHONE_SPEECH_ADMISSION", "S21", requires=(S02, "PHONE_REPAIR_BUDGET")),
+    # M036 S23: early-answer mapping; its say-back rides S09's ack guard.
+    Child("PHONE_EARLY_ANSWER_MAPPING", "S23", requires=("PHONE_WARM_FACTUAL_REPLIES",)),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 
