@@ -57,9 +57,13 @@ function simulatedCase(arm: 'off' | 'on') {
       { key: 'q7', text: 'What is your expected annual CTC?', mandatory: true },
       { key: 'q8', text: 'What is your notice period?', mandatory: true }] },
     turns,
+    // turn_count = len(p_turns) (0086): the ON split rides q8 as a carried third turn.
     progress: [
-      { question_key: 'q7', question_index: 0, disposition: split ? 'asked_unanswered' : 'asked_answered' },
-      { question_key: 'q8', question_index: 1, disposition: 'asked_answered' }],
+      { question_key: 'q7', question_index: 0, source_event_id: 'q:q7', turn_count: 2,
+        disposition: split ? 'asked_unanswered' : 'asked_answered' },
+      { question_key: 'q8', question_index: 1, source_event_id: 'q:q8', turn_count: split ? 3 : 2,
+        disposition: 'asked_answered' }],
+    role_title: 'Sales Program Advisor',
     scoring_context: { source_id: SOURCE_ID, call_timestamp_ist: '2026-11-05 16:26' },
   };
 }
@@ -184,6 +188,15 @@ describe('M036 fresh-inference simulator scorer', () => {
     expect(view.perCase.map((row) => [row.arm, row.mandatory])).toEqual([
       ['off', { measured: true, answered: ['q7', 'q8'], notAnswered: [], unmeasured: [] }],
       ['on', { measured: true, answered: ['q8'], notAnswered: ['q7'], unmeasured: [] }]]);
+    // The same rule with PHONE_SCORE_CARRIED_ANSWERS on (the production
+    // carriedAnswerOwners): q7's carried continuation counts for q7.
+    expect(view.perCase.map((row) => [row.arm, row.mandatoryCarriedCredit])).toEqual([
+      ['off', { measured: true, answered: ['q7', 'q8'], notAnswered: [], unmeasured: [] }],
+      ['on', { measured: true, answered: ['q7', 'q8'], notAnswered: [], unmeasured: [] }]]);
+    expect(view.perCase.map((row) => row.status)).toEqual(['scored', 'scored']);
+    // The role the real bot named in its gate line reaches the prompt as production's role title.
+    expect(scorecardPrompts.every((p) => p.includes('Sales Program Advisor'))).toBe(true);
+    expect(prompts.some((p) => p.includes('Local role snapshot'))).toBe(false);
     const stdout = JSON.stringify(output);
     for (const leak of [SECRET, SOURCE_ID, '8.5 to 10', 'Hmm, between', root]) expect(stdout).not.toContain(leak);
     expect(/^[\x20-\x7e]*$/.test(stdout)).toBe(true);
@@ -207,6 +220,63 @@ describe('M036 fresh-inference simulator scorer', () => {
     expect(view.requests).toBe(3);
     expect(view.refusedRequests).toBeGreaterThan(0);
     expect(view.failed).toBeGreaterThan(0);
+  });
+
+  it('exits 2 and marks the case partial when only its integrity request was refused', async () => {
+    // Review of lane E, finding 3 (probe A): 1 case, cap 3. The 4th request
+    // (flag-on integrity) is refused; integrity fails soft, so the scorecard
+    // still returns, but the run is not "every case scored".
+    const { casesDir, sourceDir, envFile } = await layout([simulatedCase('on')]);
+    process.env.PHONE_M036_SIMULATION = 'on';
+    const seen: Seen[] = [];
+    const output: unknown[] = [];
+    const code = await runFreshCli(['--fresh-inference', '--env-file', envFile, '--source-dir', sourceDir,
+      '--max-requests', '3', casesDir], (r) => output.push(r), { transport: fakeProvider(seen) });
+    const view = output[0] as ReturnType<typeof aggregateView>;
+    expect(seen).toHaveLength(3);
+    expect([view.scored, view.partial, view.failed, view.refusedRequests]).toEqual([0, 1, 0, 1]);
+    expect(view.perCase[0]).toMatchObject({ status: 'partial', refusedRequests: 1 });
+    expect(code).toBe(2);
+  });
+
+  it('exits 2 when any case is unavailable, even if the others scored', async () => {
+    // Probe B: two cases, one whose source has no scorecard snapshot.
+    const { casesDir, sourceDir, envFile } = await layout([simulatedCase('on'),
+      { ...simulatedCase('off'), source_id: 'ffffffff-0000-4000-8000-000000000000' }]);
+    process.env.PHONE_M036_SIMULATION = 'on';
+    const output: unknown[] = [];
+    const code = await runFreshCli(['--fresh-inference', '--env-file', envFile, '--source-dir', sourceDir, casesDir],
+      (r) => output.push(r), { transport: fakeProvider([]) });
+    const view = output[0] as ReturnType<typeof aggregateView>;
+    expect([view.files, view.scored, view.unavailable, view.failed]).toEqual([2, 1, 1, 0]);
+    expect(code).toBe(2);
+  });
+
+  it('scores two cases at a time with --concurrency 2, in case order, within the same cap', async () => {
+    const { casesDir, sourceDir, envFile } = await layout();
+    process.env.PHONE_M036_SIMULATION = 'on';
+    let inFlight = 0;
+    let peak = 0;
+    const seen: Seen[] = [];
+    const inner = fakeProvider(seen);
+    const transport = async (req: { url: string; init: RequestInit }) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try { return await inner(req); } finally { inFlight -= 1; }
+    };
+    const output: unknown[] = [];
+    const code = await runFreshCli(['--fresh-inference', '--env-file', envFile, '--source-dir', sourceDir,
+      '--concurrency', '2', casesDir], (r) => output.push(r), { transport });
+    expect(code).toBe(0);
+    expect(peak).toBe(2);
+    const view = output[0] as ReturnType<typeof aggregateView>;
+    expect(view.perCase.map((row) => [row.caseIndex, row.arm])).toEqual([[0, 'off'], [1, 'on']]);
+    expect(view.requests).toBe(8);
+    for (const bad of ['3', '0', 'x']) {
+      expect(await runFreshCli(['--fresh-inference', '--env-file', envFile, '--source-dir', sourceDir,
+        '--concurrency', bad, casesDir], () => undefined, { transport })).toBe(1);
+    }
   });
 
   it('refuses a cases folder outside <out>/evaluation/scoring-cases and bad arguments', async () => {
@@ -261,6 +331,10 @@ describe('M036 fresh-inference simulator scorer', () => {
       const specifiers: string[] = [];
       const walk = (node: ts.Node) => {
         if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && ts.isStringLiteral(node.moduleSpecifier)) {
+          specifiers.push(node.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier &&
+          ts.isStringLiteral(node.moduleSpecifier)) {
+          // `export ... from` re-exports load the module too (review finding 8).
           specifiers.push(node.moduleSpecifier.text);
         } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword &&
           node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {

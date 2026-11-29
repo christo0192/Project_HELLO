@@ -43,8 +43,13 @@ import type { RoleScorecardMetric } from '../src/lib/scorecards/contracts.js';
 import type { DeepseekTransport } from '../src/lib/deepseek.js';
 
 export const DEFAULT_MAX_REQUESTS = 60;
+/** Hard ceiling for --max-requests: 4 requests per case, so at most 100 cases per run. */
+export const MAX_REQUESTS_CEILING = 400;
 export const RESULTS_FILE = 'scorer-fresh.json';
-const USAGE = 'm036-score-fresh.ts --fresh-inference --env-file <path> --source-dir <dir> [--max-requests N] <scoring-cases-dir>';
+/** The generic title used only when the simulated call named no role. */
+export const FALLBACK_ROLE_TITLE = 'Local role snapshot';
+const USAGE = 'm036-score-fresh.ts --fresh-inference --env-file <path> --source-dir <dir> [--max-requests N] '
+  + '[--concurrency 1|2] <scoring-cases-dir>';
 
 /** The production scoring settings, from app/api/fly.toml [env]. */
 export const PRODUCTION_SCORING_KEYS = [
@@ -101,14 +106,23 @@ export interface SimulatedCaseMeta {
   readonly sourceId: string;
   readonly arm: string;
   readonly mandatoryKeys: readonly string[];
-  /** The simulator's server ledger: one row per applied question boundary. */
+  /** The simulator's server ledger in production's progress-row shape (0086). */
   readonly progress: readonly { readonly questionKey: string; readonly questionIndex: number;
-    readonly disposition: string | null }[] | null;
+    readonly disposition: string | null; readonly sourceEventId?: string | null;
+    readonly turnCount?: number | null }[] | null;
   readonly gateTurnsExcluded: number;
   readonly unclassifiedTurnsExcluded: number;
 }
 
-type ExportedProgress = { question_key?: unknown; question_index?: unknown; disposition?: unknown };
+type ExportedProgress = { question_key?: unknown; question_index?: unknown; disposition?: unknown;
+  source_event_id?: unknown; turn_count?: unknown };
+
+/** The spoken role title from the export (worker context), else the generic fallback. */
+function exportedRoleTitle(value: unknown): string {
+  if (typeof value !== 'string') return FALLBACK_ROLE_TITLE;
+  const title = value.trim();
+  return title.length >= 2 && title.length <= 120 ? title : FALLBACK_ROLE_TITLE;
+}
 
 /**
  * Simulated cases plus the source call's immutable scorecard snapshot. A case
@@ -142,13 +156,15 @@ export async function loadSimulatedCases(casesDir: string, sourceDir: string) {
       ? (item.progress as ExportedProgress[]).filter((row) => typeof row?.question_key === 'string' &&
           Number.isSafeInteger(row.question_index)).map((row) => ({
           questionKey: row.question_key as string, questionIndex: row.question_index as number,
-          disposition: typeof row.disposition === 'string' ? row.disposition : null }))
+          disposition: typeof row.disposition === 'string' ? row.disposition : null,
+          sourceEventId: typeof row.source_event_id === 'string' ? row.source_event_id : null,
+          turnCount: Number.isSafeInteger(row.turn_count) ? row.turn_count as number : null }))
       : null;
     cases.push({
       input: {
         scorecard: { id: 'local-snapshot', roleId: 'local-role', version: 1,
           configurationHash: 'local-replay-only', metrics },
-        roleTitle: 'Local role snapshot', candidateName: null, callTimestampIso,
+        roleTitle: exportedRoleTitle(item.role_title), candidateName: null, callTimestampIso,
         transcript: screening.transcript,
       },
       // The simulator's ledger is the simulated call's own server, so its
@@ -183,19 +199,34 @@ export function cappedTransport(limit: number, endpoint: string, inner: Deepseek
   return { transport, state };
 }
 
-/** Which mandatory questions the production evidence rule would count as answered. */
-export function mandatoryAnswered(meta: SimulatedCaseMeta, answered: readonly string[]) {
+/**
+ * Which mandatory questions the production evidence rule would count as
+ * answered. `carriedCredit` (the owner keys `carriedAnswerOwners` returns,
+ * i.e. PHONE_SCORE_CARRIED_ANSWERS on) counts those `asked_unanswered` rows as
+ * answered, exactly as the coverage read does with that child on.
+ */
+export function mandatoryAnswered(meta: SimulatedCaseMeta, answered: readonly string[],
+  carriedCredit: readonly string[] = []) {
   if (!meta.progress) return { measured: false, answered: [], notAnswered: [], unmeasured: [...meta.mandatoryKeys] };
   const byKey = new Map(meta.progress.map((row) => [row.questionKey, row.disposition]));
   const out = { measured: true, answered: [] as string[], notAnswered: [] as string[], unmeasured: [] as string[] };
   for (const key of meta.mandatoryKeys) {
     const disposition = byKey.get(key);
     if (disposition == null) out.unmeasured.push(key);
-    else if (answered.includes(disposition)) out.answered.push(key);
+    else if (answered.includes(disposition) || carriedCredit.includes(key)) out.answered.push(key);
     else out.notAnswered.push(key);
   }
   out.measured = out.unmeasured.length === 0;
   return out;
+}
+
+/** The owning keys PHONE_SCORE_CARRIED_ANSWERS would credit, by the production rule. */
+function carriedCreditKeys(meta: SimulatedCaseMeta,
+  owners: (rows: readonly Record<string, unknown>[]) => readonly Record<string, unknown>[]): string[] {
+  if (!meta.progress) return [];
+  return owners(meta.progress.map((row) => ({ question_key: row.questionKey, question_index: row.questionIndex,
+    source_event_id: row.sourceEventId ?? null, turn_count: row.turnCount ?? null, disposition: row.disposition })))
+    .map((row) => row.question_key as string);
 }
 
 type Scored = { scorecard: { status: string; recommendation: string; weightedScore5: number | null;
@@ -218,24 +249,46 @@ function compact(output: Scored) {
 
 /**
  * Score every case under both policies with an injected DeepSeek transport.
- * Sequential (one request at a time). A case whose scoring fails (including a
- * cap refusal) is reported failed with its error code only.
+ * `concurrency` cases at a time (1 or 2), each case's own requests strictly in
+ * order. A case is:
+ *   - `scored`: every request it made was served;
+ *   - `partial`: a request was refused (cap or endpoint) yet the replay
+ *     returned, i.e. the fail-soft integrity call came back empty;
+ *   - `failed`: the replay threw (including a refused scorecard request);
+ * reported by fixed code only.
  */
 export async function scoreSimulatedCases(casesDir: string, sourceDir: string, options: {
   readonly transport: DeepseekTransport; readonly maxRequests: number; readonly endpoint: string;
+  readonly concurrency?: number;
 }) {
-  const [{ replayScorePairs }, { createDeepseekRunner }, { env }, { ANSWERED_DISPOSITIONS }] = await Promise.all([
-    import('./m036-score-replay.js'), import('../src/lib/deepseek.js'), import('../src/lib/env.js'),
-    import('../src/lib/scorecards/evidence.js')]);
+  const [{ replayScorePairs }, { createDeepseekRunner }, { env }, { ANSWERED_DISPOSITIONS, carriedAnswerOwners }] =
+    await Promise.all([import('./m036-score-replay.js'), import('../src/lib/deepseek.js'), import('../src/lib/env.js'),
+      import('../src/lib/scorecards/evidence.js')]);
   const loaded = await loadSimulatedCases(casesDir, sourceDir);
   const capped = cappedTransport(options.maxRequests, options.endpoint, options.transport);
-  const runner = createDeepseekRunner({ transport: capped.transport, cacheSink: () => undefined });
-  const perCase = [];
-  for (const [index, item] of loaded.cases.entries()) {
+  const perCase: Array<Record<string, unknown> & { caseIndex: number; status: string }> = [];
+  const scoreOne = async (index: number) => {
+    const item = loaded.cases[index];
     const meta = loaded.meta[index];
+    const credited = carriedCreditKeys(meta, carriedAnswerOwners);
     const base = { caseIndex: index, arm: meta.arm, gateTurnsExcluded: meta.gateTurnsExcluded,
       unclassifiedTurnsExcluded: meta.unclassifiedTurnsExcluded,
-      mandatory: mandatoryAnswered(meta, ANSWERED_DISPOSITIONS) };
+      mandatory: mandatoryAnswered(meta, ANSWERED_DISPOSITIONS),
+      mandatoryCarriedCredit: mandatoryAnswered(meta, ANSWERED_DISPOSITIONS, credited),
+      carriedCreditKeys: credited };
+    // Per-case refusal count over the SHARED cap (attribution survives concurrency).
+    let refused = 0;
+    const caseTransport: DeepseekTransport = async (req) => {
+      try {
+        return await capped.transport(req);
+      } catch (err) {
+        if (err instanceof Error && (err.message === 'request_cap_reached' || err.message === 'endpoint_refused')) {
+          refused += 1;
+        }
+        throw err;
+      }
+    };
+    const runner = createDeepseekRunner({ transport: caseTransport, cacheSink: () => undefined });
     try {
       const replay = await replayScorePairs([item], {
         kind: 'production-model',
@@ -245,22 +298,42 @@ export async function scoreSimulatedCases(casesDir: string, sourceDir: string, o
           model: env.deepseekScoringModel })).data,
       });
       const pair = replay.pairs[0];
-      perCase.push({ ...base, status: 'scored', verdictChanged: pair.verdictChanged,
+      perCase.push({ ...base, status: refused ? 'partial' : 'scored', refusedRequests: refused,
+        verdictChanged: pair.verdictChanged,
         baseline: compact(pair.baseline as unknown as Scored), sttAware: compact(pair.sttAware as unknown as Scored),
         full: { baseline: pair.baseline, sttAware: pair.sttAware } });
     } catch (err) {
       const code = err instanceof Error && /^[a-z_:]{3,80}$/.test(err.message) ? err.message : 'scoring_failed';
-      perCase.push({ ...base, status: 'failed', error: code });
+      perCase.push({ ...base, status: 'failed', refusedRequests: refused, error: code });
     }
-  }
+  };
+  let next = 0;
+  const worker = async () => {
+    while (next < loaded.cases.length) {
+      const index = next;
+      next += 1;
+      await scoreOne(index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(options.concurrency ?? 1, Math.max(loaded.cases.length, 1)) },
+    () => worker()));
+  perCase.sort((a, b) => a.caseIndex - b.caseIndex);
+  const count = (status: string) => perCase.filter((row) => row.status === status).length;
   return {
     mode: 'fresh-inference', adapterKind: 'production-model', modelQualityVerified: false,
     model: env.deepseekScoringModel, reasoningEffort: env.deepseekReasoningEffort || null,
-    files: loaded.files, scored: perCase.filter((row) => row.status === 'scored').length,
-    failed: perCase.filter((row) => row.status === 'failed').length, unavailable: loaded.unavailable,
+    files: loaded.files, scored: count('scored'), partial: count('partial'), failed: count('failed'),
+    unavailable: loaded.unavailable, concurrency: options.concurrency ?? 1,
     requests: capped.state.requests, refusedRequests: capped.state.refused, maxRequests: options.maxRequests,
     perCase, meta: loaded.meta,
   };
+}
+
+/** Exit 0 only when EVERY exported case scored with no refused request. */
+export function freshExitCode(report: { files: number; scored: number; partial: number; failed: number;
+  unavailable: number; refusedRequests: number }): 0 | 2 {
+  return report.scored > 0 && report.scored === report.files && report.partial === 0 && report.failed === 0 &&
+    report.unavailable === 0 && report.refusedRequests === 0 ? 0 : 2;
 }
 
 /** The ASCII-only stdout view: no transcript text, no call ids, no evidence excerpts. */
@@ -268,21 +341,22 @@ export function aggregateView(report: Awaited<ReturnType<typeof scoreSimulatedCa
   return {
     mode: report.mode, adapterKind: report.adapterKind, modelQualityVerified: false,
     model: report.model, reasoningEffort: report.reasoningEffort, files: report.files,
-    scored: report.scored, failed: report.failed, unavailable: report.unavailable,
+    scored: report.scored, partial: report.partial, failed: report.failed, unavailable: report.unavailable,
+    concurrency: report.concurrency,
     requests: report.requests, refusedRequests: report.refusedRequests, maxRequests: report.maxRequests,
     resultsFile: `evaluation/${RESULTS_FILE}`,
     perCase: report.perCase.map((row) => ({
-      caseIndex: row.caseIndex, arm: row.arm, status: row.status,
+      caseIndex: row.caseIndex, arm: row.arm, status: row.status, refusedRequests: row.refusedRequests,
       ...('error' in row ? { error: row.error } : {}),
-      mandatory: row.mandatory,
+      mandatory: row.mandatory, mandatoryCarriedCredit: row.mandatoryCarriedCredit,
       ...('baseline' in row ? { verdictChanged: row.verdictChanged, baseline: row.baseline, sttAware: row.sttAware } : {}),
     })),
   };
 }
 
 function parseArgs(args: readonly string[]) {
-  const options: { envFile?: string; sourceDir?: string; maxRequests: number; casesDir?: string } =
-    { maxRequests: DEFAULT_MAX_REQUESTS };
+  const options: { envFile?: string; sourceDir?: string; maxRequests: number; concurrency: number;
+    casesDir?: string } = { maxRequests: DEFAULT_MAX_REQUESTS, concurrency: 1 };
   const rest = [...args];
   if (rest.shift() !== '--fresh-inference') return null;
   while (rest.length) {
@@ -291,8 +365,12 @@ function parseArgs(args: readonly string[]) {
     else if (flag === '--source-dir') options.sourceDir = rest.shift();
     else if (flag === '--max-requests') {
       const value = Number(rest.shift());
-      if (!Number.isInteger(value) || value < 1 || value > 400) return null;
+      if (!Number.isInteger(value) || value < 1 || value > MAX_REQUESTS_CEILING) return null;
       options.maxRequests = value;
+    } else if (flag === '--concurrency') {
+      const value = rest.shift();
+      if (value !== '1' && value !== '2') return null;
+      options.concurrency = Number(value);
     } else if (!flag.startsWith('--') && !rest.length) options.casesDir = flag;
     else return null;
   }
@@ -330,11 +408,11 @@ export async function runFreshCli(
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'simulation-only-not-a-key';
     const report = await scoreSimulatedCases(casesDir, path.resolve(options.sourceDir!), {
       transport: deps.transport ?? ((req) => fetch(req.url, req.init)),
-      maxRequests: options.maxRequests, endpoint: settings.DEEPSEEK_BASE_URL,
+      maxRequests: options.maxRequests, endpoint: settings.DEEPSEEK_BASE_URL, concurrency: options.concurrency,
     });
     await writeFile(path.join(path.dirname(casesDir), RESULTS_FILE), JSON.stringify(report, null, 2), 'utf8');
     emit(aggregateView(report));
-    return report.failed === 0 && report.scored > 0 ? 0 : 2;
+    return freshExitCode(report);
   } catch {
     emit({ error: 'fresh_failed' });
     return 1;

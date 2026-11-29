@@ -247,8 +247,11 @@ C:\tmp\r1v\Scripts\python.exe tools/m036_phone_simulator.py --mode provider --en
   to `evaluation/scoring-cases/` for the S05 non-writing scorer
   (`app/api/scripts/m036-score-replay.ts`). Each case carries the per-item
   ledger with its real gate marks (production scores `is_gate = false` turns
-  only) and the boundary ledger as `progress` (question_key, question_index,
-  disposition). `--scorer-command '["node", ...]'` runs the scorer on that
+  only), the boundary ledger as `progress` in production's
+  `phone_session_progress` shape (question_key, question_index,
+  source_event_id, turn_count = number of boundary turns, disposition, plus
+  one `volunteered_with_evidence` row per covered key as 0086 writes) and the
+  role title the real bot named in its gate line (`role_title`). `--scorer-command '["node", ...]'` runs the scorer on that
   directory; without it the score rows stay INSUFFICIENT. A simulated case has
   no stored assessment, so use the fresh-inference adapter
   (`app/api/scripts/m036-score-fresh.ts`, `docs/runbooks/phone-m036-s05.md`). Both judge passes use the configured judge model (independent
