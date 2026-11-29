@@ -786,10 +786,15 @@ class RealProviders:
 
         input_audio, output_audio = sdk_io(timeline, recorder, audio_start, audio_end)
         latency_state = {}
+        # The phone Agent, once built (production's `_m036_stale_agent()`).
+        current_agent = [None]
 
         def vad_event(event):
             kind = str(event.type.value)
             timeline.add("vad_" + kind)
+            # Production parity (`_on_phone_vad_event`): S02's content-free
+            # speech stamps, S04's and lane B's dispatch, in that order.
+            production_vad_dispatch(mod, current_agent[0], speaking, kind, event)
             if kind == "start_of_speech":
                 speaking["value"] = True
                 signals["candidate_speech_ended"].clear()
@@ -892,6 +897,7 @@ class RealProviders:
                             on_user_turn=on_candidate_turn,
                             native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS)
         bot._system_instructions = system
+        current_agent[0] = bot
         if endpointing is not None:
             bot._endpointing_phase = endpointing
         if self.fakes is not None:
@@ -901,6 +907,8 @@ class RealProviders:
         def on_final(event):
             if event.transcript and event.transcript.strip():
                 signals["candidate_activity"].set()
+                # Production parity (`_on_phone_transcript_activity`).
+                production_transcript_dispatch(mod, bot, speaking, event)
             if event.is_final:
                 latency_state["final_transcript_wall"] = time.time()
                 add("stt_final", text=event.transcript)
@@ -944,6 +952,8 @@ class RealProviders:
             sequence[0] += 1
             seq, handle = sequence[0], event.speech_handle
             reply_handle[0] = handle
+            # Production parity (`_on_phone_speech_created`): S04 then lane B.
+            production_speech_created_dispatch(bot, event)
             if endpointing is not None:
                 try:
                     endpointing.on_speech_created(source=getattr(event, "source", None), handle=handle,
@@ -995,6 +1005,8 @@ class RealProviders:
                           "played_text": mod._played_text_of_cut_line(stored) if interrupted else None})
             if not stored or phone.is_gate_copy(stored):
                 return
+            # Production parity (`_on_phone_item`): the cut line's audible seconds.
+            bot._m036_cut_played_sec = mod._m036_cut_played_sec(item, interrupted)
             latest_assistant[0] = stored
             if not interrupted:
                 # Production order: conflict arming first, then the goodbye latch.
@@ -1311,6 +1323,36 @@ RUN_LIMITATIONS = [
     "endpointing-phase adapter, screening max, revocation and Q&A judge windows and the session "
     "handlers' latest-line, endpoint-delay and turn-policy state are.",
 ]
+
+
+def production_vad_dispatch(agent_mod, agent_obj, speaking, kind, event):
+    """What production's `_on_phone_vad_event` forwards for every VAD event."""
+    import phone_recovery
+    import phone_speech_yield
+    import phone_stale_cancel
+    now = agent_mod._monotonic()
+    phone_recovery.note_vad_event(speaking, kind, event, now)
+    phone_stale_cancel.dispatch_vad(agent_obj, kind, event, now)
+    phone_speech_yield.dispatch_vad(agent_obj, kind, event, now)
+
+
+def production_transcript_dispatch(agent_mod, agent_obj, speaking, event):
+    """What production's `_on_phone_transcript_activity` forwards (non-empty)."""
+    import phone_recovery
+    import phone_speech_yield
+    import phone_stale_cancel
+    now = agent_mod._monotonic()
+    phone_recovery.note_transcript_activity(speaking, now)
+    phone_stale_cancel.dispatch_transcript(agent_obj, event)
+    phone_speech_yield.dispatch_transcript(agent_obj, event, now)
+
+
+def production_speech_created_dispatch(agent_obj, event):
+    """What production's `_on_phone_speech_created` forwards."""
+    import phone_speech_yield
+    import phone_stale_cancel
+    phone_stale_cancel.dispatch_speech_created(agent_obj, event)
+    phone_speech_yield.dispatch_speech_created(agent_obj, event)
 
 
 def stored_assistant_line(phone, text, interrupted):
