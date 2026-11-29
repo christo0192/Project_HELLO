@@ -168,6 +168,22 @@ _STAGED_PRODUCT_QUESTION = re.compile(
     r"|\b(?:learners|students|people|most people|others|other learners|our learners)\s+"
     r"(?:usually\s+|normally\s+|generally\s+|often\s+)?(?:choose|pick|join|take|like|prefer"
     r"|find|say|enrol\w*|sign up)\b", re.I)
+# Courtesy and filler that name "you" without asking about her ("Thank you.", "you know").
+_STAGED_COURTESY = re.compile(r"\bthank you\b|\byou know\b", re.I)
+
+
+def _staged_about_product(text):
+    """Review of finding 4 (e): every question in the turn asks about the product, and none of
+    them refers to her. The turn's questions are read, not the whole turn: a pitch statement
+    before a concise question about her ("Our course has weekend classes. Time to study each
+    week?") is still a probe, and a polite "Thank you." before a product question is not a
+    reference to her."""
+    sentences = [s for s in re.split(r'(?<=[.?!])\s+', text.strip()) if s]
+    questions = [s for s in sentences if _staged_question(s)] or [text]
+    return all(_STAGED_PRODUCT_QUESTION.search(q)
+               and not _STAGED_PERSONAL.search(_STAGED_COURTESY.sub(' ', q)) for q in questions)
+
+
 # M037 finding 4 (d): an explicit withdrawal of the plan already offered (narrow on purpose: an
 # honest repair, "we won't do weekends, let's do two evenings", is a new plan, not a withdrawal).
 # Summary only: the learner's behaviour never reads it.
@@ -487,8 +503,7 @@ class StagedFactTracker:
                          r'|renewal|urgency|why now)\b'),
         }
         question = _staged_question(text)
-        about_product = bool(_STAGED_PRODUCT_QUESTION.search(text)
-                             and not _STAGED_PERSONAL.search(text))
+        about_product = _staged_about_product(text)
         if (question and not about_product
                 and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I)):
             for fact in self.eligible(stage_id):

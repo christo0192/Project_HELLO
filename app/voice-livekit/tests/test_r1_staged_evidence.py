@@ -463,5 +463,38 @@ class DeliveryClock(unittest.IsolatedAsyncioTestCase):
         await rig.flush()
 
 
+class ReviewProbeIsTheQuestionItself(unittest.TestCase):
+    """Review of finding 4 (e): the product rule reads the turn's questions, not the whole turn.
+    A polite "Thank you." before a product question is not a reference to her, and a pitch
+    statement before a concise question about her does not turn that question into product
+    talk."""
+
+    def probed(self, text):
+        from r1_personas import resolve_persona
+        from r1_roleplay import RolePlayEngine
+        with staged_flag():
+            e = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'),
+                               staged=True, seed='probe')
+            plan = e.plan_turn(text, 10)
+        return ([f for f, r in e.staged_facts.records.items() if r['first_probe_turn'] is not None],
+                plan.line_id or '')
+
+    def test_a_polite_product_question_reveals_nothing(self):
+        for text in ('Thank you. Does the course teach Python skills?',
+                     'Thank you for sharing. Are the live classes in the evenings or on weekends?',
+                     'Thanks, you know, does the program cover ML basics?'):
+            probed, line = self.probed(text)
+            self.assertEqual(probed, [], text)
+            self.assertFalse(line.startswith('ST-FACT-'), (text, line))
+
+    def test_a_pitch_then_a_question_about_her_still_probes(self):
+        for text, fact in (('Our course includes weekend classes. Time to study each week?', 'time'),
+                           ('The course has weekend batches. Weekends or evenings better?', 'time'),
+                           ('The program covers Python. Tried learning it before?', 'value'),
+                           ('Does the course teach Python? And what have you tried before?', 'value')):
+            probed, _ = self.probed(text)
+            self.assertIn(fact, probed, text)
+
+
 if __name__ == '__main__':
     unittest.main()
