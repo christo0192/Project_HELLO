@@ -53,6 +53,7 @@ class TestReinviteYieldsToRecoveryOwner(s15._S15Case):
         self.assertEqual(session.spoken, [], "no re-invite over the recovery owner")
         self.assertIn("reinvite_yielded_to_recovery", self._invite_logs(hooks))
         self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        self.assertNotIn("reinvite_scheduled", self._invite_logs(hooks))
         self.assertEqual(self._state_of(agent), "wind_down_pending")
         self.assertFalse(agent._s15_invite["reinvite_used"], "allowance kept")
         self.assertEqual(agent._s15_tasks, set())
@@ -114,6 +115,7 @@ class TestSettleWaitsForTheSharedSlot(s15._S15Case):
         self.assertEqual(self._state_of(agent), "candidate_qna")
         self.assertIs(agent._closing_state_machine.invite_delivered, True)
         self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        self.assertNotIn("reinvite_scheduled", self._invite_logs(hooks))
         self.assertEqual(agent._s15_tasks, set())
 
     async def test_s15_alone_keeps_its_reviewed_single_wait(self):

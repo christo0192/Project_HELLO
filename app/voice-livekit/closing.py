@@ -93,6 +93,10 @@ PHONE_QNA_REINVITE_TEXT = (
     "Before we wrap up, do you have any questions for me about the role, "
     "team, company, or process?"
 )
+#: Lane A: Q&A opened although the candidate never heard the invite (every
+#: attempt was cut before its question played). Their FIRST non-question
+#: reply then gets this fixed copy once, so they are actually asked.
+PHONE_QNA_ACK_INVITE_TEXT = "Thank you for sharing that. " + PHONE_QNA_REINVITE_TEXT
 #: A repeated Q&A recovery deferral is never re-spoken byte-identically and
 #: never gets a screening re-ask prefix ("Sorry, one more time - ...").
 PHONE_QNA_REPEAT_DEFERRAL_TEXT = (

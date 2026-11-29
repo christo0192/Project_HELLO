@@ -239,5 +239,169 @@ class TestTurnReinviteIsFixedCopy(s15._S15Case):
         self.assertEqual(phone._phone_newest_instruction_text(ctx), INSTRUCTION)
 
 
+ACK_INVITE = closing_mod.PHONE_QNA_ACK_INVITE_TEXT
+ACK_INVITE_INSTRUCTION = (
+    "Say this to the candidate, in these words, and nothing else. Do NOT "
+    "ask a screening question and do NOT add anything:\n" + ACK_INVITE
+)
+REMARK = "That is a wide range of things I covered."
+ORDINARY_ACK = "acknowledge it warmly in a few words"
+
+
+class TestUnheardInviteIsCarriedOnce(TestTurnReinviteIsFixedCopy):
+    """Lane A final (review finding 2; smoke2 ebe5f4b9 ON, request 15): Q&A
+    opened although the candidate never heard the invite (the re-invite was
+    cut before any audio, its unheard allowance spent). Their next remark got
+    "Acknowledge it warmly ... If it sounds like they started to ask
+    something, invite them" and the model only acknowledged: nobody asked
+    them for questions and the line went quiet. Under S15 the FIRST
+    non-question reply after such an opening now carries the fixed invite,
+    once, as fixed copy."""
+
+    async def _qna_open_unheard(self, *, verdicts=None):
+        window, _, _ = s15._qna_window(verdicts or {
+            REMARK: s15._qna_verdict("unclear", REMARK),
+            "Okay, fine.": s15._qna_verdict("unclear", "Okay, fine."),
+        })
+        agent, session, _, hooks = await self._start(s15.ON, qna_close_window=window)
+        await self._deliver(agent, hooks, "Thank you. Do you", 1, interrupted=True)
+        await self._turn_ctx(hooks, "Sure.")
+        seq = 2
+        for _ in range(closing_mod.REINVITE_UNHEARD_MAX):
+            hooks["speech_sequence"][0] = seq
+            await agent._on_reply_delivered(True, seq)  # cut before any audio
+            await self._turn_ctx(hooks, "And I have sold Java courses too.")
+            seq += 1
+        hooks["speech_sequence"][0] = seq
+        await agent._on_reply_delivered(True, seq)
+        self.assertEqual(self._state_of(agent), "candidate_qna")
+        self.assertIs(agent._closing_state_machine.invite_delivered, False)
+        self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        agent._m036_fixed_reply = None  # each armed reply is consumed by its own reply
+        return agent, session, hooks, seq
+
+    async def test_first_remark_after_an_unheard_invite_gets_the_fixed_invite(self):
+        agent, session, hooks, seq = await self._qna_open_unheard()
+        ctx, stopped = await self._turn_ctx(hooks, REMARK)
+        self.assertFalse(stopped)
+        self.assertEqual(agent._m036_fixed_reply, ACK_INVITE)
+        self.assertEqual(phone._phone_newest_instruction_text(ctx), ACK_INVITE_INSTRUCTION)
+        self.assertNotIn(ORDINARY_ACK, str(ctx.items).lower())
+        self.assertIn("qna_invite_carried", self._invite_logs(hooks))
+        self.assertNotEqual(agent._turn_policy, "closing")
+        self.assertTrue(closing_mod.qna_invite_shape(ACK_INVITE))
+        # It plays; the bot then waits for the answer and closes on a decline.
+        await self._deliver(agent, hooks, ACK_INVITE, seq + 1)
+        await asyncio.sleep(0.05)
+        self.assertEqual(session.spoken, [], "nothing spoken over the open floor")
+        out, _ = await self._turn(hooks, "No, that's all, thank you.")
+        self.assertIn(s15.CLOSE_MARK, out)
+
+    async def test_the_carried_invite_is_used_once(self):
+        agent, session, hooks, seq = await self._qna_open_unheard()
+        await self._turn_ctx(hooks, REMARK)
+        agent._m036_fixed_reply = None  # consumed by its reply
+        await self._deliver(agent, hooks, ACK_INVITE, seq + 1, interrupted=True)
+        ctx, _ = await self._turn_ctx(hooks, "Okay, fine.")
+        self.assertIsNone(agent._m036_fixed_reply)
+        self.assertNotIn(ACK_INVITE.lower(), str(ctx.items).lower())
+        self.assertEqual(self._invite_logs(hooks).count("qna_invite_carried"), 1)
+
+    async def test_a_bare_yes_after_an_unheard_invite_gets_the_invite_not_go_ahead(self):
+        agent, _, hooks, _ = await self._qna_open_unheard()
+        ctx, _ = await self._turn_ctx(hooks, "Yeah.")
+        self.assertEqual(agent._m036_fixed_reply, REINVITE)
+        self.assertEqual(phone._phone_newest_instruction_text(ctx), INSTRUCTION)
+        self.assertNotIn(phone.PHONE_QNA_GO_AHEAD_TEXT.lower(), str(ctx.items).lower())
+        self.assertIn("qna_invite_carried", self._invite_logs(hooks))
+
+    async def test_a_partly_heard_reinvite_keeps_the_ordinary_acknowledgement(self):
+        # d7b4b9f8 final: the re-invite was cut at "... or proc"; its question
+        # was heard, so the next remark gets today's acknowledgement.
+        window, _, _ = s15._qna_window({REMARK: s15._qna_verdict("unclear", REMARK)})
+        agent, _, _, hooks = await self._start(s15.ON, qna_close_window=window)
+        await self._deliver(agent, hooks, "Thank you. Do you", 1, interrupted=True)
+        await self._turn_ctx(hooks, "Sure.")
+        agent._m036_fixed_reply = None  # consumed by its own reply
+        await self._deliver(agent, hooks, REINVITE[:-12], 2, interrupted=True)
+        self.assertEqual(self._state_of(agent), "candidate_qna")
+        self.assertIs(agent._closing_state_machine.invite_delivered, False)
+        ctx, _ = await self._turn_ctx(hooks, REMARK)
+        self.assertIsNone(agent._m036_fixed_reply)
+        self.assertIn(ORDINARY_ACK, str(ctx.items).lower())
+        self.assertNotIn("qna_invite_carried", self._invite_logs(hooks))
+
+    async def test_a_delivered_invite_keeps_the_ordinary_acknowledgement(self):
+        window, _, _ = s15._qna_window({REMARK: s15._qna_verdict("unclear", REMARK)})
+        agent, _, _, hooks = await self._start(s15.ON, qna_close_window=window)
+        await self._deliver(agent, hooks, s15.INVITE, 1)
+        ctx, _ = await self._turn_ctx(hooks, REMARK)
+        self.assertIsNone(agent._m036_fixed_reply)
+        self.assertIn(ORDINARY_ACK, str(ctx.items).lower())
+        self.assertNotIn("qna_invite_carried", self._invite_logs(hooks))
+
+    async def test_an_early_question_over_an_unheard_invite_is_not_re_invited(self):
+        # The candidate already engaged (asked a question): Q&A is not empty.
+        window, _, _ = s15._qna_window({
+            REMARK: s15._qna_verdict("unclear", REMARK),
+            "What are the work timings?": s15._qna_verdict("question", "work timings"),
+        })
+        agent, _, _, hooks = await self._start(s15.ON, qna_close_window=window)
+        await self._deliver(agent, hooks, "Thank you. Do you", 1, interrupted=True)
+        await self._turn_ctx(hooks, "What are the work timings?")
+        await self._deliver(agent, hooks, "The hiring team will share that.", 2)
+        ctx, _ = await self._turn_ctx(hooks, REMARK)
+        self.assertIsNone(agent._m036_fixed_reply)
+        self.assertNotIn("qna_invite_carried", self._invite_logs(hooks))
+
+    async def test_off_arms_keep_the_ordinary_acknowledgement(self):
+        for env in (s15.OFF, s15.MASTER_OFF, s15.CHILD_OFF):
+            with self.subTest(env=env):
+                window, _, _ = s15._qna_window({REMARK: s15._qna_verdict("unclear", REMARK)})
+                agent, _, _, hooks = await self._start(env, qna_close_window=window)
+                await self._deliver(agent, hooks, s15.INVITE, 1)
+                ctx, _ = await self._turn_ctx(hooks, REMARK)
+                self.assertIsNone(agent._m036_fixed_reply)
+                self.assertIn(ORDINARY_ACK, str(ctx.items).lower())
+                await self._stop(hooks)
+
+
+class TestUnheardLogNeedsAnOpenInvite(TestTurnReinviteIsFixedCopy):
+    """Review finding 6: an invite already resolved (the turn's 1 s callback
+    wait timed out) is never re-opened by a late cut of the say re-invite."""
+
+    async def test_a_late_cut_after_resolution_logs_no_unheard(self):
+        with patch.object(closing_mod, "REINVITE_SETTLE_SEC", 0.01):
+            agent, session, _, hooks = await self._start(s15.ON)
+            release = asyncio.Event()
+            recorded_say = session.say
+
+            class _Held(_FakeSpeech):
+                async def wait_for_playout(self):
+                    await release.wait()
+
+            def say(text, **kwargs):
+                recorded_say(text, **kwargs)
+                return _Held(interrupted=True)
+
+            session.say = say
+            await self._deliver(agent, hooks, "Great, thanks for sharing that.", 1)
+            for _ in range(100):
+                if "reinvite_scheduled" in self._invite_logs(hooks):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertIn("reinvite_scheduled", self._invite_logs(hooks))
+            # Something else resolves the invite while the say is in flight.
+            agent._s15_invite["resolved"] = "invite_unresolved_turn"
+            release.set()
+            for _ in range(100):
+                if not agent._s15_tasks:
+                    break
+                await asyncio.sleep(0.01)
+        logs = self._invite_logs(hooks)
+        self.assertNotIn("reinvite_unheard", logs)
+        self.assertTrue(agent._s15_invite["reinvite_used"])
+
+
 if __name__ == "__main__":
     unittest.main()

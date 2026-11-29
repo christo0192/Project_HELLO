@@ -6981,6 +6981,10 @@ async def _run_native_phone_screening(
         "qna_repeat_used": False,
         # Lane A: re-invite attempts cut before any audio (bounded).
         "unheard": 0,
+        # Lane A final: some invite attempt's question actually played, and
+        # the one fixed invite carried by the first Q&A reply was used.
+        "heard": False,
+        "qna_invite_carried": False,
     }
     # Every playout callback (seq, interrupted, text, fresh), newest last:
     # toolless commits after the invite may already have played.
@@ -10281,7 +10285,9 @@ async def _run_native_phone_screening(
             error_category=category, phase=phase,
         )
 
-    def _s15_say_fixed_reinvite(turn_ctx: Any, *, phase: str) -> None:
+    def _s15_say_fixed_reinvite(
+        turn_ctx: Any, *, phase: str, line: str = _closing_s15.PHONE_QNA_REINVITE_TEXT,
+    ) -> None:
         """The fixed re-invite of a candidate turn, spoken as FIXED COPY.
 
         Lane A (simulator 2026-11-29): the model was asked to say it "in
@@ -10292,10 +10298,51 @@ async def _run_native_phone_screening(
         the line verbatim for this reply with no model call. The SDK's own
         reply keeps the candidate's turn, the watchdog and the playout proof.
         """
-        _speak_withdrawal_line(turn_ctx, _closing_s15.PHONE_QNA_REINVITE_TEXT, phase=phase)
+        _speak_withdrawal_line(turn_ctx, line, phase=phase)
         arm = getattr(agent, "arm_m036_fixed_reply", None)
         if callable(arm):
-            arm(_closing_s15.PHONE_QNA_REINVITE_TEXT)
+            arm(line)
+
+    def _s15_invite_question_played(text: Any, fresh: bool) -> bool:
+        """Did a playout put the invite's QUESTION on the line?
+
+        A fresh line (in full or cut) whose played words already ask the
+        "any questions?" invite; "Thank you. Do you" or "Before we wr" do not.
+        """
+        if not fresh or not isinstance(text, str):
+            return False
+        played = text
+        if played.startswith(phone.INTERRUPTED_QUESTION_PREFIX):
+            played = played[len(phone.INTERRUPTED_QUESTION_PREFIX):]
+        return _closing_s15.qna_invite_shape(played)
+
+    def _s15_qna_invite_owed() -> bool:
+        """Q&A is open but the candidate was never asked for questions.
+
+        Lane A final (review finding 2, smoke2 ebe5f4b9 ON): every invite
+        attempt was cut before its question played (unheard allowance spent,
+        callback-wait timeout, an undelivered say). Owed once, and only while
+        the candidate has not engaged Q&A yet (no early question, decline or
+        callback took over the invite, no Q&A round answered).
+        """
+        inv = s15_invite
+        resolved = inv["resolved"]
+        return (
+            s15_on and inv["bound"]
+            and closing.state is ClosingState.CANDIDATE_QNA
+            and closing.invite_delivered is False
+            and not inv["heard"] and not inv["qna_invite_carried"]
+            and isinstance(resolved, str)
+            and not resolved.startswith("invite_superseded")
+            and qna_rounds["value"] == 0
+        )
+
+    def _s15_carry_qna_invite(turn_ctx: Any, line: str) -> None:
+        """The owed invite, once, as fixed copy; the floor then stays open."""
+        s15_invite["qna_invite_carried"] = True
+        _s15_note("qna_invite_carried", "turn")
+        qna_expects_question.update(value=True, nudged=False)
+        _s15_say_fixed_reinvite(turn_ctx, phase="candidate_qna", line=line)
 
     def _s15_reinvite_heard(interrupted: bool, text: Any, fresh: bool) -> bool:
         """Did a playout of the re-invite put any of its words on the line?
@@ -10319,6 +10366,10 @@ async def _run_native_phone_screening(
         (`REINVITE_UNHEARD_MAX`) is spent and the caller resolves as before.
         """
         inv = s15_invite
+        if inv["resolved"] is not None:
+            # Already resolved meanwhile (the turn's bounded callback wait):
+            # nothing to give back, and no "unheard" log for a closed invite.
+            return False
         if inv["unheard"] >= _closing_s15.REINVITE_UNHEARD_MAX:
             return False
         inv["unheard"] += 1
@@ -10411,6 +10462,12 @@ async def _run_native_phone_screening(
             return
         s15_recent.append((seq, bool(interrupted), text, fresh))
         del s15_recent[:-8]
+        if (
+            not s15_invite["heard"] and s15_invite["bound"]
+            and isinstance(s15_invite["seq"], int) and seq >= s15_invite["seq"]
+            and _s15_invite_question_played(text, fresh)
+        ):
+            s15_invite["heard"] = True
         _s15_note_qna_answer_played(seq, bool(interrupted), text, fresh)
         if s15_invite["bound"] and s15_invite["resolved"] is None:
             _s15_consider(seq, bool(interrupted), text, fresh)
@@ -11354,6 +11411,11 @@ async def _run_native_phone_screening(
             # PHONE_QNA_MAX_ROUNDS (their own counter), so neither can hold the
             # phase open forever.
             if not qna_ack and phone.phone_qna_bare_yes(text):
+                if _s15_qna_invite_owed():
+                    # Lane A final: "Yeah." to an invite nobody heard is no
+                    # "I have a question": ask them, once, in fixed words.
+                    _s15_carry_qna_invite(turn_ctx, _closing_s15.PHONE_QNA_REINVITE_TEXT)
+                    return
                 if _qna_filler_cap_reached():
                     _qna_note("filler_cap_close", "rule")
                     _qna_close(turn_ctx, _QNA_DONE_CLOSE_INSTRUCTION)
@@ -11433,6 +11495,12 @@ async def _run_native_phone_screening(
             elif qna_kind == QNA_KIND_OTHER and qna_other["value"] < 1:
                 qna_other["value"] += 1
                 _qna_note("non_question_acknowledged", _qna_decided_by())
+                if _s15_qna_invite_owed():
+                    # Lane A final (smoke2 ebe5f4b9 ON): the acknowledgement
+                    # instruction's "invite them if they started to ask" left
+                    # an unheard invite unasked. Acknowledge and ask, fixed.
+                    _s15_carry_qna_invite(turn_ctx, _closing_s15.PHONE_QNA_ACK_INVITE_TEXT)
+                    return
                 qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
                 set_reply_snapshot("Understood.", phase="candidate_qna")
                 setattr(agent, "_turn_policy", "clarification")
