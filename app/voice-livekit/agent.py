@@ -2860,6 +2860,88 @@ def _native_turn_predates_question(message: Any, question_anchor_ms: int | None)
     )
 
 
+#: M036 S01 (rig lane F): bounded history of local VAD speech boundaries.
+_M036_VAD_MARKS_MAX = 64
+
+
+def _m036_note_vad_mark(speaking: Any, event_type: Any, event: Any, wall: float) -> None:
+    """M036 S01: stamp one content-free local VAD boundary on the speech dict.
+
+    ``("start", onset_ms, arrival_ms)`` uses the SDK's own onset formula
+    (event time minus speech and inference duration); ``("end", at_ms,
+    at_ms)`` uses the event time, which is never earlier than the real end.
+    Called from the VAD hook only while S01 is effective (master + child);
+    only S01 reads the ``m036_vad_marks`` key. Never raises.
+    """
+    try:
+        if not isinstance(speaking, dict):
+            return
+        arrival = int(round(float(wall) * 1000))
+        if event_type == "start_of_speech":
+            onset = float(wall) - float(getattr(event, "speech_duration", 0.0) or 0.0) - float(
+                getattr(event, "inference_duration", 0.0) or 0.0)
+            mark = ("start", int(round(onset * 1000)), arrival)
+        elif event_type == "end_of_speech":
+            mark = ("end", arrival, arrival)
+        else:
+            return
+        marks = speaking.setdefault("m036_vad_marks", [])
+        marks.append(mark)
+        del marks[:-_M036_VAD_MARKS_MAX]
+    except Exception:  # noqa: BLE001 - observation never breaks the VAD hook
+        pass
+
+
+def _m036_vad_disproves_overlap(
+    marks: Any, since_ms: int | None, anchor_ms: int | None,
+) -> bool:
+    """M036 S01: True only when the local VAD proves the turn's speech began
+    AFTER the latest bot line's first audio although the SDK's speech-start
+    anchor says it began before (the SDK can leave that anchor at an earlier
+    turn's commit; rig call pause_then_resume, 2026-11-29).
+
+    Proof needs all of: at least one speech onset reported since the previous
+    turn hook (``since_ms``), every such onset at or after ``anchor_ms``, and
+    the candidate not mid-speech at ``anchor_ms`` for THIS turn (the last
+    boundary at or before it is an end; or a segment open at it had ended by
+    the previous hook, which committed it as the earlier turn; or there is no
+    boundary before it and the history is not truncated). Anything less keeps
+    the SDK's verdict."""
+    if not isinstance(marks, list) or not isinstance(anchor_ms, int) or isinstance(anchor_ms, bool):
+        return False
+    rows = [m for m in marks if isinstance(m, tuple) and len(m) == 3]
+    since = since_ms if isinstance(since_ms, int) else None
+    window = [onset for kind, onset, arrival in rows
+              if kind == "start" and (since is None or arrival > since)]
+    if not window or min(window) < anchor_ms:
+        return False
+    before = sorted((at, kind) for kind, at, _ in rows if at <= anchor_ms)
+    if not before:
+        return len(rows) < _M036_VAD_MARKS_MAX
+    last_at, last_kind = before[-1]
+    if last_kind == "end":
+        return True
+    # Mid-speech at the anchor. That speech is not this turn's only when its
+    # segment had ended by the previous hook entry, which committed it as the
+    # earlier turn (rig call over_talker: "30 days." said across the line's
+    # first audio, committed, then said again after the line).
+    ends = [at for kind, at, _ in rows if kind == "end" and at > last_at]
+    return bool(ends) and since is not None and min(ends) <= since
+
+
+def _m036_vad_onset_after(marks: Any, since_ms: int | None, at_ms: int | None) -> bool:
+    """M036 S01: a speech onset reported since the previous turn hook that
+    began at or after ``at_ms`` (the end of the line's playout)."""
+    if not isinstance(marks, list) or not isinstance(at_ms, int) or isinstance(at_ms, bool):
+        return False
+    since = since_ms if isinstance(since_ms, int) else None
+    return any(
+        isinstance(m, tuple) and len(m) == 3 and m[0] == "start" and m[1] >= at_ms
+        and (since is None or m[2] > since)
+        for m in marks
+    )
+
+
 def _make_kept_text_persister(
     assessment_persist_active: list[bool],
     item_seq: list[int],
@@ -7449,6 +7531,11 @@ async def _run_native_phone_screening(
     continuation_counts: dict[str, int] = {}
     interrupted_credit_guard = phone.phone_interrupted_credit_guard_enabled()
     credit_decision: list[Any] = [None]
+    # S01 (rig lane F): wall ms of the previous turn-hook entry; the local
+    # VAD onsets of THIS turn are read in the window after it.
+    m036_vad_hook_ms: dict[str, int | None] = {"value": None}
+    # S01 (rig lane F): wall ms the latest line finished playing uncut.
+    m036_delivered_wall_ms: dict[str, int | None] = {"value": None}
     # S01: keys whose ask is known to have reached the candidate (a fully
     # played line while the key was owed, or a cut line that reached the
     # question). A cut line on an already-delivered key is a re-ask,
@@ -10792,6 +10879,10 @@ async def _run_native_phone_screening(
         native_turn_seq[0] += 1
         callback_mono = _monotonic()
         callback_wall = time.time()
+        # S01 (rig lane F): this turn's VAD window opens at the previous entry.
+        m036_vad_since_ms = m036_vad_hook_ms["value"]
+        if interrupted_credit_guard:
+            m036_vad_hook_ms["value"] = int(round(callback_wall * 1000))
         if endpoint_delay_eou is not None:
             endpoint_delay_eou[0] = callback_mono
         if latency_state is not None:
@@ -11514,12 +11605,25 @@ async def _run_native_phone_screening(
             return
         if silence_prompted["value"]:
             silence_prompted["value"] = False
-            if question is not None:
-                add_turn_instruction(turn_ctx, phone_question_instructions(
-                    question, state.role_title,
-                    resume_on_file=phone.phone_resume_on_file(state.resume_facts),
-                ))
-            return
+            if (
+                repeat_presence_repair and question is not None
+                and phone.phone_presence_reply_answers(question.spoken_text, text)
+            ):
+                # M036 S06 (rig lane F): the reply to "Are you still there?"
+                # answers the question that prompt re-opened ("30 days."), so
+                # the ordinary answer path below owns it: credited once, never
+                # asked again. A bare "Yes, I'm here" still gets the question.
+                _log.info(
+                    "unknown_event", error_type="phone_repeat_presence",
+                    error_category="presence_reply_answered",
+                )
+            else:
+                if question is not None:
+                    add_turn_instruction(turn_ctx, phone_question_instructions(
+                        question, state.role_title,
+                        resume_on_file=phone.phone_resume_on_file(state.resume_facts),
+                    ))
+                return
         # DE-LOOPED (this PR): the old two-turn propose→read-back→confirm
         # callback booking handshake is removed. No proposal is ever made in
         # call, so no `callback_confirmation_pending` state can arise; a "call me
@@ -11657,6 +11761,47 @@ async def _run_native_phone_screening(
         # Neither route credits the words to a question the candidate had not
         # yet heard, so nothing can be answered twice.
         overlap = _native_turn_predates_question(message, latest_assistant_anchor[0])
+        if (
+            interrupted_credit_guard and overlap
+            and screening_anchor[0] is not None
+            and not _native_turn_predates_question(message, screening_anchor[0])
+            and _m036_vad_disproves_overlap(
+                candidate_speaking.get("m036_vad_marks"), m036_vad_since_ms,
+                latest_assistant_anchor[0],
+            )
+        ):
+            # S01 (rig lane F): the SDK's speech-start anchor is stale (it can
+            # stay at an earlier turn's commit); the local VAD shows this
+            # turn's speech began after the latest line's first audio. Not an
+            # overlap: the ordinary path owns it, so an answer is credited
+            # instead of re-asked (pause_then_resume asked notice 13 times).
+            overlap = False
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="overlap_anchor_disproved",
+            )
+        elif (
+            interrupted_credit_guard and overlap and question is not None
+            and prior_delivery_complete and not prior_interrupted
+            and question.key in guard_delivered_keys
+            and isinstance(m036_delivered_wall_ms["value"], int)
+            and isinstance(latest_assistant_anchor[0], int)
+            and m036_delivered_wall_ms["value"] >= latest_assistant_anchor[0]
+            and _m036_vad_onset_after(
+                candidate_speaking.get("m036_vad_marks"), m036_vad_since_ms,
+                m036_delivered_wall_ms["value"],
+            )
+            and phone.phone_interrupted_answer_supported(question.spoken_text, text)
+        ):
+            # S01 (rig lane F): words said over the START of the line were
+            # merged with words said after it played in full, and the turn
+            # answers that heard question (rig call over_talker: "30 days."
+            # over the line, then "30 days." after it). Credit it, never re-ask.
+            overlap = False
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="overlap_answer_after_delivery",
+            )
         if overlap and (
             screening_anchor[0] is None
             or _native_turn_predates_question(message, screening_anchor[0])
@@ -14485,6 +14630,10 @@ async def _run_native_phone_screening(
         interrupted: bool = False, delivered_seq: int | None = None,
     ) -> None:
         """Commit terminal intent only for its correlated speech handle."""
+        if interrupted_credit_guard:  # S01 (rig lane F)
+            m036_delivered_wall_ms["value"] = (
+                None if interrupted else int(round(time.time() * 1000))
+            )
         if s15_on:
             _s15_on_delivery(delivered_seq, interrupted)  # M036 S15
         if (delivered_seq is not None
@@ -16239,6 +16388,9 @@ async def _run_phone_session(
     # moment the candidate stops. Both are content-free booleans/events.
     candidate_speaking: dict[str, bool] = {"value": False}
     candidate_speech_ended = asyncio.Event()
+    # M036 S01 (rig lane F): the local VAD boundaries the credit guard reads
+    # to check a stale SDK speech-start anchor. Read once per call.
+    m036_vad_marks_on = phone.phone_interrupted_credit_guard_enabled()
 
     # ── M014 PR-B: PER-QUESTION MINIMUM ENDPOINTING ───────────────────────
     # Open screening questions wait with the longer minimum
@@ -16312,6 +16464,8 @@ async def _run_phone_session(
         raw_type = getattr(event, "type", None)
         event_type = getattr(raw_type, "value", raw_type)
         phone_recovery.note_vad_event(candidate_speaking, event_type, event, _monotonic())  # M036 S02
+        if m036_vad_marks_on:  # M036 S01: dark unless master + child are on
+            _m036_note_vad_mark(candidate_speaking, event_type, event, time.time())
         phone_stale_cancel.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 S04
         try:
             gate_capture.on_vad_event(event, time.time())

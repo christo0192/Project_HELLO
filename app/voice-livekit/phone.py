@@ -16673,6 +16673,36 @@ def phone_repeat_presence_repair_enabled() -> bool:
     return master_on and child_on
 
 
+#: M036 S06 (rig lane F): words a bare "I'm here" reply to the silence
+#: prompt is made of, on top of the polar / filler words S01 already knows.
+_PRESENCE_REPLY_WORDS = _INTERRUPTED_NONCONTENT_WORDS | frozenset({
+    "i", "i'm", "im", "am", "here", "still", "ji", "listening", "online",
+    "on", "line", "with", "can", "hear", "now", "back", "just", "was", "were",
+    "it", "is", "that", "this", "me", "my", "ma'am", "sir", "madam",
+})
+
+
+def phone_presence_reply_answers(question: Any, text: Any) -> bool:
+    """M036 S06: does a reply to the fixed silence prompt ("Are you still
+    there?") answer the owed question that prompt re-opened?
+
+    Only real answer evidence for that HEARD question counts (the S01 rule,
+    ``phone_interrupted_answer_supported``). A bare presence reply ("Yes, I'm
+    here", "Hello?"), a repeat / presence control or a yes/no word alone is
+    never an answer, even to a yes/no question: after "Are you still there?"
+    a "Yes" confirms presence, so the question is asked again. Pure.
+    """
+    clean = " ".join(text.split()) if isinstance(text, str) else ""
+    if not clean or not isinstance(question, str) or not question.strip():
+        return False
+    if phone_repeat_presence_kind(clean) is not None:
+        return False
+    words = re.findall(r"[a-z0-9']+", clean.casefold().replace("’", "'"))
+    if not words or all(word in _PRESENCE_REPLY_WORDS for word in words):
+        return False
+    return phone_interrupted_answer_supported(question, clean)
+
+
 def phone_clarification_decision(
     *, exchange_id: int, revision: int, question_key: str | None,
     protected: str | None = None, continuation_owned: bool = False,
