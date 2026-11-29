@@ -207,6 +207,103 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self._run_with(env, True), self.REPLY)
 
 
+class TestProductionHookInTheGuardedNode(unittest.IsolatedAsyncioTestCase):
+    """MF2: the production `llm_node` (buffered, guarded path) hands a passed
+    model follow-up line to the coordinator ONCE, before its question is
+    released; never a rejected line; never when the one-generation flag is
+    off; and the coordinator never arms the flag under fixed / child off /
+    master off."""
+
+    PASSED = "Got it, mostly calls. And how much talk time did you average on those calls?"
+    NO_PREFIX = "And how much talk time did you average on those calls?"
+    REJECTED = "Thanks for sharing that with me."
+
+    async def _run(self, reply, *, armed, env=MODEL):
+        from dataclasses import dataclass
+
+        @dataclass
+        class Settings:
+            tool_choice: str = "auto"
+        events: list = []
+
+        class BaseAgent:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+
+            async def llm_node(self, chat_ctx, tools, model_settings):
+                async def chunks():
+                    for i in range(0, len(reply), 5):
+                        yield reply[i:i + 5]
+                return chunks()
+
+        agent = phone.phone_agent_class(BaseAgent)(
+            "instructions", client=warm.MagicMock(), attempt_id="a", say=warm.MagicMock(),
+            native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS,
+        )
+        agent.authorize_screening()
+        agent._turn_policy = "clarification"
+        agent.authorize_generation(Q["q3"], phase="screening",
+                                   control_text=agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL)
+        agent._generation_candidate_text = "I used to handle around 120 calls daily."
+        agent._m036_model_followup = armed
+        agent._on_model_followup_line = lambda speech: events.append(("hook", speech))
+        agent._on_generation_empty = lambda *a: events.append(("rejected",))
+        with patch.dict(os.environ, env, clear=False), patch.object(phone, "_log", warm.MagicMock()):
+            async for chunk in agent.llm_node(None, [], Settings()):
+                if isinstance(chunk, str):
+                    events.append(("audio", chunk))
+        return events
+
+    def _audio_before_hook(self, events):
+        index = events.index(("hook", events[[e[0] for e in events].index("hook")][1]))
+        return "".join(e[1] for e in events[:index] if e[0] == "audio")
+
+    async def test_a_passed_line_is_reported_once_before_its_question_plays(self):
+        for line in (self.PASSED, self.NO_PREFIX):
+            with self.subTest(line=line):
+                events = await self._run(line, armed=True)
+                hooks = [e for e in events if e[0] == "hook"]
+                self.assertEqual(hooks, [("hook", line)])
+                self.assertNotIn("?", self._audio_before_hook(events))
+                self.assertNotIn("how much", self._audio_before_hook(events))
+                self.assertEqual("".join(e[1] for e in events if e[0] == "audio"), line)
+        events = await self._run(self.NO_PREFIX, armed=True)
+        self.assertEqual(events[0][0], "hook", "no prefix: reported before any audio")
+
+    async def test_a_rejected_line_is_never_reported(self):
+        events = await self._run(self.REJECTED, armed=True)
+        self.assertIn(("rejected",), events)
+        self.assertEqual([e for e in events if e[0] == "hook"], [])
+
+    async def test_never_reported_when_the_flag_is_off(self):
+        for armed in (False, None, "yes"):
+            with self.subTest(armed=armed):
+                events = await self._run(self.PASSED, armed=armed)
+                self.assertEqual([e for e in events if e[0] == "hook"], [])
+
+    def test_fixed_child_off_and_master_off_never_arm_or_install_the_hook(self):
+        class Probe(_Case):
+            def runTest(self):  # pragma: no cover - harness entry only
+                pass
+        for profile in (FIXED, s13.CHILD_OFF, s13.MASTER_OFF, s13.PREREQ_OFF):
+            with self.subTest(profile=sorted(profile.items())[:3]):
+                probe = Probe()
+                probe.QUESTIONS = PAIR("q3")
+
+                async def scenario(clock, probe=probe):
+                    agent, session, state, client, hooks = await probe.coordinator()
+                    try:
+                        hooks["assistant_delivery_complete"].set()
+                        await probe.turn(hooks, "I used to handle around 120 calls daily.")
+                        return (getattr(agent, "_m036_model_followup", False),
+                                hasattr(agent, "_on_model_followup_line"))
+                    finally:
+                        await probe.close(hooks)
+                armed, hooked = probe.run_virtual(scenario, profile)
+                self.assertIs(bool(armed), False)
+                self.assertIs(hooked, False)
+
+
 class TestDeliveryVerdicts(_Case):
     FIRST = "I used to handle around 120 calls daily."
 
