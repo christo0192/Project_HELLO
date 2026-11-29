@@ -504,6 +504,33 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
         self.assertEqual(result["keys"], ["k1"])
         self.assertFalse(result["decision"].answer_supported)
 
+    def test_reached_reask_keeps_the_unsupported_words_as_carried_evidence(self):
+        # Lane D (simulator 15b52538 / 197da234): the q1 continuation is said
+        # over a q2 the router classes as reached, so it is evaluated as a q2
+        # answer, is not one, and q2 is re-asked. The words were dropped from
+        # every boundary. They now ride q2's boundary as one carried turn,
+        # never as its answer (the reply to the re-ask stays the last turn).
+        answer = "Thirty days."
+        off, on = self.run_both(cut="question", answer=CONTINUATION, then_answer=answer)
+        self.assertEqual(on["keys"], ["k1", "k2"])
+        self.assertEqual(on["decision"].action, "reask")
+        self.assertEqual(on["boundaries"][0][3][1][1], FIRST)
+        self.assertEqual(list(on["boundaries"][1][3][1:]),
+                         [("candidate", CONTINUATION), ("candidate", answer)])
+        self.assertEqual(on["outcomes"][-1], "asked_answered")
+        # OFF, unchanged: the inherited router credits the continuation as
+        # q2's answer (the misfile S01 exists to stop).
+        self.assertEqual(off["boundaries"][1][3][-1], ("candidate", CONTINUATION))
+        # The baseline profiles still equal OFF exactly.
+        self.run_case(cut="question", answer=CONTINUATION, then_answer=answer)
+
+    def test_reached_reask_never_carries_filler_or_the_origin_answer(self):
+        for words in ("Hello?", FIRST):
+            with self.subTest(words=words):
+                result = self.run_case(cut="question", answer=words, then_answer="Thirty days.")
+                self.assertEqual(result["keys"], ["k1", "k2"])
+                self.assertEqual(len(result["boundaries"][1][3]), 2)
+
     def test_reached_cooking_duration_is_not_notice_evidence(self):
         result = self.run_case(cut="question", answer="I enjoy cooking Italian food for two hours.")
         self.assertEqual(result["keys"], ["k1"])

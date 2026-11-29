@@ -238,6 +238,8 @@ class TestFlagsAndWiring(unittest.TestCase):
 
     def test_copy_is_not_legal_wording_and_has_no_numbers(self):
         for text in (phone.PHONE_ESSENTIAL_REPAIR_LEAD, phone.PHONE_ESSENTIAL_NOTICE_ASK,
+                     phone.PHONE_ESSENTIAL_CORRECTION_LEAD,
+                     phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK,
                      agent_mod.PHONE_ESSENTIAL_REPAIR_INSTRUCTION,
                      agent_mod.PHONE_ESSENTIAL_REPAIR_CONTROL):
             self.assertNotRegex(text.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
@@ -330,6 +332,144 @@ class TestPredicate(unittest.TestCase):
             self.assertNotRegex(value, r"\d", "never a guessed number")
             self.assertTrue(phone.phone_generated_objective_covered(
                 value, notice if value == NOTICE_LINE else pay))
+
+
+#: Lane D (simulator real_correction, provider mode, both arms): after the
+#: notice question the candidate corrected the PREVIOUS answer. The bot took
+#: the correction as the notice answer, the real notice answer then landed
+#: in Q&A. Synthetic corrections of an earlier answer, to an essential ask:
+#: (objective, previous answer or None, reply). Final review finding 1: the
+#: correction must be TIED to an earlier answer, by a number next to an
+#: experience unit or by a content word shared with the previous answer.
+SELF_CORRECTIONS = (
+    (NOTICE_Q, None, "Sorry, correction: five years, not six."),
+    (NOTICE_Q, None, "Correction: five years."),
+    (NOTICE_Q, None, "Sorry, I meant five years in operations, not six."),
+    (NOTICE_Q, None, "I misspoke, it was five years of experience."),
+    (NOTICE_Q, None, "Let me correct that, 5 years not 6."),
+    (NOTICE_Q, None, "Sorry, I said earlier six years, I meant five years."),
+    (CURRENT_Q, None, "Sorry, correction: five years, not six."),
+    (CURRENT_Q, None, "Correction: 12 years, not 10."),
+    (EXPECTED_Q, "I led a team of ten people.", "Correction, I led a team of eight, not ten."),
+)
+#: The previous answer every reviewer probe below follows.
+PREVIOUS_ROLE_ANSWER = "I worked in operations for six years."
+#: Final review finding 1 (probe C:\tmp\m036\fixloop\D\review\s07_probe.py):
+#: real notice / pay answers, refusals and bare markers that carry a
+#: correction word. None of them may take the correction branch, and the
+#: whole predicate must stay what it was before lane D (None for each).
+NOT_A_CORRECTION_OF_AN_EARLIER_ANSWER = (
+    (NOTICE_Q, "Sorry, I meant I am not working right now."),
+    (NOTICE_Q, "What I meant earlier is I'm currently unemployed."),
+    (NOTICE_Q, "Sorry, I meant I'm a fresher."),
+    (NOTICE_Q, "I meant ASAP."),
+    (NOTICE_Q, "Sorry I meant two."),
+    (NOTICE_Q, "I meant I'm on the bench, I can come anytime."),
+    (NOTICE_Q, "Correction, I'm currently free."),
+    (NOTICE_Q, "Sorry, I meant I can't say."),
+    (NOTICE_Q, "I made a mistake, I don't want to continue this call."),
+    (NOTICE_Q, "I made a mistake applying for this role."),
+    (NOTICE_Q, "Sorry, I meant to say, I'm already serving notice."),
+    (NOTICE_Q, "I misspoke, it's negotiable."),
+    (NOTICE_Q, "Correction, my last working day is the fifteenth."),
+    (NOTICE_Q, "Sorry, correction, five years. And my notice is thirty days."),
+    (NOTICE_Q, "Sorry, I meant I worked in sales, I can join now."),
+    (CURRENT_Q, "Sorry, I meant twelve."),
+    (CURRENT_Q, "Sorry I meant 12."),
+    (CURRENT_Q, "Correction, it is twelve L."),
+    (CURRENT_Q, "I meant I'm not comfortable sharing that."),
+    (CURRENT_Q, "I meant I'm a fresher, so nothing yet."),
+    (CURRENT_Q, "Sorry, I meant six."),
+    (EXPECTED_Q, "I meant whatever is the market standard."),
+    (EXPECTED_Q, "Sorry I meant as per company norms."),
+    (EXPECTED_Q, "Correction, I led a team of eight, not ten."),
+    # Bare markers: the corrected content is in another final (split final).
+    (NOTICE_Q, "Sorry, correction:"),
+    (NOTICE_Q, "Correction."),
+    (NOTICE_Q, "I meant"),
+    (NOTICE_Q, "Sorry, I meant..."),
+    (NOTICE_Q, "I misspoke."),
+    (NOTICE_Q, "Let me correct that."),
+    (CURRENT_Q, "Sorry, correction:"),
+)
+#: Corrections that DO carry the essential topic, or are otherwise not a
+#: correction of an earlier answer: never this branch.
+SELF_CORRECTION_CONTROLS = (
+    (NOTICE_Q, "Correction, my notice is two months, not one."),
+    (NOTICE_Q, "Sorry, correction: thirty days, not sixty."),
+    (NOTICE_Q, "Correction, I can join in fifteen days."),
+    (NOTICE_Q, "Correction: 30, not 60."),
+    (NOTICE_Q, "Correction, what do you mean by notice?"),
+    (NOTICE_Q, "Five years, not six."),
+    (NOTICE_Q, "Actually I am not working right now."),
+    (CURRENT_Q, "Correction, my CTC is six lakhs, not five."),
+    (CURRENT_Q, "Correction: 6, not 5."),
+    (CURRENT_Q, "Sorry, I meant twelve lakhs fixed."),
+    (EXPECTED_Q, "Correction, expected is ten lakhs."),
+    (OFFICE_Q, "Sorry, correction: five years, not six."),
+)
+
+
+class TestSelfCorrectionOfThePreviousAnswer(unittest.TestCase):
+    def test_corrections_of_an_earlier_answer_are_essential_repairs(self):
+        for objective, previous, reply in SELF_CORRECTIONS:
+            with self.subTest(reply=reply, objective=objective):
+                expected = "notice" if objective == NOTICE_Q else "compensation"
+                self.assertEqual(phone.phone_essential_self_correction(
+                    objective, reply, previous_answer=previous), expected)
+                self.assertEqual(phone.phone_essential_repair_kind(
+                    objective, reply, previous_answer=previous), expected)
+                # The previous answer the agent knows may be the role answer.
+                if previous is None:
+                    self.assertEqual(phone.phone_essential_self_correction(
+                        objective, reply, previous_answer=PREVIOUS_ROLE_ANSWER), expected)
+
+    def test_answers_refusals_and_bare_markers_never_take_this_branch(self):
+        """Final review finding 1: a correction word alone never fires; the
+        whole predicate stays exactly as before lane D (None)."""
+        for objective, reply in NOT_A_CORRECTION_OF_AN_EARLIER_ANSWER:
+            for previous in (PREVIOUS_ROLE_ANSWER, None):
+                with self.subTest(reply=reply, objective=objective, previous=previous):
+                    self.assertIsNone(phone.phone_essential_self_correction(
+                        objective, reply, previous_answer=previous))
+                    self.assertIsNone(phone.phone_essential_repair_kind(
+                        objective, reply, previous_answer=previous))
+
+    def test_a_shared_word_ties_only_when_it_is_not_an_answer_word(self):
+        previous = "I am working in operations right now."
+        # "working" / "now" are shared but could be a notice answer: never a tie.
+        self.assertIsNone(phone.phone_essential_self_correction(
+            NOTICE_Q, "Sorry, I meant I am not working right now.", previous_answer=previous))
+        # A shared value alone ("twelve") is no tie either.
+        self.assertIsNone(phone.phone_essential_self_correction(
+            CURRENT_Q, "Sorry, I meant twelve.", previous_answer="I have twelve years in sales."))
+        # A shared non-answer content word ("team") is.
+        self.assertEqual(phone.phone_essential_self_correction(
+            EXPECTED_Q, "Correction, I led a team of eight, not ten.",
+            previous_answer="I led a team of ten people."), "compensation")
+
+    def test_topic_bearing_or_non_correction_replies_never_take_this_branch(self):
+        for objective, reply in SELF_CORRECTION_CONTROLS:
+            with self.subTest(reply=reply, objective=objective):
+                self.assertIsNone(phone.phone_essential_self_correction(objective, reply))
+        for objective, reply in CONTROLS + PARAPHRASES:
+            with self.subTest(control=reply):
+                self.assertIsNone(phone.phone_essential_self_correction(objective, reply))
+
+    def test_the_correction_line_thanks_and_asks_only_the_authorized_detail(self):
+        notice = phone.PhonePlanQuestion("k", NOTICE_Q, True, None).spoken_text
+        line = phone.phone_essential_repair_line("notice", notice, correction=True)
+        # Final review finding 7: the candidate never gave a notice period,
+        # so the correction line asks plainly, never "once more".
+        self.assertEqual(line, phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
+                         + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)
+        self.assertNotIn("once more", line)
+        self.assertNotIn("again", line)
+        self.assertNotRegex(line, r"\d")
+        self.assertNotIn("catch", line)
+        self.assertTrue(phone.phone_generated_objective_covered(line, notice))
+        # The default lead is unchanged.
+        self.assertEqual(phone.phone_essential_repair_line("notice", notice), NOTICE_LINE)
 
 
 class TestArbiterAndLedger(unittest.TestCase):
@@ -519,6 +659,24 @@ class TestEssentialRepairCoordinator(_S07Coordinator):
         self.assertEqual(off["keys"], ["k1", "k2"])
         self.assertEqual(off["s07"], [])
 
+    def test_correction_of_the_previous_answer_then_the_notice_answer(self):
+        """Lane D: the correction is not taken as the notice answer; the bot
+        thanks, asks the notice period once more, and the real answer is
+        the one committed for the notice question."""
+        correction = "Sorry, correction: five years, not six."
+        off, on = self.case([correction, "My notice period is thirty days."])
+        held = on["trace"][0]
+        self.assertEqual(held["keys"], [], "nothing commits while the repair is asked")
+        self.assertEqual(held["fallback"], phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
+                         + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertIn("thirty days", on["boundaries"][0][3][-1][1])
+        self.assertEqual(on["s07"], ["essential_hold"])
+        # Baseline defect, unchanged OFF: the correction is k1's answer and the
+        # notice answer is credited to the pay question.
+        self.assertEqual(off["keys"], ["k1", "k2"])
+        self.assertIn(correction, off["boundaries"][0][3][-1][1])
+
     def test_repeated_garble_advances_once_honestly(self):
         off, on = self.case([UNRELATED, GARBLE])
         self.assertEqual(on["keys"], ["k1"], "advance exactly once")
@@ -665,6 +823,35 @@ class TestEssentialRepairCoordinator(_S07Coordinator):
 
 #: Wall-clock ms used as the latest bot line's anchor in overlap schedules.
 _T0_MS = 1_790_000_000_000
+
+
+class TestCorrectionAfterAnEarlierAnswer(_S07Coordinator):
+    """Lane D, provider-mode evidence (real_correction): after S07's repair
+    the correction itself reached no boundary (lost from the scored record).
+    With S01 on it rides the notice boundary as one carried turn, before the
+    real notice answer; the earlier answer's boundary is never rewritten."""
+
+    QUESTIONS = (("k1", OFFICE_Q), ("k2", NOTICE_Q), ("k3", CURRENT_Q))
+    S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
+
+    def test_the_correction_is_kept_as_evidence_on_the_notice_boundary(self):
+        first = "I worked in operations for six years."
+        correction = "Sorry, correction: five years, not six."
+        answer = "My notice period is thirty days."
+        scenario = lambda clock: self.run_turns(clock, [first, correction, answer])  # noqa: E731
+        on = self.run_virtual(scenario, self.S01_ON)
+        self.assertEqual(on["keys"], ["k1", "k2"])
+        self.assertEqual(on["s07"], ["essential_hold"])
+        k1, k2 = on["boundaries"]
+        self.assertEqual([text for speaker, text in k1[3] if speaker == "candidate"], [first])
+        self.assertEqual([text for speaker, text in k2[3] if speaker == "candidate"], [correction, answer])
+        self.assertEqual(k2[3][-1], ("candidate", answer))
+        self.assertEqual(on["outcomes"][1], "asked_answered")
+        # S07 alone (S01 off): the repair still happens, no carried turn.
+        alone = self.run_virtual(scenario, ON)
+        self.assertEqual(alone["keys"], ["k1", "k2"])
+        self.assertEqual([text for speaker, text in alone["boundaries"][1][3] if speaker == "candidate"],
+                         [answer])
 
 
 class TestEssentialRepairDeliveryAndTime(_S07Coordinator):
@@ -826,6 +1013,103 @@ class TestEssentialRepairCorrection(_S07Coordinator):
         self.assertEqual(on["answer_reasks"], {"k2": 1}, "counters unchanged after the repair")
         self.assertEqual(on["ledger"], (1, 1))
         self.assertEqual(on["outcomes"], ["asked_answered", "asked_answered"])
+
+
+
+class TestCorrectionHoldFinalReview(_S07Coordinator):
+    """Lane D final review, findings 1 and 2 (S07 on, S01 on and off).
+
+    1. A real notice answer that carries a correction word ("I meant ...")
+       is never held as a correction: the turn runs exactly as before lane D.
+    2. A bare marker ("Sorry, correction:") never holds on its own; and a
+       held correction whose corrected content continues in a pre-audio
+       fragment stays ONE turn: the thank-you line is kept, the fragment is
+       never committed as the notice answer, and the bot never says it
+       "didn't quite catch" a correction it heard.
+    """
+
+    QUESTIONS = (("k1", OFFICE_Q), ("k2", NOTICE_Q), ("k3", CURRENT_Q))
+    S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
+    FIRST = PREVIOUS_ROLE_ANSWER
+    ANSWER = "My notice period is thirty days."
+    CORRECTION_LINE = (phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
+                       + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)
+
+    def _prelane(self, scenario, profile):
+        """The same schedule with lane D's correction branch disabled."""
+        with patch.object(phone, "phone_essential_self_correction", lambda *a, **k: None):
+            return self.run_virtual(scenario, profile)
+
+    def test_a_real_notice_answer_with_a_correction_word_runs_as_before(self):
+        for answer in ("Sorry, I meant I am not working right now.", "I meant ASAP.",
+                       "Correction, I'm currently free.", "I misspoke, it's negotiable."):
+            scenario = lambda clock, answer=answer: self.run_turns(  # noqa: E731
+                clock, [self.FIRST, answer])
+            for label, profile in (("S01+S07", self.S01_ON), ("S07", ON)):
+                with self.subTest(answer=answer, profile=label):
+                    on = self.run_virtual(scenario, profile)
+                    self.assertNotIn("essential_hold", on["s07"])
+                    self.assertFalse(any(
+                        phone.PHONE_ESSENTIAL_CORRECTION_LEAD in (t["fallback"] or "")
+                        for t in on["trace"]))
+                    self.assertEqual(on["keys"], ["k1", "k2"], "the answer is the notice answer")
+                    self.assertEqual(self._comparable(on),
+                                     self._comparable(self._prelane(scenario, profile)))
+
+    def test_a_bare_marker_split_final_runs_as_before(self):
+        turns = [self.FIRST, "Sorry, correction:", self.ANSWER]
+        scenario = lambda clock: self.run_turns(  # noqa: E731
+            clock, turns, fragment=(1, "five years, not six."))
+        for label, profile in (("S01+S07", self.S01_ON), ("S07", ON)):
+            with self.subTest(profile=label):
+                on = self.run_virtual(scenario, profile)
+                self.assertNotIn("essential_hold", on["s07"])
+                self.assertFalse(any("didn't quite catch" in (t["fallback"] or "")
+                                     for t in on["trace"]))
+                self.assertEqual(self._comparable(on),
+                                 self._comparable(self._prelane(scenario, profile)))
+
+    def test_a_held_correction_keeps_its_line_through_a_pre_audio_fragment(self):
+        # (A bare-short fragment such as "not six." takes the inherited
+        # interrupted re-ask of the notice question before S07 sees it.)
+        held = "Sorry, correction: I have five years of experience,"
+        fragment = "not six years, I counted wrong."
+        turns = [self.FIRST, held, self.ANSWER]
+        scenario = lambda clock: self.run_turns(  # noqa: E731
+            clock, turns, fragment=(1, fragment))
+        on = self.run_virtual(scenario, self.S01_ON)
+        self.assertEqual(on["s07"], ["essential_hold", "essential_fragment_kept"])
+        self.assertEqual(on["trace"][1]["fallback"], self.CORRECTION_LINE)
+        self.assertFalse(any("didn't quite catch" in (t["fallback"] or "") for t in on["trace"]))
+        self.assertEqual(on["keys"], ["k1", "k2"])
+        k1, k2 = on["boundaries"]
+        self.assertEqual([text for speaker, text in k1[3] if speaker == "candidate"], [self.FIRST])
+        self.assertEqual([text for speaker, text in k2[3] if speaker == "candidate"],
+                         [held, fragment, self.ANSWER])
+        self.assertEqual(k2[3][-1], ("candidate", self.ANSWER))
+        self.assertEqual(on["outcomes"], ["asked_answered", "asked_answered"])
+        self.assertEqual(on["ledger"], (1, 1), "the fragment is no second repair")
+        # S07 alone: the same single held turn, the fragment carried nowhere.
+        alone = self.run_virtual(scenario, ON)
+        self.assertEqual(alone["s07"], ["essential_hold", "essential_fragment_kept"])
+        self.assertEqual(alone["trace"][1]["fallback"], self.CORRECTION_LINE)
+        self.assertEqual(alone["keys"], ["k1", "k2"])
+        self.assertEqual([text for speaker, text in alone["boundaries"][1][3]
+                          if speaker == "candidate"], [self.ANSWER])
+
+    def test_a_held_correction_then_a_notice_fragment_is_never_held_again(self):
+        """The fragment brings the notice answer: the hold is not kept (the
+        inherited continuation path owns it, as for every S07 hold)."""
+        held = "Sorry, correction: five years, not six."
+        turns = [self.FIRST, held, "Okay."]
+        scenario = lambda clock: self.run_turns(  # noqa: E731
+            clock, turns, fragment=(1, "And my notice is thirty days."))
+        on = self.run_virtual(scenario, self.S01_ON)
+        self.assertEqual(on["s07"], ["essential_hold"])
+        self.assertFalse(any("didn't quite catch" in (t["fallback"] or "") for t in on["trace"]))
+        k2 = [row for row in on["boundaries"] if row[0] == "k2"]
+        self.assertEqual(len(k2), 1)
+        self.assertIn("thirty days", " ".join(text for _, text in k2[0][3]))
 
 
 if __name__ == "__main__":  # pragma: no cover

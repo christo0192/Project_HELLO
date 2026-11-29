@@ -202,11 +202,11 @@ class ProfileControls(unittest.TestCase):
 
 class FactoryControls(unittest.TestCase):
     def construct(self, master="off", child="off", *, phone_mode=True,
-                  voice="simran_en_conversation"):
+                  voice="simran_en_conversation", extra_env=None):
         with patch.dict(os.environ, {"PHONE_M036_BUNDLE": master, "PHONE_BULBUL_V4": child,
                     "PHONE_SAARAS_V4": "off", "PHONE_BULBUL_V4_VOICE": voice,
                     "SARVAM_TTS_MODEL": "legacy-model", "SARVAM_TTS_VOICE": "legacy-voice",
-                    "PHONE_TTS_PACE": "1.0"}), \
+                    "PHONE_TTS_PACE": "1.0", **(extra_env or {})}), \
              patch.object(agent_mod, "AgentSession", fixtures._FakePhoneSession), \
              patch.object(agent_mod, "_build_phone_vad", return_value=None), \
              patch.object(agent_mod, "_build_phone_interviewer_llm", return_value=object()), \
@@ -243,15 +243,82 @@ class FactoryControls(unittest.TestCase):
         log = MagicMock()
         with patch.object(agent_mod, "_log", log):
             self.construct("on", "on")
+        # Lane D: the v4 profile speaks at its own pace (PHONE_BULBUL_V4_PACE,
+        # default 1.2), no longer the v3 knob's 1.0; the v3 rollback above
+        # still logs the v3 pace.
         log.info.assert_any_call("unknown_event", error_type="phone_tts_profile",
                                  error_category="selected_v4", model="bulbul:v4-flash",
-                                 schema="simran_en_conversation", phase="pace_1.00")
+                                 schema="simran_en_conversation", phase="pace_1.20")
 
     def test_browser_never_enters_phone_factory_and_keeps_temperature(self):
         with patch.object(phone_tts, "build_phone_tts", side_effect=AssertionError("phone leak")):
             for master, child in (("off", "off"), ("off", "on"), ("on", "on")):
                 self.assertEqual(self.construct(master, child, phone_mode=False),
                                  dict(model="legacy-model", speaker="legacy-voice", pace=1.0, temperature=0.8))
+
+
+class V4PaceControls(unittest.TestCase):
+    """Lane D: Bulbul v4 at the v3 pace (1.0) spoke the Legal opener in about
+    12.6-12.9 s against 8.75-9.0 s on today's v3 voice (rig and WS probe), and
+    calls ran ~19% longer. The v4 profile now has its own pace,
+    PHONE_BULBUL_V4_PACE (default 1.2: the six probe lines land +3.7% of
+    today's v3 time, read-back word-exact). The v3 path and its rollback keep
+    PHONE_TTS_PACE; OFF is unchanged."""
+
+    construct = FactoryControls.construct  # the production factory, no inherited tests
+
+    def construct_with(self, env, master="on", child="on"):
+        return self.construct(master, child, extra_env=env)
+
+    def test_default_v4_pace_is_the_measured_parity_value(self):
+        self.assertEqual(phone_tts.DEFAULT_V4_PACE, 1.2)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(phone_tts.v4_pace_setting(), 1.2)
+        selected = self.construct("on", "on")
+        self.assertEqual(selected["model"], "bulbul:v4-flash")
+        self.assertEqual(selected["pace"], 1.2)
+
+    def test_v4_pace_is_independent_of_the_v3_pace_knob(self):
+        selected = self.construct_with({"PHONE_TTS_PACE": "0.9"})
+        self.assertEqual((selected["model"], selected["pace"]), ("bulbul:v4-flash", 1.2))
+        selected = self.construct_with({"PHONE_BULBUL_V4_PACE": " 1.1 "})
+        self.assertEqual(selected["pace"], 1.1)
+
+    def test_invalid_v4_pace_is_an_invalid_profile_with_the_v3_rollback_pace(self):
+        for raw in ("", "fast", "nan", "inf", "0.4", "2.5", "1,2"):
+            with self.subTest(raw=raw):
+                log = MagicMock()
+                with patch.object(agent_mod, "_log", log):
+                    fallback = self.construct_with({"PHONE_BULBUL_V4_PACE": raw, "PHONE_TTS_PACE": "0.9"})
+                self.assertEqual(fallback["model"], "bulbul:v3")
+                self.assertEqual(fallback["pace"], 0.9)
+                log.warn.assert_any_call("unknown_event", error_type="phone_tts_profile",
+                                         error_category="release_blocked_invalid_profile",
+                                         model="bulbul:v3", schema="simran", phase="pace_0.90")
+
+    def test_off_profiles_ignore_the_v4_pace(self):
+        for master, child in (("off", "off"), ("off", "on"), ("on", "off")):
+            with self.subTest(master=master, child=child):
+                legacy = self.construct_with({"PHONE_BULBUL_V4_PACE": "1.5", "PHONE_TTS_PACE": "0.9"},
+                                             master, child)
+                self.assertEqual(legacy, dict(model="legacy-model", speaker="legacy-voice",
+                                              pace=0.9, temperature=1.0))
+
+    def test_identity_log_carries_the_v4_pace(self):
+        log = MagicMock()
+        with patch.object(agent_mod, "_log", log):
+            self.construct_with({"PHONE_BULBUL_V4_PACE": "1.25"})
+        log.info.assert_any_call("unknown_event", error_type="phone_tts_profile",
+                                 error_category="selected_v4", model="bulbul:v4-flash",
+                                 schema="simran_en_conversation", phase="pace_1.25")
+
+    def test_builder_without_a_v4_pace_keeps_its_inherited_contract(self):
+        calls = []
+        provider = types.SimpleNamespace(TTS=lambda **kw: calls.append(kw) or types.SimpleNamespace(**kw))
+        with patch.dict(os.environ, {}, clear=True):
+            phone_tts.build_phone_tts(provider, enabled=True, model="m", speaker="s", pace=0.9,
+                                      temperature=1.0)
+        self.assertEqual(calls[-1]["pace"], 0.9)
 
 
 class SessionOwnership(unittest.IsolatedAsyncioTestCase):
@@ -288,7 +355,8 @@ class PlacementControls(unittest.TestCase):
         manifest = (VOICE / "fly.phone.toml").read_text(encoding="utf-8")
         source = (VOICE / "phone.py").read_text(encoding="utf-8") + (VOICE / "phone_tts.py").read_text(encoding="utf-8")
         browser = (VOICE / "fly.toml").read_text(encoding="utf-8")
-        for flag, default in (("PHONE_BULBUL_V4", "off"), ("PHONE_BULBUL_V4_VOICE", "simran_en_conversation")):
+        for flag, default in (("PHONE_BULBUL_V4", "off"), ("PHONE_BULBUL_V4_VOICE", "simran_en_conversation"),
+                              ("PHONE_BULBUL_V4_PACE", "1.2")):
             self.assertEqual(schema["components"]["voice-livekit"]["variables"][flag],
                              {"requiredInProduction": False, "secret": False})
             self.assertIn(f'os.getenv("{flag}"', source)

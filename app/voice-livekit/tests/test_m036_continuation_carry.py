@@ -25,6 +25,7 @@ from tests.test_m036_preoutput_cancel import (
     OFF, ON, PREREQ, _CONT, _CoordinatorCase, _Handle, _Schedule, _profile,
 )
 from tests.test_m036_timing_bank import _FIRST, _Q2
+from tests.test_phone_gate import FakeEventClient
 
 import agent as agent_mod
 import phone_stale_cancel as sc
@@ -126,6 +127,75 @@ class TestContinuationCarriedToTheNextBoundary(_CarryCase):
         profile = dict(ON, PHONE_M036_BUNDLE="off")
         out = self.run_answered(profile, self.SCHEDULES["cancel_vetoed_frame"])
         base = self.run_answered(OFF, self.SCHEDULES["cancel_vetoed_frame"])
+        self.assertEqual(out["boundaries"], base["boundaries"])
+
+
+class _SlowFirstCommitClient(FakeEventClient):
+    """The first boundary commit (q1) is still in flight when the candidate's
+    continuation reaches the router: the simulator's 15b52538 / 197da234
+    schedule (q1's boundary landed 3 ms after the barge-in over q2)."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self._delay = delay
+        self._commits_seen = 0
+
+    async def commit_boundary(
+        self, session_id, question_key, expected_index, source_event_id, turns,
+        covered_question_keys=None, disposition=None,
+    ):
+        # Same signature as the base client: the worker probes it for the
+        # `disposition` parameter.
+        self._commits_seen += 1
+        if self._commits_seen == 1:
+            await asyncio.sleep(self._delay)
+        return await super().commit_boundary(
+            session_id, question_key, expected_index, source_event_id, turns,
+            covered_question_keys=covered_question_keys, disposition=disposition,
+        )
+
+
+class _InflightCarryCase(_CarryCase):
+    COMMIT_DELAY = 3.5
+
+    async def coordinator(self, **kwargs):
+        kwargs.setdefault("client", _SlowFirstCommitClient(self.COMMIT_DELAY))
+        return await super().coordinator(**kwargs)
+
+
+class TestContinuationWhileTheOriginCommitIsInFlight(_InflightCarryCase):
+    """S01 (lane D): the continuation arrives while q1's commit is still in
+    flight. The words used to be merged into q1's exchange AFTER the commit
+    had already read its text (``merged_uncommitted``), so they reached no
+    boundary at all. They must be carried to the next boundary instead."""
+
+    SCHEDULES = {
+        "cancel_vetoed_frame": _Schedule(resume=0.3, frame=2.6, handle_drain=1.0),
+        "early_resume": _Schedule(resume=0.1, frame=2.6, handle_drain=1.0),
+    }
+
+    def test_guarded_profiles_keep_the_continuation_when_the_commit_was_in_flight(self):
+        for name, schedule in self.SCHEDULES.items():
+            for label, profile in (("S01", S01_ONLY), ("S01+S02+S04", ON)):
+                with self.subTest(schedule=name, profile=label):
+                    out = self.run_answered(profile, schedule)
+                    self.assertEqual(out["keys"], ["k1", "k2"])
+                    k1, k2 = out["boundaries"]
+                    self.assertEqual(_candidate_texts(k1), [_FIRST])
+                    self.assertEqual(k2[3][0][0], "bot")
+                    self.assertEqual(_candidate_texts(k2), [_CONT, _ANSWER_Q2])
+                    self.assertEqual(k2[3][-1], ("candidate", _ANSWER_Q2))
+                    self.assertEqual(out["dispositions"][1], "asked_answered")
+
+    def test_off_profile_is_unchanged(self):
+        out = self.run_answered(OFF, self.SCHEDULES["cancel_vetoed_frame"])
+        for boundary in out["boundaries"]:
+            self.assertEqual(len(boundary[3]), 2)
+
+    def test_master_off_with_children_on_matches_off(self):
+        schedule = self.SCHEDULES["cancel_vetoed_frame"]
+        out = self.run_answered(dict(ON, PHONE_M036_BUNDLE="off"), schedule)
+        base = self.run_answered(OFF, schedule)
         self.assertEqual(out["boundaries"], base["boundaries"])
 
 

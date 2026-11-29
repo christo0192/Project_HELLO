@@ -85,6 +85,7 @@ CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 #: value the bundle profile pins. They are part of the fingerprint, never logged.
 CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("PHONE_BULBUL_V4_VOICE", "simran_en_conversation"),
+    ("PHONE_BULBUL_V4_PACE", "1.2"),
     ("PHONE_ROLE_FACTS_PROFILE", "UNKNOWN"),
     ("PHONE_ROLE_JOINING_DATE", "UNKNOWN"),
     ("PHONE_ROLE_PAY_CEILING", "UNKNOWN"),

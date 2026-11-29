@@ -129,6 +129,45 @@ class EvidenceTests(unittest.TestCase):
         good = [{"fixed_text": "This call is recorded.", "text": "this call is recorded"}]
         self.assertTrue(evidence.semantic_checks(scenario, [], good, [], [])["legal_exact"])
 
+    def test_legal_readback_tolerates_only_the_bot_name_homophone(self):
+        """Lane D: the checking STT hears "Christie" for the bot's name. That
+        one token in that one place is tolerated; any other difference fails."""
+        scenario = scenarios.invented()[-1]
+        legal = ("Hi, this is Christy from Interview Kickstart, calling about your job application. "
+                 "This call is recorded so the hiring team can review it. Is it okay to continue?")
+        heard = legal.replace("Christy", "Christie").replace("Kickstart,", "Kickstart")
+        result = evidence.semantic_checks(scenario, [], [{"fixed_text": legal, "text": heard}], [], [])
+        self.assertTrue(result["legal_exact"])
+        self.assertEqual(result["legal_mismatches"], [])
+        self.assertEqual(result["legal_name_homophones"], 1)
+        exact = evidence.semantic_checks(scenario, [], [{"fixed_text": legal, "text": legal}], [], [])
+        self.assertEqual(exact["legal_name_homophones"], 0)
+        still_wrong = {
+            # Every difference the 2026-11-29 rig runs saw besides the name, and
+            # the obvious neighbours of the allowance.
+            "plural": heard.replace("Interview", "Interviews"),
+            "replaced word": heard.replace("job", "java"),
+            "inserted word": heard.replace("Hi, this", "Hi, Mrs. this"),
+            "inserted title": heard.replace("is Christie", "is Mrs Christie"),
+            "dropped word": heard.replace("so the hiring", "the hiring"),
+            "other company": heard.replace("Kickstart", "Kickstack"),
+            "contraction": heard.replace("it okay", "it ok"),
+            "name elsewhere": heard.replace("hiring team", "hiring christie"),
+            "other spelling": legal.replace("Christy", "Kristy"),
+            "name dropped": legal.replace("Christy ", ""),
+            "split name": legal.replace("Christy", "Chris tea"),
+        }
+        for label, text in still_wrong.items():
+            with self.subTest(label=label):
+                result = evidence.semantic_checks(scenario, [], [{"fixed_text": legal, "text": text}], [], [])
+                self.assertIsNone(result["legal_exact"])
+                self.assertEqual(len(result["legal_mismatches"]), 1)
+                self.assertEqual(result["legal_name_homophones"], 0)
+        # The allowance is about the bot's name only: "christie" expected and
+        # "christy" heard is not the listed direction.
+        self.assertFalse(evidence.legal_readback_matches("this is christie", "this is christy"))
+        self.assertEqual(dict(evidence.LEGAL_NAME_HOMOPHONES), {"christy": frozenset({"christie"})})
+
     def test_wrong_question_and_lost_answers(self):
         scenario = scenarios.invented()[-1]
         trace = [{"kind": "caller_oracle", "question_key": "role", "turn": 1,
@@ -593,6 +632,18 @@ class SecurityTests(unittest.TestCase):
             check_effective("new", today)
         with self.assertRaises(ProfileMismatch):
             check_effective("new", {"stt": "saaras:v4", "tts": "bulbul:v4-flash", "voice": "simran"})
+
+    def test_new_arm_must_run_at_the_configured_v4_pace(self):
+        # Lane D final review finding 6: a rig run must prove the pace it ran at.
+        from tools.m036_live_providers import ProfileMismatch, check_effective
+        new = {"stt": "saaras:v4", "tts": "bulbul:v4-flash", "voice": "simran_en_conversation"}
+        self.assertTrue(check_effective("new", {**new, "tts_pace": 1.2}, expected_tts_pace=1.2))
+        for wrong in (1.0, None, "1.2"):
+            with self.subTest(observed=wrong), self.assertRaises(ProfileMismatch) as caught:
+                check_effective("new", {**new, "tts_pace": wrong}, expected_tts_pace=1.2)
+            self.assertIn("tts_pace", str(caught.exception))
+        # No expectation given (today arm, shim path): pace is recorded, not checked.
+        self.assertTrue(check_effective("new", {**new, "tts_pace": 1.0}))
 
     def test_rig_ledger_accepts_only_production_worker_events(self):
         # Ported to the bundle's S12 ledger (tools.m036_simulator_api): the

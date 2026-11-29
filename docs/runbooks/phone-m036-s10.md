@@ -20,6 +20,7 @@ Qualify and release the complete M036 bundle together.
 | `PHONE_M036_BUNDLE` | `off` | Master prerequisite (declared by S12/S05). |
 | `PHONE_BULBUL_V4` | `off` | Phone TTS becomes one atomic `bulbul:v4-flash` profile. |
 | `PHONE_BULBUL_V4_VOICE` | `simran_en_conversation` | Allowlisted v4 voice for the ON profile. |
+| `PHONE_BULBUL_V4_PACE` | `1.2` | The ON profile's own speaking rate (0.5-2.0). |
 
 Only trimmed, case-insensitive `on` enables a flag; unset, empty, `off`,
 `false` and invalid values disable it. Master OFF overrides child ON.
@@ -29,13 +30,15 @@ Only trimmed, case-insensitive `on` enables a flag; unset, empty, `off`,
   `1.0`). The browser/WebRTC constructor never enters the phone factory and
   keeps temperature `0.8`. R1 voices (`r1_tts.py`) are not read or mutated.
 - ON: model `bulbul:v4-flash`, speaker from `PHONE_BULBUL_V4_VOICE`,
-  `en-IN`, 22050 Hz mono, existing pace, no temperature (the pinned plugin
+  `en-IN`, 22050 Hz mono, pace from `PHONE_BULBUL_V4_PACE` (default 1.2; the v3
+  knob `PHONE_TTS_PACE` keeps the v3 path and the rollback), no temperature (the pinned plugin
   sends temperature only for v3). Stale `SARVAM_TTS_MODEL`/`SARVAM_TTS_VOICE`
   overrides cannot mix into the profile. One ordinary `sarvam.TTS` per session.
 - Invalid voice (not in the four-id allowlist: the `simran_en_conversation`
   default, `simran_en_customer` (the Simran v4 id proven in live R1 use), and
   the `roopa_en_conversational` / `zarina_en_conversation` comparison voices),
-  invalid pace or a v4 constructor failure selects the known v3 profile
+  an invalid pace (a `PHONE_BULBUL_V4_PACE` that is empty, not a number or
+  outside 0.5-2.0) or a v4 constructor failure selects the known v3 profile
   (`bulbul:v3`, `simran`, temperature `1.0`, `en-IN`, 22050 Hz mono) and logs
   `phone_tts_profile` at **warn** level with a `release_blocked_*` category.
   Any fallback is a release failure. If v3 also fails to construct the session
@@ -44,7 +47,7 @@ Only trimmed, case-insensitive `on` enables a flag; unset, empty, `off`,
 Rollback is the complete bundle's dark profile with the master OFF. Fly
 secrets can override manifest values; check the effective configuration: the
 `selected_v4` row names the live model (`model`), voice id (`schema`) and pace
-(`phase`, e.g. `pace_1.00`). Switching between the four allowlisted voice ids
+(`phase`, e.g. `pace_1.20`). Switching between the four allowlisted voice ids
 is a single config value (`PHONE_BULBUL_V4_VOICE`); any other id is a reviewed
 code change. If the rehearsal rejects the owner's default, the proven
 `simran_en_customer` is the config-only fallback.
@@ -98,3 +101,22 @@ duration ratio outside 0.8-1.25 triggers review; consent intelligibility at
 least v3; first-output p50/p90 no worse than v3 + 0.3 s; every healthy
 fallback first output within 2 s. After release the owner listens on a real
 handset within the existing gate/day/cycle/window limits.
+
+## Speaking pace (2026-11-29)
+
+At the v3 pace (1.0) the v4 voice spoke noticeably slower than today's bot: the rig
+measured the Legal opener at 12.6 s against 9.0 s, and calls ran about 19% longer.
+A direct probe of the same six lines (Legal opener text unchanged) through the plugin's
+WebSocket streaming path, the path a live line uses:
+
+| profile | six lines, total | Legal opener | read-back (saaras:v3) |
+| --- | --- | --- | --- |
+| `bulbul:v3` `simran`, pace 1.0 (today) | 31.7 s | 8.75 s | 5 of 6 word-exact ("role" heard as "rule") |
+| `bulbul:v4-flash` `simran_en_conversation`, pace 1.0 | - | 12.90 s (+47%) | "Christy" heard as "Christie" |
+| same, pace 1.2 (shipped default) | 32.9 s (+3.7%) | 9.01 s (+3%) | 6 of 6 word-exact |
+| same, pace 1.3 / 1.45 (opener only) | - | 7.78 s / 6.56 s | word-exact |
+
+The non-streaming REST endpoint does not show the gap (v4 at 1.0 was only +9.6% there),
+so measure pace on the streaming path. v4 durations vary from run to run; re-measure on
+the rig before changing the value. First audio on v4 arrived about 0.1 s later than v3
+(0.34-0.39 s vs 0.25-0.28 s). Narrowband (8 kHz) playback was not part of the probe.

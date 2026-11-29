@@ -61,6 +61,9 @@ record; a rollback only changes what FUTURE calls and assessments do.
 
 Child configuration values (owner-pinned; the tool refuses any other value):
 `PHONE_BULBUL_V4_VOICE=simran_en_conversation` (model `bulbul:v4-flash`),
+`PHONE_BULBUL_V4_PACE=1.2` (the v4 voice's own speaking rate: at the v3 pace 1.0 it
+read the Legal opener in 12.6-12.9 s against 9.0 s today; 1.2 lands within 4% of
+today's voice time, see the S10 runbook),
 `PHONE_ROLE_FACTS_PROFILE=UNKNOWN`, `PHONE_ROLE_JOINING_DATE=UNKNOWN`,
 `PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely). Known role facts
 stay off on both sides (`PHONE_ROLE_FACTS_SCORER_PAIRED=False` in the voice
@@ -109,8 +112,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `6d7e-7b53-4aed-edb6` | `6551-89e0-9d44-c4c3` |
-| baseline / rollback (`all-off`, and an unset profile) | `ed55-ad57-a8f8-7d54` | `4feb-b362-94fe-b826` |
+| complete bundle ON (`all-on`) | `14d5-d82b-700e-d07b` | `6551-89e0-9d44-c4c3` |
+| baseline / rollback (`all-off`, and an unset profile) | `92db-ce04-c0f8-c3e3` | `4feb-b362-94fe-b826` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -233,7 +236,7 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=6d7e-7b53-4aed-edb6`,
+     Every machine must show `bundle_on`, `schema=14d5-d82b-700e-d07b`,
      `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
      show `bundle_on`, `schema=6551-89e0-9d44-c4c3`.
@@ -271,7 +274,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=ed55-ad57-a8f8-7d54` (phone worker) and
+4. Verify `bundle_off` with `schema=92db-ce04-c0f8-c3e3` (phone worker) and
    `schema=4feb-b362-94fe-b826` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.

@@ -43,6 +43,10 @@ The arms:
 
 After construction the rig reads back the model ids that were actually built. If they are
 not the arm's, it refuses the run before any audio is sent (`ProfileMismatch`).
+On the new arm (production S10 seam, no shim) it also reads back the constructed TTS pace
+and refuses the run unless it equals the profile's `PHONE_BULBUL_V4_PACE` (default 1.2;
+`--profile-env` may set another value for an experiment). Both numbers are in the result:
+`effective_configuration.providers.tts_pace` and `effective_configuration.configured_v4_pace`.
 In a checkout that does not yet have the S03 (`phone_stt.build_phone_stt`) or S10
 (`phone_tts.build_phone_tts`) seams, the new arm uses a labelled constructor shim. That
 shim adds a warning, and plain saaras:v4 on plugin 1.6.4 does not put the phone VAD
@@ -199,6 +203,22 @@ as `limitations` with `qualified: false`; they do not block PASS, so a clean cal
 production-parity host (Linux with real Silero and v1-mini) can PASS. A heard Legal line that does not match
 is held as INSUFFICIENT with the diff (`legal_mismatches`), because STT error is not proof
 that the TTS dropped a word. Listen to the audio.
+
+Bot-name allowance in the Legal read-back (2026-11-29). The checking STT spells the
+bot's own name "Christie" where the Legal text says "Christy". Re-checked on the full
+2026-11-29 runs: the new arm had 43 Legal read-back mismatches, 39 of them only this name;
+the baseline arm had 14, 5 of them only this name. The other 4 new-arm mismatches are real
+word differences and still hold the call INSUFFICIENT ("Kickstart" heard as "Geekstart",
+"your" as "a", "I'll let you" as "I will let you", and one call with both "Christie" and
+"is" heard as "for"): someone must listen to those calls. The text sent to TTS is still
+compared byte for byte by the simulator and the Legal pins; only the read-back comparison
+tolerates it. The allow-list is `LEGAL_NAME_HOMOPHONES` in `tools/m036_live_evidence.py`:
+`christy` may be heard as `christie`, in the same word position, and nothing else. Any
+other word difference (a plural, a replaced, inserted or dropped word, a title such as
+"Mrs.", another spelling such as "Kristy", the name heard anywhere else) still holds the
+call INSUFFICIENT. Accepted homophones are counted per call as `legal_name_homophones`, so
+a report shows how often the allowance was used. Widening the list is a reviewed code
+change with a test, never a runtime setting.
 
 ## Measured with real providers (2026-11-28 night, Windows host, today arm)
 

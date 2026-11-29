@@ -6571,13 +6571,17 @@ def _build_provider_session(
     if phone_mode:
         # M036 S10: OFF (master or child) forwards these exact legacy kwargs;
         # ON is one atomic v4 profile. In-band TTS faults go to S02 recovery.
-        from phone_tts import build_phone_tts, profile_logger
+        from phone_tts import build_phone_tts, profile_logger, v4_pace_setting
+        v4_enabled = phone.phone_bulbul_v4_enabled()
         session_tts = build_phone_tts(
-            sarvam, enabled=phone.phone_bulbul_v4_enabled(),
+            sarvam, enabled=v4_enabled,
             model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
             speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
             pace=phone.phone_tts_pace(), temperature=1.0,
             diagnostic=profile_logger(_log),
+            # Lane D: the v4 profile's own pace (PHONE_BULBUL_V4_PACE); read
+            # only when the v4 profile is effective. OFF: not passed at all.
+            **({"v4_pace": v4_pace_setting()} if v4_enabled else {}),
         )
     else:
         session_tts = sarvam.TTS(
@@ -7595,6 +7599,9 @@ async def _run_native_phone_screening(
     # exchanges that already spent their repeat allowance (idempotent).
     repeat_presence_repair = phone.phone_repeat_presence_repair_enabled()
     clarification_decision: list[Any] = [None]
+    # Lane D (S07): the exchange / key / text of a held correction of an
+    # earlier answer, so a pre-audio fragment of it stays the same turn.
+    essential_correction_hold: dict[str, Any] = {"exchange_id": None, "key": None, "text": ""}
     clarification_consumed: list[Any] = []
     repeat_counted_exchanges: set[int] = set()
     # M036 S07: narrow essential-answer repair (dark; requires S06). Read once
@@ -9178,14 +9185,23 @@ async def _run_native_phone_screening(
         """
         merged = _merge_into_previous_exchange_text(target, text)
         if merged == "merged_after_commit" and interrupted_credit_guard:
-            expected = target.get("expected_index")
-            if isinstance(expected, int) and str(text or "").strip().casefold() not in str(
-                target.get("candidate") or "",
-            ).casefold():
-                _m036_carry_words(text, after_index=expected)
+            _m036_carry_continuation(target, text)
         return merged
 
-    def _m036_carry_unowned_words(text: str, question: Any) -> None:
+    def _m036_carry_continuation(target: dict[str, Any], text: str) -> None:
+        """S01: carry words that continue ``target``'s already-durable (or
+        already-read) answer to the next boundary that commits. The origin's
+        own words are never carried again (they are its answer)."""
+        expected = target.get("expected_index")
+        folded = " ".join(str(text or "").split()).casefold()
+        if isinstance(expected, int) and folded not in str(
+            target.get("candidate") or "",
+        ).casefold():
+            _m036_carry_words(text, after_index=expected)
+
+    def _m036_carry_unowned_words(
+        text: str, question: Any, origin: dict[str, Any] | None = None,
+    ) -> None:
         """S01 (integration fix): words the guard neither credits to the
         re-asked key nor merges into an answer (a heard-but-unrelated reply
         over a cut question, an unheard ask with no mergeable origin) are
@@ -9198,6 +9214,12 @@ async def _run_native_phone_screening(
             return
         fragment = str(text or "").strip()
         if repeat_presence_repair and phone.phone_repeat_presence_kind(fragment) is not None:
+            return
+        if isinstance(origin, dict) and " ".join(fragment.split()).casefold() in str(
+            origin.get("candidate") or "",
+        ).casefold():
+            # Lane D filter: the origin's own words repeated over the cut
+            # question are already its answer, never carried a second time.
             return
         if not fragment or not (
             phone.phone_turn_is_substantive_declarative(fragment)
@@ -9283,6 +9305,18 @@ async def _run_native_phone_screening(
             return "not_merged_filler"
         expected = target.get("expected_index")
         if isinstance(expected, int) and cursor > expected:
+            return "merged_after_commit"
+        if (
+            interrupted_credit_guard
+            and target.get("m036_commit_read_exchange") is not None
+            and target.get("m036_commit_read_exchange") == target.get("exchange_id")
+        ):
+            # S01 (lane D): this exchange's commit is in flight and has ALREADY
+            # read its candidate text, so words appended here would reach no
+            # boundary (simulator 15b52538 / 197da234: the q1 commit landed
+            # 3 ms after the barge-in over q2). Treat them like words after the
+            # commit: the caller carries them to the next boundary, and the
+            # in-flight commit (and any retry of it) keeps the text it read.
             return "merged_after_commit"
         prior = str(target.get("candidate") or "").strip()
         if fragment.casefold() not in prior.casefold():
@@ -9743,9 +9777,13 @@ async def _run_native_phone_screening(
             )
         return True
 
-    def _author_essential_repair(turn_ctx: Any, question: Any, kind: str) -> None:
+    def _author_essential_repair(
+        turn_ctx: Any, question: Any, kind: str, *, correction: bool = False,
+    ) -> None:
         """M036 S07: the warm lead plus ONLY the authorized essential ask."""
-        line = phone.phone_essential_repair_line(kind, question.spoken_text)
+        line = phone.phone_essential_repair_line(
+            kind, question.spoken_text, correction=correction,
+        )
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(
             line, objective=question.spoken_text,
@@ -9811,11 +9849,36 @@ async def _run_native_phone_screening(
         essential two per call), reserved once per logical exchange.
         """
         probe_clock["episode_mono"].setdefault(question.key, _monotonic())
-        kind = phone.phone_essential_repair_kind(question.text, text)
-        if kind is None or _repeat_presence_protected() is not None:
-            return False
         exchange_id = exchange_state["id"]
         prior = clarification_decision[0]
+        # Lane D: the previous exchange's candidate text, the only earlier
+        # answer a correction can be tied to (None before the first answer).
+        origin = advance_reply.get("exchange")
+        previous_answer = (
+            origin.get("candidate")
+            if isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+            and cursor > origin["expected_index"] else None
+        )
+        held_correction = bool(
+            exchange_state["revision"] > 1
+            and essential_correction_hold["exchange_id"] == exchange_id
+            and essential_correction_hold["key"] == question.key
+        )
+        if held_correction:
+            # Lane D final review finding 2: a pre-audio fragment of a held
+            # correction ("...five years," | "not six.") is judged together
+            # with the held text; it stays the correction only while the
+            # whole still is one (else the inherited continuation path runs).
+            kind = phone.phone_essential_self_correction(
+                question.text, essential_correction_hold["text"] + " " + text,
+                previous_answer=previous_answer,
+            )
+        else:
+            kind = phone.phone_essential_repair_kind(
+                question.text, text, previous_answer=previous_answer,
+            )
+        if kind is None or _repeat_presence_protected() is not None:
+            return False
         if exchange_state["revision"] > 1:
             if not (
                 isinstance(prior, phone.PhoneClarificationDecision)
@@ -9828,7 +9891,16 @@ async def _run_native_phone_screening(
             # pre-audio is the same logical turn: keep that line, no second
             # count, no second ask, no commit (StopResponse).
             _uncount_continuation_fragment()
-            _author_essential_repair(None, question, kind)
+            if held_correction:
+                # Lane D: the kept line is the correction line (never "didn't
+                # quite catch that"); with S01 the fragment rides the next
+                # boundary right after the held correction text.
+                essential_correction_hold["text"] = (
+                    essential_correction_hold["text"] + " " + text
+                ).strip()[:8000]
+                if interrupted_credit_guard and previous_answer is not None:
+                    _m036_carry_continuation(origin, text)
+            _author_essential_repair(None, question, kind, correction=held_correction)
             _log.info(
                 "unknown_event", error_type="phone_essential_repair",
                 error_category="essential_fragment_kept",
@@ -9897,7 +9969,27 @@ async def _run_native_phone_screening(
             return False
         spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
         answer_reask_counts[question.key] = seen + 1
-        _author_essential_repair(turn_ctx, question, kind)
+        correction = phone.phone_essential_self_correction(
+            question.text, text, previous_answer=previous_answer,
+        ) is not None
+        if correction:
+            essential_correction_hold.update(exchange_id=exchange_id, key=question.key, text=text)
+        if correction and interrupted_credit_guard:
+            # Lane D: the correction belongs to the previous, already durable
+            # answer, which is never rewritten. With S01's evidence channel on
+            # it rides this question's boundary as one carried turn (never its
+            # answer); the per-item transcript keeps it in spoken order.
+            if (
+                isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+                and cursor > origin["expected_index"]
+            ):
+                _m036_carry_continuation(origin, text)
+        _author_essential_repair(
+            turn_ctx, question, kind,
+            # Lane D: the reply corrected an earlier answer; thank, never
+            # "didn't catch that".
+            correction=correction,
+        )
         _log.info(
             "unknown_event", error_type="phone_essential_repair",
             error_category="essential_hold", turn_index=decision.reask_index,
@@ -11925,7 +12017,9 @@ async def _run_native_phone_screening(
             ):
                 # S01 (integration fix): words neither credited nor merged
                 # stay evidence of the key the guard re-asks / skips.
-                _m036_carry_unowned_words(text, question)
+                # (Lane D's own reask-heard carry, 7cce332a, is the same
+                # mechanism; the integration keeps this one and its filter.)
+                _m036_carry_unowned_words(text, question, target)
             if action in {"reask", "ask_unsettled"}:
                 if action == "reask" and reask_counter is not None:
                     reask_counter[question.key] = reask_counter.get(question.key, 0) + 1
@@ -13390,6 +13484,13 @@ async def _run_native_phone_screening(
             {"speaker": "candidate", "text": candidate, "turn_started_at_ms": _turn_anchor_ms(message) if message is not None else None},
         ]
         if interrupted_credit_guard:
+            if boundary is not pending and boundary.get("exchange_id") is not None:
+                # S01 (lane D): the commit has now read this exchange's text.
+                # A continuation merged from here on can no longer reach this
+                # boundary, so `_merge_into_previous_exchange_text` carries it
+                # to the next one instead. Keyed by exchange id so a stale mark
+                # can never apply to a later exchange.
+                boundary["m036_commit_read_exchange"] = boundary.get("exchange_id")
             # S01: continuation words of an already-durable answer, carried to
             # the next boundary (after its bot line; the RPC requires a bot
             # first turn and a candidate last turn).
@@ -15968,6 +16069,12 @@ async def _run_phone_session(
     gate_pending: list[tuple[str, str, int | None, int | str]] = []
     gate_evidence_keys: set[str] = set()
     item_seq: list[int] = [0]
+    # M036 S16 (PHONE_NATURAL_RECONNECT, lane D): one tag per leg, read once so
+    # every write of this leg uses the same id space. None = inherited ids.
+    item_leg_tag: str | None = (
+        phone.phone_item_leg_tag(attempt_id, epoch)
+        if phone.phone_natural_reconnect_enabled() else None
+    )
     persist_session_id = phone.session_id_from_room_name(room_name)
     persist_tasks: set[asyncio.Task] = set()
     # M013 S01 T08b: the post-consent gate flush runs alongside the first
@@ -16002,6 +16109,9 @@ async def _run_phone_session(
         commit = getattr(events, "commit_item_turn", None)
         if not callable(commit) or not persist_session_id:
             return
+        # M036 S16 (lane D): leg-scoped ids, so a reconnect leg's rows are not
+        # dropped as duplicates of leg 1's. No tag (switch off): unchanged.
+        source_item_id = phone.phone_leg_scoped_item_id(source_item_id, item_leg_tag)
         try:
             # 0105: the gate flag travels as a keyword ONLY when set, so a
             # client that predates it (every existing test double) still

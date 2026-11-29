@@ -37,6 +37,31 @@ V3_VOICE = "simran"
 V3_TEMPERATURE = 1.0
 # The existing synthesis rate; the SIP leg resamples to narrowband downstream.
 SAMPLE_RATE = 22050
+# The v4 profile's own speaking rate (lane D, 2026-11-29). At the v3 pace
+# (1.0) bulbul:v4-flash over the live WebSocket path read the Legal opener in
+# 12.9 s against 8.75 s for today's v3 Simran (rig: 12.6 s vs 9.0 s; calls
+# ~19% longer). Six probe lines at 1.2 total +3.7% of the v3 time, Legal
+# opener +3%, and the checking STT read all six back word-exact. Pace parity
+# with today's bot is the default; the owner chose the voice, not a slower one.
+DEFAULT_V4_PACE = 1.2
+
+
+def v4_pace_setting() -> float:
+    """PHONE_BULBUL_V4_PACE, read only for the v4 profile. Unset: the default.
+
+    Anything that is not a finite number in [0.5, 2.0] (empty, a word, a
+    comma decimal) is returned as NaN, so `build_phone_tts` treats it like an
+    invalid voice: one known v3 rollback and a release-blocking diagnostic,
+    never a silently different rate.
+    """
+    raw = os.getenv("PHONE_BULBUL_V4_PACE")
+    if raw is None:
+        return DEFAULT_V4_PACE
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return float("nan")
+    return value if math.isfinite(value) and 0.5 <= value <= 2.0 else float("nan")
 
 
 def _emit(diagnostic: Any, status: str, **identity: str) -> None:
@@ -83,12 +108,14 @@ def _mark(result: Any, profile: str, blocked: bool) -> Any:
 
 def build_phone_tts(provider: Any, *, enabled: bool, model: str, speaker: str,
                     pace: float, temperature: float, diagnostic: Any = None,
-                    **kwargs: Any) -> Any:
+                    v4_pace: Any = None, **kwargs: Any) -> Any:
     """OFF forwards legacy kwargs; ON resolves one whole profile before TTS.
 
     Exactly one ordinary TTS is returned. A failed v4 constructor gets one known
     v3/Simran construction attempt, never a mixture of old and new voice fields.
     No stream retries, subclassing, global options or SDK tables are installed.
+    ``pace`` is the v3 rate (and the rollback's); ``v4_pace``, when given, is
+    the v4 profile's own rate (lane D). Not given: v4 uses ``pace`` as before.
     """
     if not enabled:
         return provider.TTS(model=model, speaker=speaker, pace=pace,
@@ -97,6 +124,9 @@ def build_phone_tts(provider: Any, *, enabled: bool, model: str, speaker: str,
     voice = os.getenv("PHONE_BULBUL_V4_VOICE", DEFAULT_V4_VOICE).strip()
     valid_pace = (type(pace) in (int, float) and math.isfinite(pace)
                   and 0.5 <= pace <= 2.0)
+    selected_pace = pace if v4_pace is None else v4_pace
+    valid_v4_pace = (type(selected_pace) in (int, float) and math.isfinite(selected_pace)
+                     and 0.5 <= selected_pace <= 2.0)
     # Atomic rollback uses qualified tuning, not stale model/voice/temperature
     # overrides. Both profiles retain the existing synthesis-to-SIP audio path.
     rollback = dict(kwargs, model=V3_MODEL, speaker=V3_VOICE,
@@ -104,18 +134,18 @@ def build_phone_tts(provider: Any, *, enabled: bool, model: str, speaker: str,
                     num_channels=1, pace=pace if valid_pace else 1.0,
                     temperature=V3_TEMPERATURE)
     status = "release_blocked_invalid_profile"
-    if voice in V4_VOICES and valid_pace:
+    if voice in V4_VOICES and valid_v4_pace:
         # No temperature: the pinned plugin sends it only for v3/v3-beta, and
         # passing it would make the v4 profile look tuned when it is not.
         selected = dict(kwargs, model=V4_MODEL, speaker=voice,
                         target_language_code="en-IN", speech_sample_rate=SAMPLE_RATE,
-                        num_channels=1, pace=pace)
+                        num_channels=1, pace=selected_pace)
         try:
             result = provider.TTS(**selected)
         except Exception:
             status = "release_blocked_constructor"
         else:
-            _emit(diagnostic, "selected_v4", **_identity(V4_MODEL, voice, pace))
+            _emit(diagnostic, "selected_v4", **_identity(V4_MODEL, voice, selected_pace))
             return _mark(result, "v4", False)
 
     _emit(diagnostic, status, **_identity(V3_MODEL, V3_VOICE, rollback["pace"]))

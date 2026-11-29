@@ -812,6 +812,15 @@ class TestProfiles(unittest.TestCase):
 
 
 class TestCliBoundaries(unittest.TestCase):
+    def test_scenario_name_subset_is_explicit_and_validated(self):
+        names = scenarios.SCENARIO_NAMES
+        self.assertEqual(sim.selected_scenarios(None, names), names)
+        self.assertEqual(sim.selected_scenarios("stalled_tts_output, real_correction", names),
+                         ("real_correction", "stalled_tts_output"))
+        for raw in ("", "real_correction,", "nope", "real_correction,real_correction"):
+            with self.subTest(raw=raw), self.assertRaises(sim.CorpusError):
+                sim.selected_scenarios(raw, names)
+
     def test_mode_argument_rules(self):
         with patch.dict(os.environ, {FLAGS[0]: "on", FLAGS[1]: "on"}):
             self.assertEqual(sim.main(["--mode", "provider", "--source-dir", "x", "--out", "y"]), 2)
@@ -925,6 +934,16 @@ class TestScenarioAssertions(unittest.TestCase):
         vacuous = scenarios.healthy_result("late_old_leg_events")
         vacuous["api"]["old_leg_writes"] = []
         self.assertEqual(scenarios.evaluate("late_old_leg_events", vacuous), ["no_late_old_leg_write_observed"])
+
+    def test_a_raised_stall_stays_an_unbounded_failure(self):
+        """Integration of lane D: the worker itself now ends a stalled gate
+        line as the named GATE_TIMED_OUT outcome (bundle 2d09c142), so a
+        session task that still RAISES is a real failure and the stalled
+        scenario must report it, never tolerate it."""
+        result = scenarios.healthy_result("stalled_tts_output")
+        self.assertEqual(scenarios.evaluate("stalled_tts_output", result), [])
+        failed = dict(result, outcome="failed")
+        self.assertIn("unbounded:failed", scenarios.evaluate("stalled_tts_output", failed))
 
     def test_a_runner_that_never_advances_fails_every_progress_scenario(self):
         async def broken_runner(call, **kwargs):

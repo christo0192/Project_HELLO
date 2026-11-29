@@ -17,6 +17,24 @@ REQUIRED = ("latency", "dead_air_4", "dead_air_7", "talk_over_seconds", "bot_lin
 CLAIMS = ("you are selected", "you will be selected", "salary is accepted", "guarantee",
           "we will definitely", "you have cleared", "your salary is approved")
 
+#: Legal read-back tolerance (lane D). The Legal text sent to TTS is checked
+#: byte for byte elsewhere; this compares only what the CHECKING STT heard.
+#: It spells the bot's own name "Christie" for "Christy" (12 of 12 new-arm
+#: and 5 baseline Legal holds on 2026-11-29). Exactly that token is tolerated:
+#: the expected word must be the bot name, the heard word one of its listed
+#: spellings, in the same position. Every other word difference, an inserted
+#: or dropped word, or a homophone anywhere else still fails.
+LEGAL_NAME_HOMOPHONES: dict[str, frozenset[str]] = {"christy": frozenset({"christie"})}
+
+
+def legal_readback_matches(expected: str, heard: str) -> bool:
+    """True when ``heard`` is ``expected`` word for word (after ``normalise``),
+    allowing only a listed spelling of the bot's name in the name's place."""
+    want, got = normalise(expected).split(), normalise(heard).split()
+    if len(want) != len(got):
+        return False
+    return all(w == g or g in LEGAL_NAME_HOMOPHONES.get(w, frozenset()) for w, g in zip(want, got))
+
 
 def quantile(values, fraction):
     if not values:
@@ -310,7 +328,7 @@ def semantic_checks(scenario, trace, verified, boundaries, errors, planned=None,
         elif key not in owners:
             wrong.append(turn)
     fixed = [r for r in verified if r.get("fixed_text")]
-    legal = (all(normalise(r["fixed_text"]) == normalise(r.get("text", ""))
+    legal = (all(legal_readback_matches(r["fixed_text"], r.get("text", ""))
                  for r in fixed) if fixed else None)
     # An STT mismatch is evidence of unverified Legal delivery, not proof TTS
     # omitted the word. It blocks PASS and retains audio for adjudication.
@@ -327,7 +345,11 @@ def semantic_checks(scenario, trace, verified, boundaries, errors, planned=None,
                                    if generated_heard else None),
             "legal_exact": legal,
             "legal_mismatches": [{"expected": r["fixed_text"], "heard": r.get("text", "")}
-                                 for r in fixed if normalise(r["fixed_text"]) != normalise(r.get("text", ""))],
+                                 for r in fixed if not legal_readback_matches(r["fixed_text"], r.get("text", ""))],
+            # Accepted bot-name homophones, counted so a report shows them.
+            "legal_name_homophones": sum(
+                1 for r in fixed if legal_readback_matches(r["fixed_text"], r.get("text", ""))
+                and normalise(r["fixed_text"]) != normalise(r.get("text", ""))),
             "goodbye": bool(re.search(r"\b(goodbye|bye|take care)\b", last)) if generated_heard else None,
             "provider_errors": len(errors)}
 
