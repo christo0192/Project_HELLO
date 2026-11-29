@@ -34,6 +34,7 @@ import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
 import phone_recovery
 import phone_repair_ledger  # M036 S20
+import phone_speech_admission  # M036 S21
 import phone_speech_yield
 import phone_stale_cancel
 import phone_stt_shadow
@@ -4320,6 +4321,11 @@ def _m036_effective_children() -> dict[str, bool]:
             ) is None
         ),
         "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled(),
+        # M036 S21: installed only with S02's controller and S20's ledger.
+        "PHONE_SPEECH_ADMISSION": bool(
+            phone_speech_admission.speech_admission_enabled()
+            and recovery and phone_repair_ledger.repair_budget_enabled()
+        ),
     }
 
 
@@ -8086,6 +8092,35 @@ async def _run_native_phone_screening(
         if phone_repair_ledger.repair_budget_enabled() else None
     )
 
+    # M036 S21 (PHONE_SPEECH_ADMISSION, dark): S02's controller admits every
+    # routed non-reply output and holds ONE output lease bound to the exact
+    # spoken handle. Needs S02 (the controller) and S20 (the ledger) at the
+    # point of use. None = OFF: every say site runs exactly as before.
+    m036_admission = (
+        phone_speech_admission.SpeechAdmission(
+            clock=_monotonic,
+            log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+        )
+        if (
+            m036_recovery.enabled and repair_ledger is not None
+            and phone_speech_admission.speech_admission_enabled()
+        ) else None
+    )
+    if m036_admission is not None:
+        m036_recovery.admission = m036_admission
+
+    def _m036_admitted(kind: str, family: str) -> bool:
+        """M036 S21: True when the proposed line may speak now (always True
+        with S21 off). The caller speaks in the same synchronous run."""
+        if m036_admission is None:
+            return True
+        return m036_admission.admit(kind, family).admitted
+
+    def _m036_bind(handle: Any, kind: str, family: str, text: Any) -> None:
+        """M036 S21: the spoken handle becomes THE output lease."""
+        if m036_admission is not None:
+            m036_admission.bind(handle, kind, family, text)
+
     def _m036_guard_repair_verdict(key: str, heard: bool) -> Any:
         """M036 S20: the S01 guard's re-ask allowance from the ledger. A heard
         question gets the answer-kind re-ask; an unheard ask gets the
@@ -8410,6 +8445,8 @@ async def _run_native_phone_screening(
                 # first, then the next silent window closes as completed.
                 if _silence_blocked_by_speech("qna_nudge"):
                     continue
+                if not _m036_admitted(phone_speech_admission.PRESENCE, "qna_nudge"):
+                    continue  # M036 S21: another admitted line still plays
                 qna_expects_question["nudged"] = True
                 _log.info(
                     "unknown_event", error_type="phone_silence",
@@ -8420,6 +8457,8 @@ async def _run_native_phone_screening(
                 nudge = session.say(
                     phone.PHONE_SILENCE_PROMPT_TEXT, allow_interruptions=True,
                 )
+                _m036_bind(nudge, phone_speech_admission.PRESENCE, "qna_nudge",
+                           phone.PHONE_SILENCE_PROMPT_TEXT)
                 wait = getattr(nudge, "wait_for_playout", None)
                 if callable(wait):
                     await wait()
@@ -8443,6 +8482,8 @@ async def _run_native_phone_screening(
                 return
             if _silence_blocked_by_speech("prompt"):
                 continue
+            if not _m036_admitted(phone_speech_admission.PRESENCE, "silence_prompt"):
+                continue  # M036 S21: another admitted line still plays
             silence_prompted["value"] = True
             _log.info(
                 "unknown_event", error_type="phone_silence",
@@ -8456,6 +8497,8 @@ async def _run_native_phone_screening(
                 phone.PHONE_SILENCE_PROMPT_TEXT,
                 allow_interruptions=True,
             )
+            _m036_bind(prompt, phone_speech_admission.PRESENCE, "silence_prompt",
+                       phone.PHONE_SILENCE_PROMPT_TEXT)
             wait = getattr(prompt, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -8472,6 +8515,8 @@ async def _run_native_phone_screening(
                 continue
             if _silence_blocked_by_speech("second_nudge"):
                 continue
+            if not _m036_admitted(phone_speech_admission.PRESENCE, "silence_nudge"):
+                continue  # M036 S21: another admitted line still plays
             # FIX 2: a brief SECOND nudge before the goodbye — one more chance for
             # a candidate who stepped away momentarily. Kept short so the whole
             # prompt→nudge→goodbye ladder stays near ~30s to goodbye.
@@ -8485,6 +8530,8 @@ async def _run_native_phone_screening(
                 phone.PHONE_SILENCE_SECOND_NUDGE_TEXT,
                 allow_interruptions=True,
             )
+            _m036_bind(nudge, phone_speech_admission.PRESENCE, "silence_nudge",
+                       phone.PHONE_SILENCE_SECOND_NUDGE_TEXT)
             wait = getattr(nudge, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -8497,6 +8544,8 @@ async def _run_native_phone_screening(
                 continue
             if _silence_blocked_by_speech("goodbye"):
                 continue
+            if not _m036_admitted(phone_speech_admission.PRESENCE, "silence_goodbye"):
+                continue  # M036 S21: another admitted line still plays
             _log.info(
                 "unknown_event", error_type="phone_silence",
                 error_category="goodbye",
@@ -8507,6 +8556,8 @@ async def _run_native_phone_screening(
                 phone.PHONE_SILENCE_GOODBYE_TEXT,
                 allow_interruptions=True,
             )
+            _m036_bind(goodbye, phone_speech_admission.PRESENCE, "silence_goodbye",
+                       phone.PHONE_SILENCE_GOODBYE_TEXT)
             wait = getattr(goodbye, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -11735,6 +11786,11 @@ async def _run_native_phone_screening(
             # resolves the invite; the re-invite allowance stays unspent.
             _s15_note("reinvite_yielded_to_recovery", origin)
             return
+        if not _m036_admitted(phone_speech_admission.DELIVERY, "s15_reinvite"):
+            # M036 S21: another admitted line still plays. The allowance stays
+            # unspent; the ladder (or the next turn) brings the invite back.
+            _s15_note("reinvite_yielded_to_admission", origin)
+            return
         inv = s15_invite
         inv.update(
             reinvite_used=True, reinvite_seq=speech_sequence[0] + 1,
@@ -11750,6 +11806,8 @@ async def _run_native_phone_screening(
             speech = session.say(
                 _closing_s15.PHONE_QNA_REINVITE_TEXT, allow_interruptions=True,
             )
+            _m036_bind(speech, phone_speech_admission.DELIVERY, "s15_reinvite",
+                       _closing_s15.PHONE_QNA_REINVITE_TEXT)
             wait = getattr(speech, "wait_for_playout", None)
             if callable(wait):
                 value = wait()
@@ -11989,6 +12047,16 @@ async def _run_native_phone_screening(
         text: str, message: Any = None, turn_ctx: Any = None,
     ) -> None:
         nonlocal active_exchange
+        if m036_admission is not None:  # M036 S21: one content-free trace line per turn
+            m036_admission.open_turn(
+                question_index=cursor, exchange_id=exchange_state["id"],
+                revision=exchange_state["revision"],
+                candidate_speaking=bool(candidate_speaking.get("value")),
+                held_input=bool(
+                    m036_yield is not None and getattr(m036_yield, "held_mono", None) is not None
+                ),
+                recovery_active=m036_recovery.active is not None,
+            )
         if m036_yield is not None:  # M036 lane B: a turn arrived, nothing held
             m036_yield.on_turn()
         # This hook routes and buffers only. It never changes the cursor or
@@ -15887,6 +15955,11 @@ async def _run_native_phone_screening(
                 or fallback_generation[0] == generation
             ):
                 return
+            if not _m036_admitted(phone_speech_admission.DELIVERY, "s02_fallback"):
+                # M036 S21: only a retired leg refuses (never by a busy lease).
+                if m036_ep is not None:
+                    m036_recovery.fail(m036_ep, "superseded")
+                return
             fallback_generation[0] = generation
             # At-most-once-per-generation claim: this is the deterministic
             # recovery fallback being committed. Count it for the per-call
@@ -15951,6 +16024,7 @@ async def _run_native_phone_screening(
                 if repair_ledger is not None:  # M036 S20: recorded, never refused
                     repair_ledger.record("s02_fallback", None, exchange_state["id"])
                 speech = session.say(fallback, allow_interruptions=True)
+                _m036_bind(speech, phone_speech_admission.DELIVERY, "s02_fallback", fallback)
                 # M036 S02: bound fallback-to-first-output; a fault stops here.
                 if m036_ep is not None and not await m036_recovery.after_say(
                     m036_ep, speech, speech_first_audio,
@@ -16108,6 +16182,9 @@ async def _run_native_phone_screening(
             if fallback_generation[0] == generation:
                 m036_recovery.fail(episode, "tail_already_recovered")
                 return
+            if not _m036_admitted(phone_speech_admission.DELIVERY, "s14_tail"):
+                m036_recovery.fail(episode, "tail_superseded")  # M036 S21: retired leg
+                return
             fallback_generation[0] = generation
             call_metrics["deterministic_fallback_count"] += 1
             # The prefix already spoke: never repeat its acknowledgement.
@@ -16155,6 +16232,7 @@ async def _run_native_phone_screening(
                 repair_ledger.record("s14_tail", None, exchange_state["id"])
             try:
                 speech = session.say(spoken_fallback, allow_interruptions=True)
+                _m036_bind(speech, phone_speech_admission.DELIVERY, "s14_tail", spoken_fallback)
                 if not await m036_recovery.after_say(episode, speech, speech_first_audio):
                     return
                 phone_recovery.report_tail_output(m036_recovery, episode)
@@ -16345,6 +16423,9 @@ async def _run_native_phone_screening(
             if fallback_generation[0] == generation:
                 m036_recovery.fail(episode, "yield_already_recovered")
                 return
+            if not _m036_admitted(phone_speech_admission.DELIVERY, "s18_yield"):
+                m036_recovery.fail(episode, "yield_superseded")  # M036 S21: retired leg
+                return
             fallback_generation[0] = generation
             call_metrics["deterministic_fallback_count"] += 1
             # Part of the line already played: never repeat its acknowledgement.
@@ -16370,6 +16451,7 @@ async def _run_native_phone_screening(
                 repair_ledger.record("s18_yield", None, exchange_state["id"])
             try:
                 speech = session.say(spoken_fallback, allow_interruptions=True)
+                _m036_bind(speech, phone_speech_admission.DELIVERY, "s18_yield", spoken_fallback)
                 if not await m036_recovery.after_say(episode, speech, speech_first_audio):
                     return
                 wait = getattr(speech, "wait_for_playout", None)
@@ -16681,10 +16763,13 @@ async def _run_native_phone_screening(
                 pending_terminal_speech_seq["value"] = retry_seq
                 deterministic_terminal_close["value"] = True
                 try:
+                    _m036_admitted(phone_speech_admission.TERMINAL, "deterministic_close")  # always
                     speech = session.say(
                         phone.PHONE_ASSESSMENT_CLOSING_TEXT,
                         allow_interruptions=True,
                     )
+                    _m036_bind(speech, phone_speech_admission.TERMINAL, "deterministic_close",
+                               phone.PHONE_ASSESSMENT_CLOSING_TEXT)
                     wait = getattr(speech, "wait_for_playout", None)
                     if callable(wait):
                         value = wait()
@@ -16817,6 +16902,7 @@ async def _run_native_phone_screening(
     setattr(agent, "_clarification_consumed", clarification_consumed)
     setattr(agent, "_spontaneous_probe_ledger", spontaneous_probe_ledger)
     setattr(agent, "_m036_repair_ledger", repair_ledger)  # M036 S20 (None = OFF)
+    setattr(agent, "_m036_speech_admission", m036_admission)  # M036 S21 (None = OFF)
     setattr(agent, "_general_followup", general_followup)
     setattr(agent, "_probe_clock", probe_clock)
     setattr(agent, "_commit_tasks", commit_tasks)
@@ -16855,6 +16941,30 @@ async def _run_native_phone_screening(
         raise RuntimeError("phone_consent_authorization_unavailable")
     authorize()
 
+    #: M036 S21: the pre-loop lines the admission routes (kind, family).
+    _M036_PRELOOP_ROUTES = {
+        "preloop_revocation_confirm": (phone_speech_admission.LEGAL, "revocation_confirm"),
+        "preloop_q1_respoken": (phone_speech_admission.DELIVERY, "s16_respeak"),
+    }
+
+    async def _m036_await_lease() -> None:
+        """M036 S21 (review A5): wait for another ADMITTED line to stop, at
+        most until its own playout-stall bound (the bundle's existing W12
+        bound), so the re-said question never queues behind a stale line and
+        is never retired."""
+        lease = m036_admission.busy() if m036_admission is not None else None
+        if lease is None:
+            return
+        future = m036_admission.playout_future(lease)
+        if future is None:
+            return
+        try:
+            await future
+        finally:
+            if not future.done():
+                future.cancel()
+            await asyncio.gather(future, return_exceptions=True)
+
     # ── M009 C4: the pre-loop lines are GUARDED ─────────────────────────────
     # The role opening and Q1 are spoken before the try/finally below, which
     # owns the silence task, the watchdog and the disconnect branch. A hangup
@@ -16876,6 +16986,18 @@ async def _run_native_phone_screening(
         """
         if close_event.is_set():
             return False
+        # M036 S21: the revocation confirmation is a legal line (always
+        # admitted, unchanged); the S16 re-say of a cut first question is never
+        # refused and first lets another admitted line finish (review A5).
+        m036_route = (
+            _M036_PRELOOP_ROUTES.get(category) if m036_admission is not None else None
+        )
+        if m036_route is not None:
+            if m036_route[1] == "s16_respeak":
+                await _m036_await_lease()
+                if close_event.is_set():
+                    return False
+            _m036_admitted(*m036_route)
         try:
             speech = None
             if frames:
@@ -16899,6 +17021,8 @@ async def _run_native_phone_screening(
                     )
             if speech is None:
                 speech = session.say(text, allow_interruptions=True)
+            if m036_route is not None:
+                _m036_bind(speech, m036_route[0], m036_route[1], text)
             if m036_yield is not None and category in {"preloop_q1", "preloop_q1_respoken"}:
                 # M036 lane B: the first screening question may yield too
                 # (never the revocation confirmation or any other pre-loop line).
@@ -17304,9 +17428,12 @@ async def _run_native_phone_screening(
                     error_category="fixed_closing_undelivered_disconnected",
                 )
                 raise ConnectionError("phone_room_closed")
+            _m036_admitted(phone_speech_admission.TERMINAL, "teardown_close")  # M036 S21: always
             closing_speech = session.say(
                 phone.PHONE_ASSESSMENT_CLOSING_TEXT, allow_interruptions=False,
             )
+            _m036_bind(closing_speech, phone_speech_admission.TERMINAL, "teardown_close",
+                       phone.PHONE_ASSESSMENT_CLOSING_TEXT)
             closing_wait = getattr(closing_speech, "wait_for_playout", None)
             if callable(closing_wait):
                 closing_value = closing_wait()
@@ -17348,6 +17475,8 @@ async def _run_native_phone_screening(
     # each room delete (queue-owned branch and the shared tail), minus whatever
     # network time has already elapsed — so the common path adds no dead-air.
     goodbye_finished_monotonic = time.monotonic()
+    if m036_admission is not None:  # M036 S21: the leg's last output is behind us
+        m036_admission.retire()
 
     async def _persist_observability_snapshot() -> None:
         """Finding H (Codex review §10): persist the snapshot on EVERY exit.

@@ -46,6 +46,7 @@ import phone
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_repair_ledger
+import phone_speech_admission
 import phone_speech_yield
 import phone_stale_cancel
 import phone_warm_facts
@@ -58,8 +59,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "c9ac-3f67-3ff2-e7bf"
-FINGERPRINT_ALL_OFF = "5e68-5718-fa4f-a615"
+FINGERPRINT_ALL_ON = "7ec1-bb3c-d76a-75ea"
+FINGERPRINT_ALL_OFF = "27c7-a5e1-46c6-96be"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -84,6 +85,7 @@ READERS = {
     "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled,
     "PHONE_SUSTAINED_SPEECH_YIELD": phone_speech_yield.sustained_speech_yield_enabled,
     "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled,
+    "PHONE_SPEECH_ADMISSION": phone_speech_admission.speech_admission_enabled,
 }
 
 
@@ -257,8 +259,11 @@ class TestDependencyRules(unittest.TestCase):
         expected_closures = {
             "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_WATCHDOG_SPEECH_PAUSE": {"PHONE_STALE_REPLY_CANCEL", "PHONE_STREAMED_TAIL_RECOVERY",
-                                            "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD"},
+                                            "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD",
+                                            "PHONE_SPEECH_ADMISSION"},
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
+            # M036 S21 needs S20's ledger.
+            "PHONE_REPAIR_BUDGET": {"PHONE_SPEECH_ADMISSION"},
         }
         for name in CHILDREN:
             closure = bundle.supported_surgical_off(name)
@@ -275,8 +280,9 @@ class TestDependencyRules(unittest.TestCase):
         broken = {
             "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01", "s18_requires_s01"),
             "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
-                                            "s18_requires_s02"),
+                                            "s18_requires_s02", "s21_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
+            "PHONE_REPAIR_BUDGET": ("s21_requires_s20",),
         }
         for prerequisite, rules in broken.items():
             with self.subTest(prerequisite_off=prerequisite):
@@ -325,7 +331,8 @@ class TestStartupDiagnostic(unittest.TestCase):
         self.assertEqual(lines[0]["level"], "error")
         self.assertEqual(lines[0]["error_category"], "unsupported_profile")
         self.assertEqual([l.get("rejection_reason") for l in lines[1:]],
-                         ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02", "s18_requires_s02"])
+                         ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02", "s18_requires_s02",
+                          "s21_requires_s02"])
         self.assertNotIn("PHONE_", json.dumps(lines))
 
     def test_the_runbook_go_live_check_names_the_real_counts(self):

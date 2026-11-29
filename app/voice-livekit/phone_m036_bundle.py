@@ -83,6 +83,8 @@ CHILDREN: tuple[Child, ...] = (
     Child("PHONE_SUSTAINED_SPEECH_YIELD", "S18", requires=(S01, S02)),
     # M036 S20: one shared repair ledger for bot-initiated re-asks.
     Child("PHONE_REPAIR_BUDGET", "S20"),
+    # M036 S21: S02 admits every routed non-reply output (one output lease).
+    Child("PHONE_SPEECH_ADMISSION", "S21", requires=(S02, "PHONE_REPAIR_BUDGET")),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 
