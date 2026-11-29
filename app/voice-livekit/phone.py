@@ -58,6 +58,7 @@ import gate_judge
 import phone_m036_bundle
 import phone_stt_shadow
 import phone_warm_facts
+import phone_early_answers  # M036 S23 (pure; imports no phone module)
 from observability import StructuredLogger, get_correlation_id
 from provider_resilience import (
     BusinessError,
@@ -12085,6 +12086,23 @@ _CANDIDATE_COMPENSATION_INTRO_RE = re.compile(
 )
 
 
+def _m036_sayback_check(sayback: Any) -> Any:
+    """M036 S23 (M8): the say-back fidelity check S09's guard runs as one more
+    flag while a say-back is armed: a value of a said-back topic that is not
+    the candidate's own is dropped like any other unsupported clause."""
+    facts, answer = sayback
+
+    def _check(clause: str) -> bool:
+        flagged = phone_early_answers.sayback_mismatch(clause, facts, answer)
+        if flagged:
+            _log.info(
+                "unknown_event", error_type="phone_m036_early_answer",
+                error_category="sayback_mismatch",
+            )
+        return flagged
+    return _check
+
+
 def phone_candidate_introduced_compensation(text: Any) -> bool:
     """True when the candidate's turn itself raised compensation/notice content.
 
@@ -18289,9 +18307,15 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
                 )
                 ack_guard = None
+                # M036 S23: a say-back of an earlier answer is armed for this
+                # reply (also on the Q&A invite that follows a last-key skip).
+                sayback = getattr(self, "_m036_early_sayback", None)
                 if (
                     self._turn_policy == "substantive"
-                    and self._generation_phase == "screening"
+                    and (
+                        self._generation_phase == "screening"
+                        or (sayback is not None and self._generation_phase == "wind_down")
+                    )
                     and not self._generation_allow_closing
                     and phone_warm_facts.phone_warm_ack_guard_applies(
                         self._generation_candidate_text,
@@ -18309,6 +18333,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         ),
                         last_answer=self._generation_candidate_text,
                         asked=last_assistant,
+                        **({"extra_check": _m036_sayback_check(sayback)} if sayback is not None else {}),
                     )
             except Exception:  # noqa: BLE001 - a guard must never break a reply
                 return result
