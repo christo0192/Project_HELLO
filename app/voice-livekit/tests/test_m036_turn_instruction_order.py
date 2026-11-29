@@ -187,6 +187,63 @@ class TestOrderedBound(unittest.TestCase):
                 self.assertEqual(_bounded(items, env).items, baseline)
 
 
+#: The exact instruction wrapper `_speak_withdrawal_line` / `_end_midcall_opted_out`
+#: use for the frozen Legal lines (spoken by the model "in these words").
+SAY_VERBATIM = (
+    "Say this to the candidate, in these words, and nothing else. Do NOT "
+    "ask a screening question and do NOT add anything:\n"
+)
+
+
+class TestLegalLineInstructionInALongCall(unittest.TestCase):
+    """Review finding 10: the opt-out and withdrawal lines are spoken from a
+    per-turn "Say this ... in these words" instruction, so in a long call the
+    baseline bound moved THAT instruction to the top too. ON keeps it newest,
+    byte for byte; OFF keeps today's layout (pinned)."""
+
+    LINES = {
+        "opt_out": phone.PHONE_OPT_OUT_TEXT,
+        "withdrawal_confirm": phone.PHONE_WITHDRAWAL_CONFIRM_TEXT,
+        "withdrawal_reask": phone.PHONE_WITHDRAWAL_CONFIRM_REASK_TEXT,
+        "revocation_busy": phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT,
+    }
+
+    def _long_call(self, line):
+        items = [Item("system", PROMPT)]
+        for i in range(22):  # 1 + 44 + 1 = 46 items, well over the bound
+            items.append(Item("assistant", f"bot line {i}"))
+            items.append(Item("user", f"candidate line {i}"))
+        legal = Item("developer", SAY_VERBATIM + line)
+        items.append(legal)
+        self.assertGreaterEqual(len(items), 40)
+        self.assertGreater(len(items), phone.PHONE_CONTEXT_MAX_ITEMS)
+        return items, legal
+
+    def test_on_the_legal_instruction_stays_newest_and_byte_identical(self):
+        for name, line in self.LINES.items():
+            with self.subTest(line=name):
+                items, legal = self._long_call(line)
+                out = _bounded(items, ON)
+                self.assertIs(out.items[-1], legal)
+                self.assertEqual(out.items[-1].text, SAY_VERBATIM + line)
+                self.assertTrue(out.items[-1].text.endswith(line))
+                self.assertIs(out.items[0], items[0])
+                # Exactly one copy, never shortened or duplicated.
+                self.assertEqual(sum(1 for i in out.items if line in i.text), 1)
+
+    def test_off_keeps_todays_layout_with_the_line_intact(self):
+        for name, line in self.LINES.items():
+            for env in (OFF, MASTER_OFF, CHILD_OFF):
+                with self.subTest(line=name, env=env):
+                    items, legal = self._long_call(line)
+                    out = _bounded(items, env).items
+                    # Baseline (the defect, pinned): moved under the prompt...
+                    self.assertEqual(out.index(legal), 1)
+                    # ...but never altered or dropped.
+                    self.assertEqual(legal.text, SAY_VERBATIM + line)
+                    self.assertEqual(sum(1 for i in out if line in i.text), 1)
+
+
 class TestFlagReader(unittest.TestCase):
     def test_reader_needs_the_master_and_the_literal_child(self):
         cases = [
