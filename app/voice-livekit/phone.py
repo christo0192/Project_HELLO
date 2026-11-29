@@ -16751,7 +16751,11 @@ def phone_repeat_presence_reply(kind: str, spoken_question: str) -> str:
 
 
 _REPEAT_FILLER = (
-    r"(?:i'?m sorry|im sorry|sorry|excuse me|okay|ok|yeah|yes|ya|haan|ji|um+|uh+|"
+    # Fix-C (real calls): "I'm so sorry", "I am really sorry", "Sorry if you
+    # don't mind" lead a repeat request; alone they are still only fillers.
+    r"(?:(?:i'?m|im|i am) (?:so |very |really |extremely )?sorry|"
+    r"(?:so|very|really|extremely) sorry|if (?:you )?(?:don'?t|do not) mind|"
+    r"sorry|excuse me|okay|ok|yeah|yes|ya|haan|ji|um+|uh+|"
     r"h+m+|ah|oh|actually|so|madam|ma'?am|maam|mam|sir|please|kindly|just)"
 )
 _REPEAT_OBJECT = (
@@ -16788,14 +16792,23 @@ _REPEAT_PRESENCE_PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("repeat", r"repeat" + _REPEAT_OBJECT + _REPEAT_AGAIN),
         ("repeat", r"(?:say|ask) (?:it|that|this|the question) (?:again|once again|once more|one more time)"),
         ("repeat", r"(?:say|ask) again"),
-        ("repeat", r"come again"),
+        # Fix-C (real calls): "Can you please come again?", "Could you please
+        # pardon again?", "Can you come back to the question?".
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?"
+                   r"(?:come again|pardon(?: me)?|come back to (?:the|that|your) question)"
+                   r"(?: with (?:the|that|your) question)?" + _REPEAT_AGAIN),
+        ("repeat", r"come again(?: with (?:the|that|your) question)?"),
+        ("repeat", r"(?:i'?m|im|i am) not (?:able to )?(?:getting|get|hearing|hear|"
+                   r"understanding|understand|following|catching|catch) (?:you|it|that|this|"
+                   r"the question|your question|what you said|what you are saying)"
+                   r"(?: properly| clearly| fully| correctly)?"),
         ("repeat", r"(?:i )?(?:did not|didn'?t|couldn'?t|could not|can'?t|cannot|was not able to|"
                    r"wasn'?t able to) (?:get|catch|hear|understand|follow)"
                    r"(?: you| that| it| this| the question| your question| what you said)?"
                    r"(?: properly| clearly| fully| correctly)?"),
         ("repeat", r"i (?:missed|lost) (?:that|it|the question|you|what you said)"),
         ("repeat", r"(?:i )?beg your pardon"),
-        ("repeat", r"pardon(?: me)?"),
+        ("repeat", r"pardon(?: me)?" + _REPEAT_AGAIN),
         ("repeat", r"what (?:was|is) (?:the|your|that) question"),
         ("repeat", r"what did (?:you|u) (?:just )?(?:say|ask)"),
         ("repeat", r"(?:one more time|once more|once again)"),
@@ -16813,6 +16826,8 @@ _REPEAT_PRESENCE_MAX_WORDS = 16
 _REPEAT_PRESENCE_ANSWER_TOKENS = frozenset({
     "yes", "yeah", "yep", "ya", "haan", "ji", "sure", "ok", "okay", "no",
 })
+#: Fix-C: the apology / pardon words that make a filler-only "...?" a pardon.
+_REPEAT_QUERY_FILLER_TOKENS = frozenset({"sorry", "excuse"})
 
 
 def phone_repeat_presence_kind(text: Any) -> str | None:
@@ -16850,7 +16865,37 @@ def phone_repeat_presence_kind(text: Any) -> str | None:
         return "repeat"
     if "presence" in kinds and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens):
         return "presence"
+    if (
+        not kinds and text.rstrip().endswith("?")
+        and _REPEAT_QUERY_FILLER_TOKENS.intersection(tokens)
+        and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens)
+    ):
+        # Fix-C: a filler-only turn ASKED with a question mark ("Sorry?",
+        # "Excuse me?", "Sorry ma'am?") is a pardon. Without the question mark
+        # ("Sorry", "I am so sorry") it stays a filler (baseline routing).
+        return "repeat"
     return None
+
+
+#: Fix-C: the only words a "bare acknowledgement" turn may be made of.
+_REPEAT_LATE_ACK_TOKENS = frozenset({
+    "yeah", "yes", "ya", "yep", "haan", "han", "ji", "okay", "ok", "hmm", "hm",
+    "um", "umm", "uh", "sure", "right", "so", "hello", "hi", "ah", "oh",
+})
+
+
+def phone_repeat_late_hold_text(text: Any) -> bool:
+    """True for a bare acknowledgement ("Yeah", "Okay, yes", "Hmm").
+
+    Fix-C (S06): such a turn may be the candidate's "yes, I'm here" before
+    asking for the question again. Only these turns let their background
+    commit wait for a final the candidate is still speaking. Pure.
+    """
+    if not isinstance(text, str):
+        return False
+    tokens = re.findall(r"[a-z']+", text.casefold().replace("’", "'"))
+    return 0 < len(tokens) <= 3 and all(t in _REPEAT_LATE_ACK_TOKENS for t in tokens) \
+        and not any(ch.isdigit() for ch in text)
 
 
 # ── M036 S07: narrow essential-answer repair (dark) ───────────────────
@@ -17783,6 +17828,161 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     error_category=category,
                 )
 
+        def _m036_warm_output(self, result: Any, chat_ctx: Any) -> Any:
+            """M036 S09 (fix-C): deterministic guards on the generated text.
+
+            OFF: ``result`` itself (byte-identical stream). ON: a wrapper that
+            caps the candidate's name (greeting plus at most two uses, never
+            in consecutive replies) and, on an ordinary screening reply to an
+            answer, drops an acknowledgement clause that states its own
+            reading of notice, pay, location or dates. Runs before every
+            other phone guard reads the stream, so audio and transcript agree.
+            """
+            if not phone_warm_facts.phone_warm_factual_replies_enabled():
+                return result
+            try:
+                user_texts: list[str] = []
+                last_assistant = ""
+                for item in list(getattr(chat_ctx, "items", None) or []):
+                    role = getattr(item, "role", None)
+                    text = getattr(item, "text_content", None)
+                    if not isinstance(text, str):
+                        content = getattr(item, "content", None)
+                        text = " ".join(c for c in (content or []) if isinstance(c, str)) \
+                            if isinstance(content, list) else ""
+                    if role == "user" and text:
+                        user_texts.append(text)
+                    elif role == "assistant" and text:
+                        last_assistant = text
+                names = getattr(self, "_m036_name_tokens", None)
+                if not isinstance(names, set):
+                    names = set()
+                names |= phone_warm_facts.phone_warm_name_tokens(
+                    getattr(self, "_m036_record_first_name", None), user_texts,
+                )
+                self._m036_name_tokens = names
+                ledger = getattr(self, "_m036_name_ledger", None)
+                if not isinstance(ledger, dict):
+                    ledger = {"line": 0, "uses": 0, "last_use_line": None}
+                    self._m036_name_ledger = ledger
+                ledger["line"] = int(ledger.get("line") or 0) + 1
+                # Final review 2: the identity check, the clarification lines
+                # and every protected phase are never edited.
+                name_filter = phone_warm_facts.PhoneWarmNameFilter(
+                    names if phone_warm_facts.phone_warm_name_filter_applies(
+                        self._generation_phase, self._turn_policy,
+                    ) else (),
+                    allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
+                )
+                ack_guard = None
+                if (
+                    self._turn_policy == "substantive"
+                    and self._generation_phase == "screening"
+                    and not self._generation_allow_closing
+                    and phone_warm_facts.phone_warm_ack_guard_applies(
+                        self._generation_candidate_text,
+                    )
+                ):
+                    ack_guard = phone_warm_facts.PhoneWarmAckGuard(
+                        phone_warm_facts.phone_warm_ack_support(
+                            user_texts, self._generation_candidate_text,
+                            last_assistant, self._generation_objective,
+                        ),
+                        objective=self._generation_objective,
+                        candidate_texts=[*user_texts, self._generation_candidate_text],
+                        neutral=phone_warm_facts.phone_warm_neutral_ack(
+                            ledger.get("neutral"),
+                        ),
+                        last_answer=self._generation_candidate_text,
+                        asked=last_assistant,
+                    )
+            except Exception:  # noqa: BLE001 - a guard must never break a reply
+                return result
+            if not name_filter.active and ack_guard is None:
+                return result
+            return self._m036_warm_stream(result, name_filter, ack_guard, ledger)
+
+        async def _m036_warm_stream(
+            self, source: Any, name_filter: Any, ack_guard: Any, ledger: dict[str, Any],
+        ) -> Any:
+            line = ledger.get("line")
+            counted = False
+
+            def _text(chunk: Any) -> str | None:
+                if isinstance(chunk, str):
+                    return chunk
+                delta = getattr(chunk, "delta", None)
+                if delta is None or getattr(delta, "tool_calls", None):
+                    return None
+                content = getattr(delta, "content", None)
+                return content if isinstance(content, str) else None
+
+            def _apply(text: str, *, final: bool = False) -> str:
+                nonlocal counted
+                out = name_filter.feed(text)
+                if final:
+                    out += name_filter.flush()
+                if name_filter.used and not counted:
+                    counted = True
+                    ledger["uses"] = int(ledger.get("uses") or 0) + 1
+                    ledger["last_use_line"] = line
+                if ack_guard is not None:
+                    out = ack_guard.feed(out)
+                    if final:
+                        out += ack_guard.flush()
+                return out
+
+            def _with_content(chunk: Any, out: str) -> Any:
+                """The provider chunk with its text replaced (keeps id/usage)."""
+                try:
+                    delta = chunk.delta.model_copy(update={"content": out})
+                    return chunk.model_copy(update={"delta": delta})
+                except Exception:  # noqa: BLE001 - plain text is still valid
+                    return None
+
+            try:
+                async for chunk in source:
+                    text = _text(chunk)
+                    if not text:
+                        yield chunk
+                        continue
+                    out = _apply(text)
+                    if isinstance(chunk, str):
+                        if out:
+                            yield out
+                        continue
+                    if out or getattr(chunk, "usage", None) is not None:
+                        # Final review 6: a chunk that also carries usage keeps it.
+                        replaced = _with_content(chunk, out)
+                        if replaced is not None:
+                            yield replaced
+                        elif out:
+                            yield out
+                tail = _apply("", final=True)
+                if tail:
+                    yield tail
+            finally:
+                # Final review 6: closing this wrapper (a downstream guard
+                # abandoning the reply) closes the provider stream at once.
+                close = getattr(source, "aclose", None)
+                if callable(close):
+                    try:
+                        await close()
+                    except Exception:  # noqa: BLE001 - best effort on teardown
+                        pass
+            if ack_guard is not None and ack_guard.used_neutral:
+                ledger["neutral"] = int(ledger.get("neutral") or 0) + 1
+            if name_filter.stripped:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_output",
+                    error_category="name_use_capped",
+                )
+            if ack_guard is not None and ack_guard.dropped:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_output",
+                    error_category="ack_unsupported_dropped",
+                )
+
         @staticmethod
         def _tool_name(tool: Any) -> str:
             return str(getattr(tool, "name", None) or getattr(tool, "__name__", ""))
@@ -18180,6 +18380,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             result = super().llm_node(generation_ctx, tools, model_settings)
             if inspect.isawaitable(result):
                 result = await result
+            # M036 S09 (fix-C): name cap + unsupported-acknowledgement guard
+            # on the text stream itself. OFF: the same object, unchanged.
+            result = self._m036_warm_output(result, generation_ctx)
             # (T08a) The pre-consent speculative generation that used to be
             # drained and discarded here no longer runs: `llm_node` returns at
             # its top before consent, so this point is reached only after

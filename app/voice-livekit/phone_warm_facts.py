@@ -460,8 +460,9 @@ def phone_dated_hint(hint: Any, *, rewritten: bool) -> Any:
 #: block so it refines, never contradicts, the warmth rules above it.
 PHONE_WARM_FACTUAL_TEXT = (
     "\n\nWarm and factual (mandatory):\n"
-    "- Keep warmth specific: a short thanks or reaction tied to what they "
-    "actually said. Never give a verdict on an answer: do not call their "
+    "- Keep warmth specific: react to one concrete thing they actually said "
+    "(a role, a number, a place or a product they named) instead of a stock "
+    "thanks. Never give a verdict on an answer: do not call their "
     "current or expected pay, notice period, joining date, location or commute "
     "fine, good, reasonable, workable or a match.\n"
     "- Do not open replies with \"Noted\" or the same stock acknowledgement "
@@ -475,8 +476,25 @@ PHONE_WARM_FACTUAL_TEXT = (
     "- Joining dates and the pay budget are facts you have only if a Role facts "
     "block below gives them. Otherwise never offer one yourself or say a figure "
     "or date works; only a date that is part of the question you are told to "
-    "ask may be mentioned, and only as that question."
+    "ask may be mentioned, and only as that question.\n"
+    "- React only to what the candidate actually said. Never add a reason, "
+    "consequence or reading of your own about their notice, leave, pay, "
+    "location, commute or dates (if they say the notice period cannot be "
+    "negotiated, never suggest anything gives them room). When unsure, repeat "
+    "back the plain fact they gave in their own words (for example \"Thirty "
+    "days, got it.\") rather than a stock thanks. Never turn what they want or "
+    "plan into something they have already done, and never move a number to "
+    "another unit (a salary figure is not years).\n"
+    "- Use the candidate's name rarely: at most twice in the whole call after "
+    "the greeting, and never in two replies in a row."
 )
+
+#: Fix-C (S09): deterministic name-use cap for GENERATED replies after the
+#: greeting (the gate's fixed identity line is the greeting). A reply may
+#: use the name only while fewer than MAX uses were spoken and at least GAP
+#: replies have passed since the last one ("never in consecutive lines").
+PHONE_WARM_NAME_MAX_USES = 2
+PHONE_WARM_NAME_MIN_GAP_LINES = 3
 
 #: Anchored swaps on ``phone.PHONE_TURN_STYLE_RIDER`` (per-turn, uncached).
 #: Applied as swaps, not a replacement constant, so a sibling slice's edit to
@@ -487,7 +505,10 @@ PHONE_WARM_FACTUAL_TEXT = (
 _RIDER_SWAPS: tuple[tuple[str, str], ...] = (
     (
         "Open by reacting to the exact thing the candidate just said, then",
-        "Open with a specific thanks or reaction, never a verdict on their answer or Noted, then",
+        # Fix-C: keep the "exact thing" anchor. "Open with a specific thanks"
+        # drew generic thanks ("That's helpful, thanks...") instead of the
+        # detail the candidate gave (rig: interrupt_every_line).
+        "Open by reacting to the exact thing they said, never a verdict or Noted, then",
     ),
     (
         "Two to three short sentences, no more.",
@@ -722,3 +743,804 @@ def phone_audit_reply_claims(
     if not phone_warm_factual_replies_enabled():
         return None
     return phone_reply_claim_category(speech, facts)
+
+
+# ── Fix-C: deterministic output guards (name cap, unsupported acknowledgement)
+#
+# Both run on the generated text stream itself, before any other phone guard
+# reads it, so audio and transcript always agree. They are pure (no I/O, no
+# logging); the agent wires them only while PHONE_WARM_FACTUAL_REPLIES is
+# effective and logs fixed categories.
+
+#: Words that never count as a name, whatever the capitalisation.
+_NOT_A_NAME = frozenset("""
+yes yeah ok okay sure fine good great here speaking calling currently working
+from with the a an and not no sorry hello hi this that it is am are was interested
+available ready free busy actually basically just only also very really well so
+mam maam madam sir ji haan right correct done there what who christy
+today tomorrow tonight now later soon back again directly once after before
+morning evening afternoon night sometime anytime regarding about please
+""".split())
+#: Final review 2: "my name is X" / "myself X" only. "name is" alone also
+#: matched "my company name is Wipro"; "call me" matched "call me today".
+_SELF_NAME_STRONG_RE = re.compile(
+    r"\b(?:my name is|my name's|myself)\s+([A-Za-z][a-z]{2,})", re.IGNORECASE,
+)
+#: "this is X", "I'm X", "call me X": a capitalised word that ENDS the
+#: introduction ("Yes, this is Ravi.", "I'm Ravi here", "call me Raj.").
+_SELF_NAME_WEAK_RE = re.compile(
+    r"\b(?:this is|i am|i'm|im|call me)\s+([A-Z][a-z]{2,})"
+    r"(?=\s*(?:[.,!?;:\u2014\u2013-]|$|\s(?:here|speaking|from|only)\b))",
+    re.IGNORECASE,
+)
+
+
+def phone_candidate_self_names(texts: Any) -> set[str]:
+    """First names the candidate gave for themself ("my name is X", "this is X").
+
+    Strong cues ("my name is", "myself") accept any case; weak cues ("this
+    is", "I am", "call me") need a capitalised word that ends the phrase.
+    Common words never count. Pure.
+    """
+    names: set[str] = set()
+    for text in texts or ():
+        if not isinstance(text, str):
+            continue
+        for pattern in (_SELF_NAME_STRONG_RE, _SELF_NAME_WEAK_RE):
+            for match in pattern.finditer(text):
+                word = match.group(1)
+                if pattern is _SELF_NAME_WEAK_RE and not word[:1].isupper():
+                    continue
+                if word.casefold() not in _NOT_A_NAME:
+                    names.add(word.casefold())
+    return names
+
+
+def phone_warm_name_tokens(record_first_name: Any, candidate_texts: Any) -> set[str]:
+    """The names a generated reply must not overuse: record + self-given."""
+    names = phone_candidate_self_names(candidate_texts)
+    if isinstance(record_first_name, str):
+        word = record_first_name.strip()
+        if len(word) >= 3 and word.isalpha() and word.casefold() not in _NOT_A_NAME:
+            names.add(word.casefold())
+    return names
+
+
+#: Final review 2: the phases whose generated lines the name cap may edit.
+#: The identity check (name_confirm), the clarification policy and every
+#: protected phase (consent, opt-out, withdrawal, closing) are never edited.
+_NAME_FILTER_PHASES = frozenset({
+    "screening", "screening_reply", "candidate_qna", "wind_down", "patience",
+    "post_interrupt_ack", "closing",
+})
+
+
+def phone_warm_name_filter_applies(phase: Any, policy: Any) -> bool:
+    """May the name cap edit a line generated in ``phase`` under ``policy``?"""
+    return phase in _NAME_FILTER_PHASES and policy != "clarification"
+
+
+def phone_warm_name_allowed(ledger: dict[str, Any]) -> bool:
+    """May the reply now starting use the name? (cap and no-consecutive gap)"""
+    uses = int(ledger.get("uses") or 0)
+    last = ledger.get("last_use_line")
+    line = int(ledger.get("line") or 0)
+    return uses < PHONE_WARM_NAME_MAX_USES and (
+        last is None or line - int(last) >= PHONE_WARM_NAME_MIN_GAP_LINES
+    )
+
+
+_SENTENCE_END_CHARS = ".!?…"
+#: Final review 2: a word before the name that still makes it a vocative
+#: ("Thanks Ravi.", "Okay Ravi, what...").
+_VOCATIVE_LEAD_WORDS = frozenset("""
+thanks thank you hi hello hey okay ok alright right great sorry so well yes
+sure dear bye perfect wonderful lovely cool fine
+""".split())
+#: What may follow a vocative name: a comma, a dash or the sentence end.
+_VOCATIVE_FOLLOW_CHARS = ",.!?…;:—–-"
+
+
+class PhoneWarmNameFilter:
+    """Streaming removal of the candidate's name beyond the allowed use.
+
+    ``allow_one``: this reply may keep its FIRST name use (``used`` is then
+    True); every other use is removed with its comma ("No worries, X." ->
+    "No worries.", "Alright, X, we" -> "Alright, we", "X, could you" ->
+    "Could you", "thanks X —" -> "thanks —"). Text is held back only while a
+    trailing comma or word could still become a name, so the stream is
+    delayed by at most a token or two.
+    """
+
+    def __init__(self, names: Any, *, allow_one: bool) -> None:
+        clean = sorted(
+            {n.casefold() for n in (names or ()) if isinstance(n, str) and len(n) >= 3 and n.isalpha()},
+            key=len, reverse=True,
+        )
+        self._names = clean
+        self._re = (
+            re.compile(r"\b(?:" + "|".join(re.escape(n) for n in clean) + r")\b", re.IGNORECASE)
+            if clean else None
+        )
+        self._allow = bool(allow_one)
+        self._buf = ""
+        self._tail = ""
+        self.used = False
+        self.stripped = 0
+
+    @property
+    def active(self) -> bool:
+        return self._re is not None
+
+    def feed(self, text: str) -> str:
+        if self._re is None:
+            return text
+        self._buf += text
+        return self._drain(final=False)
+
+    def flush(self) -> str:
+        if self._re is None:
+            return ""
+        return self._drain(final=True)
+
+    def _safe_cut(self, buf: str) -> int:
+        match = re.search(r"[,;]?\s*([A-Za-z']*)$", buf)
+        word = match.group(1)
+        if word and not any(name.startswith(word.casefold()) for name in self._names):
+            return len(buf)
+        return match.start()
+
+    def _vocative(self, pre: str, post: str) -> bool:
+        """The name is said TO the candidate: after a sentence start, a comma
+        or dash, or a greeting/thanks word, and before a comma, a dash or the
+        sentence end (final review 2)."""
+        after = post.lstrip()
+        if after and after[0] not in _VOCATIVE_FOLLOW_CHARS:
+            return False
+        lead = (self._tail + pre).rstrip()
+        if not lead or lead[-1] in _SENTENCE_END_CHARS + ",;:—–-":
+            return True
+        words = re.findall(r"[a-z']+", lead.casefold()[-24:])
+        return bool(words) and words[-1] in _VOCATIVE_LEAD_WORDS
+
+    def _emit(self, out: list[str], text: str) -> None:
+        if text:
+            out.append(text)
+            self._tail = (self._tail + text)[-24:]
+
+    def _drain(self, *, final: bool) -> str:
+        out: list[str] = []
+        assert self._re is not None
+        while True:
+            match = self._re.search(self._buf)
+            if match is None:
+                cut = len(self._buf) if final else self._safe_cut(self._buf)
+                self._emit(out, self._buf[:cut])
+                self._buf = self._buf[cut:]
+                break
+            pre, post = self._buf[:match.start()], self._buf[match.end():]
+            lead = re.search(r"[,;]?\s*$", pre).start()
+            post_comma = re.match(r"\s*,\s*", post)
+            if not final and (
+                not post.strip()
+                or (post_comma is not None and not post[post_comma.end():])
+            ):
+                # The shape depends on what follows the name: wait for it.
+                self._emit(out, self._buf[:lead])
+                self._buf = self._buf[lead:]
+                break
+            if not self._vocative(pre, post):
+                # A word of the sentence ("call you Rahul or Rohit", "years at
+                # Wipro", "what will be"): never cut, never counted.
+                self._emit(out, self._buf[:match.end()])
+                self._buf = post
+                continue
+            if self._allow and not self.used:
+                self.used = True
+                self._emit(out, self._buf[:match.end()])
+                self._buf = post
+                continue
+            self.stripped += 1
+            pre_sep = re.search(r"[,;]\s*$", pre)
+            before = (self._tail + "".join(out) + pre).rstrip()
+            sentence_start = not before or before[-1] in _SENTENCE_END_CHARS
+            stripped_post = post.lstrip()
+            if pre_sep is not None and post_comma is not None:
+                self._buf = pre + post[post_comma.end():]
+            elif pre_sep is not None and (
+                not stripped_post or stripped_post[0] in _SENTENCE_END_CHARS + "—–-"
+            ):
+                self._buf = pre[:pre_sep.start()] + post
+            elif sentence_start and post_comma is not None:
+                rest = post[post_comma.end():]
+                self._buf = pre + rest[:1].upper() + rest[1:]
+            elif sentence_start:
+                self._buf = pre + stripped_post[:1].upper() + stripped_post[1:]
+            elif pre.endswith(" "):
+                self._buf = pre[:-1] + post
+            else:
+                self._buf = pre + stripped_post
+        return "".join(out)
+
+
+#: Fix-C (S09): an acknowledgement clause about one of these topics is checked
+#: against the candidate's own words. Matched as word prefixes.
+_ACK_SENSITIVE_RE = re.compile(
+    r"^(?:notice|leaves?|negotia\w*|flexib\w*|room|salar\w*|ctc|lpa|packages?|"
+    r"pay|paid|hikes?|jump\w*|budget|offers?|offered|join|joins|joined|joining|"
+    r"start|starts|started|starting|dates?|locat\w*|commut\w*|travel\w*|"
+    r"distance|far|away|near|nearby|relocat\w*|shifts?|serving|buyout|"
+    r"immediate\w*|availab\w*|january|february|march|april|june|july|august|"
+    r"september|october|november|december|mid-\w+)$"
+)
+#: A pay comparison the candidate may never have made ("the same range as now").
+_ACK_SENSITIVE_PHRASE_RE = re.compile(
+    r"\b(?:same|similar|higher|lower|bigger|smaller)\s+(?:range|band|bracket|ballpark|level)\b",
+    re.IGNORECASE,
+)
+#: Function words, stock acknowledgement words and question framing: never
+#: evidence of an added claim on their own.
+_ACK_STOPWORDS = frozenset("""
+a an the and or but so then than that that's thats this these those it it's its is are was
+were be been being am i i'm i've i'd you you're you've you'd your yours we we're our us they
+them their he she his her me my of to in on at for with from by about as into over up down
+out off there here now just really very quite pretty much bit little lot all some any each
+every too also still already well yeah yes okay ok oh ah mm hmm right sure great nice good
+fine got get getting know knowing noted thanks thank helpful makes make made sense understood
+understand clear clearly appreciate sharing share shared explaining explain explained walking
+walk through telling tell told hear heard glad love totally completely absolutely enough
+perfect wow cool alright no not worries worry problem course mentioned mention said say saying
+sounds sound seems seem like have has had do does did doing can could would will should may
+might must if one being let let's lets picture side things thing sense idea moment point
+quick quickly part details detail situation background logistics again way kind sort
+zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen
+fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy
+eighty ninety hundred thousand lakh lakhs lac lacs crore lpa ctc percent per annum point
+half quarter month months year years week weeks day days k
+roughly around approximately between setup
+""".split())
+
+
+def _ack_words(text: Any) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    return re.findall(r"[a-z][a-z']*", text.casefold().replace("’", "'"))
+
+
+def _ack_supported(word: str, support: set[str]) -> bool:
+    if word in support:
+        return True
+    for said in support:
+        short, long_ = (word, said) if len(word) <= len(said) else (said, word)
+        if len(short) >= 4 and long_.startswith(short):
+            return True
+        if len(short) >= 5 and short[:5] == long_[:5]:
+            return True
+    return False
+
+
+def phone_warm_ack_support(*texts: Any) -> set[str]:
+    """The words the candidate (and the question) actually used."""
+    support: set[str] = set()
+    for text in texts:
+        if isinstance(text, (list, tuple, set)):
+            for item in text:
+                support.update(_ack_words(item))
+        else:
+            support.update(_ack_words(text))
+    return support
+
+
+_CANDIDATE_ASKS_RE = re.compile(
+    r"\?|^\W*(?:\w+\W+){0,3}?(?:what|how|when|where|which|why|who|can you|could you|"
+    r"will you|do you|is it|is there|are you|tell me)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_ack_guard_applies(candidate_text: Any) -> bool:
+    """The guard reads an acknowledgement of an ANSWER. A turn that asks the
+    interviewer something gets an answer from verified role facts, which are
+    not the candidate's words, so the guard stands aside (fail open)."""
+    return isinstance(candidate_text, str) and bool(candidate_text.strip()) \
+        and _CANDIDATE_ASKS_RE.search(candidate_text) is None
+
+
+_ACK_MONTH_RE = re.compile(
+    r"^(?:january|february|march|april|june|july|august|september|october|"
+    r"november|december)$"
+)
+#: Words that move a date the candidate gave ("mid", "end of", "early").
+_ACK_DATE_SHIFT_WORDS = frozenset({"mid", "early", "late", "end", "beginning", "start"})
+
+
+def phone_warm_ack_clause_unsupported(clause: Any, support: set[str]) -> bool:
+    """True when an acknowledgement clause states its own reading of a
+    sensitive topic (notice, leave, pay, location, commute, dates): it names
+    the topic and adds at least PHONE_WARM_ACK_MIN_UNSUPPORTED content words
+    the candidate never said. Numbers are never counted. Pure."""
+    words = _ack_words(clause)
+    if not any(_ACK_SENSITIVE_RE.match(w) for w in words) and not (
+        isinstance(clause, str) and _ACK_SENSITIVE_PHRASE_RE.search(clause)
+    ):
+        return False
+    novel = [
+        w for w in words
+        if w not in _ACK_STOPWORDS and len(w) > 2 and not _ack_supported(w, support)
+    ]
+    if any(_ACK_MONTH_RE.match(w) for w in words) and any(
+        w in _ACK_DATE_SHIFT_WORDS and w not in support for w in words
+    ):
+        # "so you're looking at mid-November" after "10th of November": a
+        # date the candidate never gave, however short the clause.
+        return True
+    return len(novel) >= PHONE_WARM_ACK_MIN_UNSUPPORTED
+
+
+#: A clause ends at , ; — – … ! ? or a full stop that is not a decimal point.
+_ACK_CLAUSE_END_RE = re.compile(r"[;!?…—–]|(?<!\d)[.,]|[.,](?!\d)")
+
+# ── Final review 3: numbers tied to a unit ("eight and a half years") ──
+#
+# An acknowledgement that states a number with a time or money unit must
+# find that same number bound to the same kind of unit in the candidate's
+# own words (sim d7b4b9f8: "8.5" was the CTC, the bot said "eight and a half
+# years at Miles"). Months count as years / 12 and weeks as 7 days, so a
+# true conversion ("18 months" -> "a year and a half") still passes. A bare
+# number the candidate said supports a money unit only (a CTC is often said
+# without "lakhs"), never a time unit.
+
+_NUMBER_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_TENS_WORDS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+    "seventy": 70, "eighty": 80, "ninety": 90,
+}
+#: unit word -> (family, factor to the family's base unit)
+_NUMBER_UNITS = {
+    "year": ("time_y", 1.0), "years": ("time_y", 1.0), "yr": ("time_y", 1.0),
+    "yrs": ("time_y", 1.0), "month": ("time_y", 1 / 12), "months": ("time_y", 1 / 12),
+    "week": ("time_d", 7.0), "weeks": ("time_d", 7.0), "day": ("time_d", 1.0),
+    "days": ("time_d", 1.0), "lakh": ("money", 1.0), "lakhs": ("money", 1.0),
+    "lac": ("money", 1.0), "lacs": ("money", 1.0), "lpa": ("money", 1.0),
+    "l": ("money", 1.0), "thousand": ("money", 0.01), "k": ("money", 0.01),
+    "crore": ("money", 100.0), "crores": ("money", 100.0),
+}
+_NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?|[a-z]+")
+
+
+def _number_tokens(text: str) -> list[str]:
+    text = re.sub(r"(?<=\d),(?=\d)", "", text.casefold().replace("’", "'"))
+    text = text.replace("-", " ")
+    return _NUMBER_TOKEN_RE.findall(text)
+
+
+def _parse_number(tokens: list[str], i: int) -> tuple[float, int] | None:
+    tok = tokens[i]
+    if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+        value, j = float(tok), i + 1
+    elif tok in _TENS_WORDS:
+        value, j = float(_TENS_WORDS[tok]), i + 1
+        if j < len(tokens) and tokens[j] in _NUMBER_WORDS and 0 < _NUMBER_WORDS[tokens[j]] < 10:
+            value, j = value + _NUMBER_WORDS[tokens[j]], j + 1
+    elif tok in _NUMBER_WORDS:
+        value, j = float(_NUMBER_WORDS[tok]), i + 1
+    elif tok in {"a", "an"} and i + 1 < len(tokens) and tokens[i + 1] in _NUMBER_UNITS \
+            and tokens[i + 2:i + 4] in (["and", "a"], ["and", "half"]):
+        # Only "a year and a half": a bare "a day" / "a year" is a rate
+        # ("calls a day", "lakhs a year"), never a stated number.
+        value, j = 1.0, i + 1
+    elif tok == "half":
+        j = i + 1
+        if j < len(tokens) and tokens[j] in {"a", "an"}:
+            j += 1
+        unit = _NUMBER_UNITS.get(tokens[j]) if j < len(tokens) else None
+        return (0.5, j) if unit is not None and unit[0] == "time_y" else None
+    else:
+        return None
+    if j + 1 < len(tokens) and tokens[j] == "point":
+        nxt = tokens[j + 1]
+        digit = nxt if nxt.isdigit() else (
+            str(_NUMBER_WORDS[nxt]) if nxt in _NUMBER_WORDS and _NUMBER_WORDS[nxt] < 10 else None
+        )
+        if digit is not None:
+            value, j = float(f"{int(value)}.{digit}"), j + 2
+    if tokens[j:j + 3] == ["and", "a", "half"]:
+        value, j = value + 0.5, j + 3
+    elif tokens[j:j + 2] == ["and", "half"]:
+        value, j = value + 0.5, j + 2
+    return value, j
+
+
+def _number_claims(text: Any) -> tuple[set[tuple[str, float, float]], set[float]]:
+    """(family, value in the family's unit, value as spoken) for each number
+    tied to a unit, and the bare numbers said without one."""
+    pairs: set[tuple[str, float, float]] = set()
+    bare: set[float] = set()
+    if not isinstance(text, str):
+        return pairs, bare
+    tokens = _number_tokens(text)
+    i = 0
+    while i < len(tokens):
+        parsed = _parse_number(tokens, i)
+        if parsed is None:
+            i += 1
+            continue
+        value, j = parsed
+        k = j
+        while k < len(tokens) and k - j < 2 and tokens[k] in {"of", "more", "plus", "odd", "full"}:
+            k += 1
+        if k < len(tokens) and tokens[k] in _NUMBER_UNITS:
+            family, factor = _NUMBER_UNITS[tokens[k]]
+            k += 1
+            if tokens[k:k + 3] == ["and", "a", "half"]:
+                value, k = value + 0.5, k + 3
+            elif tokens[k:k + 2] == ["and", "half"]:
+                value, k = value + 0.5, k + 2
+            pairs.add((family, round(value * factor, 3), round(value, 3)))
+            i = k
+        else:
+            bare.add(round(value, 3))
+            i = j
+    return pairs, bare
+
+
+#: A text that talks about pay: its bare numbers are money ("8.5 CTC").
+_MONEY_CONTEXT_RE = re.compile(
+    r"\b(?:ctc|salary|lakhs?|lacs?|lpa|package|pay|paid|in hand|in-hand|fixed|variable|"
+    r"per annum|annual|monthly|rupees|inr|k)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_ack_number_facts(texts: Any) -> tuple[set[tuple[str, float, float]], set[float]]:
+    """Every number-with-unit the candidate said, and the bare numbers they
+    said while talking about pay (those are money, never a time span)."""
+    pairs: set[tuple[str, float, float]] = set()
+    money_bare: set[float] = set()
+    for text in texts or ():
+        got_pairs, got_bare = _number_claims(text)
+        pairs |= got_pairs
+        if isinstance(text, str) and _MONEY_CONTEXT_RE.search(text):
+            money_bare |= got_bare
+    return pairs, money_bare
+
+
+#: The unit words a question may ask for, by family (a bare answer to "how
+#: many years" may be spoken back with "years").
+_ASKED_UNIT_RE = {
+    "time_y": re.compile(r"\b(?:years?|months?|how long|tenure|experience)\b", re.IGNORECASE),
+    "time_d": re.compile(r"\b(?:days?|weeks?|notice)\b", re.IGNORECASE),
+}
+
+
+def _number_moved(
+    claim: tuple[str, float, float], pairs: Any, money_bare: Any, *, any_unit: bool,
+) -> bool:
+    """``any_unit``: a number said with ANY other unit counts as moved (used
+    for the answer just given). Otherwise (the whole call, where one number
+    may honestly mean two things: "10 years at Dell", "10 lakhs") only a pay
+    figure read back as a time span counts."""
+    family, value, raw = claim
+    if (family, value) in {(f, v) for f, v, _ in pairs}:
+        return False
+    if any_unit and any(spoken == raw and other != family for other, _, spoken in pairs):
+        return True  # said with one unit, spoken back with another
+    if family == "money":
+        return False
+    return raw in money_bare or any(
+        spoken == raw and other == "money" for other, _, spoken in pairs
+    )  # a pay figure read as a time span
+
+
+def phone_warm_ack_number_unsupported(clause: Any, facts: Any) -> bool:
+    """True when the clause MOVES a number the candidate said onto another
+    kind of unit ("8.5" said as the CTC, spoken back as "eight and a half
+    years"). A number the candidate never said at all, a rounding ("nearly
+    three years") or a unit the candidate left out are left alone. Pure."""
+    if facts is None:
+        return False
+    pairs, money_bare = facts
+    return any(
+        _number_moved(claim, pairs, money_bare, any_unit=False)
+        for claim in _number_claims(clause)[0]
+    )
+
+
+def phone_warm_ack_number_moved_from_answer(clause: Any, last_answer: Any, asked: Any = "") -> bool:
+    """The same check against the answer JUST given, whatever the candidate
+    said earlier ("8.5 CTC" acknowledged as "eight and a half years" even
+    when 8.5 years was mentioned before). A time unit the question asked for
+    may be spoken back with a bare answer. Pure."""
+    if not isinstance(last_answer, str) or not last_answer.strip():
+        return False
+    pairs, money_bare = phone_warm_ack_number_facts([last_answer])
+    # Only the question itself counts, never the acknowledgement before it
+    # ("That's a clear path, ten years at Dell... what's your current CTC?").
+    question = " ".join(
+        part for part in re.split(r"(?<=[.!?…])\s+", asked if isinstance(asked, str) else "")
+        if "?" in part
+    )
+    if _MONEY_CONTEXT_RE.search(question):
+        # A bare number answering a pay question is money ("8.5" to "what's
+        # your expected annual CTC?").
+        money_bare = money_bare | _number_claims(last_answer)[1]
+    for claim in _number_claims(clause)[0]:
+        pattern = _ASKED_UNIT_RE.get(claim[0])
+        if pattern is not None and pattern.search(question) and claim[2] not in money_bare \
+                and not any(spoken == claim[2] for _, _, spoken in pairs):
+            continue
+        if _number_moved(claim, pairs, money_bare, any_unit=True):
+            return True
+    return False
+
+
+# ── Final review 3: sentence-level acknowledgement guard ──
+
+#: A sentence with one of these is (part of) the question: it is never
+#: changed, and the guard stops there. Imperatives count ("Next, please
+#: share your expected CTC.", "Now let's talk about your notice period.").
+_ACK_ASK_CUE_RE = re.compile(
+    r"\?|\b(?:what|what's|whats|how|when|where|which|who|why|whether|tell me|walk me|"
+    r"let me ask|i'd like to know|i wanted to ask|reconcile|please|kindly|"
+    r"let me know|may i|confirm|next|let's (?:talk|move|discuss|turn|come|go|look)|"
+    r"(?:would|could|can|do|did|does|are|were|have|has|will)\s+you|is\s+(?:it|there|that))\b",
+    re.IGNORECASE,
+)
+#: A sentence about the role, the company or the résumé states verified
+#: context, not the candidate's words: never changed (fail open).
+_ACK_CONTEXT_SUBJECT_RE = re.compile(
+    r"\b(?:(?:this|the|our)\s+(?:role|job|position|team|company|process|hiring)|"
+    r"(?:a|an)\s+(?:[\w'-]+\s+){0,2}(?:role|position|job|opening)|schedule|"
+    r"we|we're|we'll|our|us|resume|résumé|cv|profile|i'll|i will|i'd rather|honestly|"
+    r"happy to|i don't have)\b",
+    re.IGNORECASE,
+)
+_ACK_SENTENCE_END_RE = re.compile(r"[.!?…]\s*$|\n\s*$")
+#: A clean clause ending "<determiner> <word>," ("a nice,") is not a whole
+#: phrase: it is held with the next clause, so a closure never follows it.
+_ACK_OPEN_CLAUSE_RE = re.compile(
+    r"\b(?:a|an|the|very|so|really|quite|pretty|too|such|bit)\s+[\w'-]+\s*[,;]\s*$",
+    re.IGNORECASE,
+)
+#: An unsupported clause needs at least this many content words that the
+#: candidate (or the question) never said: one paraphrased word is allowed.
+PHONE_WARM_ACK_MIN_UNSUPPORTED = 2
+#: A sentence sharing this many content words with the authorized question
+#: is that question, even without a cue word: never changed.
+PHONE_WARM_ACK_OBJECTIVE_OVERLAP = 2
+#: Spoken in place of a dropped opening sentence when nothing was said yet.
+#: The caller rotates through them so the same stock line is not repeated.
+PHONE_WARM_NEUTRAL_ACKS = (
+    "Thanks for explaining that.",
+    "Okay, thank you.",
+    "Understood, thanks.",
+    "Got it, thank you.",
+)
+PHONE_WARM_NEUTRAL_ACK = PHONE_WARM_NEUTRAL_ACKS[0]
+#: Words a spoken clause can count as an acknowledgement by.
+_ACK_ACK_WORD_RE = re.compile(
+    r"\b(?:got it|okay|ok|alright|right|understood|noted|sure|i see|makes sense|"
+    r"great|perfect|fair|thanks|thank you)\b",
+    re.IGNORECASE,
+)
+#: Domain words that DO count as shared content with the question.
+_ACK_OVERLAP_KEEP = frozenset({
+    "ctc", "lpa", "month", "months", "year", "years", "day", "days", "week", "weeks",
+})
+
+
+def _ack_overlap_words(text: Any) -> set[str]:
+    return {
+        w for w in _ack_words(text)
+        if len(w) > 2 and (w not in _ACK_STOPWORDS or w in _ACK_OVERLAP_KEEP)
+    }
+
+
+def phone_warm_neutral_ack(index: Any) -> str:
+    """The neutral acknowledgement for the ``index``-th replacement."""
+    try:
+        position = int(index)
+    except (TypeError, ValueError):
+        position = 0
+    return PHONE_WARM_NEUTRAL_ACKS[position % len(PHONE_WARM_NEUTRAL_ACKS)]
+
+
+class PhoneWarmAckGuard:
+    """Streaming check of the acknowledgement that opens a generated reply.
+
+    Clause by clause until the question starts (a question cue, an
+    imperative, "?", or a sentence sharing two content words with the
+    authorized question). A clean clause is released at its boundary (no
+    added delay). From a clause that ``phone_warm_ack_clause_unsupported``
+    flags, the rest of that sentence is held. Whole sentences only (final
+    review 3):
+
+    - nothing of the sentence was spoken yet: the whole sentence is dropped,
+      or, when it opened the reply, replaced by the caller's neutral line;
+    - its true opening was already spoken ("Tin Factory,"): the sentence is
+      closed there ("got it." / "thank you."), never left dangling;
+    - a sentence that turns out to carry a question cue, or to be about the
+      role, the company or the résumé, is spoken unchanged;
+    - the LAST sentence of a reply is never changed: a flagged sentence
+      waits for the next sentence to start before it is replaced.
+
+    After the question starts, text passes through unchanged.
+    """
+
+    def __init__(
+        self, support: set[str], *, objective: Any = "",
+        candidate_texts: Any = None, neutral: str = PHONE_WARM_NEUTRAL_ACK,
+        last_answer: Any = None, asked: Any = "",
+    ) -> None:
+        self._support = set(support or ())
+        self._objective_words = _ack_overlap_words(objective)
+        self._numbers = (
+            phone_warm_ack_number_facts(candidate_texts)
+            if candidate_texts is not None else None
+        )
+        self._last_answer = last_answer if isinstance(last_answer, str) else None
+        self._asked = asked if isinstance(asked, str) else ""
+        self._neutral = neutral if isinstance(neutral, str) and neutral.strip() \
+            else PHONE_WARM_NEUTRAL_ACK
+        self._buf = ""
+        self._done = False
+        self._emitted = False
+        self._held: list[str] = []
+        #: True once a held clause was flagged (else the hold is lookahead).
+        self._held_flagged = False
+        #: Text released since the last sentence end (the sentence in progress).
+        self._sentence = ""
+        #: A flagged sentence waiting to learn whether it is the last one.
+        self._pending: dict[str, str] | None = None
+        self.dropped = 0
+        self.used_neutral = False
+
+    def feed(self, text: str) -> str:
+        if self._done:
+            return text
+        self._buf += text
+        return self._drain(final=False)
+
+    def flush(self) -> str:
+        if self._done:
+            return ""
+        return self._drain(final=True)
+
+    def _flagged(self, clause: str) -> bool:
+        return phone_warm_ack_clause_unsupported(clause, self._support) \
+            or phone_warm_ack_number_unsupported(clause, self._numbers) \
+            or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked)
+
+    def _protected(self, text: str) -> bool:
+        if _ACK_ASK_CUE_RE.search(text):
+            return True
+        if not self._objective_words:
+            return False
+        sentence = self._sentence + "".join(self._held) + text
+        return len(_ack_overlap_words(sentence) & self._objective_words) \
+            >= PHONE_WARM_ACK_OBJECTIVE_OVERLAP
+
+    def _out(self, out: list[str], text: str) -> None:
+        if not text:
+            return
+        out.append(text)
+        if text.strip():
+            self._emitted = True
+        self._sentence += text
+        if _ACK_SENTENCE_END_RE.search(self._sentence):
+            self._sentence = ""
+
+    def _release(self, out: list[str], rest: str = "") -> None:
+        """The question started: everything held and pending goes out as is."""
+        self._done = True
+        held, self._held = "".join(self._held), []
+        self._held_flagged = False
+        self._out(out, held + rest)
+        self._buf = ""
+
+    @staticmethod
+    def _closure(spoken: str) -> str:
+        """Close a sentence whose true opening was already spoken."""
+        if re.search(r"\bthank", spoken, re.IGNORECASE):
+            word = "got it."
+        elif _ACK_ACK_WORD_RE.search(spoken):
+            word = "thank you."
+        else:
+            word = "got it."
+        trimmed = spoken.rstrip()
+        if trimmed and trimmed[-1] not in ",;:—–-":
+            return ", " + word
+        return (" " if spoken == trimmed else "") + word
+
+    def _resolve(self, out: list[str]) -> None:
+        """End of a held sentence: decide its replacement (applied only once
+        the next sentence starts, so the last sentence is never changed)."""
+        clauses, self._held = self._held, []
+        flagged, self._held_flagged = self._held_flagged, False
+        sentence = "".join(clauses)
+        spoken = self._sentence
+        if not flagged or _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence):
+            self._out(out, sentence)
+            return
+        if spoken.strip():
+            replacement, neutral = self._closure(spoken), False
+        elif not self._emitted:
+            lead = sentence[:len(sentence) - len(sentence.lstrip())]
+            replacement, neutral = lead + self._neutral, True
+        else:
+            replacement, neutral = "", False
+        self._pending = {
+            "original": sentence, "replacement": replacement,
+            "neutral": "1" if neutral else "",
+        }
+        # The sentence is complete either way; what follows starts afresh.
+        self._sentence = ""
+
+    def _settle_pending(self, out: list[str], *, last: bool) -> None:
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        if last:
+            # The reply ended on this sentence: it may be the question.
+            self._out(out, pending["original"])
+            return
+        self.dropped += 1
+        if pending["neutral"]:
+            self.used_neutral = True
+        self._out(out, pending["replacement"])
+        self._sentence = ""
+
+    def _drain(self, *, final: bool) -> str:
+        out: list[str] = []
+        while not self._done:
+            if self._pending is not None:
+                if self._buf.strip():
+                    self._settle_pending(out, last=False)
+                elif final:
+                    self._settle_pending(out, last=True)
+                    break
+                else:
+                    break
+            if not self._buf:
+                break
+            match = _ACK_CLAUSE_END_RE.search(self._buf)
+            if match is not None and match.group(0) in ".," and match.end() == len(self._buf) \
+                    and match.start() > 0 and self._buf[match.start() - 1].isdigit() and not final:
+                match = None  # "8." may still become "8.5"
+            if match is None:
+                if self._protected(self._buf):
+                    self._release(out, self._buf)
+                    break
+                if not final:
+                    break
+                clause, self._buf = self._buf, ""
+            else:
+                clause, self._buf = self._buf[:match.end()], self._buf[match.end():]
+            if self._protected(clause):
+                self._release(out, clause + self._buf)
+                break
+            flagged = self._flagged(clause)
+            if self._held_flagged or flagged:
+                # Held to the end of its sentence: a question cue later in
+                # the same sentence keeps every word of it.
+                self._held.append(clause)
+                self._held_flagged = True
+                if _ACK_SENTENCE_END_RE.search(clause) or (final and not self._buf):
+                    self._resolve(out)
+                continue
+            pending_open = "".join(self._held) + clause
+            if not _ACK_SENTENCE_END_RE.search(clause) and _ACK_OPEN_CLAUSE_RE.search(clause) \
+                    and not (final and not self._buf):
+                self._held.append(clause)  # lookahead only: nothing flagged
+                continue
+            self._held = []
+            self._out(out, pending_open)
+        if final and self._held:
+            self._resolve(out)
+            self._settle_pending(out, last=True)
+        return "".join(out)

@@ -66,6 +66,52 @@ deferral.
   ("we'll", "they'll", "the team'll") are matched. A date or "good fit"
   inside a QUESTION is an ask, not a claim. The fixed closing clause "the team
   will be in touch about next steps" is approved copy and is not counted.
+- Fix-C, deterministic output guards on every generated post-consent reply
+  (`PhoneScreeningAgent._m036_warm_output`, pure code in `phone_warm_facts.py`),
+  applied to the text stream before any other phone guard reads it, so audio
+  and transcript agree:
+  - Name cap: the record first name and any name the candidate gave for
+    themself ("my name is X", "myself X"; or "this is X", "I'm X", "call me
+    X" with a capitalised X that ends the phrase; never "company name is",
+    never a common word) may be used in at most `PHONE_WARM_NAME_MAX_USES`
+    (2) generated replies after the greeting, with at least
+    `PHONE_WARM_NAME_MIN_GAP_LINES` (3) replies between uses. Only a vocative
+    is removed (the name set off by a comma, a dash or the sentence end, after
+    a sentence start, a comma or a greeting/thanks word: "No worries, X." ->
+    "No worries."). A name used as a word of the sentence ("should I call you
+    X or Y?", "years at Wipro", "what will be") is never cut. The identity
+    check (`name_confirm`), the clarification policy and every protected
+    phase are never edited; the generated goodbye (`closing`) counts against
+    the cap. Logged `error_type=phone_warm_output`,
+    `error_category=name_use_capped`.
+  - Unsupported acknowledgement: on an ordinary screening reply to an answer
+    (not a turn where the candidate asked something), whole sentences only.
+    A sentence is flagged when a clause names notice, leave, pay, location,
+    commute or a date AND adds at least two content words the candidate (or
+    the question) never said, or when it moves a number onto another kind
+    of unit: a number from the answer just given spoken back with another
+    unit ("8.5 CTC" acknowledged as "eight and a half years"), or a pay
+    figure from anywhere in the call read back as a time span. A rounding
+    ("nearly three years") or a unit the candidate left out is not flagged,
+    and a bare answer may take the unit the question asked for. A flagged sentence with nothing spoken yet is dropped (or, when
+    it opened the reply, replaced by a neutral line that rotates through
+    `PHONE_WARM_NEUTRAL_ACKS`); one whose true opening was already spoken is
+    closed there ("Tin Factory, got it."). The last sentence of a reply is
+    never changed, and neither is any sentence with a question cue, an
+    imperative ("please", "kindly", "next", "let's talk"), two content words
+    shared with the authorized question, or a subject that is the role, the
+    company or the résumé. Logged `ack_unsupported_dropped`. Measured on the
+    1,356 real-call bot lines that answer an answer: 97 changed, 0 last
+    sentences changed, 0 question sentences lost, 0 new broken joins; the
+    first speakable fragment is held 0 characters at the median, 3 at p90
+    and 33 at p99 (offline, 3-character stream).
+  - The wrapper keeps provider chunk objects (id and usage survive) and
+    closes the provider stream when a downstream guard abandons the reply.
+  - The prompt block adds two rules (no added reading of notice/leave/pay/
+    location/dates, and when unsure repeat back the plain fact in the
+    candidate's words rather than a stock thanks; the name rarely, never in
+    two replies in a row), and the first rider swap keeps the base "react to
+    the exact thing" anchor.
 
 ## Behaviour with PHONE_DATED_ROLE_FACTS on
 
