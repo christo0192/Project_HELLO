@@ -42,11 +42,13 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
     'lib/scorecards/scorer.ts': '173d62ed3d4fcb5c07c43766d6cc906005a6309e30090bada93b8f70ff10f887',
     // M029: the 65/45 verdict cut-offs named as exported constants; no behaviour change.
     'lib/scorecards/domain.ts': 'c76bf48f4a937e20face72cc626a61b448caddd0a0fd2bc3cf0a8717d82ffdef',
-    'lib/scorecards/evidence.ts': 'f60697bcb4921363404aa824b17ceb5ea630cf7a9c719afb1c65cabe5b7873f8',
+    // M036 fix lane E: carriedAnswerOwners() (pure; used only behind PHONE_SCORE_CARRIED_ANSWERS).
+    'lib/scorecards/evidence.ts': 'd7ea4d1fea2545c395de84d42dbb2227843e38759c445c4d4b223c721e7d3c5d',
     'lib/scorecards/integrity.ts': '44909631044957e406bd657dbbdd03443c2276be3e0ea918a56d02b628a1a94b',
     // M036 S11: the scorer needs its paired date policy; the master moved to phone-bundle.ts.
-    'lib/scorecards/phone-policy.ts': '50aa394139a9e1edc59f91d96a18753ab1927b3a0bcd0dda1e1a8d0ff232f785',
-    'lib/scorecards/phone-bundle.ts': 'e8934a7dab7b2ccf95614eae1e1ae218793644aa57ac387d08aee577894de082',
+    // M036 fix lane E: phoneCarriedAnswerCreditEnabled() and the new API child (default off).
+    'lib/scorecards/phone-policy.ts': '249045f3443fe7fcada1e8ee0ae74253e4feee9b3f40b09867022224f4e9608e',
+    'lib/scorecards/phone-bundle.ts': '28acb9b88084117a559edc08f064916a9a1f46bb59bb9328ff18ce2746765a84',
     'lib/prompts.ts': '639765ed9b4a1ae8cfbfc40541ae916609b4cd6b8e2016c070f43d5f35475a2c',
   };
 
