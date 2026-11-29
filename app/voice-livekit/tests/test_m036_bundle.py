@@ -45,6 +45,7 @@ import observability
 import phone
 import phone_m036_bundle as bundle
 import phone_recovery
+import phone_repair_ledger
 import phone_speech_yield
 import phone_stale_cancel
 import phone_warm_facts
@@ -57,8 +58,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "6489-ec13-059d-3028"
-FINGERPRINT_ALL_OFF = "f7a8-a5d1-b9de-a579"
+FINGERPRINT_ALL_ON = "c9ac-3f67-3ff2-e7bf"
+FINGERPRINT_ALL_OFF = "5e68-5718-fa4f-a615"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -82,6 +83,7 @@ READERS = {
     "PHONE_DELIVERED_QNA_CLOSE": closing.delivered_qna_close_enabled,
     "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled,
     "PHONE_SUSTAINED_SPEECH_YIELD": phone_speech_yield.sustained_speech_yield_enabled,
+    "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled,
 }
 
 

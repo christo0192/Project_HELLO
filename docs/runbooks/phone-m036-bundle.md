@@ -57,6 +57,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
 | voice | `PHONE_TURN_INSTRUCTION_ORDER` | S19 | - | - |
 | voice | `PHONE_SUSTAINED_SPEECH_YIELD` | S18 (lane B) | S01, S02 (inert otherwise; the false-yield recovery is an S02 `speech_yield` episode) | - |
+| voice | `PHONE_REPAIR_BUDGET` | S20 (shared repair ledger) | - (routes S01, S06, S07, S13 and the inherited gates through one ledger; records S02 / S14 / S18 / S15 / S16 and the silence ladder) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
@@ -128,8 +129,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `6489-ec13-059d-3028` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `f7a8-a5d1-b9de-a579` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `c9ac-3f67-3ff2-e7bf` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `5e68-5718-fa4f-a615` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -252,8 +253,8 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=6489-ec13-059d-3028`,
-     `option_count=18` (one per voice child in the "Child flags" table above;
+     Every machine must show `bundle_on`, `schema=c9ac-3f67-3ff2-e7bf`,
+     `option_count=19` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
@@ -292,7 +293,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=f7a8-a5d1-b9de-a579` (phone worker) and
+4. Verify `bundle_off` with `schema=5e68-5718-fa4f-a615` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.

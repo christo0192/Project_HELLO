@@ -33,6 +33,7 @@ import phone_canary
 import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
 import phone_recovery
+import phone_repair_ledger  # M036 S20
 import phone_speech_yield
 import phone_stale_cancel
 import phone_stt_shadow
@@ -4292,6 +4293,7 @@ def _m036_effective_children() -> dict[str, bool]:
                 credit_guard=credit_guard, recovery=recovery,
             ) is None
         ),
+        "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled(),
     }
 
 

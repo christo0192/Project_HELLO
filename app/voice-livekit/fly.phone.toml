@@ -96,6 +96,7 @@ kill_timeout = 300
   PHONE_TURN_INSTRUCTION_ORDER = "off"
   # S18 sustained-speech yield + held short input (rollback: "off").
   PHONE_SUSTAINED_SPEECH_YIELD = "off"
+  PHONE_REPAIR_BUDGET = "off"
   PHONE_SPEECH_YIELD_SEC = "1.2"
   PHONE_SPEECH_YIELD_MAX_FALSE = "2"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
