@@ -17711,6 +17711,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         neutral=phone_warm_facts.phone_warm_neutral_ack(
                             ledger.get("neutral"),
                         ),
+                        last_answer=self._generation_candidate_text,
+                        asked=last_assistant,
                     )
             except Exception:  # noqa: BLE001 - a guard must never break a reply
                 return result

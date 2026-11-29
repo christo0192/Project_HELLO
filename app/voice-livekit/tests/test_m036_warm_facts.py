@@ -1063,6 +1063,22 @@ class TestFixCAckGuard(unittest.TestCase):
             said, "What is your notice period?")
         self.assertEqual((out, dropped),
                          (wf.PHONE_WARM_NEUTRAL_ACK + " What is your notice period?", 1))
+        # Smoke (final review, sim d7b4b9f8 ON): the candidate HAD said "8.5
+        # years" earlier, but the answer being acknowledged was "8.5 CTC". A
+        # number moved off the answer just given is flagged however it was
+        # used before, unless the question asked for that unit.
+        earlier = ["I worked there for 8.5 years at Miles."]
+        reply = "Eight and a half years at Miles, that's a good long run. What's your expected CTC?"
+        g = wf.PhoneWarmAckGuard(
+            wf.phone_warm_ack_support(earlier, "8.5 CTC"), objective="What's your expected CTC?",
+            candidate_texts=earlier + ["8.5 CTC"], last_answer="8.5 CTC",
+            asked="And what's your current annual CTC?")
+        self.assertEqual(_stream(g, reply, 3), wf.PHONE_WARM_NEUTRAL_ACK + " What's your expected CTC?")
+        g = wf.PhoneWarmAckGuard(
+            wf.phone_warm_ack_support(["8.5"]), objective="What's your current CTC?",
+            candidate_texts=["8.5"], last_answer="8.5", asked="How many years were you at Miles?")
+        reply = "Eight and a half years at Miles, nice. What's your current CTC?"
+        self.assertEqual(_stream(g, reply, 3), reply)
         for reply, said in (
             ("Three years at Miles, that's a good stretch. What is your notice period?",
              ["I worked at Miles for three years."]),
@@ -1155,9 +1171,12 @@ class TestFixCLlmNodeWiring(unittest.IsolatedAsyncioTestCase):
                     patch.object(phone, "_log", MagicMock()):
                 agent = self._agent()
                 for reply in replies:
+                    line_phase, line_policy = phase, policy
+                    if isinstance(reply, tuple):
+                        reply, line_phase, line_policy = reply
                     TestFixCLlmNodeWiring.REPLY = reply
-                    agent._turn_policy = policy
-                    agent.authorize_generation(objective, phase=phase)
+                    agent._turn_policy = line_policy
+                    agent.authorize_generation(objective, phase=line_phase)
                     agent._generation_candidate_text = TestFixCAckGuard.ANSWER
                     chunks = [c async for c in agent.llm_node(None, [], Settings())]
                     outs.append("".join(c if isinstance(c, str) else "" for c in chunks))
@@ -1172,6 +1191,16 @@ class TestFixCLlmNodeWiring(unittest.IsolatedAsyncioTestCase):
                 outs = await self._run_lines(WARM_ONLY, [line] * 4, phase=phase, policy=policy,
                                              objective="Confirm the candidate's name.")
                 self.assertEqual(outs, [line] * 4)
+
+    async def test_the_goodbye_counts_against_the_cap(self):
+        # Smoke (final review, sim ebe5f4b9 ON): two screening uses, then the
+        # generated goodbye used the name a third time.
+        goodbye = "Thanks so much for your time today, Ravi, it was lovely talking to you."
+        lines = ["Thanks, Ravi. Are you living in Bangalore?"] * 4 + [(goodbye, "closing", "closing")]
+        outs = await self._run_lines(WARM_ONLY, lines)
+        self.assertEqual(sum("Ravi" in out for out in outs), 2)
+        self.assertNotIn("Ravi", outs[-1])
+        self.assertEqual(outs[-1], "Thanks so much for your time today, it was lovely talking to you.")
 
     async def test_neutral_lines_rotate_across_replies(self):
         reply = ("Makes sense that the pending leaves give you a little room there. "

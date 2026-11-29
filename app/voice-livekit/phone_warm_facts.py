@@ -811,7 +811,7 @@ def phone_warm_name_tokens(record_first_name: Any, candidate_texts: Any) -> set[
 #: protected phase (consent, opt-out, withdrawal, closing) are never edited.
 _NAME_FILTER_PHASES = frozenset({
     "screening", "screening_reply", "candidate_qna", "wind_down", "patience",
-    "post_interrupt_ack",
+    "post_interrupt_ack", "closing",
 })
 
 
@@ -1189,35 +1189,82 @@ def _number_claims(text: Any) -> tuple[set[tuple[str, float, float]], set[float]
     return pairs, bare
 
 
+#: A text that talks about pay: its bare numbers are money ("8.5 CTC").
+_MONEY_CONTEXT_RE = re.compile(
+    r"\b(?:ctc|salary|lakhs?|lacs?|lpa|package|pay|paid|in hand|in-hand|fixed|variable|"
+    r"per annum|annual|monthly|rupees|inr|k)\b",
+    re.IGNORECASE,
+)
+
+
 def phone_warm_ack_number_facts(texts: Any) -> tuple[set[tuple[str, float, float]], set[float]]:
-    """Every number-with-unit and bare number in the candidate's words."""
+    """Every number-with-unit the candidate said, and the bare numbers they
+    said while talking about pay (those are money, never a time span)."""
     pairs: set[tuple[str, float, float]] = set()
-    bare: set[float] = set()
+    money_bare: set[float] = set()
     for text in texts or ():
         got_pairs, got_bare = _number_claims(text)
         pairs |= got_pairs
-        bare |= got_bare
-    return pairs, bare
+        if isinstance(text, str) and _MONEY_CONTEXT_RE.search(text):
+            money_bare |= got_bare
+    return pairs, money_bare
+
+
+#: The unit words a question may ask for, by family (a bare answer to "how
+#: many years" may be spoken back with "years").
+_ASKED_UNIT_RE = {
+    "time_y": re.compile(r"\b(?:years?|months?|how long|tenure|experience)\b", re.IGNORECASE),
+    "time_d": re.compile(r"\b(?:days?|weeks?|notice)\b", re.IGNORECASE),
+}
+
+
+def _number_moved(
+    claim: tuple[str, float, float], pairs: Any, money_bare: Any, *, any_unit: bool,
+) -> bool:
+    """``any_unit``: a number said with ANY other unit counts as moved (used
+    for the answer just given). Otherwise (the whole call, where one number
+    may honestly mean two things: "10 years at Dell", "10 lakhs") only a pay
+    figure read back as a time span counts."""
+    family, value, raw = claim
+    if (family, value) in {(f, v) for f, v, _ in pairs}:
+        return False
+    if any_unit and any(spoken == raw and other != family for other, _, spoken in pairs):
+        return True  # said with one unit, spoken back with another
+    if family == "money":
+        return False
+    return raw in money_bare or any(
+        spoken == raw and other == "money" for other, _, spoken in pairs
+    )  # a pay figure read as a time span
 
 
 def phone_warm_ack_number_unsupported(clause: Any, facts: Any) -> bool:
     """True when the clause MOVES a number the candidate said onto another
     kind of unit ("8.5" said as the CTC, spoken back as "eight and a half
-    years"). A number the candidate never said at all is left alone (a
-    rounding such as "nearly three years" is not a unit move). Pure."""
+    years"). A number the candidate never said at all, a rounding ("nearly
+    three years") or a unit the candidate left out are left alone. Pure."""
     if facts is None:
         return False
-    said_pairs, said_bare = facts
-    said = {(family, value) for family, value, _ in said_pairs}
-    for family, value, raw in _number_claims(clause)[0]:
-        if (family, value) in said:
+    pairs, money_bare = facts
+    return any(
+        _number_moved(claim, pairs, money_bare, any_unit=False)
+        for claim in _number_claims(clause)[0]
+    )
+
+
+def phone_warm_ack_number_moved_from_answer(clause: Any, last_answer: Any, asked: Any = "") -> bool:
+    """The same check against the answer JUST given, whatever the candidate
+    said earlier ("8.5 CTC" acknowledged as "eight and a half years" even
+    when 8.5 years was mentioned before). A time unit the question asked for
+    may be spoken back with a bare answer. Pure."""
+    if not isinstance(last_answer, str) or not last_answer.strip():
+        return False
+    pairs, money_bare = phone_warm_ack_number_facts([last_answer])
+    for claim in _number_claims(clause)[0]:
+        pattern = _ASKED_UNIT_RE.get(claim[0])
+        if pattern is not None and isinstance(asked, str) and pattern.search(asked) \
+                and not any(spoken == claim[2] for _, _, spoken in pairs):
             continue
-        if family == "money" and (raw in said_bare or round(value / 0.01, 3) in said_bare):
-            continue
-        moved = any(
-            spoken == raw and other != family for other, _, spoken in said_pairs
-        ) or (family != "money" and raw in said_bare)
-        if moved:
+        if _number_moved(claim, pairs, money_bare, any_unit=True):
             return True
     return False
 
@@ -1318,6 +1365,7 @@ class PhoneWarmAckGuard:
     def __init__(
         self, support: set[str], *, objective: Any = "",
         candidate_texts: Any = None, neutral: str = PHONE_WARM_NEUTRAL_ACK,
+        last_answer: Any = None, asked: Any = "",
     ) -> None:
         self._support = set(support or ())
         self._objective_words = _ack_overlap_words(objective)
@@ -1325,6 +1373,8 @@ class PhoneWarmAckGuard:
             phone_warm_ack_number_facts(candidate_texts)
             if candidate_texts is not None else None
         )
+        self._last_answer = last_answer if isinstance(last_answer, str) else None
+        self._asked = asked if isinstance(asked, str) else ""
         self._neutral = neutral if isinstance(neutral, str) and neutral.strip() \
             else PHONE_WARM_NEUTRAL_ACK
         self._buf = ""
@@ -1353,7 +1403,8 @@ class PhoneWarmAckGuard:
 
     def _flagged(self, clause: str) -> bool:
         return phone_warm_ack_clause_unsupported(clause, self._support) \
-            or phone_warm_ack_number_unsupported(clause, self._numbers)
+            or phone_warm_ack_number_unsupported(clause, self._numbers) \
+            or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked)
 
     def _protected(self, text: str) -> bool:
         if _ACK_ASK_CUE_RE.search(text):
