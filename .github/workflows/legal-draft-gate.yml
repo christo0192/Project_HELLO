@@ -1,0 +1,40 @@
+name: Legal draft gate
+
+# M035 S10. A consent notice migration may carry open "- [Question for Legal: ...]" lines in its
+# bodies, or the "-- LEGAL DRAFT" header, only while its pull request is a DRAFT. Once the pull
+# request is marked ready for review this job fails until every question is resolved and the
+# header is removed (docs/runbooks/r1-operations.md, "Consent template releases").
+# Text only: checkout and grep, no installs.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  legal-draft-gate:
+    name: legal-draft-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
+        with:
+          persist-credentials: false
+      - name: Refuse open Legal questions outside a draft pull request
+        env:
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          set -euo pipefail
+          hits="$(grep -rnE '^- \[Question for Legal:|^-- LEGAL DRAFT' app/supabase/migrations || true)"
+          if [ -z "$hits" ]; then
+            echo "No open question for Legal and no LEGAL DRAFT header in app/supabase/migrations."
+            exit 0
+          fi
+          printf '%s\n' "$hits"
+          if [ "$IS_DRAFT" = "true" ]; then
+            echo "::notice::Open questions for Legal or a LEGAL DRAFT header are present. This passes while the pull request is a draft and will fail once it is marked ready for review."
+            exit 0
+          fi
+          echo "::error::Open questions for Legal or a LEGAL DRAFT header remain in app/supabase/migrations. Resolve them (approved text, header removed, digests refreshed) or convert the pull request back to a draft."
+          exit 1

@@ -276,7 +276,7 @@ describe('0149 rows', () => {
     expect(staged).not.toMatch(/about 30 minutes\./);
     // The other thirties are the manage cutoff and the calendar retention, and stay.
     expect(staged).toMatch(/cannot cancel in the last 30 minutes before the start/);
-    expect(staged).toMatch(/about 30 days after the interview/);
+    expect(staged).toMatch(/about 30 days after the (interview|dry run)/);
   });
 
   it.each([CANDIDATE, STAFF])('%s: the Meet sentences are the same against either base', (locale) => {
@@ -380,6 +380,22 @@ describe('0149 text: true for the browser interview and for the Google Meet', ()
     expect(body).toContain(staged ? STAGED_LENGTH : LEGACY_LENGTH);
   });
 
+  it('speaks of the dry run, not the interview, in every Meet line of the staff notice (S10 review R7)', () => {
+    // "interview web page" and "interview service" are names the staff base already uses.
+    for (const staged of [false, true]) {
+      const added = lineDiff(base(staged, STAFF).body, meet(staged, STAFF).body).added;
+      const stray = added.filter((l) => /\bthe interview\b/.test(l.replace(/interview (web page|service)/g, '')));
+      expect(stray, `staged ${staged}`).toEqual([]);
+      expect(added).toContain('- LiveKit: relays the live audio and video of the dry run to and from our interview service.');
+      expect(added).toContain("- Booking page invitations: Lexy's calendar event is deleted about 30 days after the dry run.");
+    }
+    for (const staged of [false, true]) {
+      expect(meet(staged, CANDIDATE).body).toContain(
+        '- LiveKit: relays the live audio and video of the interview to and from our interview service.',
+      );
+    }
+  });
+
   it('keeps each audience its own: the hiring team for candidates, the project team for staff', () => {
     for (const staged of [false, true]) {
       expect(meet(staged, CANDIDATE).body).toMatch(/hiring team will arrange a human interview with you instead/);
@@ -477,6 +493,11 @@ describe('0149 functions', () => {
       expect(select, status).toContain(`'${status}'`);
     }
     expect(select.indexOf("'changed', false")).toBeLessThan(select.indexOf("'not_paused'"));
+    // S10 review R5: "already there" is ok only in a clean corner; a mixed state is release_conflict.
+    expect(select.indexOf('if not v_clean then')).toBeGreaterThan(-1);
+    expect(select.indexOf('if not v_clean then')).toBeLessThan(select.indexOf("'changed', false"));
+    expect(select).toContain("return jsonb_build_object('status', 'release_conflict', 'version', v_current, 'clean', false);");
+    expect(select).toMatch(/where is_active and version > c_legacy and version <> v_current\);/);
     // The release replaced goes off, except the legacy rows, which are never turned off.
     expect(select).toContain('where version = p_expected_version and version <> c_legacy and is_active;');
     expect(select).toMatch(/version in \(c_staged, c_legacy_meet, c_staged_meet\)\s+and version <> p_target_version/);
@@ -508,7 +529,8 @@ describe('0149 functions', () => {
     expect(readiness).toContain('stable');
     expect(readiness).toContain('v_staged_release := screening_v2.r1_consent_release_for(true, v_meet);');
     expect(readiness).toMatch(/v_ready := v_hold = 85 and v_bound = 2490 and v_current = v_staged_release\s+and v_staged_rows = 2;/);
-    expect(readiness).toContain("'meet_wording', v_meet");
+    // The same on | off form as the Meet switch and the rollout answer (S10 review R6).
+    expect(readiness).toContain("'meet_wording', case when v_meet then 'on' else 'off' end,");
     expect(readiness).toContain('select t.version = v_staged_release as on_staged');
     expect(readiness).not.toMatch(/'id'|\.id\b\s*,|candidate_id|email|name/);
   });
@@ -617,5 +639,55 @@ describe('0149 runbook', () => {
     expect(section).toMatch(/`R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES` stays 30/);
     expect(section).toMatch(/participant names and join and leave events for one hour/);
     expect(section).toMatch(/keyed digests \(HMAC\) of the typed email and mobile number/);
+  });
+
+  it('S10 review R1: confirms the deployed API before the switch and the candidate status after it', () => {
+    const on = section.slice(section.indexOf('### Switching the Meet wording on'), section.indexOf('### Switching it off'));
+    expect(on).toMatch(/\*\*Deploy \(Fly\)\*\*/);
+    expect(on).toMatch(/`deploy-api` job ran \(not skipped\)/);
+    expect(on).toMatch(/does\s+NOT prove this/);
+    expect(on.indexOf('Confirm the deployed API')).toBeLessThan(on.indexOf("r1_set_meet_notice('on')"));
+    const status = on.slice(on.indexOf('Check what a candidate sees'));
+    expect(status).toContain('POST /api/r1/status');
+    expect(status).toContain('`availability: "open"`');
+    expect(status).toContain('`format.duration_minutes: 35`');
+    expect(status).toContain("select screening_v2.r1_set_meet_notice('off');");
+  });
+
+  it('S10 review R6: readiness counts are under inventory, the flag goes off first, the freeze query is every open booking', () => {
+    expect(section).toContain('`inventory.live_sessions` and `inventory.meet_live` must be 0');
+    const off = section.slice(section.indexOf('### Switching it off'), section.indexOf('### How it combines'));
+    expect(off.indexOf('R1_MEET_PUBLIC_BOOKING_ENABLED')).toBeLessThan(off.indexOf("r1_set_meet_notice('off')"));
+    expect(section).toContain("where status not in ('completed', 'cancelled', 'failed', 'drained')");
+    expect(section).not.toMatch(/where status in \('pending', 'blocked'/);
+  });
+});
+
+describe('0149 legal draft gate in CI (S10 review R2)', () => {
+  const GATE = readRepo('.github/workflows/legal-draft-gate.yml');
+  const PATTERN = /^- \[Question for Legal:|^-- LEGAL DRAFT/;
+
+  it('runs on every pull request event that can change the draft state, with read-only rights', () => {
+    expect(GATE).toContain('types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]');
+    expect(GATE).toMatch(/permissions:\n {2}contents: read\n/);
+    expect(GATE).not.toMatch(/write/);
+    expect(GATE).toMatch(/uses: actions\/checkout@[0-9a-f]{40} # v4/);
+    expect(GATE.match(/uses: /g)).toHaveLength(1);
+    expect(GATE).toContain('IS_DRAFT: ${{ github.event.pull_request.draft }}');
+  });
+
+  it('greps the migrations for the same whole-line forms, passes on a draft and fails otherwise', () => {
+    expect(GATE).toContain(String.raw`grep -rnE '^- \[Question for Legal:|^-- LEGAL DRAFT' app/supabase/migrations`);
+    const run = GATE.slice(GATE.indexOf('run: |'));
+    expect(run.indexOf('if [ "$IS_DRAFT" = "true" ]; then')).toBeLessThan(run.indexOf('exit 1'));
+    expect(run).toMatch(/::notice::[^\n]*will fail once it is marked ready for review/);
+  });
+
+  it('finds the open questions of this LEGAL DRAFT, and only in 0149', () => {
+    const hits = numbered.filter((f) => read(f).split('\n').some((line) => PATTERN.test(line)));
+    if (IS_DRAFT) expect(hits).toEqual([FILE]);
+    else expect(hits).toEqual([]);
+    const lines = MIGRATION.split('\n').filter((line) => PATTERN.test(line));
+    expect(lines.length).toBe(ROWS.flatMap((r) => questionsOf(r.body)).length + (IS_DRAFT ? 1 : 0));
   });
 });

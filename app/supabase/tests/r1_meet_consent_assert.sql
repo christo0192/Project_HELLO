@@ -142,9 +142,9 @@ begin
   perform _r1_s10.assert('0149: the bodies are the shipped text (md5 digests)', (
     select count(*) = 4 from screening_v2.interview_round_consent_templates
      where (version = legacy_meet and locale = 'en-IN' and md5(body_md) = '9a82962961515c8497a5e4d71554897a')
-        or (version = legacy_meet and locale = 'en-IN-x-staff' and md5(body_md) = 'e6b23545add4c16a3e9c33326d31f203')
+        or (version = legacy_meet and locale = 'en-IN-x-staff' and md5(body_md) = '87d6931a1376a24f9ccc4a5f28225fbd')
         or (version = staged_meet and locale = 'en-IN' and md5(body_md) = '5897201cbd42a64545bb0adc9bbada35')
-        or (version = staged_meet and locale = 'en-IN-x-staff' and md5(body_md) = '3ea03dec44bd7629f07b70dae403fb55')));
+        or (version = staged_meet and locale = 'en-IN-x-staff' and md5(body_md) = '63de97a6c05cd212118ec54989c47baa')));
   perform _r1_s10.assert('0149: each Meet release keeps the titles and keys of the release it is cut from', (
     select count(*) = 4
       from screening_v2.interview_round_consent_templates t
@@ -294,7 +294,7 @@ begin
   perform _r1_s10.assert('0149 dark: readiness at hold 65 with 2026-10-16.1 in force is 0148''s answer',
     coalesce(ready->>'status' = 'ok' and not (ready->>'ready')::boolean
       and ready->>'notice_in_force' = legacy and ready->>'staged_release' = staged
-      and not (ready->>'meet_wording')::boolean, false), ready::text);
+      and ready->>'meet_wording' = 'off', false), ready::text);
 
   -- Edge legacy -> legacy + Meet: the Meet switch on, the length kept.
   res := screening_v2.r1_set_meet_notice('on', b);
@@ -315,7 +315,7 @@ begin
   ready := screening_v2.r1_staged_readiness(b);
   perform _r1_s10.assert('0149 LM: readiness targets the staged Meet notice and counts the pending legacy Meet consent',
     coalesce(not (ready->>'ready')::boolean and ready->>'notice_in_force' = legacy_meet
-      and ready->>'staged_release' = staged_meet and (ready->>'meet_wording')::boolean
+      and ready->>'staged_release' = staged_meet and ready->>'meet_wording' = 'on'
       and (ready->'inventory'->'consent_not_on_staged_release'->>'browser')::int >= 1, false), ready::text);
   -- The plain staged step is refused here (the Meet wording is in force), loudly and harmlessly.
   res := screening_v2.r1_select_consent_release(legacy, staged, b);
@@ -352,9 +352,36 @@ begin
   ready := screening_v2.r1_staged_readiness(c);
   perform _r1_s10.assert('0149 S: readiness says ready under 2026-12-02.1, as in production today',
     coalesce((ready->>'ready')::boolean and ready->>'staged_release' = staged
-      and not (ready->>'meet_wording')::boolean, false), ready::text);
+      and ready->>'meet_wording' = 'off', false), ready::text);
   st := _r1_s10.try(16, staged_meet, c);
   perform _r1_s10.assert('0149 SM -> S: a consent to the staged Meet notice must be given again', st = 'consent_missing', st);
+
+  -- M037's emergency rollback from the live production state (2026-12-02.1, hold 85), Meet wording
+  -- off: ONE call lands on 2026-10-16.1 with hold 65. Then the activation puts it back.
+  perform _r1_s10.assert('0149 S: the starting point is production''s (2026-12-02.1 in force, hold 85)',
+    _r1_s10.only(staged) and _r1_s10.hold() = 85);
+  res := screening_v2.r1_set_staged_rollout('legacy', c);
+  perform _r1_s10.assert('0149 S -> L: one r1_set_staged_rollout(''legacy'') sets hold 65 and 2026-10-16.1',
+    coalesce(res->>'status' = 'ok' and (res->>'changed')::boolean and res->>'mode' = 'legacy'
+      and res->>'meet_wording' = 'off' and res->'notice'->>'version' = legacy
+      and res->'notice'->>'previous_version' = staged and res->'hold'->>'status' = 'ok', false)
+      and _r1_s10.hold() = 65 and _r1_s10.only(legacy), res::text);
+  ready := screening_v2.r1_staged_readiness(c);
+  perform _r1_s10.assert('0149: readiness keeps 0148''s keys and types (meet_wording is on | off)',
+    jsonb_typeof(ready->'ready') = 'boolean' and jsonb_typeof(ready->'hold_minutes') = 'number'
+      and jsonb_typeof(ready->'usage_max_seconds') = 'number'
+      and jsonb_typeof(ready->'notice_in_force') = 'string' and jsonb_typeof(ready->'inventory') = 'object'
+      and jsonb_typeof(ready->'staged_release') = 'string' and jsonb_typeof(ready->'paused') = 'boolean'
+      and ready->>'status' = 'ok' and ready->>'meet_wording' = 'off'
+      and (ready->>'hold_minutes')::int = 65 and ready->>'notice_in_force' = legacy
+      and not (ready->>'ready')::boolean
+      and ready->'inventory' ?& array['live_sessions', 'meet_live', 'meet_armed_without_session',
+                                      'short_slots', 'consent_not_on_staged_release',
+                                      'consent_on_staged_release'], ready::text);
+  res := screening_v2.r1_set_staged_rollout('staged', c);
+  perform _r1_s10.assert('0149 L -> S: and one r1_set_staged_rollout(''staged'') puts it back',
+    coalesce(res->>'status' = 'ok' and (res->>'changed')::boolean, false)
+      and _r1_s10.hold() = 85 and _r1_s10.only(staged), res::text);
 
   -- Edge staged -> staged + Meet: production's way in (staged is live there).
   res := screening_v2.r1_set_meet_notice('on', d);
@@ -405,7 +432,145 @@ begin
 end;
 $$;
 
--- 5. Never over a release that is not a corner, all or nothing. LAST: the fixture release below is
+-- 5. The other refusals of the Meet switch (meet_live, release_unavailable, settings_missing) and
+-- states that are not a clean corner. Each case runs in a sub-transaction that is undone at once
+-- (raise P0099), so the shipped corner, 2026-10-16.1 in force with nothing above it, is back after
+-- each. 0149's verification block runs only inside the migration (re-running the file here would
+-- abort this suite under ON_ERROR_STOP on the first refusal), so the bad states it refuses are
+-- covered through the functions, which must answer release_conflict, never ok.
+do $$
+declare
+  legacy constant text := _r1_s10.v(false, false);
+  staged constant text := _r1_s10.v(true, false);
+  legacy_meet constant text := _r1_s10.v(false, true);
+  staged_meet constant text := _r1_s10.v(true, true);
+  g constant timestamptz := '2049-06-01 10:00:00+00';
+  res jsonb;
+  res2 jsonb;
+  res3 jsonb;
+  v_round uuid;
+begin
+  perform _r1_s10.set_paused(true);
+  perform _r1_s10.assert('0149 refusals: the start is the shipped corner', _r1_s10.only(legacy) and _r1_s10.hold() = 65);
+
+  -- meet_live: a Meet booking in a call.
+  v_round := _r1_s10.send(30, g);
+  begin
+    insert into screening_v2.r1_meet_bookings
+    select * from jsonb_populate_record(null::screening_v2.r1_meet_bookings, jsonb_build_object(
+      'id', _r1_s10.u(31),
+      'ashby_interview_event_id', _r1_s10.u(32),
+      'ashby_schedule_id', _r1_s10.u(33)::text,
+      'ashby_application_id', _r1_s10.u(34)::text,
+      'ashby_interview_stage_id', _r1_s10.u(35)::text,
+      'ashby_interview_id', _r1_s10.u(36)::text,
+      'ashby_scheduled_by_user_id', _r1_s10.u(37)::text,
+      'ashby_updated_at', '2049-05-30T09:00:00+00:00',
+      'candidate_id', _r1_s10.u(30),
+      'round_id', v_round,
+      'objective_profile', 'r1_dex_sales',
+      'status', 'in_call',
+      'reason', 'eligible',
+      'version', 0,
+      'key_attempt', 0,
+      'meet_url', 'https://meet.google.com/abc-defg-hij',
+      'start_at', '2049-06-01T09:45:00+00:00',
+      'end_at', '2049-06-01T10:30:00+00:00',
+      'recall_bot_id', _r1_s10.u(38),
+      'ticket_arms', 0,
+      'session_id', null,
+      'source', 'ashby',
+      'move_count', 0,
+      'created_at', '2049-05-30T09:00:00+00:00',
+      'updated_at', '2049-05-30T09:00:00+00:00'));
+    res := screening_v2.r1_set_meet_notice('on', g);
+    raise exception 'undo' using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+  perform _r1_s10.assert('0149: the Meet switch refuses while a Meet bot is in a call',
+    coalesce(res->>'status' = 'meet_live' and (res->>'live_bookings')::int = 1, false)
+      and _r1_s10.only(legacy), coalesce(res::text, '<none>'));
+
+  -- release_unavailable: the target's keys differ from the release it replaces. The rows are
+  -- immutable, so the trigger is lifted inside the undone sub-transaction only.
+  begin
+    alter table screening_v2.interview_round_consent_templates
+      disable trigger trg_interview_round_consent_templates_immutable;
+    update screening_v2.interview_round_consent_templates
+       set required_consents = '["ai_interview"]'::jsonb
+     where version = legacy_meet and locale = 'en-IN';
+    res := screening_v2.r1_set_meet_notice('on', g);
+    raise exception 'undo' using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+  perform _r1_s10.assert('0149: the Meet switch refuses a target without both audiences on the same keys',
+    coalesce(res->>'status' = 'release_unavailable', false) and _r1_s10.only(legacy)
+      and (select count(*) = 2 from screening_v2.interview_round_consent_templates
+            where version = legacy_meet
+              and required_consents = '["ai_interview", "video_audio_recording", "ai_evaluation", "data_processing"]'::jsonb),
+    coalesce(res::text, '<none>'));
+
+  -- settings_missing: no r1_settings row.
+  begin
+    delete from screening_v2.r1_settings where singleton;
+    res := screening_v2.r1_set_meet_notice('on', g);
+    res2 := screening_v2.r1_select_consent_release(legacy, legacy_meet, g);
+    raise exception 'undo' using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+  perform _r1_s10.assert('0149: the Meet switch and the selection answer settings_missing without the settings row',
+    coalesce(res->>'status' = 'settings_missing' and res2->>'status' = 'settings_missing', false)
+      and _r1_s10.only(legacy), coalesce(res::text || ' ' || res2::text, '<none>'));
+
+  -- Not a clean corner (1): a second release above 2026-10-16.1 active (2026-12-02.1 and
+  -- 2026-12-03.1 together, reachable only by hand). Nothing may answer ok, not even "already there".
+  begin
+    perform set_config('screening_v2.r1_consent_release_change', 'on', true);
+    update screening_v2.interview_round_consent_templates set is_active = true
+     where version in (staged, legacy_meet);
+    perform set_config('screening_v2.r1_consent_release_change', 'off', true);
+    res := screening_v2.r1_set_meet_notice('on', g);
+    res2 := screening_v2.r1_set_meet_notice('off', g);
+    res3 := screening_v2.r1_set_staged_rollout('staged', g);
+    perform _r1_s10.assert('0149 mixed: two releases above legacy are refused by the switch both ways and by the rollout',
+      coalesce(res->>'status' = 'release_conflict' and res->>'clean' = 'false'
+        and res2->>'status' = 'release_conflict'
+        and res3->>'status' = 'notice_refused' and res3->'notice'->>'status' = 'release_conflict', false)
+        and _r1_s10.hold() = 65
+        and (select count(*) = 6 from screening_v2.interview_round_consent_templates
+              where version in (legacy, staged, legacy_meet) and is_active),
+      res::text || ' ' || res2::text || ' ' || res3::text);
+    res := screening_v2.r1_select_consent_release(legacy, legacy_meet, g);
+    perform _r1_s10.assert('0149 mixed: the exact step to the release already on top is refused too',
+      coalesce(res->>'status' = 'release_conflict', false), res::text);
+    raise exception 'undo' using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+
+  -- Not a clean corner (2): one audience of a Meet release active without the other.
+  begin
+    perform set_config('screening_v2.r1_consent_release_change', 'on', true);
+    update screening_v2.interview_round_consent_templates set is_active = true
+     where version = staged_meet and locale = 'en-IN';
+    perform set_config('screening_v2.r1_consent_release_change', 'off', true);
+    res := screening_v2.r1_set_meet_notice('on', g);
+    res2 := screening_v2.r1_set_meet_notice('off', g);
+    res3 := screening_v2.r1_set_staged_rollout('legacy', g);
+    perform _r1_s10.assert('0149 mixed: one audience active without the other is refused, never ok',
+      coalesce(res->>'status' = 'release_conflict' and res->>'version' = staged_meet
+        and res2->>'status' = 'release_conflict'
+        and res3->>'status' = 'notice_refused' and res3->'notice'->>'status' = 'release_conflict', false)
+        and _r1_s10.hold() = 65,
+      res::text || ' ' || res2::text || ' ' || res3::text);
+    raise exception 'undo' using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+  perform _r1_s10.assert('0149 refusals: every case was undone, the shipped corner is back',
+    _r1_s10.only(legacy) and _r1_s10.hold() = 65);
+end;
+$$;
+
+-- 6. Never over a release that is not a corner, all or nothing. LAST: the fixture release below is
 -- active and immutable, so nothing after it in this file may expect a corner in force.
 do $$
 declare

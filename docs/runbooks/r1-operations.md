@@ -5608,16 +5608,25 @@ in force is always one corner of this square:
 | `r1_set_meet_notice('on' \| 'off', now)` | Switches the Meet wording within the length in force: `2026-10-16.1` <-> `2026-12-03.1`, or `2026-12-02.1` <-> `2026-12-03.2`. Never touches the hold. Idempotent (`changed: false`). |
 | `r1_set_staged_rollout('staged' \| 'legacy', now)` | M037's activation and rollback (hold and notice, all or nothing), now within the Meet wording in force: `2026-12-03.1` <-> `2026-12-03.2` when it is on, `2026-10-16.1` <-> `2026-12-02.1` when it is off. Its answer carries `meet_wording`. |
 | `r1_select_consent_release(expected, target, now)` | The one step both use: any edge of the square, never a diagonal, never another release. Call it by hand only to name an exact edge. |
-| `r1_staged_readiness(now)` | `ready` under either staged notice (the one of the Meet wording in force; `staged_release` names it, `meet_wording` says which). The inventory is against that notice. service_role may call it. |
+| `r1_staged_readiness(now)` | `ready` under either staged notice (the one of the Meet wording in force; `staged_release` names it, `meet_wording` says `on` or `off`, the same form the switch and the rollout answer). The inventory is against that notice. 0148's keys keep their meaning and types. service_role may call it. |
 
 ### Switching the Meet wording on (owner, paused, quiet)
 
 Only after Legal's written approval of the merged text, the Workspace check below and S06 on main.
 
+0. **Confirm the deployed API knows the Meet releases.** An API built before this PR reads
+   `newest !== '2026-12-02.1'` in its staged gate: after the switch it would answer
+   `notice_not_staged`, so every R1 start is refused (`409 r1_paused`, worker context `503
+   r1_staged_not_ready`). In GitHub Actions open the **Deploy (Fly)** runs and find the latest one in
+   which the `deploy-api` job ran (not skipped): it must be for the merge commit of this PR or a
+   later commit on main, and `deploy-api` must be green with its "Verify /api/health" step passed. The SQL readiness check in step 5 does
+   NOT prove this: it reads the database only and says `ready: true` whatever API is deployed. If
+   that run is missing or red, stop here.
 1. Pause R1 (`update screening_v2.r1_settings set paused = true where singleton;`).
-2. Wait for quiet. From `select screening_v2.r1_staged_readiness();`, `live_sessions` and
-   `meet_live` must be 0 (the switch refuses otherwise), and `meet_armed_without_session` should be
-   0 too: a bot armed before the switch joins a round whose consent no longer admits.
+2. Wait for quiet. In `select screening_v2.r1_staged_readiness();` the counts are under
+   `inventory`: `inventory.live_sessions` and `inventory.meet_live` must be 0 (the switch refuses
+   otherwise), and `inventory.meet_armed_without_session` should be 0 too: a bot armed before the
+   switch joins a round whose consent no longer admits.
 3. Read who will have to consent again: every pending round whose consent is to the notice in force
    now. A browser candidate is asked again on their page; a public booking re-consents on its manage
    page; an HR-attested Ashby booking is NOT re-attested (HR books it again in Ashby after the
@@ -5640,18 +5649,31 @@ Only after Legal's written approval of the merged text, the Workspace check belo
    `meet_wording: on`, the `length` in force (`staged` in production) and `version` `2026-12-03.2`
    (staged) or `2026-12-03.1` (legacy). A repeat answers `changed: false`.
 5. Check: `select screening_v2.r1_staged_readiness();` In production (staged live) it must still say
-   `ready: true`, now with `staged_release: 2026-12-03.2` and `meet_wording: true`.
+   `ready: true`, now with `staged_release: 2026-12-03.2` and `meet_wording: on`. This proves the
+   database only (see step 0).
 6. Unpause. The browser page and the public booking page show the Meet notice within 30 s (the
    public notice cache), at once after a `consent_stale`.
+7. **Check what a candidate sees.** With an invited staff dry-run link you hold, call
+   `POST /api/r1/status` with `{"token": "<link token>"}` (or open the link). It must answer
+   `availability: "open"`, `consent.template_version` the new Meet version (`consent.state` is
+   `required` for a link not yet consented to it) and, in production with
+   the staged role-play live, `format.duration_minutes: 35`. If it reads `availability: "paused"`
+   while R1 is unpaused, the API does not accept the new notice: at once pause R1 again, run
+   `select screening_v2.r1_set_meet_notice('off');`, unpause, and check the status reads `open`
+   again before investigating the deploy.
 
 ### Switching it off (the rollback of S10)
 
-Same pause and quiet checks, then `select screening_v2.r1_set_meet_notice('off');` (the length stays:
-`2026-12-03.2` -> `2026-12-02.1`, or `2026-12-03.1` -> `2026-10-16.1`). Pending consents given to
-the Meet notice no longer admit and must be given again; HR-attested Ashby bookings are booked again
-in Ashby. Turn `R1_MEET_PUBLIC_BOOKING_ENABLED` off FIRST: the public booking text is the Meet
-notice, and a public booking made under the plain notice is not covered by it. The Meet rows stay
-(immutable), inactive.
+1. Turn `R1_MEET_PUBLIC_BOOKING_ENABLED` off first (the kill switch in the public booking section
+   above): the public booking text is the Meet notice, and a public booking made under the plain
+   notice is not covered by it.
+2. The same pause and quiet checks as steps 1 and 2 above.
+3. `select screening_v2.r1_set_meet_notice('off');` The length stays: `2026-12-03.2` ->
+   `2026-12-02.1`, or `2026-12-03.1` -> `2026-10-16.1`. Expect `status: ok`, `meet_wording: off`.
+4. Unpause, then check the candidate status as in step 7 above (`availability: "open"`).
+
+Pending consents given to the Meet notice no longer admit and must be given again; HR-attested
+Ashby bookings are booked again in Ashby. The Meet rows stay (immutable), inactive.
 
 ### How it combines with M037's staged rollout
 
@@ -5671,10 +5693,10 @@ notice, and a public booking made under the plain notice is not covered by it. T
 
 | `status` | From | Meaning and next step |
 |---|---|---|
-| `ok` | all | Done (`changed: true`) or already there (`changed: false`). `version` is the notice in force. |
+| `ok` | all | Done (`changed: true`) or already there (`changed: false`). `version` is the notice in force. "Already there" is answered only in a clean corner. |
 | `invalid_request` | all | A null argument, a mode other than `on`/`off` (`staged`/`legacy`), or an exact step that is not an edge of the square (a diagonal, the draft's `2026-12-01.1`, any other release). Nothing changed. Fix the call. |
 | `settings_missing` | all | No `r1_settings` row. Nothing changed. The schema is broken: stop and investigate. |
-| `release_conflict` | all | The notice in force is not one of the four corners (its `version` is in the answer), or for an exact step it is not the `expected` one. Nothing changed. Read `select max(version) from screening_v2.interview_round_consent_templates where is_active;`. A release outside the square (a later Legal re-release) needs its own selection path in a new migration: these functions never replace it. |
+| `release_conflict` | all | The notice in force is not one of the four corners (its `version` is in the answer), or for an exact step it is not the `expected` one, or the state is not a clean corner (`clean: false`: a second release above `2026-10-16.1` is active, or one audience of a release without the other; only reachable by hand). Nothing changed. Read `select max(version) from screening_v2.interview_round_consent_templates where is_active;`. A release outside the square (a later Legal re-release) needs its own selection path in a new migration: these functions never replace it. |
 | `not_paused` | all | Admission is open. Pause R1, then repeat. |
 | `sessions_live` | all | An R1 session is live (`live_sessions`). Wait for it to end, then repeat. |
 | `meet_live` | all | A Meet bot is joining or in a call (`live_bookings`). Wait, then repeat. |
@@ -5710,10 +5732,14 @@ the notice in force changes (a Meet switch, or a staged activation or rollback):
 
   ```sql
   select source, status, count(*) from screening_v2.r1_meet_bookings
-   where status in ('pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call')
+   where status not in ('completed', 'cancelled', 'failed', 'drained')
    group by 1, 2 order by 1, 2;
   ```
 
+- **CI keeps a draft from merging.** `.github/workflows/legal-draft-gate.yml` fails on any pull
+  request that is not a draft while a file under `app/supabase/migrations` still carries a
+  `[Question for Legal:` line or the `-- LEGAL DRAFT` header; on a draft PR it passes with a notice.
+  Resolve every question and remove the header before marking the PR ready.
 - **Apply 0149 at any time; switch only paused.** The migration selects nothing. The switch is the
   paused step above. Turn `R1_MEET_PUBLIC_BOOKING_ENABLED` on only after the Meet wording is on.
 - **All rows, own sign-off.** Legal and the owner sign off the exact four bodies, bound to the md5

@@ -25,7 +25,8 @@ set local lock_timeout = '10s';
 --   legacy (30 min)   2026-10-16.1 (0129)     2026-12-03.1 (this file)
 --   staged (35 min)   2026-12-02.1 (0148)     2026-12-03.2 (this file)
 --
--- 2026-12-03.1 is 0129's two bodies with the Meet sentences (the text of the M035 S10 draft).
+-- 2026-12-03.1 is 0129's two bodies with the Meet sentences (the text of the M035 S10 draft; in
+-- the staff body two Meet lines say "the dry run", as the rest of the staff notice does).
 -- 2026-12-03.2 is 0148's two bodies with the SAME Meet sentences: per audience it is 2026-12-03.1
 -- with only "for about 30 minutes" changed to "for about 35 minutes", exactly as 0148 is to 0129.
 -- The version strings live in ONE place, r1_consent_release_for (§1); bump them there (and in the
@@ -43,8 +44,10 @@ set local lock_timeout = '10s';
 --       diagonal and never any other release; paused, idempotent, the same guards and statuses as
 --       0148. It keeps exactly one release above 2026-10-16.1 active (the legacy rows, like 0123's,
 --       are never turned off), so the corner selected is the greatest active version, which is the
---       only property the version ORDER has to give. It stays the only place is_active may change
---       (0148's trigger, unchanged).
+--       only property the version ORDER has to give. A state that is not a clean corner (a second
+--       release above 2026-10-16.1 active, or one audience without the other) is release_conflict,
+--       never ok and never stepped from. It stays the only place is_active may change (0148's
+--       trigger, unchanged).
 --   §4. r1_set_meet_notice('on' | 'off', now), new: the owner's switch for the Meet wording. It
 --       keeps the length in force and moves only the Meet wording, through §3.
 --   §5. r1_set_staged_rollout('staged' | 'legacy', now), replaced: 0148's all-or-nothing hold and
@@ -293,7 +296,7 @@ Each item is a separate agreement. Declining any item means the dry run cannot g
 - DeepSeek: the language model behind the AI interviewer and the evaluation.
 - DeepSeek processes and stores data in the People's Republic of China, where Chinese law applies.
 - DeepSeek receives the text of your conversation. It does not receive your video or voice audio.
-- LiveKit: relays the live audio and video of the interview to and from our interview service.
+- LiveKit: relays the live audio and video of the dry run to and from our interview service.
 - LiveKit runs on a server we operate at Fly.io (Singapore) or, as a fallback, on LiveKit Cloud.
 - Google (Google Meet and Google Calendar): hosts the Google Meet and sends its invitation.
 - [Question for Legal: should the notice name where Google processes Meet and Calendar data?]
@@ -312,7 +315,7 @@ Each item is a separate agreement. Declining any item means the dry run cannot g
 - Video or audio recording: 90 days, then it is deleted.
 - Transcript and scores: kept while the project team needs them to test and tune the interview.
 - No fixed automatic deletion date applies to the transcript and scores at present.
-- Booking page invitations: Lexy's calendar event is deleted about 30 days after the interview.
+- Booking page invitations: Lexy's calendar event is deleted about 30 days after the dry run.
 - Providers may keep their own copies for a limited time under their own policies.
 
 ## Withdraw your consent
@@ -535,7 +538,7 @@ Each item is a separate agreement. Declining any item means the dry run cannot g
 - DeepSeek: the language model behind the AI interviewer and the evaluation.
 - DeepSeek processes and stores data in the People's Republic of China, where Chinese law applies.
 - DeepSeek receives the text of your conversation. It does not receive your video or voice audio.
-- LiveKit: relays the live audio and video of the interview to and from our interview service.
+- LiveKit: relays the live audio and video of the dry run to and from our interview service.
 - LiveKit runs on a server we operate at Fly.io (Singapore) or, as a fallback, on LiveKit Cloud.
 - Google (Google Meet and Google Calendar): hosts the Google Meet and sends its invitation.
 - [Question for Legal: should the notice name where Google processes Meet and Calendar data?]
@@ -554,7 +557,7 @@ Each item is a separate agreement. Declining any item means the dry run cannot g
 - Video or audio recording: 90 days, then it is deleted.
 - Transcript and scores: kept while the project team needs them to test and tune the interview.
 - No fixed automatic deletion date applies to the transcript and scores at present.
-- Booking page invitations: Lexy's calendar event is deleted about 30 days after the interview.
+- Booking page invitations: Lexy's calendar event is deleted about 30 days after the dry run.
 - Providers may keep their own copies for a limited time under their own policies.
 
 ## Withdraw your consent
@@ -611,6 +614,7 @@ declare
   v_meet_live integer;
   v_rows integer;
   v_after text;
+  v_clean boolean;
 begin
   -- The four edges: the length (legacy <-> staged) within one Meet wording, and the Meet wording
   -- (off <-> on) within one length. Never a diagonal (both at once), never any other release.
@@ -634,11 +638,24 @@ begin
    for update;
   select max(version) into v_current
     from screening_v2.interview_round_consent_templates where is_active;
+  if v_current is distinct from p_target_version
+     and v_current is distinct from p_expected_version then
+    return jsonb_build_object('status', 'release_conflict', 'version', v_current);
+  end if;
+  -- A clean corner only: the release in force is active for both audiences, the legacy rows are
+  -- active, and no other release above them is. A mixed state (only reachable by hand) is never
+  -- answered ok, not even as "already there", and never stepped from.
+  v_clean := (select count(*) from screening_v2.interview_round_consent_templates
+               where version = v_current and is_active and locale in ('en-IN', 'en-IN-x-staff')) = 2
+         and (select count(*) from screening_v2.interview_round_consent_templates
+               where version = c_legacy and is_active and locale in ('en-IN', 'en-IN-x-staff')) = 2
+         and not exists (select 1 from screening_v2.interview_round_consent_templates
+                          where is_active and version > c_legacy and version <> v_current);
+  if not v_clean then
+    return jsonb_build_object('status', 'release_conflict', 'version', v_current, 'clean', false);
+  end if;
   if v_current = p_target_version then
     return jsonb_build_object('status', 'ok', 'changed', false, 'version', v_current);
-  end if;
-  if v_current is distinct from p_expected_version then
-    return jsonb_build_object('status', 'release_conflict', 'version', v_current);
   end if;
   if not v_settings.paused then
     return jsonb_build_object('status', 'not_paused', 'version', v_current);
@@ -915,7 +932,7 @@ begin
     'usage_max_seconds', v_bound,
     'notice_in_force', v_current,
     'staged_release', v_staged_release,
-    'meet_wording', v_meet,
+    'meet_wording', case when v_meet then 'on' else 'off' end,
     'paused', coalesce(v_settings.paused, false),
     'inventory', v_inventory
   );
@@ -965,9 +982,9 @@ declare
   v_legacy_meet constant text := screening_v2.r1_consent_release_for(false, true);
   v_staged_meet constant text := screening_v2.r1_consent_release_for(true, true);
   v_legacy_meet_candidate_md5 constant text := '9a82962961515c8497a5e4d71554897a';
-  v_legacy_meet_staff_md5 constant text := 'e6b23545add4c16a3e9c33326d31f203';
+  v_legacy_meet_staff_md5 constant text := '87d6931a1376a24f9ccc4a5f28225fbd';
   v_staged_meet_candidate_md5 constant text := '5897201cbd42a64545bb0adc9bbada35';
-  v_staged_meet_staff_md5 constant text := '3ea03dec44bd7629f07b70dae403fb55';
+  v_staged_meet_staff_md5 constant text := '63de97a6c05cd212118ec54989c47baa';
   v_release record;
   v_rows integer;
   v_active integer;
