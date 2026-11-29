@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
@@ -238,12 +239,21 @@ def voice_rates(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     """S12b: how her heard turns were voiced, as counts (no text). ``tail`` is a turn that
     carried an appended authored line other than a verbatim hint; ``guard_lost`` a turn whose
     whole generated reply the guard threw away."""
+    from r1_roleplay import STAGED_OPENER_WINDOW, staged_opener
     out = dict(turns=0, generated=0, generated_tail=0, fallback_only=0, hint=0, verbatim=0,
-               tail=0, guard_lost=0)
+               tail=0, guard_lost=0, opener_repeat=0, tail_restate=0)
+    openers: list[str] = []
     for x in exchanges:
         if not x.get('spoken') or x.get('aside') or x.get('voice', 'learner') != 'learner':
             continue
         out['turns'] += 1
+        # S12c: a turn that begins with the same three words as one of her previous five.
+        opener = staged_opener(x['spoken']).lower()
+        if opener and opener in openers[-STAGED_OPENER_WINDOW:]:
+            out['opener_repeat'] += 1
+        openers.append(opener)
+        if tail_restates(x):
+            out['tail_restate'] += 1
         voiced = x.get('voiced')
         hint = str(x.get('line_id') or '').startswith(HINT_LINES)
         if hint and voiced != 'verbatim':
@@ -261,6 +271,45 @@ def voice_rates(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, int]:
         if x.get('guard_lost'):
             out['guard_lost'] += 1
     return out
+
+
+_TAIL_STOP = frozenset(
+    'that this with what would could have just still about from they them then there your need '
+    'want know like really some much more after before which while been being into only also '
+    'each every very well right okay sure thanks thank actually honestly though'.split())
+
+
+def _tail_words(text: str) -> set[str]:
+    words = set()
+    for word in re.findall(r"[a-z']{4,}", text.lower()):
+        word = word.strip("'").removesuffix("'s")
+        if word in _TAIL_STOP:
+            continue
+        for suffix in ('ings', 'ing', 'ies', 'ied', 'es', 'ed', 'ly', 's'):
+            if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+                word = word[:-len(suffix)]
+                break
+        words.add(word)
+    return words
+
+
+def tail_restates(x: Mapping[str, Any]) -> bool:
+    """S12c (harness, looser than the engine's own rule): a heard turn whose authored tail (not a
+    hint) says a sentence of the generated reply before it again: half or more of the tail
+    sentence's content words (two at least) are in the reply."""
+    voiced = x.get('voiced')
+    if voiced != 'generated+fallback' or str(x.get('line_id') or '').startswith(HINT_LINES):
+        return False
+    generated = str(x.get('generated') or '').strip()
+    spoken = str(x.get('spoken') or '')
+    if not generated or not spoken.startswith(generated):
+        return False
+    reply = _tail_words(generated)
+    for sentence in re.split(r'(?<=[.?!])\s+', spoken[len(generated):].strip()):
+        own = _tail_words(sentence)
+        if len(own) >= 2 and len(own & reply) * 2 >= len(own):
+            return True
+    return False
 
 
 def voicing_of(speech: Any) -> str:

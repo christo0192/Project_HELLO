@@ -1604,3 +1604,55 @@ def mask_staged_outcome_lines(text: str) -> str:
     if not any(is_staged_outcome_sentence(s) for s in sentences):
         return text
     return " ".join(MASK_PLACEHOLDER if is_staged_outcome_sentence(s) else s for s in sentences)
+
+
+# M037 S12c: in a generated staged sentence (guard only, ``GuardContext.staged_voice``), a
+# deferral holds the decision back and is no commitment: taking it to the person she decides
+# with ("I'll take it to my husband first"), a negated commitment ("I'm not ready to commit
+# today", "No, not enrolling yet") or wanting to move forward BUT needing a plan or a talk first.
+# A firm yes of her own ("I'll enrol today", "I'll take it", "Let's do it") or a conditional yes
+# ("I'd like to enrol once my husband agrees") is never a deferral, so the cap still blocks it.
+# The legacy classifier above is unchanged.
+_DECISION_MAKER = (r"(?:my|our)\s+(?:husband|wife|partner|father|mother|dad|mum|mom|parents"
+                   r"|family|spouse)")
+_DEFER_TO_DECIDER = re.compile(
+    r"\b(?:take|bring|run|talk|discuss|go|check|think|sleep)\w*\b[^.?!]{0,30}"
+    r"\b(?:to|with|past|by|through|over)\s+" + _DECISION_MAKER + r"\b", re.I)
+_DEFER_NEGATED = re.compile(
+    r"(?:\b(?:not|never|cannot)\b|n['\u2019]t\b)(?:\s+\w+){0,3}?\s+(?:(?:ready|going|able|planning)"
+    r"\s+to\s+|in a position to\s+)?(?:commit\w*|enrol\w*|enroll\w*|sign\w*|decid\w*|go ahead"
+    r"|join\w*|pay\w*|move forward|start\w*|settle\w*|agree\w*)\b"
+    r"|\bnot\b[^.?!]{0,30}\byet\b", re.I)
+_DEFER_BUT = re.compile(
+    r"\b(?:want|like|ready|keen|happy|hope|hoping)\b[^.?!]{0,25}\b(?:move forward|go ahead|enrol\w*"
+    r"|enroll\w*|start\w*|join\w*|commit\w*|change)\b[^.?!]{0,30}\bbut\b[^.?!]{0,40}"
+    r"\b(?:need|talk|discuss|think|first|before|plan|time|husband|wife|partner|father|mother"
+    r"|family)\b", re.I)
+_DEFER_BEFORE = re.compile(
+    r"\bbefore (?:i |we )?(?:enrol\w*|enroll\w*|sign\w*|commit\w*|decid\w*|pay\w*|join\w*|go ahead"
+    r"|any (?:payment|enrol\w*|enroll\w*|link|commitment|decision))\b[^.?!]{0,30}"
+    r"\b(?:need|want|'d want|'d like|would like|have) to (?:know|understand|talk|discuss|think"
+    r"|see|check|hear|be sure|go through|run)\b", re.I)
+_FIRM_YES = re.compile(
+    r"\b(?:i['\u2019]?ll|i will|i['\u2019]?m going to|i am going to|let me)\s+(?:just\s+)?"
+    r"(?:enrol\w*|enroll\w*|sign\w*|join\w*|pay\w*|go ahead|commit\w*|start\w*|book\w*"
+    r"|take (?:it|the course|that|this)(?!\s+(?:to|up with|over|back|through)\b))\b"
+    r"|\b(?:sign me up|let['\u2019]?s do it|count me in|i['\u2019]?m in\b|send (?:me )?(?:the |a )?"
+    r"(?:enrol\w* |payment )?link|yes,? i['\u2019]?d like)", re.I)
+# "I can't wait to start" and "I don't want to wait" are eagerness, never a held-back decision.
+_EAGER = re.compile(r"\b(?:can(?:no|['\u2019])?t|don['\u2019]?t want to) wait\b", re.I)
+_CONDITIONAL_YES = re.compile(
+    r"\b(?:enrol\w*|enroll\w*|sign\w* up|join\w*|go ahead|move forward|commit\w*)\b[^.?!]{0,40}"
+    r"\b(?:if|once|provided|as long as|so long as|assuming)\b", re.I)
+
+
+def staged_deferral(sentence: str) -> bool:
+    """S12c: ``sentence`` (one generated staged learner sentence) defers the decision and makes
+    no commitment, so the staged commitment cap does not read it as a yes."""
+    text = fold(sentence)
+    if _FIRM_YES.search(text) or _EAGER.search(text):
+        return False
+    if _DEFER_NEGATED.search(text):
+        return True
+    return bool(_DEFER_TO_DECIDER.search(text) or _DEFER_BUT.search(text)
+                or _DEFER_BEFORE.search(text)) and not _CONDITIONAL_YES.search(text)

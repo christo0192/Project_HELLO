@@ -80,7 +80,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Iterable
 
-from r1_commitment import Level, classify_learner_commitment
+from r1_commitment import Level, classify_learner_commitment, staged_deferral
 from r1_personas import (
     ALL_PERSONA_NAMES,
     H_TOPICS,
@@ -1750,6 +1750,9 @@ class GuardContext:
     # disclosure). Neither is ever logged.
     staged_next: str = ''
     staged_advisor: str = ''
+    # S12c: every sentence she has said aloud in this call, normalised: a hidden-fact marker or
+    # phrase she has already said herself (her own surface worry, say) discloses nothing new.
+    staged_own: str = ''
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -2491,6 +2494,25 @@ def _iteration_three_misreads(sentence: str, ctx: GuardContext) -> list[Hit]:
     return hits
 
 
+# S12c: "I still haven't heard the course cost" says what she was NOT told; it is no claim about
+# the product (the live calls lost "Sorry, I still don't have the course cost itself.").
+_STAGED_NOT_HEARD = re.compile(
+    r"\b(?:haven'?t|have not|hasn'?t|has not|didn'?t|did not|don'?t|do not|never|not yet|still no)"
+    r"\b[^.?!]{0,25}\b(?:heard|got|gotten|been told|told me|have|know|seen|had)\b[^.?!]{0,30}"
+    r"\b(?:price|cost|fee|figure|number|total|amount)\b"
+    # ... or what she would like to be told ("I'd still like a figure for the course cost").
+    r"|\b(?:i'?d|i would|i)\s+(?:still\s+)?(?:like|love|want|need)\b[^.?!]{0,30}"
+    r"\b(?:price|cost|fee|figure|number|total|amount)\b", re.I)
+
+
+def _staged_own_amounts(ctx: GuardContext) -> frozenset[int]:
+    """S12c: the dollar figures of her authorised line and of the facts she has told."""
+    texts = [ctx.staged_authorized_text] + [fact.full_text for fact in ctx.staged_facts
+                                             if fact.id in ctx.staged_known_facts]
+    return frozenset(amount for text in texts if text
+                     for amount in dollar_amounts(canonical_amounts(text)))
+
+
 def _staged_public_text(persona: RenderedPersona | None) -> str:
     """M037 S12: her public background, as the staged prefix and discovery answer give it."""
     if persona is None:
@@ -2518,7 +2540,10 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
             # S12b: what she has told (or tells in this reply) and what the advisor said
             # himself are hers to say too: "translate research knowledge into industry" while
             # telling her value fact is no disclosure of her time fact.
-            public = ' '.join([public, ctx.staged_advisor, ctx.staged_authorized_text] + [
+            # S12c: and what she has already said aloud ("an ML interview" from her own surface
+            # worry is no new disclosure of her value fact).
+            public = ' '.join([public, ctx.staged_advisor, ctx.staged_own,
+                               ctx.staged_authorized_text] + [
                 fact.full_text for fact in ctx.staged_facts
                 if fact.id in ctx.staged_known_facts])
         for fact in ctx.staged_facts:
@@ -2554,9 +2579,12 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     # M037 S05: in a staged session the staged outcome/confirmation sentences are commitments
     # too, so a free reply can never speak (or turn conditional into) an unscripted yes.
     level = classify_learner_commitment(sentence, staged=ctx.stage_id is not None)
-    if level > ctx.commitment_cap:
+    if level > ctx.commitment_cap and not (ctx.staged_voice and staged_deferral(sentence)):
+        # S12c: in her generated staged words a deferral ("I'll take it to my husband first"),
+        # a negated commitment ("I'm not ready to commit today") or taking it to the person she
+        # decides with is no commitment; the legacy reading itself is unchanged.
         hits.append(_hit(COMMITMENT, f"level_{level.name.lower()}", sentence))
-    if has_concession(sentence) and (
+    if has_concession(sentence) and not (ctx.staged_voice and staged_deferral(sentence)) and (
         os.getenv("R1_CONCESSION_SUBQUESTION", "1").strip().lower() in ("0", "off", "false", "no")
         or not _subquestion_settled(sentence, ctx.advisor_said)
     ):
@@ -2566,6 +2594,10 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     allowed = card | ctx.advisor_amounts | ctx.allowed_extra
     if persona is not None:
         allowed = allowed | persona.card_amounts  # her salary (M4)
+    if ctx.staged_voice:
+        # S12c: the figures of her own fact she is telling ("about $500 to $700 a month" for
+        # "five hundred to seven hundred dollars a month") are hers to say in digits too.
+        allowed = allowed | _staged_own_amounts(ctx)
     durations = ctx.advisor_durations if ctx.probe_first else None
     length_unsaid = False
     if not question:
@@ -2574,7 +2606,8 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
             echo and _format_echoed(sentence, ctx.advisor_terms)
         ):
             hits.append(_hit(INVENTED_FACT, "format_or_schedule_claim", sentence))
-        elif _is_product_statement(sentence, allowed, durations):
+        elif _is_product_statement(sentence, allowed, durations) and not (
+                ctx.staged_voice and _STAGED_NOT_HEARD.search(sentence)):
             if durations is not None and not _is_product_statement(
                 sentence, allowed, durations | durations_said(sentence)
             ):
@@ -2793,7 +2826,10 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         hits.append(_hit(STAGED_VOICE, "label_leak", sentence))
     if _STAGED_AGENDA.search(sentence):
         hits.append(_hit(STAGED_VOICE, "agenda_speak", sentence))
-    if _STAGED_ENROL.search(sentence):
+    if _STAGED_ENROL.search(sentence) and (is_question_like(sentence)
+                                           or not staged_deferral(sentence)):
+        # S12c: "No, not enrolling yet." or "Before enrolling, I'd talk it over with my family."
+        # holds the decision back; an ask or a yes in her own words is still dropped.
         hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
     ready = _STAGED_READY.search(sentence)
     if ready and not _STAGED_READY_NEGATED.search(sentence[:ready.end()]):
@@ -2810,17 +2846,29 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         # a word of her public background ("a financial services company") is hers to say.
         public_text = _staged_public_text(ctx.persona).lower()
         if any(match.group(0).lower() not in public_text
+               and not _staged_time_how_much(match, sentence)
                for match in _STAGED_MONEY.finditer(sentence)):
             hits.append(_hit('staged_price_leak', 'pre_pricing_money', sentence))
     # Words her public background shares with a hidden fact ("Python, R and statistics") are
     # hers to say; the markers still catch the hidden part of such a sentence.
     public = _shares_run(key, normalize(_staged_public_text(ctx.persona)), STAGED_FACT_RUN)
+    # S12c: a phrase of her own authored line for this turn, of what she has already said aloud
+    # or of what the advisor said himself is hers to say ("with my father before starting" from
+    # her own surface worry is no disclosure of her decision fact).
+    exempt = ' | '.join(text for text in (normalize(ctx.staged_authorized_text), ctx.staged_own,
+                                          ctx.staged_advisor) if text)
+    # S12c: a word of her public background ("contract reporting work") or of her own authored
+    # line for this turn ("ready for that internal opening" in her next-step question) is no
+    # content word of a hidden-fact run; the run's other words still count.
+    public_words = frozenset(normalize(_staged_public_text(ctx.persona)).split()
+                             + normalize(ctx.staged_authorized_text).split())
     for fact in () if public else ctx.staged_facts:
         if fact.id in ctx.staged_known_facts:
             continue
         # A hidden fact told in its authored words (four running, S12b: two of them content
         # words, so "so I'd need to" is no disclosure), even without a marker.
-        if any(_shares_run(key, normalize(text), STAGED_FACT_RUN, content=2)
+        if any(_shares_run(key, normalize(text), STAGED_FACT_RUN, content=2, exempt=exempt,
+                           known=public_words)
                for text in (fact.full_text, *fact.hints)):
             hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
             break
@@ -2844,7 +2892,8 @@ _STAGED_MONEY = re.compile(
     # "charges", a sponsor, money in other words ("financially", "a monthly plan", "an offer").
     # S12b: "how much weekly commitment" or "how many hours" is time, not money.
     r"|\bhow much\b(?!\s+(?:time|work|effort|study\w*|practi[cs]e|homework|support|help|of\b|weekly"
-    r"|commitment|hours?\b|week\w*|daily|preparation|prep\b|reading|structure|guidance))"
+    r"|commitment|hours?\b|week\w*|daily|preparation|prep\b|reading|structure|guidance|ground"
+    r"|material|content))"
     r"|\bset (?:me|us|you) back\b|\binvest(?:ment|ments|ing)?\b"
     r"|\b\d+(?:\.\d+)?\s?k\b|\b\d{1,3}(?:,\d{3})+\b|\b(?:thousands?|lakhs?|lacs?|crores?|grand)\b"
     r"|\b(?:usd|inr|rs)\b|\bcost(?:ly|lier|ing)?\b|\bpric(?:ey|y|ier|ed)\b|\boverpriced\b"
@@ -2858,16 +2907,42 @@ _STAGED_MONEY = re.compile(
 )
 
 
-def _shares_run(text: str, control: str, size: int, content: int = 0) -> bool:
+def _shares_run(text: str, control: str, size: int, content: int = 0, exempt: str = '',
+                known: frozenset[str] = frozenset()) -> bool:
     """``text`` and ``control`` (both normalised) share ``size`` consecutive words (S12b: with at
-    least ``content`` content words among them, when given)."""
+    least ``content`` content words among them, when given; S12c: a run also in ``exempt``, the
+    words she may say, does not count, and a ``known`` word is no content word)."""
     words = text.split()
     if len(words) < size:
         return False
     padded = f' {control} '
+    spare = f' {exempt} ' if exempt else ''
     return any(f" {' '.join(words[i:i + size])} " in padded
-               and sum(1 for w in words[i:i + size] if w not in _FUNCTION_WORDS) >= content
+               and sum(1 for w in words[i:i + size]
+                       if w not in _FUNCTION_WORDS and w not in known) >= content
+               and not (spare and f" {' '.join(words[i:i + size])} " in spare)
                for i in range(len(words) - size + 1))
+
+
+# S12c: "how much would the programme demand each week" and "how much ground each week covers"
+# ask about her time; with a money word anywhere in the sentence it is still money talk.
+_STAGED_TIME_FRAME = re.compile(
+    r"\b(?:(?:each|per|a|every) (?:week|day|evening|weekend)|weekly|daily|hours?)\b"
+    r"|\b(?:demand|expect|require)\w*\b",
+    re.I,
+)
+_STAGED_MONEY_WORD = re.compile(
+    r"\$|\b(?:fees?|cost\w*|pric\w*|pay\w*|dollars?|rupees?|money|budget\w*|afford\w*|emi"
+    r"|instal\w*|discount\w*|amount|spend\w*|expens\w*|charg\w*|lakhs?|thousand|month\w*)\b",
+    re.I,
+)
+
+
+def _staged_time_how_much(match: re.Match, sentence: str) -> bool:
+    """S12c: this money-reader hit is a "how much" that asks about her time, not money."""
+    return (match.group(0).lower().startswith('how much')
+            and bool(_STAGED_TIME_FRAME.search(sentence))
+            and not _STAGED_MONEY_WORD.search(sentence))
 
 
 # S12b: words that carry no fact of hers on their own ("so I'd need to", "and I need to").

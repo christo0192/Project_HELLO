@@ -7,7 +7,7 @@ LINES/PLAN collections or the exact-text audio-cache key algorithm.
 from dataclasses import asdict, dataclass
 from r1_stages import STAGED_TIMING, STAGES, CALL_MAP_SCHEMA, CALL_MAP_EVENT_KINDS, DEPTH_LIMITS
 
-STAGED_CONTENT_REVISION = 63
+STAGED_CONTENT_REVISION = 64
 LEGACY_BASE_SHA256 = '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc'
 
 # Separate collections: never append to the legacy LINES or scheduler PLAN.
@@ -173,8 +173,10 @@ STAGED_VOICE_BRIEFS = {
                   "words, from this: {text}"),
     'ST-MOTIVATION': ("Reply briefly to what he just said, then tell him in your own words why you "
                       "are looking at this now, from this: {text}"),
+    # S12c: "all of this", so one answer carries the whole fact (the live calls left out a
+    # sentence, which was then appended after her answer).
     'fact': ("He asked about your situation. Answer his actual question and, in your own words, "
-             "tell him this about yourself: {text}"),
+             "tell him all of this about yourself: {text}"),
     'surface': ("Raise this worry now, in your own words, so that it follows from what he just "
                 "said: {text}"),
     'test': ("Ask him this about your own situation, in your own words, following on from what "
@@ -183,15 +185,20 @@ STAGED_VOICE_BRIEFS = {
                 "thousand dollars: {text}"),
     'probe': "{text}",
     # S12b: the lead is told the exact pre-written sentence that follows it, so it connects.
-    'lead': ("Reply with only one short opening sentence, with no question, that reacts to what "
-             "he just said and leads naturally into the words that follow it automatically, "
+    # S12c: when he asked her something, the lead answers it in a few words first (the live
+    # calls heard "Appreciate you asking." in place of an answer about her work).
+    'lead': ("Reply with only one short opening sentence, with no question, that briefly answers "
+             "what he just asked, or reacts to what he just said, and leads naturally into the "
+             "words that follow it automatically, "
              "exactly as written: \"{text}\" Never include those words or anything from them "
              "in your sentence, and say nothing that contradicts them. Start it differently from "
              "your earlier replies."),
 }
 STAGED_VOICE_PRICE_RULES = {
-    False: ("Do not mention the fee, cost, price, payments, EMI, discounts, a budget or any amount "
-            "of money."),
+    # S12c: "free lessons" is price talk before pricing too (the live calls compared the course
+    # with free lessons in the value stage); she says "lessons online" instead.
+    False: ("Do not mention the fee, cost, price, payments, EMI, discounts, a budget, anything "
+            "being free, or any amount of money."),
     True: ("If you talk about money, use only amounts the advisor has said or that you have "
            "told him."),
 }
@@ -219,6 +226,19 @@ STAGED_VOICE_NOTHING_SAID = ("He only said a word or two and told you nothing ne
 # live calls heard her background three to five times in one call).
 STAGED_VOICE_WORK_TOLD = ("You have already told him about your work; do not describe it again "
                           "unless he asks about it. ")
+# S12c: the openers of her recent replies and the filler words she leans on, quoted in the
+# per-turn reminder (never the prefix) so a call does not keep starting "That's good to hear" or
+# saying "actually" (the live calls heard "actually" up to 15 times in one call).
+STAGED_VOICE_OPENERS = ("Your recent replies began {openers}; begin this one another way. ")
+STAGED_VOICE_TICS = ("You have recently used {words}; do not use {them} in this reply. ")
+STAGED_TIC_WORDS = ('actually', 'honestly', 'genuinely', 'realistically', 'concretely',
+                    'specifically', 'personally', 'definitely', 'really')
+# S12c: why she is looking now, in her own words, proves the motivation turn (her surface
+# line is a short evasive one, "The job search is okay.", which a real answer need not repeat).
+STAGED_MOTIVATION_MARKERS = (
+    r"\b(?:because|i want(?:ed)? to|i'?d like to|i'?m (?:looking|hoping|trying|aiming|exploring"
+    r"|thinking|weighing)|looking (?:at|into) (?:this|data science|a move|options)|move (?:into|to"
+    r"|from|past|toward|towards|on)|switch\w*|next step|options|paths)\b",)
 STAGED_VOICE_NOTHING_TOLD = "only your public background."
 STAGED_VOICE_WORDS = {'lead': 12, 'reply': 35}
 # Markers that prove an objection move or a follow-up was raised in her own words: every group
@@ -228,7 +248,10 @@ STAGED_VOICE_WORDS = {'lead': 12, 'reply': 35}
 # does the course cover?", "When does it start?"), which leaves the authored line to be appended.
 # S12b: a question, or the same question asked indirectly ("I'd like to know what it costs").
 STAGED_INDIRECT_ASK = (r"\b(?:(?:need|want|like|love) to (?:know|understand|see|hear)"
-                       r"|(?:could|can|would) you (?:tell|walk|show) me|tell me|wonder(?:ing)?)\b")
+                       r"|(?:could|can|would) you (?:tell|walk|show) me|tell me|wonder(?:ing)?"
+                       # S12c: "I still need the weekly hours to judge it."
+                       r"|i (?:still |would |'d )?need (?:the|a|some|your)\b[^.?!]{0,20}"
+                       r"\b(?:hours|figure|number|commitment|timeline|details|answer))\b")
 _ASKS = (r'\?', STAGED_INDIRECT_ASK)
 _WORRY = (r'\?', STAGED_INDIRECT_ASK, r"\b(?:not sure|unsure|worr(?:y|ied|ies)|concern(?:ed|s)?|doubt\w*|wonder\w*)\b")
 _FIRST_PERSON = r"\b(?:i|i'm|i'd|i've|i'll|me|my)\b"
@@ -251,7 +274,43 @@ STAGED_MOVE_MARKERS = {
          r"\b(?:around|alongside|with|into)\b[^.?!]{0,25}\b(?:schedule|week|weeks|deadlines?"
          r"|research(?! (?:interests?|skills?|background|knowledge|experience))|supervision|kids"
          r"|family|evenings?|crunch\w*|interviews?|reporting|work|job|commitments"
-         r"|responsibilities)\b"),
+         r"|responsibilities)\b",
+         # S12c: her doubt that the plan fits her own week ("I'm not sure two evenings would
+         # hold", "two evenings plus weekends sounds tight", "whether that's realistic, given how
+         # crowded my week is"); about her (her evenings, or a first-person sentence), never a
+         # general question ("Is the project workload realistic for beginners?").
+         r"(?=[^.?!]*\b(?:i|i'?m|i'?d|me|my|evenings?|weekends?)\b)[^.?!]*"
+         r"\b(?:evenings?|weekends?|weeks?|weekly|hours?|time|schedule|load|workload|catch-?up)\b"
+         r"[^.?!]{0,30}\b(?:realistic|tight|hold|be enough|is enough|too much|a stretch)\b",
+         r"(?=[^.?!]*\b(?:i|i'?m|i'?d|me|my|evenings?|weekends?)\b)[^.?!]*"
+         r"\b(?:realistic|tight)\b[^.?!]{0,30}\b(?:evenings?|weekends?|weeks?|schedule|load"
+         r"|workload)\b",
+         # S12c: "may be hard to sustain with my current load", "I still can't predict my
+         # weeks", "given how full my schedule already is", "two evenings a week worries me".
+         r"\b(?:hard|difficult|tough)\b[^.?!]{0,10}\bto (?:sustain|keep up|manage|fit|predict"
+         r"|plan)\b[^.?!]{0,30}\b(?:my|our)\b",
+         r"\b(?:can'?t|cannot|don'?t|never)\b[^.?!]{0,10}\b(?:predict|plan)\b[^.?!]{0,10}"
+         r"\b(?:my|our)\s+(?:weeks?|schedule|evenings?|time|days)\b",
+         r"\bhow (?:full|busy|crowded|packed|unpredictable|stretched)\b[^.?!]{0,20}"
+         r"\b(?:my|our)\b",
+         r"\b(?:my|our|two)\s+(?:evenings?|weekends?|weeks?|schedule|load)\b[^.?!]{0,20}"
+         r"\b(?:worr(?:y|ies)|concerns?) me\b",
+         r"\b(?:a lot|too much|heavy)\b[^.?!]{0,10}\b(?:on top of|alongside)\s+(?:my|our)\b",
+         r"\b(?:my|our)\s+(?:schedule|weeks?|hours|days)\s+(?:really\s+)?(?:shift\w*|chang\w*"
+         r"|var(?:y|ies)|fluctuat\w*|move\w* around)\b",
+         r"\b(?:i|i'?d|i can)\b[^.?!]{0,20}\bkeep (?:up )?(?:that|this|the) pace\b",
+         # "whether I can really hold two evenings", "two evenings are free ... they aren't
+         # reliably", "interview weeks will break a fixed plan", "whether the plan can survive".
+         r"\bwhether i (?:can|could|would|'?d)\b[^.?!]{0,25}\b(?:find|hold|keep|manage|fit|make"
+         r"|sustain|handle|protect)\b",
+         r"\b(?:evenings?|weekends?|nights?)\b[^.?!]{0,40}\b(?:aren'?t|are not|isn'?t|is not"
+         r"|won'?t|rarely|never)\b[^.?!]{0,15}\b(?:free|reliabl\w*|mine|available|predictable)\b",
+         r"(?=[^.?!]*\b(?:my|i|interviews?|kids|research|supervision|crunch\w*|deadlines?)\b)"
+         r"[^.?!]*\b(?:(?:will|would|could|can|might) (?:\w+ )?(?:break|wreck|derail)"
+         r"|survive)\b[^.?!]{0,25}\b(?:plan|routine|schedule|evenings?)\b",
+         r"(?=[^.?!]*\b(?:my|i|interviews?|kids|research|supervision|crunch\w*|deadlines?)\b)"
+         r"[^.?!]*\b(?:plan|routine|schedule)\b[^.?!]{0,15}\b(?:survive|hold up|hold)\b",
+         r"\bfits?\b[^.?!]{0,10}\bmy\s+(?:\w+\s+)?(?:schedule|week|weeks|evenings?|days)\b"),
         _WORRY),
     # Her personal test: what she does when she misses or loses study time, or how her own week
     # would divide; about her, not people in general.
@@ -284,10 +343,21 @@ STAGED_MOVE_MARKERS = {
          # S12b review: "I freeze translating research into an industry case".
          r'\btranslat\w*\b[^.?!]{0,20}\b(?:my |the )?(?:research|skills|knowledge|statistics)\b'
          r'[^.?!]{0,30}\b(?:industry|interviews?|cases?|applications?)\b',
-         r'\b(?:help|make)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:progress|keep going|stick with)\b'),
+         r'\b(?:help|make)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:progress|keep going|stick with)\b',
+         # S12c: "what would actually keep me going this time", "turn my research skills into
+         # industry answers", "so I can put the topics together" (her own words, first person).
+         r'\bkeep (?:me|myself) going\b',
+         # "to fix where I fell short" (her own past shortfall).
+         r"\b(?:where|what|why) i(?:'ve)?\b[^.?!]{0,10}\b(?:fell short|fallen short|struggled"
+         r"|failed|got stuck)\b",
+         # "Plenty of lessons are free online already" (what she can already get).
+         r'\b(?:lessons?|courses?|videos?|tutorials?)\b[^.?!]{0,25}\b(?:free|online)\b'
+         r'[^.?!]{0,15}\balready\b',
+         r'\bturn\w*\b[^.?!]{0,10}\bmy (?:research|skills|knowledge|statistics)\b[^.?!]{0,30}\binto\b',
+         r'\b(?:i|me)\b[^.?!]{0,25}\bput\w*\b[^.?!]{0,25}\btogether\b'),
         # S12b review: "what would make me keep going this time", "how does that actually work".
         (r'\b(?:different|differently|help|work for me|progress|beyond|apply|use|keep going'
-         r'|stick with|actually work)\b',),
+         r'|stick with|actually work|keep me going|together|into|fix|mirror)\b',),
         _WORRY),
     # Her personal test: what she would do when stuck again, or how she would practise and
     # progress beyond what she already has.
@@ -323,18 +393,29 @@ STAGED_MOVE_MARKERS = {
          r"|hesitant|torn)\b[^.?!]{0,40}\b(?:ready|whether|if|join\w*|start\w*|take|commit\w*"
          r"|decid\w*)\b",
          r"\b(?:i|i'?d|i'?ll|i may|i might|i want)\b[^.?!]{0,15}\b(?:need|want|have|like)\b"
-         r"[^.?!]{0,15}\b(?:time|to think|to decide|to talk|to discuss|to sleep on)\b",
+         r"[^.?!]{0,15}\b(?:time|to think|to decide|to talk|to discuss|to sleep on|to go through"
+         r"|to run)\b",
+         # S12c: taking it to the person she decides with ("I need to go through this with my
+         # father", "run the figures past my husband before deciding anything").
+         r"\b(?:talk|go|run|think|check|discuss)\w*\b[^.?!]{0,30}\b(?:through|over|past|by|with)\s+"
+         r"(?:my|our)\s+(?:husband|wife|partner|father|mother|dad|mum|mom|parents|family|spouse)\b",
          r"\b(?:am i|i'?m not|i am not|not sure i'?m)\b[^.?!]{0,15}\bready\b"),
-        (r'\b(?:ready|decid\w*|decision|commit\w*|take (?:this|it) on|start\w*|join\w*|go ahead'
-         r'|next step|transition)\b',)),
+        (r'\b(?:ready|decid\w*|decisions?|commit\w*|take (?:this|it) on|start\w*|join\w*|go ahead'
+         r'|next step|transition|agree to anything|settle\w* on|go (?:any )?further)\b',)),
     # Her personal test: what she would take to the person she decides with (or to her own
     # deadline) as the next step.
     'F4-PUSH': (
         (r'\b(?:husband|wife|partner|father|mother|parents?|family|spouse)\b',
          r'\b(?:for us|between us|together)\b',
+         # S12c: the person she decides with, said as "him" ("help me sit down with him").
+         r'\b(?:with|to|show|tell|for) (?:him|her)\b', r'\bso we can\b',
          r'\b(?:funding ends|renewal|opening|deadline)\b'),
         (r'\b(?:next step|plan|summary|take to|discuss|talk\w* (?:it )?(?:over|through)|run it by'
-         r'|agree)\b',),
+         r'|agree|timeline|go through|raise with|weigh|bring to|explain to|show (?:him|her|them)'
+         r'|decide together)\b',
+         # S12c: "something concrete to show my husband".
+         r'\b(?:show|bring|give|take)\b[^.?!]{0,15}\b(?:my|our)\s+(?:husband|wife|partner|father'
+         r'|mother|parents|family|spouse)\b'),
         _ASKS),
 }
 STAGED_FOLLOWUP_MOVE = {'time': 'F2-PUSH', 'value': 'F3-PUSH', 'funding': 'F1-ANCHOR',
@@ -616,6 +697,13 @@ _MARKER_STOPWORDS = frozenset(
     'which while would years work haven'.split())
 
 
+_MARKER_STOPWORDS_4 = frozenset(
+    'have need that this with when what your from them they then than were will just like more '
+    'much some very also into only over such want been each make made take here okay sure well '
+    'does done good feel felt know keep same even most many down back next last part work time '
+    'week year days able'.split())
+
+
 def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
     """S12: one any-of marker group from an authored answer's own content words (five letters
     or more), so her generated version of it is proven by saying something of its substance.
@@ -625,6 +713,12 @@ def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
     from itertools import combinations
     words = list(dict.fromkeys(w for w in re.findall(r"[a-z]+", text.lower())
                                if len(w) >= 5 and w not in _MARKER_STOPWORDS))
+    if len(words) < 4:
+        # S12c: a short sentence's four-letter content words count too ("plan", "home", "kids"),
+        # so "I need something that bends when home gets busy." carries "I need a plan that
+        # still works when something comes up at home." and it is never said again after it.
+        words += [w for w in dict.fromkeys(re.findall(r"[a-z]+", text.lower()))
+                  if len(w) == 4 and w not in _MARKER_STOPWORDS_4 and w not in words]
     if len(words) < 2:
         return ((r'\b(?:' + '|'.join(words) + r')\b',),) if words else ()
     return (tuple(rf'(?=[\s\S]*\b{a}\b)[\s\S]*\b{b}\b' for a, b in combinations(words, 2)),)
@@ -685,6 +779,10 @@ def staged_manifest() -> dict:
         'voice_fee_asked': STAGED_VOICE_FEE_ASKED,
         'voice_nothing_said': STAGED_VOICE_NOTHING_SAID,
         'voice_work_told': STAGED_VOICE_WORK_TOLD,
+        'voice_openers': STAGED_VOICE_OPENERS,
+        'voice_tics': STAGED_VOICE_TICS,
+        'tic_words': list(STAGED_TIC_WORDS),
+        'motivation_markers': list(STAGED_MOTIVATION_MARKERS),
         'pricing_openers': STAGED_PRICING_OPENERS,
         'outcome_lines': STAGED_OUTCOME_LINES,
         'condition_lines': STAGED_CONDITION_LINES,
