@@ -6985,6 +6985,8 @@ async def _run_native_phone_screening(
         # the one fixed invite carried by the first Q&A reply was used.
         "heard": False,
         "qna_invite_carried": False,
+        # Lane A final: one presence check in Q&A answered ("Yes, I'm here").
+        "qna_presence_used": False,
     }
     # Every playout callback (seq, interrupted, text, fresh), newest last:
     # toolless commits after the invite may already have played.
@@ -10550,13 +10552,15 @@ async def _run_native_phone_screening(
         if task is not None and not task.done():
             return
         task = asyncio.create_task(
-            _s15_reinvite_after_settle(failed_seq, native_turn_seq[0]),
+            _s15_reinvite_after_settle(failed_seq, native_turn_seq[0], _monotonic()),
         )
         s15_invite["task"] = task
         s15_tasks.add(task)
         task.add_done_callback(s15_tasks.discard)
 
-    async def _s15_reinvite_after_settle(failed_seq: int, turn_seq: int) -> None:
+    async def _s15_reinvite_after_settle(
+        failed_seq: int, turn_seq: int, scheduled: float,
+    ) -> None:
         """A drifted/empty invite: re-invite once, unless something newer owns it.
 
         Review fix (talk-over): the re-invite waits the full 1.5 s quiet grace
@@ -10564,8 +10568,10 @@ async def _run_native_phone_screening(
         (speaking now, or a speech end inside the grace, or a new turn): the
         candidate's turn (filler -> re-invite) or the silence ladder owns the
         invite then. It never waits out a speaker to talk right after them.
+
+        ``scheduled`` is the failed invite's callback time (lane A final): a
+        speech end between that callback and this task's first run counts.
         """
-        scheduled = _monotonic()
         await asyncio.sleep(_closing_s15.REINVITE_SETTLE_SEC)
         if m036_recovery.enabled:
             # M036 S02/S14: S14's tail recovery takes over the same slot, so
@@ -11401,6 +11407,24 @@ async def _run_native_phone_screening(
                 s15_invite["qna_repeat_used"] = True
                 _s15_note("qna_invite_repeated", "turn")
                 _s15_say_fixed_reinvite(turn_ctx, phase="candidate_qna")
+                return
+            if (
+                s15_on and not s15_invite["qna_presence_used"] and not qna_ack
+                and phone.phone_repeat_presence_kind(text) == "presence"
+            ):
+                # Lane A final (provider smokes, 385114ef ON, seeds 23/31):
+                # "Hello Hmm" after the answers was judged the second
+                # non-question and the bot said goodbye at once. A presence
+                # check is the candidate checking the line: answer it and keep
+                # the floor open, once, in fixed words. Never a close.
+                s15_invite["qna_presence_used"] = True
+                _s15_note("qna_presence_answered", "turn")
+                qna_expects_question.update(value=True, nudged=False)
+                _s15_say_fixed_reinvite(
+                    turn_ctx, phase="candidate_qna",
+                    line=(_closing_s15.PHONE_QNA_PRESENCE_TEXT if qna_rounds["value"] > 0
+                          else _closing_s15.PHONE_QNA_PRESENCE_INVITE_TEXT),
+                )
                 return
             # Invite once on entry. Acknowledgement after an answer closes;
             # unfinished thoughts get space, never another invitation.

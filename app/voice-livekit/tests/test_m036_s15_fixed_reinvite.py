@@ -366,6 +366,105 @@ class TestUnheardInviteIsCarriedOnce(TestTurnReinviteIsFixedCopy):
                 await self._stop(hooks)
 
 
+PRESENCE = closing_mod.PHONE_QNA_PRESENCE_TEXT
+PRESENCE_INVITE = closing_mod.PHONE_QNA_PRESENCE_INVITE_TEXT
+#: The ordinary second-remark close instruction (`non_question_close`).
+NOTHING_MORE = "the candidate has nothing more to ask"
+
+
+class TestPresenceCheckInQnaNeverCloses(TestTurnReinviteIsFixedCopy):
+    """Lane A final (fresh provider smokes, 385114ef ON, seeds 23 and 31):
+    after two answered questions and one acknowledged remark, "Hello Hmm"
+    (the candidate checking the line) was judged the second non-question and
+    the bot said goodbye at once. Under S15 a presence-only turn in Q&A gets
+    "Yes, I'm here" plus the floor, once, as fixed copy, and never closes."""
+
+    async def _qna_after_remark(self, env=s15.ON):
+        window, _, _ = s15._qna_window({
+            "What are the work timings?": s15._qna_verdict("question", "work timings"),
+            REMARK: s15._qna_verdict("unclear", REMARK),
+            "Hello Hmm": s15._qna_verdict("unclear", "Hello Hmm"),
+            "Hello?": s15._qna_verdict("unclear", "Hello?"),
+        })
+        agent, session, _, hooks = await self._start(env, qna_close_window=window)
+        await self._deliver(agent, hooks, s15.INVITE, 1)
+        await self._turn_ctx(hooks, "What are the work timings?")
+        await self._deliver(agent, hooks, "The hiring team will share the timings.", 2)
+        await self._turn_ctx(hooks, REMARK)  # the one acknowledged remark
+        await self._deliver(agent, hooks, "Thanks for sharing that.", 3)
+        agent._m036_fixed_reply = None
+        return agent, session, hooks
+
+    async def test_hello_after_answers_gets_presence_and_the_floor_not_goodbye(self):
+        agent, _, hooks = await self._qna_after_remark()
+        ctx, stopped = await self._turn_ctx(hooks, "Hello Hmm")
+        self.assertFalse(stopped)
+        out = str(ctx.items).lower()
+        self.assertNotIn(s15.CLOSE_MARK, out)
+        self.assertNotIn(NOTHING_MORE, out)
+        self.assertEqual(agent._m036_fixed_reply, PRESENCE)
+        self.assertTrue(phone._phone_newest_instruction_text(ctx).endswith(PRESENCE))
+        self.assertEqual(self._state_of(agent), "candidate_qna")
+        self.assertNotEqual(agent._turn_policy, "closing")
+        self.assertIn("qna_presence_answered", self._invite_logs(hooks))
+        # Once: a second presence-only turn takes the ordinary routing.
+        agent._m036_fixed_reply = None
+        await self._deliver(agent, hooks, PRESENCE, 4)
+        ctx, _ = await self._turn_ctx(hooks, "Hello?")
+        self.assertIsNone(agent._m036_fixed_reply)
+        self.assertEqual(self._invite_logs(hooks).count("qna_presence_answered"), 1)
+
+    async def test_off_arms_keep_the_baseline_close(self):
+        for env in (s15.OFF, s15.MASTER_OFF, s15.CHILD_OFF):
+            with self.subTest(env=env):
+                agent, _, hooks = await self._qna_after_remark(env)
+                ctx, _ = await self._turn_ctx(hooks, "Hello Hmm")
+                self.assertIsNone(agent._m036_fixed_reply)
+                self.assertIn(NOTHING_MORE, str(ctx.items).lower())
+                await self._stop(hooks)
+
+    async def test_presence_before_any_answer_offers_the_questions_floor(self):
+        window, _, _ = s15._qna_window({"Hello Hmm": s15._qna_verdict("unclear", "Hello Hmm")})
+        agent, _, _, hooks = await self._start(s15.ON, qna_close_window=window)
+        await self._deliver(agent, hooks, s15.INVITE, 1)
+        ctx, _ = await self._turn_ctx(hooks, "Hello Hmm")
+        self.assertEqual(agent._m036_fixed_reply, PRESENCE_INVITE)
+        self.assertNotIn(s15.CLOSE_MARK, str(ctx.items).lower())
+
+    async def test_presence_with_a_question_is_answered_as_a_question(self):
+        window, _, _ = s15._qna_window({
+            "Hello, what are the timings?": s15._qna_verdict("question", "timings")})
+        agent, _, _, hooks = await self._start(s15.ON, qna_close_window=window)
+        await self._deliver(agent, hooks, s15.INVITE, 1)
+        ctx, _ = await self._turn_ctx(hooks, "Hello, what are the timings?")
+        self.assertIsNone(agent._m036_fixed_reply)
+        self.assertIn(s15.ANSWER_MARK, str(ctx.items).lower())
+
+
+class TestReinviteGraceStartsAtTheFailedInvite(TestTurnReinviteIsFixedCopy):
+    """The drifted-invite grace counts candidate speech since the FAILED
+    INVITE (its documented rule), not since the settle task first ran: a
+    speech end between the two was missed under load (Windows tick), so
+    `test_fresh_speech_inside_the_grace_hands_the_invite_to_the_turn` failed
+    3 of 12 runs and the re-invite could start straight after the candidate."""
+
+    async def test_a_speech_end_right_after_the_failed_invite_yields(self):
+        clock = {"now": 100.0}
+        speaking = {"value": False, "ended_mono": None}
+        with patch.object(closing_mod, "REINVITE_SETTLE_SEC", 0.05), \
+                patch.object(s15.agent_mod, "_monotonic", lambda: clock["now"]):
+            agent, session, _, hooks = await self._start(s15.ON, candidate_speaking=speaking)
+            await self._deliver(agent, hooks, "Great, thanks for sharing that.", 1)
+            # The candidate's speech ends AFTER the failed invite but before
+            # the settle task got to run (the clock moved on in between).
+            clock["now"] = 100.5
+            speaking["ended_mono"] = 100.5
+            clock["now"] = 101.0
+            await asyncio.sleep(0.2)
+        self.assertEqual(session.spoken, [])
+        self.assertIn("reinvite_yielded_to_candidate", self._invite_logs(hooks))
+
+
 class TestUnheardLogNeedsAnOpenInvite(TestTurnReinviteIsFixedCopy):
     """Review finding 6: an invite already resolved (the turn's 1 s callback
     wait timed out) is never re-opened by a late cut of the say re-invite."""

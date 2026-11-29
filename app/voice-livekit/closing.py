@@ -97,6 +97,11 @@ PHONE_QNA_REINVITE_TEXT = (
 #: attempt was cut before its question played). Their FIRST non-question
 #: reply then gets this fixed copy once, so they are actually asked.
 PHONE_QNA_ACK_INVITE_TEXT = "Thank you for sharing that. " + PHONE_QNA_REINVITE_TEXT
+#: Lane A final: a presence-only turn in Q&A ("Hello? Hmm") is the candidate
+#: checking the line, never "nothing more to ask": answer it and keep the
+#: floor open, once (after an answered question / before any).
+PHONE_QNA_PRESENCE_TEXT = "Yes, I'm here. Is there anything else you'd like to ask me?"
+PHONE_QNA_PRESENCE_INVITE_TEXT = "Yes, I'm here. " + PHONE_QNA_REINVITE_TEXT
 #: A repeated Q&A recovery deferral is never re-spoken byte-identically and
 #: never gets a screening re-ask prefix ("Sorry, one more time - ...").
 PHONE_QNA_REPEAT_DEFERRAL_TEXT = (
