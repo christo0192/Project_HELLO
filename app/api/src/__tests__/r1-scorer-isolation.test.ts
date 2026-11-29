@@ -43,7 +43,9 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
     // M029: the 65/45 verdict cut-offs named as exported constants; no behaviour change.
     'lib/scorecards/domain.ts': 'c76bf48f4a937e20face72cc626a61b448caddd0a0fd2bc3cf0a8717d82ffdef',
     // M036 fix lane E: carriedAnswerOwners() (pure; used only behind PHONE_SCORE_CARRIED_ANSWERS).
-    'lib/scorecards/evidence.ts': 'd7ea4d1fea2545c395de84d42dbb2227843e38759c445c4d4b223c721e7d3c5d',
+    // M036 S22: explicit carried-answer provenance (`:cv1:` source marker) read first; the
+    // row-shape inference is kept for unmarked rows only. Still only behind PHONE_SCORE_CARRIED_ANSWERS.
+    'lib/scorecards/evidence.ts': '4f5485d8f593307034eede667a271c1ade18f635aeae50a649cea986c6631ac2',
     'lib/scorecards/integrity.ts': '44909631044957e406bd657dbbdd03443c2276be3e0ea918a56d02b628a1a94b',
     // M036 S11: the scorer needs its paired date policy; the master moved to phone-bundle.ts.
     // M036 fix lane E: phoneCarriedAnswerCreditEnabled() and the new API child (default off).

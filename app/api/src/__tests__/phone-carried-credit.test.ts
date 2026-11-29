@@ -171,6 +171,96 @@ describe('carriedAnswerOwners (pure)', () => {
   });
 });
 
+describe('carriedAnswerOwners: explicit provenance (voice M036 S22)', () => {
+  // The S22 worker names the answers a boundary's carried turns continue in
+  // its source event id: `q:<key>:cv1:<own index>:<owner indexes>`.
+  const row = (key: string, index: number, disposition: string, turns = 2, source = `q:${key}`) =>
+    ({ question_key: key, question_index: index, source_event_id: source, turn_count: turns, disposition });
+  const owners = (rows: Array<Record<string, unknown>>) => carriedAnswerOwners(rows).map((r) => r.question_key);
+
+  it('a marked row credits exactly the owners it names, not the previous row', () => {
+    expect(owners([
+      row('q1', 0, 'asked_unanswered'),
+      row('q2', 1, 'asked_unanswered'),
+      row('q3', 2, 'asked_answered', 3, 'q:q3:cv1:2:0'),
+    ])).toEqual(['q1']);
+  });
+
+  it('a self-owned marker credits nothing (the shape inference is not applied to it)', () => {
+    expect(owners([
+      row('q1', 0, 'asked_unanswered'),
+      row('q2', 1, 'asked_answered', 3, 'q:q2:cv1:1:1'),
+    ])).toEqual([]);
+  });
+
+  it('unmarked rows (an S22-off worker) keep the inherited shape inference', () => {
+    expect(owners(LEDGER_00ACE925)).toEqual(['q7', 'q9']);
+    expect(owners([
+      row('q1', 0, 'asked_unanswered'),
+      row('q2', 1, 'asked_answered', 3),
+    ])).toEqual(['q1']);
+  });
+
+  it('mixed marked and unmarked rows: each row by its own rule', () => {
+    expect(owners([
+      row('q1', 0, 'asked_unanswered'),
+      row('q2', 1, 'asked_unanswered', 3, 'q:q2:cv1:1:1'),   // self-owned: q1 not credited
+      row('q3', 2, 'asked_answered', 3),                     // unmarked: q2 credited by shape
+      row('q4', 3, 'asked_unanswered'),
+      row('q5', 4, 'asked_answered', 4, 'q:q5:cv1:4:3.4'),   // q4 (and itself)
+    ])).toEqual(['q2', 'q4']);
+  });
+
+  it('two rows crediting one owner credit it once, in plan order', () => {
+    expect(owners([
+      row('q3', 2, 'asked_answered', 3, 'q:q3:cv1:2:0'),
+      row('q1', 0, 'asked_unanswered'),
+      row('q2', 1, 'asked_answered', 3, 'q:q2:cv1:1:0'),
+    ])).toEqual(['q1']);
+  });
+
+  it('only asked_unanswered owners below the row are credited', () => {
+    for (const disposition of ['asked_declined', 'not_delivered', 'skipped_bounded', 'asked_answered', null]) {
+      expect(owners([row('q1', 0, disposition as string), row('q2', 1, 'asked_answered', 3, 'q:q2:cv1:1:0')]))
+        .toEqual([]);
+    }
+    // An owner index that is not lower than the row's own is never credited.
+    expect(owners([
+      row('q2', 1, 'asked_answered', 3, 'q:q2:cv1:1:2'),
+      row('q3', 2, 'asked_unanswered'),
+    ])).toEqual([]);
+    // An owner that names no primary row credits nothing.
+    expect(owners([row('q2', 1, 'asked_answered', 3, 'q:q2:cv1:1:0')])).toEqual([]);
+  });
+
+  it('a malformed or foreign marker fails closed: no credit and no shape inference', () => {
+    for (const source of ['q:q2:cv1:7:0', 'q:qX:cv1:1:0', 'q:q2:cv1:1:', 'q:q2:cv1:1:a', 'q:q2:cv1:1:0.0.0.0.0',
+      'x:q2:cv1:1:0']) {
+      expect(owners([row('q1', 0, 'asked_unanswered'), row('q2', 1, 'asked_answered', 3, source)]), source)
+        .toEqual([]);
+    }
+  });
+
+  it('reads the production shape: the scorer selects no question_key', () => {
+    const bare = (index: number, disposition: string, turns: number, source: string) =>
+      ({ question_index: index, source_event_id: source, turn_count: turns, disposition });
+    const rows = [bare(0, 'asked_unanswered', 2, 'q:q1'), bare(1, 'asked_unanswered', 2, 'q:q2'),
+      bare(2, 'asked_answered', 3, 'q:q3:cv1:2:0')];
+    expect(carriedAnswerOwners(rows).map((r) => r.question_index)).toEqual([0]);
+    expect(carriedAnswerOwners([bare(0, 'asked_unanswered', 2, 'q:q1'),
+      bare(1, 'asked_answered', 3, 'q:q2:cv1:9:0')])).toEqual([]);
+  });
+
+  it('coverage rows of a marked boundary stay skipped', () => {
+    expect(owners([
+      row('q1', 0, 'asked_unanswered'),
+      row('q2', 1, 'asked_answered', 3, 'q:q2:cv1:1:0'),
+      { question_key: 'q3', question_index: 2, source_event_id: 'q:q2:cv1:1:0:coverage:ab', turn_count: 3,
+        disposition: 'volunteered_with_evidence' },
+    ])).toEqual(['q1']);
+  });
+});
+
 describe('PHONE_SCORE_CARRIED_ANSWERS reader', () => {
   it('needs the master and the child (trimmed, case-insensitive on), phone, first score only', () => {
     const on = (env: Record<string, string>, input: { channel: 'phone' | 'browser'; isRescore?: boolean } =
@@ -242,6 +332,31 @@ describe('phone first score: the evidence count with a carried continuation (00a
     expect(insertPayloads()[0]).toMatchObject({ evidence_grade: 'insufficient', evidence_reason: 'partial_thin',
       evidence_answered: 2, evidence_planned: 4 });
   });
+
+  it('flag ON, S22 worker: a self-owned carried turn credits no earlier row (3 of 4, not the shape guess 4)',
+    async () => {
+      for (const [k, v] of Object.entries(FLAGS_ON)) vi.stubEnv(k, v);
+      setDefault('phone_session_plans', ok({ question_count: 4 }));
+      // Production read shape: no question_key column.
+      setDefault('phone_session_progress', ok([
+        { question_index: 0, source_event_id: 'q:q1', turn_count: 2, disposition: 'asked_answered' },
+        { question_index: 1, source_event_id: 'q:q2', turn_count: 2, disposition: 'asked_unanswered' },
+        { question_index: 2, source_event_id: 'q:q3:cv1:2:2', turn_count: 3, disposition: 'asked_answered' },
+        { question_index: 3, source_event_id: 'q:q4', turn_count: 2, disposition: 'asked_answered' },
+      ]));
+      await runAssessment(SESSION_ID, { source: 'phone' });
+      expect(insertPayloads()[0]).toMatchObject({ evidence_answered: 3, evidence_planned: 4 });
+      // The same rows marked as continuing q2 credit q2.
+      calls = [];
+      setDefault('phone_session_progress', ok([
+        { question_index: 0, source_event_id: 'q:q1', turn_count: 2, disposition: 'asked_answered' },
+        { question_index: 1, source_event_id: 'q:q2', turn_count: 2, disposition: 'asked_unanswered' },
+        { question_index: 2, source_event_id: 'q:q3:cv1:2:1', turn_count: 3, disposition: 'asked_answered' },
+        { question_index: 3, source_event_id: 'q:q4', turn_count: 2, disposition: 'asked_answered' },
+      ]));
+      await runAssessment(SESSION_ID, { source: 'phone' });
+      expect(insertPayloads()[0]).toMatchObject({ evidence_answered: 4, evidence_planned: 4 });
+    });
 
   it('flag ON: a NULL (pre-0086) disposition keeps the count unmeasured', async () => {
     for (const [k, v] of Object.entries(FLAGS_ON)) vi.stubEnv(k, v);
