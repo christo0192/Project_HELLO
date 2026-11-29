@@ -16881,6 +16881,9 @@ PHONE_ESSENTIAL_NOTICE_ASK = "Could you say your notice period once more?"
 #: Lane D: the lead when the reply corrected the PREVIOUS answer (the bot
 #: heard it; "didn't catch that" would be false). Ordinary copy, not Legal.
 PHONE_ESSENTIAL_CORRECTION_LEAD = "Thanks for correcting that."
+#: Lane D final review: after a correction the candidate has not given a
+#: notice period yet, so the ask is plain (never "once more").
+PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK = "Could you tell me your notice period?"
 
 _ESSENTIAL_NOTICE_PERIOD_RE = re.compile(r"\bnotice\s*[-–]?\s*period\b", re.IGNORECASE)
 #: Any of these words means the reply may be an essential answer, a partial,
@@ -16980,51 +16983,132 @@ increment inhand take home percent percentage compensation stipend income earnin
 drawn drawing expected expectation current band offer
 """.split()),
 }
-#: Units that make a digit about the earlier answer, not the essential one.
+#: Units that make a number about the earlier answer, not the essential one.
 _ESSENTIAL_CORRECTION_UNITS = frozenset(("year", "years", "yr", "yrs", "experience"))
+#: Units a number must sit right before to count as an experience value.
+_ESSENTIAL_CORRECTION_VALUE_UNITS = frozenset(("year", "years", "yr", "yrs"))
+#: Words a correction is built from (the marker, fillers, function words):
+#: never content, never a tie, never answer evidence.
+_ESSENTIAL_CORRECTION_FILLER = frozenset("""
+sorry correction correct correcting corrected meant misspoke let me made mistake i i'm im am
+it it's its was is were be been being that this the a an of in on at for and or so oh uh um umm
+hmm actually no not wait okay ok just than to my have has had with also really basically
+""".split())
+#: Back-references a correction may use ("I said earlier"); allowed only once
+#: the reply is already tied to the earlier answer.
+_ESSENTIAL_CORRECTION_BACKREF = frozenset(("earlier", "said", "mentioned", "told"))
+#: A "mistake" about the call itself, not about an answer: abstain.
+_ESSENTIAL_CORRECTION_REFUSAL = frozenset("""
+continue interested withdraw stop quit cancel end want apply applying applied application
+""".split())
+#: English number words (a value; digits are values too).
+_ESSENTIAL_CORRECTION_NUMBER_WORDS = frozenset("""
+one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen
+sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety
+hundred half
+""".split())
 
 
-def phone_essential_self_correction(objective_text: Any, candidate_text: Any) -> str | None:
+def _essential_correction_tokens(text: Any) -> list[str]:
+    folded = str(text or "").casefold().replace("’", "'")
+    return [tok.strip("'") for tok in re.findall(r"[a-z0-9']+", folded) if tok.strip("'")]
+
+
+def _essential_correction_is_value(token: str) -> bool:
+    return token.isdigit() or token in _ESSENTIAL_CORRECTION_NUMBER_WORDS
+
+
+def phone_essential_self_correction(
+    objective_text: Any, candidate_text: Any, *, previous_answer: Any = None,
+) -> str | None:
     """Lane D: the essential kind when the reply CORRECTS AN EARLIER ANSWER.
 
     The simulator's `real_correction` (provider mode, both arms): asked the
     notice period, the candidate said "Sorry, correction: five years, not
     six." about the previous question; it was committed as the notice answer
-    and the real notice answer landed in Q&A. Every condition must hold: a
-    supported essential objective; an explicit correction marker; no word of
-    the essential topic (a correction of the notice or pay answer itself is
-    an answer); a digit only next to an experience unit; no question, repeat
-    / presence control, clarification or decline. Ambiguity abstains.
+    and the real notice answer landed in Q&A.
+
+    Every condition must hold, else ``None`` (the pre-lane path runs):
+    a supported essential objective; an explicit correction marker; no word
+    of the essential topic and no refusal word; no question, repeat /
+    presence control, clarification, decline, answer evidence or slot; and
+    the reply is TIED to an earlier answer (final review finding 1), by a
+    number right before an experience unit ("five years") or by a content
+    word it shares with ``previous_answer`` (the agent's previous exchange
+    text) that is not itself a possible essential answer word. A bare marker
+    ("Sorry, correction:") has no tie, so it never fires (finding 2). Every
+    other word must not be a possible essential answer word
+    (`_ESSENTIAL_ABSTAIN_WORDS`), and a number not tied to an experience
+    unit is allowed only as the contrast ("not six") or when the reply is
+    tied by a shared content word. Ambiguity abstains.
     """
     kind = phone_essential_objective_kind(objective_text)
     if kind is None or not isinstance(candidate_text, str):
         return None
     clean = " ".join(candidate_text.strip().split())
-    if not clean or "?" in clean or phone_repeat_presence_kind(clean) is not None:
+    if not clean or "?" in clean or "%" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
         return None
     if not _ESSENTIAL_SELF_CORRECTION_RE.search(clean):
         return None
-    tokens = [tok.strip("'") for tok in re.findall(r"[a-z']+", clean.casefold().replace("\u2019", "'"))]
-    if any(tok in _ESSENTIAL_TOPIC_WORDS[kind] for tok in tokens):
+    tokens = _essential_correction_tokens(clean)
+    if any(tok in _ESSENTIAL_TOPIC_WORDS[kind] or tok in _ESSENTIAL_CORRECTION_REFUSAL
+           for tok in tokens):
         return None
-    if any(ch.isdigit() for ch in clean) and not any(tok in _ESSENTIAL_CORRECTION_UNITS for tok in tokens):
-        return None
+    previous = set(_essential_correction_tokens(previous_answer)) if isinstance(previous_answer, str) else set()
+
+    def _answer_word(tok: str) -> bool:
+        return tok in _ESSENTIAL_ABSTAIN_WORDS or (
+            tok.endswith("'s") and tok[:-2] in _ESSENTIAL_ABSTAIN_WORDS)
+
+    anchored: set[int] = set()
+    for index, tok in enumerate(tokens):
+        if (_essential_correction_is_value(tok) and index + 1 < len(tokens)
+                and tokens[index + 1] in _ESSENTIAL_CORRECTION_VALUE_UNITS):
+            anchored.add(index)
+    shared_content = {
+        tok for tok in tokens
+        if tok in previous and tok not in _ESSENTIAL_CORRECTION_FILLER
+        and not _essential_correction_is_value(tok) and len(tok) >= 3
+        and tok.isalpha() and not _answer_word(tok)
+        and tok not in _ESSENTIAL_CORRECTION_UNITS and tok not in _ESSENTIAL_CORRECTION_BACKREF
+    }
+    if not anchored and not shared_content:
+        return None  # no tie to an earlier answer (a bare marker lands here)
+    for index, tok in enumerate(tokens):
+        if tok in _ESSENTIAL_CORRECTION_FILLER:
+            continue
+        if _essential_correction_is_value(tok):
+            if index in anchored or shared_content or tok in previous:
+                continue
+            if index > 0 and tokens[index - 1] in ("not", "than"):
+                continue
+            return None  # a bare number could be the essential answer itself
+        if tok in _ESSENTIAL_CORRECTION_UNITS or tok in _ESSENTIAL_CORRECTION_BACKREF:
+            continue
+        if _answer_word(tok):
+            return None
     dims = phone_turn_dimensions(
         objective_text, "compensation" if kind == "compensation" else None, clean,
     )
     if (dims["candidate_question"] or dims["directed_question"]
-            or dims["clarification"] or dims["decline"]):
+            or dims["clarification"] or dims["decline"]
+            or dims["answer_evidence"] or dims["slots"]):
         return None
     return kind
 
 
-def phone_essential_repair_kind(objective_text: Any, candidate_text: Any) -> str | None:
+def phone_essential_repair_kind(
+    objective_text: Any, candidate_text: Any, *, previous_answer: Any = None,
+) -> str | None:
     """The essential kind when the reply is NARROWLY unrelated, else ``None``.
 
     Lane D: a reply that explicitly corrects an EARLIER answer
-    (`phone_essential_self_correction`) is also a repair of the essential
-    ask; it is checked first because its digits / number words would
-    otherwise make the narrow predicate below abstain.
+    (`phone_essential_self_correction`, tied to ``previous_answer`` or to an
+    experience value) is also a repair of the essential ask; it is checked
+    first because its digits / number words would otherwise make the narrow
+    predicate below abstain. ``previous_answer`` is read by that branch only.
 
     Every condition must hold: a supported essential objective; not a repeat /
     presence control (S06 owns those); the inherited dimensions say answered
@@ -17035,7 +17119,9 @@ def phone_essential_repair_kind(objective_text: Any, candidate_text: Any) -> str
     a hold request or a line problem. Ambiguity abstains. Never reads the
     environment and never normalises or guesses a number.
     """
-    correction = phone_essential_self_correction(objective_text, candidate_text)
+    correction = phone_essential_self_correction(
+        objective_text, candidate_text, previous_answer=previous_answer,
+    )
     if correction is not None:
         return correction
     kind = phone_essential_objective_kind(objective_text)
@@ -17085,9 +17171,10 @@ def phone_essential_repair_line(kind: str, spoken_question: Any, *, correction: 
     the correction instead of claiming the bot did not catch it.
     """
     lead = PHONE_ESSENTIAL_CORRECTION_LEAD if correction else PHONE_ESSENTIAL_REPAIR_LEAD
+    ask = PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK if correction else PHONE_ESSENTIAL_NOTICE_ASK
     question = " ".join(str(spoken_question or "").split())
     if kind == "notice" and _ESSENTIAL_NOTICE_PERIOD_RE.search(question):
-        targeted = lead + " " + PHONE_ESSENTIAL_NOTICE_ASK
+        targeted = lead + " " + ask
         if phone_generated_objective_covered(targeted, question):
             return targeted
     return (lead + " " + question).strip()

@@ -7593,6 +7593,9 @@ async def _run_native_phone_screening(
     # exchanges that already spent their repeat allowance (idempotent).
     repeat_presence_repair = phone.phone_repeat_presence_repair_enabled()
     clarification_decision: list[Any] = [None]
+    # Lane D (S07): the exchange / key / text of a held correction of an
+    # earlier answer, so a pre-audio fragment of it stays the same turn.
+    essential_correction_hold: dict[str, Any] = {"exchange_id": None, "key": None, "text": ""}
     clarification_consumed: list[Any] = []
     repeat_counted_exchanges: set[int] = set()
     # M036 S07: narrow essential-answer repair (dark; requires S06). Read once
@@ -9802,11 +9805,36 @@ async def _run_native_phone_screening(
         essential two per call), reserved once per logical exchange.
         """
         probe_clock["episode_mono"].setdefault(question.key, _monotonic())
-        kind = phone.phone_essential_repair_kind(question.text, text)
-        if kind is None or _repeat_presence_protected() is not None:
-            return False
         exchange_id = exchange_state["id"]
         prior = clarification_decision[0]
+        # Lane D: the previous exchange's candidate text, the only earlier
+        # answer a correction can be tied to (None before the first answer).
+        origin = advance_reply.get("exchange")
+        previous_answer = (
+            origin.get("candidate")
+            if isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+            and cursor > origin["expected_index"] else None
+        )
+        held_correction = bool(
+            exchange_state["revision"] > 1
+            and essential_correction_hold["exchange_id"] == exchange_id
+            and essential_correction_hold["key"] == question.key
+        )
+        if held_correction:
+            # Lane D final review finding 2: a pre-audio fragment of a held
+            # correction ("...five years," | "not six.") is judged together
+            # with the held text; it stays the correction only while the
+            # whole still is one (else the inherited continuation path runs).
+            kind = phone.phone_essential_self_correction(
+                question.text, essential_correction_hold["text"] + " " + text,
+                previous_answer=previous_answer,
+            )
+        else:
+            kind = phone.phone_essential_repair_kind(
+                question.text, text, previous_answer=previous_answer,
+            )
+        if kind is None or _repeat_presence_protected() is not None:
+            return False
         if exchange_state["revision"] > 1:
             if not (
                 isinstance(prior, phone.PhoneClarificationDecision)
@@ -9819,7 +9847,16 @@ async def _run_native_phone_screening(
             # pre-audio is the same logical turn: keep that line, no second
             # count, no second ask, no commit (StopResponse).
             _uncount_continuation_fragment()
-            _author_essential_repair(None, question, kind)
+            if held_correction:
+                # Lane D: the kept line is the correction line (never "didn't
+                # quite catch that"); with S01 the fragment rides the next
+                # boundary right after the held correction text.
+                essential_correction_hold["text"] = (
+                    essential_correction_hold["text"] + " " + text
+                ).strip()[:8000]
+                if interrupted_credit_guard and previous_answer is not None:
+                    _m036_carry_continuation(origin, text)
+            _author_essential_repair(None, question, kind, correction=held_correction)
             _log.info(
                 "unknown_event", error_type="phone_essential_repair",
                 error_category="essential_fragment_kept",
@@ -9888,13 +9925,16 @@ async def _run_native_phone_screening(
             return False
         spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
         answer_reask_counts[question.key] = seen + 1
-        correction = phone.phone_essential_self_correction(question.text, text) is not None
+        correction = phone.phone_essential_self_correction(
+            question.text, text, previous_answer=previous_answer,
+        ) is not None
+        if correction:
+            essential_correction_hold.update(exchange_id=exchange_id, key=question.key, text=text)
         if correction and interrupted_credit_guard:
             # Lane D: the correction belongs to the previous, already durable
             # answer, which is never rewritten. With S01's evidence channel on
             # it rides this question's boundary as one carried turn (never its
-            # answer), so the scored record keeps it.
-            origin = advance_reply.get("exchange")
+            # answer); the per-item transcript keeps it in spoken order.
             if (
                 isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
                 and cursor > origin["expected_index"]

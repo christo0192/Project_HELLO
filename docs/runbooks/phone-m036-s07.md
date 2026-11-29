@@ -70,6 +70,45 @@ November 10th?", 88 of the 115 production plans), the start-date part is not
 re-asked after a repair. This is intended: the owner treats the joining date
 as unknown, and dated facts belong to S09.
 
+### A correction of the previous answer (lane D, 2026-11-29)
+
+Asked the notice period (or pay), a candidate sometimes corrects the PREVIOUS
+answer instead: "Sorry, correction: five years, not six." Before lane D that
+was saved as the notice answer and the real notice answer landed later.
+`phone_essential_self_correction` treats such a reply as the one essential
+repair, with its own lead:
+
+| Objective | Line |
+|---|---|
+| names "notice period" | Thanks for correcting that. Could you tell me your notice period? |
+| any other essential ask | Thanks for correcting that. + the owed question, verbatim |
+
+It fires only when every condition holds (else the inherited path runs,
+exactly as before lane D):
+- an explicit correction marker ("correction", "I meant", "I misspoke",
+  "let me correct", "I made a mistake");
+- the reply is TIED to an earlier answer: a number right before an
+  experience unit ("five years", "12 years"), or a content word shared with
+  the previous exchange's candidate text that could not itself be a notice
+  or pay answer ("team", "operations"). A bare marker ("Sorry, correction:")
+  is never tied, so it never fires on its own;
+- no word of the essential topic (notice, days, join, CTC, lakhs, ...), no
+  refusal word (continue, withdraw, apply, ...), no other word that could be
+  a notice or pay answer or stance ("ASAP", "free", "negotiable", "fresher",
+  "working", "now", "market", ...), no number that is not tied (a bare
+  "twelve" could be the pay itself; "not six" as the contrast is allowed),
+  no question, clarification, decline, answer evidence or slot.
+
+A pre-audio fragment that continues a held correction ("...five years," |
+"not six years, I counted wrong.") is the same turn while the joined text is
+still a correction: the thank-you line is kept, no second repair is spent,
+nothing commits. If the joined text brings the notice answer, the inherited
+continuation path owns it. The earlier answer's saved record is never
+rewritten; the correction stays in the per-item transcript in spoken order
+(the scorer reads that), and with S01 on it also rides the next boundary
+payload as a carried turn (payload only: with per-item rows present the
+boundary RPC stores no turns).
+
 ## Time admission (shared with S13)
 
 A NEW repair is refused (baseline path, logged) when any of these holds, via
