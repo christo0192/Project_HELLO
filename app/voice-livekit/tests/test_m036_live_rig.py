@@ -626,6 +626,18 @@ class SecurityTests(unittest.TestCase):
         with self.assertRaises(ProfileMismatch):
             check_effective("new", {"stt": "saaras:v4", "tts": "bulbul:v4-flash", "voice": "simran"})
 
+    def test_new_arm_must_run_at_the_configured_v4_pace(self):
+        # Lane D final review finding 6: a rig run must prove the pace it ran at.
+        from tools.m036_live_providers import ProfileMismatch, check_effective
+        new = {"stt": "saaras:v4", "tts": "bulbul:v4-flash", "voice": "simran_en_conversation"}
+        self.assertTrue(check_effective("new", {**new, "tts_pace": 1.2}, expected_tts_pace=1.2))
+        for wrong in (1.0, None, "1.2"):
+            with self.subTest(observed=wrong), self.assertRaises(ProfileMismatch) as caught:
+                check_effective("new", {**new, "tts_pace": wrong}, expected_tts_pace=1.2)
+            self.assertIn("tts_pace", str(caught.exception))
+        # No expectation given (today arm, shim path): pace is recorded, not checked.
+        self.assertTrue(check_effective("new", {**new, "tts_pace": 1.0}))
+
     def test_rig_ledger_accepts_only_production_worker_events(self):
         # Ported to the bundle's S12 ledger (tools.m036_simulator_api): the
         # allowlist IS production's PHONE_WORKER_EVENTS, so a live call's

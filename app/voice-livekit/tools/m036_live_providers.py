@@ -162,10 +162,20 @@ def arm_environment(values, arm, profile, overrides=None):
     return env, ignored
 
 
-def check_effective(arm, observed):
-    """Refuse to record a run whose constructed providers are not the arm's."""
+def check_effective(arm, observed, *, expected_tts_pace=None):
+    """Refuse to record a run whose constructed providers are not the arm's.
+
+    ``expected_tts_pace`` (the new arm on the production S10 seam): the pace
+    the profile configures (PHONE_BULBUL_V4_PACE); the constructed TTS must
+    carry exactly that number, so a run proves the pace it ran at.
+    """
     expected = ARM_EXPECTED[arm]
     wrong = sorted(key for key in expected if observed.get(key) != expected[key])
+    if expected_tts_pace is not None:
+        pace = observed.get("tts_pace")
+        if (isinstance(pace, bool) or not isinstance(pace, (int, float))
+                or abs(float(pace) - float(expected_tts_pace)) > 1e-9):
+            wrong.append("tts_pace")
     if wrong:
         raise ProfileMismatch("constructed providers differ from arm %s: %s" % (arm, ", ".join(wrong)))
     return True
@@ -596,7 +606,8 @@ class RealProviders:
                 return self.fakes.stt(**kwargs)
 
             def base_tts(**kwargs):
-                recorded.update(tts=kwargs.get("model"), voice=kwargs.get("speaker"))
+                recorded.update(tts=kwargs.get("model"), voice=kwargs.get("speaker"),
+                                tts_pace=kwargs.get("pace"))
                 return self.fakes.tts(**kwargs)
             patches.append(patch.object(agent, "_build_phone_interviewer_llm", self.fakes.llm))
         else:
@@ -697,7 +708,13 @@ class RealProviders:
         observed = observed_providers(session, recorded if self.fakes is not None else None)
         observed.update(shim_stt=shim_stt, shim_tts=shim_tts)
         self.public["providers"] = {k: v for k, v in observed.items() if k != "api_key"}
-        check_effective(self.arm, observed)
+        expected_pace = None
+        if self.arm == "new" and not shim_tts:
+            import phone_tts  # the S10 seam: the pace the arm's profile configures
+            configured = phone_tts.v4_pace_setting()
+            self.public["configured_v4_pace"] = configured if math.isfinite(configured) else None
+            expected_pace = configured if math.isfinite(configured) else None
+        check_effective(self.arm, observed, expected_tts_pace=expected_pace)
         return session
 
     async def verify(self, segments, fixed):
