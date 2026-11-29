@@ -332,7 +332,7 @@ jobs:
         if: steps.scope.outputs.voice_tests != 'skip'
         run: |
           cd app/voice-livekit
-          M036_LIVE_RIG_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_live_rig_sdk -v > /tmp/live-rig-sdk.log 2>&1 || { cat /tmp/live-rig-sdk.log; exit 1; }
+          M036_LIVE_RIG_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_live_rig_sdk tests.test_m036_g_rig_playout_sdk -v > /tmp/live-rig-sdk.log 2>&1 || { cat /tmp/live-rig-sdk.log; exit 1; }
           cat /tmp/live-rig-sdk.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/live-rig-sdk.log; then echo "::error::live audio rig SDK tests skipped"; exit 1; fi
 

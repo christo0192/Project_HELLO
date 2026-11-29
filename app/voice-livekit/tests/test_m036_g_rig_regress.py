@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import os
 import struct
+import time
 import types
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -41,7 +42,7 @@ S01_ON = {"PHONE_M036_BUNDLE": "on", "PHONE_INTERRUPTED_CREDIT_GUARD": "on"}
 S01_OFF = {"PHONE_M036_BUNDLE": "on", "PHONE_INTERRUPTED_CREDIT_GUARD": "off"}
 
 
-# ── held-bank floor ─────────────────────────────────────────────────────────
+# â”€â”€ held-bank floor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _Loop:
     """call_later stand-in: timers run only when the test fires them."""
@@ -63,9 +64,10 @@ class _Loop:
 
 
 class TestHeldBankFloor(unittest.TestCase):
-    def make(self, *, active=True, max_delay=2.0, base=0.3):
+    def make(self, *, active=True, max_delay=2.0, base=0.3, bot=True):
         self.applied = []
         self.speaking = {"value": False}
+        self.bot = {"value": bot}
         self.loop = _Loop()
         self.log = []
         floor = endpointing_phase.HeldBankFloor(
@@ -74,10 +76,50 @@ class TestHeldBankFloor(unittest.TestCase):
             max_delay=lambda: max_delay,
             active=lambda: active,
             speaking=lambda: self.speaking["value"],
+            bot_speaking=lambda: self.bot["value"],
             call_later=self.loop.call_later,
             log=lambda *a, **k: self.log.append(k.get("error_category")),
         )
         return floor
+
+    def test_a_final_with_no_live_bot_speech_never_raises(self):
+        # Review finding 8: a mid-monologue final, or a final followed by a
+        # cough that gives none, is not a bank. The SDK banks only while the
+        # bot has a live speech; anything else keeps the ordinary minimum.
+        floor = self.make(bot=False)
+        self.speaking["value"] = True
+        floor.on_final()
+        self.loop.fire()
+        self.assertFalse(floor.raised)
+        self.assertEqual(self.applied, [])
+        self.assertIsNone(floor.on_turn())
+
+    def test_a_bank_earlier_in_the_turn_still_raises_after_the_bot_stops(self):
+        # "Yes, okay." over the line (a bank), then more speech after the
+        # line ended: the turn still carries the bank, so the floor holds.
+        floor = self.make()
+        floor.on_final()
+        self.bot["value"] = False
+        self.speaking["value"] = True
+        floor.on_final()
+        self.loop.fire()
+        self.assertTrue(floor.raised)
+
+    def test_on_turn_returns_the_newest_onset_only_for_a_held_turn(self):
+        floor = self.make()
+        floor.note_speech_start(T0 + 1000)   # the bank's speech
+        floor.on_final()
+        self.loop.fire()
+        floor.note_speech_start(T0 + 9000)   # the answer after the re-ask
+        self.assertEqual(floor.on_turn(), T0 + 9000)
+        # The next turn carried no bank: no onset is reported.
+        floor.note_speech_start(T0 + 15000)
+        self.assertIsNone(floor.on_turn())
+        for bad in (True, None, "x", -5):
+            floor.note_speech_start(bad)
+        floor.on_final()
+        self.loop.fire()
+        self.assertEqual(floor.on_turn(), T0 + 15000)
 
     def test_constant_backchannels_bank_raises_then_its_final_drops_it(self):
         # "Yes, okay." over the role question: the SDK banks it (no commit).
@@ -149,7 +191,8 @@ class TestHeldBankFloor(unittest.TestCase):
         floor = endpointing_phase.HeldBankFloor(
             apply_min=lambda value: (_ for _ in ()).throw(RuntimeError("closed")),
             base_min=lambda: 0.3, max_delay=lambda: 2.0, active=lambda: True,
-            speaking=lambda: False, call_later=_Loop().call_later,
+            speaking=lambda: False, bot_speaking=lambda: True,
+            call_later=_Loop().call_later,
         )
         floor.on_final()
         floor._check(floor._final_seq, floor._turn_seq)
@@ -161,6 +204,8 @@ class _FakeSession:
     def __init__(self):
         self.mins = []
         self.handlers = {}
+        self.current_speech = None  # the bot's live speech, if any
+        self.agent_state = "listening"
 
     def update_options(self, *, endpointing_opts):
         self.mins.append(endpointing_opts["min_delay"])
@@ -174,6 +219,11 @@ class _FakeSession:
     def emit_final(self, text):
         for fn in list(self.handlers.get("user_input_transcribed", [])):
             fn(types.SimpleNamespace(is_final=True, transcript=text))
+
+    def emit_speaking(self, created_at):
+        for fn in list(self.handlers.get("user_state_changed", [])):
+            fn(types.SimpleNamespace(new_state="speaking", old_state="listening",
+                                     created_at=created_at))
 
 
 class TestFloorInstall(unittest.IsolatedAsyncioTestCase):
@@ -213,14 +263,37 @@ class TestFloorInstall(unittest.IsolatedAsyncioTestCase):
         agent._endpointing_phase.note_spoken_question(
             phase="screening", objective="Tell me about your role.")
         self.assertEqual((direct, session.mins), ([], [0.8]))
+        session.current_speech = object()  # the role question is playing
+        now = round(time.time(), 3)
+        session.emit_speaking(now - 8.0)
         session.emit_final("Yes, okay.")  # banked: no commit follows
+        session.current_speech = None
         await asyncio.sleep(endpointing_phase.HELD_CHECK_SEC + 0.2)
         self.assertEqual(session.mins, [0.8, 1.5])
+        session.emit_speaking(now)  # the answer starts (the event's created_at)
         session.emit_final("I managed operations for five years.")
         self.assertEqual(session.mins, [0.8, 1.5, 0.8])
+        self.assertEqual(floor.on_turn(), int(round(now * 1000)))
         floor.close()
         self.assertEqual(session.handlers["user_input_transcribed"], [])
+        self.assertEqual(session.handlers["user_state_changed"], [])
         self.assertIsNone(agent._endpointing_phase._floor)
+
+    async def test_a_final_with_the_bot_silent_is_not_a_bank(self):
+        session = _FakeSession()
+        agent = types.SimpleNamespace(_endpointing_phase=self.phase([]))
+        env = patch.dict(os.environ, {"PHONE_TURN_DETECTION": "local",
+                                      "PHONE_STATIC_ENDPOINTING_MAX_DELAY_SEC": "2.0"})
+        env.start()
+        self.addCleanup(env.stop)
+        floor = agent_mod._m036_install_bank_floor(
+            session=session, agent=agent, enabled=True,
+            speaking=lambda: True, active=lambda: True)
+        session.emit_final("I scheduled shifts.")  # mid-monologue, bot silent
+        await asyncio.sleep(endpointing_phase.HELD_CHECK_SEC + 0.2)
+        self.assertFalse(floor.raised)
+        self.assertEqual(session.mins, [])
+        floor.close()
 
     def test_reader_is_off_without_master_or_child(self):
         for env in ({}, {"PHONE_INTERRUPTED_CREDIT_GUARD": "on"}, S01_OFF):
@@ -229,7 +302,7 @@ class TestFloorInstall(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(phone.phone_interrupted_credit_guard_enabled())
 
 
-# ── overlap ask bound ───────────────────────────────────────────────────────
+# â”€â”€ overlap ask bound â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _LagRig(overlap._Rig):
     """pause_then_resume's shape: each committed turn started before the line
@@ -266,26 +339,109 @@ class _LagRig(overlap._Rig):
         await asyncio.sleep(0.8)
 
 
-class TestOverlapAskBoundedUnderS01(_LagRig):
+class TestPreQuestionWordsAreNeverCredited(_LagRig):
+    """Review finding 2: the former per-key bound let words spoken BEFORE the
+    question be credited to it after one capped ask. Without it, speech that
+    really began before every ask stays with the answer it continues: the
+    question is asked again, never marked answered by those words."""
+
     ENV = S01_ON
 
-    async def test_a_lagged_answer_is_credited_after_one_capped_ask(self):
-        await self.lagged_rounds(6)
+    async def test_speech_that_began_before_every_ask_never_answers_it(self):
+        await self.lagged_rounds(4)
         overlap_cats = self.categories("phone_turn_overlap")
-        self.assertLessEqual(overlap_cats.count("overlap_ask_capped"), 1)
-        self.assertIn("overlap_ask_bounded", overlap_cats)
-        self.assertEqual(self.client.committed_keys[:2], ["intro", "role"])
+        self.assertNotIn("overlap_ask_bounded", overlap_cats)
+        self.assertIn("overlap_ask_capped", overlap_cats)
+        self.assertEqual(self.client.committed_keys, ["intro"])
 
 
-class TestOverlapAskUnchangedWithoutS01(_LagRig):
+class TestPreQuestionWordsWithoutS01(_LagRig):
     ENV = S01_OFF
 
     async def test_without_s01_the_inherited_router_is_unchanged(self):
         await self.lagged_rounds(4)
         self.assertNotIn("overlap_ask_bounded", self.categories("phone_turn_overlap"))
+        self.assertNotIn(
+            "overlap_bank_floor_newest_speech",
+            self.categories("phone_interrupted_recovery"))
+        self.assertEqual(self.client.committed_keys, ["intro"])
 
 
-# ── v4 backchannel spelling ─────────────────────────────────────────────────
+# â”€â”€ a floor-held turn is decided by its newest speech â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+class _FloorRig(_LagRig):
+    """drop_reconnect (lane G tree r3, 45.57 s): "30 days." was banked under
+    the cut notice line; the bot asked notice again; the candidate said "30
+    days." after it. The floor made one commit of both ("30 days. 30 days."),
+    which kept the BANK's speech start, before the latest line, so it read as
+    an overlap and notice was asked twice more. The floor now reports the
+    newest speech onset of a held turn."""
+
+    ONSET = None  # the floor's report for the next turn (wall ms) or None
+
+    async def asyncSetUp(self):
+        self.floor_reports = []
+
+        def on_turn():
+            value = self.ONSET if self.floor_reports else None
+            self.floor_reports.append(value)
+            return value
+
+        fake = types.SimpleNamespace(on_turn=on_turn, close=lambda: None)
+        installer = patch.object(agent_mod, "_m036_install_bank_floor", return_value=fake)
+        installer.start()
+        self.addCleanup(installer.stop)
+        await super().asyncSetUp()
+
+    async def merged_answer(self):
+        await self.answer_first_question()   # the floor reports None here
+        h = self.hooks
+        h["speech_sequence"][0] = self.agent._advance_reply["seq"]
+        self.deliver_line(T0 + 6000)          # the re-ask plays in full
+        await self.turn("Thirty days. Thirty days.", T0 + 6000 - 900)
+        await asyncio.sleep(0.8)
+
+
+class TestFloorHeldTurnAfterTheLine(_FloorRig):
+    ENV = S01_ON
+    ONSET = T0 + 6000 + 2500  # the newest words began after the re-ask
+
+    async def test_the_merged_answer_is_credited_not_reasked(self):
+        await self.merged_answer()
+        self.assertIn(
+            "overlap_bank_floor_newest_speech",
+            self.categories("phone_interrupted_recovery"))
+        self.assertNotIn("overlap_reask", self.categories("phone_turn_overlap"))
+        self.assertNotIn("overlap_ask_capped", self.categories("phone_turn_overlap"))
+        self.assertEqual(self.client.committed_keys[:2], ["intro", "role"])
+
+
+class TestFloorHeldTurnInsideTheMargin(_FloorRig):
+    ENV = S01_ON
+    ONSET = T0 + 6000 + getattr(agent_mod, "M036_HELD_ONSET_MARGIN_MS", 500) - 1
+
+    async def test_an_onset_at_the_line_start_keeps_the_overlap_verdict(self):
+        await self.merged_answer()
+        self.assertNotIn(
+            "overlap_bank_floor_newest_speech",
+            self.categories("phone_interrupted_recovery"))
+        self.assertIn("overlap_reask", self.categories("phone_turn_overlap"))
+        self.assertEqual(self.client.committed_keys, ["intro"])
+
+
+class TestFloorHeldTurnWithoutS01(_FloorRig):
+    ENV = S01_OFF
+    ONSET = T0 + 6000 + 2500
+
+    async def test_s01_off_keeps_the_inherited_overlap_route(self):
+        await self.merged_answer()
+        self.assertNotIn(
+            "overlap_bank_floor_newest_speech",
+            self.categories("phone_interrupted_recovery"))
+        self.assertIn("overlap_reask", self.categories("phone_turn_overlap"))
+
+
+# â”€â”€ v4 backchannel spelling â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 V4_ON = {"PHONE_M036_BUNDLE": "on", "PHONE_SAARAS_V4": "on"}
 
@@ -325,7 +481,7 @@ class TestV4BackchannelSpelling(unittest.TestCase):
                     self.assertIsNone(phone.candidate_turn_route(text))
 
 
-# ── v4 silence runs ─────────────────────────────────────────────────────────
+# â”€â”€ v4 silence runs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 RATE = 22050
 FRAME = 441  # 20 ms
@@ -351,27 +507,49 @@ def _seconds(frames):
     return round(sum(f.samples_per_channel / f.sample_rate for f in frames), 2)
 
 
+def _through(trimmer, frames):
+    out = []
+    for frame in frames:
+        out += trimmer.admit(frame)
+    return out
+
+
 class TestSilenceRunTrimmer(unittest.TestCase):
     def test_69f553db_shape_keeps_one_second_of_a_32_second_silence(self):
         trimmer = phone_tts.SilenceRunTrimmer()
         frames = _speech(1.9) + _silence(32.0) + _speech(4.0)
-        kept = [f for f in frames if trimmer.keep(f)]
+        kept = _through(trimmer, frames) + trimmer.release()
         self.assertEqual(_seconds(kept), 6.9)
         self.assertEqual(trimmer.runs_trimmed, 1)
         self.assertAlmostEqual(trimmer.trimmed, 31.0, places=1)
+        self.assertEqual(trimmer.runs_released, 0)
 
     def test_natural_pauses_are_untouched(self):
         trimmer = phone_tts.SilenceRunTrimmer()
         frames = []
         for _ in range(5):
             frames += _speech(1.2) + _silence(0.6, peak=40)
-        kept = [f for f in frames if trimmer.keep(f)]
+        kept = _through(trimmer, frames) + trimmer.release()
         self.assertEqual(len(kept), len(frames))
+        self.assertTrue(all(a is b for a, b in zip(kept, frames)))
         self.assertEqual(trimmer.runs_trimmed, 0)
+
+    def test_a_run_no_speech_follows_is_released_unchanged(self):
+        # Review finding 3: the words never came. Every silent frame plays,
+        # exactly as before the trimmer, so the S02 bound still sees a stall.
+        trimmer = phone_tts.SilenceRunTrimmer()
+        frames = _speech(0.4) + _silence(20.0)
+        during = _through(trimmer, frames)
+        self.assertEqual(_seconds(during), 1.4)
+        kept = during + trimmer.release()
+        self.assertEqual(len(kept), len(frames))
+        self.assertTrue(all(a is b for a, b in zip(kept, frames)))
+        self.assertEqual((trimmer.runs_trimmed, trimmer.runs_released), (0, 1))
 
     def test_an_unreadable_frame_is_kept(self):
         trimmer = phone_tts.SilenceRunTrimmer()
-        self.assertTrue(trimmer.keep(types.SimpleNamespace(data=None)))
+        frame = types.SimpleNamespace(data=None)
+        self.assertEqual(trimmer.admit(frame), [frame])
 
 
 def _tts_agent(frames):
@@ -418,6 +596,203 @@ class TestTtsNodeSilenceRuns(unittest.IsolatedAsyncioTestCase):
                 frames, out = await self.spoken(dict(env, PHONE_TTS_FLUSH_MIN_CHARS="0"))
                 self.assertEqual(len(out), len(frames))
                 self.assertTrue(all(a is b for a, b in zip(out, frames)))
+
+
+def _scripted_tts_agent(calls):
+    """A phone agent whose parent tts_node returns the next scripted frame
+    list per synthesis call (the production first-fragment path makes two)."""
+    seen = []
+
+    class BaseAgent:
+        def __init__(self, instructions=""):
+            self.instructions = instructions
+            self.chat_ctx = types.SimpleNamespace(items=[])
+
+        async def tts_node(self, text, model_settings):
+            chunks = [c async for c in text]
+            seen.append("".join(chunks))
+            for frame in calls[len(seen) - 1]:
+                yield frame
+
+    agent = phone.phone_agent_class(BaseAgent)(
+        "sys", client=overlap.fixtures.FakeEventClient(),
+        attempt_id=overlap.fixtures._ATTEMPT_ID, say=AsyncMock(),
+        on_user_turn=lambda *a, **k: None, native_turns=True)
+    return agent, seen
+
+
+class TestTtsNodeFirstFragmentPath(unittest.IsolatedAsyncioTestCase):
+    """The deployed path (PHONE_TTS_FLUSH_MIN_CHARS > 0): the first clause is
+    its own synthesis, the rest a second one. In all four v4 silence lines the
+    silence followed exactly that first fragment."""
+
+    ENV = {"PHONE_M036_BUNDLE": "on", "PHONE_BULBUL_V4": "on", "PHONE_TTS_FLUSH_MIN_CHARS": "12"}
+
+    async def line(self, calls, parts, env=None):
+        agent, seen = _scripted_tts_agent(calls)
+
+        async def src():
+            for part in parts:
+                yield part
+
+        log = []
+        with patch.dict(phone.os.environ, env or self.ENV), \
+                patch.object(phone._log, "warn",
+                             side_effect=lambda *a, **k: log.append(k.get("error_category"))):
+            out = [f async for f in agent.tts_node(src(), None)]
+        return out, seen, log
+
+    async def test_the_first_fragment_silence_is_trimmed_when_the_body_plays(self):
+        calls = [_speech(0.4) + _silence(20.0), _speech(3.0)]
+        out, seen, log = await self.line(
+            calls, ["Ah, ", "my mistake, please go ahead. I'm listening."])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(_seconds(out), 4.4)
+        self.assertIn("silence_run_trimmed", log)
+
+    async def test_a_line_whose_words_never_follow_is_not_shortened(self):
+        # The reviewer's proof case: 20 s of silence after "Ah," and the body's
+        # synthesis is silence too. Before this fix it played 1.4 s and looked
+        # complete; now every frame plays, so the S02 bound reports the stall.
+        calls = [_speech(0.4) + _silence(20.0), _silence(3.0)]
+        out, seen, log = await self.line(
+            calls, ["Ah, ", "this call is recorded so the hiring team can review it."])
+        flat = [f for call in calls for f in call]
+        self.assertEqual(len(out), len(flat))
+        self.assertTrue(all(a is b for a, b in zip(out, flat)))
+        self.assertIn("silence_run_released", log)
+        self.assertNotIn("silence_run_trimmed", log)
+
+    async def test_off_is_frame_for_frame(self):
+        calls = [_speech(0.4) + _silence(20.0), _speech(3.0)]
+        flat = [f for call in calls for f in call]
+        for env in ({"PHONE_M036_BUNDLE": "on", "PHONE_BULBUL_V4": "off"},
+                    {"PHONE_M036_BUNDLE": "off", "PHONE_BULBUL_V4": "on"}):
+            with self.subTest(env=env):
+                out, _, log = await self.line(
+                    [list(c) for c in calls], ["Ah, ", "my mistake, please go ahead."],
+                    env=dict(env, PHONE_TTS_FLUSH_MIN_CHARS="12"))
+                self.assertEqual(len(out), len(flat))
+                self.assertTrue(all(a is b for a, b in zip(out, flat)))
+                self.assertEqual(log, [])
+
+
+# â”€â”€ fixed withdrawal / opt-out copy (S15) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+from tests import test_phone_midcall_opt_out as optout  # noqa: E402
+
+S15_ON = {"PHONE_M036_BUNDLE": "on", "PHONE_DELIVERED_QNA_CLOSE": "on"}
+
+
+class _WithdrawalCase(optout._OrchestratorCase):
+    ENV: dict = {}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        env = patch.dict(os.environ, self.ENV)
+        env.start()
+        self.addCleanup(env.stop)
+
+    async def schedule_954eff72(self):
+        """A decline, then two replies the confirm classifier cannot read
+        (the rig caller cannot answer a confirm), as on 954eff72."""
+        c = await optout._make_coordinator()
+        armed = []
+        _, _ = await self._turn(c, "I'm not interested in this role.")
+        armed.append(c.agent._m036_fixed_reply)
+        _, _ = await self._turn(c, "Yes.")
+        armed.append(c.agent._m036_fixed_reply)
+        _, _ = await self._turn(c, "Okay.")
+        armed.append(c.agent._m036_fixed_reply)
+        await self._deliver_and_finish(c)
+        return c, armed
+
+
+class TestWithdrawalLinesAreFixedCopyWithS15(_WithdrawalCase):
+    ENV = S15_ON
+
+    async def test_each_c7_line_is_armed_word_for_word(self):
+        c, armed = await self.schedule_954eff72()
+        self.assertEqual(armed, [
+            phone.PHONE_WITHDRAWAL_CONFIRM_TEXT,
+            phone.PHONE_WITHDRAWAL_CONFIRM_REASK_TEXT,
+            phone.PHONE_OPT_OUT_TEXT,
+        ])
+        self._assert_opted_out(c)
+
+
+class TestWithdrawalLinesWithoutS15(_WithdrawalCase):
+    async def test_off_arms_nothing(self):
+        for env in ({}, {"PHONE_M036_BUNDLE": "on", "PHONE_DELIVERED_QNA_CLOSE": "off"},
+                    {"PHONE_M036_BUNDLE": "off", "PHONE_DELIVERED_QNA_CLOSE": "on"}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                c, armed = await self.schedule_954eff72()
+                self.assertEqual(armed, [None, None, None])
+                self._assert_opted_out(c)
+
+
+def _llm_agent(model_calls):
+    class BaseAgent:
+        def __init__(self, instructions=""):
+            self.instructions = instructions
+            self.chat_ctx = types.SimpleNamespace(items=[])
+
+        async def llm_node(self, chat_ctx, tools, model_settings):
+            model_calls.append(chat_ctx)
+            yield "Understood. I'll end the call here. Thank you for your time, and take care."
+
+    agent = phone.phone_agent_class(BaseAgent)(
+        "sys", client=overlap.fixtures.FakeEventClient(),
+        attempt_id=overlap.fixtures._ATTEMPT_ID, say=AsyncMock(),
+        on_user_turn=lambda *a, **k: None, native_turns=True)
+    agent._screening_authorized = True
+    return agent
+
+
+def _ctx(*instructions):
+    items = [{"role": "system", "content": "sys"}, {"role": "user", "content": "Okay."}]
+    items += [{"role": "developer", "content": text} for text in instructions]
+    return types.SimpleNamespace(items=items, copy=lambda: _ctx(*instructions))
+
+
+class TestFixedLineStreamsWithoutTheModel(unittest.IsolatedAsyncioTestCase):
+    SAY = ("Say this to the candidate, in these words, and nothing else. Do NOT "
+           "ask a screening question and do NOT add anything:\n")
+
+    async def reply(self, agent, ctx):
+        out = []
+        async for chunk in agent.llm_node(ctx, [], types.SimpleNamespace(tool_choice=None)):
+            out.append(chunk if isinstance(chunk, str) else "")
+        return "".join(out)
+
+    async def test_the_armed_reask_is_spoken_verbatim_with_no_model_call(self):
+        calls = []
+        agent = _llm_agent(calls)
+        line = phone.PHONE_WITHDRAWAL_CONFIRM_REASK_TEXT
+        agent.arm_m036_fixed_reply(line)
+        text = await self.reply(agent, _ctx(self.SAY + line))
+        self.assertEqual(text, line)
+        self.assertEqual(calls, [])
+        self.assertIsNone(agent._m036_fixed_reply)  # used once
+
+    async def test_a_reply_for_another_instruction_drops_the_arm(self):
+        calls = []
+        agent = _llm_agent(calls)
+        agent.arm_m036_fixed_reply(phone.PHONE_OPT_OUT_TEXT)
+        await self.reply(agent, _ctx("Ask the next question."))
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(agent._m036_fixed_reply)
+
+
+class TestV4BackchannelApostrophe(unittest.TestCase):
+    def test_a_contraction_before_hmm_is_untouched(self):
+        # Review finding 10: "I'm hmm" became "I'hmm" (the leading \b
+        # matched after the apostrophe).
+        with patch.dict(os.environ, V4_ON):
+            for text in ("I'm hmm not sure", "I'm hmmm, Mumbai."):
+                with self.subTest(text=text):
+                    self.assertEqual(phone.phone_v4_backchannel_spelling(text), text)
+            self.assertEqual(phone.phone_v4_backchannel_spelling("Mm-hmm. 30 days."), "hmm. 30 days.")
 
 
 if __name__ == "__main__":

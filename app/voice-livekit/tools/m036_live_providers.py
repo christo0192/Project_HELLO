@@ -389,9 +389,12 @@ def sdk_io(timeline, recorder, notify_start, notify_end):
             await super().capture_frame(frame)
             # Every synthesized bot frame, played or later cut (TTS usage).
             self.captured_seconds += frame.samples_per_channel / frame.sample_rate
+            # The frame belongs to the line playing NOW: a clear_buffer() during
+            # the back-pressure wait must not let it play at the next line's start.
+            generation = self.generation
             while self.queue.qsize() >= self.capacity:
                 await asyncio.sleep(FRAME_SECONDS / 2)
-            await self.queue.put((self.generation, bytes(frame.data)))
+            await self.queue.put((generation, bytes(frame.data)))
 
         def flush(self):
             super().flush()
