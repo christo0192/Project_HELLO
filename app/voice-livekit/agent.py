@@ -7447,6 +7447,11 @@ async def _run_native_phone_screening(
     advance_reply: dict[str, Any] = {"seq": None, "exchange": None}
     # Continuation asks issued per question key (cap PHONE_CONTINUATION_ASK_CAP).
     continuation_counts: dict[str, int] = {}
+    # M036 S01 (lane G): capped overlap asks issued per key. With the guard on,
+    # a key gets at most ONE capped ask; a further overlapping turn on it is an
+    # ordinary turn for the question at the cursor (the cap itself said "it
+    # cannot loop on its own", but a lagged turn is "overlapping" every time).
+    m036_overlap_capped: dict[str, int] = {}
     interrupted_credit_guard = phone.phone_interrupted_credit_guard_enabled()
     credit_decision: list[Any] = [None]
     # S01: keys whose ask is known to have reached the candidate (a fully
@@ -9484,6 +9489,16 @@ async def _run_native_phone_screening(
                 error_category="overlap_no_target", schema="overlap_reask",
             )
             return False
+        if interrupted_credit_guard:
+            _owed_probe = _owed_question_after(target)
+            if _owed_probe is not None and m036_overlap_capped.get(_owed_probe.key, 0) >= 1:
+                # M036 S01 (lane G): this key already had its capped ask. Nothing
+                # is merged; the turn is an ordinary turn for the cursor key.
+                _log.info(
+                    "unknown_event", error_type="phone_turn_overlap",
+                    error_category="overlap_ask_bounded", schema="overlap_reask",
+                )
+                return False
         merged = _merge_into_previous_exchange(target, text)
         settled = await _await_exchange_commit(target)
         _log.info(
@@ -9515,6 +9530,8 @@ async def _run_native_phone_screening(
             # cannot loop on its own: another round needs another overlapping
             # candidate turn.
             category = "overlap_ask_capped"
+            if interrupted_credit_guard:  # M036 S01 (lane G)
+                m036_overlap_capped[question.key] = m036_overlap_capped.get(question.key, 0) + 1
             instruction = (
                 PHONE_CONTINUATION_PRESENCE_INSTRUCTION
                 if merged == "not_merged_filler"
@@ -10790,6 +10807,9 @@ async def _run_native_phone_screening(
         # re-pursuit as stale (kills B1 on any fragmented answer, common on
         # phone). See `_uncount_continuation_fragment`.
         native_turn_seq[0] += 1
+        _m036_floor = getattr(agent, "_m036_bank_floor", None)  # M036 S01 (lane G)
+        if _m036_floor is not None:
+            _m036_floor.on_turn()
         callback_mono = _monotonic()
         callback_wall = time.time()
         if endpoint_delay_eou is not None:
@@ -16270,6 +16290,25 @@ async def _run_phone_session(
         and not phone.phone_dynamic_endpointing_enabled()
         else None
     )
+    # M036 S01 (lane G): while a refused final is banked by the SDK, the next
+    # end-of-turn waits for that speech's own final (see
+    # `endpointing_phase.HeldBankFloor`). Fixed-local endpointing only, S01 on
+    # (master and child). Off: None, and the setter below is the same object.
+    m036_bank_floor = (
+        endpointing_phase.HeldBankFloor(
+            apply_min=_phase_min_apply,
+            base_min=phone.phone_static_endpointing_min_delay,
+            max_delay=phone.phone_static_endpointing_max_delay,
+            active=lambda: bool(assessment_persist_active[0]),
+            speaking=lambda: bool(candidate_speaking.get("value")),
+            call_later=lambda delay, fn: asyncio.get_running_loop().call_later(delay, fn),
+            log=_log.info,
+        )
+        if _phase_min_apply is not None and phone.phone_interrupted_credit_guard_enabled()
+        else None
+    )
+    if m036_bank_floor is not None:
+        _phase_min_apply = m036_bank_floor.apply_base
     endpointing_phase_state = endpointing_phase.PhoneEndpointingPhase(
         active=lambda: bool(assessment_persist_active[0]),
         open_min_sec=phone.phone_open_answer_min_delay,
@@ -16586,6 +16625,8 @@ async def _run_phone_session(
             phone_stale_cancel.dispatch_transcript(_m036_stale_agent(), event)  # M036 S04
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
+                if m036_bank_floor is not None:  # M036 S01 (lane G)
+                    m036_bank_floor.on_final()
                 final_wall = time.time()
                 latency_state["final_transcript_wall"] = final_wall
                 _log.info(
@@ -17010,6 +17051,11 @@ async def _run_phone_session(
         setattr(agent, "_m036_role_facts", m036_role_facts)
     except Exception:  # noqa: BLE001
         pass
+    if m036_bank_floor is not None:  # M036 S01 (lane G): the turn hook drops it
+        try:
+            setattr(agent, "_m036_bank_floor", m036_bank_floor)
+        except (AttributeError, TypeError):
+            pass
     try:
         setattr(agent, "_endpointing_phase", endpointing_phase_state)
     except (AttributeError, TypeError):

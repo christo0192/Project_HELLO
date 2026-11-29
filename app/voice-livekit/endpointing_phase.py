@@ -243,3 +243,188 @@ class PhoneEndpointingPhase:
             self._emit(wanted, duration_sec=round(value, 3), phase=_safe_phase(phase))
         except Exception:  # noqa: BLE001 — logged, never into the SDK handler
             self._emit("apply_failed", phase=_safe_phase(phase))
+
+# ── M036 S01 (lane G): the held-bank endpointing floor ─────────────────────
+#
+# LiveKit 1.6.4 BANKS a final the word floor refuses (`min_interruption_words`,
+# `phone.phone_min_interruption_words`): it stays in the SDK's transcript buffer
+# until the next commit. When the candidate then speaks again, the SDK's
+# end-of-turn task runs at the END of that speech on the bank alone (the buffer
+# is non-empty) and, at the fixed-local minimum (0.3-0.8 s), commits BEFORE the
+# new speech's own STT final lands (Saaras: about 0.75-1.1 s after speech end).
+# The bank is committed as the turn; the new final arrives a moment later and,
+# with the reply to the bank already in flight, is banked in turn. Every
+# following commit is then one utterance late. Rig evidence 2026-11-29 (bundle
+# d163b373): constant_backchannels committed the backchannel "Yes, okay." as the
+# role answer and "Mm-hmm." as the notice answer ("30 days." lost);
+# pause_then_resume re-asked the notice question 12 times on lagged "30 days."
+# turns and never reached the goodbye.
+#
+# The floor: once a final has gone uncommitted for HELD_CHECK_SEC (the SDK
+# banked it), the minimum endpointing delay is raised to FLOOR_SEC (never above
+# the max), so the next end-of-turn waits for that speech's own final. That
+# final re-runs the SDK's end-of-turn on bank + final (it cancels the pending
+# task); the floor is dropped at that final (candidate not speaking) or at the
+# next commit, whichever is first. It never drops, edits, holds or commits words
+# itself and it never delays a turn with no bank. The bank is not cleared: see
+# `phone.py` "THE REFUSED-BARGE-IN BANK" for why dropping it is wrong.
+
+HELD_CHECK_SEC = 0.6
+HELD_FLOOR_SEC = 1.5
+ERROR_TYPE_BANK_FLOOR = "phone_m036_bank_floor"
+
+
+class HeldBankFloor:
+    """Raises the minimum endpointing delay while a refused final is banked.
+
+    ``apply_min`` is the live minimum setter. ``base_min`` gives the minimum the
+    session would use without the floor (the per-question class wraps
+    ``apply_base`` so its value is kept and re-applied when the floor drops).
+    ``max_delay`` bounds the floor. ``active`` is the screening-phase predicate.
+    ``speaking`` is the local VAD latch. ``call_later(delay, fn)`` schedules the
+    held check (the loop's own ``call_later``). Never raises.
+    """
+
+    def __init__(
+        self,
+        *,
+        apply_min: Callable[[float], Any],
+        base_min: Callable[[], float],
+        max_delay: Callable[[], float],
+        active: Callable[[], bool],
+        speaking: Callable[[], bool],
+        call_later: Callable[[float, Callable[[], Any]], Any],
+        log: Optional[Callable[..., Any]] = None,
+        floor_sec: float = HELD_FLOOR_SEC,
+        check_sec: float = HELD_CHECK_SEC,
+    ) -> None:
+        self._apply = apply_min
+        self._base_min = base_min
+        self._max_delay = max_delay
+        self._active = active
+        self._speaking = speaking
+        self._call_later = call_later
+        self._log = log
+        self._floor_sec = float(floor_sec)
+        self._check_sec = float(check_sec)
+        self._base: Optional[float] = None
+        self._raised: Optional[float] = None
+        self._final_seq = 0
+        self._turn_seq = 0
+        self._timer: Any = None
+        self.counts: dict[str, int] = {}
+
+    # -- helpers ----------------------------------------------------------
+    def _count(self, name: str) -> None:
+        self.counts[name] = self.counts.get(name, 0) + 1
+
+    def _emit(self, category: str, **extra: Any) -> None:
+        self._count(category)
+        if self._log is None:
+            return
+        try:
+            self._log(
+                "unknown_event", error_type=ERROR_TYPE_BANK_FLOOR,
+                error_category=category, **extra)
+        except Exception:  # noqa: BLE001 - logging never breaks a call
+            pass
+
+    def _flag(self, fn: Callable[[], Any]) -> bool:
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _base_value(self) -> float:
+        if self._base is not None:
+            return self._base
+        try:
+            return float(self._base_min())
+        except Exception:  # noqa: BLE001
+            return 0.0
+
+    @property
+    def raised(self) -> bool:
+        return self._raised is not None
+
+    # -- the per-question class goes through here ---------------------------
+    def apply_base(self, value: float) -> None:
+        """The per-question minimum: kept, and applied unless the floor is up."""
+        self._base = float(value)
+        if self._raised is not None and self._raised >= self._base:
+            return  # the floor stays; this value returns when it drops
+        if self._raised is not None:
+            self._raised = None  # a larger class minimum supersedes the floor
+        self._apply(self._base)
+
+    # -- events -----------------------------------------------------------
+    def on_final(self) -> None:
+        """A non-empty STT final arrived (before the SDK appends it)."""
+        try:
+            self._final_seq += 1
+            if self._raised is not None and not self._flag(self._speaking):
+                # The banked speech's own final: the SDK re-runs end-of-turn
+                # on bank + final right after this hook, at the normal minimum.
+                self._drop("dropped_on_final")
+            seq, turns = self._final_seq, self._turn_seq
+            if self._timer is not None:
+                try:
+                    self._timer.cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._timer = self._call_later(
+                self._check_sec, lambda: self._check(seq, turns))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_turn(self) -> None:
+        """The SDK committed a candidate turn (the bank, if any, went with it)."""
+        try:
+            self._turn_seq += 1
+            if self._timer is not None:
+                try:
+                    self._timer.cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._timer = None
+            if self._raised is not None:
+                self._drop("dropped_on_turn")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self) -> None:
+        if self._timer is not None:
+            try:
+                self._timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+            self._timer = None
+
+    # -- internals ----------------------------------------------------------
+    def _check(self, seq: int, turns: int) -> None:
+        try:
+            self._timer = None
+            if turns != self._turn_seq or self._raised is not None:
+                return  # committed meanwhile (nothing banked) or already up
+            if not self._flag(self._active):
+                return
+            try:
+                ceiling = float(self._max_delay())
+            except Exception:  # noqa: BLE001
+                ceiling = self._floor_sec
+            value = min(self._floor_sec, ceiling)
+            if not math.isfinite(value) or value <= self._base_value():
+                return
+            self._apply(value)
+            self._raised = value
+            self._emit("raised", duration_sec=round(value, 3))
+        except Exception:  # noqa: BLE001
+            self._emit("apply_failed")
+
+    def _drop(self, category: str) -> None:
+        self._raised = None
+        try:
+            self._apply(self._base_value())
+            self._emit(category)
+        except Exception:  # noqa: BLE001
+            self._emit("apply_failed")
