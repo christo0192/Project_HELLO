@@ -22,7 +22,7 @@ from typing import Any
 from tools.m036_simulator_audit import number_values, tokens
 
 GENERATOR_VERSION = "gen-v1"
-GUARD_VERSION = "guard-v1"
+GUARD_VERSION = "guard-v2"
 CLOSE_REPLY = "No, that's all. Thank you."
 
 TEMPLATES: dict[str, tuple[str, ...]] = {
@@ -171,6 +171,11 @@ def guard(value: Any, *, request_kind: str, cited_quotes: dict[str, list[str]], 
         return None, "G6"
     if _BOT_PHRASES.search(text):
         return None, "G7"
+    if not ids and kind not in {"decline", "presence", "repeat", "close", "question"}:
+        # G10: an answer, a yes/no or a correction with no cited card fact is
+        # a claim the card does not support ("Yes, I'm open to negotiating"
+        # echoed from the bot's own question). Only a decline may cite none.
+        return None, "G10"
     norm = " ".join(words)
     if any(norm == " ".join(tokens(r)) for r in recent[-2:]):
         return None, "G9"

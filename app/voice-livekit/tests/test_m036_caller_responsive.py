@@ -414,7 +414,11 @@ class TestGenerator(unittest.TestCase):
         self.assertEqual(self.guard("not json")[1], "G1")
         long = {"text": " ".join(["really"] * 40), "fact_ids": [], "kind": "answer"}
         self.assertEqual(self.guard(long)[1], "G5")
-        self.assertEqual(self.guard({"text": "Thank you for your time.", "fact_ids": [], "kind": "answer"})[1], "G7")
+        self.assertEqual(self.guard({"text": "Thank you for your time.", "fact_ids": [], "kind": "decline"})[1], "G7")
+        # G10: a stance with no cited card fact (echoing the bot's question).
+        self.assertEqual(self.guard({"text": "Yes, I'm open to negotiating.", "fact_ids": [], "kind": "answer"},
+                                    bot="How open are you to negotiating?")[1], "G10")
+        self.assertEqual(self.guard({"text": "I'm not sure about that.", "fact_ids": [], "kind": "decline"})[1], None)
 
     def test_publish_once_race_gives_one_text(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -550,7 +554,7 @@ class TestResponsiveFlows(unittest.TestCase):
         line = run(script.respond(bot.say("Alright. I can set up calls between nine and nine. "
                                           "What time on a later day would suit you?"), bot.server()))
         self.assertEqual(line["decision_reason"], "callback_time_vague")
-        self.assertEqual(gen.guard({"text": line["text"], "fact_ids": [], "kind": "answer"}, request_kind="x",
+        self.assertEqual(gen.guard({"text": line["text"], "fact_ids": [], "kind": "decline"}, request_kind="x",
                                    cited_quotes={}, bot_turn="", target_words=8, recent=[])[1], None)
 
     def test_a_planned_missing_part_followup_is_not_a_reask(self):
