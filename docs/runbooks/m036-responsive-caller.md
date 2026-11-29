@@ -105,6 +105,13 @@ How the caller reads a bot turn (review fixes, `responsive-v2`):
 - A recorded line marks a key answered only if it is answer content and, when
   the card cites turns for that key, one of them. Card quotes count as said
   only on their own key or their own turn.
+- A recorded line left over from a question the bot already passed is said
+  as a late addition right AFTER the reply to the current question (STT
+  merges the two into one turn; the unchanged audit finds a short fact only
+  at the start or end of a turn). A late group stops at its first short fact;
+  the rest waits for the bot's next turn.
+- A follow-up that asks the unanswered half of a two-part plan question is
+  not a re-ask; asking the same part again is.
 - A `not needed` line is justified by the final ledger alone: its own words,
   or its numbers and negotiable cues, stored on its own or a covering key. A
   repeat or presence request needs no ledger.
