@@ -779,6 +779,73 @@ def response_declines(response: Any) -> bool:
     return bool(reply) and bool(_DECLINE_RE.search(reply))
 
 
+# ── plain answers to the CURRENT question (lane J, read by the agent) ──
+#
+# The answer gate's topic check and the cut-line credit rules know nothing
+# about these ten template shapes, so a plain, on-topic answer ("I stay in
+# Koramangala.", "I handled data science courses ...") could be filed as
+# unanswered or asked again. ``plain_answer`` reads the turn with THIS
+# module's own per-shape evaluators and says whether it plainly answers the
+# question that was asked: every mandatory part (``full``) or some parts with
+# the rest definitely missing (``partial``: the one follow-up's case, never a
+# re-ask of the whole question). It abstains on anything else: a question
+# back, a decline or deferral, a bare yes / no, an uncertain part, a shape
+# whose evaluator cannot tell an answer from a non-answer (the single-part
+# asks and q2's broad result vocabulary), and a location turn whose only
+# evidence is a generic "in <word>". Pure; never reads the environment.
+
+PLAIN_FULL = "full"
+PLAIN_PARTIAL = "partial"
+#: Shapes whose evaluator credits almost any words: never a plain answer.
+_PLAIN_EXCLUDED = frozenset({"q1.intro", "q6.current_ctc", "q2.results"})
+#: q9 evidence strong enough on its own: a known area or a place suffix of
+#: the area list above, or "near <place>" (the generic "in <word>" is not).
+_Q9_STRONG_AREA_RE = re.compile(
+    r"\b(?:" + "|".join(_BLR_AREAS) + r")\b|\b[a-z]+\s*(?:nagar|layout|halli|palya|pura|puram|pet|"
+    r"road|block|sector|stage|phase|colony|town)\b|\b(?:near|close\s+to|beside|opposite)\s+\w+",
+    re.I,
+)
+#: The residence verbs of ``_Q9_LOCAL_RE``: they make a generic place a
+#: location answer ("I am living in Bangkok", "I stay in south Bangalore").
+_Q9_RESIDENCE_RE = re.compile(
+    r"\b(?:live|living|lived|stay|staying|stayed|based|reside|residing|located|settled)\b", re.I)
+
+
+def _q9_strong_evidence(text: str) -> bool:
+    return bool(
+        _search(_Q9_LOCAL_RE, _Q9_NOT_LOCAL_NEG_RE.sub(" ", text))
+        or _search(_Q9_NOT_LOCAL_RE, text)
+        or _search(_Q9_STRONG_AREA_RE, text)
+        or _search(_Q9_RESIDENCE_RE, text)
+    )
+
+
+def plain_answer(question_text: Any, fragments: Any) -> str | None:
+    """``full`` / ``partial`` when the words plainly answer the question
+    ``question_text`` (a reviewed template shape); None otherwise."""
+    resolved = resolve_question_spec(question_text)
+    if resolved is None:
+        return None
+    spec, _ = resolved
+    if spec.spec_id in _PLAIN_EXCLUDED:
+        return None
+    if isinstance(fragments, str):
+        fragments = [fragments]
+    parts = [_normalise(f) for f in (fragments or []) if _normalise(f)]
+    text = " ".join(parts)
+    if not text or "?" in text or _DECLINE_RE.search(text) or _BARE_BINARY_RE.match(text):
+        return None
+    if spec.spec_id == "q9.location" and not _q9_strong_evidence(text):
+        return None
+    results = evaluate_slots(resolved, parts)
+    mandatory = [results[slot.slot_id].status for slot in spec.slots if slot.mandatory]
+    if UNCERTAIN in mandatory or DECLINED in mandatory or ANSWERED not in mandatory:
+        return None
+    if all(status in (ANSWERED, NOT_APPLICABLE) for status in mandatory):
+        return PLAIN_FULL
+    return PLAIN_PARTIAL
+
+
 def followup_ask(
     resolved: tuple[QuestionSpec, "re.Match[str]"], slot_key: str,
 ) -> tuple[str, str] | None:

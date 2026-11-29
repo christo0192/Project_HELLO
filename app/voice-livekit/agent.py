@@ -11353,6 +11353,27 @@ async def _run_native_phone_screening(
             boundary["answer_evidence"] = dims["answer_evidence"]
             _general_followup_log("general_repeat_exhausted_kept")
 
+    def _m036_plain_answer(question: Any, text: Any) -> str | None:
+        """M036 S23 (lane J): ``full`` / ``partial`` when this turn plainly
+        answers the CURRENT templated question (read with S13's own per-shape
+        evaluators), else None. Dark unless S23 is on (its controller exists
+        only then). Never raises; a repeat / presence control is never an
+        answer."""
+        if early_answers is None or question is None or not isinstance(text, str):
+            return None
+        if phone.phone_repeat_presence_kind(text) is not None:
+            return None
+        try:
+            return phone_question_slots.plain_answer(getattr(question, "text", None), [text])
+        except Exception:  # noqa: BLE001 - a predicate must never break a turn
+            return None
+
+    def _m036_plain_answer_log(category: str) -> None:
+        """M036 S23 (lane J): content-free (a fixed category only)."""
+        _log.info(
+            "unknown_event", error_type="phone_m036_plain_answer", error_category=category,
+        )
+
     def _general_followup_barge_in_answer(question: Any, text: str, *, control: bool) -> bool:
         """M036 S13: a barge-in over the held follow-up that supplies (or
         declines) its one missing part is the reply, never a reason to ask
@@ -12563,6 +12584,7 @@ async def _run_native_phone_screening(
         guarded_decision = None
         guard_force_advance = False
         guard_skip_without_words = False
+        plain_volunteered = False  # M036 S23 (lane J): set by the guard only
         # S01: a cut identity/conflict instruction line belongs to that
         # machinery (owed re-author), never to a planned key's credit guard.
         guard_instruction_line = interrupted_credit_guard and any(
@@ -13355,6 +13377,33 @@ async def _run_native_phone_screening(
                 )
             ):
                 return
+        if (
+            route == "candidate_question" and repair_ledger is not None
+            and question is not None and s06_kind is None and not identity_response
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and closing.state is not ClosingState.CANDIDATE_QNA
+        ):
+            # M036 S20 (lane J): a question back instead of an answer is
+            # answered and the owed question asked again, but under the SAME
+            # answer budget the answer gate spends on a non-answer (it was
+            # uncapped: the location question was asked five and six times).
+            # Once that budget is spent the turn takes the gate's own bounded
+            # advance below: recorded unanswered, the plan moves on, and the
+            # reply still answers what the candidate asked.
+            route_verdict = repair_ledger.decide(
+                "answer_gate", question.key, exchange_state["id"],
+            )
+            if route_verdict.admitted:
+                repair_ledger.take(route_verdict)
+            else:
+                _log.info(
+                    "unknown_event", error_type="phone_answer_gate",
+                    error_category="question_back_cap_advancing",
+                )
+                route = None
+        if route is not None:
             setattr(agent, "_turn_policy", "clarification")
             # D-fix (2026-09-05): read-and-clear the drop flag UNCONDITIONALLY so a
             # drop that coincided with `question is None` (plan exhausted / wind-
@@ -13695,6 +13744,16 @@ async def _run_native_phone_screening(
                 question.spoken_text, text,
             )
             volunteered = not heard and phone.phone_answer_covers_objective(question.objective_text, text)
+            if (
+                not heard and not volunteered and s06_kind is None
+                and _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+            ):
+                # M036 S23 (lane J): the words over a line cut before its
+                # question played answer that question fully: credited as
+                # volunteered, never carried back and asked again.
+                volunteered = True
+                plain_volunteered = True
+                _m036_plain_answer_log("volunteered")
             declined = heard and phone.phone_answer_disposition(question.objective_text, None, text) == phone.PHONE_ANSWER_DECLINED
             continuation = target is not None and not heard and not volunteered
             if heard:
@@ -14250,6 +14309,16 @@ async def _run_native_phone_screening(
                     question, text, control=s06_kind is not None,
                 ):
                     answer_present = True  # M036 S13: the barge-in supplied the held part
+                if (
+                    early_answers is not None and not answer_present and s06_kind is None
+                    and general_followup["key"] is None
+                    and _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+                ):
+                    # M036 S23 (lane J): a full plain answer to the owed
+                    # question is credited, never met with "you have not
+                    # answered it yet" and the same question again.
+                    answer_present = True
+                    _m036_plain_answer_log("present")
                 interrupted_seen = interrupted_reask_counts.get(question.key, 0)
                 fix3_verdict = (
                     repair_ledger.decide("interrupted_inherited", question.key, exchange_state["id"])
@@ -15226,8 +15295,24 @@ async def _run_native_phone_screening(
                 pending["answer_evidence"] = False
         if general_followups:  # M036 S13: the boundary of an accepted follow-up reply
             _general_followup_boundary(pending, question, turn_dims)
+        if (
+            early_answers is not None
+            and pending.get("topic_relation") == "unrelated"
+            and pending.get("answer_disposition") == phone.PHONE_ANSWER_ANSWERED
+            and _m036_plain_answer(question, pending.get("candidate")) is not None
+        ):
+            # M036 S23 (lane J): a plain answer the topic check cannot read
+            # ("I stay in <area>.") is on topic: filed answered, never
+            # unanswered.
+            pending["topic_relation"] = "related"
+            _m036_plain_answer_log("related")
         if early_partial_answered:
             # M036 S23 (M11): the turn's OWN words answer the asked remaining part.
+            pending["answer_evidence"] = True
+            pending["topic_relation"] = "related"
+        if plain_volunteered:
+            # M036 S23 (lane J): the guard credited a full plain answer to the
+            # unheard ask; the row records it as volunteered with evidence.
             pending["answer_evidence"] = True
             pending["topic_relation"] = "related"
         if repair_ledger is not None:
