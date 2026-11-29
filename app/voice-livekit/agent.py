@@ -8645,6 +8645,22 @@ async def _run_native_phone_screening(
             "Say this to the candidate, in these words, and nothing else. Do NOT "
             "ask a screening question and do NOT add anything:\n" + line,
         )
+        _m036_arm_fixed_line(line)
+
+    def _m036_arm_fixed_line(line: str) -> None:
+        """M036 S15 (lane G): a fixed line is spoken word for word.
+
+        The model was only ASKED to say it: on the rig (954eff72) the fixed
+        withdrawal re-ask came out as "Understood. I'll end the call here...
+        take care", then the opt-out goodbye followed (two goodbyes). With S15
+        on, `llm_node` streams the exact line with no model call (lane A's
+        `arm_m036_fixed_reply`), wording unchanged. Off: nothing is armed.
+        """
+        if not s15_on:
+            return
+        arm = getattr(agent, "arm_m036_fixed_reply", None)
+        if callable(arm):
+            arm(line)
 
     def _end_midcall_opted_out(turn_ctx: Any, category: str) -> None:
         """Speak the opt-out closing and arm HALT_CANDIDATE_OPTED_OUT."""
@@ -8662,6 +8678,7 @@ async def _run_native_phone_screening(
             "ask a screening question and do NOT add anything:\n"
             + phone.PHONE_OPT_OUT_TEXT,
         )
+        _m036_arm_fixed_line(phone.PHONE_OPT_OUT_TEXT)
         arm_terminal_reply(phone.HALT_CANDIDATE_OPTED_OUT)
         _withdrawal_log(category)
 
