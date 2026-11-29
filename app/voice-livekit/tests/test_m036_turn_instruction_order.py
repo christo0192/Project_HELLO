@@ -30,7 +30,10 @@ import phone
 import phone_m036_bundle
 
 FLAG = "PHONE_TURN_INSTRUCTION_ORDER"
-_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+#: M036 S13: these suites pin the fixed follow-up wording (the rollback value);
+#: model-worded follow-ups are covered by tests.test_m036_followup_wording_flow.
+_BASE = {**{name: "off" for name in phone_m036_bundle.CHILD_NAMES},
+         "PHONE_FOLLOWUP_WORDING": "fixed"}
 OFF = {**_BASE, "PHONE_M036_BUNDLE": "off"}
 ON = {**_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "on"}
 MASTER_OFF = {**_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "on"}

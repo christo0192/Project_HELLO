@@ -29,11 +29,15 @@ import agent as agent_mod
 import phone
 import phone_m036_bundle
 
-_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+#: M036 S13: these suites pin the fixed follow-up wording (the rollback value);
+#: model-worded follow-ups are covered by tests.test_m036_followup_wording_flow.
+_BASE = {**{name: "off" for name in phone_m036_bundle.CHILD_NAMES},
+         "PHONE_FOLLOWUP_WORDING": "fixed"}
 S01 = "PHONE_INTERRUPTED_CREDIT_GUARD"
 S06 = "PHONE_REPEAT_PRESENCE_REPAIR"
 S07 = "PHONE_ESSENTIAL_ANSWER_REPAIR"
-ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on"}
+ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
+          "PHONE_FOLLOWUP_WORDING": "fixed"}
 #: The k1 answer and the notice answer of the rig call, verbatim.
 ROLE_ANSWER = "I managed operations and I was still describing my role."
 NOTICE_ANSWER = "30 days."
