@@ -57,6 +57,9 @@ SYSTEM = (
     "never the interviewer's questions. \"answers\" points are the candidate's own quotes for that plan question.")
 PROMPT_SHA256 = hashlib.sha256(SYSTEM.encode()).hexdigest()
 MAX_REQUESTS_HARD = 400
+#: Not-needed reasons for lines with no answer content (repeat or presence
+#: requests); every other reason drops a line that carried content.
+CONTROL_REASONS = frozenset({"passed_control", "passed_repeat_request", "control_for_other_prompt"})
 
 
 def _payload(call) -> dict:
@@ -333,6 +336,12 @@ def fidelity(args) -> int:
         arm["F_in_place"] = round(arm["in_place"] / arm["non_gate"], 4) if arm["non_gate"] else None
         nn = sum(arm["not_needed"].values())
         arm["not_needed_share"] = round(nn / arm["non_gate"], 4) if arm["non_gate"] else None
+        # By reason (challenge M8): lines dropped as carrying content
+        # (already_stored, answered_early) are gated; repeat and presence
+        # requests (no answer content, no number) are reported beside them.
+        content_nn = sum(n for reason, n in arm["not_needed"].items() if reason not in CONTROL_REASONS)
+        arm["not_needed_content_share"] = round(content_nn / arm["non_gate"], 4) if arm["non_gate"] else None
+        arm["not_needed_control"] = nn - content_nn
         if arm["paired_runs"]:
             paired_non_gate = sum(p["non_gate"] for p in out["pairs"] if p["arm"] == name)
             arm["paired_anchor"] = {
@@ -342,7 +351,7 @@ def fidelity(args) -> int:
                 "recorded_skipped_share": round(arm["recorded_mode_skipped"] / paired_non_gate, 4)}
             anchor = arm["paired_anchor"]
             anchor["status"] = "PASS" if anchor["responsive"] >= anchor["recorded"] - 0.01 else "FAIL"
-            anchor["not_needed_status"] = ("PASS" if (arm["not_needed_share"] or 0)
+            anchor["not_needed_status"] = ("PASS" if (arm["not_needed_content_share"] or 0)
                                            <= anchor["recorded_skipped_share"] + 0.01 else "FAIL")
             anchor["in_place_responsive"] = round(arm["paired_in_place_responsive"] / paired_non_gate, 4)
             anchor["in_place_recorded"] = round(arm["paired_in_place_recorded"] / paired_non_gate, 4)

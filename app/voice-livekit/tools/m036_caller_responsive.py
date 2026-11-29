@@ -30,7 +30,8 @@ from tools import m036_caller_persona as persona
 from tools import m036_caller_validity as val
 import re
 
-from tools.m036_simulator_audit import is_control_utterance, is_pure_control_utterance, number_values, tokens
+from tools.m036_simulator_audit import (SHORT_ANSWER_WORDS, is_control_utterance, is_pure_control_utterance,
+                                        number_values, tokens)
 
 RESPONSIVE_VERSION = "responsive-v2"
 DEFAULT_LIMITS = {"max_generated": 12, "max_requests": 16, "per_key": 3}
@@ -94,6 +95,11 @@ def ledger_justifies(text: str, stored: str) -> bool:
 
 _YES_NO_QUESTION = re.compile(r"^(?:and |so |okay,? |also |now )*(?:are|is|do|does|did|can|could|would|will|have|"
                               r"has|were|was|shall|should)\b", re.I)
+#: A yes/no clause addressed to the candidate inside a longer question ("what
+#: is your notice, and would you be able to start by the 10th?"); a polite
+#: request ("could you tell me ...") is no yes/no question.
+_YES_NO_CLAUSE = re.compile(r"\b(?:would|could|can|will|are|do|did|have|were) you\b(?! (?:please )?(?:tell|share|walk|"
+                            r"describe|explain|give|let|say|repeat))", re.I)
 _BARE_YES = _ACK_ONLY | frozenset("yup definitely possible haan ha".split())
 
 
@@ -307,7 +313,11 @@ class ResponsiveCandidateScript:
         """A bare "yes" quote only answers a yes/no question (review N3)."""
         words = set(tokens(quote))
         if words and words <= _BARE_YES:
-            return bool(intent is not None and _YES_NO_QUESTION.match((intent.sentence or "").strip()))
+            sentence = (intent.sentence or "").strip() if intent is not None else ""
+            if _YES_NO_QUESTION.match(sentence):
+                return not re.match(r"^(?:and |so |okay,? |also |now )*(?:could|can|would) you (?:please )?(?:tell|share|"
+                                    r"walk|describe|explain|give|let|say|repeat)\b", sentence, re.I)
+            return bool(_YES_NO_CLAUSE.search(sentence))
         return True
 
     def _caller_requested_repeat(self) -> bool:
@@ -588,6 +598,11 @@ class ResponsiveCandidateScript:
             else:
                 late.append(head)
                 self.done.add(head.turn_id)
+                if len(tokens(head.text)) <= SHORT_ANSWER_WORDS:
+                    # A short fact must END the merged turn for the unchanged
+                    # audit to find it: the rest of the group is said at the
+                    # next bot turn.
+                    break
         if late:
             self.counters["late_additions"] += 1
             self.late_done.add(late[0].question_key)

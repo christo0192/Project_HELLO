@@ -339,6 +339,24 @@ class TestInPlaceFidelity(unittest.TestCase):
         self.assertTrue(_contains(merged, "Thirty days."), spoken)
         self.assertTrue(_contains(merged, "Four lakhs per annum."), spoken)
 
+    def test_a_late_group_ends_at_its_first_short_fact(self):
+        from tools.m036_simulator_audit import _contains
+        call = T.make_call([(CONSENT, "Yes.", True), (PLAN[0][1], "I sell online courses to adults.", False),
+                            (PLAN[1][1], "Thirty days.", False),
+                            (None, "and I could try to join a little earlier if the manager agrees to it", False),
+                            (PLAN[2][1], "Four lakhs per annum.", False)])
+        card = persona.deterministic_card(call)
+        script = resp.ResponsiveCandidateScript(call, card=card, seed=17)
+        bot = T.FakeBot(call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.commit([bot.hear(run(script.respond(bot.say(PLAN[0][1]), bot.server())))["text"]])
+        bot.commit([])
+        first = " ".join(x.get("text") for x in ask(script, bot, PLAN[2][1]))
+        self.assertTrue(_contains(first, "Thirty days."), first)
+        second = " ".join(x.get("text") or "" for x in ask(script, bot, "Thanks. Anything else on that?"))
+        self.assertIn("join a little earlier", first + " " + second)
+
     def test_unchanged_bot_is_fully_in_place(self):
         call = T.basic_call()
         card = T.basic_card(call)
@@ -523,6 +541,15 @@ class TestNice(unittest.TestCase):
         script.done.add(t)  # the recorded line is gone
         line = run(script.respond(bot.say(PLAN[1][1]), bot.server()))
         self.assertNotEqual((line.get("text") or "").strip(" ."), "Yeah")
+
+    def test_n3_a_bare_yes_answers_a_yes_no_clause_inside_a_question(self):
+        intent = lambda s: val.Intent("ask", "q2", sentence=s)  # noqa: E731
+        fits = resp.ResponsiveCandidateScript._quote_fits
+        self.assertTrue(fits("Yeah", intent("What is your notice period, and would you be able to start by the 10th?")))
+        self.assertTrue(fits("Yeah", intent("Are you okay with day shifts?")))
+        self.assertFalse(fits("Yeah", intent("What is your notice period?")))
+        self.assertFalse(fits("Yeah", intent("Could you tell me your notice period?")))
+        self.assertTrue(fits("Thirty days", intent("What is your notice period?")))
 
     def test_n6_cache_fallback_never_exposes_a_partial_file(self):
         with tempfile.TemporaryDirectory() as temp:
