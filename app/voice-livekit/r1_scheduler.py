@@ -2349,8 +2349,13 @@ class OwedMoveScheduler:
         self, decision_maker: str, *, markers_v2: bool = False, evidence_window: bool = False,
         families: tuple[str, ...] | None = None,
         themes: Mapping[str, str] | None = None,
+        stage_policy=None,
     ) -> None:
         """``markers_v2``: R1_MARKERS_V2 (simulation diagnosis 1), the wider delivery markers."""
+        self.stage_policy = stage_policy
+        if stage_policy is not None:
+            families = ("F2", "F3", "F1", "F4")
+            themes = None
         if families is not None and (
             not 2 <= len(families) <= 4 or len(set(families)) != len(families)
             or families[-1] != "F4" or not set(families) <= set(FAMILIES)
@@ -2403,6 +2408,21 @@ class OwedMoveScheduler:
                 state.brief = theme.brief
                 state.markers = theme.markers
                 state.variants = theme.variants
+        if stage_policy is not None:
+            from r1_staged_content import STAGED_MOVES
+            for move_id, state in self._states.items():
+                if move_id not in stage_policy.deadlines:
+                    state.status = "retired"
+                    continue
+                text = STAGED_MOVES[move_id].format(decision_maker=decision_maker)
+                state.spec = replace(
+                    state.spec, deadline_sec=stage_policy.deadlines[move_id],
+                    line=text, brief=text, must_say=(), markers=(), variants=(text,),
+                )
+                state.text = text
+                state.brief = text
+                state.markers = ()
+                state.variants = (text,)
         if families is not None:
             for state in self._states.values():
                 if state.spec.family in FAMILIES and state.spec.family not in families:
@@ -2472,6 +2492,9 @@ class OwedMoveScheduler:
     def observe_candidate_turn(self, text: object, r_sec: float) -> TurnSignals:
         """Record one candidate turn at role-play time ``r_sec`` and derive its signals."""
         self.turn += 1
+        if self.stage_policy is not None:
+            self.stage_policy.observe_candidate(str(text), r_sec, turn=self.turn,
+                substantive=not courtesy_only(text))
         if self.last_r is not None and r_sec > self.last_r:
             self._gaps.append(r_sec - self.last_r)
         self.last_r = r_sec
@@ -2569,6 +2592,8 @@ class OwedMoveScheduler:
     def open_family(self) -> str | None:
         """The family whose primary was delivered but whose exchange is not finished."""
         for family in FAMILIES:
+            if self.stage_policy is not None and family != self.stage_policy.family_id:
+                continue
             primary = next(
                 spec.id for spec in PLAN if spec.family == family and spec.role == "primary"
             )
@@ -2598,7 +2623,7 @@ class OwedMoveScheduler:
             if spec.family not in FAMILIES or not spec.required:
                 continue
             state = self._states[spec.id]
-            if state.status in ("delivered", "skipped"):
+            if state.status in ("delivered", "skipped", "retired"):
                 continue
             spec = state.spec
             if spec.deadline_sec is None or r_sec <= spec.deadline_sec + SLIP_LIMIT_SEC:
@@ -2607,6 +2632,8 @@ class OwedMoveScheduler:
 
     def commit_permitted(self, r_sec: float) -> bool:
         """The close window opens on the clock or on completed and answered evidence."""
+        if self.stage_policy is not None:
+            return self.stage_policy.close_eligible
         return commitment_permitted(
             r_sec, self.all_families_complete,
             evidence=(self.evidence_window and self.f4_answered_turn is not None
@@ -2653,6 +2680,19 @@ class OwedMoveScheduler:
     def _hard_ready(self, state: _MoveState, r_sec: float) -> bool:
         move_id = state.spec.id
         family = state.spec.family
+        if self.stage_policy is not None:
+            # Independent readiness: no legacy price shortcut or previous-family gate.
+            policy = self.stage_policy
+            if move_id in policy.missing_moves and state.status == "pending":
+                state.status = "retired"
+            if state.status != "pending" or family != policy.family_id or family is None:
+                return False
+            moves = policy.schedule[policy.index].move_deadlines
+            if move_id == moves[0][0]:
+                return True
+            primary = self._states[moves[0][0]]
+            return (primary.delivered_turn is not None
+                    and policy.response_after(moves[0][0]))
         if state.status != "pending":
             return False
         if state.spec.role == "primary" and not self._primary_gate(family):
@@ -2772,6 +2812,8 @@ class OwedMoveScheduler:
         )
 
     def _soft_ready(self, state: _MoveState, moment: Moment | None = None) -> bool:
+        if self.stage_policy is not None:
+            return True  # stage entry/test reserve owns pacing; no legacy 600s squeeze
         move_id = state.spec.id
         since = self._since
         if state.spec.role == "primary":
@@ -2797,6 +2839,8 @@ class OwedMoveScheduler:
         fallback at 5:00, the cue at 17:00) became ready at its clock time, so a long
         candidate monologue cannot hide a late first learner turn.
         """
+        if self.stage_policy is not None:
+            return r_sec
         move_id = state.spec.id
         first_primary = (
             self.families_planned is not None and state.spec.role == "primary"
@@ -2816,6 +2860,8 @@ class OwedMoveScheduler:
                 state.enabled_sec = self._enable_time(state, r_sec)
 
     def _due(self, state: _MoveState, r_sec: float) -> float:
+        if self.stage_policy is not None and state.spec.deadline_sec is not None:
+            return float(state.spec.deadline_sec)
         enabled = state.enabled_sec if state.enabled_sec is not None else r_sec
         deadline = state.spec.deadline_sec
         if state.spec.id == COMMIT_STALL:
@@ -2896,7 +2942,8 @@ class OwedMoveScheduler:
 
     # --------------------------------------------------------------------- delivery
     def confirm_delivered(
-        self, move_id: str, r_sec: float, *, interrupted: bool = False
+        self, move_id: str, r_sec: float, *, interrupted: bool = False,
+        source_turn: int | None = None,
     ) -> Delivery | None:
         """Record that the worker finished saying ``move_id``.
 
@@ -2907,6 +2954,8 @@ class OwedMoveScheduler:
         state = self._states.get(move_id)
         if state is None or state.status != "pending":
             return None
+        if self.stage_policy is not None and not self._hard_ready(state, r_sec):
+            return None
         if interrupted:
             state.interruptions += 1
             return None
@@ -2914,10 +2963,13 @@ class OwedMoveScheduler:
             state.enabled_sec = r_sec
         due = self._due(state, r_sec)
         deadline = state.spec.deadline_sec
+        delivered_turn = (
+            source_turn if self.stage_policy is not None and source_turn is not None else self.turn
+        )
         delivery = Delivery(
             move_id=move_id,
             family=state.spec.family,
-            turn=self.turn,
+            turn=delivered_turn,
             delivered_sec=r_sec,
             due_sec=due,
             slip_sec=max(0.0, r_sec - due),
@@ -2925,9 +2977,11 @@ class OwedMoveScheduler:
         )
         state.status = "delivered"
         state.delivered_sec = r_sec
-        state.delivered_turn = self.turn
-        state.resolved_turn = self.turn
+        state.delivered_turn = delivered_turn
+        state.resolved_turn = delivered_turn
         state.delivery = delivery
+        if self.stage_policy is not None:
+            self.stage_policy.record_spoken(move_id, r_sec, turn=delivered_turn)
         self._delivered_in_turn = self.turn
         if state.spec.family is not None:
             self._last_objection_turn = self.turn
@@ -2935,7 +2989,8 @@ class OwedMoveScheduler:
             self.commitment_resolved = True
         return delivery
 
-    def spoken_proves(self, move_id: str, spoken_text: object) -> bool:
+    def spoken_proves(self, move_id: str, spoken_text: object,
+                      markers: tuple[tuple[str, ...], ...] = ()) -> bool:
         """Whether the played text raised ``move_id``: its markers, else its verbatim line.
 
         A move with markers is proven by them (the model voices it in its own words, or the
@@ -2945,6 +3000,13 @@ class OwedMoveScheduler:
         state = self._states.get(move_id)
         if state is None:
             return False
+        if self.stage_policy is not None:
+            # Authored staged tests must be fully audible, including the final clause. M037 S12:
+            # a reply the model voiced in her own words proves the move by its staged
+            # ``markers`` (passed only for a generated reply, never for a cut authored line).
+            if normalize(state.text) in normalize(spoken_text):
+                return True
+            return bool(markers) and markers_match(markers, spoken_text)
         if state.markers:
             return markers_match(state.markers, spoken_text)
         if fuzzy_contains(spoken_text, state.text, MATCH_THRESHOLD):
@@ -2962,7 +3024,8 @@ class OwedMoveScheduler:
         return False
 
     def confirm_if_spoken(
-        self, move_id: str, spoken_text: object, r_sec: float, *, interrupted: bool = False
+        self, move_id: str, spoken_text: object, r_sec: float, *, interrupted: bool = False,
+        source_turn: int | None = None, markers: tuple[tuple[str, ...], ...] = (),
     ) -> Delivery | None:
         """Confirm delivery from the text that was actually played.
 
@@ -2973,11 +3036,11 @@ class OwedMoveScheduler:
         state = self._states.get(move_id)
         if state is None or state.status != "pending":
             return None
-        if not self.spoken_proves(move_id, spoken_text):
+        if not self.spoken_proves(move_id, spoken_text, markers):
             if interrupted:
                 state.interruptions += 1
             return None
-        return self.confirm_delivered(move_id, r_sec)
+        return self.confirm_delivered(move_id, r_sec, source_turn=source_turn)
 
     # ---------------------------------------------------------------- early closing
     def _force_next(self, r_sec: float) -> OwedMove | None:
@@ -2986,6 +3049,8 @@ class OwedMoveScheduler:
         A family that is mid-exchange finishes first, so a redirect never opens a new
         family on top of an unanswered push.
         """
+        if self.stage_policy is not None:
+            return self.select(r_sec)
         open_family = self.open_family
         ordered = (
             tuple(s for family in self.families_planned for s in PLAN if s.family == family)
@@ -3074,6 +3139,8 @@ class OwedMoveScheduler:
         ROLEPLAY_EXIT.  If nothing is left to redirect with, the learner delivers the WEAK
         stall when the close window is open, else the call exits.
         """
+        if self.stage_policy is not None:
+            return CloseDecision("redirect", self.select(r_sec), "")
         self.close_attempts += 1
         resolved = self.commitment_resolved
         if r_sec >= EARLY_CLOSE_BEFORE_SEC and (resolved or r_sec >= COMMIT_STALL_R_SEC):
@@ -3102,6 +3169,11 @@ class OwedMoveScheduler:
 
         Contains turn indices and seconds only; no candidate text.
         """
+        if self.stage_policy is not None:
+            for move_id in self.stage_policy.missing_moves:
+                state = self._states[move_id]
+                if state.status == "pending":
+                    state.status = "retired"
         moves = []
         for spec in PLAN:
             state = self._states[spec.id]

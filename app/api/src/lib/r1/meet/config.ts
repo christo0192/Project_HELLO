@@ -83,6 +83,7 @@
  * `/api/*` rewrite).
  */
 
+import { r1StagedRoleplayEnabled } from '../config.js';
 import {
   RECALL_DEFAULT_BASE_URL,
   decodeRecallWebhookSecret,
@@ -742,6 +743,15 @@ const PUBLIC_FLAG_REASON = 'R1_MEET_PUBLIC_BOOKING_ENABLED must be either "true"
 const AUTH_MODE_REASON = 'R1_MEET_GOOGLE_AUTH_MODE must be "oauth_refresh" or "service_account"';
 const MEET_MODE_REASON = 'R1_MEET_GOOGLE_MEET_MODE must be "calendar" or "space"';
 const SLOT_STEP_REASON = 'R1_MEET_PUBLIC_SLOT_STEP_MINUTES must be 15, 30 or 60';
+/**
+ * The staged role-play (M037 S09) makes the interview about 35 minutes (a 25-minute role-play, up to
+ * about 41 with the worker's 2460 s residency and the bot's 120 s join lead), so while
+ * R1_STAGED_ROLEPLAY_ENABLED is on a public slot is at least 45 minutes. 0143's create and move RPCs
+ * accept 30 to 60 minutes, so 45 to 60 agrees with both; off, 30 to 60 stays valid as before.
+ */
+export const R1_MEET_STAGED_MIN_SLOT_MINUTES = 45;
+const STAGED_SLOT_REASON =
+  'R1_MEET_PUBLIC_SLOT_MINUTES must be at least 45 while R1_STAGED_ROLEPLAY_ENABLED is on';
 const HOURS_REASON =
   'R1_MEET_PUBLIC_HOURS_IST must be HH:MM-HH:MM: first start at 09:00 or later, last start not before it, both on the R1_MEET_PUBLIC_SLOT_STEP_MINUTES grid, and the last slot ending by 24:00';
 const DAYS_REASON = 'R1_MEET_PUBLIC_DAYS must be a comma list of mon..sun days or ascending ranges such as mon-fri';
@@ -1035,7 +1045,10 @@ function publicInvalid(reason: string): R1MeetPublicConfig {
  * then Dex's email and the chosen auth mode's credentials present, then well formed. The login
  * group is NOT required: unset = `botMode: 'guest'` (owner decision 2026-11-26).
  */
-export function getR1MeetPublicConfig(source?: R1MeetEnvSource): R1MeetPublicConfig {
+export function getR1MeetPublicConfig(
+  source?: R1MeetEnvSource,
+  staged: boolean = r1StagedRoleplayEnabled(),
+): R1MeetPublicConfig {
   try {
     const env: R1MeetEnvSource = source ?? readPublicProcessEnv();
 
@@ -1054,6 +1067,7 @@ export function getR1MeetPublicConfig(source?: R1MeetEnvSource): R1MeetPublicCon
 
     const slotMinutes = integer('R1_MEET_PUBLIC_SLOT_MINUTES');
     if (slotMinutes === null) return publicInvalid(integerReason('R1_MEET_PUBLIC_SLOT_MINUTES'));
+    if (staged && slotMinutes < R1_MEET_STAGED_MIN_SLOT_MINUTES) return publicInvalid(STAGED_SLOT_REASON);
     const stepMinutes = parseSlotStep(env.R1_MEET_PUBLIC_SLOT_STEP_MINUTES);
     if (stepMinutes === null) return publicInvalid(SLOT_STEP_REASON);
     const hours = parseHoursIst(env.R1_MEET_PUBLIC_HOURS_IST, stepMinutes, slotMinutes);

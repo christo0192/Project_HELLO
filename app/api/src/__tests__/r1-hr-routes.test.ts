@@ -544,6 +544,16 @@ describe('GET /api/interview-rounds/availability', () => {
     expect(mocks.rpc.mock.calls[0]![1]).toMatchObject({ p_extra_hold: 65 });
   });
 
+  it('S08: shows and asks about the staged 85 the settings row selects (0147), never the 65 default', async () => {
+    const tables = baseTables();
+    tables.r1_settings[0]!.admission_hold_minutes = 85;
+    const response = await availability('interviewer', tables);
+    expect(response.body).toEqual({ state: 'ready', hold_minutes: 85 });
+    expect(mocks.rpc.mock.calls[0]![1]).toMatchObject({ p_extra_hold: 85 });
+    tables.r1_settings[0]!.paused = true;
+    expect((await availability('interviewer', tables)).body).toEqual({ state: 'paused', hold_minutes: 85 });
+  });
+
   it('exposes no figure beyond the hold and no identifier', async () => {
     const response = await availability('admin');
     expect(Object.keys(response.body).sort()).toEqual(['hold_minutes', 'state']);

@@ -218,7 +218,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from observability import StructuredLogger
 from r1_content import CONTENT_SHA256
-from r1_context import fetch_context
+from r1_context import R1ContextError, fetch_context, validate_roleplay_mode
 from r1_end_intent import (
     build_end_intent_messages,
     end_intent_enabled,
@@ -300,6 +300,7 @@ from r1_replies import (
     delta_text,
     fidelity_events,
     fidelity_pins,
+    staged_mode_event,
     llm_messages,
     session_facts_event,
 )
@@ -318,6 +319,7 @@ from r1_prompts import (
 )
 from r1_roleplay import (
     FLAG_TEMPERAMENT,
+    FLAG_STAGED_ROLEPLAY,
     IN_ROLE_ASIDE_REASONS,
     FLAG_WRAPUP_ANSWERS,
     FLAG_WRAPUP_DECLINE_V2,
@@ -364,7 +366,7 @@ from r1_speculate import (
 )
 from r1_sarvam import current_speech_id
 from r1_text import is_question_like, normalize, pick_variant, split_sentences
-from r1_tracker import explicit_end_request
+from r1_tracker import STAGED_JUDGE_MAX_CHARS, explicit_end_request
 from r1_turn_reader import (
     MODE_OFF,
     READER_PHASES,
@@ -617,6 +619,24 @@ ROLEPLAY_END_HOLD_CEILING_SECONDS = 8.0
 # error), and the verbatim owed line is already the degradation, so it is logged for latency
 # analysis but never counted toward the 3-failure abort.
 ACK_DEADLINE_SECONDS = 5.0
+
+
+def intent_cutoff_seconds(plan: Any) -> float | None:
+    """The acknowledgement cutoff of an intent reply, or None for the reply's own deadline.
+
+    M037 S12 review: every staged learner turn is now a model call, so each kind keeps the
+    deadline its legacy counterpart has today.  An owed move (legacy: the R1-Q intent) and a hint
+    lead (the acknowledgement before a verbatim line this cutoff was made for) are cut at
+    ``ACK_DEADLINE_SECONDS``.  A staged reply that owes nothing or tells a fact is the legacy free
+    reply (``TurnMode.LLM_REPLY``), which has no such cutoff: it runs on the reply's 4 s filler
+    and 12 s wall clock (``guard_llm_stream``), so a slow but valid reply is heard in full.
+    """
+    from r1_roleplay import KIND_STAGED_FACT, KIND_STAGED_FREE
+
+    intent = getattr(plan, "intent", None)
+    if intent is not None and intent.kind in (KIND_STAGED_FREE, KIND_STAGED_FACT):
+        return None
+    return ACK_DEADLINE_SECONDS
 
 
 class AckCutoff(TimeoutError):
@@ -1217,9 +1237,29 @@ def bare_yes_settle_seconds() -> float:
     return _env_seconds(os.getenv("R1_BARE_YES_SETTLE_SEC"), BARE_YES_SETTLE_SECONDS, 0.0, 3.0)
 
 
-def residency_seconds() -> float:
-    """Return the configured cap, never exceeding the plan's 36-minute residency."""
+def residency_seconds(staged: bool = False) -> float:
+    """Return the configured cap, never exceeding the plan's 36-minute residency.
+
+    ``staged`` (M037 S09) is the staged role-play's own default and clamp, 2460 s (41 minutes:
+    120 s no-show + 2220 s forced close + 15 s close + 90 s rejoin).  The legacy call is unchanged:
+    a configured 2460 still reads 2160 there.
+    """
+    if staged:
+        return bounded_seconds("R1_SESSION_MAX_RESIDENCY_SEC", 2460.0, 60.0, 2460.0)
     return bounded_seconds("R1_SESSION_MAX_RESIDENCY_SEC", 2160.0, 60.0, 2160.0)
+
+
+def staged_start_check() -> None:
+    """Refuse a staged session before it speaks unless the worker can hold it to its end (S09).
+
+    The configured residency must reach the staged profile's 2460 s: a worker deployed with the
+    legacy 2160 s would cut a 25-minute role-play short, so it refuses with a retryable
+    configuration error instead of starting.  (The API's readiness, hold 85 and the 35-minute
+    notice, is checked before it hands the worker ``roleplay_mode: "staged_v1"``.)
+    """
+    from r1_stages import STAGED_TIMING
+    if residency_seconds(staged=True) < STAGED_TIMING.residency_sec:
+        raise R1ContextError("r1_staged_residency_short")
 
 
 def rejoin_grace_seconds() -> float:
@@ -3708,10 +3748,14 @@ class R1Interview:
     ) -> None:
         self.ctx = ctx
         self.context = context
+        self._staged_roleplay = flag_on(FLAG_STAGED_ROLEPLAY)
+        from r1_stages import LEGACY_TIMING, STAGED_TIMING
+        self._timing_profile = STAGED_TIMING if self._staged_roleplay else LEGACY_TIMING
         self.session = session
         self.writer = writer
         self._clock = clock
-        self.machine = R1PhaseMachine(clock)
+        self.machine = (R1PhaseMachine(clock, timing_profile=self._timing_profile)
+                        if self._staged_roleplay else R1PhaseMachine(clock))
         self._close_room = close_room or self._close_room_once
         self._recorder_finish = recorder_finish or self._recording_finish_stub
         # Recording seams (``r1_recorder.R1Recorder``).  ``start`` runs right after the SDK session
@@ -3972,6 +4016,7 @@ class R1Interview:
         self._fidelity_queued = False
         self._judge_runner = judge_runner
         self._judge_llm: Any = None
+        self._staged_judge_task: asyncio.Future[Any] | None = None
         # Owner decisions 2026-10-30.  How many acknowledgements were held back from the SDK
         # (``hold_ack_transcript``), and whether one arrived while the candidate was still speaking
         # (its monologue clock is judged when the speech stops, as a held-back fragment's is).
@@ -4137,6 +4182,9 @@ class R1Interview:
                 self.persona,
                 candidate_first_name=self._first_name(),
                 seed=self._seed(),
+                staged=self._staged_roleplay,
+                pickup_s=self.machine.session_clock,
+                roleplay_cap_sec=self.machine.roleplay_cap_sec,
             )
         return self._engine
 
@@ -4205,6 +4253,7 @@ class R1Interview:
             spoken = meet_line_id(spoken)
         return line(
             spoken,
+            staged=self._staged_roleplay,
             first_name=self._first_name(),
             **self.persona.line_values,
         )
@@ -4248,6 +4297,8 @@ class R1Interview:
         self._turn_finals = []
         self._cancel_end_intent_call()
         self.machine.transition(phase)
+        if phase is R1Phase.ROLEPLAY and self._staged_roleplay:
+            self.engine.start_staged_roleplay(self.machine.session_clock, self.machine.roleplay_cap_sec)
         if phase is R1Phase.TRANSITION:
             # L-TRANSITION starts right after this: the clock of the transition's ceiling.
             with contextlib.suppress(RuntimeError):
@@ -4640,7 +4691,8 @@ class R1Interview:
             return
         loop = asyncio.get_running_loop()
         self._residency_handle = loop.call_at(
-            loop.time() + max(0.0, residency_seconds() - self.machine.session_elapsed),
+            loop.time() + max(0.0, (residency_seconds(staged=True) if self._staged_roleplay
+                                  else residency_seconds()) - self.machine.session_elapsed),
             self._on_residency_deadline,
         )
 
@@ -4772,7 +4824,7 @@ class R1Interview:
         if not has_record and not self.machine.roleplay_entered:
             return
         try:
-            pins = fidelity_pins(self.persona_choice)
+            pins = fidelity_pins(self.persona_choice, staged=self._staged_roleplay)
             admin: dict[str, Any] | None = None
             events: list[dict[str, Any]] = []
             if has_record and engine is not None:
@@ -7467,8 +7519,18 @@ class R1Interview:
             runner = self._default_judge
         if runner is None:
             return
+        if self._staged_roleplay and self._staged_judge_task is not None and not self._staged_judge_task.done():
+            # Unknown, not a queued backlog; deadline/exit cleanup owns the task.
+            self.engine.staged_facts.note_judge_skipped(plan.turn)
+            return
         messages = self.engine.judge_messages(text, self._learner_last(), turn=plan.turn)
-        self._spawn(self._run_judge(runner, messages, plan.turn))
+        if self._staged_roleplay:
+            envelope = self.engine.staged_facts.contexts.get(plan.turn)
+            if envelope is None:
+                return
+            self._staged_judge_task = self._spawn(self._run_judge(runner, messages, plan.turn, envelope=envelope))
+        else:
+            self._spawn(self._run_judge(runner, messages, plan.turn))
 
     def _learner_last(self) -> str:
         """The learner's last line in the history (the judge's and the classifier's context)."""
@@ -7494,9 +7556,13 @@ class R1Interview:
         if self._judge_llm is None:
             self._judge_llm = build_r1_judge_llm()
         parts: list[str] = []
+        size = 0
         async with self._judge_llm.chat(chat_ctx=_chat_context_from(messages)) as stream:
             async for chunk in stream:
                 parts.append(delta_text(chunk))
+                size += len(parts[-1])
+                if self._staged_roleplay and size > STAGED_JUDGE_MAX_CHARS:
+                    break  # clipped: the staged parser rejects it, no repair call
         return "".join(parts)
 
     async def _run_judge(
@@ -7504,6 +7570,7 @@ class R1Interview:
         runner: Callable[[list[dict[str, str]]], Awaitable[Any]],
         messages: list[dict[str, str]],
         turn: int,
+        *, envelope=None,
     ) -> None:
         """Apply the judge's verdict to ``turn``; any failure leaves the tracker unchanged."""
         try:
@@ -7517,7 +7584,10 @@ class R1Interview:
                 error_category=_error_type_of(exc),
             )
             raw = None
-        self.engine.apply_judge(raw, turn)
+        if envelope is not None:
+            self.engine.apply_judge(raw, turn, envelope=envelope)
+        else:
+            self.engine.apply_judge(raw, turn)
 
     # ------------------------------------------------------- end-intent classifier
 
@@ -8655,14 +8725,17 @@ class R1Interview:
         anything already said is appended, so an owed move is never lost to the provider.  A
         slow, failed or off-topic model reply still raises the objection.  The cutoff
         (``ACK_DEADLINE_SECONDS``) is the old acknowledgement's worst case: a reply that is not
-        complete by then is cut where it stands and the variant follows.
+        complete by then is cut where it stands and the variant follows.  A staged reply that owes
+        nothing or tells a fact has no such cutoff (``intent_cutoff_seconds``), like the legacy
+        free reply it replaces.
         """
         from r1_llm import assert_thinking_disabled
 
         plan = reply.plan
         assert plan is not None
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + ACK_DEADLINE_SECONDS
+        cutoff = intent_cutoff_seconds(plan)
+        deadline = None if cutoff is None else loop.time() + cutoff
         reported_before = self._llm_errors_reported
         spoken: list[str] = []  # the sentences of the model's reply that reached the consumer
         iterator: Any = None
@@ -8671,15 +8744,21 @@ class R1Interview:
             stream = await _maybe_await(factory())
             iterator = stream.__aiter__()
             while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise AckCutoff()
-                try:
-                    item = await asyncio.wait_for(iterator.__anext__(), remaining)
-                except StopAsyncIteration:
-                    break
-                except asyncio.TimeoutError:
-                    raise AckCutoff() from None
+                if deadline is None:
+                    try:
+                        item = await iterator.__anext__()
+                    except StopAsyncIteration:
+                        break
+                else:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise AckCutoff()
+                    try:
+                        item = await asyncio.wait_for(iterator.__anext__(), remaining)
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        raise AckCutoff() from None
                 usage = getattr(item, "usage", None)
                 if usage is not None:
                     assert_thinking_disabled(usage)
@@ -9752,7 +9831,7 @@ class R1Interview:
             voice=voice,
             played_ms=round(slot.played_seconds * 1000) if played else None,
         )
-        self._record_learner_speech(slot, text, interrupted)
+        self._record_learner_speech(slot, text, interrupted, index=index)
 
     def _note_wrapup_answer(
         self, phase: str | None, slot: _SpeechSlot | None, interrupted: bool
@@ -9800,7 +9879,7 @@ class R1Interview:
         return bound
 
     def _record_learner_speech(
-        self, slot: _SpeechSlot | None, text: str, interrupted: bool
+        self, slot: _SpeechSlot | None, text: str, interrupted: bool, *, index: int | None = None
     ) -> None:
         """Tell the engine what the learner actually said, so deliveries and reveals are exact."""
         reply = None if slot is None else slot.reply
@@ -9812,6 +9891,9 @@ class R1Interview:
             return
         reply.recorded = True
         try:
+            if self._staged_roleplay and index is not None:
+                # S06: the transcript row of this learner line, for the call map's references.
+                self.engine.note_learner_row(reply.plan.turn, index)
             self.engine.record_spoken(
                 reply.plan,
                 text,
@@ -10681,6 +10763,10 @@ class R1Interview:
             return None
         if kind == SILENCE:
             if self._engine is not None:
+                if self._staged_roleplay:
+                    # Timer wakeups record clock abandonment, but never start a
+                    # competing speaker or manufacture candidate participation.
+                    self._engine.director.tick(self.machine.roleplay_elapsed, turn=self._engine.turn)
                 # Silence after L-ASIDE-END is handled as always; an answer to "Are you still
                 # there?" is not an answer to L-ASIDE-END.  Nor to the offer to wrap up (M2).
                 self._engine.end_question_lapsed()
@@ -11844,6 +11930,22 @@ class R1Interview:
                 return
             await asyncio.sleep(0.05)
 
+    async def _persist_staged_mode(self) -> None:
+        """Acknowledged startup marker of a staged session; never a reply-path write.
+
+        ``run`` awaits it (S09) after ``staged_start_check`` and before anything is spoken, so
+        the session's persisted mode exists even if the final snapshot is lost; the API selects
+        the staged orphan bound by it.  A failure or a 10 s timeout is a configuration error.
+        """
+        validate_roleplay_mode(self.context, staged=self._staged_roleplay)
+        if not self._staged_roleplay:
+            return
+        row = staged_mode_event(fidelity_pins(self.persona_choice, staged=True))
+        try:
+            await asyncio.wait_for(self.writer.admin_log(**row, require_ack=True), timeout=10.0)
+        except Exception as exc:
+            raise R1ContextError("r1_mode_marker_failed") from exc
+
     async def run(self) -> str:
         """Run forward-only phases and funnel cancellation/errors through one exit."""
         outcome = "provider_error"
@@ -11851,6 +11953,16 @@ class R1Interview:
         self._schedule_residency_deadline()
         self._start_line_warmup(candidate_free=True)
         try:
+            try:
+                validate_roleplay_mode(self.context, staged=self._staged_roleplay)
+                if self._staged_roleplay:
+                    # S09 readiness: a worker that can hold the whole staged session, then the
+                    # acknowledged mode marker, both before anything is spoken.
+                    staged_start_check()
+                    await self._persist_staged_mode()
+            except R1ContextError:
+                outcome = await self._finish("configuration_failed", system=True)
+                return outcome
             self._seed_candidate_from_room()
             if not await self._wait_for_candidate(NO_SHOW_SECONDS):
                 outcome = self._stop_outcome() or "no_show"

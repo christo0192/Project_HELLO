@@ -478,6 +478,118 @@ behavior is evidenced. (implemented in PR-2)
 - **Allocation.** `monthly_cap_minutes` is sessions x 65 from now on; re-save it for the same
   number of sessions (for example 1,100 -> 1,300 for 20 sessions).
 
+### Deploying 0147 and activating the staged hold (M037 S08, the 25-minute role-play)
+
+The staged role-play (owner 2026-11-28: "25 min role play or more is fine.") makes the interview
+about 35 minutes. A staged session is typically 66-70 participant-minutes and at most 83 (two
+participants x 2490 s), so it needs a larger admission hold and usage bound than today's:
+
+| | Legacy (shipped) | Staged |
+|---|---:|---:|
+| Admission hold (`r1_settings.admission_hold_minutes`) | 65 | 85 |
+| Usage-ledger bound (`r1_record_usage`, API clamp) | 2190 s | 2490 s |
+| Worker residency (`R1_SESSION_MAX_RESIDENCY_SEC`) | 2160 | 2460 |
+
+**0147 ships dark and may be applied at any time** (it re-prices nothing, so unlike 0128 it does not
+need a pause). It widens three CHECKs under their existing names (ledger rows up to 2490 s,
+`held_minutes` 0, 65 or 85, the hold 65 or 85), and every capacity function and the estimate view
+now read the hold from `r1_settings` instead of a 65 literal: `r1_send_round`, `r1_admit_attempt`
+(0131's concurrency limit unchanged), `r1_transition_round` (reissue), `r1_refund_uncounted_charge`,
+`r1_capacity_snapshot`, `v_webrtc_minutes_estimate`, and M035's `r1_meet_public_refusal` and
+`r1_meet_public_capacity`. `r1_record_usage` accepts 2490 s only at hold 85; at 65 it still refuses
+2191 s. While the hold is 65 every answer, charge, refund and estimate is exactly what it was.
+
+**Activation (final cutover only, M037 S10).** Never set the column by hand: that would leave every
+outstanding hold and uncounted charge priced at 65, and a guard trigger refuses it (`changes only
+through screening_v2.r1_set_admission_hold`). Use the one transaction, from the SQL console as the
+database owner (no API role may call it):
+
+1. Pause R1 admission (`r1_settings.paused = true`) and wait until no R1 session is `created`,
+   `waiting` or `in_progress`, every attempt that ended in the last 15 minutes has been settled by
+   its worker, and no Meet booking is `bot_joining`, `human_present` or `in_call` (the function
+   refuses otherwise: `not_paused`, `sessions_live`, `attempts_unsettled`, `meet_live`; on
+   `attempts_unsettled` wait a minute and call it again).
+2. `select screening_v2.r1_set_admission_hold(65, 85);` Record the answer. It re-prices each
+   outstanding Send hold (+20 to `minutes_reserved`) and each uncounted charge kept for a link (+20 to
+   `minutes_used`) in the month that booked it, leaves counted charges and `monthly_cap_minutes`
+   alone, and changes the hold. `repriced_holds` and `repriced_charges` say how many; expect
+   `outstanding_holds` and `r1_committed` to rise by 20 per open link. `capacity_exhausted: true`
+   means one more Send no longer fits this month: it is reported, never fixed by raising the
+   allocation. Re-save `monthly_cap_minutes` as sessions x 85 for the same number of sessions (for
+   example 1,300 -> 1,700 for 20 sessions) only if the owner approves that spend.
+3. Repeating the call is safe: when the target is already in force it answers `ok` with
+   `changed: false` and changes nothing (never a second +20). A hold that is neither the expected
+   nor the target answers `hold_conflict`.
+4. Then the flags, residency, consent notice and Meet checks of S09/S10, still paused; unpause last.
+
+**Rollback** is the same transaction the other way, under the same pause and quiet checks:
+`select screening_v2.r1_set_admission_hold(85, 65);` (-20 per outstanding hold and uncounted charge,
+in their own months). Turn the staged flags off and restore residency 2160 in the same quiet window.
+Counted charges, history and the schema stay; nothing is deleted.
+
+### Deploying 0148: the staged consent notice and readiness (M037 S09)
+
+**0148 ships dark and may be applied at any time.** It inserts release `2026-12-02.1` for both
+audiences (`en-IN`, `en-IN-x-staff`), **inactive**: 0129's two bodies verbatim except "speaks with
+you by voice for about 35 minutes" (was 30). The owner recorded Legal's approval of the change on
+2026-11-28. Every "newest notice" rule (admission, the Ashby and public Meet creates, the public
+precheck, manage read and re-consent, the API's consent re-check) reads active rows only, so while it
+is inactive `2026-10-16.1` stays the notice in force and every consent already given stays valid.
+
+It adds three functions (owner only, except readiness):
+
+| Function | What it does |
+|---|---|
+| `r1_staged_readiness(now)` | Read only, counts only. `ready` (hold 85, ledger bound 2490 s, `2026-12-02.1` in force) and the cutover inventory: `live_sessions`, `meet_live`, `meet_armed_without_session`, `short_slots` (bookings under 45 minutes that can still run, by source: every status but completed, cancelled, failed and drained, so a booking blocked or unmatched during the pause counts too), `consent_not_on_staged_release` (pending rounds: browser, Ashby Meet, public Meet; for the activation) and `consent_on_staged_release` (the same, for the rollback). service_role may call it. |
+| `r1_select_consent_release(expected, target, now)` | The notice in force, `2026-10-16.1` <-> `2026-12-02.1` only: paused, no live session or Meet call, idempotent (`changed: false`). Refuses `release_conflict` when the notice in force is not the expected one. |
+| `r1_set_staged_rollout('staged' \| 'legacy', now)` | The hold (0147) and the notice in ONE transaction: either refusing undoes the other (`hold_refused`, `notice_refused`). |
+
+**What the API and worker do with it (flags off, nothing changes).** With
+`R1_STAGED_ROLEPLAY_ENABLED=true` the API reads the hold and the active notices: only when the hold
+is 85 and `2026-12-02.1` is in force does the candidate status say 35 minutes (`format`:
+`duration_minutes: 35`, `roleplay_minutes: 25`, `roleplay_mode: "staged_v1"`), a new browser or
+Meet attempt start, and the worker context carry `roleplay_mode: "staged_v1"`. Otherwise the status
+reads `paused`, a new attempt is refused `409 r1_paused`, and the worker context is `503
+r1_staged_not_ready`. The busy retry becomes 35 minutes. A public booking slot must be at least 45
+minutes while the flag is on (`R1_MEET_PUBLIC_SLOT_MINUTES`; 0143's RPCs accept 30-60, so 45-60
+agrees with both). The worker with `R1_STAGED_ROLEPLAY=1` refuses to start (a retryable
+configuration error, before anything is spoken) unless `R1_SESSION_MAX_RESIDENCY_SEC` is at least
+2460 and its acknowledged mode marker is written. A staged session's orphan bound is 55 minutes,
+chosen by that marker, so it survives a rollback.
+
+**The cutover (S10), paused and quiet.** Before the transaction, read
+`select screening_v2.r1_staged_readiness();` and reconcile its inventory; nothing here cancels a
+booking or touches a consent:
+
+1. `live_sessions`, `meet_live`, `meet_armed_without_session` must be 0 (a scheduled bot can exist
+   without a session: wait for it, or let it finish under the legacy notice).
+2. `short_slots`: an upcoming booking shorter than 45 minutes (blocked and unmatched ones too: they
+   are re-driven after the pause) cannot hold a 35-minute interview plus
+   the bot's lead. Let it complete before activation, or reschedule it with the candidate (public:
+   the manage page; Ashby: HR moves the event). Never extend a calendar event silently.
+3. `consent_not_on_staged_release`: after activation these rounds need the new notice.
+   `browser`: the candidate page asks again on its own (consent_missing -> 409 consent_required).
+   `meet_public`: the candidate re-consents on the manage page. `meet_ashby` (HR-attested, M034):
+   the old attestation is NOT copied to the new notice; complete the booking before activation, or HR
+   books it again in Ashby after it (a fresh attestation to the new notice).
+4. `select screening_v2.r1_set_staged_rollout('staged');` Expect `status: ok`, the hold answer of
+   0147 and `notice.version: 2026-12-02.1`; repeat is a no-op. Then
+   `select screening_v2.r1_staged_readiness();` must say `ready: true`.
+5. Still paused: check `R1_MEET_PUBLIC_SLOT_MINUTES` is 45 to 60 on the API (under 45 the public
+   booking configuration turns `invalid` once the flag is on), set `R1_SESSION_MAX_RESIDENCY_SEC=2460`
+   and `R1_STAGED_ROLEPLAY=1` on the voice
+   worker and `R1_STAGED_ROLEPLAY_ENABLED=true` on the API, deploy, check both entry paths, unpause.
+
+If M035's Meet notice (0145) is in force by then, step 4 answers `notice_refused` /
+`release_conflict`: `2026-12-02.1` was cut from 0129's text and would hide the Meet sentences. Ship
+one combined release (0145's text with "about 35 minutes", a later version) instead.
+
+**Rollback**, same pause and quiet checks: `select screening_v2.r1_set_staged_rollout('legacy');`
+(hold 85 -> 65 and `2026-10-16.1` back in force), then the flags off and residency 2160. Consents
+given to `2026-12-02.1` by pending candidates no longer admit: read `consent_on_staged_release` in
+`r1_staged_readiness()` before and after, and reconcile them the same way (browser re-consents;
+public re-consents; Ashby is booked again). The staged rows stay (immutable), inactive.
+
 ### Deploying 0119
 
 0119 backfills `charged_attempt_number` from the latest attempt of every existing
@@ -5308,6 +5420,155 @@ and in the candidate's mailbox; purging our event does not erase mailbox copies.
 application recheck cancels the booking but leaves the round's hold until it lapses (usually at
 most about two hours after the slot). A Google deletion failure that persists until start can no
 longer notify through the cancel path; HR must coordinate with the candidate.
+
+## R1 public booking: the link, the form and the manage page (M035 S06, dark)
+
+S06 adds the seven public routes behind Lexy's one booking link (`routes/r1-book.ts`). It adds no
+migration, environment variable, queue kind, runner or Ashby schedule mirror. Everything stays off
+until `R1_MEET_PUBLIC_BOOKING_ENABLED=true` on top of `R1_ENABLED` and `R1_MEET_ENABLED`. While any of
+them is off, or the public configuration is invalid, all seven answer `503 booking_disabled` before
+any limiter, authentication, body parser, database read or vendor call.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/r1/book/consent-template` | The newest usable en-IN notice (the version a booking must name) and its item labels. |
+| `GET /api/r1/book/slots` | The IST grid (by default 09:00-20:30 starts every day, 7 days ahead, 1 h notice) and a fresh grid token. Never seat counts or reasons. |
+| `POST /api/r1/book` | The form: match, import if needed, Lexy's event with an OPEN Meet, then one commit (round, consent, booking, three jobs). |
+| `POST /api/r1/book/manage` | What the manage link may see: state, slot, `can_move`, `can_cancel`, `moves_left`, `consent_current`. |
+| `POST /api/r1/book/manage/move` | Move to another slot. An undispatched bot is released first; a dispatched one is never interrupted. |
+| `POST /api/r1/book/manage/cancel` | Cancel, optionally withdrawing consent. Refund, recording erase, bot release, calendar and tag jobs are SQL-owned. |
+| `POST /api/r1/book/manage/consent` | Consent again to the current notice (`candidate_web`, never an HR attestation). |
+
+### The one link
+
+Put exactly `<web origin>/book` (the first `WEB_ORIGIN`; the page S07 serves) into the TAs' Ashby
+email template. It is the same for every candidate and carries nothing personal. The manage link is
+personal. It arrives only in Lexy's calendar invitation (S05), sent to the email on file in Ashby,
+never to the address typed into the form.
+
+Who can book: a person already in Ashby with an Active application on an enabled mapped job, no
+completed or counted R1 in any channel, not `doNotContact`, no fraud flag and an email on file. The
+R1-stage rule is off by default (`R1_MEET_PUBLIC_REQUIRE_R1_STAGE`).
+
+A person Ashby knows but we do not is imported on the spot (S12): a shell candidate and exactly one
+Active application on an enabled mapping, from Ashby's own values. No resume is fetched and no phone
+screening starts. A shell can stay behind when a later step refuses or fails; that is expected.
+
+Every other refusal is the same `404 not_found`, after at least 2 seconds. A person who already holds
+a live booking gets `409 already_booked` with no time.
+
+What Ashby shows: the `Lexy R1: Booked` tag (S11) while the booking is live, and Lexy's scorecard as
+application feedback after the interview (M034 S09). No Ashby schedule or interview event is created.
+
+### Flag order and kill switch
+
+1. Keep the public flag off until all of these hold:
+   - the Legal-approved consent notice is active (S10);
+   - the live spike has passed: the guest bot and a signed-out candidate join an OPEN meeting without
+     knocking and with no host present, the invitation is delivered, the `#m=` fragment survives mail
+     clients, Ashby's exact-email search behaves as expected, and the scorecard shape fits the tenant;
+   - the owner's proxy-chain check below is done.
+2. Check that `R1_ENABLED` and `R1_MEET_ENABLED` are on and healthy (M034 go-live), Lexy's Google
+   settings are valid (S03), and the S11 tag lane and S05 calendar jobs are ready.
+3. Set `R1_MEET_PUBLIC_BOOKING_ENABLED=true`, then check that `GET /api/r1/book/slots` answers 200.
+
+Kill switch: `fly secrets set R1_MEET_PUBLIC_BOOKING_ENABLED=false -a project-hello-api` (or
+`fly secrets unset R1_MEET_PUBLIC_BOOKING_ENABLED -a project-hello-api`). The code reads the flag on
+every request, but on Fly the only way to change it is a secret change or a deploy, and either one
+RESTARTS the API Machine (the API section above: `fly deploy` and `fly secrets set` restart it). Plan
+for a short API blip: like a deploy, it can cut a live browser R1 call (check Q3 of the go-live
+queries above first when there is time). Once the Machine is back, all seven routes
+answer `503 booking_disabled`, the manage link included. Bookings already made carry on
+while Meet stays on: bots, S05 calendar jobs and the S11 tag still run. While the link is off, HR
+cancels or grants a retake from the staff pages, and a candidate who needs a change writes to the
+hiring team. Turning Meet off drains the lane as before (see the S05 section above).
+
+### Throttles and the client IP
+
+Durable hourly buckets live in `r1_meet_public_throttle` (keyed HMAC digests, never raw values):
+
+| Bucket | Limit per hour |
+| --- | --- |
+| lookups per client IP (best effort, see below) | 20 |
+| lookups per typed email | 5 |
+| lookups per typed phone | 5 |
+| all lookups | 300 |
+| bookings, across everyone | 40 |
+| calls per client IP across the four manage routes, spent before the token's bucket | 30 |
+| calls per manage token, across its four routes | 10 |
+| uncached reads of the two GETs per client IP (a cached answer spends nothing) | 120 |
+
+Order (S06 fix round): the client IP's bucket is always spent FIRST and ALONE. A request over its IP
+limit spends no email, phone, global or token bucket and reads nothing, so one source can no longer
+use up the shared `all lookups` bucket or write a row per random email, phone or manage token.
+
+Over a bucket the answer is `503 temporarily_unavailable` with Retry-After 60, although the buckets
+are hourly, so a throttled person can stay refused for the rest of the hour (the page's "try again
+in a minute" copy is a known web follow-up). The app's existing per-IP limiters still
+apply and can answer 429.
+
+The two GETs are served from a small in-process cache per API process: the grid for 5 s, the notice
+for 30 s (neither holds personal data). A burst of page loads costs at most one capacity read per 5 s
+per process. The commands never use the cache: a booking or move always checks a fresh snapshot, and
+a booking, move or cancel the process answers clears its cached grid. A new notice shows within 30 s
+(at once on the process that answered a `consent_stale`).
+
+The IP is `getClientIp(req)` under the existing `TRUSTED_PROXY` (Fly: `loopback`). No forwarded
+header is trusted beyond that. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
+egress shared by many candidates, so the IP bucket is best effort: if it is shared, 20 lookups in an
+hour from that egress refuse the rest of the hour. The email, phone and global buckets carry the load
+either way. Before go-live the owner checks which address reaches the API through the real chain. Do
+not widen proxy trust to fix it.
+
+### Time budget and what can be left behind
+
+A booking admits about 20 seconds of work from the request start. No new step, vendor call or commit
+starts after that, but a call already started can run past it (Ashby and Google 5 s each, the shared
+Google token mint 10 s), and so can the bounded cleanup (5 s).
+
+- A failed preparation, or a refused commit, deletes this attempt's event without notifying anyone.
+- When a commit's outcome cannot be established (a lost database reply), the answer is `504
+  temporarily_unavailable` (S06 fix round) and the event is kept, since the booking may exist. The
+  page reads a 504 as uncertain and keeps the request id, so its retry replays the booking.
+- A retry with the same request id that races its own first attempt also answers the replay: the
+  replay is read again before a `slot_unavailable` or `already_booked` refusal.
+- A retry of a move that already committed (the page's "Try again" after a lost reply or a 503) posts
+  the booking's current time and answers `200 moved` with it, changing nothing.
+- A grid token the API cannot verify (a key rotation, or clock skew between machines) answers `409
+  slot_unavailable`, so the page reloads the grid instead of resending the same token.
+- After a process loss or a database outage, an attendee-free Lexy event can remain. It invites
+  nobody. Remove it from Lexy's calendar only when no booking row has that event (event id = booking
+  id without dashes).
+
+### Alerts (closed metadata only)
+
+No alert carries a typed value, an id, a URL, a token or a digest.
+
+| `error_category` | `error_type` | Meaning and action |
+| --- | --- | --- |
+| `r1_meet_public_ambiguous_match` | absent | A form matched more than one person or application, so nothing was booked. HR can clean the duplicate in Ashby. |
+| `r1_meet_public_unmapped_job` | absent | The application's job has no enabled mapping. Map the job in Mission Control if it should take R1. |
+| `r1_meet_public_ashby_unavailable` | absent | Ashby could not be read and the form answered 503. Check the Ashby key and Ashby's status. |
+| `r1_meet_public_throttle_global` | `lookup` or `book` | The cap of 300 lookups or 40 bookings an hour was hit. Look for abuse before raising anything. |
+| `r1_meet_public_organizer_mismatch` | Google word | The event's organizer is not Lexy's configured email. Stop the link, then check `R1_MEET_GOOGLE_DEX_EMAIL` and the grant. |
+| `r1_meet_public_meet_not_open` | Google word | The Meet would not read back OPEN with entry point ALL, so the event was deleted. Check the Workspace Meet policy for Lexy's OU. |
+| `r1_meet_public_google_auth_failed` | Google code | Lexy's grant is revoked or refused. Renew it (S03 section). |
+| `r1_meet_public_setup_error` | see below | Configuration or drift. |
+
+The `r1_meet_public_setup_error` words from S06:
+
+- `public_config_invalid`, `role_not_configured`, `consent_template_unavailable`, `created_by_unknown`:
+  configuration. Fix the named setting.
+- `route_unexpected`, `person_invalid`, `rpc_invalid`, `manage_rpc_invalid`, `manage_replace_invalid`:
+  an answer the code did not expect. Check the deployed migrations against the code.
+- `commit_uncertain`, `commit_inconsistent`: an event may belong to a booking whose commit reply was
+  lost (see above).
+- `manage_release_uncertain`, `manage_recovery_failed`, `manage_recovery_enqueue`: a move left a
+  booking that needs its bot again. The existing maintenance converges it.
+- Google preparation words, and `cleanup:<code>` or `cleanup_failed` when deleting an attempt's event
+  failed.
+
+S12's `r1_meet_public_import_failed` and the S05 calendar alerts keep their own sections.
 
 ## Consent template releases (M035 S10, 0145 is a LEGAL DRAFT)
 

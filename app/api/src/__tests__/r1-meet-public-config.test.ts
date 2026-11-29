@@ -1505,3 +1505,42 @@ describe('M035 public booking configuration: getR1MeetGoogleOAuthClientInputs', 
     expect(logged).toEqual([]);
   });
 });
+
+// ── M037 S09: the staged role-play's slot length ─────────────────────────────────────────────────
+
+describe('M037 S09: while the staged role-play is on, a public slot is at least 45 minutes', () => {
+  const saved = process.env.R1_STAGED_ROLEPLAY_ENABLED;
+  beforeEach(() => { delete process.env.R1_STAGED_ROLEPLAY_ENABLED; });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.R1_STAGED_ROLEPLAY_ENABLED;
+    else process.env.R1_STAGED_ROLEPLAY_ENABLED = saved;
+  });
+  const slot = (minutes: string, staged?: boolean) =>
+    getR1MeetPublicConfig(pubValid({ R1_MEET_PUBLIC_SLOT_MINUTES: minutes }), staged);
+
+  it('off (the default), every slot of 30 to 60 minutes is valid exactly as before', () => {
+    for (const minutes of ['30', '44', '45', '60']) {
+      expect(on(slot(minutes)).slot.slotMinutes, minutes).toBe(Number(minutes));
+      expect(on(slot(minutes, false)).slot.slotMinutes, minutes).toBe(Number(minutes));
+    }
+  });
+
+  it('on, a slot under 45 minutes is invalid with its own reason; 45 to 60 stays on', () => {
+    for (const minutes of ['30', '44']) {
+      expectInvalid(slot(minutes, true),
+        'R1_MEET_PUBLIC_SLOT_MINUTES must be at least 45 while R1_STAGED_ROLEPLAY_ENABLED is on', minutes);
+    }
+    for (const minutes of ['45', '60']) expect(on(slot(minutes, true)).slot.slotMinutes).toBe(Number(minutes));
+    // The default slot (45) is already long enough.
+    expect(on(getR1MeetPublicConfig(pubValid(), true)).slot.slotMinutes).toBe(45);
+  });
+
+  it('reads R1_STAGED_ROLEPLAY_ENABLED from the process when no flag is passed, and only "true" is on', () => {
+    process.env.R1_STAGED_ROLEPLAY_ENABLED = 'true';
+    expect(slot('30').status).toBe('invalid');
+    for (const value of ['1', 'TRUE', 'yes', '']) {
+      process.env.R1_STAGED_ROLEPLAY_ENABLED = value;
+      expect(on(slot('30')).slot.slotMinutes, value).toBe(30);
+    }
+  });
+});

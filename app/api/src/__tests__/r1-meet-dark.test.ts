@@ -15,6 +15,11 @@
  * r1-runtime.test.ts).
  * M035 S03 adds the owner-run Google scripts under app/api/scripts (local, never in CI or the API
  * process), each pinned in `WIRED_IMPORTS` with its exact targets rather than exempted by folder.
+ * M035 S06 wires Lexy's public booking link: routes/r1-book.ts, pinned with its exact targets (the
+ * public booking and manage commands, their read helpers, the Meet and public configuration readers,
+ * the closed logger and the release-only Recall client). It answers 503 booking_disabled before
+ * anything is read while R1_MEET_PUBLIC_BOOKING_ENABLED is off (r1-book-app.test.ts). app.ts mounts
+ * only that route module and still imports no Meet module.
  *
  * What "dark" means here (S01 plan R21, R30, R31; S03 plan R16; S05 plan D-S05-18; D-M034-11):
  *  (a) no runtime file outside the four Meet folders (integrations/recall, integrations/google-meet,
@@ -199,6 +204,21 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/bookings-read.js',
     'app/api/src/lib/r1/meet/config.js',
   ],
+  // M035 S06: Lexy's public booking link (seven routes, dark behind R1_MEET_PUBLIC_BOOKING_ENABLED).
+  'app/api/src/routes/r1-book.ts': [
+    'app/api/src/integrations/recall/client.js',
+    'app/api/src/lib/r1/meet/config.js',
+    'app/api/src/lib/r1/meet/feedback-ashby.js',
+    'app/api/src/lib/r1/meet/jobs.js',
+    'app/api/src/lib/r1/meet/public/book.js',
+    'app/api/src/lib/r1/meet/public/consent-template.js',
+    'app/api/src/lib/r1/meet/public/http.js',
+    'app/api/src/lib/r1/meet/public/manage.js',
+    'app/api/src/lib/r1/meet/public/match-facts-store.js',
+    'app/api/src/lib/r1/meet/public/slots-service.js',
+    'app/api/src/lib/r1/meet/public/store.js',
+    'app/api/src/lib/r1/meet/recall-actions.js',
+  ],
   'app/api/src/routes/recall-webhook.ts': [
     'app/api/src/integrations/recall/webhook-verify.js',
     'app/api/src/lib/r1/meet/config.js',
@@ -313,6 +333,7 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/scripts/m035-google-spike.ts',
       'app/api/src/lib/r1/runtime.ts',
       'app/api/src/routes/ashby-webhook.ts',
+      'app/api/src/routes/r1-book.ts',
       'app/api/src/routes/r1-candidate.ts',
       'app/api/src/routes/r1-meet-bookings.ts',
       'app/api/src/routes/r1.ts',
@@ -376,6 +397,18 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
     const bookingsRoute = path.join(SRC, 'routes', 'r1-meet-bookings.ts');
     expect(unwiredMeetImports(bookingsRoute, "import { peekR1MeetTicket } from '../lib/r1/meet/bridge-store.js';")).toEqual([
       'app/api/src/routes/r1-meet-bookings.ts -> app/api/src/lib/r1/meet/bridge-store.js',
+    ]);
+    // M035 S06: the public booking route is held to its own list too (no runtime lane, no Google client).
+    const bookRoute = path.join(SRC, 'routes', 'r1-book.ts');
+    expect(unwiredMeetImports(bookRoute, [
+      "import { getR1MeetPublicConfig } from '../lib/r1/meet/config.js';",
+      "import { createR1MeetLane } from '../lib/r1/meet/runtime.js';",
+      "import { getR1MeetGoogle } from '../integrations/google/client.js';",
+      "import type { R1PublicGoogleBookingDeps } from '../lib/r1/meet/public/google-booking.js';",
+    ].join('\n'))).toEqual([
+      'app/api/src/routes/r1-book.ts -> app/api/src/lib/r1/meet/runtime.js',
+      'app/api/src/routes/r1-book.ts -> app/api/src/integrations/google/client.js',
+      'app/api/src/routes/r1-book.ts -> app/api/src/lib/r1/meet/public/google-booking.js',
     ]);
     // lib/auth.ts and app.ts may write their route strings, never import a Meet module.
     expect(unwiredMeetImports(AUTH_FILE, "import { getR1MeetConfig } from './r1/meet/config.js';")).toEqual([

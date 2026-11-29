@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Any
 
 import r1_commitment
@@ -434,6 +435,7 @@ import r1_world
 #    wrap-up note, end-intent system and after-aside context are pinned beside Dex's and
 #    Christy's, which stay as the rollbacks.  No existing text changed.
 CONTENT_REVISION = 55
+LEGACY_CONTENT_REVISION = 55
 
 
 def _persona_manifest(persona: r1_personas.Persona) -> dict[str, Any]:
@@ -1359,3 +1361,25 @@ def content_sha256() -> str:
 
 CONTENT_SHA256 = content_sha256()
 CONTENT_VERSION = f"r1-content-v{CONTENT_REVISION}+{CONTENT_SHA256[:12]}"
+
+# Preserve the public legacy names, manifest and digest exactly. Selection is
+# explicit: an environment change cannot mutate a running call's identity.
+legacy_manifest = manifest
+
+
+@dataclass(frozen=True)
+class ContentIdentity:
+    revision: int
+    sha256: str
+    version: str
+
+
+def content_identity(staged: bool = False) -> ContentIdentity:
+    if not staged:
+        return ContentIdentity(LEGACY_CONTENT_REVISION, CONTENT_SHA256, CONTENT_VERSION)
+    from r1_staged_content import STAGED_CONTENT_REVISION, staged_manifest
+    digest = hashlib.sha256(json.dumps(
+        staged_manifest(), sort_keys=True, ensure_ascii=True, separators=(",", ":")
+    ).encode()).hexdigest()
+    return ContentIdentity(STAGED_CONTENT_REVISION, digest,
+                           f"r1-content-v{STAGED_CONTENT_REVISION}+{digest[:12]}")

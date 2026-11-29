@@ -1,0 +1,101 @@
+{
+  "pins": {
+    "persona_id": "p1_career_switcher",
+    "persona_version": 1,
+    "persona_variant": "v2",
+    "persona_source": "session_seed",
+    "content_sha256": "40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc",
+    "content_version": "r1-content-v55+40f8e71a6675",
+    "world_version": "r1_world_facts_v5+63f90e433088"
+  },
+  "facts": {
+    "event_type": "session_facts",
+    "turn_index": null,
+    "family_id": null,
+    "payload": {
+      "pins": {
+        "persona_id": "p1_career_switcher",
+        "persona_version": 1,
+        "persona_variant": "v2",
+        "persona_source": "session_seed",
+        "content_sha256": "40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc",
+        "content_version": "r1-content-v55+40f8e71a6675",
+        "world_version": "r1_world_facts_v5+63f90e433088"
+      },
+      "roleplay_seconds": 700.0,
+      "talk_share_pct": null,
+      "longest_monologue_seconds": null,
+      "barge_in_count": null,
+      "question_count": null,
+      "interruption_count": null,
+      "first_audio_p95_ms": null,
+      "learner_timing": {
+        "push_react_holds": {},
+        "respond_first_holds": {},
+        "concerns": {},
+        "moment_waits": null,
+        "volunteered_objections": null,
+        "split_replans": null
+      },
+      "learner_voice": {
+        "sentence_histogram": {},
+        "stall_theme_counts": {},
+        "offer_terms_counts": {},
+        "learner_replies": null,
+        "learner_ack_hinge_replies": null,
+        "learner_verdict_openers": null,
+        "learner_doubt_opener_replies": null,
+        "intent_turns": null,
+        "intent_tails_appended": null,
+        "intent_tails_after_question": null,
+        "no_commit_notes": null,
+        "volunteered_timing_stalls": null,
+        "ack_turn_notes": null,
+        "soft_tic_trims": null,
+        "implausible_offer_count": null
+      },
+      "learner_probe_first": {
+        "probes": {},
+        "price_dodges": null,
+        "redirect_probes": null,
+        "course_fact_unsaid_count": null,
+        "figure_challenges": null,
+        "price_reflex_notes": null,
+        "price_first_turns": null
+      },
+      "learner_endings": {
+        "closing_states": {},
+        "handover_closes": null,
+        "mutual_goodbyes": null,
+        "winding_replies": null,
+        "early_close_asks": null,
+        "early_close_accepted": null,
+        "early_close_declined": null,
+        "late_end_requests": null,
+        "last_point_asides": null,
+        "abuse_count": null,
+        "abuse_hangups": null,
+        "commit_reaction_dropped": null,
+        "short_on_time_notes": null
+      },
+      "learner_followups": {
+        "role_confusion_turns": null,
+        "floor_yields": null,
+        "open_q_dodged": null,
+        "open_q_reasked": null,
+        "call_opening_unknown_note": null,
+        "call_opening_name_only_note": null,
+        "call_opening_reciprocal_note": null,
+        "your_number_notes": null
+      },
+      "wrapup": {
+        "wrapup_more_asked": null,
+        "wrapup_hiring_team_drops": null,
+        "wrap_beat_turns": null,
+        "wrapup_affirmations": null
+      }
+    }
+  },
+  "opening": "Hi, I'm Lexy, an AI interviewer from Interview Kickstart, and I'll be running your first-round interview for the Sales Program Advisor role. It takes about thirty minutes. We'll spend a few minutes getting to know you, then I'll switch into a sales role-play of up to twenty minutes where I play a prospective learner, and we'll finish with a couple of minutes for your questions. Let's start: could you walk me through your background, especially any sales or customer-facing work you've done?",
+  "cache_fingerprint": "fa413968e56465a716caabe2d66e0686ff7e0b00"
+}

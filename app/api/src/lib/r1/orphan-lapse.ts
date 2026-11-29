@@ -90,6 +90,14 @@ export const R1_ORPHAN_LAPSE_BOUNDS = {
    */
   waitingLiveJobCeilingSec: 60 * 60,
   inProgressIdleSec: 50 * 60,
+  /**
+   * A STAGED session's in_progress bound (M037 S09): 55 minutes, past its 2460 s residency, the
+   * 90 s rejoin grace and the same 10 minutes of margin. Chosen by the session's own persisted mode
+   * (its acknowledged `session_facts` startup marker, `roleplay_mode: "staged_v1"`), never by the
+   * current flag, so a staged session orphaned after a rollback keeps its longer bound and a legacy
+   * one keeps 50 minutes. The marker is read only for a row idle between the two bounds.
+   */
+  stagedInProgressIdleSec: 55 * 60,
   /** How long one `listDispatch` may take before it counts as unreadable (the pass is 60 s apart). */
   dispatchProbeMs: 8_000,
   /**
@@ -192,6 +200,25 @@ async function newest(
   if (error) return { at: null, ok: false };
   const row = Array.isArray(data) ? (data[0] as Record<string, unknown> | undefined) : undefined;
   return { at: row ? ms(row[column]) : null, ok: true };
+}
+
+/** Did this session's worker persist the staged startup marker (M037 S02 `staged_mode_event`)? */
+async function stagedMarker(
+  client: R1DbClient,
+  sessionId: string,
+): Promise<{ ok: boolean; staged: boolean }> {
+  const { data, error } = await client
+    .from('r1_admin_log')
+    .select('payload')
+    .eq('session_id', sessionId)
+    .eq('event_type', 'session_facts')
+    .limit(10);
+  if (error) return { ok: false, staged: false };
+  const rows = Array.isArray(data) ? (data as Array<{ payload?: unknown }>) : [];
+  const staged = rows.some((row) =>
+    typeof row.payload === 'object' && row.payload !== null
+    && (row.payload as { roleplay_mode?: unknown }).roleplay_mode === 'staged_v1');
+  return { ok: true, staged };
 }
 
 type Ownership = 'live' | 'none' | 'unknown';
@@ -318,6 +345,14 @@ export async function lapseOrphanedR1Sessions(
       }
       lastActivity = latest([lastActivity, turn.at, usage.at]) as number;
       if (nowMs - lastActivity <= plan.idleSec * 1000) return;
+      if (nowMs - lastActivity <= R1_ORPHAN_LAPSE_BOUNDS.stagedInProgressIdleSec * 1000) {
+        const staged = await stagedMarker(client, row.id);
+        if (!staged.ok) {
+          errors += 1;
+          return; // Cannot tell which bound applies: do not lapse on a failed read.
+        }
+        if (staged.staged) return;
+      }
     }
 
     if (
