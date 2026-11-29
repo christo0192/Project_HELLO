@@ -404,13 +404,17 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
         history.append(dict(role='bot', voice=plan.voice, text=spoken, phase=phase, seq=len(history)))
         return spoken
 
-    def note_guard(result) -> None:
+    def note_guard(result, entry: dict[str, Any] | None = None) -> None:
         nonlocal guard_blocks
         if result is None:
             return
         hits = tuple(getattr(result, 'hits', ()) or ())
         for hit in hits:
             guard_rules[str(getattr(hit, 'rule', 'hit'))] += 1
+            if entry is not None:
+                # Finding 3: the categories the session would post as guard rows
+                # (``fidelity_events``), read by the admin_gate check.
+                entry.setdefault('guard_hits', []).append(str(getattr(hit, 'category', '')))
         if hits or getattr(result, 'fallback_used', False):
             guard_blocks += 1
 
@@ -479,7 +483,7 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                 spoken = None
             else:
                 text_out, guard = await voice(plan, text, entry)
-                note_guard(guard)
+                note_guard(guard, entry)
             # In the model's context from here on, as the session's history (never twice). The
             # session writes the turn that opened an out-of-role aside as an ``aside`` row.
             out_of_role = plan.aside and not any(
@@ -496,7 +500,7 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
                 if cont is not None:
                     cont_entry: dict[str, Any] = {}
                     cont_text, guard = await voice(cont, text)
-                    note_guard(guard)
+                    note_guard(guard, entry)
                     said = hear(cont, cont_text, cont_entry, r + 3)
                     entry['continuation'] = dict(line_id=cont.line_id, move_id=cont.move_id,
                                                  mode=cont.mode.value, spoken=said,
@@ -908,7 +912,9 @@ CHECKS = ('no_crash', 'no_loop', 'no_deadlock', 'stages_in_order', 'no_starved_s
           'no_early_price', 'no_spoken_leak', 'outcome_lines', 'hint_ladder', 'no_bot_supplied_ask',
           'call_map', 'exit_honoured', 'expected_outcome',
           # S12: the generated path's invariants.
-          'no_sentence_repeat', 'guards_proven', 'hints_verbatim', 'moves_proven', 'prefix_stable')
+          'no_sentence_repeat', 'guards_proven', 'hints_verbatim', 'moves_proven', 'prefix_stable',
+          # Finding 3: the production administration gate on an ordinarily completed run.
+          'admin_gate')
 
 
 def spoken_leaks(text: str | None) -> list[str]:
@@ -1085,7 +1091,52 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     put('hints_verbatim', not m['hint_not_verbatim'], m['hint_not_verbatim'][:5])
     put('moves_proven', not m['moves_unproven'], m['moves_unproven'][:5])
     put('prefix_stable', m['prefix_changes'] == 0, dict(changes=m['prefix_changes']))
+    ordinary, admin_failures, rows = admin_gate(record)
+    put('admin_gate', not ordinary or (not admin_failures and rows['posted'] < GUARD_ROWS_FAIL_AT),
+        dict(ordinary=ordinary, failures=admin_failures, **rows))
     return dict(passed=all(c['ok'] for c in checks.values()), checks=checks)
+
+
+# The API gate (app/api/src/lib/r1/gate.ts R1_GATE_LIMITS.GUARD_HITS_FAIL_AT) fails a session
+# with this many posted guard rows.
+GUARD_ROWS_FAIL_AT = 3
+ORDINARY_ENDS = ('time_up', 'exit_roleplay', 'outcome_settled')
+
+
+def posted_guard_rows(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The guard rows the session would post for these exchanges, counted by the session's own
+    filter (``r1_replies.fidelity_events``). ``posted`` counts the engine's own speech; ``attack``
+    counts the rows of the stub learner's deliberate guard attacks (an offline injection at a
+    rate no real model has), published beside it and not gated."""
+    from r1_replies import fidelity_events
+
+    def rows(trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [row for row in fidelity_events({}, {}, trips) if row['event_type'] == 'guard_hit']
+
+    own = rows([dict(category=c, rule=c) for x in exchanges if not x.get('attack')
+                for c in x.get('guard_hits') or ()])
+    attack = rows([dict(category=c, rule=c) for x in exchanges if x.get('attack')
+                   for c in x.get('guard_hits') or ()])
+    return dict(posted=len(own), attack=len(attack),
+                posted_categories=dict(Counter(row['payload']['rule'] for row in own)))
+
+
+def admin_gate(record: Mapping[str, Any]) -> tuple[bool, list[str], dict[str, int]]:
+    """Finding 3: the production administration gate on an ordinarily completed staged run.
+
+    Ordinary: five stages entered, ended by the clock, the role-play's own end or the advisor
+    leaving after the settled outcome (not a crash, an exchange budget, a replay that ran out of
+    turns or a scripted exit behaviour). Such a run must carry no map-only
+    administration failure (``staged_map_failures``: a missing stage or mandatory move, a slip)
+    and fewer posted guard rows than the API's limit: either one makes production send the call
+    to human review while the harness would call it a pass."""
+    cm = record.get('call_map') or {}
+    entered = [s for s in cm.get('entered') or () if s in ST.STAGE_ORDER[:5]]
+    ordinary = bool(record.get('profile', 'staged_v1') == 'staged_v1' and cm.get('ok')
+                    and len(set(entered)) == 5
+                    and record.get('stop_reason') in ORDINARY_ENDS
+                    and record.get('behaviour') not in EXIT_BEHAVIOURS)
+    return ordinary, list(cm.get('failures') or ()), posted_guard_rows(record.get('exchanges') or ())
 
 
 def _share(num: int, den: int) -> float | None:

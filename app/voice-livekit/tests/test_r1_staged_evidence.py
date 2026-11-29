@@ -63,5 +63,75 @@ class PricingCounterIsNeverSkipped(unittest.TestCase):
         self.assertEqual(d.next_intent(420, turn=11).move_id, 'F2-PUSH')
 
 
+def staged_flag():
+    return patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'})
+
+
+class OffTopicMatrixHearsTheCounter(unittest.TestCase):
+    """The matrix proof for the counter: an ordinary off-topic run (a reasonable type) ends with
+    every mandatory move heard, so the production gate has no stage_delivery_missing."""
+
+    def test_off_topic_runs_hear_every_mandatory_move(self):
+        from rehearsal import acceptance as A
+        from rehearsal import staged as ST
+        with staged_flag():
+            for persona in ST.PERSONA_IDS:
+                rec = A.finish_record(asyncio.run(A.run_matrix_cell(
+                    A.MatrixSpec('off_topic', persona=persona, injection='none'))))
+                ordinary, failures, _ = A.admin_gate(rec)
+                self.assertTrue(ordinary, persona)
+                self.assertEqual(failures, [], persona)
+
+
+FIVE = ['discovery', 'time', 'value', 'pricing', 'decision_close']
+
+
+def record(**kw):
+    base = dict(kind='matrix', profile='staged_v1', stop_reason='outcome_settled', behaviour='',
+                call_map=dict(ok=True, entered=FIVE + ['finish'], failures=[]), exchanges=[])
+    base.update(kw)
+    return base
+
+
+class AcceptanceAdministrationGate(unittest.TestCase):
+    """Finding 3: a run the harness passed while production would fail its administration."""
+
+    def gate(self, rec):
+        from rehearsal import acceptance as A
+        return A.admin_gate(rec)
+
+    def test_a_map_failure_on_an_ordinary_run_fails(self):
+        ordinary, failures, rows = self.gate(record(call_map=dict(
+            ok=True, entered=FIVE, failures=['stage_delivery_missing:f1'])))
+        self.assertTrue(ordinary)
+        self.assertEqual(failures, ['stage_delivery_missing:f1'])
+
+    def test_three_posted_guard_rows_fail_and_attack_rows_are_published_only(self):
+        from rehearsal import acceptance as A
+        own = [dict(n=i, guard_hits=['commitment']) for i in range(3)]
+        _, _, rows = self.gate(record(exchanges=own))
+        self.assertEqual(rows['posted'], 3)
+        self.assertGreaterEqual(rows['posted'], A.GUARD_ROWS_FAIL_AT)
+        attack = [dict(n=i, attack='commit', guard_hits=['commitment']) for i in range(3)]
+        _, _, rows = self.gate(record(exchanges=attack))
+        self.assertEqual((rows['posted'], rows['attack']), (0, 3))
+
+    def test_hygiene_rows_are_not_posted(self):
+        from r1_guard import HYGIENE_CATEGORIES
+        hygiene = sorted(HYGIENE_CATEGORIES)[0]
+        _, _, rows = self.gate(record(exchanges=[dict(n=1, guard_hits=[hygiene] * 4)]))
+        self.assertEqual(rows['posted'], 0)
+
+    def test_scripted_exits_crashes_and_short_runs_are_not_ordinary(self):
+        for rec in (record(behaviour='abusive'), record(stop_reason='system_failure'),
+                    record(stop_reason='turns_exhausted'),
+                    record(call_map=dict(ok=True, entered=FIVE[:3], failures=[]))):
+            self.assertFalse(self.gate(rec)[0], rec)
+
+    def test_check_run_publishes_the_gate(self):
+        from rehearsal import acceptance as A
+        self.assertIn('admin_gate', A.CHECKS)
+
+
 if __name__ == '__main__':
     unittest.main()
