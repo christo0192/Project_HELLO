@@ -16753,6 +16753,183 @@ def phone_repeat_presence_repair_enabled() -> bool:
     return master_on and child_on
 
 
+#: M036 S06 (rig lane F): words a bare "I'm here" reply to the silence
+#: prompt is made of, on top of the polar / filler words S01 already knows.
+_PRESENCE_REPLY_WORDS = _INTERRUPTED_NONCONTENT_WORDS | frozenset({
+    "i", "i'm", "im", "am", "here", "still", "ji", "listening", "online",
+    "on", "line", "with", "can", "hear", "now", "back", "just", "was", "were",
+    "it", "is", "that", "this", "me", "my", "ma'am", "sir", "madam",
+})
+
+
+#: M036 (rig lane F, review F1/F3): an explicit notice / availability phrase.
+#: Bare "join" / "start" are not enough ("when I start in the morning").
+_STRICT_NOTICE_PHRASE_RE = re.compile(
+    r"\b(?:notice|immediate(?:ly)?|right away|straight away|asap|negotiable|"
+    r"buy[- ]?out|bought out|resign(?:ed)?|relieved|"
+    r"not (?:currently )?(?:employed|working)|unemployed|between jobs|"
+    r"can (?:join|start)|join(?:ing)? (?:immediately|from|on|by|in|within|after|next)|"
+    r"start(?:ing)? (?:immediately|from|by|within|after|next))\b",
+    re.IGNORECASE,
+)
+_STRICT_NUMBER_WORDS = (
+    r"\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"fifteen|twenty|thirty|forty|forty[- ]five|forty five|fifty|sixty|ninety|"
+    r"few|couple(?: of)?|next|half a"
+)
+#: A QUANTIFIED notice duration ("30 days", "two months", "a month").
+_STRICT_NOTICE_DURATION_RE = re.compile(
+    r"\b(?:" + _STRICT_NUMBER_WORDS + r")\s*(?:-\s*)?(?:days?|weeks?|months?)\b",
+    re.IGNORECASE,
+)
+#: Context that makes a duration something other than a notice period
+#: ("a three month project", "promoted after two weeks there", "on leave for
+#: two weeks"); on top of the S01 work-history words.
+_STRICT_NOTICE_DISQUALIFIER_RE = re.compile(
+    r"\b(?:projects?|internships?|intern|training|trained|course|contract|tenure|"
+    r"promot\w*|ago|since|there|team|company|office|role|job|joined|before|"
+    r"previous|leave|vacation|holiday|sick|hospital|break|trip|travel\w*|back|"
+    r"minutes?|mins?|seconds?|secs?|hike|bonus)\b",
+    re.IGNORECASE,
+)
+#: Words a bare compensation figure may carry ("5.5", "around 6 LPA",
+#: "12 lakhs per annum fixed").
+_STRICT_COMP_WORDS = frozenset({
+    "lakh", "lakhs", "lac", "lacs", "l", "lpa", "ctc", "per", "annum", "year",
+    "yearly", "annual", "annually", "month", "monthly", "k", "thousand",
+    "thousands", "crore", "crores", "rupees", "rs", "inr", "salary", "package",
+    "fixed", "variable", "current", "currently", "expected", "expecting",
+    "expectation", "is", "my", "around", "about", "approximately", "approx",
+    "roughly", "nearly", "almost", "its", "it's", "take", "takes", "home",
+    "gross", "net", "in", "hand", "point", "and", "plus", "including",
+    "excluding", "that", "would", "be", "like", "i", "am", "getting", "get",
+    "earn", "earning", "drawing", "draw", "to", "up", "upto", "the", "a", "of",
+    "something", "it", "will", "im", "i'm",
+})
+_STRICT_NUMBER_TOKEN_RE = re.compile(
+    r"^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)$",
+)
+#: A hold / wait word: "one second" or "two minutes" is never a figure.
+_STRICT_HOLD_WORDS = frozenset({
+    "second", "seconds", "sec", "secs", "minute", "minutes", "min", "mins",
+    "moment", "hold", "wait", "hour", "hours",
+})
+#: Question words that do not name the topic of a yes/no question.
+_STRICT_TOPIC_GENERIC = frozenset({
+    "great", "thanks", "thank", "okay", "right", "just", "also", "quick",
+    "next", "question", "role", "position", "this", "that", "since", "there",
+    "here", "still", "your", "you", "are", "were", "will", "would", "could",
+    "should", "have", "with", "about", "currently", "really", "sure",
+})
+
+
+def phone_owed_answer_strict_evidence(question: Any, text: Any) -> bool:
+    """M036 (rig lane F, review F1/F3): POSITIVE evidence that ``text``
+    answers the owed ``question``, for the two places that credit a turn the
+    baseline would have answered with the question again: S06's reply to
+    "Are you still there?" and S01's words straddling a fully played line.
+
+    Unlike ``phone_interrupted_answer_supported`` (which only withholds
+    credit from clearly wrong pairings and otherwise says yes), this says yes
+    only on proof: an explicit notice phrase or a quantified notice duration
+    with no other context; a bare compensation figure or labelled slot; a
+    yes/no head word that also restates the question's topic; a "where I
+    stay" statement for a location question; or the narrow
+    ``phone_answer_covers_objective`` hit. Everything else (presence talk,
+    "one second", the tail of an earlier answer) is not an answer, so the
+    question is asked again. Pure and deterministic.
+    """
+    clean = " ".join(text.split()) if isinstance(text, str) else ""
+    objective = " ".join(question.split()) if isinstance(question, str) else ""
+    if not clean or not objective:
+        return False
+    if phone_repeat_presence_kind(clean) is not None:
+        return False
+    words = re.findall(r"[a-z0-9']+", clean.casefold().replace("’", "'"))
+    if not words or all(word in _PRESENCE_REPLY_WORDS for word in words):
+        return False
+    if phone_answer_covers_objective(objective, clean):
+        return True
+    if phone_is_compensation_objective(objective):
+        if phone_compensation_slots(clean):
+            return True
+        if any(word in _STRICT_HOLD_WORDS for word in words):
+            return False
+        return any(_STRICT_NUMBER_TOKEN_RE.match(word) for word in words) and all(
+            word in _PRESENCE_REPLY_WORDS or word in _STRICT_COMP_WORDS
+            or _STRICT_NUMBER_TOKEN_RE.match(word)
+            for word in words
+        )
+    if _INTERRUPTED_NOTICE_OBJECTIVE_RE.search(objective):
+        if _STRICT_NOTICE_PHRASE_RE.search(clean):
+            return True
+        return bool(
+            _STRICT_NOTICE_DURATION_RE.search(clean)
+            and not _INTERRUPTED_WORK_HISTORY_RE.search(clean)
+            and not _STRICT_NOTICE_DISQUALIFIER_RE.search(clean)
+        )
+    if _INTERRUPTED_POLAR_QUESTION_RE.search(objective):
+        if words[0] not in _INTERRUPTED_POLAR_HEADS and not _INTERRUPTED_POLAR_ACCEPT_RE.search(clean):
+            return False
+        topic = {
+            token for token in _COVERAGE_TOKEN_RE.findall(objective.casefold())
+            if len(token) >= 4 and token not in _TOPIC_STOPWORDS
+            and token not in _STRICT_TOPIC_GENERIC
+        }
+        return bool(topic & set(words[1:]))
+    if _INTERRUPTED_LOCATION_OBJECTIVE_RE.search(objective):
+        return bool(_INTERRUPTED_LOCATION_REPLY_RE.search(clean))
+    return False
+
+
+#: A line that itself asked for a duration or about work history ("How long
+#: were you there?", "Have you worked in sales before?"): a duration said
+#: after it answers that line, not the owed notice question.
+_DURATION_ASK_RE = re.compile(
+    r"\b(?:how long|how many|since when|duration|tenure|years?|months?|weeks?|days?|"
+    r"experience|worked|work(?:ing)? (?:in|at|with|as)|been (?:in|at|with|doing|working))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_drift_notice_answer_covers(objective: Any, answer: Any, delivered_line: Any) -> bool:
+    """M036 S07 (rig lane F, review F4): the delivery gate's safety valve for
+    the NOTICE objective. The latest line drifted off the owed notice question
+    ("Ah, my mistake, go on. What else did the role involve?") and the
+    candidate answered the notice question anyway ("30 days."): holding the
+    cursor would ask a question the candidate has just answered.
+
+    True only for the notice objective, with strict positive evidence
+    (``phone_owed_answer_strict_evidence``), and only when the drifted line
+    did not itself ask for a duration. Compensation keeps the inherited
+    labelled-slot valve. Pure.
+    """
+    if not isinstance(objective, str) or not _INTERRUPTED_NOTICE_OBJECTIVE_RE.search(objective):
+        return False
+    if phone_is_compensation_objective(objective):
+        return False
+    line = delivered_line if isinstance(delivered_line, str) else ""
+    if _DURATION_ASK_RE.search(line):
+        return False
+    return phone_owed_answer_strict_evidence(objective, answer)
+
+
+def phone_presence_reply_answers(question: Any, text: Any) -> bool:
+    """M036 S06: does a reply to the fixed silence prompt ("Are you still
+    there?") answer the owed question that prompt re-opened?
+
+    Only POSITIVE answer evidence for that question counts
+    (``phone_owed_answer_strict_evidence``). A bare presence reply ("Yes, I'm
+    here", "Hello?", "Haan ji, bolo."), presence talk ("I was talking to my
+    manager for two minutes"), a repeat / presence control or a yes/no word
+    that does not restate the topic is never an answer, even to a yes/no
+    question: after "Are you still there?" a "Yes" confirms presence, so the
+    question is asked again. Pure.
+    """
+    return phone_owed_answer_strict_evidence(question, text)
+
+
 def phone_clarification_decision(
     *, exchange_id: int, revision: int, question_key: str | None,
     protected: str | None = None, continuation_owned: bool = False,

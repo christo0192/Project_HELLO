@@ -1121,5 +1121,163 @@ class ReviewFixTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(pending_audio([(2, b"\1\0"), (3, None)], 3))
 
 
+def _ask(t, key, objective, text, **extra):
+    return {"kind": "assistant_item", "t": t, "phase": "screening", "question_key": key,
+            "objective": objective, "text": text, "interrupted": False, "fixed_copy": False, **extra}
+
+
+def _log_row(t, error_type, category):
+    return {"kind": "coordinator_log", "t": t,
+            "record": {"event": "unknown_event", "error_type": error_type, "error_category": category}}
+
+
+NOTICE = "What is your notice period?"
+
+
+class RepeatSplitTests(unittest.TestCase):
+    """Lane F: the repeated-question total stays; each repeat gets a class and
+    the trace event behind it. Shapes are the 2026-11-29 rig calls."""
+
+    def split(self, trace, events, total):
+        return evidence.repeat_breakdown(trace, events, [], {NOTICE: "notice"}, total)
+
+    def test_reasks_after_the_answer_are_unjustified(self):
+        # pause_then_resume (new arm): "30 days." restated every turn.
+        trace, events = [], []
+        for index, at in enumerate((10., 20., 30.)):
+            trace.append(_ask(at, "notice", NOTICE, "So, what is your notice period?"))
+            events.append({"kind": "bot_audio_start", "t": at - 4.})
+            if index < 2:
+                trace.append({"kind": "caller_oracle", "turn": index, "question_key": "notice",
+                              "role": "answer", "control": "repeat_known_fact" if index else False,
+                              "stt_text": "30 days."})
+                events.append({"kind": "stt_final", "t": at + 2., "turn": index, "text": "30 days."})
+                trace.append(_log_row(at + 2., "phone_turn_overlap", "overlap_ask_capped"))
+        result = self.split(trace, events, 2)
+        self.assertEqual((result["total"], result["justified"], result["unjustified"]), (2, 0, 2))
+        self.assertEqual([i["class"] for i in result["items"]], ["e", "e"])
+        self.assertIn("answered", result["items"][0]["evidence"])
+
+    def test_justified_classes_name_their_event(self):
+        cases = (
+            # S06 repeat request (40d8b9e5).
+            ("a", [_log_row(12., "phone_repeat_presence", "repeat_hold")],
+             [{"kind": "stt_final", "t": 12., "turn": 0, "text": "Repeat the question again."}], {}),
+            # S13 missing-slot follow-up after "Yeah." (c29c2351).
+            ("c", [_log_row(12., "phone_general_followup", "general_hold"),
+                   {"kind": "caller_oracle", "turn": 0, "question_key": "notice", "role": "answer",
+                    "control": False, "stt_text": "Yeah."}],
+             [{"kind": "stt_final", "t": 12., "turn": 0, "text": "Yeah."}], {}),
+            # The fixed "Are you still there?" after real silence (over_talker).
+            ("d", [_log_row(15., "phone_silence", "prompt_timeout")], [],
+             {"fixed_copy": True, "text": "Are you still there? No worries if you need a moment."}),
+            # The delivery gate re-asks a question the earlier line never asked (noisy_line).
+            ("b", [_log_row(12., "phone_delivery_gate", "mandatory_ask_drift_reask")],
+             [{"kind": "stt_final", "t": 12., "turn": 0, "text": "30 days."}], {}),
+            # The candidate kept talking about the previous answer (ac3f0397).
+            ("b", [_log_row(12., "phone_turn_overlap", "overlap_reask"),
+                   {"kind": "caller_oracle", "turn": 0, "question_key": "role", "role": "answer",
+                    "control": False, "stt_text": "and I built the roadmap."}],
+             [{"kind": "stt_final", "t": 12., "turn": 0, "text": "and I built the roadmap."}], {}),
+        )
+        for expected, extra_trace, extra_events, line in cases:
+            with self.subTest(expected=expected):
+                second = {"text": "And your notice period?", **line}
+                trace = [_ask(10., "notice", NOTICE, "What is your notice period?"), *extra_trace,
+                         _ask(20., "notice", NOTICE, second.pop("text"), **second)]
+                events = [{"kind": "bot_audio_start", "t": 6.}, {"kind": "bot_audio_start", "t": 16.},
+                          *extra_events]
+                result = self.split(trace, events, 1)
+                self.assertEqual(result["items"][0]["class"], expected)
+                self.assertTrue(result["items"][0]["justified"])
+                self.assertTrue(result["items"][0]["evidence"])
+
+    def test_asked_twice_with_nothing_in_between_is_unjustified(self):
+        trace = [_ask(10., "notice", NOTICE, "What is your notice period?"),
+                 _ask(20., "notice", NOTICE, "And your notice period?")]
+        result = self.split(trace, [{"kind": "bot_audio_start", "t": 16.}], 1)
+        self.assertEqual(result["items"][0]["class"], "e")
+
+    def test_compare_keeps_the_total_and_adds_the_split(self):
+        with temporary_directory() as directory:
+            root = Path(directory)
+            for arm, extra in (("today", []), ("new", [_log_row(12., "phone_general_followup", "general_hold")])):
+                folder = root / arm / "a"
+                folder.mkdir(parents=True)
+                trace = [_ask(10., "notice", NOTICE, "What is your notice period?"), *extra,
+                         _ask(20., "notice", NOTICE, "And your notice period?")]
+                metrics, _ = evidence.measure(clean_events(), ended_at=26.,
+                                              checks={**checks(), "repeated_questions": 1})
+                evidence.save_json(folder / "result.json", {
+                    "scenario": "a", "finished": True, "scenario_sha256": "a",
+                    "verdict": {"status": "FAIL", "failures": ["repeated_questions: 1 > 0"]},
+                    "metrics": metrics, "ownership_trace": trace,
+                    "events": [{"kind": "bot_audio_start", "t": 6.}, {"kind": "bot_audio_start", "t": 16.}]})
+            result = evidence.compare(root / "today", root / "new", root / "out")
+            self.assertEqual(result["status"], "MEASURED")  # the verdict rule is unchanged
+            self.assertEqual(result["metric_deltas"]["repeated_questions"], 0)
+            split = result["repeat_split"]
+            self.assertEqual((split["today"]["total"], split["today"]["unjustified"]), (1, 1))
+            self.assertEqual((split["new"]["total"], split["new"]["justified"]), (1, 1))
+            self.assertEqual(split["new"]["by_class"]["c"], 1)
+            table = (root / "out" / "comparison.md").read_text(encoding="utf-8")
+            self.assertIn("| today | 1 | 0 | 1 |", table)
+            # Lane F review F5: the per-call cells also show re-asks after a
+            # heard answer (none here).
+            self.assertIn("| a | 1 / 0 / 1 / 0 | 1 / 1 / 0 / 0 |", table)
+            self.assertIn("After a heard answer", table)
+
+    def _answered_then_reasked(self, final_text, extra_trace=()):
+        trace = [_ask(10., "notice", NOTICE, "What is your notice period?"),
+                 {"kind": "caller_oracle", "turn": 0, "question_key": "notice", "role": "answer",
+                  "control": False, "stt_text": final_text},
+                 *extra_trace,
+                 _ask(20., "notice", NOTICE, "And your notice period?")]
+        events = [{"kind": "bot_audio_start", "t": 6.}, {"kind": "bot_audio_start", "t": 16.},
+                  {"kind": "stt_final", "t": 12., "turn": 0, "text": final_text}]
+        return self.split(trace, events, 1)
+
+    def test_ordinary_answers_are_not_repeat_requests(self):
+        # Lane F review F5: the request pattern needs request wording with
+        # an object; these answers were filed as justified (a) before.
+        for text in ("I don't get any variable, my fixed is 5 lakhs.",
+                     "I didn't get a hike last year.",
+                     "I could not get leave, notice is 60 days.",
+                     "My manager didn't understand my work."):
+            with self.subTest(text=text):
+                item = self._answered_then_reasked(text)["items"][0]
+                self.assertEqual(item["class"], "e")
+                self.assertTrue(item["after_heard_answer"])
+        for text in ("Sorry, I didn't get that.", "Can you repeat the question?", "Come again?",
+                     "I couldn't hear you.", "Sorry, which period do you mean?"):
+            with self.subTest(text=text):
+                self.assertEqual(self._answered_then_reasked(text)["items"][0]["class"], "a")
+
+    def test_a_reask_after_a_heard_answer_is_unjustified_even_with_a_drift_event(self):
+        # Lane F review F4/F5 (pause_then_resume, lane F tree): "30 days." was
+        # heard, the delivery gate's drift re-ask asked notice again.
+        result = self._answered_then_reasked(
+            "30 days.", [_log_row(12., "phone_delivery_gate", "mandatory_ask_drift_reask")])
+        self.assertEqual(result["items"][0]["class"], "e")
+        self.assertEqual((result["justified"], result["unjustified"], result["after_heard_answer"]), (0, 1, 1))
+        # The same after a cut or a continuation event.
+        for row in (_log_row(12., "phone_turn_overlap", "overlap_reask"),
+                    _log_row(12., "phone_m036_tail", "tail_truncated_ask_owed")):
+            with self.subTest(event=row["record"]["error_category"]):
+                self.assertEqual(self._answered_then_reasked("30 days.", [row])["items"][0]["class"], "e")
+
+    def test_an_s13_followup_after_an_answer_stays_justified_but_is_counted(self):
+        result = self._answered_then_reasked(
+            "Yeah.", [_log_row(12., "phone_general_followup", "general_hold")])
+        self.assertEqual(result["items"][0]["class"], "c")
+        self.assertEqual((result["justified"], result["after_heard_answer"]), (1, 1))
+
+    def test_a_result_without_a_trace_counts_its_repeats_as_unexplained(self):
+        row = {"scenario": "x", "metrics": {"repeated_questions": 2}}
+        split = evidence.repeat_split([row])
+        self.assertEqual((split["total"], split["justified"], split["unjustified"]), (2, 0, 2))
+        self.assertEqual(split["unexplained_calls"], ["x"])
+
+
 if __name__ == "__main__":
     unittest.main()

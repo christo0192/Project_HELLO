@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from tools.m036_live_audio import (CALLER_MODEL, CALLER_VOICE, RATE, FRAME_SECONDS, Behaviour,
                                     Caller, ClipCache, Pacer, Recorder, Timeline, samples)
-from tools.m036_live_evidence import install_redaction, semantic_checks
+from tools.m036_live_evidence import install_redaction, repeat_breakdown, semantic_checks
 from tools.r1_stt_ab import redact
 from tools.m036_simulator_api import StrictPhoneApi
 
@@ -804,9 +804,14 @@ class RealProviders:
         input_audio, output_audio = sdk_io(timeline, recorder, audio_start, audio_end)
         latency_state = {}
 
+        vad_marks_on = phone.phone_interrupted_credit_guard_enabled()
+
         def vad_event(event):
             kind = str(event.type.value)
             timeline.add("vad_" + kind)
+            if vad_marks_on:
+                # Production's VAD hook records the same S01 boundaries.
+                mod._m036_note_vad_mark(speaking, kind, event, time.time())
             if kind == "start_of_speech":
                 speaking["value"] = True
                 signals["candidate_speech_ended"].clear()
@@ -920,6 +925,9 @@ class RealProviders:
                 signals["candidate_activity"].set()
             if event.is_final:
                 latency_state["final_transcript_wall"] = time.time()
+                if vad_marks_on and event.transcript and event.transcript.strip():
+                    # Production's transcript hook records the same S01 marks.
+                    mod._m036_note_final_mark(speaking, time.time())
                 add("stt_final", text=event.transcript)
                 finals.put_nowait(event.transcript)
                 if str(event.transcript or "").strip():
@@ -1248,7 +1256,13 @@ class RealProviders:
         # designed protection, not a defect).
         checks["api_violations"] = sum(not v.get("old_leg") for v in client.violations)
         checks["gate_allowed"] = None if gate is None else bool(gate.assessment_allowed)
+        # Lane F: the same repeat total, split by the event that justifies
+        # each repeat (informational; the verdict still reads the total).
+        breakdown = repeat_breakdown(trace, timeline.events,
+                                     verified if self.verify_mode == "all" else [], planned,
+                                     checks.get("repeated_questions"))
         return {"events": timeline.events, "ended_at": ended, "checks": checks,
+                "repeat_breakdown": breakdown,
                 "ownership_trace": trace, "boundaries": client.boundaries, "api_events": client.events,
                 "api_calls": list(client.calls), "api_violations": client.violations, "verified_bot_audio": verified,
                 "warnings": sorted(set(self.warnings)), "errors": errors,
