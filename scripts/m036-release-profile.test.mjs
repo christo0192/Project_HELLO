@@ -19,8 +19,8 @@ function check(name, fn) {
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
 const VOICE_ALL_ON = '6d7e-7b53-4aed-edb6';
 const VOICE_ALL_OFF = 'ed55-ad57-a8f8-7d54';
-const API_ALL_ON = '6551-89e0-9d44-c4c3';
-const API_ALL_OFF = '4feb-b362-94fe-b826';
+const API_ALL_ON = 'e796-9c22-f19e-b8df';
+const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
 
 const profile = (target, app) => renderProfile(targetProfiles(target, contract)[app]);
 const voiceChildren = contract.apps.voice.children.map((c) => c.name);
@@ -78,7 +78,10 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
     const off = Object.entries(result.voice.effective).filter(([, on]) => !on).map(([n]) => n);
     if (name === 'PHONE_DATED_ROLE_FACTS') {
       assert.deepEqual(off, ['PHONE_DATED_ROLE_FACTS']);
-      assert.ok(!Object.values(result.api.effective).some(Boolean), 'the scorer pair reverts with the date policy');
+      // The scorer pair reverts with the date policy; the independent S01 API
+      // half (lane E) is not part of the pair and stays as it was.
+      assert.deepEqual(result.api.effective, { PHONE_SCORE_STT_AWARE: false, PHONE_DATED_ROLE_FACTS: false,
+        PHONE_SCORE_CARRIED_ANSWERS: true }, 'the scorer pair reverts with the date policy');
     } else {
       assert.deepEqual(off.sort(), [...(expected[name] ?? [name])].sort(), name);
       assert.ok(Object.values(result.api.effective).every(Boolean), `${name} leaves the scorer pair on`);
@@ -90,7 +93,15 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
     assert.deepEqual(result.errors, [], name);
     assert.equal(result.voice.effective.PHONE_DATED_ROLE_FACTS, false, `${name}: voice date policy follows`);
     assert.equal(result.api.effective.PHONE_SCORE_STT_AWARE, false);
+    assert.equal(result.api.effective.PHONE_SCORE_CARRIED_ANSWERS, true, `${name}: the carried-answer credit stays on`);
   }
+  // M036 lane E: the carried-answer credit reverts alone; nothing depends on it.
+  const carried = validatePair(profile('surgical-off:PHONE_SCORE_CARRIED_ANSWERS', 'voice'),
+    profile('surgical-off:PHONE_SCORE_CARRIED_ANSWERS', 'api'), { contract });
+  assert.deepEqual(carried.errors, []);
+  assert.deepEqual(Object.entries(carried.api.effective).filter(([, on]) => !on).map(([n]) => n),
+    ['PHONE_SCORE_CARRIED_ANSWERS']);
+  assert.ok(Object.values(carried.voice.effective).every(Boolean), 'the voice bundle stays on');
 });
 
 check('a dependency left on, a broken pair and partial or mismatched profiles are refused', () => {
@@ -197,7 +208,7 @@ check('Fly commands stage both apps then deploy each once, with complete profile
   assert.equal(commands.length, 4);
   assert.match(commands[0], /^fly secrets set --stage PHONE_M036_BUNDLE=off .* -a project-hello-phone-voice$/);
   assert.equal(commands[1], 'fly secrets deploy -a project-hello-phone-voice');
-  assert.equal(commands[2], 'fly secrets set --stage PHONE_M036_BUNDLE=off PHONE_SCORE_STT_AWARE=off PHONE_DATED_ROLE_FACTS=off -a project-hello-api');
+  assert.equal(commands[2], 'fly secrets set --stage PHONE_M036_BUNDLE=off PHONE_SCORE_STT_AWARE=off PHONE_DATED_ROLE_FACTS=off PHONE_SCORE_CARRIED_ANSWERS=off -a project-hello-api');
   assert.equal(commands[3], 'fly secrets deploy -a project-hello-api');
   for (const name of voiceChildren) assert.ok(commands[0].includes(` ${name}=off`), name);
   assert.ok(!commands.join('\n').includes('PHONE_M036_SIMULATION'));

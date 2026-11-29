@@ -76,6 +76,56 @@ export const ANSWERED_DISPOSITIONS: readonly string[] = [
   'volunteered_with_evidence',
 ];
 
+/**
+ * Turns in every phone boundary commit the voice worker builds without a
+ * carried continuation: the bot line and the candidate answer (agent.py, both
+ * commit sites). 0086 persists `turn_count = len(p_turns)` on every path,
+ * including per-item persistence where the turns themselves are not stored.
+ */
+export const BOUNDARY_BASE_TURNS = 2;
+
+/** The progress columns the carried-answer credit reads (no transcript link). */
+export interface CarriedCreditProgressRow {
+  readonly question_key?: unknown;
+  readonly question_index?: unknown;
+  readonly source_event_id?: unknown;
+  readonly turn_count?: unknown;
+  readonly disposition?: unknown;
+}
+
+/**
+ * M036 lane E (PHONE_SCORE_CARRIED_ANSWERS): the progress rows whose answer the
+ * voice worker's S01 credit guard CARRIED onto the next question's boundary.
+ *
+ * With S01 on, words that continue an already-durable answer ("Hmm, between."
+ * then "8.5 to 10") said over the next question are added to the NEXT
+ * boundary that commits as an extra candidate turn, so that boundary's row
+ * has `turn_count > BOUNDARY_BASE_TURNS`, while the owning row stays
+ * `asked_unanswered` (its own reply was only the fragment). The owner is the
+ * previous PRIMARY row by question_index: 0086's volunteered-coverage rows
+ * (`<source>:coverage:<md5>`) are skipped, because the carry targets the
+ * exchange whose advance reply was on the wire, never a coverage key.
+ *
+ * Only `asked_unanswered` owners are returned: a declined, undelivered or
+ * bounded row keeps its label. Pure; rows in any order; malformed rows ignored.
+ */
+export function carriedAnswerOwners<T extends CarriedCreditProgressRow>(rows: readonly T[]): T[] {
+  const primary = rows
+    .filter((row): row is T => !!row && typeof row === 'object' && Number.isSafeInteger(row.question_index) &&
+      !(typeof row.source_event_id === 'string' && row.source_event_id.includes(':coverage:')))
+    .sort((a, b) => (a.question_index as number) - (b.question_index as number));
+  const owners: T[] = [];
+  for (let i = 1; i < primary.length; i += 1) {
+    const next = primary[i];
+    const owner = primary[i - 1];
+    if (typeof next.turn_count === 'number' && Number.isSafeInteger(next.turn_count) &&
+      next.turn_count > BOUNDARY_BASE_TURNS && owner.disposition === 'asked_unanswered') {
+      owners.push(owner);
+    }
+  }
+  return owners;
+}
+
 /** The disconnect token (0071/0113 finalize) that means "our side died". */
 export const INFRA_DISCONNECT_REASON = 'worker_crash';
 

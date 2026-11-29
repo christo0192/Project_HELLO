@@ -42,6 +42,10 @@ export interface PhoneBundleChild {
 export const PHONE_M036_API_CHILDREN: readonly PhoneBundleChild[] = [
   { name: 'PHONE_SCORE_STT_AWARE', slice: 'S05', requires: ['PHONE_DATED_ROLE_FACTS'], profileRequires: [] },
   { name: 'PHONE_DATED_ROLE_FACTS', slice: 'S09', requires: [], profileRequires: ['PHONE_SCORE_STT_AWARE'] },
+  // M036 lane E: the API half of S01 (carried continuations count toward the
+  // evidence grade). No rule: with the voice S01 guard off nothing is carried,
+  // so this child is then inert.
+  { name: 'PHONE_SCORE_CARRIED_ANSWERS', slice: 'S01', requires: [], profileRequires: [] },
 ];
 
 type Env = Readonly<Record<string, string | undefined>>;

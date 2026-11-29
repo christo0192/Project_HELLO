@@ -11,9 +11,10 @@ const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, 
 const contract = JSON.parse(read('../../../../config/m036-bundle-profile.json'));
 
 // Pinned in scripts/m036-release-profile.test.mjs too: one canonical text.
-const API_ALL_ON = '6551-89e0-9d44-c4c3';
-const API_ALL_OFF = '4feb-b362-94fe-b826';
-const ALL_ON = { PHONE_M036_BUNDLE: 'on', PHONE_SCORE_STT_AWARE: 'on', PHONE_DATED_ROLE_FACTS: 'on' };
+const API_ALL_ON = 'e796-9c22-f19e-b8df';
+const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
+const ALL_ON = { PHONE_M036_BUNDLE: 'on', PHONE_SCORE_STT_AWARE: 'on', PHONE_DATED_ROLE_FACTS: 'on',
+  PHONE_SCORE_CARRIED_ANSWERS: 'on' };
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -38,7 +39,8 @@ describe('M036 S11 API bundle contract', () => {
 
   it('pins the shared fingerprints', () => {
     expect(phoneBundleApiFingerprint(ALL_ON)).toBe(API_ALL_ON);
-    expect(phoneBundleApiFingerprint({ PHONE_M036_BUNDLE: 'off', PHONE_SCORE_STT_AWARE: 'off', PHONE_DATED_ROLE_FACTS: 'off' })).toBe(API_ALL_OFF);
+    expect(phoneBundleApiFingerprint({ PHONE_M036_BUNDLE: 'off', PHONE_SCORE_STT_AWARE: 'off', PHONE_DATED_ROLE_FACTS: 'off',
+      PHONE_SCORE_CARRIED_ANSWERS: 'off' })).toBe(API_ALL_OFF);
     expect(phoneBundleApiFingerprint({})).toBe(API_ALL_OFF);
     expect(phoneBundleApiFingerprint({ ...ALL_ON, PHONE_M036_BUNDLE: ' ON ' })).toBe(API_ALL_ON);
   });

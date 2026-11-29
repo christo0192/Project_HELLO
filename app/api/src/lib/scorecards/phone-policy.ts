@@ -170,6 +170,27 @@ export function phoneSttScoringEnabled(
     master && bundleSwitchOn(child) && bundleSwitchOn(paired);
 }
 
+export interface PhoneCarriedAnswerFlags {
+  readonly master?: string;
+  readonly carriedAnswers?: string;
+}
+
+/**
+ * M036 lane E: the API half of S01. Master (the one reader in phone-bundle.ts)
+ * AND `PHONE_SCORE_CARRIED_ANSWERS`, phone channel, first score only (a
+ * rescore copies or recomputes the superseded revision's grade unchanged).
+ * When on, the coverage read credits an `asked_unanswered` row whose answer
+ * S01 carried onto the next boundary (`carriedAnswerOwners`, evidence.ts).
+ */
+export function phoneCarriedAnswerCreditEnabled(
+  input: { readonly channel: 'phone' | 'browser'; readonly isRescore?: boolean },
+  flags?: PhoneCarriedAnswerFlags,
+): boolean {
+  const master = flags ? bundleSwitchOn(flags.master) : phoneM036BundleOn();
+  const child = flags ? flags.carriedAnswers : process.env.PHONE_SCORE_CARRIED_ANSWERS;
+  return input.channel === 'phone' && input.isRescore !== true && master && bundleSwitchOn(child);
+}
+
 /** Resolve once per future phone assessment, and share across both prompts. */
 export function buildPhoneScoringContext(input: {
   readonly channel: 'phone' | 'browser';

@@ -38,7 +38,8 @@
       "manifest": "app/api/fly.toml",
       "children": [
         { "name": "PHONE_SCORE_STT_AWARE", "slice": "S05", "requires": ["PHONE_DATED_ROLE_FACTS"], "profileRequires": [] },
-        { "name": "PHONE_DATED_ROLE_FACTS", "slice": "S09", "requires": [], "profileRequires": ["PHONE_SCORE_STT_AWARE"] }
+        { "name": "PHONE_DATED_ROLE_FACTS", "slice": "S09", "requires": [], "profileRequires": ["PHONE_SCORE_STT_AWARE"] },
+        { "name": "PHONE_SCORE_CARRIED_ANSWERS", "slice": "S01", "requires": [], "profileRequires": [] }
       ],
       "config": {}
     }

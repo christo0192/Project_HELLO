@@ -10,6 +10,7 @@ const READER: Record<string, string> = {
   PHONE_M036_BUNDLE: '../lib/scorecards/phone-bundle.ts',
   PHONE_SCORE_STT_AWARE: '../lib/scorecards/phone-policy.ts',
   PHONE_DATED_ROLE_FACTS: '../lib/scorecards/phone-policy.ts',
+  PHONE_SCORE_CARRIED_ANSWERS: '../lib/scorecards/phone-policy.ts',
 };
 
 describe('M036 API scoring environment placement', () => {
@@ -33,11 +34,13 @@ describe('M036 API scoring environment placement', () => {
 
   it('keeps the API-only child out of both voice worker contracts and manifests', () => {
     const schema = JSON.parse(read('../../../../config/environment.schema.json'));
-    expect(schema.components['voice-livekit'].variables).not.toHaveProperty('PHONE_SCORE_STT_AWARE');
-    expect(schema.components.web.variables).not.toHaveProperty('PHONE_SCORE_STT_AWARE');
-    for (const relative of ['../../../voice-livekit/.env.example',
-      '../../../voice-livekit/fly.phone.toml', '../../../voice-livekit/fly.toml']) {
-      expect(read(relative)).not.toContain('PHONE_SCORE_STT_AWARE');
+    for (const flag of ['PHONE_SCORE_STT_AWARE', 'PHONE_SCORE_CARRIED_ANSWERS']) {
+      expect(schema.components['voice-livekit'].variables).not.toHaveProperty(flag);
+      expect(schema.components.web.variables).not.toHaveProperty(flag);
+      for (const relative of ['../../../voice-livekit/.env.example',
+        '../../../voice-livekit/fly.phone.toml', '../../../voice-livekit/fly.toml']) {
+        expect(read(relative)).not.toContain(flag);
+      }
     }
   });
 
