@@ -1364,8 +1364,9 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     r"\b(?:busy|hectic|packed|demanding|intense|(?:calling|call|phone)[\s-]heavy|high[\s-]volume|"
     r"proper\s+calling)\b",
     r"\b(?:a\s+lot|lots|plenty|loads|quite\s+a\s+(?:few|lot|bit)|a\s+fair\s+bit|a\s+good\s+bit|"
-    r"a\s+big\s+part|the\s+bulk|a\s+fair\s+amount|a\s+good\s+amount|a\s+good\s+number)\b",
-    r"\b(?:through|throughout|all)\s+(?:the|your)\s+day\b",
+    r"a\s+big\s+part|the\s+bulk|a\s+fair\s+amount|a\s+good\s+amount|a\s+good\s+number|"
+    r"a\s+(?:good|big|fair|large|decent|solid)\s+chunk)\b",
+    r"\b(?:through|throughout|all|most\s+of)\s+(?:the|your)\s+day\b",
     r"\bbuilt\s+around\b",
 ))
 #: A follow-up's judged sentence about "a better role", "your last role" or
