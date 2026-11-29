@@ -16728,7 +16728,11 @@ def phone_repeat_presence_reply(kind: str, spoken_question: str) -> str:
 
 
 _REPEAT_FILLER = (
-    r"(?:i'?m sorry|im sorry|sorry|excuse me|okay|ok|yeah|yes|ya|haan|ji|um+|uh+|"
+    # Fix-C (real calls): "I'm so sorry", "I am really sorry", "Sorry if you
+    # don't mind" lead a repeat request; alone they are still only fillers.
+    r"(?:(?:i'?m|im|i am) (?:so |very |really |extremely )?sorry|"
+    r"(?:so|very|really|extremely) sorry|if (?:you )?(?:don'?t|do not) mind|"
+    r"sorry|excuse me|okay|ok|yeah|yes|ya|haan|ji|um+|uh+|"
     r"h+m+|ah|oh|actually|so|madam|ma'?am|maam|mam|sir|please|kindly|just)"
 )
 _REPEAT_OBJECT = (
@@ -16765,14 +16769,23 @@ _REPEAT_PRESENCE_PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("repeat", r"repeat" + _REPEAT_OBJECT + _REPEAT_AGAIN),
         ("repeat", r"(?:say|ask) (?:it|that|this|the question) (?:again|once again|once more|one more time)"),
         ("repeat", r"(?:say|ask) again"),
-        ("repeat", r"come again"),
+        # Fix-C (real calls): "Can you please come again?", "Could you please
+        # pardon again?", "Can you come back to the question?".
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?"
+                   r"(?:come again|pardon(?: me)?|come back to (?:the|that|your) question)"
+                   r"(?: with (?:the|that|your) question)?" + _REPEAT_AGAIN),
+        ("repeat", r"come again(?: with (?:the|that|your) question)?"),
+        ("repeat", r"(?:i'?m|im|i am) not (?:able to )?(?:getting|get|hearing|hear|"
+                   r"understanding|understand|following|catching|catch) (?:you|it|that|this|"
+                   r"the question|your question|what you said|what you are saying)"
+                   r"(?: properly| clearly| fully| correctly)?"),
         ("repeat", r"(?:i )?(?:did not|didn'?t|couldn'?t|could not|can'?t|cannot|was not able to|"
                    r"wasn'?t able to) (?:get|catch|hear|understand|follow)"
                    r"(?: you| that| it| this| the question| your question| what you said)?"
                    r"(?: properly| clearly| fully| correctly)?"),
         ("repeat", r"i (?:missed|lost) (?:that|it|the question|you|what you said)"),
         ("repeat", r"(?:i )?beg your pardon"),
-        ("repeat", r"pardon(?: me)?"),
+        ("repeat", r"pardon(?: me)?" + _REPEAT_AGAIN),
         ("repeat", r"what (?:was|is) (?:the|your|that) question"),
         ("repeat", r"what did (?:you|u) (?:just )?(?:say|ask)"),
         ("repeat", r"(?:one more time|once more|once again)"),
@@ -16790,6 +16803,8 @@ _REPEAT_PRESENCE_MAX_WORDS = 16
 _REPEAT_PRESENCE_ANSWER_TOKENS = frozenset({
     "yes", "yeah", "yep", "ya", "haan", "ji", "sure", "ok", "okay", "no",
 })
+#: Fix-C: the apology / pardon words that make a filler-only "...?" a pardon.
+_REPEAT_QUERY_FILLER_TOKENS = frozenset({"sorry", "excuse"})
 
 
 def phone_repeat_presence_kind(text: Any) -> str | None:
@@ -16827,7 +16842,37 @@ def phone_repeat_presence_kind(text: Any) -> str | None:
         return "repeat"
     if "presence" in kinds and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens):
         return "presence"
+    if (
+        not kinds and text.rstrip().endswith("?")
+        and _REPEAT_QUERY_FILLER_TOKENS.intersection(tokens)
+        and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens)
+    ):
+        # Fix-C: a filler-only turn ASKED with a question mark ("Sorry?",
+        # "Excuse me?", "Sorry ma'am?") is a pardon. Without the question mark
+        # ("Sorry", "I am so sorry") it stays a filler (baseline routing).
+        return "repeat"
     return None
+
+
+#: Fix-C: the only words a "bare acknowledgement" turn may be made of.
+_REPEAT_LATE_ACK_TOKENS = frozenset({
+    "yeah", "yes", "ya", "yep", "haan", "han", "ji", "okay", "ok", "hmm", "hm",
+    "um", "umm", "uh", "sure", "right", "so", "hello", "hi", "ah", "oh",
+})
+
+
+def phone_repeat_late_hold_text(text: Any) -> bool:
+    """True for a bare acknowledgement ("Yeah", "Okay, yes", "Hmm").
+
+    Fix-C (S06): such a turn may be the candidate's "yes, I'm here" before
+    asking for the question again. Only these turns let their background
+    commit wait for a final the candidate is still speaking. Pure.
+    """
+    if not isinstance(text, str):
+        return False
+    tokens = re.findall(r"[a-z']+", text.casefold().replace("’", "'"))
+    return 0 < len(tokens) <= 3 and all(t in _REPEAT_LATE_ACK_TOKENS for t in tokens) \
+        and not any(ch.isdigit() for ch in text)
 
 
 # ── M036 S07: narrow essential-answer repair (dark) ───────────────────

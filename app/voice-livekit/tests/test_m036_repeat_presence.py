@@ -12,6 +12,8 @@ from dataclasses import FrozenInstanceError
 import json
 import os
 from pathlib import Path
+import sys
+import types
 import unittest
 from unittest.mock import patch
 
@@ -60,6 +62,51 @@ CONTROLS = (
     ("Okay sorry, could you repeat it?", "repeat"),
     ("Yes, your voice is breaking", "line"),
 )
+#: Fix-C: repeat requests as STT returned them on the 115 real calls (generic
+#: phrasing only) that the first S06 matcher missed, plus Indian-English
+#: variants of the same shapes. Each one was answered by a re-ask on the call.
+REAL_CALL_CONTROLS = (
+    ("Sorry, can you please come again?", "repeat"),
+    ("Can you please come again?", "repeat"),
+    ("Sorry, can you come again?", "repeat"),
+    ("I'm sorry, can you come again?", "repeat"),
+    ("Can you come again with the question?", "repeat"),
+    ("Can you come back to the question?", "repeat"),
+    ("Hello Sorry, could you please pardon again?", "repeat"),
+    ("I'm sorry, could you pardon?", "repeat"),
+    ("I'm so sorry, could you please repeat that again?", "repeat"),
+    ("Sorry if you don't mind, could you please repeat the question?", "repeat"),
+    ("Yeah. Sorry, can you please come again?", "repeat"),
+    ("Sorry I am not getting you", "repeat"),
+    ("Sorry ma'am, I didn't get your question", "repeat"),
+    ("Can you say that again?", "repeat"),
+    ("Please pardon", "repeat"),
+    # A filler-only turn asked as a question is a pardon. The patience gate
+    # would otherwise suppress "Sorry?" as a hesitation and leave silence.
+    ("Sorry?", "repeat"),
+    ("Excuse me?", "repeat"),
+    ("Sorry ma'am?", "repeat"),
+)
+#: Fix-C: real-call turns near these shapes that are NOT repeat requests.
+REAL_CALL_NEGATIVES = (
+    "Sorry.",
+    "I am so sorry",
+    "Sorry Okay Hmm",
+    "Sorry Not not",
+    "Yes Sorry, year and half year.",
+    "Sorry, in Indiranagar.",
+    "Sorry, come on.",
+    "Okay, one more question.",
+    "Okay, what about your courses?",
+    "So what will be my role?",
+    "Hello Actually I am not understanding what the call is all about",
+    "I am not getting the salary I wanted.",
+    "Can I repeat?",
+    "Can you call me back?",
+    "Yes, sorry?",
+    "I'm audible.",
+    "Can you come again tomorrow?",
+)
 #: A greeting mixed with an answer-bearing token may answer a yes/no question.
 AFFIRMATIVE_GREETINGS = (
     "Hello, yes",
@@ -82,7 +129,10 @@ NEGATIVES = (
     "Can I repeat again?",
     "Yes I can hear you",
     "Okay",
-    "Sorry?",
+    # Fix-C: "Sorry?" moved to REAL_CALL_CONTROLS. Classifying it None left
+    # the patience gate to suppress it as a hesitation (silence after a
+    # direct pardon); the unpunctuated "Sorry" stays a negative.
+    "Sorry",
     "I repeat, I have six years in operations.",
     "",
 ) + AFFIRMATIVE_GREETINGS
@@ -147,6 +197,19 @@ class TestClassifier(unittest.TestCase):
         for text, kind in CONTROLS:
             with self.subTest(text=text):
                 self.assertEqual(phone.phone_repeat_presence_kind(text), kind)
+
+    def test_real_call_repeat_requests(self):
+        # Fix-C (defect 5): "come again" / "pardon" shapes with a modal lead.
+        for text, kind in REAL_CALL_CONTROLS:
+            with self.subTest(text=text):
+                self.assertEqual(phone.phone_repeat_presence_kind(text), kind)
+
+    def test_real_call_near_misses_are_not_controls(self):
+        # Fix-C: a real answer or question that merely contains "sorry",
+        # "again" or "come" keeps baseline routing.
+        for text in REAL_CALL_NEGATIVES:
+            with self.subTest(text=text):
+                self.assertIsNone(phone.phone_repeat_presence_kind(text))
 
     def test_negatives_are_not_controls(self):
         for text in NEGATIVES:
@@ -463,6 +526,151 @@ class TestRepeatPresenceCoordinator(_S06Coordinator):
                     self.assertEqual(on["keys"], ["k1"])
                     for key in ("keys", "outcomes", "answer_reasks", "boundaries"):
                         self.assertEqual(on[key], off[key], key)
+
+
+class TestLateRepeatAfterBareAck(_S06Coordinator):
+    """Fix-C (defect 5, sim ebe5f4b9): "Yeah", then "Sorry, can you please
+    come again?" begun before the next line's first audio.
+
+    The bare "Yeah" committed while the request was still being spoken, the
+    cursor moved on, and the bot re-asked the NEXT question (both arms). ON,
+    the held acknowledgement's commit waits for that next final; the request
+    repeats the question the candidate heard, and the real answer commits it.
+    """
+
+    ADVANCE = "Thanks. " + "What is your notice period?"
+
+    async def late(self, clock, first, second, *, speaking_again=True,
+                   predates=True, cut=True, answer=ANSWER):
+        speaking = {"value": False}
+        agent, session, state, client, hooks = await self.coordinator(
+            candidate_speaking=speaking)
+        try:
+            hooks["assistant_delivery_complete"].set()  # Q1 played in full
+            await self.turn(hooks, first)
+            # The advance reply is created; the candidate speaks again
+            # before its first audio (or, as a control, stays quiet).
+            hooks["speech_sequence"][0] += 1
+            hooks["reply_started"].set()
+            hooks["assistant_delivery_complete"].clear()
+            started_wall = agent_mod.time.time()
+            speaking["value"] = speaking_again
+            await asyncio.sleep(.7)
+            keys_mid_speech = list(client.committed_keys)
+            hooks["speech_first_audio"].set()
+            hooks["latest_assistant_anchor"][0] = int(agent_mod.time.time() * 1000)
+            hooks["latest_assistant"][0] = self.ADVANCE
+            await asyncio.sleep(.9)
+            hooks["reply_handle"][0] = _FakeSpeech(interrupted=cut)
+            if not cut:
+                hooks["assistant_delivery_complete"].set()
+            await asyncio.sleep(.5)
+            speaking["value"] = False
+            speaking["ended_mono"] = agent_mod._monotonic()
+            await asyncio.sleep(.5)
+            anchor = started_wall if predates else agent_mod.time.time()
+            context = types.SimpleNamespace(items=[])
+            try:
+                await hooks["on_native_turn"](
+                    second,
+                    types.SimpleNamespace(text_content=second,
+                                          metrics={"started_speaking_at": anchor}),
+                    context,
+                )
+            except sys.modules["livekit.agents"].StopResponse:
+                pass
+            await asyncio.sleep(.3)
+            snapshot = agent._endpointing_reply_snapshot
+            after_request = {
+                "fallback": snapshot.get("fallback"),
+                "objective": agent._generation_objective,
+                "keys": list(client.committed_keys),
+                "instructions": "\n".join(str(i.get("content")) for i in context.items),
+            }
+            self.deliver(hooks, snapshot.get("fallback") or "")
+            await self.turn(hooks, answer)
+            await asyncio.sleep(1.0)
+            result = self.snapshot(agent, client, hooks)
+            result.update(
+                keys_mid_speech=keys_mid_speech, after_request=after_request,
+                answer_reasks=dict(agent._answer_reask_counts),
+                questions=[q.spoken_text for q in state.questions],
+                categories=[
+                    call.kwargs.get("error_category")
+                    for call in hooks["log"].info.call_args_list + hooks["log"].warn.call_args_list
+                    if call.kwargs.get("error_type") == "phone_repeat_presence"
+                ],
+            )
+            return result
+        finally:
+            await self.close(hooks)
+
+    def run_late(self, first, second, **kwargs):
+        async def scenario(clock):
+            return await self.late(clock, first, second, **kwargs)
+        baseline = self.run_virtual(scenario, OFF)
+        for profile in (MASTER_OFF, CHILD_OFF):
+            self.assertEqual(self.run_virtual(scenario, profile), baseline, profile)
+        return baseline, self.run_virtual(scenario, ON)
+
+    def test_request_repeats_the_heard_question(self):
+        off, on = self.run_late("Yeah", "Sorry, can you please come again?")
+        q1, q2 = on["questions"]
+        # Baseline defect retained OFF: "Yeah" is k1's answer, Q2 is re-asked.
+        self.assertEqual(off["keys_mid_speech"], ["k1"])
+        self.assertTrue(off["after_request"]["fallback"].endswith(q2))
+        self.assertEqual(off["keys"], ["k1", "k2"], "baseline: the real answer lands on k2")
+        # ON: "Yeah" is never committed while the request is being spoken.
+        self.assertEqual(on["keys_mid_speech"], [])
+        self.assertEqual(on["after_request"]["keys"], [])
+        self.assertEqual(on["after_request"]["objective"], q1)
+        self.assertEqual(on["after_request"]["fallback"], "Of course. " + q1)
+        self.assertIn("Of course. " + q1, on["after_request"]["instructions"])
+        self.assertNotIn(q2, on["after_request"]["instructions"])
+        self.assertIn("late_repeat_hold", on["categories"])
+        self.assertIn("repeat_hold_commit_skipped", on["categories"])
+        # The real answer then commits k1, once, with its own words.
+        self.assertEqual(on["keys"], ["k1"])
+        k1 = [row for row in on["boundaries"] if row[0] == "k1"]
+        self.assertEqual(len(k1), 1)
+        self.assertIn(ANSWER, " ".join(text for _, text in k1[0][3]))
+        self.assertEqual(on["objective"], q2)
+        # A routed request keeps its existing uncounted limit.
+        self.assertEqual(on["answer_reasks"], {})
+
+    def test_line_cut_before_its_question_also_repeats(self):
+        # The request began after the line started, but the cut line only
+        # played its acknowledgement: the candidate never heard Q2.
+        off, on = self.run_late("Yeah", "Sorry I am not getting you", predates=False)
+        q1 = on["questions"][0]
+        self.assertEqual(on["after_request"]["fallback"], "Of course. " + q1)
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertEqual(on["answer_reasks"], {"k1": 1})  # unrouted: one answer re-ask
+
+    def test_continuation_releases_the_commit(self):
+        # Not a repeat: the held "Yes" commits as soon as the next final lands
+        # (its words join the same answer), and nothing is repeated.
+        off, on = self.run_late("Yes", "and I am fine with the office as well")
+        self.assertEqual(on["keys_mid_speech"], [])
+        self.assertIn("k1", on["after_request"]["keys"])
+        self.assertNotIn("late_repeat_hold", on["categories"])
+        self.assertNotEqual(on["after_request"]["fallback"], "Of course. " + on["questions"][0])
+
+    def test_no_hold_when_candidate_is_quiet_or_answer_is_substantive(self):
+        for first, speaking in (("Yeah", False), (ANSWER, True)):
+            with self.subTest(first=first, speaking=speaking):
+                off, on = self.run_late(first, "Sorry, can you please come again?",
+                                        speaking_again=speaking)
+                self.assertEqual(on["keys_mid_speech"], ["k1"])
+                self.assertNotIn("late_repeat_commit_wait", on["categories"])
+                self.assertNotIn("late_repeat_hold", on["categories"])
+
+    def test_question_heard_in_full_is_not_reclaimed(self):
+        # The next line played its question in full and was not cut: a later
+        # request is about THAT question (baseline routing).
+        off, on = self.run_late("Yeah", "Sorry, can you please come again?",
+                                predates=False, cut=False)
+        self.assertNotIn("late_repeat_hold", on["categories"])
 
 
 if __name__ == "__main__":  # pragma: no cover

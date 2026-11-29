@@ -3042,6 +3042,12 @@ PHONE_REPEAT_PRESENCE_CONTROL = (
 #: before answering a repeat / presence check. Kept well under the inherited
 #: overlap wait: on timeout the key owed after that exchange is asked.
 PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC = 1.0
+#: M036 S06 (fix-C): bounds on holding a BARE acknowledgement's background
+#: commit while the candidate is already speaking again (off the speech path:
+#: no reply waits on it). Released by the next final's hook entry, or when the
+#: speech ended this long ago with no final, or at the overall cap.
+PHONE_REPEAT_LATE_HOLD_MAX_SEC = 6.0
+PHONE_REPEAT_LATE_FINAL_GRACE_SEC = 2.0
 #: M036 S07 (PHONE_ESSENTIAL_ANSWER_REPAIR only): one warm repair of a
 #: delivered compensation / notice ask whose reply was clearly unrelated.
 PHONE_ESSENTIAL_REPAIR_INSTRUCTION = (
@@ -7591,6 +7597,12 @@ async def _run_native_phone_screening(
     clarification_decision: list[Any] = [None]
     clarification_consumed: list[Any] = []
     repeat_counted_exchanges: set[int] = set()
+    # M036 S06 (fix-C): a bare acknowledgement ("Yeah") whose background
+    # commit found the candidate already speaking again waits (bounded) for
+    # that next final, so "Sorry, can you come again?" repeats the question
+    # the candidate actually heard instead of the next one. `entries` counts
+    # turn-hook entries (the commit's release signal).
+    s06_late = {"entries": 0, "holding": None}
     # M036 S07: narrow essential-answer repair (dark; requires S06). Read once
     # per call. The shared bot-initiated probe allowance (one per key, three
     # per call, essential subset two) lives in one idempotent ledger.
@@ -9686,6 +9698,121 @@ async def _run_native_phone_screening(
         )
         return True
 
+    async def _s06_late_repeat_hold(exchange: dict[str, Any]) -> None:
+        """M036 S06 (fix-C): hold a bare acknowledgement's commit, bounded.
+
+        Live case (sim ebe5f4b9): "Yeah", then 0.4 s later "Sorry, can you
+        please come again?". The "Yeah" commit landed while the second final
+        was still being spoken, the cursor moved on, and the repeat request
+        re-asked the NEXT question. Only when the exchange is a bare
+        acknowledgement, still uncommitted, in screening, AND the candidate
+        is speaking again does this wait: until the next final's hook entry,
+        until the speech ended PHONE_REPEAT_LATE_FINAL_GRACE_SEC ago with no
+        final, or PHONE_REPEAT_LATE_HOLD_MAX_SEC. No reply waits on it; any
+        other next final releases it and the commit proceeds unchanged.
+        """
+        expected = exchange.get("expected_index")
+        if not (
+            candidate_speaking.get("value")
+            and phone.phone_repeat_late_hold_text(exchange.get("candidate"))
+            and closing.state is ClosingState.SCREENING
+            and isinstance(expected, int) and expected == cursor
+        ):
+            return
+        entries = s06_late["entries"]
+        started = _monotonic()
+        s06_late["holding"] = exchange
+        try:
+            while _monotonic() - started < PHONE_REPEAT_LATE_HOLD_MAX_SEC:
+                if s06_late["entries"] != entries or finished.is_set() or close_event.is_set():
+                    break
+                if not candidate_speaking.get("value"):
+                    ended = candidate_speaking.get("ended_mono")
+                    if not isinstance(ended, (int, float)) or (
+                        _monotonic() - float(ended) >= PHONE_REPEAT_LATE_FINAL_GRACE_SEC
+                    ):
+                        break
+                await asyncio.sleep(0.05)
+        finally:
+            if s06_late["holding"] is exchange:
+                s06_late["holding"] = None
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category="late_repeat_commit_wait",
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+
+    def _s06_late_repeat_claim(
+        text: str, message: Any, *, prior_interrupted: bool,
+        prior_speech_first_audio: bool, identity_response: bool,
+    ) -> tuple[Any, str] | None:
+        """M036 S06 (fix-C): a repeat request about the HELD acknowledgement's key.
+
+        Claimed only while that exchange's commit is held, when the request
+        is a pure repeat / line-quality control, nothing protected owns the
+        turn, the line now being cut is that exchange's advance reply, and
+        the candidate cannot have heard its question (the request began
+        before that line, or the line was cut before its question). The held
+        boundary then carries a repeat-hold decision, so its commit is
+        skipped and the cursor stays on the key the candidate heard. Budgets
+        are the existing ones (a routed request stays uncounted, as baseline).
+        """
+        held = s06_late.get("holding")
+        if not isinstance(held, dict) or identity_response:
+            return None
+        kind = phone.phone_repeat_presence_kind(text)
+        if kind not in {"repeat", "line"}:
+            return None
+        if _repeat_presence_protected() is not None or closing.state is not ClosingState.SCREENING:
+            return None
+        expected = held.get("expected_index")
+        if (
+            active_exchange is not held or _advance_reply_target() is not held
+            or not isinstance(expected, int) or expected != cursor
+            or not isinstance(held.get("exchange_id"), int)
+            or not isinstance(held.get("input_revision"), int)
+        ):
+            return None
+        if not _native_turn_predates_question(message, latest_assistant_anchor[0]):
+            if not prior_interrupted:
+                return None
+            try:
+                source = getattr(agent, "spoken_source_text", None)
+                authored = source() if callable(source) else None
+            except Exception:  # noqa: BLE001
+                authored = None
+            if _classify_cut_line(
+                first_audio=prior_speech_first_audio, authored=authored,
+                played=_played_text_of_cut_line(latest_assistant[0]),
+            ) == CUT_QUESTION_REACHED:
+                return None
+        owed = state.question_at(expected)
+        if owed is None:
+            return None
+        debit = phone.candidate_turn_route(text) not in {"connectivity_check", "candidate_question"}
+        seen = answer_reask_counts.get(owed.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(owed.key, 0)
+            + interrupted_reask_counts.get(owed.key, 0)
+        )
+        if debit and not (seen < _answer_reask_cap() and holds < combined_reask_cap):
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="late_repeat_exhausted", turn_index=seen,
+            )
+            return None
+        decision = phone.phone_clarification_decision(
+            exchange_id=held["exchange_id"], revision=held["input_revision"],
+            question_key=owed.key, repeat_kind=kind, repeat_budget_available=True,
+            reask_index=seen + 1 if debit else seen,
+        )
+        held["clarification_decision"] = decision
+        clarification_decision[0] = decision
+        if debit:
+            answer_reask_counts[owed.key] = seen + 1
+            repeat_counted_exchanges.add(exchange_state["id"])
+        return owed, kind
+
     def _consume_clarification_decision(boundary: dict[str, Any]) -> bool:
         """M036 S06: the commit consumes the routing decision, never recomputes.
 
@@ -10967,6 +11094,29 @@ async def _run_native_phone_screening(
                     "sequence": None, "key": None, "mismatch": None,
                     "action_id": None,
                 })
+        if repeat_presence_repair:
+            # M036 S06 (fix-C): a new final releases a held acknowledgement's
+            # commit; a repeat request about that key claims it first (dark).
+            s06_late["entries"] += 1
+            late_repeat = _s06_late_repeat_claim(
+                text, message, prior_interrupted=prior_interrupted,
+                prior_speech_first_audio=prior_speech_first_audio,
+                identity_response=identity_response,
+            )
+            if late_repeat is not None:
+                late_question, late_kind = late_repeat
+                # The held "Yeah" never becomes the answer: its commit is
+                # skipped, the cursor stays, and the cut advance reply no
+                # longer owns the candidate's next words.
+                active_exchange = None
+                advance_reply.update(seq=None, exchange=None)
+                prior_turn_interrupted["value"] = False
+                _author_repeat_presence(turn_ctx, late_question, late_kind)
+                _log.info(
+                    "unknown_event", error_type="phone_repeat_presence",
+                    error_category="late_repeat_hold",
+                )
+                return
         # M009 PR-C (C7): MID-CALL WITHDRAWAL. Runs on the coalesced text (a
         # continuation fragment — the same structural signal the coalescer
         # keys on, or a final that predates the current question — is joined
@@ -11504,6 +11654,20 @@ async def _run_native_phone_screening(
             # M036 S06: a control final during the held repeat line (dark).
             await _repeat_presence_fragment(text, message)
         if route is not None:
+            if (
+                route == "hesitation" and s06_kind is not None
+                and not identity_response
+                and await _repeat_presence_turn(
+                    turn_ctx, text, s06_kind,
+                    owned_elsewhere=bool(
+                        exchange_state["revision"] > 1 or prior_interrupted
+                        or _native_turn_predates_question(message, latest_assistant_anchor[0])
+                    ),
+                )
+            ):
+                # M036 S06 (fix-C): "Sorry?" is a pardon, not a filler to
+                # suppress: the fixed lead and the SAME owed question (dark).
+                return
             if route == "hesitation":
                 # Same interrupted-turn carve-out as the gate above: a filler
                 # that follows a CUT-OFF bot line must not be swallowed, or the
@@ -13547,6 +13711,8 @@ async def _run_native_phone_screening(
                 )
             except asyncio.TimeoutError:
                 pass
+        if repeat_presence_repair and isinstance(exchange, dict):
+            await _s06_late_repeat_hold(exchange)  # M036 S06 (fix-C)
         # M009 PR-C (C7): a fragment whose continuation turned out to be a
         # withdrawal ("I'm not" + "interested in this role") must not become a
         # durable answer. While the confirmation is owed, or once the opt-out
