@@ -320,14 +320,15 @@ The start-up line must then be `bundle_on` with the printed fingerprint; an
 S13 follow-up wording rollback (the bundle stays ON; S13's follow-ups go back
 to the previous fixed sentences, byte for byte). `PHONE_FOLLOWUP_WORDING` is
 S13's one configuration value: `model` (default, the model words the one
-missing-part follow-up) or `fixed`. It is the only supported changed value;
-`all-on` plus `fixed` by hand, or any surgical state plus `fixed`, is refused
-as `untested_state`. Same halt / drain / gate first:
+missing-part follow-up) or `fixed`. It is the only supported changed value:
+`all-on` plus `fixed` (generated or by hand) is exactly the
+`rollback:PHONE_FOLLOWUP_WORDING` state and is accepted; any surgical state
+plus `fixed` is refused as `untested_state`. Same halt / drain / gate first:
 
 ```powershell
-node scripts/m036-release-profile.mjs generate --app voice --target rollback:PHONE_FOLLOWUP_WORDING --out "$poice.env"
-node scripts/m036-release-profile.mjs generate --app api   --target rollback:PHONE_FOLLOWUP_WORDING --out "$ppi.env"
-node scripts/m036-release-profile.mjs validate --voice "$poice.env" --api "$ppi.env"
+node scripts/m036-release-profile.mjs generate --app voice --target rollback:PHONE_FOLLOWUP_WORDING --out "$p\voice.env"
+node scripts/m036-release-profile.mjs generate --app api   --target rollback:PHONE_FOLLOWUP_WORDING --out "$p\api.env"
+node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\api.env"
 node scripts/m036-release-profile.mjs commands --target rollback:PHONE_FOLLOWUP_WORDING
 ```
 

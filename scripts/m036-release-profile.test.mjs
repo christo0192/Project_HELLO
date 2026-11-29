@@ -288,6 +288,21 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
   assert.throws(() => targetProfiles('rollback:PHONE_SPEECH_YIELD_SEC', contract), /no rollback value/);
 });
 
+check('the bundle runbook is plain text and its rollback commands name real paths', () => {
+  const runbook = readFileSync(new URL('../docs/runbooks/phone-m036-bundle.md', import.meta.url), 'utf8');
+  // eslint-disable-next-line no-control-regex
+  const control = runbook.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g) ?? [];
+  assert.deepEqual(control, [], 'no control characters (a lost backslash such as \\v or \\a)');
+  for (const app of ['voice', 'api']) {
+    assert.ok(runbook.includes(`--target ${ROLLBACK} --out "$p\\${app}.env"`), app);
+  }
+  assert.ok(runbook.includes('--voice "$p\\voice.env" --api "$p\\api.env"'));
+  assert.ok(!runbook.includes('plus `fixed` by hand, or any surgical state plus `fixed`, is refused'));
+  // The sentence the runbook states: all-on plus fixed by hand IS the rollback state.
+  const byHand = `${profile('all-on', 'voice')}PHONE_FOLLOWUP_WORDING=fixed\n`;
+  assert.deepEqual(validatePair(byHand, profile('all-on', 'api'), { contract }).errors, []);
+});
+
 check('the CLI writes profiles outside the repository and exits by contract', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'm036-profile-'));
   try {
