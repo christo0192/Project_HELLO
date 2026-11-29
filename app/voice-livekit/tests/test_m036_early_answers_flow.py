@@ -193,6 +193,96 @@ class TestLastKeySkip(_Flow):
         self.assertIn("any questions about the role", rider[0])
         self.assertEqual(next(c for c in on["commits"] if c["key"] == "q8")["covered"], ["q9"])
 
+    def test_the_invite_then_the_goodbye_play_in_order(self):
+        # Review N9: the say-back rides the invite, then "no questions" ends
+        # with the goodbye, in that order, and nothing is asked after it.
+        script = [PLAIN[q] for q in h.PLAN[:3]] + [
+            "Yes, I have worked day shifts. I'm staying in Koramangala.",
+            PLAIN[h.Q5], PLAIN[h.Q6], PLAIN[h.Q7], PLAIN[h.Q8_OPEN], "No questions, thank you.",
+            "Okay bye."]
+        invite = ("Got it, thirty days, and you're staying in Koramangala. Do you have any questions "
+                  "about the role, team, company, or process?")
+        on = self.run_call(h.ON, script, lines={7: invite})
+        delivered = [t.get("delivered") or "" for t in on["trace"]]
+        self.assertEqual(delivered[7], invite)
+        self.assertIn("Take care, bye.", delivered[8])
+        self.assertEqual(delivered[9], "")
+        self.assertIn("sayback_played", self.early(on))
+        self.assertEqual(self.asked(on, h.Q9), [])
+
+
+class TestReviewSchedules(_Flow):
+    """The adversarial review's end-to-end schedules (MF1, MF3, MF4, MF8, MF10)."""
+
+    def test_unsafe_early_mentions_are_asked_normally(self):
+        for overrides, question in (
+            ({h.Q4: "Yes I have done day shifts. I'm an immediate joiner. But I need 15 days to wrap up."},
+             h.Q8_OPEN),
+            ({h.Q4: "Yes, day shifts are fine. I'm living in Koramangala till this month end."}, h.Q9),
+            ({h.Q4: "Yes, I have worked day shifts. I'm staying in Koramangala.",
+              h.Q6: "My current CTC is 4 LPA. Actually I recently moved to Whitefield."}, h.Q9),
+            ({h.Q4: "Yes, I have worked day shifts. I'm staying in Koramangala.",
+              h.Q5: "Two years each, I moved for growth. Last month I shifted to Whitefield."}, h.Q9),
+            ({h.Q4: "Yes, I have worked day shifts. I'm staying in Koramangala.",
+              h.Q6: "Four LPA. Uh not Koramangala, I meant Kammanahalli."}, h.Q9),
+        ):
+            with self.subTest(overrides=list(overrides.values())):
+                on = self.run_call(h.ON, _script(overrides))
+                self.assertTrue(self.asked(on, question))
+                self.assertNotIn("skip_full", self.early(on))
+                self.assertEqual(self.riders(on), [])
+
+    def test_mysore_road_is_never_quoted_as_a_city(self):
+        on = self.run_call(h.ON, _script({h.Q4: "Yes, day shifts are fine. I live in Mysore road."}))
+        self.assertTrue(self.asked(on, h.Q9))
+        self.assertFalse(any("Mysore" in i for t in on["trace"] for i in t["instructions"]))
+
+    def _dispute_call(self, dispute, *after):
+        script = _script({h.Q4: "Yes, I have worked day shifts. I'm staying in Koramangala.",
+                          h.Q9: [], h.Q10: [dispute, *after]})
+        return self.run_call(h.ON, script, lines={7: SAYBACK_LINE})
+
+    def test_a_bare_dispute_is_held_twice_then_the_owed_question_is_asked_again(self):
+        on = self._dispute_call("No, that's not right, I moved last week.",
+                                "I live in Whitefield now.", PLAIN[h.Q10])
+        early = self.early(on)
+        self.assertIn("sayback_played", early)
+        self.assertEqual(early.count("sayback_disputed"), 1)
+        self.assertEqual(early.count("sayback_dispute_followup"), 1)
+        dispute, followup = on["trace"][8], on["trace"][9]
+        self.assertTrue(any("is not right" in i and "Koramangala" in i for i in dispute["instructions"]))
+        self.assertFalse(any(h.Q10 in i for i in dispute["instructions"] if "is not right" in i))
+        self.assertTrue(any("correct detail you asked for" in i and h.Q10 in i
+                            for i in followup["instructions"]))
+        # Nothing was committed for the owed question until its real answer.
+        self.assertNotIn("q10", dispute["keys"] + followup["keys"])
+        q10 = [c for c in on["commits"] if c["key"] == "q10"]
+        self.assertEqual(len(q10), 1)
+        self.assertEqual(q10[0]["disposition"], "asked_answered")
+        # The skip itself stays as filed (write-once rows; the transcript
+        # keeps the correction) and no repair budget was spent.
+        self.assertEqual(next(c for c in on["commits"] if c["key"] == "q8")["covered"], ["q9"])
+        self.assertEqual((on["answer_reasks"], on["interrupt_reasks"]), ({}, {}))
+
+    def test_a_dispute_with_the_new_value_is_held_once(self):
+        on = self._dispute_call("Actually, not Koramangala, I live in Whitefield.", PLAIN[h.Q10])
+        early = self.early(on)
+        self.assertEqual(early.count("sayback_disputed"), 1)
+        self.assertNotIn("sayback_dispute_followup", early)
+        held = on["trace"][8]
+        self.assertTrue(any("just corrected a detail you said back" in i and h.Q10 in i
+                            for i in held["instructions"]))
+        self.assertNotIn("q10", held["keys"])
+        self.assertEqual(len([c for c in on["commits"] if c["key"] == "q10"]), 1)
+        # Acknowledged once: no second "just corrected" rider on the next reply.
+        self.assertFalse(any("has just corrected their" in i for t in on["trace"][9:]
+                             for i in t["instructions"]))
+
+    def test_a_plain_answer_after_the_sayback_is_never_held(self):
+        on = self._dispute_call("No, I have not sold tech courses, I handled data science courses.")
+        self.assertNotIn("sayback_disputed", self.early(on))
+        self.assertIn("q10", [c["key"] for c in on["commits"]])
+
 
 class TestPartial(_Flow):
     def test_expected_hike_known_asks_only_negotiation(self):

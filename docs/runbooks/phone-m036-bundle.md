@@ -100,9 +100,17 @@ the source boundary's turn range while the words came earlier, which is
 harmless because turn ranges are never read (the scorer reads answers from
 the transcript). Log line `phone_m036_early_answer` (content-free:
 `skip_full`, `skip_partial`, `skip_deferred`, `inherited_vetoed`,
-`sayback_played`, `sayback_unheard`, `sayback_mismatch`, `corrected_after_skip`).
-A call that ends right after the say-back turn files no skip (the terminal
-flush carries no covered keys); the words stay in the transcript.
+`sayback_played`, `sayback_unheard`, `sayback_mismatch`, `corrected_after_skip`,
+`contested`, `sayback_disputed`, `sayback_dispute_followup`,
+`sayback_dispute_kept`). A later correction or move ("not Koramangala, I
+meant ...", "I shifted to ...") before the question is reached reopens the
+value, so the question is asked normally. A turn right after a played say-back
+that disputes it ("no, that's not right") is held (nothing commits, no repair
+budget is spent): the model acknowledges it and, if no new value came with
+it, asks for the right detail, then asks the owed question again. The skipped
+key's row stays as written (rows are write-once); the transcript keeps the
+correction. A call that ends right after the say-back turn files no skip (the
+terminal flush carries no covered keys); the words stay in the transcript.
 
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).

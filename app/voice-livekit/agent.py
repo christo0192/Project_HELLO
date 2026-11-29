@@ -11157,6 +11157,62 @@ async def _run_native_phone_screening(
             return
         _early_defer(text, answering_index, skip_kinds=tuple(sorted(kinds)))
 
+    def _early_dispute_turn(turn_ctx: Any, text: str, question: Any) -> bool:
+        """M036 S23 (review MF8): hold a turn that disputes the say-back.
+
+        True: the turn is held (nothing commits; the cursor stays on the
+        question the say-back reply asked) and the model is told, as facts
+        only, which detail is disputed. A bare dispute asks for the right
+        detail and the NEXT turn (which gives it) is held once more to
+        acknowledge it and ask the owed question again. Bounded: once per
+        said-back kind per leg; a further final of a held exchange keeps the
+        same instruction. No repair budget is touched."""
+        exchange_id = exchange_state["id"]
+        held = early_answers.dispute_held
+        followup = early_answers.dispute_followup
+        ask = phone_early_answers.DISPUTE_ASK_AGAIN + question.spoken_text
+        if held is not None and held["exchange_id"] == exchange_id:
+            instruction, category, kind = held["instruction"], "sayback_dispute_kept", held["kind"]
+        elif followup is not None and followup["after"] != exchange_id:
+            early_answers.dispute_followup = None
+            _early_drain()
+            early_answers.take_correction()  # acknowledged here, never twice
+            kind = followup["facts"][0][0]
+            instruction = phone_early_answers.DISPUTE_FOLLOWUP_LEAD.format(
+                facts=phone_early_answers.facts_text(followup["facts"]),
+            ) + ask
+            category = "sayback_dispute_followup"
+        else:
+            dispute = early_answers.dispute_check(text, exchange_id)
+            if dispute is None:
+                return False
+            _early_drain()
+            early_answers.take_correction()  # acknowledged here, never twice
+            facts = list(dispute.facts)
+            kind = facts[0][0]
+            early_answers.disputed.update(fact_kind for fact_kind, _ in facts)
+            if dispute.has_value:
+                instruction = phone_early_answers.DISPUTE_VALUE_LEAD.format(
+                    facts=phone_early_answers.facts_text(facts),
+                ) + ask
+            else:
+                instruction = phone_early_answers.DISPUTE_ASK_LEAD.format(
+                    facts=phone_early_answers.facts_text(facts),
+                )
+                early_answers.dispute_followup = {"after": exchange_id, "facts": facts}
+            category = "sayback_disputed"
+        early_answers.dispute_held = {"exchange_id": exchange_id, "instruction": instruction,
+                                      "kind": kind}
+        setattr(agent, "_m036_early_sayback", None)
+        setattr(agent, "_turn_policy", "answer_reask")
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(
+            question.spoken_text, control_text=phone_early_answers.DISPUTE_CONTROL,
+        )
+        add_turn_instruction(turn_ctx, instruction)
+        _early_log(category, kind)
+        return True
+
     def _early_compose_rider(
         next_question: Any, skipped: list, partial: Any, text: str, inherited: str,
     ) -> str:
@@ -14009,6 +14065,17 @@ async def _run_native_phone_screening(
         if (
             s06_kind is not None and guarded_decision is None and not identity_response
             and await _repeat_presence_turn(turn_ctx, text, s06_kind, owned_elsewhere=False)
+        ):
+            return
+        # M036 S23 (review MF8): the turn right after a played say-back that
+        # disputes it is never the next question's answer: held, model-worded.
+        if (
+            early_answers is not None
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and not conflict_reply_pending["value"]
+            and guarded_decision is None and not identity_response and s06_kind is None
+            and _repeat_presence_protected() is None
+            and _early_dispute_turn(turn_ctx, text, question)
         ):
             return
         # Finding B: True when the delivery gate's bounded re-asks for a
