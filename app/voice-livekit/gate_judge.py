@@ -1286,7 +1286,8 @@ class GateJudgeRequest:
     now_ist: Optional[datetime] = None
     recording_anchor_ms: Optional[int] = None
     #: M036 S08: PHONE_CARRIER_CALLBACK_GUARD (with the master) for this call.
-    #: Selects the carrier-aware prompt at the pre-human phases only.
+    #: Arms the caller's deterministic carrier vetoes; it never changes the
+    #: request bytes (lane I: the prompt is today's with the flag on or off).
     carrier_guard: bool = False
 
 
@@ -1376,83 +1377,37 @@ PROMPT_VERSION = hashlib.sha256(
 ).hexdigest()[:12]
 
 
-# ── M036 S08: the carrier-aware prompt (PHONE_CARRIER_CALLBACK_GUARD) ─────
+# ── M036 S08: PHONE_CARRIER_CALLBACK_GUARD never changes the prompt ──────
 #
-# The OFF prompt above is byte-identical (the recorded bank pins it). With the
-# slice ON, the pre-human phases (identity, consent, consent_retry) get a copy
-# whose not_now_busy rule is limited to a LIVE person and which says a
-# recorded carrier message is never not_now_busy (the RCA: "This person is not
-# available" was read as busy and a callback was offered to a machine). Words
-# that only say the person is not available are `unclear`, exactly what the
-# deterministic twin (`carrier_guard_failure` below) makes of a busy verdict on
-# them, so the ON prompt adds no machine hang-up a relative could trigger; only
-# a greeting or recording instruction is voicemail_machine, as the OFF prompt
-# already says. Every other phase keeps the OFF bytes.
-_CARRIER_BUSY_RULE_OFF = (
-    '- not_now_busy: busy, driving, in a meeting, not now, later, call back, '
-    'reschedule ("abhi nahi", "baad mein call karo"), or another person says '
-    'the candidate is unavailable.\n'
-)
-_CARRIER_BUSY_RULE_ON = (
-    '- not_now_busy: busy, driving, in a meeting, not now, later, call back, '
-    'reschedule ("abhi nahi", "baad mein call karo"), or another live person '
-    '(a relative, a colleague) says the candidate is unavailable. A recorded '
-    'carrier, network or voicemail-system message is never not_now_busy, even '
-    'when it says the person is not available. Words that only say the person '
-    'is not available ("The person you are calling is not available", "I\'m '
-    'sorry, this person is not available") are unclear, because a relative can '
-    'say them too. Only a voicemail greeting or a recording instruction ("Your '
-    'call has been forwarded", "When you have finished recording, you may hang '
-    'up", "please reply after the tone") is voicemail_machine.\n'
-)
-_CARRIER_EXAMPLE_ANCHOR = (
-    '{"intent":"voicemail_machine","evidence":"please leave a message after the '
-    'tone","confidence":0.96}\n'
-)
-_CARRIER_EXAMPLES_ON = (
-    'DATA {"phase":"consent_retry","utterances":[{"order":1,"tag":"post_question",'
-    '"text":"I\'m sorry, this person is not available."}]}\n'
-    '{"intent":"unclear","evidence":"","confidence":0.85}\n'
-    'DATA {"phase":"consent","utterances":[{"order":1,"tag":"post_question",'
-    '"text":"Sorry, I\'m not available right now, call me in the evening."}]}\n'
-    '{"intent":"not_now_busy","evidence":"I\'m not available right now, call me '
-    'in the evening","confidence":0.92,"callback":{"day_text":"","time_text":'
-    '"in the evening","resolved_ist":null}}\n'
-)
-
-
-def _carrier_prompt(base: str) -> str:
-    if base.count(_CARRIER_BUSY_RULE_OFF) != 1 or base.count(_CARRIER_EXAMPLE_ANCHOR) != 1:
-        raise RuntimeError("gate judge prompt drifted: re-anchor the M036 S08 carrier rule")
-    return base.replace(_CARRIER_BUSY_RULE_OFF, _CARRIER_BUSY_RULE_ON).replace(
-        _CARRIER_EXAMPLE_ANCHOR, _CARRIER_EXAMPLE_ANCHOR + _CARRIER_EXAMPLES_ON)
-
-
-_JUDGE_SYSTEM_PROMPT_CARRIER = _carrier_prompt(_JUDGE_SYSTEM_PROMPT)
-PROMPT_VERSION_CARRIER = hashlib.sha256(
-    (_JUDGE_SYSTEM_PROMPT_CARRIER + "\x00" + _JUDGE_USER_TEMPLATE).encode("utf-8")
-).hexdigest()[:12]
-#: The phases the carrier prompt and the carrier callback veto apply to: before
-#: a person can have been confirmed. callback_time, post_consent and qna_close
-#: keep the OFF behaviour whatever the flag says.
+# The first S08 cut sent the pre-human phases a carrier-aware COPY of the
+# prompt above. On the real judge model that copy refused willing consent
+# which the prompt above grants: in the provider replay of the 115 past calls
+# (M036 lane I) the worker's own consent request for "Yes" (identity) then
+# "Please" (to "Is it okay to continue?") was granted with these bytes and
+# judged unclear with the copy, on the SAME request data, and the call was
+# deferred before screening. So the human consent judgment stays exactly
+# today's: with the flag on or off, every phase is judged with these bytes and
+# `PROMPT_VERSION` (the recorded bank's pin). The carrier veto is a separate,
+# deterministic judgment of the words (the caller's ``carrier_shape``) that can
+# only take a callback (`carrier_guard_failure`) or a grant
+# (`carrier_grant_failure`) AWAY at the pre-human phases, never add one.
+#: The phases the carrier vetoes apply to: before a person can have been
+#: confirmed. callback_time, post_consent and qna_close keep the OFF behaviour
+#: whatever the flag says.
 CARRIER_GUARD_PHASES = frozenset({PHASE_IDENTITY, PHASE_CONSENT, PHASE_CONSENT_RETRY})
 
 
-def _carrier_prompt_applies(request: "GateJudgeRequest") -> bool:
-    return bool(getattr(request, "carrier_guard", False)) and (
-        getattr(request, "phase", None) in CARRIER_GUARD_PHASES)
-
-
 def judge_system_prompt(request: "GateJudgeRequest") -> str:
-    """The system prompt one request is judged with (OFF bytes unless S08 ON)."""
-    if _carrier_prompt_applies(request):
-        return _JUDGE_SYSTEM_PROMPT_CARRIER
+    """The system prompt one request is judged with: today's bytes, always.
+
+    M036 S08 (lane I): ``request.carrier_guard`` does not change it.
+    """
     return _JUDGE_SYSTEM_PROMPT
 
 
 def prompt_version_for(request: "GateJudgeRequest") -> str:
-    """The version of the prompt `judge_system_prompt` picks for ``request``."""
-    return PROMPT_VERSION_CARRIER if _carrier_prompt_applies(request) else PROMPT_VERSION
+    """The version of the prompt `judge_system_prompt` sends: `PROMPT_VERSION`."""
+    return PROMPT_VERSION
 
 
 def first_name_only(name: Any) -> str:
@@ -1840,6 +1795,41 @@ def carrier_window_shaped(
         return False
 
 
+#: M036 S08 (lane I): a ``consent_granted`` verdict whose OWN evidence words
+#: read as a carrier or voicemail-system message may not grant at the
+#: pre-human phases; it is ``unclear`` instead.
+GUARD_CARRIER_GRANT_VETO = "carrier_grant_veto"
+
+
+def carrier_grant_failure(
+    evidence: Optional[GateUtterance], utterances: Iterable[GateUtterance],
+    *,
+    phase: Optional[str] = None,
+    carrier_shape: Optional[Callable[[str, str], bool]] = None,
+) -> Optional[str]:
+    """Why a grant that passed `check_grant` may NOT grant (``None`` = it may).
+
+    M036 S08 (lane I): the separate machine judgment for a grant. Only with a
+    ``carrier_shape`` predicate (the caller passes one only with
+    PHONE_CARRIER_CALLBACK_GUARD on and before a person was confirmed), only
+    at `CARRIER_GUARD_PHASES`, and only when the ONE utterance the grant rests
+    on is itself carrier-shaped: carrier words elsewhere in the window never
+    take a person's yes away. The predicate's context is every utterance
+    shown, so a person marker anywhere keeps the grant. Blocking direction
+    only: a grant can become ``unclear``; nothing ever becomes a grant.
+    """
+    if evidence is None or carrier_shape is None or phase not in CARRIER_GUARD_PHASES:
+        return None
+    text = str(evidence.text or "")
+    shown = tuple(sorted(utterances, key=lambda u: u.idx))
+    context = "\n".join(u.text for u in shown) or text
+    try:
+        shaped = bool(carrier_shape(text, context))
+    except Exception:  # noqa: BLE001 — an unknown shape never vetoes
+        return None
+    return GUARD_CARRIER_GRANT_VETO if shaped else None
+
+
 def check_grant(
     verdict: JudgeVerdict,
     utterances: Iterable[GateUtterance],
@@ -2184,6 +2174,10 @@ async def judge_gate(
                             current = replace(current, utterances=tuple(more))
                         continue
                     rejected = "not_quiescent"
+            if rejected is None and evidence is not None:
+                # M036 S08 (lane I): only ever removes a grant (None OFF).
+                rejected = carrier_grant_failure(
+                    evidence, shown, phase=request.phase, carrier_shape=carrier_shape)
             if rejected is not None or evidence is None:
                 decision = GateDecision(
                     intent=INTENT_UNCLEAR, source=SOURCE_LLM,

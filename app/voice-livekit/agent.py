@@ -2180,7 +2180,8 @@ class _GateJudgeWiring:
                 self.latch.note_judge_intent(decision.intent)
                 if carrier_shape is not None and (
                         decision.guard_rejected_reason
-                        == gate_judge.GUARD_CARRIER_CALLBACK_VETO
+                        in (gate_judge.GUARD_CARRIER_CALLBACK_VETO,
+                            gate_judge.GUARD_CARRIER_GRANT_VETO)
                         or gate_judge.carrier_window_shaped(
                             self.window(), carrier_shape=carrier_shape)):
                     # M036 S08: the carrier's words latched as before, but
