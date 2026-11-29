@@ -1342,11 +1342,17 @@ class RealProviders:
             # Responsive caller only: the default raw keys are unchanged.
             script = responsive["script"]
             from tools.m036_caller_persona import card_digest
+            from tools import m036_caller_rig as caller_rig
             lags = [r["ready_lag_sec"] for r in script.journal if r.get("ready_lag_sec") is not None]
+            # Review M-10: the rig run gets the same responsive audit as the
+            # simulator (new line states and failure codes, fidelity inputs).
+            audit = caller_rig.rig_responsive_audit(script, call=responsive["call"], boundaries=client.boundaries,
+                                                    trace=responsive["trace"])
             caller_block = {"caller": {"mode": "responsive", "card_sha256": card_digest(script.card),
                                        "journal": script.journal, **script.summary(),
                                        "ready_lag_sec": {"n": len(lags), "max": max(lags) if lags else None,
-                                                         "late_over_1_5": sum(x > 1.5 for x in lags)}}}
+                                                         "late_over_1_5": sum(x > 1.5 for x in lags)}},
+                            "responsive_audit": audit}
         return {"events": timeline.events, "ended_at": ended, "checks": checks, **caller_block,
                 "repeat_breakdown": breakdown,
                 "ownership_trace": trace, "boundaries": client.boundaries, "api_events": client.events,
@@ -1380,6 +1386,10 @@ class RealProviders:
         script = caller_mod.ResponsiveCandidateScript(call, card=card, seed=self.caller_seed, limits=limits,
                                                       table=caller_validity.fixed_copy_table(phone))
         responsive["script"] = script
+        responsive["call"] = call
+        #: The caller's own trace for the responsive audit: the bot words it
+        #: heard before each line, then the line as spoken.
+        responsive["trace"] = caller_trace = []
         hearing = responsive["hearing"]
         index_of = {(line.source_turn or i + 1): i for i, line in enumerate(scenario.lines)}
         keys = tuple(q["key"] for q in scenario.questions)
@@ -1407,6 +1417,10 @@ class RealProviders:
 
         async def say_line(line, *, turn, bot_start, pace):
             decided = timeline.now()
+            heard = script.journal[-1].get("heard_text_all", "") if script.journal else ""
+            caller_trace.append({"kind": "bot_line", "text": heard})
+            caller_trace.append({"kind": "candidate", "phase": "screening", "pace": pace,
+                                 "server_key": keys[client.cursor] if client.cursor < len(keys) else None, **line})
             ids = [i for i in line.get("source_turn_ids") or [] if i in index_of]
             source = scenario.lines[index_of[ids[0]]] if ids else None
             if line.get("line_state") == "recorded" and source is not None:

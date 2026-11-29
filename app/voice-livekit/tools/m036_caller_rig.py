@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tools import m036_caller_persona as persona
+from tools.m036_caller_responsive import is_request_line
 from tools import m036_phone_simulator as s12
 from tools.m036_simulator_audit import tokens
 
@@ -66,7 +67,9 @@ def invented_card(scenario: Any) -> dict:
     slot_of_key = {v: k for k, v in keys.items() if k not in persona.SLOT_ALIASES}
     facts, answers, seen = [], {}, set()
     for fact in call.facts:
-        if fact.question_key is None or not fact.text.strip():
+        if fact.question_key is None or not fact.text.strip() or is_request_line(fact.text):
+            # A repeat or presence request is never a fact or an answer point
+            # (review M-10): the persona would otherwise say it as an answer.
             continue
         quote = " ".join(fact.text.split()[:persona.MAX_QUOTE_WORDS])
         words = tokens(quote)
@@ -157,6 +160,29 @@ class RigHearing:
             if keep:
                 heard.append(" ".join(words[:keep]))
         return {"heard": " ".join(heard), "full": " ".join(full), "lost": lost}
+
+
+def rig_responsive_audit(script: Any, *, call: Any, boundaries: list[dict], trace: list[dict] | None = None) -> dict:
+    """The responsive audit on a rig run (review M-10): the rig's own
+    boundaries are the ledger (a boundary's candidate text is the persisted
+    evidence; the rig has no separate transcript-item store), and the trace
+    is the caller's spoken lines with the bot words heard before each."""
+    from tools import m036_caller_audit as caudit
+    ledger_boundaries, items = [], []
+    for b in boundaries or []:
+        turns = b.get("turns") or [{"speaker": "candidate", "text": b.get("answer_text", "")}]
+        turns = [t for t in turns if t.get("speaker") != "candidate" or (t.get("text") or "").strip()]
+        ledger_boundaries.append({"question_key": b.get("question_key"),
+                                  "covered_question_keys": list(b.get("covered_question_keys") or ()),
+                                  "turns": turns})
+        items += [{"speaker": "candidate", "text": t.get("text", "")} for t in turns
+                  if t.get("speaker") == "candidate"]
+    if trace is None:
+        trace = [{"kind": "candidate", "phase": "screening", **line} for line in script.lines
+                 if (line.get("text") or "").strip()]
+    return caudit.audit_responsive(call, trace=trace, ledger={"items": items, "boundaries": ledger_boundaries},
+                                   lines=script.lines, accounted=script.accounted, journal=script.journal,
+                                   summary=script.summary(), card=script.card, table=script.table)
 
 
 def rig_cards(args) -> int:

@@ -65,11 +65,17 @@ class ResponsiveCallerOnTheRig(unittest.IsolatedAsyncioTestCase):
         oracle = [r for r in raw["ownership_trace"] if r["kind"] == "caller_oracle" and r.get("turn") != "consent"]
         self.assertTrue(oracle and all("line_state" in r for r in oracle))
         self.assertEqual(caller["counters"]["unheard_repairs"], 0)
+        # Review M-10: the rig run is audited like a simulator run.
+        audit = raw["responsive_audit"]
+        self.assertEqual(audit["unheard_question_answered"], 0)
+        self.assertNotIn("unjustified_not_needed", audit["failure_codes"])
+        self.assertGreaterEqual(audit["fidelity_inputs"]["recorded_in_place_non_gate"], 1)
 
     async def test_scripted_default_has_no_caller_block(self):
         from tools import m036_live_scenarios as scenarios
         raw, _, _ = await self.run_scenario(scenarios.load("clean")[0], caller="scripted")
         self.assertNotIn("caller", raw)
+        self.assertNotIn("responsive_audit", raw)
         oracle = [r for r in raw["ownership_trace"] if r["kind"] == "caller_oracle"]
         self.assertTrue(oracle and all("line_state" not in r for r in oracle))
 
