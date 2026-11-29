@@ -17,8 +17,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '26ce-393a-e399-623b';
-const VOICE_ALL_OFF = '28e8-851a-19ed-ee96';
+const VOICE_ALL_ON = '8b69-d4a3-f5dc-bc1c';
+const VOICE_ALL_OFF = '7696-0566-34ae-908c';
 const API_ALL_ON = 'e796-9c22-f19e-b8df';
 const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
 
@@ -68,8 +68,11 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
     PHONE_INTERRUPTED_CREDIT_GUARD: ['PHONE_INTERRUPTED_CREDIT_GUARD', 'PHONE_STALE_REPLY_CANCEL',
       'PHONE_SUSTAINED_SPEECH_YIELD', 'PHONE_ANSWER_ASSEMBLY'],
     PHONE_WATCHDOG_SPEECH_PAUSE: ['PHONE_WATCHDOG_SPEECH_PAUSE', 'PHONE_STALE_REPLY_CANCEL',
-      'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD'],
+      'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD',
+      'PHONE_SPEECH_ADMISSION'],
     PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS'],
+    // M036 S21 needs S20's ledger.
+    PHONE_REPAIR_BUDGET: ['PHONE_REPAIR_BUDGET', 'PHONE_SPEECH_ADMISSION'],
   };
   for (const name of voiceChildren) {
     assert.deepEqual(surgicalClosure(name, { app: 'voice', contract }), expected[name] ?? [name], name);
@@ -111,7 +114,8 @@ check('a dependency left on, a broken pair and partial or mismatched profiles ar
   const s02Off = allOnVoice.replace('PHONE_WATCHDOG_SPEECH_PAUSE=on', 'PHONE_WATCHDOG_SPEECH_PAUSE=off');
   const refused = validatePair(s02Off, allOnApi, { contract });
   assert.deepEqual(refused.errors, ['voice: dependency s04_requires_s02', 'voice: dependency s14_requires_s02',
-    'voice: dependency s15_requires_s02', 'voice: dependency s18_requires_s02']);
+    'voice: dependency s15_requires_s02', 'voice: dependency s18_requires_s02',
+    'voice: dependency s21_requires_s02']);
   // Scorer on with the date policy off in the voice app: the pair is broken.
   const datedOff = allOnVoice.replace('PHONE_DATED_ROLE_FACTS=on', 'PHONE_DATED_ROLE_FACTS=off');
   assert.deepEqual(validatePair(datedOff, allOnApi, { contract }).errors, ['cross-app: s09_s05_pair broken']);
@@ -225,7 +229,7 @@ check('simulator arms are the baseline, the bundle, master-off and only SUPPORTE
   assert.equal(arms['master-off-children-on'].PHONE_M036_BUNDLE, 'off');
   const s02 = arms['surgical-off-phone-watchdog-speech-pause'];
   for (const name of ['PHONE_WATCHDOG_SPEECH_PAUSE', 'PHONE_STALE_REPLY_CANCEL', 'PHONE_STREAMED_TAIL_RECOVERY',
-    'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD']) {
+    'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD', 'PHONE_SPEECH_ADMISSION']) {
     assert.equal(s02[name], 'off', name);
   }
   assert.equal(s02.PHONE_REPEAT_PRESENCE_REPAIR, 'on');
