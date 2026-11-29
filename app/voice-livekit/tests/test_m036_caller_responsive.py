@@ -507,6 +507,27 @@ class TestResponsiveFlows(unittest.TestCase):
         self.assertEqual(line["line_state"], "generated")
         self.assertNotIn("not sure", line["text"].lower())
 
+    def test_a_question_or_repeat_request_is_not_an_answer_so_a_reask_is_fair(self):
+        call = make_call([(CONSENT, "Yes.", True), (PLAN[0][1], "I sell online courses.", False),
+                          (PLAN[1][1], "Sorry, can you come again?", False), (None, "How many working days?", False),
+                          (PLAN[1][1], "Thirty days.", False)])
+        card = persona.deterministic_card(call)
+        script = resp.ResponsiveCandidateScript(call, card=card, seed=17)
+        bot = FakeBot(call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.commit([bot.hear(run(script.respond(bot.say(PLAN[0][1]), bot.server())))["text"]])
+        first = bot.hear(run(script.respond(bot.say(PLAN[1][1]), bot.server())))
+        self.assertEqual(first["text"], "Sorry, can you come again?")
+        second = bot.hear(run(script.respond(bot.cont(), bot.server())))
+        self.assertEqual(second["text"], "How many working days?")
+        third = run(script.respond(bot.say(PLAN[1][1]), bot.server()))
+        self.assertEqual(third["text"], "Thirty days.")
+        self.assertEqual(script.counters["bot_reask_after_answer"], {})
+        self.assertFalse(resp.is_answer_content("I'm sorry, can you come again?"))
+        self.assertFalse(resp.is_answer_content("Alright, alright."))
+        self.assertTrue(resp.is_answer_content("No no, 5.5 is the fixed part"))
+
     def test_a_planned_missing_part_followup_is_not_a_reask(self):
         script = resp.ResponsiveCandidateScript(self.call, card=self.card, seed=17)
         bot = FakeBot(self.call)

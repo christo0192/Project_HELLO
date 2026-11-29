@@ -28,7 +28,9 @@ from typing import Any
 from tools import m036_caller_generate as gen
 from tools import m036_caller_persona as persona
 from tools import m036_caller_validity as val
-from tools.m036_simulator_audit import is_pure_control_utterance, number_values, tokens
+import re
+
+from tools.m036_simulator_audit import is_control_utterance, is_pure_control_utterance, number_values, tokens
 
 RESPONSIVE_VERSION = "responsive-v1"
 DEFAULT_LIMITS = {"max_generated": 12, "max_requests": 16, "per_key": 3}
@@ -37,6 +39,27 @@ DEFAULT_LIMITS = {"max_generated": 12, "max_requests": 16, "per_key": 3}
 PATIENCE = {"terse": 2, "brief": 3, "normal": 3, "talkative": 3}
 HANG_UP = ("hang_up_source_exhausted", "hang_up_caller_lost_patience", "hang_up_caller_generation_cap",
            "hang_up_caller_exhausted_by_bot_loop")
+
+
+_ACK_ONLY = frozenset("yes yeah yep ok okay alright right sure hmm mm haan ji achha accha fine good great so um uh".split())
+_REQUEST = re.compile(r"\b(?:can|could|shall|may) (?:we|you|i) (?:connect|call|talk|speak|come|repeat|say)|"
+                      r"\bcall (?:me )?(?:back|later)\b|\bcome again\b|\brepeat\b|\bpardon\b", re.I)
+
+
+def is_answer_content(text: str) -> bool:
+    """A line that answers: not a control or repeat request, not the
+    candidate's own question, not a bare acknowledgement."""
+    words = tokens(text)
+    if not words or is_pure_control_utterance(text) or is_control_utterance(text):
+        return False
+    if set(words) <= _ACK_ONLY:
+        return False
+    stripped = (text or "").strip()
+    if stripped.endswith("?") and not number_values(stripped):
+        return False
+    if _REQUEST.search(stripped) and len(words) <= 12 and not number_values(stripped):
+        return False
+    return True
 
 
 class ResponsiveCandidateScript:
@@ -67,6 +90,8 @@ class ResponsiveCandidateScript:
         self.mix = self.style.get("mix", "none")
         self.done: set[int] = set()
         self.delivered_by_key: dict[str, list[str]] = {}
+        #: Delivered lines that ANSWER a key (no question, request or bare ack).
+        self.answers_by_key: dict[str, list[str]] = {}
         self.content_keys: set[str] = set()
         self.reasks: dict[str, int] = {}
         self.late_done: set[str] = set()
@@ -150,8 +175,10 @@ class ResponsiveCandidateScript:
         key = answer_key or head.question_key
         if key is not None and not head.gate:
             self.delivered_by_key.setdefault(key, []).append(" ".join(f.text for f in facts))
-            if any(not is_pure_control_utterance(f.text) and f.text.strip() for f in facts):
+            answers = [f.text for f in facts if is_answer_content(f.text)]
+            if answers:
                 self.content_keys.add(key)
+                self.answers_by_key.setdefault(key, []).append(" ".join(answers))
         if head.gate:
             self.last_gate_text = head.text
         return self._line(text, [f.turn_id for f in facts], provenance, head, line_state="recorded",
@@ -166,6 +193,7 @@ class ResponsiveCandidateScript:
             if content:
                 self.delivered_by_key.setdefault(answer_key, []).append(text)
                 self.content_keys.add(answer_key)
+                self.answers_by_key.setdefault(answer_key, []).append(text)
         if loop:
             self.loop_generated += 1
         return self._line(text, list(source_ids or []), f"generated_{kind}", None, line_state="generated",
@@ -286,7 +314,8 @@ class ResponsiveCandidateScript:
                                "template", reason + ":no_card_fact", answer_key=key)
 
     def _reuse(self, key: str, lead_kind: str | None, reason: str, *, loop: bool) -> dict:
-        said = self.delivered_by_key.get(key) or []
+        # Only real answer words are said again (never "can you come again?").
+        said = self.answers_by_key.get(key) or []
         text = said[-1] if said else ""
         rng = self._rng("lead", f"{lead_kind}:{key}:{self._occ('lead:' + key)}")
         quotes = self._key_quotes(key)

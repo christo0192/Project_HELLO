@@ -80,7 +80,7 @@ def _fact_line(line: dict) -> bool:
 def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[dict], accounted: list[dict],
                      journal: list[dict], summary: dict, card: dict, table: dict | None = None,
                      carry_labels: int | None = None) -> dict:
-    from tools.m036_caller_responsive import ResponsiveCandidateScript
+    from tools.m036_caller_responsive import ResponsiveCandidateScript, is_answer_content
     assert_turn_ids(call)
     keys = [q.key for q in call.questions]
     rows = [r for r in trace if r.get("kind") == "candidate"]
@@ -167,8 +167,8 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
         loops = [r for r in rows if r.get("answer_key") == key and r.get("loop_reply")]
         if not loops:
             continue
-        first = next((r for r in rows if r.get("answer_key") == key and (r.get("text") or "").strip()
-                      and not is_pure_control_utterance(r.get("text") or "") and not r.get("loop_reply")), None)
+        first = next((r for r in rows if r.get("answer_key") == key and is_answer_content(r.get("text") or "")
+                      and not r.get("loop_reply")), None)
         if first is None:
             continue
         want = strip_lead(first.get("text") or "")
