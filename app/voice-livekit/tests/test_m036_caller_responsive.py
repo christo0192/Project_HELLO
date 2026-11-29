@@ -528,6 +528,17 @@ class TestResponsiveFlows(unittest.TestCase):
         self.assertFalse(resp.is_answer_content("Alright, alright."))
         self.assertTrue(resp.is_answer_content("No no, 5.5 is the fixed part"))
 
+    def test_callback_time_question_gets_a_time_answer_not_an_invented_date(self):
+        script = resp.ResponsiveCandidateScript(self.call, card=self.card, seed=17)
+        bot = FakeBot(self.call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        line = run(script.respond(bot.say("Alright. I can set up calls between nine and nine. "
+                                          "What time on a later day would suit you?"), bot.server()))
+        self.assertEqual(line["decision_reason"], "callback_time_vague")
+        self.assertEqual(gen.guard({"text": line["text"], "fact_ids": [], "kind": "answer"}, request_kind="x",
+                                   cited_quotes={}, bot_turn="", target_words=8, recent=[])[1], None)
+
     def test_a_planned_missing_part_followup_is_not_a_reask(self):
         script = resp.ResponsiveCandidateScript(self.call, card=self.card, seed=17)
         bot = FakeBot(self.call)

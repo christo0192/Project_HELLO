@@ -40,6 +40,8 @@ TEMPLATES: dict[str, tuple[str, ...]] = {
     "withdrawal_yes": ("Yes, please stop.", "Yes, I'd like to stop here."),
     "withdrawal_no": ("No, let's carry on.", "No, please continue."),
     "callback_accept": ("Yes, please call me back later.", "Yes, another time would be better."),
+    #: A time question with no time on the card: a vague answer, never a date.
+    "callback_time": ("Whenever suits you is fine.", "Any time that works for you is okay."),
     "callback_decline": ("No, it's fine, we can continue now.", "No, now is okay."),
     "name_confirm": ("Yes, that's right.",),
     "lost_patience": ("I've already answered this. Sorry, I have to go now.",
@@ -125,8 +127,11 @@ student students parents learners admissions admission enrolment enrollment coun
 online offline field marketing support process processes crm tools tool software handled handling team teams member
 members report reported reporting incentive incentives bonus performance performer top best award awards promoted
 promotion year's month's week weeks today tomorrow yesterday soon later earlier already pending done finished
-haan nahi ji achha accha theek hai matlab toh bhi aur
+haan nahi ji achha accha theek hai matlab toh bhi aur whenever suits suit works convenient
 """.split())
+#: The fixed generic template and lead words are generic by construction.
+_LEXICON = _LEXICON | frozenset(w for bank in (*TEMPLATES.values(), *HINGLISH_TEMPLATES.values(), *LEADS.values())
+                                for text in bank for w in tokens(text.replace("{quote}", "")))
 _FILLER = frozenset("um uh hmm mm like actually basically so well okay ok yeah".split())
 _BOT_PHRASES = re.compile(r"thank you for your time|next question|as an ai|\bsimulat|language model|i am an ai|"
                           r"\bcandidate\b|\binterviewer\b", re.I)

@@ -195,8 +195,8 @@ CONFIRM = re.compile(r"\b(?:just to confirm|to confirm|is that (?:right|correct)
 SAYBACK = re.compile(r"\b(?:you (?:mentioned|said|told me|shared|noted|stated)|you'?ve (?:mentioned|said|shared)|"
                      r"so your|i have your|as you (?:said|mentioned)|noted (?:that|your)|i(?:'ve| have) noted|"
                      r"so it'?s|so that'?s|got it,? so)\b", re.I)
-CALLBACK = re.compile(r"\b(?:call you back|better time|what time (?:works|would)|when (?:would|can|should) "
-                      r"(?:i|we) call)\b", re.I)
+CALLBACK = re.compile(r"\b(?:call you back|better time|what time\b[^?]{0,40}\b(?:works?|would|suit|suits|good|convenient)|"
+                      r"when (?:would|can|should) (?:i|we) call|(?:later|another) (?:day|time)\b[^?]{0,30}\bsuit)", re.I)
 GO_AHEAD = re.compile(r"\b(?:go ahead|please continue|carry on|i'?m listening)\b", re.I)
 IDENTITY = re.compile(r"\b(?:am i (?:speaking|talking) (?:with|to)|is this)\b", re.I)
 CONSENT = re.compile(r"\b(?:okay (?:to|if we) (?:continue|carry on|proceed)|is it okay|shall we (?:continue|begin|"

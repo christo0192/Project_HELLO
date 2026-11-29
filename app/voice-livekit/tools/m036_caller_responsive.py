@@ -505,8 +505,16 @@ class ResponsiveCandidateScript:
         if kind == "busy_confirm":
             if head is not None and rec and rec.recorded_primary == "busy_confirm":
                 return self._recorded([head], "recorded_callback_reply")
-            asked = (self.card.get("callback") or {}).get("asked")
-            return self._generated(gen.template("callback_accept" if asked else "callback_decline",
+            callback = self.card.get("callback") or {}
+            if "what time" in main.sentence.lower() or "suit" in main.sentence.lower():
+                # The bot asks WHEN: the candidate's own words for a time if the
+                # card has them, else a vague answer (never an invented date).
+                when = [ev["quote"] for ev in callback.get("evidence") or []] if callback.get("when") else []
+                if when:
+                    return self._generated(when[-1], "reuse", "callback_time_card")
+                return self._generated(gen.template("callback_time", situation_rng("callback_time")), "template",
+                                       "callback_time_vague")
+            return self._generated(gen.template("callback_accept" if callback.get("asked") else "callback_decline",
                                                 situation_rng("callback")), "template", "callback_offer")
         if kind == "withdrawal_confirm":
             if head is not None and rec and rec.recorded_primary == "withdrawal_confirm":
