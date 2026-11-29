@@ -39,10 +39,20 @@ never read it, and it is absent from `fly.toml`.
 - ON, at identity / consent / consent_retry only, and only before a PERSON
   was confirmed:
   - a `consent_granted` verdict whose own evidence utterance reads as a
-    carrier / voicemail-system message (`agent._carrier_callback_shaped`, no
-    person marker anywhere in the window) becomes `unclear` with
-    `rejection_reason=carrier_grant_veto`. Carrier words in any other
-    utterance never take a person's yes away.
+    RECORDING SYSTEM (`agent._carrier_grant_shaped`: "please leave a
+    message", "... after the tone / beep", "at the tone", "when you have
+    finished recording", "your call has been forwarded / diverted",
+    "automated voice messaging"; no person marker anywhere in the window)
+    becomes `unclear` with `rejection_reason=carrier_grant_veto`. Carrier
+    STATUS words ("the number / person you are calling...", "aap jis
+    number...", "this number is not reachable") never veto a grant, because
+    a willing person can echo them ("Haan, aap jis number pe call kar rahe ho
+    wahi hai, boliye"). Carrier words in any other utterance never take a
+    person's yes away, and the grant veto is never armed again once an
+    identity reply of the call was judged `identity_confirmed`
+    (`_GateJudgeWiring.note_identity_verdict`). A vetoed grant re-asks once,
+    then defers (`deferred_pre_disclosure`); never a machine hang-up, never a
+    callback.
   - a `not_now_busy` verdict whose cited + post-question words read as a
     carrier message (`agent._carrier_callback_shaped`, joined across split
     finals) becomes `unclear` with `rejection_reason=carrier_callback_veto`:
@@ -110,6 +120,11 @@ Rollback is the complete bundle's dark profile with the master OFF.
   me at 6 pm": 2 calls instead of 1, callback still booked). The wait shares
   the `waits` budget with a later grant re-judge. Accepted for the dark
   slice; S11 measures it on the bundle battery.
+- The grant veto has never fired on a real judge answer: in the lane I banks
+  today's judge granted 0 of 62 carrier, voicemail and IVR items. It is
+  defence in depth, tested on recorded and synthetic answers. With the judge
+  unavailable at identity (legacy fallback), the identity disarm is not
+  seen; only the narrow recording shape and the person markers protect.
 - No prompt tripwire remains: S08 no longer edits the prompt, so other
   slices' prompt edits need no S08 re-anchor.
 - Broader identity / post-consent machine redesign stays out of scope.
