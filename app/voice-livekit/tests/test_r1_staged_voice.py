@@ -1579,6 +1579,26 @@ class S12cReviewGuards(unittest.TestCase):
                 with self.subTest(stage=stage, bad=bad):
                     self.assertEqual(guard_text(bad, ctx).text, '')
 
+    def test_taking_the_enrolment_link_in_her_own_words_is_dropped(self):
+        # Live shape (invented wording): he offered the link, she said "Sure, send it over"
+        # before any scripted outcome. A written summary she asks for is still hers to ask.
+        from dataclasses import replace
+        ctx = staged_ctx('decision_close')
+        offered = replace(ctx, staged_advisor=normalize(
+            'Shall I send you the enrolment link so you can join the next batch?'))
+        for bad in ('Sure, send it over, but I will look at it before deciding.',
+                    'Okay, send that through and I will check it.'):
+            with self.subTest(bad=bad):
+                self.assertEqual(guard_text(bad, offered).text, '')
+        for good in ('Can you send that in writing so we can look at it together?',
+                     'Could you send me the monthly payment and total in writing instead?'):
+            with self.subTest(good=good):
+                self.assertEqual(guard_text(good, offered).text, good)
+        summary = replace(ctx, staged_advisor=normalize(
+            'I will send a written summary with a dated plan for your husband.'))
+        good = 'Please send it over so I can read it with my husband.'
+        self.assertEqual(guard_text(good, summary).text, good)
+
     def test_not_heard_the_cost_never_excuses_a_product_claim_beside_it(self):
         ctx = staged_ctx('pricing')
         for bad in ("I don't know the cost, but the mentors are from Google.",

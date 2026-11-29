@@ -2784,6 +2784,10 @@ _STAGED_READY = re.compile(
     r"|join|go|commit|get started|pay|go ahead)\b",
     re.I,
 )
+_STAGED_SEND_IT = re.compile(
+    r"\b(?:send|share|email|text|forward) (?:it|that|them|this)\b(?!\s+in writing)", re.I)
+_STAGED_LINK_OFFERED = re.compile(
+    r"\b(?:link|enrol\w*|enroll\w*|sign\w* (?:you )?up|register\w*|registration)\b", re.I)
 _STAGED_READY_NEGATED = re.compile(
     r"\b(?:not|never|unsure|whether|if|before|until|unless|once|when|would|could|might|may)\b"
     r"|n't\b",
@@ -2842,6 +2846,11 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
     ready = _STAGED_READY.search(sentence)
     if ready and not _STAGED_READY_NEGATED.search(sentence[:ready.end()]):
+        hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
+    if (ctx.stage_id != 'finish' and _STAGED_SEND_IT.search(sentence)
+            and _STAGED_LINK_OFFERED.search(ctx.staged_advisor)):
+        # S12c review: "Sure, send it over" after he offered the enrolment link takes the link
+        # in her own words; only the scripted outcome line may do that.
         hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
     if ctx.staged_lead and (is_question_like(sentence)
                             or word_count(sentence) > STAGED_LEAD_WORD_CAP):
