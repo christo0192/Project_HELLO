@@ -43,6 +43,30 @@ def is_control_utterance(text: str) -> bool:
     return 0 < len(words) <= 9 and bool(_CONTROL.search(text or ""))
 
 
+#: Words a pure control utterance may use (presence, repeat and line-quality
+#: requests, fillers). Anything else (a number, a role word, "meant",
+#: "customers") is answer content.
+_CONTROL_VOCAB = frozenset((
+    "hello hi hey sorry yes yeah ok okay please again once more one time the a last previous question "
+    "that it this what pardon me you i can could would will repeat say come hear are there can't cannot "
+    "couldn't didn't did not get got catch understand voice line breaking break is was your audible clear "
+    "properly louder speak up ma'am madam sir with").split())
+_FILLER_WORD = re.compile(r"^(?:h+m+|m+h*|u+m+|u+h+|a+h+)$")
+
+
+def is_pure_control_utterance(text: str) -> bool:
+    """A control utterance with NO answer content anywhere in it.
+
+    ``is_control_utterance`` only anchors the start ("Can you hear me?
+    Twelve lakhs per annum." passes it). Excusing a boundary mismatch needs
+    the whole text to be control words, or a true mis-filing would hide.
+    """
+    if not is_control_utterance(text):
+        return False
+    words = tokens(text)
+    return bool(words) and all(w in _CONTROL_VOCAB or _FILLER_WORD.match(w) for w in words)
+
+
 def _norm(text: str) -> str:
     return " ".join((text or "").lower().split())
 
@@ -322,10 +346,11 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
                 if delivered_late and server_key in owners:
                     status = "late_correction_other_key"
                     late_other_key.extend(ids)
-                elif is_control_utterance(text) and persisted:
+                elif is_pure_control_utterance(text) and persisted:
                     # A presence or repeat request ("Hello", "Can you come
                     # again?") carries no answer: matching the start of some
-                    # other answer turn is not a mis-filing.
+                    # other answer turn is not a mis-filing. Only a PURE one:
+                    # "Can you hear me? Twelve lakhs." is answer evidence.
                     status = "control_utterance_persisted"
                 elif carried_continuation(text, expected):
                     status = "carried_continuation"
@@ -337,7 +362,7 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
                 # Delivered after the plan was exhausted (Q&A / closing): no
                 # question boundary exists for it; the transcript item holds it.
                 status = "post_plan_persisted"
-            elif is_control_utterance(text) and persisted:
+            elif is_pure_control_utterance(text) and persisted:
                 status = "control_utterance_persisted"
             elif row.get("phase") == "screening" and ledger.get("cursor", 0) > first:
                 status = "lost_from_boundary"

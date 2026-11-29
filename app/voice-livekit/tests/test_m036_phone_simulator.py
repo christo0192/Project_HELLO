@@ -777,6 +777,55 @@ class TestCarriedContinuationAudit(unittest.TestCase):
         self.assertEqual(_audit(call, boundaries=uncovered, items=items, trace_rows=trace)["wrong_owner_turn_ids"],
                          [2])
 
+    def _swapped(self, answer):
+        call = sim.SourceCall("c", "a" * 64, (sim.Question("k1", "Q1?"), sim.Question("k2", "Q2?")), (
+            sim.SourceFact("k1", answer, 1), sim.SourceFact("k2", "Thirty days.", 2)))
+        trace = [{"kind": "candidate", "provenance": "historical_verbatim", "source_turn_ids": [f.turn_id],
+                  "server_key": f.question_key, "phase": "screening", "text": f.text} for f in call.facts]
+        items = [{"speaker": "candidate", "text": f.text} for f in call.facts]
+        boundaries = [{"question_key": "k1", "turns": [{"speaker": "bot", "text": "Q1?"},
+                                                       {"speaker": "candidate", "text": "Thirty days."}]},
+                      {"question_key": "k2", "turns": [{"speaker": "bot", "text": "Q2?"},
+                                                       {"speaker": "candidate", "text": answer}]}]
+        return call, trace, items, boundaries
+
+    def test_a_real_answer_that_opens_with_control_words_on_the_wrong_question_is_wrong_owner(self):
+        """Lane H review finding 2: a content answer that merely STARTS like a
+        control utterance is answer evidence; filed on another question it is
+        a true mis-filing and must fail."""
+        for answer in ("Can you hear me? Twelve lakhs per annum.",
+                       "Yes, repeat customers were about forty percent.",
+                       "Pardon me, I meant twelve lakhs fixed."):
+            with self.subTest(answer=answer):
+                call, trace, items, boundaries = self._swapped(answer)
+                result = _audit(call, boundaries=boundaries, items=items, trace_rows=trace)
+                self.assertEqual(result["wrong_owner_turn_ids"], [1, 2],
+                                 {r["source_turn_id"]: r["status"] for r in result["per_fact"]})
+
+    def test_a_real_answer_that_opens_with_control_words_and_is_on_no_boundary_is_lost(self):
+        for answer in ("Can you hear me? Twelve lakhs per annum.",
+                       "Pardon me, I meant twelve lakhs fixed."):
+            with self.subTest(answer=answer):
+                call, trace, items, boundaries = self._swapped(answer)
+                boundaries[1]["turns"] = boundaries[1]["turns"][:1]
+                boundaries[0]["turns"] = boundaries[0]["turns"][:1]
+                result = _audit(call, boundaries=boundaries, items=items, trace_rows=trace)
+                self.assertIn(1, result["lost_turn_ids"],
+                              {r["source_turn_id"]: r["status"] for r in result["per_fact"]})
+
+    def test_pure_control_detector_rejects_any_content_word(self):
+        for text in ("Hello", "Hmm Hello", "Can you please come again?", "Hello Sorry, could you please pardon again?",
+                     "Sorry, can you repeat the last question please?", "Can you hear me?",
+                     "Hello? Are you there?", "Sorry, you are breaking, I can't hear you.",
+                     "Can you come again with the question?"):
+            with self.subTest(text=text):
+                self.assertTrue(audit_mod.is_pure_control_utterance(text))
+        for text in ("Can you hear me? Twelve lakhs per annum.", "Yes, repeat customers were about forty percent.",
+                     "Pardon me, I meant twelve lakhs fixed.", "Yes", "Okay.", "Sorry, I said thirty days, not sixty.",
+                     "Hello, I sold courses for five years.", ""):
+            with self.subTest(text=text):
+                self.assertFalse(audit_mod.is_pure_control_utterance(text))
+
     def test_the_session_passes_the_workers_carry_label_count_to_the_audit(self):
         import inspect
         from tools import m036_simulator_session as session_mod
