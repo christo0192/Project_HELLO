@@ -40,7 +40,7 @@ SLOTS = ("intro_summary", "years_experience", "current_role", "day_shift_ok", "c
 _QUESTION_SLOTS = (
     ("intro_summary", re.compile(r"about yourself|walk me through|introduce yourself|your background", re.I)),
     ("day_shift_ok", re.compile(r"day shift|shifts?\b", re.I)),
-    ("expected_ctc", re.compile(r"\bexpect", re.I)),
+    ("expected_ctc", re.compile(r"\bexpect\w*\b[^?]{0,40}\b(?:ctc|salary|compensation|package|pay)\b", re.I)),
     ("current_ctc", re.compile(r"\b(?:current|present)\b.*\b(?:ctc|salary|compensation|package|pay)\b|"
                                r"\b(?:ctc|salary)\b", re.I)),
     ("notice_period", re.compile(r"\bnotice\b", re.I)),

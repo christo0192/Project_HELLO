@@ -272,6 +272,13 @@ class TestCard(unittest.TestCase):
                           "years_experience": "q1"})
         self.assertEqual(card["verification"]["trust"], "ok")
 
+    def test_slot_map_reads_the_question_not_a_stray_word(self):
+        self.assertEqual(persona.slot_for_question(
+            "How did your actual results compare to the targets you were expected to reach?"), "results_vs_target")
+        self.assertEqual(persona.slot_for_question(
+            "What is your expected annual CTC for this role, and how open are you to negotiating?"), "expected_ctc")
+        self.assertEqual(persona.slot_for_question("What is your current yearly CTC?"), "current_ctc")
+
     def test_each_rule_drops_an_invented_bad_fact(self):
         t2, t3 = turn_of(self.call, "Thirty"), turn_of(self.call, "Four")
         bot_turn = t2 - 1
