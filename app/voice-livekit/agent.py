@@ -11907,6 +11907,20 @@ async def _run_native_phone_screening(
             )
             prior_turn_interrupted["value"] = False
             if action in {"reask", "ask_unsettled"}:
+                if action == "reask" and heard and target is not None:
+                    # Lane D (simulator 15b52538 / 197da234): words said over a
+                    # reached question that do not answer it used to be dropped
+                    # from every boundary. Once the origin's text is durable (or
+                    # its commit has read it), keep them as one carried turn of
+                    # the next boundary; filler and the origin's own words are
+                    # filtered by the merge, and the origin is never rewritten.
+                    _origin_index = target.get("expected_index")
+                    _origin_read = (
+                        target.get("exchange_id") is not None
+                        and target.get("m036_commit_read_exchange") == target.get("exchange_id")
+                    )
+                    if isinstance(_origin_index, int) and (cursor > _origin_index or _origin_read):
+                        _merge_into_previous_exchange(target, text)
                 if action == "reask" and reask_counter is not None:
                     reask_counter[question.key] = reask_counter.get(question.key, 0) + 1
                 setattr(agent, "_turn_policy", "interrupted_reask")
