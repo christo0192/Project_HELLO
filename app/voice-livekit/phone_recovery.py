@@ -868,6 +868,187 @@ def report_tail_output(controller: RecoveryController, episode: Episode) -> None
     controller.count("tail_gap_over_7s" if gap > HEALTHY_TARGET_SEC else "tail_success")
 
 
+# ── M036 lane B: sustained-speech yield recovery through this single owner ──
+#
+# ``phone_speech_yield`` stops an audible generated line when the candidate
+# keeps talking over it (flag read there). The stopped line's owed question is
+# handed to THIS controller as one ``speech_yield`` episode: the exact handle's
+# drain is observed (bounded), then the ordinary quiet wait runs with the
+# yield moment as its fire time. A candidate turn that commits supersedes the
+# episode through the ordinary arm (its words take the interrupted-turn path);
+# only when no turn arrives does the coordinator speak the one fallback the
+# live authorized snapshot allows. Nothing here speaks.
+
+EXITS = EXITS | frozenset({"yield_superseded", "yield_already_recovered", "yield_no_handle",
+                           "yield_speech_held"})
+
+
+def _words_since(speech_state: dict, since: float) -> bool:
+    """True when any transcript (no text kept) arrived after ``since``."""
+    stamp = speech_state.get("transcript_mono")
+    return isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > since
+
+
+async def _await_wordless_end(
+    controller: RecoveryController, episode: Episode, *, capped: float,
+    is_current: Callable[[], bool], speech_state: dict, speech_ended: asyncio.Event,
+) -> str | None:
+    """The speech cap (or missing evidence) ran out and not ONE word was
+    transcribed since the yield: a TV, babble, an open line or a stuck latch,
+    not a candidate turn. Keep ownership instead of exiting silently: re-ask
+    ``ACTION_BUDGET_SEC`` after the real speech end (first output inside the
+    7 s target), or at the latest ``HARD_EXIT_SEC`` after the cap (the fault
+    deadline). Any word that arrives meanwhile hands the turn back to the
+    candidate (silent exit). Returns ``"quiet"`` / ``"forced"`` or None."""
+    controller.count("yield_no_words_cap")
+    controller._emit("yield_no_words_past_cap", level="warn", episode=episode,
+                     duration=capped - episode.fired_mono)
+    anchor: float | None = None
+    while True:
+        if not is_current():
+            controller._finish(episode, "superseded")
+            return None
+        now = controller._clock()
+        if _words_since(speech_state, episode.fired_mono):
+            controller.count("yield_speech_held")
+            controller._finish(episode, "yield_speech_held")
+            return None
+        if controller.turns_in_flight > 0:
+            anchor = None
+            if now - capped >= HARD_EXIT_SEC:
+                controller._finish(episode, "turn_unresolved")
+                return None
+        elif speech_state.get("value"):
+            anchor = None
+            if now - capped >= HARD_EXIT_SEC:
+                controller.count("forced_no_words_deadline")
+                controller._emit("forced_release", level="warn", episode=episode,
+                                 reason="speech_cap", duration=now - episode.fired_mono)
+                episode.quiet_anchor = capped
+                episode.quiet_mono = now
+                return "forced"
+        else:
+            if anchor is None:
+                # The latch was set at the cap, so a speech end stamped since
+                # is this noise's real end; anything older is stale.
+                ended = speech_state.get("ended_mono")
+                anchor = (float(ended) if isinstance(ended, (int, float))
+                          and not isinstance(ended, bool) and ended >= capped - POLL_SEC
+                          else now)
+            if now >= min(anchor + ACTION_BUDGET_SEC, capped + HARD_EXIT_SEC):
+                episode.quiet_anchor = anchor
+                episode.quiet_mono = now
+                controller._emit("defer_released", episode=episode,
+                                 duration=now - episode.fired_mono)
+                return "quiet"
+        await controller._poll(speech_ended, None)
+
+
+class YieldEpisode(TailEpisode):
+    """A recovery episode opened by a sustained-speech yield."""
+
+
+def open_yield(controller: RecoveryController, *, generation: int, exchange: int,
+               revision: int, snapshot: dict) -> tuple[YieldEpisode | None, int | None]:
+    """Open the one yield episode, or ``(None, None)`` when disabled or another
+    episode already owns the call (it keeps ownership; no second path)."""
+    if not controller.enabled:
+        return None, None
+    if controller.active is not None:
+        controller.count("yield_owned_by_active")
+        controller._emit("yield_owned_by_active", episode=controller.active)
+        return None, None
+    controller._token += 1
+    token = controller._token
+    controller._armed = token
+    episode = YieldEpisode(
+        token, generation, exchange, revision, snapshot.get("phase"),
+        _usable_fallback(snapshot), controller._clock(),
+    )
+    episode.cause = "speech_yield"
+    controller.active = episode
+    controller.count("yield_eligible")
+    controller._emit("yield_eligible", episode=episode)
+    return episode, token
+
+
+async def prepare_yield(
+    controller: RecoveryController, episode: YieldEpisode, *, handle: Any,
+    is_current: Callable[[], bool], speech_state: dict, speech_ended: asyncio.Event,
+    live_snapshot: Callable[[], dict],
+) -> dict | None:
+    """Observe the stopped handle's drain, wait for real quiet, resolve the
+    live action. Returns the CURRENT authorized snapshot or ``None`` after a
+    named exit. Unlike a tail episode, an interrupted handle is the expected
+    state here (the yield stopped it), not a hand-off to the candidate."""
+    started = controller._clock()
+    wait = getattr(handle, "wait_for_playout", None)
+    try:
+        value = wait() if callable(wait) else None
+    except Exception:  # noqa: BLE001
+        controller._finish(episode, "drain_failed")
+        return None
+    if inspect.isawaitable(value):
+        drain = asyncio.ensure_future(value)
+        done, _ = await asyncio.wait({drain}, timeout=DRAIN_WAIT_SEC)
+        if done:
+            if drain.cancelled() or drain.exception() is not None:
+                controller._finish(episode, "drain_failed")
+                return None
+            controller._emit("drain_confirmed", episode=episode,
+                             duration=controller._clock() - started)
+        else:
+            # Not proof the handle stopped: the quiet wait keeps observing it.
+            episode.drain_task = drain
+            controller.count("drain_timeout")
+            controller._emit("drain_timeout_observing", level="warn", episode=episode,
+                             duration=controller._clock() - started)
+    if not is_current():
+        controller._finish(episode, "superseded")
+        return None
+    # A yield means the candidate is talking: "no words yet" is never proof of
+    # noise while a FRESH local inference still hears speech (finals-only STT
+    # can go 30 s without a final in a monologue). The same rule S03's v4
+    # profile applies; restored right after this episode's wait.
+    finals_only = controller.finals_only_stt
+    controller.finals_only_stt = True
+    try:
+        verdict = await controller._await_quiet(
+            episode, is_current=is_current, speech_state=speech_state,
+            speech_ended=speech_ended,
+        )
+    finally:
+        controller.finals_only_stt = finals_only
+    if verdict is None:
+        return None
+    if verdict == "forced" and speech_state.get("value"):
+        # The speech cap (or missing evidence) ran out while the candidate
+        # is still flagged speaking. A yield exists so the bot stops talking
+        # over them: while words were transcribed since the yield (a real
+        # monologue) it never speaks over them now; their turn owns the reply.
+        if _words_since(speech_state, episode.fired_mono):
+            controller.count("yield_speech_held")
+            controller._finish(episode, "yield_speech_held")
+            return None
+        # No word at all since the yield: noise or a stuck latch. A silent
+        # exit here would leave the owed question unasked (dead air).
+        verdict = await _await_wordless_end(
+            controller, episode, capped=controller._clock(), is_current=is_current,
+            speech_state=speech_state, speech_ended=speech_ended,
+        )
+        if verdict is None:
+            return None
+    if not is_current():
+        controller._finish(episode, "superseded")
+        return None
+    snapshot = live_snapshot()
+    if not _usable_fallback(snapshot):
+        controller.count("missing_objective")
+        controller._finish(episode, "missing_objective")
+        return None
+    return snapshot
+
+
 # ── bundle integration: bounded playout once output has started ───────────
 #: Bundle review B (major): S02 bounds "no first TTS frame" only. Once a frame
 #: exists nothing bounded a playout that then wedges (Bulbul v4's in-band

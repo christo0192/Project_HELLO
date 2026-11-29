@@ -88,12 +88,13 @@ M036_CHILD_FLAGS = (
     "PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_CARRIER_CALLBACK_GUARD", "PHONE_DATED_ROLE_FACTS",
     "PHONE_WARM_FACTUAL_REPLIES", "PHONE_BULBUL_V4", "PHONE_GENERAL_FOLLOWUPS",
     "PHONE_STREAMED_TAIL_RECOVERY", "PHONE_DELIVERED_QNA_CLOSE", "PHONE_NATURAL_RECONNECT",
-    "PHONE_OPENING_SEAM", "PHONE_TURN_INSTRUCTION_ORDER",
+    "PHONE_OPENING_SEAM", "PHONE_TURN_INSTRUCTION_ORDER", "PHONE_SUSTAINED_SPEECH_YIELD",
 )
 #: Bounded non-switch configuration a target profile may set explicitly.
 BOUNDED_CONFIG = frozenset({"PHONE_QNA_MAX_ROUNDS", "PHONE_ROLE_PAY_CEILING", "PHONE_ROLE_JOINING_DATE",
                             "PHONE_BULBUL_V4_VOICE", "PHONE_BULBUL_V4_PACE",
-                            "PHONE_ROLE_FACTS_PROFILE"})
+                            "PHONE_ROLE_FACTS_PROFILE",
+                            "PHONE_SPEECH_YIELD_SEC", "PHONE_SPEECH_YIELD_MAX_FALSE"})
 #: Default arms. ``master-off-children-on`` is always run: master OFF must
 #: override every child, and deterministic mode enforces it byte for byte.
 DEFAULT_VARIANTS = ("off", "on", "master-off-children-on")

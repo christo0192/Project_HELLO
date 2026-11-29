@@ -94,6 +94,10 @@ kill_timeout = 300
   PHONE_DELIVERED_QNA_CLOSE = "off"
   # M036 lane A per-turn instruction order in a bounded context (rollback: "off").
   PHONE_TURN_INSTRUCTION_ORDER = "off"
+  # S18 sustained-speech yield + held short input (rollback: "off").
+  PHONE_SUSTAINED_SPEECH_YIELD = "off"
+  PHONE_SPEECH_YIELD_SEC = "1.2"
+  PHONE_SPEECH_YIELD_MAX_FALSE = "2"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

@@ -45,6 +45,7 @@ import observability
 import phone
 import phone_m036_bundle as bundle
 import phone_recovery
+import phone_speech_yield
 import phone_stale_cancel
 import phone_warm_facts
 
@@ -56,8 +57,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "f8bc-0817-abf5-1c2f"
-FINGERPRINT_ALL_OFF = "c640-2aac-a7fc-7c0f"
+FINGERPRINT_ALL_ON = "6489-ec13-059d-3028"
+FINGERPRINT_ALL_OFF = "f7a8-a5d1-b9de-a579"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -80,6 +81,7 @@ READERS = {
     "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled,
     "PHONE_DELIVERED_QNA_CLOSE": closing.delivered_qna_close_enabled,
     "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled,
+    "PHONE_SUSTAINED_SPEECH_YIELD": phone_speech_yield.sustained_speech_yield_enabled,
 }
 
 
@@ -251,9 +253,9 @@ class TestDependencyRules(unittest.TestCase):
 
     def test_every_supported_surgical_off_state(self):
         expected_closures = {
-            "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL"},
+            "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_WATCHDOG_SPEECH_PAUSE": {"PHONE_STALE_REPLY_CANCEL", "PHONE_STREAMED_TAIL_RECOVERY",
-                                            "PHONE_DELIVERED_QNA_CLOSE"},
+                                            "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
         }
         for name in CHILDREN:
@@ -269,8 +271,9 @@ class TestDependencyRules(unittest.TestCase):
 
     def test_every_broken_rule_is_reported_by_id(self):
         broken = {
-            "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01",),
-            "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02"),
+            "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01", "s18_requires_s01"),
+            "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
+                                            "s18_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
         }
         for prerequisite, rules in broken.items():
@@ -320,8 +323,20 @@ class TestStartupDiagnostic(unittest.TestCase):
         self.assertEqual(lines[0]["level"], "error")
         self.assertEqual(lines[0]["error_category"], "unsupported_profile")
         self.assertEqual([l.get("rejection_reason") for l in lines[1:]],
-                         ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02"])
+                         ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02", "s18_requires_s02"])
         self.assertNotIn("PHONE_", json.dumps(lines))
+
+    def test_the_runbook_go_live_check_names_the_real_counts(self):
+        # Finalize review B3: the runbook's step-5 numbers are what an
+        # operator compares the start-up line with; a stale count reads a
+        # correct deploy as a partial failure. They come from the real line.
+        report, lines = self.emit(ALL_ON)
+        runbook = (ROOT / "docs" / "runbooks" / "phone-m036-bundle.md").read_text(encoding="utf-8")
+        self.assertEqual(report.effective_count, len(CHILDREN))
+        self.assertIn(f"`option_count={lines[0]['option_count']}`", runbook)
+        self.assertIn(f"`schema={lines[0]['schema']}`", runbook)
+        self.assertEqual(re.findall(r"`option_count=(\d+)`", runbook),
+                         [str(lines[0]["option_count"])])
 
     def test_a_failing_check_is_logged_and_never_stops_the_worker(self):
         log = MagicMock()

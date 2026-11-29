@@ -33,6 +33,7 @@ import phone_canary
 import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
 import phone_recovery
+import phone_speech_yield
 import phone_stale_cancel
 import phone_stt_shadow
 import phone_warm_facts
@@ -3372,6 +3373,51 @@ def _cut_line_question_offset(sentence: str) -> int | None:
     return None
 
 
+#: M036 S01 (lane B, defect 2): the most words a cut line can have played per
+#: second of its audible duration. Generous on purpose (TTS speaks about 2.5 to
+#: 3 words a second; v4 is slower), so a question that really reached the line
+#: is never missed, while a line cut 1.7 s in (d7b4b9f8 q3) cannot pass as
+#: "question reached" because its forwarded text ran ahead of the audio.
+_M036_CUT_MAX_WORDS_PER_SEC = 4.0
+
+
+def _m036_bound_played_text(played: str | None, played_sec: Any) -> str | None:
+    """The played text of a cut line, capped by how long it was audible.
+
+    The SDK's interrupted message text is the TEXT forwarded so far, which
+    can run ahead of the audio when no transcript synchronizer trims it.
+    ``played_sec`` (stopped minus started speaking, from the assistant item's
+    metrics) bounds the words that can have been heard. Unknown duration:
+    the text is returned unchanged."""
+    if not isinstance(played, str) or isinstance(played_sec, bool):
+        return played
+    if not isinstance(played_sec, (int, float)) or not math.isfinite(played_sec) or played_sec < 0:
+        return played
+    limit = int(math.ceil(float(played_sec) * _M036_CUT_MAX_WORDS_PER_SEC))
+    words = played.split()
+    if len(words) <= limit:
+        return played
+    return " ".join(words[:limit])
+
+
+def _m036_cut_played_sec(item: Any, interrupted: bool) -> float | None:
+    """Audible seconds of an interrupted assistant item, or None."""
+    if not interrupted:
+        return None
+    metrics = getattr(item, "metrics", None)
+    if not isinstance(metrics, Mapping):
+        return None
+    start = metrics.get("started_speaking_at")
+    stop = metrics.get("stopped_speaking_at")
+    if isinstance(start, bool) or isinstance(stop, bool):
+        return None
+    if not isinstance(start, (int, float)) or not isinstance(stop, (int, float)):
+        return None
+    if not (math.isfinite(start) and math.isfinite(stop)) or stop < start:
+        return None
+    return float(stop) - float(start)
+
+
 def _classify_cut_line(
     *, first_audio: bool, authored: str | None, played: str | None,
 ) -> str:
@@ -4235,6 +4281,12 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled(),
         "PHONE_DELIVERED_QNA_CLOSE": _closing_s15.delivered_qna_close_enabled(),
         "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled(),
+        "PHONE_SUSTAINED_SPEECH_YIELD": bool(
+            phone_speech_yield.sustained_speech_yield_enabled()
+            and phone_speech_yield.inert_reason(
+                credit_guard=credit_guard, recovery=recovery,
+            ) is None
+        ),
     }
 
 
@@ -7003,6 +7055,45 @@ def _m036_sdk_stream_speech() -> Any:
         return var.get(None)
     except Exception:  # noqa: BLE001 - no SDK context: the generation decides
         return None
+
+
+def _m036_speech_yielder(
+    *, agent: Any, session: Any, recovery: Any, credit_guard: bool, **context: Any,
+) -> "phone_speech_yield.SpeechYield | None":
+    """M036 lane B: build and install the sustained-speech yield, or None.
+
+    OFF (master or child): None, nothing installed, nothing logged. ON with a
+    missing prerequisite (S01 credit guard, S02 recovery owner): None, one
+    content-free ``inert`` line naming it.
+    """
+    if not phone_speech_yield.sustained_speech_yield_enabled():
+        return None
+    reason = phone_speech_yield.inert_reason(
+        credit_guard=credit_guard, recovery=bool(getattr(recovery, "enabled", False)),
+    )
+    if reason is not None:
+        _log.warn(
+            "unknown_event", error_type=phone_speech_yield.LOG_TYPE,
+            error_category="inert", rejection_reason=reason,
+        )
+        return None
+    owner = phone_speech_yield.SpeechYield(
+        clock=_monotonic,
+        log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+        flags_on=lambda: (
+            phone_speech_yield.sustained_speech_yield_enabled()
+            and phone_recovery.watchdog_speech_pause_enabled()
+            and phone.phone_interrupted_credit_guard_enabled()
+        ),
+        **context,
+    )
+    setattr(agent, "_m036_speech_yield", owner)
+    _log.info(
+        "unknown_event", error_type=phone_speech_yield.LOG_TYPE,
+        error_category="installed", duration_sec=owner.threshold,
+        option_count=owner.max_false,
+    )
+    return owner
 
 
 def _m036_stale_canceller(
@@ -11391,6 +11482,8 @@ async def _run_native_phone_screening(
         text: str, message: Any = None, turn_ctx: Any = None,
     ) -> None:
         nonlocal active_exchange
+        if m036_yield is not None:  # M036 lane B: a turn arrived, nothing held
+            m036_yield.on_turn()
         # This hook routes and buffers only. It never changes the cursor or
         # writes transcript evidence; those effects belong to the tools below.
         #
@@ -11535,10 +11628,22 @@ async def _run_native_phone_screening(
                 authored = None
             guard_cut_kind = _classify_cut_line(
                 first_audio=prior_speech_first_audio, authored=authored,
-                played=_played_text_of_cut_line(latest_assistant[0]),
+                # M036 S01 (lane B, defect 2): capped by the audible duration.
+                played=_m036_bound_played_text(
+                    _played_text_of_cut_line(latest_assistant[0]),
+                    getattr(agent, "_m036_cut_played_sec", None),
+                ),
             )
         if m036_superseded is not None:  # M036 S04: cancelled before any frame
             guard_cut_kind = CUT_NOTHING_PLAYED
+        if (
+            guard_cut_kind is not None and m036_yield is not None
+            and m036_yield.take_backchannel_turn(reply_handle[0], text)
+        ):
+            # M036 lane B: a yield stopped this line and the candidate said only
+            # backchannel words. That is never proof the question was heard:
+            # the unheard path re-asks it within the inherited caps.
+            guard_cut_kind = CUT_UNKNOWN
         if interrupted_credit_guard and prior_delivery_complete and not prior_interrupted:
             # The previous line played in full: the key owed at that point
             # (at the cursor, or after the exchange whose advance reply it
@@ -12627,10 +12732,15 @@ async def _run_native_phone_screening(
                 _authored = _authored_source() if callable(_authored_source) else None
             except Exception:  # noqa: BLE001
                 _authored = None
+            _cut_played = _played_text_of_cut_line(latest_assistant[0])
+            if interrupted_credit_guard:  # M036 S01 (lane B, defect 2)
+                _cut_played = _m036_bound_played_text(
+                    _cut_played, getattr(agent, "_m036_cut_played_sec", None),
+                )
             cut_kind = _classify_cut_line(
                 first_audio=prior_speech_first_audio,
                 authored=_authored,
-                played=_played_text_of_cut_line(latest_assistant[0]),
+                played=_cut_played,
             )
         if guard_owns:
             target = guard_target
@@ -15268,6 +15378,220 @@ async def _run_native_phone_screening(
 
     setattr(agent, "_m036_tail_state", m036_tail)
 
+    # ── M036 lane B (PHONE_SUSTAINED_SPEECH_YIELD): sustained-speech yield ───
+    # None (never installed) unless master AND child are on and S01's credit
+    # guard and S02's recovery owner are both active. The yield itself stops
+    # the exact audible handle; the owed question of a yield that no candidate
+    # turn follows is spoken by S02's single owner (one `speech_yield`
+    # episode), never by a parallel path. Held short finals are released here.
+    m036_yield: Any = _m036_speech_yielder(
+        agent=agent, session=session, recovery=m036_recovery,
+        credit_guard=interrupted_credit_guard,
+        current_speech=lambda: (
+            getattr(session, "current_speech", None)
+            if hasattr(session, "current_speech") else reply_handle[0]
+        ),
+        bot_speaking=lambda: getattr(session, "agent_state", None) == "speaking",
+        blocked=lambda: _m036_yield_blocked(),
+        exchange=lambda: exchange_state["id"],
+        candidate_speaking=lambda: bool(candidate_speaking.get("value")),
+        on_yield=lambda handle, record: _m036_yield_scheduled(handle, record),
+        commit_held=lambda: _m036_commit_held_turn(),
+        held_answers=lambda text: _m036_held_answers(text),
+    )
+    if m036_yield is not None:  # Test seam: the S02 owner the yield hands to.
+        setattr(agent, "_m036_yield_recovery", m036_recovery)
+
+    def _m036_yield_blocked(own: Any = None) -> str | None:
+        """Lane B: S04's protected-line predicate; a yield needs no advance
+        target (any screening line the candidate talks over may stop). A
+        live S02 episode already owns the call: the line is never cut when
+        no one could own its re-ask (the same refusal S04 makes)."""
+        active = getattr(m036_recovery, "active", None)
+        if active is not None and active is not own:
+            return "recovery_owns"
+        reason = _m036_stale_blocked()
+        return None if reason == "no_continuation_target" else reason
+
+    #: Words that carry no answer of their own: acknowledgements, fillers and
+    #: bare yes / no (S01's polar and non-content sets plus S04's tokens).
+    _m036_bare_words = frozenset(
+        phone._INTERRUPTED_NONCONTENT_WORDS | phone_stale_cancel.BACKCHANNEL_TOKENS
+    )
+    #: A held bare reply is released after a yes/no question only when it
+    #: carries a real yes / no ("Yes.", "No.", "Haan ji."), never "okay" alone.
+    _m036_polar_answer_heads = frozenset(
+        phone._INTERRUPTED_POLAR_HEADS - {"okay", "ok", "fine"}
+    )
+
+    def _m036_held_answers(text: str) -> bool:
+        """Lane B: may a short final the SDK held over a finished line be
+        committed as the candidate's turn?
+
+        Real words ("Thirty days.", "Hello?", "Sorry, repeat?") always: their
+        ordinary path owns them. A bare reply ("Yes.", "No, sir.", "Yes,
+        certainly.") only after a yes/no question it answers (S01's rule on
+        the live objective, else the line that just played); after an open
+        question it is an acknowledgement, and committing it would make the
+        answer gate record "Yes." as the answer, so it stays held as today.
+        "Okay" / "mm-hmm" alone always stays held."""
+        clean = " ".join(str(text or "").split())
+        if not clean:
+            return False
+        try:
+            if phone.phone_repeat_presence_kind(clean) is not None:
+                return True
+        except Exception:  # noqa: BLE001 - unknown: classify by words below
+            pass
+        words = re.findall(r"[a-z0-9']+", clean.casefold())
+        if not words:
+            return False
+        if not all(word in _m036_bare_words for word in words):
+            return True
+        if not any(word in _m036_polar_answer_heads for word in words):
+            return False
+        objective = reply_snapshot.get("objective")
+        if not (isinstance(objective, str) and objective.strip()):
+            line = latest_assistant[0] if isinstance(latest_assistant[0], str) else ""
+            objective = line
+        if not phone._INTERRUPTED_POLAR_QUESTION_RE.search(objective.strip()):
+            return False
+        try:
+            return bool(phone.phone_interrupted_answer_supported(objective, clean))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _m036_commit_held_turn() -> Any:
+        """Lane B: commit the short final the SDK held over a finished line.
+
+        Returns False when the SDK visibly holds nothing (an empty commit
+        would only latch its user-turn flag)."""
+        commit = getattr(session, "commit_user_turn", None)
+        if not callable(commit):
+            return None
+        recognition = getattr(getattr(session, "_activity", None), "_audio_recognition", None)
+        pending = getattr(recognition, "current_transcript", None)
+        if isinstance(pending, str) and not pending.strip():
+            return False
+        return commit(
+            transcript_timeout=phone_speech_yield.HELD_TRANSCRIPT_TIMEOUT_SEC,
+            stt_flush_duration=0.0,
+        )
+
+    def _m036_yield_scheduled(handle: Any, record: Any) -> None:
+        """Lane B: a yield stopped ``handle``. Hand its owed question to S02's
+        single owner, in the watchdog slot (a new arm or the teardown cancels
+        it exactly as it cancels a watchdog)."""
+        entry = {
+            "generation": expected_reply_generation[0], "exchange": exchange_state["id"],
+            "revision": exchange_state["revision"], "snapshot": dict(reply_snapshot),
+            "sequence": speech_sequence[0], "exit": None, "record": record,
+        }
+        m036_yield_entries.append(entry)
+        previous = speech_watchdog_task[0]
+        speech_watchdog_task[0] = asyncio.create_task(
+            _m036_yield_recover(entry, previous, handle),
+        )
+
+    async def _m036_yield_recover(entry: dict[str, Any], previous: Any, handle: Any) -> None:
+        generation = entry["generation"]
+        token: int | None = None
+        episode: Any = None
+        try:
+            if previous is not None and not previous.done():
+                # The line's own first-audio monitor resolves first.
+                await asyncio.gather(previous, return_exceptions=True)
+            if generation != expected_reply_generation[0]:
+                entry["exit"] = "superseded"
+                return
+            if fallback_generation[0] == generation:
+                entry["exit"] = "watchdog_owned"
+                return
+            episode, token = phone_recovery.open_yield(
+                m036_recovery, generation=generation, exchange=entry["exchange"],
+                revision=entry["revision"], snapshot=entry["snapshot"],
+            )
+            if episode is None:
+                entry["exit"] = "owned_elsewhere"
+                return
+            if handle is None:
+                m036_recovery.fail(episode, "yield_no_handle")
+                return
+            live = await phone_recovery.prepare_yield(
+                m036_recovery, episode, handle=handle,
+                is_current=lambda: generation == expected_reply_generation[0],
+                speech_state=candidate_speaking, speech_ended=candidate_speech_ended,
+                live_snapshot=lambda: dict(reply_snapshot),
+            )
+            if live is None:
+                return
+            cut = entry["snapshot"]
+            if (
+                pending_terminal_reason.get("value") is not None
+                or goodbye_latched.get("value")
+                or finished.is_set()
+                or (exchange_state["id"], exchange_state["revision"])
+                != (entry["exchange"], entry["revision"])
+                # The stopped line must still be the latest speech.
+                or reply_handle[0] is not handle
+                or speech_sequence[0] != entry["sequence"]
+                or live.get("phase") != "screening"
+                or live.get("phase") != cut.get("phase")
+                or " ".join(str(live.get("objective") or "").split())
+                != " ".join(str(cut.get("objective") or "").split())
+                or _m036_yield_blocked(episode) is not None
+            ):
+                m036_recovery.fail(episode, "yield_superseded")
+                return
+            if fallback_generation[0] == generation:
+                m036_recovery.fail(episode, "yield_already_recovered")
+                return
+            fallback_generation[0] = generation
+            call_metrics["deterministic_fallback_count"] += 1
+            # Part of the line already played: never repeat its acknowledgement.
+            fallback = phone.phone_recovery_fallback(live, prefix_released=True)
+            prev_fallback = last_fallback_text.get("text")
+            spoken_fallback = phone.phone_vary_repeated_fallback(
+                fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
+            )
+            if (
+                isinstance(prev_fallback, str)
+                and " ".join(fallback.split()) == " ".join(prev_fallback.split())
+            ):
+                last_fallback_text["repeats"] = int(last_fallback_text.get("repeats") or 0) + 1
+            else:
+                last_fallback_text["repeats"] = 0
+            last_fallback_text["text"] = fallback
+            speech_first_audio.clear()
+            if m036_stale is not None:  # M036 S04: recovery owns this output
+                m036_stale.release_for_fallback(generation)
+            m036_yield.resolved_by_recovery(handle)
+            entry["spoken"] = spoken_fallback
+            try:
+                speech = session.say(spoken_fallback, allow_interruptions=True)
+                if not await m036_recovery.after_say(episode, speech, speech_first_audio):
+                    return
+                wait = getattr(speech, "wait_for_playout", None)
+                if callable(wait):
+                    value = wait()
+                    if inspect.isawaitable(value):
+                        await value
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="fallback_failed",
+                )
+                m036_recovery.fallback_failed(episode)
+        finally:
+            if token is not None:
+                m036_recovery.release(token)
+            if entry["exit"] is None:
+                entry["exit"] = getattr(episode, "exit", None) or "cancelled"
+
+    # Test seam: every yield's recovery record (exit, spoken fallback).
+    m036_yield_entries: list[dict[str, Any]] = []
+    setattr(agent, "_m036_yield_entries", m036_yield_entries)
+
     def _on_tts_first_frame(
         generation: int | None, first_audio_mono: float, first_audio_wall: float,
     ) -> None:
@@ -15307,6 +15631,8 @@ async def _run_native_phone_screening(
             m036_delivered_wall_ms["value"] = (
                 None if interrupted else int(round(time.time() * 1000))
             )
+        if m036_yield is not None:  # M036 lane B: release a held short final
+            m036_yield.on_line_done(interrupted=bool(interrupted), now=_monotonic())
         if s15_on:
             _s15_on_delivery(delivered_seq, interrupted)  # M036 S15
         if (delivered_seq is not None
@@ -15771,6 +16097,10 @@ async def _run_native_phone_screening(
                     )
             if speech is None:
                 speech = session.say(text, allow_interruptions=True)
+            if m036_yield is not None and category in {"preloop_q1", "preloop_q1_respoken"}:
+                # M036 lane B: the first screening question may yield too
+                # (never the revocation confirmation or any other pre-loop line).
+                m036_yield.mark_yieldable(speech)
             if reconnect_seam["leg"] and category == "preloop_q1":
                 # M036 S16: the owed question's exact handle (see
                 # _m036_reconnect_respeak_cut_q1).
@@ -16077,6 +16407,8 @@ async def _run_native_phone_screening(
             await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
         if m036_bank_floor is not None:  # M036 S01 (lane G): timer and handler
             m036_bank_floor.close()
+        if m036_yield is not None:  # M036 lane B: nothing outlives the leg
+            await asyncio.gather(*m036_yield.retire(), return_exceptions=True)
         if m036_leg_tasks:  # M036 bundle fixes: nothing outlives the leg.
             for m036_task in list(m036_leg_tasks):
                 m036_task.cancel()
@@ -17151,6 +17483,7 @@ async def _run_phone_session(
         phone_stale_cancel.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 S04
         if m036_vad_marks_on:  # M036 S01: dark unless master + child are on
             _m036_note_vad_mark(candidate_speaking, event_type, event, time.time())
+        phone_speech_yield.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 lane B
         try:
             gate_capture.on_vad_event(event, time.time())
         except Exception:  # noqa: BLE001 — the gate record never breaks the VAD hook
@@ -17232,6 +17565,7 @@ async def _run_phone_session(
         created_seq = speech_sequence[0]
         reply_handle[0] = getattr(event, "speech_handle", None)
         phone_stale_cancel.dispatch_speech_created(_m036_stale_agent(), event)  # M036 S04
+        phone_speech_yield.dispatch_speech_created(_m036_stale_agent(), event)  # M036 lane B
         # M014 PR-B: note that a generated reply exists; the minimum endpointing
         # delay for the answer it waits for (open question: longer; yes/no and
         # terminal phases: the static minimum) is applied once THIS reply is
@@ -17422,6 +17756,7 @@ async def _run_phone_session(
         if str(getattr(event, "transcript", "") or "").strip():
             phone_recovery.note_transcript_activity(candidate_speaking, _monotonic())  # M036 S02
             phone_stale_cancel.dispatch_transcript(_m036_stale_agent(), event)  # M036 S04
+            phone_speech_yield.dispatch_transcript(_m036_stale_agent(), event, _monotonic())  # M036 lane B
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
                 final_wall = time.time()
@@ -17607,6 +17942,11 @@ async def _run_phone_session(
             if started is not None and latest_candidate_stopped_anchor[0] is not None and started >= latest_candidate_stopped_anchor[0]:
                 _safe_emit(histogram_metric, "voice_phone_candidate_to_first_audio_sec", (started - latest_candidate_stopped_anchor[0]) / 1000.0, {"channel": "phone"})
                 latest_candidate_stopped_anchor[0] = None
+        try:  # M036 S01 (lane B, defect 2): how long the latest line was audible
+            setattr(_m036_stale_agent(), "_m036_cut_played_sec",
+                    _m036_cut_played_sec(item, bool(interrupted)))
+        except Exception:  # noqa: BLE001 - evidence only, never breaks the item hook
+            pass
         latest_assistant[0] = text
         # F2 (2026-09-06): arm the bounded conflict loop for an LLM-AUTHORED
         # résumé-conflict probe. This is the seam where the actual outgoing bot

@@ -25,14 +25,17 @@
         { "name": "PHONE_NATURAL_RECONNECT", "slice": "S16", "requires": [], "profileRequires": [] },
         { "name": "PHONE_OPENING_SEAM", "slice": "S16", "requires": [], "profileRequires": [] },
         { "name": "PHONE_DELIVERED_QNA_CLOSE", "slice": "S15", "requires": [], "profileRequires": ["PHONE_WATCHDOG_SPEECH_PAUSE"] },
-        { "name": "PHONE_TURN_INSTRUCTION_ORDER", "slice": "S19", "requires": [], "profileRequires": [] }
+        { "name": "PHONE_TURN_INSTRUCTION_ORDER", "slice": "S19", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_SUSTAINED_SPEECH_YIELD", "slice": "S18", "requires": ["PHONE_INTERRUPTED_CREDIT_GUARD", "PHONE_WATCHDOG_SPEECH_PAUSE"], "profileRequires": [] }
       ],
       "config": {
         "PHONE_BULBUL_V4_VOICE": "simran_en_conversation",
         "PHONE_BULBUL_V4_PACE": "1.2",
         "PHONE_ROLE_FACTS_PROFILE": "UNKNOWN",
         "PHONE_ROLE_JOINING_DATE": "UNKNOWN",
-        "PHONE_ROLE_PAY_CEILING": "UNKNOWN"
+        "PHONE_ROLE_PAY_CEILING": "UNKNOWN",
+        "PHONE_SPEECH_YIELD_SEC": "1.2",
+        "PHONE_SPEECH_YIELD_MAX_FALSE": "2"
       }
     },
     "api": {

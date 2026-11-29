@@ -206,6 +206,7 @@ const VOICE_STEPS = [
   'Bulbul v4 phone real-SDK contract (livekit-agents 1.6.4)',
   'Stale-reply cancellation real-SDK contract (livekit-agents 1.6.4)',
   'Tail recovery real-SDK contract (livekit-agents 1.6.4)',
+  'Speech yield real-SDK contract (livekit-agents 1.6.4)',
   'Live audio rig real-SDK test (livekit-agents 1.6.4)',
   'Test R1 SDK contract (livekit-agents 1.6.4)',
   'Test R1 routing (bare python, no skips)',

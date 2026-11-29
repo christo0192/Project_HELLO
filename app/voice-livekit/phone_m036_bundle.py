@@ -10,7 +10,7 @@ The child table below is the committed dependency contract. It mirrors
 has two kinds of rules:
 
 * ``requires``: enforced in code at the point of use on every call, by the
-  child itself (S04 needs S01 + S02, S07 / S13 need S06). A child whose
+  child itself (S04 and S18 need S01 + S02, S07 / S13 need S06). A child whose
   prerequisite is off stays inert whatever its own switch says.
 * ``profile_requires``: enforced by the operator profile (the release tool
   ``scripts/m036-release-profile.mjs`` refuses it) and reported at worker
@@ -80,6 +80,7 @@ CHILDREN: tuple[Child, ...] = (
     Child("PHONE_DELIVERED_QNA_CLOSE", "S15", profile_requires=(S02,)),
     # M036 lane A: per-turn instruction keeps its place in a bounded context.
     Child("PHONE_TURN_INSTRUCTION_ORDER", "S19"),
+    Child("PHONE_SUSTAINED_SPEECH_YIELD", "S18", requires=(S01, S02)),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 
@@ -91,6 +92,8 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("PHONE_ROLE_FACTS_PROFILE", "UNKNOWN"),
     ("PHONE_ROLE_JOINING_DATE", "UNKNOWN"),
     ("PHONE_ROLE_PAY_CEILING", "UNKNOWN"),
+    ("PHONE_SPEECH_YIELD_SEC", "1.2"),
+    ("PHONE_SPEECH_YIELD_MAX_FALSE", "2"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move
