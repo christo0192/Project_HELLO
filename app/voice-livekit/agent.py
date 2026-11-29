@@ -9172,10 +9172,36 @@ async def _run_native_phone_screening(
         """
         merged = _merge_into_previous_exchange_text(target, text)
         if merged == "merged_after_commit" and interrupted_credit_guard:
-            _m036_carry_continuation(target, text)
+            expected = target.get("expected_index")
+            if isinstance(expected, int) and str(text or "").strip().casefold() not in str(
+                target.get("candidate") or "",
+            ).casefold():
+                _m036_carry_words(text, after_index=expected)
         return merged
 
-    def _m036_carry_continuation(target: dict[str, Any], text: str) -> None:
+    def _m036_carry_unowned_words(text: str, question: Any) -> None:
+        """S01 (integration fix): words the guard neither credits to the
+        re-asked key nor merges into an answer (a heard-but-unrelated reply
+        over a cut question, an unheard ask with no mergeable origin) are
+        kept as carried evidence of the boundary that commits that key."""
+        index = next(
+            (i for i, q in enumerate(state.questions) if q.key == getattr(question, "key", None)),
+            None,
+        )
+        if index is None:
+            return
+        fragment = str(text or "").strip()
+        if repeat_presence_repair and phone.phone_repeat_presence_kind(fragment) is not None:
+            return
+        if not fragment or not (
+            phone.phone_turn_is_substantive_declarative(fragment)
+            or len(fragment.split()) >= 6
+            or _short_reply_has_content(fragment)
+        ):
+            return  # same filler rule as the merge: a greeting is no evidence
+        _m036_carry_words(fragment, after_index=index - 1)
+
+    def _m036_carry_words(text: str, *, after_index: int) -> None:
         """S01 (integration fix): words that continue an answer whose boundary
         is already durable, said over a next question the guard refuses to
         credit, are kept as evidence: the next boundary that commits carries
@@ -9186,17 +9212,14 @@ async def _run_native_phone_screening(
         carried turns, deduplicated.
         """
         fragment = " ".join(str(text or "").split())[:8000]
-        expected = target.get("expected_index")
-        if not fragment or not isinstance(expected, int):
+        if not fragment:
             return
         if exchange_state["id"] in conflict_consumed_exchange_ids:
             # More of a consumed conflict clarification: that machinery owns
             # the words and its fence keeps them off the next key (S04 pin).
             return
         folded = fragment.casefold()
-        if folded in str(target.get("candidate") or "").casefold() or any(
-            folded in entry["text"].casefold() for entry in m036_carried["pending"]
-        ):
+        if any(folded in entry["text"].casefold() for entry in m036_carried["pending"]):
             return
         if len(m036_carried["pending"]) >= PHONE_CARRIED_TURNS_CAP:
             _log.warn(
@@ -9204,7 +9227,7 @@ async def _run_native_phone_screening(
                 error_category="continuation_carry_capped",
             )
             return
-        m036_carried["pending"].append({"text": fragment, "after_index": expected})
+        m036_carried["pending"].append({"text": fragment, "after_index": after_index})
         _log.info(
             "unknown_event", error_type="phone_interrupted_recovery",
             error_category="continuation_carried",
@@ -10434,13 +10457,15 @@ async def _run_native_phone_screening(
         if task is not None and not task.done():
             return
         task = asyncio.create_task(
-            _s15_reinvite_after_settle(failed_seq, native_turn_seq[0]),
+            _s15_reinvite_after_settle(failed_seq, native_turn_seq[0], _monotonic()),
         )
         s15_invite["task"] = task
         s15_tasks.add(task)
         task.add_done_callback(s15_tasks.discard)
 
-    async def _s15_reinvite_after_settle(failed_seq: int, turn_seq: int) -> None:
+    async def _s15_reinvite_after_settle(
+        failed_seq: int, turn_seq: int, scheduled: float | None = None,
+    ) -> None:
         """A drifted/empty invite: re-invite once, unless something newer owns it.
 
         Review fix (talk-over): the re-invite waits the full 1.5 s quiet grace
@@ -10449,7 +10474,11 @@ async def _run_native_phone_screening(
         candidate's turn (filler -> re-invite) or the silence ladder owns the
         invite then. It never waits out a speaker to talk right after them.
         """
-        scheduled = _monotonic()
+        # Bundle fix: stamped when the re-invite was SCHEDULED (the failed
+        # invite's playout callback), not when this task first ran, so a
+        # speech end in between is never missed (CI ordering race).
+        if scheduled is None:
+            scheduled = _monotonic()
         await asyncio.sleep(_closing_s15.REINVITE_SETTLE_SEC)
         if m036_recovery.enabled:
             # M036 S02/S14: S14's tail recovery takes over the same slot, so
@@ -11881,6 +11910,16 @@ async def _run_native_phone_screening(
                 error_category=action, schema=guard_cut_kind, turn_index=holds,
             )
             prior_turn_interrupted["value"] = False
+            if (
+                merged not in {"merged_uncommitted", "merged_after_commit", "not_merged_filler"}
+                and not (supported or volunteered)
+                and not (action == "ask_unsettled" and heard and declined)
+                and not (action == "advance" and declined)
+                and not (action == "advance_bounded" and heard)  # the row's own answer
+            ):
+                # S01 (integration fix): words neither credited nor merged
+                # stay evidence of the key the guard re-asks / skips.
+                _m036_carry_unowned_words(text, question)
             if action in {"reask", "ask_unsettled"}:
                 if action == "reask" and reask_counter is not None:
                     reask_counter[question.key] = reask_counter.get(question.key, 0) + 1
@@ -18940,6 +18979,15 @@ async def _run_phone_session(
                 session, say, phone.PHONE_GATE_DEFERRAL_GOODBYE_TEXT,
                 pending_speech=gate_speech_holder[0],
             )
+        result = phone.PhoneGateResult(phone.GATE_TIMED_OUT, events=[], spoken=[])
+    except PhoneOutputStalled:
+        # M036 (bundle fix, S02 on): a gate line's audio wedged past its
+        # bound. Same named, bounded outcome as a gate that ran out of time
+        # (teardown owns the terminal); no goodbye: the output is what failed.
+        _log.warn(
+            "unknown_event", error_type="phone_gate_outcome",
+            schema=phone.GATE_TIMED_OUT, error_category="output_stalled",
+        )
         result = phone.PhoneGateResult(phone.GATE_TIMED_OUT, events=[], spoken=[])
     except phone.PhoneParticipantGone:
         _log.info(

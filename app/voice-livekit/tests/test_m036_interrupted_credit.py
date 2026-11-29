@@ -485,6 +485,20 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
         self.assertEqual(result["boundaries"][0][3][1][1], FIRST)
         self.assertEqual(result["boundaries"][1][3][1][1], "My notice period is thirty days.")
 
+    def test_reached_unrelated_words_are_kept_with_the_reasked_key(self):
+        # Bundle simulator corpus (15b52538, 197da234, 20d17499): the cut
+        # question WAS reached, the candidate's words do not answer it, the
+        # guard re-asks it. Those words used to reach no boundary at all; now
+        # the re-asked key's boundary carries them once (never as its answer).
+        then = "My notice period is thirty days."
+        result = self.run_case(cut="question", answer=CONTINUATION, then_answer=then)
+        self.assertEqual(result["keys"], ["k1", "k2"])
+        k2 = result["boundaries"][1][3]
+        self.assertEqual(k2[0][0], "bot")
+        self.assertEqual(k2[-1], ("candidate", then))
+        self.assertEqual(list(k2[1:-1]), [("candidate", CONTINUATION)])
+        self.assertEqual(result["boundaries"][0][3][1][1], FIRST)
+
     def test_reached_work_duration_is_not_notice_evidence(self):
         result = self.run_case(cut="question", answer=CONTINUATION)
         self.assertEqual(result["keys"], ["k1"])

@@ -436,6 +436,23 @@ class TestDatedObjective(unittest.TestCase):
 
 
 class TestPromptSnapshots(unittest.TestCase):
+    def setUp(self):
+        # tests/test_agent.py reloads agent.py against a MOCK prompting module
+        # (then restores sys.modules, not agent's bound names), so in a shared
+        # run agent's prompting helpers can still be MagicMocks. These byte
+        # snapshots are about the REAL prompt text: bind the real helpers.
+        restore = patch.multiple(
+            agent_mod,
+            build_prompt_context=prompting.build_prompt_context,
+            collect_prompt_metadata=prompting.collect_prompt_metadata,
+            prompting_format_questions=prompting.format_questions,
+            prompting_format_resume_facts=prompting.format_resume_facts,
+            opening_line=prompting.opening_line,
+            system_prompt=prompting.system_prompt,
+        )
+        restore.start()
+        self.addCleanup(restore.stop)
+
     def test_off_and_master_off_equal_the_parent_commit_bytes(self):
         for profile in (OFF, MASTER_OFF, {}):
             with self.subTest(profile=profile), _env(
