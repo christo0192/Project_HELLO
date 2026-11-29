@@ -55,7 +55,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_NATURAL_RECONNECT` | S16 | - | - |
 | voice | `PHONE_OPENING_SEAM` | S16 | - | - |
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
-| voice | `PHONE_TURN_INSTRUCTION_ORDER` | S18 | - | - |
+| voice | `PHONE_TURN_INSTRUCTION_ORDER` | S19 | - | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | both | voice `PHONE_DATED_ROLE_FACTS` == API `PHONE_SCORE_STT_AWARE` (effective) | pair | - | `s09_s05_pair` |
@@ -235,7 +235,9 @@ the halt is ever lifted.
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
      Every machine must show `bundle_on`, `schema=4709-864a-5db0-2023`,
-     `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
+     `option_count=17` (one per voice child in the "Child flags" table above;
+     `tests.test_m036_bundle` pins this number to the code), and no
+     `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
      show `bundle_on`, `schema=6551-89e0-9d44-c4c3`.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its

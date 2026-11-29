@@ -172,6 +172,19 @@ class TestContract(unittest.TestCase):
                             FINGERPRINT_ALL_ON)
         self.assertRegex(FINGERPRINT_ALL_ON, r"^[0-9a-f]{4}(?:-[0-9a-f]{4}){3}$")
 
+    def test_the_go_live_runbook_names_what_a_healthy_worker_prints(self):
+        """Review (lane A): the go-live check said `option_count=16` after a
+        17th child was added; a healthy machine would then read as a partial
+        failure (halt/rollback). Pin its count and fingerprints to the code."""
+        runbook = (ROOT / "docs/runbooks/phone-m036-bundle.md").read_text(encoding="utf-8")
+        counts = re.findall(r"`option_count=(\d+)`", runbook)
+        self.assertTrue(counts)
+        self.assertEqual({int(c) for c in counts}, {len(CHILDREN)})
+        self.assertIn(f"`schema={FINGERPRINT_ALL_ON}`", runbook)
+        self.assertIn(f"`schema={FINGERPRINT_ALL_OFF}`", runbook)
+        rows = re.findall(r"^\| voice \| `(PHONE_[A-Z0-9_]+)` \|", runbook, re.M)
+        self.assertEqual([r for r in rows if r in CHILDREN], list(CHILDREN))
+
 
 class TestMasterOverridesEveryChild(unittest.TestCase):
     def effective(self, env):
