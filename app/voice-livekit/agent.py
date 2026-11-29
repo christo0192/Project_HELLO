@@ -15167,6 +15167,10 @@ async def _run_native_phone_screening(
                     )
             if speech is None:
                 speech = session.say(text, allow_interruptions=True)
+            if m036_yield is not None and category in {"preloop_q1", "preloop_q1_respoken"}:
+                # M036 lane B: the first screening question may yield too
+                # (never the revocation confirmation or any other pre-loop line).
+                m036_yield.mark_yieldable(speech)
             if reconnect_seam["leg"] and category == "preloop_q1":
                 # M036 S16: the owed question's exact handle (see
                 # _m036_reconnect_respeak_cut_q1).

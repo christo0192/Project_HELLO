@@ -233,6 +233,23 @@ class TestSustainedSpeech(unittest.TestCase):
                 self.assertIn(f"refused_{'untracked_speech' if label == 'say_line' else label}",
                               rig.owner.counters)
 
+    def test_marked_q1_say_line_yields_like_a_generated_reply(self):
+        # Rig 2026-11-29 interrupt_every_line: the candidate talked 2.7 s over
+        # the pre-loop Q1 (a say() line) and it was refused as untracked.
+        rig = _Rig(source="say")
+        rig.owner.mark_yieldable(rig.handle)
+        rig.segment([(3.0, True)])
+        self.assertEqual(rig.handle.interrupt_calls, [False])
+        rig = _Rig(source="say", allow=False)
+        rig.owner.mark_yieldable(rig.handle)
+        rig.segment([(3.0, True)])
+        self.assertEqual(rig.handle.interrupt_calls, [])  # still never a Legal line
+
+    def test_only_q1_preloop_lines_are_marked(self):
+        source = (_VL / "agent.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count("m036_yield.mark_yieldable("), 1)
+        self.assertIn('category in {"preloop_q1", "preloop_q1_respoken"}', source)
+
     def test_protected_phases_never_yield(self):
         for reason in ("gate", "closing", "qna", "callback", "withdrawal", "protected_phase",
                        "end_requested"):

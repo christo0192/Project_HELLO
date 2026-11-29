@@ -258,6 +258,15 @@ class SpeechYield:
                 self._generated.clear()
             self._generated.add(id(handle))
 
+    def mark_yieldable(self, handle: Any) -> None:
+        """A fixed screening QUESTION spoken through ``say()`` (the pre-loop
+        Q1) may yield like a generated reply. Never call this for Legal,
+        consent, withdrawal, recovery or closing copy."""
+        if self.retired or handle is None:
+            return
+        self._generated.add(id(handle))
+        self.count("marked_yieldable")
+
     # ── candidate evidence ─────────────────────────────────────────────────
     def on_vad(self, event_type: Any, event: Any, now: float) -> None:
         if self.retired:
