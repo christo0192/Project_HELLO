@@ -1879,7 +1879,7 @@ class RolePlayEngine:
             self._staged_fact_ctx: dict[int, str] = {}
             # S12b: turns whose generated reply already said the authored line in her own words.
             self._staged_credited: set[int] = set()
-            # Astra review 1a: how each credited turn was credited (test_stated, carried or
+            # Peer review 1a: how each credited turn was credited (test_stated, carried or
             # unsaid), and the counts of heard credited turns by kind (admin log, no text).
             self._staged_credit_kind: dict[int, str] = {}
             self._staged_credited_counts: dict[str, int] = {}
@@ -1896,7 +1896,7 @@ class RolePlayEngine:
             self._staged_voice_log: list[list] = []
             self._staged_voicing_counts: dict[str, int] = {}
             self._staged_blocked_counts: dict[str, int] = {}
-            # Astra review 5: facts whose strongest hint was cut after its identifying part (and
+            # Peer review 5: facts whose strongest hint was cut after its identifying part (and
             # not told in full since): known only as far as they were heard.
             self._staged_hint_cut: set[str] = set()
             self._staged_learner_last = ''
@@ -4142,7 +4142,7 @@ class RolePlayEngine:
         kind, brief, markers, told = voice
         from r1_staged_content import STAGED_VOICE_WORDS
         words = STAGED_VOICE_WORDS['lead' if kind == KIND_STAGED_LEAD else 'reply']
-        # Astra review 5: a fact known only from a strongest hint cut short is known only as far
+        # Peer review 5: a fact known only from a strongest hint cut short is known only as far
         # as it was heard: the reminder quotes what she said and the guard exempts only that
         # (her words heard aloud, ``staged_own``), never the rest of the fact.
         heard_known = tuple(f for f in known if f not in self._staged_hint_cut)
@@ -4287,7 +4287,7 @@ class RolePlayEngine:
         return reminder, control, ' '.join(prose.replace('|', ' ').split())
 
     def _staged_unheard(self, fact: str) -> tuple[str, ...]:
-        """Astra review 5: the sentences of ``fact`` (its full text and hints) she has not been
+        """Peer review 5: the sentences of ``fact`` (its full text and hints) she has not been
         heard saying, not even in other words (most of their content words, no contradiction)."""
         spec = self.staged_facts.facts[fact]
         heard = ' '.join(self.staged_facts.audible.get(fact) or [])
@@ -4297,7 +4297,7 @@ class RolePlayEngine:
             if not (_staged_restates(sentence, heard) and _staged_consistent(sentence, heard))))
 
     def _staged_told_text(self, fact: str, *, authorised: bool = False) -> str:
-        """Astra review: what the reminder says she has told about ``fact``. The fact this
+        """Peer review: what the reminder says she has told about ``fact``. The fact this
         reply is authorised to tell is its authored text; a fact already told is what she was
         heard saying of it (her own words, a hint cut short), never a canonical text she did not
         say: its sentences about herself that do not contradict the authored fact."""
@@ -4386,7 +4386,7 @@ class RolePlayEngine:
         """
         intent = plan.intent
         heard = spoken_so_far.strip()
-        # Astra review 1a/1b: an owed move or a told fact is never credited for a contradicting
+        # Peer review 1a/1b: an owed move or a told fact is never credited for a contradicting
         # reply (her background and why-now lines are hers to put another way).
         strict = _staged_strict(plan)
         if intent.kind == KIND_STAGED_LEAD:
@@ -4436,7 +4436,7 @@ class RolePlayEngine:
                     and _staged_carried(tail, heard) and _staged_consistent(tail, heard)):
                 # S12b: her reply already said every sentence of the authored line in her own
                 # words (most of each one's content words, say as a statement): it is credited,
-                # never said a second time. Astra review 1a: never a reply that contradicts it
+                # never said a second time. Peer review 1a: never a reply that contradicts it
                 # ("not an option", "my mother", "after the renewal"): the authored line follows.
                 self._staged_credit(plan, 'carried')
                 tail = ''
@@ -4445,7 +4445,7 @@ class RolePlayEngine:
                 # line she just said) left out, so the answer is complete and never doubled.
                 from r1_staged_content import staged_text_markers
                 context = f'{recent} {heard}'
-                # Astra review 1b: a sentence she said with other figures, negated or about
+                # Peer review 1b: a sentence she said with other figures, negated or about
                 # another person is not said: the authored sentence follows.
                 kept = [sentence for sentence in split_sentences(tail)
                         if not (markers_match(staged_text_markers(sentence), context)
@@ -4473,7 +4473,7 @@ class RolePlayEngine:
                                                    'ST-FOLLOWUP-decision')):
             return False
         asks = STAGED_MOVE_MARKERS['F2-PUSH'][-1]
-        # Astra review 1a: a statement that negates her test, names another person or swaps its
+        # Peer review 1a: a statement that negates her test, names another person or swaps its
         # timing ("My father and I don't need to discuss any next step before the renewal.") is
         # no statement of it: the authored question follows.
         from r1_staged_content import staged_denials_removed
@@ -4495,7 +4495,7 @@ class RolePlayEngine:
         """
         intent = plan.intent
         sentences = split_sentences(tail)
-        # Astra review 1a: a sentence her reply contradicts is never "said in her own words".
+        # Peer review 1a: a sentence her reply contradicts is never "said in her own words".
         restated = [s for s in sentences if _staged_restates(s, heard)
                     and (not _staged_strict(plan) or _staged_consistent(s, heard))]
         kept = [s for s in sentences if s not in restated]
@@ -4514,12 +4514,12 @@ class RolePlayEngine:
 
     def _staged_credit(self, plan: TurnPlan, kind: str) -> None:
         """Credit this turn's generated reply as the authored line said in her own words, and
-        note how (Astra review 1a: ``staged_voicing['credited']`` counts them by kind)."""
+        note how (Peer review 1a: ``staged_voicing['credited']`` counts them by kind)."""
         self._staged_credited.add(plan.turn)
         self._staged_credit_kind[plan.turn] = kind
 
     def _staged_proves(self, plan: TurnPlan, heard: str) -> bool:
-        """Astra review: her generated ``heard`` proves this turn's markers. A move is read
+        """Peer review: her generated ``heard`` proves this turn's markers. A move is read
         without the clauses that deny it ("My schedule isn't packed at all"); a fact told in
         full must not contradict its authored text (other figures, a negation, another person).
         """
@@ -8832,7 +8832,7 @@ class RolePlayEngine:
             1 for hit in result.hits if hit.rule == "reaction_leave_taking"
         )
         if self._staged_roleplay:
-            # Astra review: what the staged voice and price checks blocked (never heard), by
+            # Peer review: what the staged voice and price checks blocked (never heard), by
             # rule; these are not posted as guard rows (``r1_guard.STAGED_UNHEARD_CATEGORIES``).
             from r1_guard import STAGED_UNHEARD_CATEGORIES
             for hit in result.hits:
@@ -8923,7 +8923,7 @@ class RolePlayEngine:
                 markers = (plan.intent.markers
                            if plan.mode is TurnMode.INTENT and plan.intent is not None else ())
                 if markers and not credited:
-                    # Astra review: a clause denying the worry or the test proves nothing; the
+                    # Peer review: a clause denying the worry or the test proves nothing; the
                     # authored line (verbatim) still does.
                     from r1_staged_content import staged_move_proven
                     if not staged_move_proven(markers, proof):
@@ -8941,7 +8941,7 @@ class RolePlayEngine:
             if not complete and plan.line_id and plan.line_id.startswith('ST-HINT-'):
                 if self.staged_facts.record_spoken(plan.line_id, spoken_text, turn=plan.turn):
                     if plan.line_id.endswith('-3') and interrupted:
-                        # Astra review 5: her strongest hint, cut after its identifying part.
+                        # Peer review 5: her strongest hint, cut after its identifying part.
                         self._staged_hint_cut.add(plan.line_id.split('-')[2])
                     self.director.record_spoken(plan.line_id, when, turn=plan.turn)
                     self._staged_learner_last = spoken_text
@@ -9564,7 +9564,7 @@ class RolePlayEngine:
                 # S12: how each heard learner turn was voiced (labels and counts, no text).
                 "staged_voicing": {"counts": dict(sorted(self._staged_voicing_counts.items())),
                                    "turns": [list(row) for row in self._staged_voice_log[:160]],
-                                   # Astra review: credited turns by kind, and the sentences
+                                   # Peer review: credited turns by kind, and the sentences
                                    # the staged checks blocked (never heard) by rule.
                                    "credited": dict(sorted(self._staged_credited_counts.items())),
                                    "blocked": dict(sorted(self._staged_blocked_counts.items()))}}
@@ -9872,7 +9872,7 @@ def _staged_negated(tokens: list[str], i: int, before: int) -> bool:
 
 
 def _staged_consistent(authored: str, heard: str) -> bool:
-    """Astra review 1a: her generated ``heard`` does not contradict the authored sentence it is
+    """Peer review 1a: her generated ``heard`` does not contradict the authored sentence it is
     credited for. False when it negates a word the authored text says without negation
     (stem-anchored: "I don't need to discuss" against "could I discuss"; a negation the authored
     text has itself, "cannot pay", is no contradiction), names different figures ("$900 to $1,200"
@@ -9927,7 +9927,7 @@ def _staged_carried(tail: str, heard: str) -> bool:
 
 
 def _staged_strict(plan: TurnPlan) -> bool:
-    """Astra review 1a/1b: this turn's authored text is evidence (an owed move, a told fact), so
+    """Peer review 1a/1b: this turn's authored text is evidence (an owed move, a told fact), so
     a reply that contradicts it never stands in for it."""
     intent = plan.intent
     return intent is not None and (intent.kind == KIND_STAGED_MOVE
@@ -9947,7 +9947,7 @@ def _staged_trim_tail(tail: str, heard: str, markers: tuple, recent: str = '', *
     # S12b: a tail sentence this reply already said in other words (most of three or more content
     # words) is not said again either, as long as what she said still proves the turn. Only
     # this reply: the part of a cut line heard before is said again where it was cut.
-    # Astra review 1a: a sentence her reply says again only in contradicting words is kept.
+    # Peer review 1a: a sentence her reply says again only in contradicting words is kept.
     kept = [sentence for sentence in split_sentences(tail)
             if not any(normalize(sentence) and normalize(sentence) in key for key in said)
             and not (len(_content_words(sentence)) >= 3 and _says_again(sentence, reply)

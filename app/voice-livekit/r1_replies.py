@@ -571,7 +571,7 @@ def fidelity_events(
         if trip.get("category") in HYGIENE_CATEGORIES:
             continue
         if staged and trip.get("category") in STAGED_UNHEARD_CATEGORIES:
-            # Astra review: a sentence the staged voice or price check dropped was never heard;
+            # Peer review: a sentence the staged voice or price check dropped was never heard;
             # it is counted by rule in the admin log (``staged_voicing['blocked']``) instead.
             continue
         add(

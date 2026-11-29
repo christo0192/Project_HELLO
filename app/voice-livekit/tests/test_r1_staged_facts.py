@@ -409,7 +409,7 @@ def cut_strongest_hint(persona, fact):
     raise AssertionError(f'no strongest {fact} hint')
 
 
-class AstraCutHint(unittest.TestCase):
+class PeerCutHint(unittest.TestCase):
     """Finding 5: after a strongest hint cut after its identifying sentence, the next reminder,
     the guard exemption and the branches keyed on the fact rely only on what was heard; the hint
     strength recorded for HR stays 3 as designed."""

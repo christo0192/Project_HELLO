@@ -1753,7 +1753,7 @@ class GuardContext:
     # S12c: every sentence she has said aloud in this call, normalised: a hidden-fact marker or
     # phrase she has already said herself (her own surface worry, say) discloses nothing new.
     staged_own: str = ''
-    # Astra review 5: a fact known only from a strongest hint cut short, with the sentences of it
+    # Peer review 5: a fact known only from a strongest hint cut short, with the sentences of it
     # she has not been heard saying (``(fact_id, (sentence, ...))``): only those stay hidden.
     staged_partial_facts: tuple[tuple[str, tuple[str, ...]], ...] = ()
     keep_excerpts: bool = False
@@ -2637,7 +2637,7 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     if _HOURS_A_WEEK.search(sentence) and not question and not _hours_are_advisors(sentence, ctx):
         hits.append(_hit(INVENTED_FACT, "own_availability_figure", sentence))
     elif any(amount not in allowed for amount in dollar_amounts(
-            # Astra review: her generated staged words read a spelled-out amount ("nine hundred
+            # Peer review: her generated staged words read a spelled-out amount ("nine hundred
             # to twelve hundred dollars") exactly as digits; the legacy reading is unchanged.
             canonical_amounts(sentence) if ctx.staged_voice else sentence)):
         hits.append(_hit(INVENTED_FACT, "amount_off_card", sentence))
@@ -2745,7 +2745,7 @@ def _card_answer_forms(
 STAGED_LEAD_WORD_CAP = 14  # S12b: the brief asks for 12; a natural lead may run a little longer
 STAGED_VOICE = "staged_voice"
 STAGED_PRICE_LEAK = 'staged_price_leak'
-# Astra review: the staged voice and staged price checks drop a generated sentence before it is
+# Peer review: the staged voice and staged price checks drop a generated sentence before it is
 # spoken, so the candidate never hears it: their hits are counted by rule in the admin log
 # (``staged_voicing['blocked']``) and never posted as guard rows (the API fails a session at
 # three rows). Both categories exist only with the staged flag on.
@@ -2779,7 +2779,7 @@ _STAGED_ENROL = re.compile(
     r"|program\w*|batch|cohort|next batch))\b"
     r"|\bi(?:'?m| am) in\s*(?:[.!,]|$)|\b(?:i'?ll|i will|i'?d like to|i want to) (?:take it|join"
     r"|go ahead|sign)\b|\bwhere do i sign\b|\bi'?ll take (?:it|the course|that)\b"
-    # Astra review: "Call me old-fashioned" is an idiom, not a callback.
+    # Peer review: "Call me old-fashioned" is an idiom, not a callback.
     r"|\bcall me\b(?!,?\s+(?:old-?fashioned|crazy|cautious|careful|picky|paranoid|naive|stubborn"
     r"|traditional|a (?:skeptic|sceptic|planner|worrier)|sceptical|skeptical|biased))"
     r"|\b(?:book|schedule|set up|arrange|fix) (?:a|the|that|our|this) (?:call|meeting|chat|slot)\b"
@@ -2790,7 +2790,7 @@ _STAGED_ENROL = re.compile(
     r"|\b(?:i'?d|i would) (?:happily |gladly )?go ahead\b"
     r"|\b(?:wouldn'?t|would not|don'?t|do not) mind (?:starting|joining|signing|enrol\w*"
     r"|enroll\w*|going ahead)\b|\bwhy don'?t (?:we|i) (?:just )?(?:go ahead|start|join)\b"
-    # Astra review: a callback she proposes herself ("Could you give me a ring on Thursday?",
+    # Peer review: a callback she proposes herself ("Could you give me a ring on Thursday?",
     # "Maybe we can talk again next week?", "Can we pick this up tomorrow at seven?", "hop on
     # another call", "Ping me tomorrow"): only the scripted callback line may offer one.
     r"|\bgive me a (?:ring|call|buzz|shout|bell)\b|\b(?:ring|ping|phone|buzz) me\b"
@@ -2808,6 +2808,14 @@ _STAGED_ENROL = re.compile(
     r"|\b(?:another|a follow-?up|a second|one more) (?:call|chat|meeting|conversation)\b"
     r"(?![^.?!]{0,10}\bwith (?:my|our|him|her)\b)"
     r"|\b(?:hop|jump|get) on (?:a|another|the) (?:quick )?call\b|\bpencil me in\b"
+    # Lane review: "Let's catch up again next week.", "Can we catch up tomorrow?" (catching up on
+    # missed study, "catch up on the missed topics", stays hers), "You can reach me on Saturday."
+    r"|\b(?:we|let'?s)\b[^.?!]{0,15}\bcatch up\b(?!\s+on\b)(?=[^.?!]*\b(?:again|tomorrow|tonight"
+    r"|later|next (?:week|time|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|another (?:time|day)|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b)"
+    # Her own contact offer, never support that "would reach me when I hit a wall".
+    r"|\b(?:you|someone)\b[^.?!]{0,15}\b(?:reach|contact) me\b|^\W*(?:please\s+)?(?:reach"
+    r"|contact) me\b|\b(?:reach|contact) me (?:on|at|then|tomorrow|tonight|next|later|any ?time)\b"
     # A yes in other words ("I don't see a problem with joining.", "No reason not to, really.",
     # "Yes, let's do this.", "Put my name down.", "I can see myself joining this.", "I'm leaning
     # towards yes.", "I'd be up for starting in January.", "Alright, I'll give it a shot.",
@@ -2831,7 +2839,7 @@ _STAGED_ENROL = re.compile(
 _STAGED_READY = re.compile(
     r"\b(?:i'?m|i am|we'?re|we are) (?:\w+ )?(?:ready|all set|happy|keen|good) to (?:start|begin"
     r"|join|go|commit|get started|get going|pay|go ahead)\b"
-    # Astra review: how she would like to learn ("I'm happy to start small") is no yes.
+    # Peer review: how she would like to learn ("I'm happy to start small") is no yes.
     r"(?!\s+(?:small|slow(?:ly)?|simple|gently|with (?:the )?basics|from (?:scratch|the basics)))",
     re.I,
 )
@@ -2883,6 +2891,32 @@ def _lead_overlaps(sentence: str, following: str) -> bool:
     return len(shared) >= 2 or (bool(own) and len(shared) * 2 >= len(own) and bool(shared))
 
 
+# Lane review: the people she could decide with, folded ("dad" is "father"); her persona has one.
+_STAGED_DECIDERS = {'husband': 'husband', 'wife': 'wife', 'partner': 'partner', 'spouse': 'spouse',
+                    'father': 'father', 'dad': 'father', 'mother': 'mother', 'mum': 'mother',
+                    'mom': 'mother'}
+_STAGED_DECIDER = re.compile(r"\b(?:my|our)\s+(" + '|'.join(_STAGED_DECIDERS) + r")\b", re.I)
+
+
+def _staged_other_person(sentence: str, persona: RenderedPersona | None) -> bool:
+    """Lane review: ``sentence`` names, as hers, someone she could decide with other than her own
+    decider ("my wife" for a learner who decides with her husband). Her kids, parents or family
+    are no swap of decider."""
+    own = _STAGED_DECIDERS.get(str(getattr(persona, 'decision_maker', '') or '').lower())
+    if not own:
+        return False
+    couple = {'husband', 'wife', 'partner', 'spouse'}
+
+    def same(named: str) -> bool:
+        # "My partner" or "my spouse" is another word for her husband (and her partner may be
+        # her husband or wife); only a husband against a wife, or another kind of person, differs.
+        return named == own or (named in couple and own in couple
+                                and bool({named, own} & {'partner', 'spouse'}))
+
+    return any(not same(_STAGED_DECIDERS[m.group(1).lower()])
+               for m in _STAGED_DECIDER.finditer(sentence))
+
+
 def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     """The staged voice rules for one generated sentence (see ``GuardContext.staged_voice``)."""
     hits: list[Hit] = []
@@ -2906,6 +2940,10 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     if ctx.staged_lead and (is_question_like(sentence)
                             or word_count(sentence) > STAGED_LEAD_WORD_CAP):
         hits.append(_hit(STAGED_VOICE, "lead_shape", sentence))
+    if _staged_other_person(sentence, ctx.persona):
+        # Lane review: she decides with one person ("my father"); "my mother" in her own words
+        # contradicts her and would prove her decision test about the wrong person.
+        hits.append(_hit(STAGED_VOICE, "other_person", sentence))
     if ctx.staged_lead and ctx.staged_next and _lead_overlaps(sentence, ctx.staged_next):
         hits.append(_hit(STAGED_VOICE, "lead_overlap", sentence))
     key = normalize(sentence)
@@ -2968,7 +3006,7 @@ _STAGED_MONEY = re.compile(
     r"|commitment|hours?\b|week\w*|daily|preparation|prep\b|reading|structure|guidance|ground"
     r"|material|content))"
     r"|\bset (?:me|us|you) back\b"
-    # Astra review: investing her own time ("invest my evenings") is no money talk.
+    # Peer review: investing her own time ("invest my evenings") is no money talk.
     r"|\binvest(?:ment|ments|ing)?\b(?!\s+(?:(?:my|the|some|more|extra|real|serious|a lot of"
     r"|lots of|enough)\s+)?(?:time|evenings?|weekends?|energy|effort|hours?|nights?|mornings?"
     r"|attention|focus)\b)"
@@ -2980,13 +3018,15 @@ _STAGED_MONEY = re.compile(
     # S12b review: the total in other words ("What does it run to?", "What would that come to?").
     r"|\bwhat (?:does|would|will|did) (?:it|that|this|the (?:course|programme|program|whole thing))"
     r" (?:all )?(?:come|run|work out|add up) to\b"
-    # Astra review: price in other words before pricing ("Is the first week free?", "a trial
+    # Peer review: price in other words before pricing ("Is the first week free?", "a trial
     # period", "What's the ballpark?", "a big outlay", "what's the damage", "won't break the
     # bank", "What would I be looking at overall?", "What kind of numbers are we talking
     # about?", "reimburse", "get their company to cover it", "a subscription", "hidden
     # extras", "a reduction for early birds", "What does a seat go for?", "within reach for
     # someone on one income", "put anything down at the start").
-    r"|\bfree (?:trial|class|session|lesson|demo|first|period|intro\w*|taster)\b"
+    # Lane review: "free first thing in the morning" is her time.
+    r"|\bfree (?:trial|class|session|lesson|demo|period|intro\w*|taster)\b"
+    r"|\bfree first (?:week|class|session|lesson|month|module)\b"
     # "a free week" is her time unless it is about trying the course.
     r"|\bfree (?:week|month)\b(?=[^.?!]*(?:\?|\btry\w*|\btrial\b|\bcourse\b|\bfirst\b))"
     r"|\b(?:first|trial|intro\w*|opening|taster) (?:week|class|session|lesson|month|module)s?"
@@ -3001,7 +3041,10 @@ _STAGED_MONEY = re.compile(
     r"|\breimburs\w*|\b(?:company|employer|firm|boss|workplace|organi[sz]ation)\b"
     r"[^.?!]{0,25}\b(?:cover (?:it|this|that|the (?:course|cost|fees?|program\w*))|pays? for"
     r"|fund(?:s|ed)?\b|sponsor\w*)"
-    r"|\bsubscriptions?\b|\bhidden (?:extras?|charges?|costs?|fees?)\b"
+    # Lane review: the course as a subscription ("Is it a monthly subscription?"), never one she
+    # already has ("I already have a subscription to a video site").
+    r"|\bsubscriptions?\b(?=[^.?!]*\?)|\bsubscription (?:fee|cost|price|plan|model|basis)\b"
+    r"|\bhidden (?:extras?|charges?|costs?|fees?)\b"
     r"|\breductions?\b(?!\s+in\s+(?:my |the |our )?(?:hours|workload|time|load|study|shifts?"
     r"|work))|\bearly[- ]?birds?\b"
     r"|\b(?:seats?|places?|spots?)\b[^.?!]{0,25}\bgo(?:es)? for\b"
@@ -3097,7 +3140,7 @@ def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
             ctx.stage_safe_text in parking
             and sentence.strip() in split_sentences(ctx.stage_safe_text)
         )
-        # Astra review: "It would pay off if I got a better role" is the idiom, not money (her
+        # Peer review: "It would pay off if I got a better role" is the idiom, not money (her
         # generated words only; price_talk itself, the candidate side and the API are unchanged).
         read = (_PAY_OFF.sub(' ', sentence)
                 if ctx.staged_voice and not _PAY_OFF_DEBT.search(sentence) else sentence)
@@ -4306,7 +4349,7 @@ class StreamGuard:
             if waiting:
                 return []
             settled = True
-        # Astra review (staged only): the whitespace the delta ended with is kept (one space), so
+        # Peer review (staged only): the whitespace the delta ended with is kept (one space), so
         # the next delta is never glued on ("Iwork", "operations.Mostly") and a real sentence
         # after a blocked one is never vetted, and dropped, with it. Flag off: unchanged.
         keep = ' ' if trailing_space and self.ctx.staged_voice else ''

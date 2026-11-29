@@ -689,8 +689,8 @@ class FlagOff(unittest.TestCase):
         self.assertEqual(content_identity(True).revision, 64)
 
 
-class AstraStudyAvailability(unittest.TestCase):
-    """Astra review: her usual free time for study is no callback in the staged reading; a call,
+class PeerStudyAvailability(unittest.TestCase):
+    """Peer review: her usual free time for study is no callback in the staged reading; a call,
     a named day or a clock time still is. The legacy reading is unchanged."""
 
     def test_her_usual_free_time_is_no_callback(self):
@@ -705,7 +705,10 @@ class AstraStudyAvailability(unittest.TestCase):
         from r1_commitment import Level, classify_learner_commitment
         for text in ("I'm free on Thursday at six.", "I'm free this evening.",
                      "I'm free tomorrow evening.", "I'm free on weekends, so call me then.",
-                     "I'm available next week in the mornings.", "I'm free at 6 pm."):
+                     "I'm available next week in the mornings.", "I'm free at 6 pm.",
+                     # Lane review: a time offered for him to get back to her.
+                     "I'm free on weekends, so maybe then?",
+                     "I'm free on weekends mostly, you could reach me then."):
             with self.subTest(text=text):
                 self.assertGreaterEqual(classify_learner_commitment(text, staged=True),
                                         Level.MEDIUM)

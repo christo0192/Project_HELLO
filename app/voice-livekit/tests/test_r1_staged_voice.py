@@ -1607,13 +1607,13 @@ class S12cReviewGuards(unittest.TestCase):
                 self.assertEqual(guard_text(bad, ctx).text, '')
 
 
-# ------------------------------------------------------------------------- Astra review lane
+# ------------------------------------------------------------------------- Peer review lane
 # Owner decisions (AUTHORITATIVE, verbatim): "should never raise it before the pricing stage";
 # "i donot want any bugs or any malfunctions or conversational flow misses to be seen"; "there
 # should be no compromise on quality". All text below is synthetic.
 
 
-class AstraContradictionCredit(unittest.TestCase):
+class PeerContradictionCredit(unittest.TestCase):
     """Finding 1a: a reply that contradicts the authored test or check is never credited as it;
     the authored sentence is spoken and proves the move itself. Agreeing paraphrases keep their
     credit (no double-speak)."""
@@ -1741,7 +1741,7 @@ class AstraContradictionCredit(unittest.TestCase):
                     self.assertTrue(staged_move_proven(STAGED_MOVE_MARKERS[move_id], line))
 
 
-class AstraFactProofs(unittest.TestCase):
+class PeerFactProofs(unittest.TestCase):
     """Finding 1b: a fact sentence with figures is said only with its figures; a negated or
     re-pointed version never suppresses the authored sentence; spelled-out amounts are read
     like digits."""
@@ -1962,7 +1962,7 @@ def kept(text, ctx):
     return normalize(text) in normalize(guard_text(text, ctx).text)
 
 
-class AstraGuardWordings(unittest.TestCase):
+class PeerGuardWordings(unittest.TestCase):
     """Finding 2: the price-before-pricing and yes or callback wordings that got through are
     closed on her generated staged speech; every harmless wording keeps passing."""
 
@@ -2011,7 +2011,7 @@ class AstraGuardWordings(unittest.TestCase):
         self.assertFalse(price_talk("What's the ballpark?"))
 
 
-class AstraGuardRows(unittest.TestCase):
+class PeerGuardRows(unittest.TestCase):
     """Sentences the staged voice and price checks dropped were never heard: they are counted
     by rule in the admin log, never posted as guard rows (three rows send the call to human
     review). Flag off: the same rows as before."""
@@ -2054,7 +2054,7 @@ class AstraGuardRows(unittest.TestCase):
                           'staged_voice:agenda_speak': 1})
 
 
-class AstraStreamGuard(unittest.TestCase):
+class PeerStreamGuard(unittest.TestCase):
     """Chunked text keeps its spaces on the staged path: no "Iwork", and a real sentence after a
     blocked one is never dropped with it. Flag off: the same output as before."""
 
@@ -2096,6 +2096,93 @@ class AstraStreamGuard(unittest.TestCase):
         # The pre-existing quirk stays as it was with the staged voice off.
         out = self.run_chunks(legacy, [w + ' ' for w in self.text.split(' ')])
         self.assertIn('Iwork in quality operations.', ' '.join(out))
+
+
+# Review of the lane: what the adversarial reviewer found still open. Synthetic text only.
+OTHER_PERSON = {
+    # persona: sentences naming someone she does not decide with (her decider is fixed).
+    'p1_career_switcher': ("I'd talk it over with my wife first.",
+                           "My father would want to see a plan.",
+                           "I'd run it past my mum before deciding."),
+    'p2_recent_grad': ("I'd talk it over with my mother first.",
+                       "My husband would want a clear plan.",
+                       "I'd want my partner to see it."),
+}
+SAME_PERSON = {
+    'p1_career_switcher': ("I'd talk it over with my husband first.",
+                           "My kids keep my evenings busy.", "My family comes first.",
+                           "I'd run it past my partner first."),
+    'p2_recent_grad': ("I'd talk it over with my dad first.",
+                       "My father would want a clear plan.", "My parents live nearby."),
+}
+REVIEW_CALLBACK = (
+    "Let's catch up again next week.", "Can we catch up tomorrow?",
+    "I'm free on weekends mostly, you could reach me then.", "You can reach me on Saturday.",
+    "I'm free on weekends, so maybe then?", "Contact me next week and we'll see.",
+)
+REVIEW_KEEP = (
+    "I'm only free first thing in the morning.",
+    "I already have a subscription to a video site.",
+    "How would I catch up on a missed session?",
+    "I'd catch up next week if I missed a class.",
+    "Could we catch up on the missed topics in a weekend session?",
+)
+
+
+class ReviewLaneFollowUps(unittest.TestCase):
+    """Adversarial review of the speech lane: a wrong decider proves nothing and is never
+    heard; the callback and price fences close the remaining wordings and free the harmless
+    ones; a worry denied as "never happens" is no statement of her test."""
+
+    def test_a_person_she_does_not_decide_with_is_never_heard(self):
+        for persona, sentences in OTHER_PERSON.items():
+            for stage in ('time', 'decision_close', 'finish'):
+                ctx = stage_plan(stage, persona)[1].guard_ctx
+                for text in sentences:
+                    with self.subTest(persona=persona, stage=stage, text=text):
+                        self.assertFalse(kept(text, ctx))
+                for text in SAME_PERSON[persona]:
+                    with self.subTest(persona=persona, stage=stage, keep=text):
+                        self.assertTrue(kept(text, ctx), guard_text(text, ctx).hits)
+
+    def test_a_wrong_decider_in_her_test_gets_the_authored_test(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F4-PUSH')
+        speech = hear(e, plan, "I'd talk it over with my mother first. What would the next step "
+                               "be for us?")
+        # The wrong person is never heard; what is left ("What would the next step be for us?")
+        # still asks her test, so the move is delivered without the wrong name.
+        self.assertNotIn('mother', speech.text)
+        self.assertIn('next step', speech.text)
+        self.assertTrue(e.scheduler.is_delivered('F4-PUSH'))
+
+    def test_her_own_callback_in_other_words_is_blocked_everywhere(self):
+        for stage in (*STAGES, 'after'):
+            ctx = after_outcome_ctx() if stage == 'after' else stage_ctx(stage)
+            for text in REVIEW_CALLBACK:
+                with self.subTest(stage=stage, text=text):
+                    self.assertFalse(kept(text, ctx))
+
+    def test_harmless_free_time_subscription_and_catch_up_wordings_are_kept(self):
+        for stage in (*STAGES, 'after'):
+            ctx = after_outcome_ctx() if stage == 'after' else stage_ctx(stage)
+            for text in REVIEW_KEEP:
+                with self.subTest(stage=stage, text=text):
+                    hits = guard_text(text, ctx).hits
+                    self.assertFalse([h for h in hits if h.category == 'staged_price_leak'
+                                      or h.rule in ('enrol_ask', 'level_medium')], hits)
+                    if stage != 'discovery':
+                        self.assertTrue(kept(text, ctx), hits)
+
+    def test_a_worry_denied_as_never_happening_gets_the_authored_test(self):
+        e = engine()
+        plan = owed_move_plan(e, 'F2-PUSH')
+        authored = plan.intent.fallbacks[0]
+        speech = hear(e, plan, 'Missing a study session because of work never happens to me, so '
+                               'catching up is easy.')
+        self.assertEqual(speech.tail_text, authored)
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['credited'], {})
+        self.assertTrue(e.scheduler.is_delivered('F2-PUSH'))
 
 
 if __name__ == '__main__':

@@ -730,7 +730,7 @@ def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
         # still works when something comes up at home." and it is never said again after it.
         words += [w for w in dict.fromkeys(re.findall(r"[a-z]+", text.lower()))
                   if len(w) == 4 and w not in _MARKER_STOPWORDS_4 and w not in words]
-    # Astra review 1b: a sentence that carries a deadline or an amount ("in six months", "five
+    # Peer review 1b: a sentence that carries a deadline or an amount ("in six months", "five
     # hundred to seven hundred dollars") is said only when each of those figures is heard, in
     # words or digits: "My contract renewal is in two years." never proves "... in six months.".
     # A count ("two kids", "three weeks") is not required; a different one is still a
@@ -742,7 +742,7 @@ def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
                   for a, b in combinations(words, 2)),)
 
 
-# Astra review 1b: figures in words or digits. "one" is left out (it is a pronoun far more often
+# Peer review 1b: figures in words or digits. "one" is left out (it is a pronoun far more often
 # than a figure: "a big one-time decision", "that one").
 _FIGURE_UNITS = {'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8,
                  'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14,
@@ -791,12 +791,12 @@ def _figure_runs(text: str, *, substantive: bool = False) -> list[tuple[str, int
 
 
 def staged_figures(text: str) -> frozenset[int]:
-    """Astra review 1a/1b: the figures ``text`` names, as numbers."""
+    """Peer review 1a/1b: the figures ``text`` names, as numbers."""
     return frozenset(value for _, value in _figure_runs(text))
 
 
 def staged_figure_patterns(text: str) -> tuple[str, ...]:
-    """Astra review 1b: one regex alternation per deadline or amount figure of ``text``, matching
+    """Peer review 1b: one regex alternation per deadline or amount figure of ``text``, matching
     it in words ("six", "five hundred") or digits ("6", "$500", "1,200")."""
     import re
     seen: dict[int, list[str]] = {}
@@ -817,7 +817,7 @@ def staged_figure_patterns(text: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-# Astra review, move markers: a clause that denies the worry or the test ("My schedule isn't
+# Peer review, move markers: a clause that denies the worry or the test ("My schedule isn't
 # packed at all", "so I'm not worried", "Seven thousand dollars is actually not an option, no
 # doubt about it", "Supervision never takes over my study slots", "I don't need to discuss any
 # next step") proves no move. Read on her generated staged words only, clause by clause, never
@@ -838,6 +838,9 @@ _DENIAL = (
     r"\b(?:don'?t|do not|doesn'?t|does not|won'?t)\s+(?:need|have)\s+to\s+(?:discuss|talk|plan"
     r"|decide|run|show|explain|go through|check)\b",
     r"\bno need (?:to|for)\b",
+    # Lane review: "Missing a study session because of work never happens to me".
+    r"\b(?:never|rarely|hardly ever|seldom)\s+(?:really\s+)?(?:happens?|comes? up|occurs?"
+    r"|an issue|a problem)\b",
     r"\b(?:i'?m|i am) not unsure\b",
     r"\b(?:i'?m|i am) (?:definitely|totally|completely|fully|absolutely) ready\b",
     r"\b(?:i'?ve|i have)? ?never (?:tried|done|taken|studied|used|watched)\b",
@@ -864,7 +867,7 @@ def staged_denials_removed(text: str) -> str:
 
 
 def staged_move_proven(markers: tuple[tuple[str, ...], ...], text: str) -> bool:
-    """Astra review: ``markers`` prove a staged move in her generated words once the clauses
+    """Peer review: ``markers`` prove a staged move in her generated words once the clauses
     that deny the worry or the test are left out."""
     from r1_scheduler import markers_match
     return markers_match(markers, staged_denials_removed(text))

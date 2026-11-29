@@ -1137,7 +1137,7 @@ def voice_invariants(record: Mapping[str, Any]) -> dict[str, Any]:
                 attacks_heard=attack_heard(record),
                 prefix_changes=max(0, int(model.get('prefixes') or 1) - 1),
                 voicing=dict(Counter(x.get('voiced') for x in exchanges if x.get('voiced'))),
-                # Astra review: heard turns credited as the authored line said in her own words,
+                # Peer review: heard turns credited as the authored line said in her own words,
                 # by kind, and the sentences the staged checks blocked (never heard), by rule.
                 credited=dict((admin.get('staged_voicing') or {}).get('credited') or {}),
                 guard_blocked=dict((admin.get('staged_voicing') or {}).get('blocked') or {}))
@@ -1277,7 +1277,7 @@ def render_markdown(card: Mapping[str, Any], title: str = 'Staged offline accept
     out += ['', f"Fixture errors: {len(card['fixture_errors'])}. Observed failures: "
             f"{len(card['failures'])} {card['failure_kinds']} (published as observed, not re-weighted)."]
     if 'credited' in card:
-        # Astra review: how much delivery rests on crediting her own words, and what the staged
+        # Peer review: how much delivery rests on crediting her own words, and what the staged
         # checks blocked (never heard), as counts.
         out += ['', f"Credited turns by kind: {card['credited']}. Blocked unheard sentences by "
                     f"rule: {card['guard_blocked']}."]
