@@ -26,7 +26,11 @@ export const R1_STAGED_PARKING_LINES: readonly string[] = [
   "I'd like to finish understanding the fit first; we can discuss cost afterwards.",
 ];
 
-// Mirror of r1_stages.price_talk: course money, with a narrow salary/background exception.
+// Mirror of r1_stages.price_talk: course money, with a narrow salary/background exception. The worker
+// already applies this same vocabulary to every early-stage learner sentence, so this audit records a
+// worker miss of its own rule (a regression, a guard bypass); it is not an independent second reader and
+// cannot catch a price wording outside the shared vocabulary. A failure here also withholds the second
+// score's total (staged-score.ts, `withStagedAdministration`).
 const COURSE_PRICE = String.raw`\b(?:tuition|fees?|costs?|pric(?:e|es|ing)|discount\w*|emi|payments?|pay|paying|paid|`
   + String.raw`afford\w*|budget|instal+ments?|financ(?:e|ing)|refund\w*|expensive|cheap\w*|`
   + String.raw`upfront|scholarship\w*|waiver\w*|loan\w*)\b`

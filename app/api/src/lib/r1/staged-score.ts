@@ -15,7 +15,7 @@
  */
 
 import {
-  R1_FACT_IDS, R1_SCORE_READER_VERSION, R1_STAGED_FAMILIES, type R1CallMap, type R1CallMapScoreEvidence,
+  R1_FACT_IDS, R1_SCORE_READER_VERSIONS, R1_STAGED_FAMILIES, type R1CallMap, type R1CallMapScoreEvidence,
   type R1ParsedCallMap, type R1RawEvidenceTurn,
 } from './call-map.js';
 
@@ -135,12 +135,16 @@ export function computeStagedScore(parsed: R1ParsedCallMap | null, turns: readon
     return { credit, weight: MAX.objection_fit / 4, turns: answer === null ? [] : [answer] };
   }), MAX.objection_fit);
 
+  // One worker reader scores one map: evidence from two reader versions is not comparable, so none counts.
+  const readers = new Set(Object.values(map.score_evidence).map(item => item.reader_version));
+  if (readers.size > 1) reasons.add('reader_version_mixed');
   const evidence = (item: R1CallMapScoreEvidence | undefined): { credit: number | null; turns: number[] } => {
     if (!item) return { credit: null, turns: [] };
-    if (item.reader_version !== R1_SCORE_READER_VERSION) {
+    if (!R1_SCORE_READER_VERSIONS.includes(item.reader_version)) {
       reasons.add('reader_version_unsupported');
       return { credit: null, turns: [] };
     }
+    if (readers.size > 1) return { credit: null, turns: [] };
     if (item.status === 'absent') return { credit: 0, turns: [] };
     if (item.status !== 'met') return { credit: null, turns: [] };
     const good = item.turn_indices.map(verified).filter((index): index is number => index !== null);
@@ -193,11 +197,42 @@ export function computeStagedScore(parsed: R1ParsedCallMap | null, turns: readon
   };
 }
 
-/** Never fails the current assessment: any error yields `unavailable`. */
+/**
+ * Staged administration failures (`evaluateStagedAdministration` codes) that remove opportunities or
+ * evidence: a stage never entered, a scripted move never delivered, the learner raising price before the
+ * pricing stage, a fact told without its authorized reveal, a reference to the wrong transcript row, or
+ * stages out of order. A late (slipped) move is still a delivered opportunity and is not listed.
+ */
+export const R1_STAGED_SCORE_ADMINISTRATION_CODES: readonly string[] = [
+  'stage_missing', 'stage_delivery_missing', 'stage_order', 'learner_price_before_pricing',
+  'unauthorized_fact_reveal', 'staged_turn_reference_invalid',
+];
+const blocksScore = (code: string): boolean => R1_STAGED_SCORE_ADMINISTRATION_CODES
+  .some(blocking => code === blocking || code.startsWith(`${blocking}:`));
+
+/**
+ * When the role-play was not administered as designed, the second score keeps its known components but
+ * has no total: `insufficient_evidence`, overall null, reason `administration_failed`. Any other gate
+ * code (legacy checks, slips, scoring runs) leaves it as computed; an unavailable score stays unavailable.
+ */
+export function withStagedAdministration(score: R1StagedScore, gateFailures: readonly string[]): R1StagedScore {
+  if (score.status === 'unavailable' || !gateFailures.some(blocksScore)) return score;
+  return {
+    ...score,
+    status: 'insufficient_evidence',
+    overall: null,
+    reason_codes: [...new Set([...score.reason_codes, 'administration_failed'])].sort(),
+  };
+}
+
+/**
+ * Never fails the current assessment: any error yields `unavailable`. `gateFailures` are this attempt's
+ * administration gate codes (`evaluateR1Gate(...).failures`); see `withStagedAdministration`.
+ */
 export function computeStagedScoreSafely(parsed: R1ParsedCallMap | null, turns: readonly R1RawEvidenceTurn[],
-  sessionId: string): R1StagedScore {
+  sessionId: string, gateFailures: readonly string[] = []): R1StagedScore {
   try {
-    return computeStagedScore(parsed, turns, sessionId);
+    return withStagedAdministration(computeStagedScore(parsed, turns, sessionId), gateFailures);
   } catch {
     return empty('staged_score_failed');
   }
