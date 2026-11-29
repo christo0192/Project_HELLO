@@ -146,10 +146,10 @@
       {"family_id": "F4", "fact_id": "decision", "stage_id": "decision_close", "surface_turn_index": 82, "test_turn_index": 84, "answer_turn_index": 83, "fit": "tailored", "source": "rule", "opportunities": 4, "resolved": false, "exit_reason": "evidence"}
      ],
      "score_evidence": {
-      "pricing_path": {"status": "met", "turn_indices": [79,73,75,77], "source": "rule", "reader_version": "m037-s06-r1"},
-      "pricing_feasibility": {"status": "met", "turn_indices": [67,69,71,73,75,77,79], "source": "rule", "reader_version": "m037-s06-r1"},
-      "follow_through": {"status": "met", "turn_indices": [83,85,87], "source": "rule", "reader_version": "m037-s06-r1"},
-      "decision_constraint": {"status": "met", "turn_indices": [83,85], "source": "rule", "reader_version": "m037-s06-r1"}
+      "pricing_path": {"status": "met", "turn_indices": [79,73,75,77], "source": "rule", "reader_version": "m037-s06-r2"},
+      "pricing_feasibility": {"status": "met", "turn_indices": [67,69,71,73,75,77,79], "source": "rule", "reader_version": "m037-s06-r2"},
+      "follow_through": {"status": "met", "turn_indices": [83,85], "source": "rule", "reader_version": "m037-s06-r2"},
+      "decision_constraint": {"status": "met", "turn_indices": [83,85], "source": "rule", "reader_version": "m037-s06-r2"}
      },
      "enrolment": {"outcome": "enrolled", "reason": null, "condition_ids": [], "condition_id": null, "ask_turn_index": 87, "spoken_turn_index": 88},
      "judge": {"requested": 0, "applied": 0, "report_only": 0, "unsure": 0, "timed_out": 0},
@@ -264,10 +264,10 @@
       {"family_id": "F4", "fact_id": "decision", "stage_id": "decision_close", "surface_turn_index": null, "test_turn_index": null, "answer_turn_index": null, "fit": "unknown", "source": null, "opportunities": 0, "resolved": false, "exit_reason": null}
      ],
      "score_evidence": {
-      "pricing_path": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r1"},
-      "pricing_feasibility": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r1"},
-      "follow_through": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r1"},
-      "decision_constraint": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r1"}
+      "pricing_path": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r2"},
+      "pricing_feasibility": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r2"},
+      "follow_through": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r2"},
+      "decision_constraint": {"status": "unknown", "turn_indices": [], "source": "rule", "reader_version": "m037-s06-r2"}
      },
      "enrolment": {"outcome": "not_reached", "reason": "insufficient_opportunity", "condition_ids": [], "condition_id": null, "ask_turn_index": null, "spoken_turn_index": null},
      "judge": {"requested": 0, "applied": 0, "report_only": 0, "unsure": 0, "timed_out": 0},
