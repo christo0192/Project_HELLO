@@ -4735,6 +4735,17 @@ PHONE_CONTEXT_MAX_ITEMS = _bounded_int_env(os.getenv("PHONE_CONTEXT_MAX_ITEMS"),
 PHONE_CONTEXT_RECENT_ITEMS = _bounded_int_env(os.getenv("PHONE_CONTEXT_RECENT_ITEMS"), 20, 8, 4000)
 
 
+def phone_turn_instruction_order_enabled() -> bool:
+    """M036 lane A switch: both literal flags trimmed and ``on``.
+
+    PHONE_TURN_INSTRUCTION_ORDER keeps the bounded context in its original
+    order (see `bounded_phone_chat_context`). Off, or master off: the
+    baseline layout, byte for byte."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_TURN_INSTRUCTION_ORDER") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     """Return a bounded copy without mutating durable LiveKit history.
 
@@ -4757,6 +4768,24 @@ def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     recent = items[-PHONE_CONTEXT_RECENT_ITEMS:]
     retained: list[Any] = []
     seen: set[int] = set()
+    if phone_turn_instruction_order_enabled():
+        # M036 lane A: the SAME retained items, in their ORIGINAL order. The
+        # baseline emitted `stable` first, so the current turn's instruction
+        # (always among the newest authority items) landed right under the
+        # system prompt, ~20 items above the latest candidate line, and the
+        # model ignored it. Here the layout is the short-call layout minus
+        # the old conversation items: the system prompt stays the byte-stable
+        # head, older authority items stay older, and this turn's
+        # instruction keeps its place next to the latest candidate line.
+        keep = {id(item) for item in [*stable, *recent]}
+        for item in items:
+            marker = id(item)
+            if marker in keep and marker not in seen:
+                seen.add(marker)
+                retained.append(item)
+        bounded = copy_ctx()
+        bounded.items = retained
+        return bounded
     for item in [*stable, *recent]:
         marker = id(item)
         if marker not in seen:

@@ -4017,6 +4017,7 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_NATURAL_RECONNECT": phone.phone_natural_reconnect_enabled(),
         "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled(),
         "PHONE_DELIVERED_QNA_CLOSE": _closing_s15.delivered_qna_close_enabled(),
+        "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled(),
     }
 
 
