@@ -152,6 +152,24 @@ class TestFullConversation(_Base):
                              "a per-turn change sits inside the cacheable prefix")
         self.assertGreaterEqual(pairs, 2)
 
+    def test_every_turn_instruction_follows_the_candidates_line_as_on_linux(self):
+        """Lane H final (review finding 1): on livekit-agents 1.6.4 the user
+        message is created before the turn hook adds its instruction, and
+        ``ChatContext.insert`` places it by ``created_at``. On Linux (Fly, CI)
+        the instruction is therefore always last. On a Windows host
+        ``time.time()`` ticks every 15.6 ms, both stamps tie, and the line
+        landed AFTER the instruction in about 40% of replayed requests: an
+        order production never sends. The simulator must replay the
+        production order."""
+        result = self.run_call(arm="on")
+        self.assertEqual(result["outcome"], "completed", result.get("error"))
+        bodies = [b["messages"] for b in result["prompt_snapshots"] if b and b.get("messages")]
+        tails = [(m[-2].get("role"), m[-1].get("role")) for m in bodies if len(m) > 2]
+        self.assertTrue(tails)
+        self.assertGreater(sum(t == ("user", "system") or t == ("user", "developer") for t in tails), 0, tails)
+        swapped = [t for t in tails if t[1] == "user" and t[0] in ("system", "developer")]
+        self.assertEqual(swapped, [], "a per-turn instruction sat before the candidate's line")
+
     def test_master_off_arm_keeps_off_policy_on_every_shared_state_and_isolation_passes(self):
         """Every speaker request's full policy (all instructions, per-turn ones
         included, and kwargs) on every conversation state both arms reached,
@@ -233,6 +251,60 @@ class TestFullConversation(_Base):
         self.assertEqual((comparison["request_differences"], comparison["prompt_differences"]), (1, 1))
         # Detected on a conversation state both arms shared, not via a path change.
         self.assertTrue(sim.control_detected(rows))
+
+
+class TestHostClockTies(_Base):
+    """The simulator stamps chat items strictly increasing (production order
+    on a coarse host clock), and restores the SDK's own stamp on exit."""
+
+    @staticmethod
+    def _turn_roles():
+        from livekit.agents import llm
+        base = llm.ChatContext()
+        base.add_message(role="assistant", content="Question?")
+        user = llm.ChatMessage(role="user", content=["Answer."])
+        turn = base.copy()
+        turn.add_message(role="developer", content="Per-turn guidance.")
+        turn.insert(user)
+        return [i.role for i in turn.items], user
+
+    def test_an_sdk_stamp_tie_puts_the_instruction_first(self):
+        from livekit.agents import llm
+        base = llm.ChatContext()
+        base.add_message(role="assistant", content="Question?", created_at=1000.0)
+        user = llm.ChatMessage(role="user", content=["Answer."], created_at=1000.5)
+        base.add_message(role="developer", content="Per-turn guidance.", created_at=1000.5)
+        base.insert(user)
+        self.assertEqual([i.role for i in base.items], ["assistant", "developer", "user"])
+
+    def test_strict_item_clock_keeps_production_order_under_a_frozen_clock(self):
+        from tools import m036_simulator_sdk as sdkio
+        with sdkio.strict_chat_item_clock(), patch("time.time", return_value=1000.0):
+            roles, user = self._turn_roles()
+            from livekit.agents import llm
+            stamps = [llm.ChatMessage(role="user", content=["x"]).created_at for _ in range(5)]
+            call = llm.FunctionCall(call_id="c", name="n", arguments="{}")
+        self.assertEqual(roles, ["assistant", "user", "developer"])
+        self.assertEqual(stamps, sorted(set(stamps)))
+        self.assertGreater(call.created_at, stamps[-1])
+        self.assertGreaterEqual(user.created_at, 1000.0)
+        # Restored: outside the context the SDK's own time.time stamp is back.
+        with patch("time.time", return_value=1000.0):
+            from livekit.agents import llm
+            self.assertGreater(llm.ChatMessage(role="user", content=["x"]).created_at, 1_600_000_000.0)
+
+    def test_the_session_enters_the_strict_clock(self):
+        from tools import m036_simulator_sdk as sdkio
+        entered = []
+        real = sdkio.strict_chat_item_clock
+
+        def spy():
+            entered.append(True)
+            return real()
+        with patch.object(sdkio, "strict_chat_item_clock", spy):
+            result = self.run_call(arm="off")
+        self.assertEqual(result["outcome"], "completed", result.get("error"))
+        self.assertEqual(entered, [True])
 
 
 class TestProviderAdapter(_Base):

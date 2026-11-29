@@ -924,6 +924,9 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     persistence_calls: list[str] = []
 
     with ExitStack() as stack:
+        # Production (Linux) chat item order on a coarse Windows clock: the
+        # turn hook's instruction after the candidate's line, never a tie.
+        stack.enter_context(sdkio.strict_chat_item_clock())
         blocked = stack.enter_context(sim.network_forbidden(
             allow_hosts=prov.allowed_hosts(endpoints) if fake is None else ()))
         stack.enter_context(patch.object(agent_mod, "AgentSession", InMemorySession))
