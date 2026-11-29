@@ -325,8 +325,18 @@ class TestTurnStyleRider(unittest.TestCase):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(here, "agent.py"), encoding="utf-8") as fh:
             src = fh.read()
-        # both toolless planned-instruction branches carry the rider
-        self.assertEqual(src.count("phone.PHONE_TURN_STYLE_RIDER"), 2)
+        # both toolless planned-instruction branches carry the rider, and so
+        # does M036 S23's replacement of that planned instruction (the say-back
+        # / partial-ask rider in `_early_compose_rider`); nowhere else.
+        self.assertEqual(src.count("phone.PHONE_TURN_STYLE_RIDER"), 3)
+        start = src.find("next_question = state.question_at(probe_index)")
+        end = src.find("early_rider = False", start)
+        self.assertTrue(0 <= start < end)
+        self.assertEqual(src[start:end].count("phone.PHONE_TURN_STYLE_RIDER"), 2)
+        s23_start = src.find("    def _early_compose_rider(")
+        s23_end = src.find("\n    def ", s23_start + 1)
+        self.assertTrue(0 <= s23_start < s23_end)
+        self.assertEqual(src[s23_start:s23_end].count("phone.PHONE_TURN_STYLE_RIDER"), 1)
         # the qna_done close instruction must NOT carry it (ship note 2)
         close_region = src[src.find("qna_done"):src.find("qna_done") + 4000]
         self.assertNotIn("PHONE_TURN_STYLE_RIDER", close_region)
