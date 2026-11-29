@@ -302,7 +302,7 @@ class TestLogLine(unittest.TestCase):
 
 
 
-# ── Part 2: the real native coordinator (S12 virtual clock) ─────────────
+# â”€â”€ Part 2: the real native coordinator (S12 virtual clock) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 import asyncio
 import functools
@@ -348,9 +348,8 @@ class _S20Coordinator(_S06Coordinator):
         hooks["assistant_delivery_complete"].clear()
         return result
 
-    async def s20_schedule(self, clock, turns, *, seed=None):
-        result = await self.schedule(clock, turns, seed=seed)
-        return result
+    async def s20_schedule(self, clock, turns, **kwargs):
+        return await self.schedule(clock, turns, **kwargs)
 
     def snapshot(self, agent, client, hooks):  # type: ignore[override]
         out = super().snapshot(agent, client, hooks)
@@ -436,6 +435,258 @@ class TestAnswerGateRouting(_S20Coordinator):
         self.assertEqual(on["keys"], ["k1", "k2", "k3"])
         reasons = [reason for _c, reason, _f in on["ledger"]]
         self.assertIn("answer_call_would_refuse", reasons)
+
+
+
+from tests import test_m036_essential_repair as s07
+from tests import test_m036_interrupted_credit as ic
+from tests.test_m036_timing_bank import _VirtualCoordinatorTest
+
+S06 = "PHONE_REPEAT_PRESENCE_REPAIR"
+SPLIT_FIRST = "I have been working in operations for a while now"
+REPEAT = "Repeat the question again"
+SPLIT_SECOND = "and the next steps for this role, what does that involve?"
+
+
+class _S20WithChildren(_S20Coordinator):
+    """Arms with other children ON: before (S20 off) and after (S20 on);
+    master OFF with everything ON must equal everything OFF."""
+    CHILDREN: tuple[str, ...] = ()
+
+    def arms(self):
+        extra = {name: "on" for name in self.CHILDREN}
+        return (
+            {**_BASE, "PHONE_M036_BUNDLE": "off"},
+            {**_BASE, **extra, "PHONE_M036_BUNDLE": "off", FLAG: "on"},
+            {**_BASE, **extra, "PHONE_M036_BUNDLE": "on", FLAG: "off"},
+            {**_BASE, **extra, "PHONE_M036_BUNDLE": "on", FLAG: "on"},
+        )
+
+    def run_s20(self, turns, **kwargs):
+        async def scenario(clock):
+            return await self.s20_schedule(clock, turns, **kwargs)
+        off, master_off, before, on = self.arms()
+        baseline = self.run_virtual(scenario, off)
+        self.assertEqual(self.run_virtual(scenario, master_off), baseline)
+        before_result = self.run_virtual(scenario, before)
+        self.assertEqual(before_result["ledger"], [])
+        return before_result, self.run_virtual(scenario, on)
+
+
+class TestCoalescedGateVerdict(_S20Coordinator):
+    def test_last_allowed_coalesced_reask_holds_the_in_flight_commit(self):
+        # The coalesced gate admits its LAST allowed re-ask; the in-flight
+        # commit must consume the hold instead of re-reading the (now spent)
+        # counter and committing under the re-ask being spoken.
+        seed = {"_answer_reask_counts": {"k1": 1}}
+        off, on = self.run_s20([SPLIT_FIRST], seed=seed, fragment=(0, SPLIT_SECOND))
+        self.assertEqual(on["answer_reasks"], {"k1": 2})
+        self.assertIn("coalesced_nonanswer_reask", on["gate"])
+        self.assertIn("repair_hold_commit_skipped", on["commit_fences"])
+        self.assertEqual(on["keys"], [], "the held key is never committed under its re-ask")
+        # Today's defect, kept for the OFF arm: the spent counter lets it commit.
+        self.assertEqual(off["keys"], ["k1"])
+
+    def test_first_coalesced_reask_matches_today(self):
+        off, on = self.run_s20([SPLIT_FIRST], fragment=(0, SPLIT_SECOND))
+        for result in (off, on):
+            self.assertEqual(result["answer_reasks"], {"k1": 1})
+            self.assertEqual(result["keys"], [])
+            self.assertIn("coalesced_nonanswer_reask", result["gate"])
+
+
+class TestCommitFenceVerdicts(_S20Coordinator):
+    def _boundary(self, agent, state, text, *, verdict=None):
+        boundary = {
+            "question": state.question_at(0), "prompt": state.question_at(0).spoken_text,
+            "candidate": text, "expected_index": 0, "ask_delivered": True,
+            "source_event_id": phone.plan_source_event_id("k1"),
+            "exchange_id": 5, "input_revision": 1, "revision": 1,
+            "answer_disposition": phone.PHONE_ANSWER_ANSWERED, "answer_evidence": False,
+            "topic_relation": "related", "covered_following_keys": [],
+        }
+        if verdict is not None:
+            boundary[rl.BOUNDARY_KEY] = agent._m036_repair_ledger.stamp(verdict, "k1", 5, "advanced")
+        return boundary
+
+    def _commit(self, profile, text, verdict):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                use = verdict if agent._m036_repair_ledger is not None else None
+                await agent._commit_after_reply(self._boundary(agent, state, text, verdict=use))
+                await asyncio.sleep(.2)
+                return self.snapshot(agent, client, hooks)
+            finally:
+                await self.close(hooks)
+        return self.run_virtual(scenario, profile)
+
+    def test_advanced_filler_boundary_commits_unanswered(self):
+        # Review R4 schedule 2: a filler the hook advanced past (it authored
+        # the next question) is committed once, honestly unanswered.
+        off = self._commit(S20_OFF, "Umm", rl.ADVANCE)
+        self.assertEqual(off["keys"], [])
+        self.assertIn("non_substantive_commit_skipped", off["commit_fences"])
+        on = self._commit(S20_ON, "Umm", rl.ADVANCE)
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertEqual(on["outcomes"], ["asked_unanswered"])
+        self.assertIn("non_substantive_committed_unanswered", on["commit_fences"])
+
+    def test_advanced_nonanswer_boundary_commits_unanswered(self):
+        # Review R4 schedule 1: merged words read as a non-answer after the
+        # hook advanced; the counters are still under cap.
+        off = self._commit(S20_OFF, NONANSWER, rl.ADVANCE)
+        self.assertEqual(off["keys"], [])
+        on = self._commit(S20_ON, NONANSWER, rl.ADVANCE)
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertEqual(on["outcomes"], ["asked_unanswered"])
+
+    def test_hold_verdict_is_skipped_and_no_verdict_uses_the_one_predicate(self):
+        on = self._commit(S20_ON, ANSWERS[0], rl.HOLD)
+        self.assertEqual(on["keys"], [])
+        self.assertIn("repair_hold_commit_skipped", on["commit_fences"])
+        # No verdict (a seeded boundary): the hook's own answer predicate.
+        on = self._commit(S20_ON, NONANSWER, None)
+        self.assertEqual(on["keys"], [])
+        self.assertIn("nonanswer_commit_skipped", on["commit_fences"])
+        on = self._commit(S20_ON, ANSWERS[0], None)
+        self.assertEqual(on["keys"], ["k1"])
+
+
+class TestRequestedPoolCoordinator(_S20WithChildren):
+    CHILDREN = (S06,)
+
+    def test_a_request_never_spends_the_answer_budget(self):
+        before, on = self.run_s20([REPEAT, NONANSWER, NONANSWER])
+        # Today the request spends one of k1's two answer re-asks.
+        self.assertEqual(before["gate"], ["nonanswer_reask", "reask_cap_reached_advancing"])
+        self.assertEqual(before["keys"], ["k1"])
+        self.assertEqual(on["gate"], ["nonanswer_reask", "nonanswer_reask"])
+        self.assertEqual(on["answer_reasks"], {"k1": 2})
+        self.assertEqual(on["keys"], [])
+        self.assertIn(("requested_admitted", "admitted", "s06_repeat"), on["ledger"])
+
+    def test_a_spent_request_takes_the_inherited_bounded_advance(self):
+        # The third explicit repeat request on one key (requested pool of
+        # two) takes the inherited path exactly as today: a spoken bounded
+        # advance, recorded unanswered (never silence, never an answer).
+        before, on = self.run_s20([REPEAT] * 3)
+        for result in (before, on):
+            self.assertEqual(result["keys"], ["k1"])
+            self.assertEqual(result["outcomes"], ["asked_unanswered"])
+            self.assertTrue(result["trace"][2]["instructions"])
+            self.assertEqual(result["categories"], ["repeat_hold", "repeat_hold", "repeat_exhausted"])
+        self.assertEqual(before["answer_reasks"], {"k1": 2})
+        self.assertEqual(on["answer_reasks"], {})
+        self.assertIn(("requested_refused", "requested_key_spent", "s06_repeat"), on["ledger"])
+
+
+class TestS07Equivalence(s07._S07Coordinator):
+    """S07 flows that never meet the reservation are unchanged by S20."""
+
+    def test_s07_schedules_equal_with_and_without_s20(self):
+        schedules = (
+            [s07.UNRELATED, "Thirty days."],
+            [s07.GARBLE, s07.GARBLE, "Thirty days."],
+            [s07.UNRELATED, s07.UNRELATED, s07.UNRELATED, "Thirty days."],
+        )
+        for turns in schedules:
+            with self.subTest(turns=turns):
+                scenario = lambda clock, turns=turns: self.run_turns(clock, turns)  # noqa: E731
+                before = self.run_virtual(scenario, s07.ON)
+                after = self.run_virtual(scenario, {**s07.ON, FLAG: "on"})
+                self.assertEqual(self._comparable(after), self._comparable(before))
+
+
+class TestS01Equivalence(_VirtualCoordinatorTest):
+    """Delivery flows keep today's sub-caps and ceiling: every S01 matrix
+    schedule (credit guard ON) is identical with S20 ON."""
+    schedule = ic.TestCoordinatorMatrix.schedule
+
+    def test_s01_matrix_equal_with_and_without_s20(self):
+        cases = (
+            dict(), dict(router=False), dict(cut="nothing", committed=False), dict(cut="unknown"),
+            dict(target=False), dict(target=False, cap=True), dict(cancelled=True),
+            dict(cut="question", answer="My notice period is thirty days."),
+            dict(cut="question", answer=s07.UNRELATED), dict(cap=True), dict(continued=2),
+            dict(cut="question", delivered=True, answer=s07.UNRELATED), dict(delivery_caps=True),
+            dict(cut="question", delivery_caps=True, answer=s07.UNRELATED),
+            dict(slow_origin=True), dict(then_answer="Thirty days."),
+            dict(continuation_during_reask=True), dict(split="and also payroll."),
+        )
+        for kwargs in cases:
+            with self.subTest(**kwargs):
+                scenario = lambda clock, kwargs=kwargs: self.schedule(clock, **kwargs)  # noqa: E731
+                before = self.run_virtual(scenario, ic.ON)
+                after = self.run_virtual(scenario, {**ic.ON, FLAG: "on"})
+                self.assertEqual(after, before)
+
+
+
+class TestSingleWriterPin(unittest.TestCase):
+    """While the ledger is installed it is the ONLY writer: every inherited
+    counter write in the coordinator sits in the OFF branch of a ledger
+    (or ledger-verdict) test."""
+
+    WATCHED = {"answer_reask_counts", "ask_drift_reask_counts", "interrupted_reask_counts",
+               "continuation_counts", "reask_counter"}
+
+    def _coordinator(self):
+        source = (VOICE / "agent.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
+                  and node.name == "_run_native_phone_screening")
+        parents = {}
+        for node in ast.walk(fn):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+        return source, fn, parents
+
+    def _writes(self, fn):
+        for node in ast.walk(fn):
+            if isinstance(node, (ast.Assign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+                            and target.value.id in self.WATCHED):
+                        yield node, target.value.id
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                owner = node.func.value
+                if isinstance(owner, ast.Name) and (
+                    (owner.id == "repeat_counted_exchanges" and node.func.attr == "add")
+                    or (owner.id == "spontaneous_probe_ledger" and node.func.attr == "reserve")
+                ):
+                    yield node, owner.id + "." + node.func.attr
+
+    def test_every_inherited_write_is_in_a_ledger_off_branch(self):
+        source, fn, parents = self._coordinator()
+        writes = list(self._writes(fn))
+        self.assertGreaterEqual(len(writes), 18, "the write inventory shrank: re-check the pin")
+        for node, name in writes:
+            guarded = False
+            child, parent = node, parents.get(node)
+            while parent is not None:
+                if isinstance(parent, ast.If) and any(child is n or self._contains(n, child) for n in parent.orelse):
+                    test = ast.get_source_segment(source, parent.test) or ""
+                    if "repair_ledger is not None" in test or "_verdict is not None" in test:
+                        guarded = True
+                        break
+                child, parent = parent, parents.get(parent)
+            with self.subTest(write=name, line=node.lineno):
+                self.assertTrue(guarded, "unrouted counter write at agent.py:%d" % node.lineno)
+
+    @staticmethod
+    def _contains(tree, node):
+        return any(n is node for n in ast.walk(tree))
+
+    def test_the_ledger_never_waits_inside_the_coordinator(self):
+        # Every ledger call is a plain synchronous call (never awaited).
+        source, fn, _ = self._coordinator()
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Await):
+                text = ast.get_source_segment(source, node) or ""
+                self.assertNotIn("repair_ledger", text)
 
 
 if __name__ == "__main__":

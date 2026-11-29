@@ -8013,6 +8013,21 @@ async def _run_native_phone_screening(
         )
         if phone_repair_ledger.repair_budget_enabled() else None
     )
+
+    def _m036_guard_repair_verdict(key: str, heard: bool) -> Any:
+        """M036 S20: the S01 guard's re-ask allowance from the ledger. A heard
+        question gets the answer-kind re-ask; an unheard ask gets the
+        continuation allowance, then the interrupted re-ask (today's order
+        and today's delivery ceiling)."""
+        ex = exchange_state["id"]
+        if heard:
+            return repair_ledger.decide("guard_heard", key, ex)
+        verdict = repair_ledger.decide("guard_unheard_continuation", key, ex, log=False)
+        if not verdict.admitted and verdict.reason == "continuation_key_spent":
+            verdict = repair_ledger.decide("guard_unheard_interrupted", key, ex, log=False)
+        if not verdict.admitted:
+            repair_ledger.log_refusal(verdict)
+        return verdict
     # A Q&A question split across pauses: earlier fragments are carried here
     # until the closing fragment arrives, so the judge reads the whole question.
     qna_carry: dict[str, str] = {"text": ""}
@@ -8328,6 +8343,8 @@ async def _run_native_phone_screening(
                     "unknown_event", error_type="phone_silence",
                     error_category="qna_silence_nudge",
                 )
+                if repair_ledger is not None:  # M036 S20: recorded, never refused
+                    repair_ledger.record("qna_nudge")
                 nudge = session.say(
                     phone.PHONE_SILENCE_PROMPT_TEXT, allow_interruptions=True,
                 )
@@ -8361,6 +8378,8 @@ async def _run_native_phone_screening(
                     "prompt_away" if outcome == "away" else "prompt_timeout"
                 ),
             )
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("silence_prompt")
             prompt = session.say(
                 phone.PHONE_SILENCE_PROMPT_TEXT,
                 allow_interruptions=True,
@@ -8388,6 +8407,8 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_silence",
                 error_category="second_nudge",
             )
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("silence_nudge")
             nudge = session.say(
                 phone.PHONE_SILENCE_SECOND_NUDGE_TEXT,
                 allow_interruptions=True,
@@ -8408,6 +8429,8 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_silence",
                 error_category="goodbye",
             )
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("silence_goodbye")
             goodbye = session.say(
                 phone.PHONE_SILENCE_GOODBYE_TEXT,
                 allow_interruptions=True,
@@ -9977,7 +10000,11 @@ async def _run_native_phone_screening(
             )
             return False
         owed = _owed_question_after(target)
-        if owed is not None and continuation_counts.get(owed.key, 0) >= PHONE_CONTINUATION_ASK_CAP:
+        if owed is not None and (
+            not repair_ledger.decide("router_continuation", owed.key, exchange_state["id"]).admitted
+            if repair_ledger is not None
+            else continuation_counts.get(owed.key, 0) >= PHONE_CONTINUATION_ASK_CAP
+        ):
             # Spent: the bounded interrupted-recovery branch takes this turn.
             # Nothing is merged here, so the words are credited exactly once.
             _log.info(
@@ -10007,7 +10034,10 @@ async def _run_native_phone_screening(
                 error_category="continuation_wind_down", schema="continuation",
             )
             return True
-        continuation_counts[question.key] = continuation_counts.get(question.key, 0) + 1
+        if repair_ledger is not None:
+            repair_ledger.write_unchecked("router_continuation", question.key, exchange_state["id"])
+        else:
+            continuation_counts[question.key] = continuation_counts.get(question.key, 0) + 1
         setattr(agent, "_turn_policy", "clarification")
         set_question_reply_snapshot(question, text)
         authorize_generated_reply(
@@ -10064,8 +10094,18 @@ async def _run_native_phone_screening(
             + answer_reask_counts.get(question.key, 0)
             + ask_drift_reask_counts.get(question.key, 0)
         )
-        if seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap:
-            interrupted_reask_counts[question.key] = seen + 1
+        overlap_verdict = (
+            repair_ledger.decide("router_overlap", question.key, exchange_state["id"])
+            if repair_ledger is not None else None
+        )
+        if (
+            overlap_verdict.admitted if overlap_verdict is not None
+            else seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap
+        ):
+            if overlap_verdict is not None:
+                repair_ledger.take(overlap_verdict)  # M036 S20
+            else:
+                interrupted_reask_counts[question.key] = seen + 1
             category = "overlap_reask"
             instruction = PHONE_OVERLAP_REASK_INSTRUCTION
             control = PHONE_OVERLAP_REASK_CONTROL
@@ -10074,6 +10114,8 @@ async def _run_native_phone_screening(
             # cannot loop on its own: another round needs another overlapping
             # candidate turn.
             category = "overlap_ask_capped"
+            if repair_ledger is not None:
+                repair_ledger.record("router_overlap_capped", question.key, exchange_state["id"])
             instruction = (
                 PHONE_CONTINUATION_PRESENCE_INSTRUCTION
                 if merged == "not_merged_filler"
@@ -10242,15 +10284,27 @@ async def _run_native_phone_screening(
         if owed is None:
             return False
         exchange_id = exchange_state["id"]
-        counted = exchange_id in repeat_counted_exchanges
-        seen = answer_reask_counts.get(owed.key, 0)
-        holds = (
-            seen + ask_drift_reask_counts.get(owed.key, 0)
-            + interrupted_reask_counts.get(owed.key, 0)
-        )
-        if not debit:
-            counted = True
-        budget = counted or (seen < _answer_reask_cap() and holds < combined_reask_cap)
+        request_verdict = None
+        if repair_ledger is not None:
+            # M036 S20: a candidate's request has its OWN pool (never the
+            # answer budget); one count per logical exchange, as before.
+            seen = repair_ledger.requested_for(owed.key)
+            if debit:
+                request_verdict = repair_ledger.decide("s06_repeat", owed.key, exchange_id)
+                counted = request_verdict.coalesced
+                budget = request_verdict.admitted
+            else:
+                counted = budget = True
+        else:
+            counted = exchange_id in repeat_counted_exchanges
+            seen = answer_reask_counts.get(owed.key, 0)
+            holds = (
+                seen + ask_drift_reask_counts.get(owed.key, 0)
+                + interrupted_reask_counts.get(owed.key, 0)
+            )
+            if not debit:
+                counted = True
+            budget = counted or (seen < _answer_reask_cap() and holds < combined_reask_cap)
         decision = phone.phone_clarification_decision(
             exchange_id=exchange_id, revision=exchange_state["revision"],
             question_key=owed.key, repeat_kind=kind, repeat_budget_available=budget,
@@ -10263,7 +10317,9 @@ async def _run_native_phone_screening(
                 error_category="repeat_exhausted", turn_index=seen,
             )
             return False
-        if not counted:
+        if request_verdict is not None:
+            repair_ledger.take(request_verdict)
+        elif not counted:
             answer_reask_counts[owed.key] = seen + 1
             repeat_counted_exchanges.add(exchange_id)
         prior_turn_interrupted["value"] = False
@@ -10399,12 +10455,20 @@ async def _run_native_phone_screening(
         if owed is None:
             return None
         debit = phone.candidate_turn_route(text) not in {"connectivity_check", "candidate_question"}
-        seen = answer_reask_counts.get(owed.key, 0)
-        holds = (
-            seen + ask_drift_reask_counts.get(owed.key, 0)
-            + interrupted_reask_counts.get(owed.key, 0)
-        )
-        if debit and not (seen < _answer_reask_cap() and holds < combined_reask_cap):
+        if repair_ledger is not None:
+            # M036 S20: the requested pool (the write follows in apply).
+            seen = repair_ledger.requested_for(owed.key)
+            late_open = (
+                repair_ledger.decide("s06_late_repeat", owed.key).admitted if debit else True
+            )
+        else:
+            seen = answer_reask_counts.get(owed.key, 0)
+            holds = (
+                seen + ask_drift_reask_counts.get(owed.key, 0)
+                + interrupted_reask_counts.get(owed.key, 0)
+            )
+            late_open = seen < _answer_reask_cap() and holds < combined_reask_cap
+        if debit and not late_open:
             _log.info(
                 "unknown_event", error_type="phone_repeat_presence",
                 error_category="late_repeat_exhausted", turn_index=seen,
@@ -10423,7 +10487,10 @@ async def _run_native_phone_screening(
         )
         held["clarification_decision"] = decision
         clarification_decision[0] = decision
-        if debit:
+        if debit and repair_ledger is not None:
+            # Checked in `_s06_late_repeat_eligible` within this same hook.
+            repair_ledger.write_unchecked("s06_late_repeat", owed.key, exchange_state["id"])
+        elif debit:
             answer_reask_counts[owed.key] = seen + 1
             repeat_counted_exchanges.add(exchange_state["id"])
         return owed, kind
@@ -10654,8 +10721,15 @@ async def _run_native_phone_screening(
             + interrupted_reask_counts.get(question.key, 0)
         )
         action_id = "essential:%d:%s" % (exchange_id, question.key)
+        s07_verdict = (
+            repair_ledger.decide(
+                "s07_essential", question.key, exchange_id, action_id=action_id, essential=True,
+            )
+            if repair_ledger is not None else None
+        )
         budget = (
-            seen < _answer_reask_cap() and holds < combined_reask_cap
+            s07_verdict.admitted if s07_verdict is not None
+            else seen < _answer_reask_cap() and holds < combined_reask_cap
             and spontaneous_probe_ledger.check(action_id, question.key, essential=True)
             == "admissible"
         )
@@ -10672,8 +10746,11 @@ async def _run_native_phone_screening(
                 error_category="essential_exhausted", turn_index=seen,
             )
             return False
-        spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
-        answer_reask_counts[question.key] = seen + 1
+        if s07_verdict is not None:
+            repair_ledger.take(s07_verdict)  # M036 S20: reserves the probe too
+        else:
+            spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
+            answer_reask_counts[question.key] = seen + 1
         correction = phone.phone_essential_self_correction(
             question.text, text, previous_answer=previous_answer,
         ) is not None
@@ -10784,8 +10861,15 @@ async def _run_native_phone_screening(
             + interrupted_reask_counts.get(question.key, 0)
         )
         action_id = "essential:%d:%s" % (exchange_id, question.key)
+        s07_verdict = (
+            repair_ledger.decide(
+                "s07_essential", question.key, exchange_id, action_id=action_id, essential=True,
+            )
+            if repair_ledger is not None else None
+        )
         budget = (
-            seen < _answer_reask_cap() and holds < combined_reask_cap
+            s07_verdict.admitted if s07_verdict is not None
+            else seen < _answer_reask_cap() and holds < combined_reask_cap
             and spontaneous_probe_ledger.check(action_id, question.key, essential=True)
             == "admissible"
         )
@@ -10804,8 +10888,11 @@ async def _run_native_phone_screening(
         clarification_decision[0] = decision
         # The in-flight commit consumes this hold and is skipped.
         exchange["clarification_decision"] = decision
-        spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
-        answer_reask_counts[question.key] = seen + 1
+        if s07_verdict is not None:
+            repair_ledger.take(s07_verdict)  # M036 S20: reserves the probe too
+        else:
+            spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
+            answer_reask_counts[question.key] = seen + 1
         correction = phone.phone_essential_self_correction(
             question.text, merged, previous_answer=previous_answer,
         ) is not None
@@ -11150,8 +11237,13 @@ async def _run_native_phone_screening(
             + interrupted_reask_counts.get(question.key, 0)
         )
         action_id = "general:%d:%s" % (exchange_id, question.key)
+        s13_verdict = (
+            repair_ledger.decide("s13_followup", question.key, exchange_id, action_id=action_id)
+            if repair_ledger is not None else None
+        )
         budget = (
-            seen < _answer_reask_cap() and holds < combined_reask_cap
+            s13_verdict.admitted if s13_verdict is not None
+            else seen < _answer_reask_cap() and holds < combined_reask_cap
             and spontaneous_probe_ledger.check(action_id, question.key, essential=False)
             == "admissible"
         )
@@ -11165,8 +11257,11 @@ async def _run_native_phone_screening(
         if decision.action != phone.PHONE_CLARIFY_GENERAL_HOLD:
             _general_followup_log("general_exhausted", turn_index=seen)
             return False
-        spontaneous_probe_ledger.reserve(action_id, question.key, essential=False)
-        answer_reask_counts[question.key] = seen + 1
+        if s13_verdict is not None:
+            repair_ledger.take(s13_verdict)  # M036 S20: reserves the probe too
+        else:
+            spontaneous_probe_ledger.reserve(action_id, question.key, essential=False)
+            answer_reask_counts[question.key] = seen + 1
         general_followup.update(
             key=question.key, exchange_id=exchange_id, fragments=[text], slot=slot,
             line=ask[0], ask=ask[1], prompt=prompt if isinstance(prompt, str) else "",
@@ -11187,7 +11282,11 @@ async def _run_native_phone_screening(
         the key's single boundary. False: not this slice's key (baseline)."""
         if general_followup["key"] != question.key or not general_followup["ask"]:
             return False
-        interrupted_reask_counts[question.key] = interrupted_reask_counts.get(question.key, 0) + 1
+        if repair_ledger is not None:
+            # Entered only under the interrupted cap (the caller checked).
+            repair_ledger.write_unchecked("s13_interrupted", question.key, exchange_state["id"])
+        else:
+            interrupted_reask_counts[question.key] = interrupted_reask_counts.get(question.key, 0) + 1
         prior_turn_interrupted["value"] = False
         if not control and isinstance(text, str) and text.strip():
             general_followup["fragments"] = list(general_followup["fragments"]) + [text]
@@ -11574,6 +11673,8 @@ async def _run_native_phone_screening(
         played = False
         cut = False
         try:
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("s15_reinvite")
             speech = session.say(
                 _closing_s15.PHONE_QNA_REINVITE_TEXT, allow_interruptions=True,
             )
@@ -13176,8 +13277,14 @@ async def _run_native_phone_screening(
             # inherited router gives; every hold of the key, continuation asks
             # included, stays under the combined per-key cap (3).
             reask_counter: dict[str, int] | None = None
+            guard_verdict = None
             if supported or volunteered or declined:
                 action = "advance"
+            elif repair_ledger is not None:
+                # M036 S20: the ledger decides and (below) writes.
+                guard_verdict = _m036_guard_repair_verdict(question.key, heard)
+                if guard_verdict.admitted:
+                    reask_counter = interrupted_reask_counts
             elif heard:
                 if seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap:
                     reask_counter = interrupted_reask_counts
@@ -13217,8 +13324,14 @@ async def _run_native_phone_screening(
                 # mechanism; the integration keeps this one and its filter.)
                 _m036_carry_unowned_words(text, question, target)
             if action in {"reask", "ask_unsettled"}:
-                if action == "reask" and reask_counter is not None:
+                if action == "reask" and guard_verdict is not None:
+                    repair_ledger.take(guard_verdict)  # M036 S20
+                elif action == "reask" and reask_counter is not None:
                     reask_counter[question.key] = reask_counter.get(question.key, 0) + 1
+                elif action == "ask_unsettled" and repair_ledger is not None:
+                    # Recorded, never refused: refusing would build a boundary
+                    # under a stale cursor (the k2-twice hazard).
+                    repair_ledger.record("guard_unsettled", question.key, exchange_state["id"])
                 setattr(agent, "_turn_policy", "interrupted_reask")
                 set_question_reply_snapshot(question, text)
                 if action == "ask_unsettled" and heard and (supported or declined):
@@ -13489,21 +13602,46 @@ async def _run_native_phone_screening(
                     merged_dims = phone.phone_turn_dimensions(
                         merged_question.objective_text, merged_kind, merged_candidate,
                     )
-                    if (
+                    merged_nonanswer = bool(
                         merged_dims["disposition"]
                         == phone.PHONE_ANSWER_NONANSWER
                         # Finding D: the merged utterance may CARRY the answer
                         # alongside its counter-question — evidence survives
                         # (same bypass as the single-final gate below).
                         and not merged_dims["answer_evidence"]
-                        and merged_seen < _answer_reask_cap()
-                        and merged_seen
-                        + ask_drift_reask_counts.get(merged_question.key, 0)
-                        + (interrupted_reask_counts.get(merged_question.key, 0)
-                           if interrupted_credit_guard else 0)
-                        < combined_reask_cap
+                    )
+                    merged_verdict = None
+                    if repair_ledger is not None and merged_nonanswer:
+                        # M036 S20: the same answer predicate as the single-
+                        # final gate; a split of an exchange already re-asked
+                        # coalesces (re-authored, no new spend).
+                        merged_verdict = repair_ledger.decide(
+                            "answer_gate_coalesced", merged_question.key,
+                            active_exchange.get("exchange_id"),
+                        )
+                    if (
+                        merged_verdict.admitted if merged_verdict is not None
+                        else (
+                            repair_ledger is None
+                            and merged_nonanswer
+                            and merged_seen < _answer_reask_cap()
+                            and merged_seen
+                            + ask_drift_reask_counts.get(merged_question.key, 0)
+                            + (interrupted_reask_counts.get(merged_question.key, 0)
+                               if interrupted_credit_guard else 0)
+                            < combined_reask_cap
+                        )
                     ):
-                        answer_reask_counts[merged_question.key] = merged_seen + 1
+                        if merged_verdict is not None:
+                            repair_ledger.take(merged_verdict)
+                            # Review R4: the in-flight commit task holds this
+                            # same dict; it consumes the hold and is skipped.
+                            active_exchange[phone_repair_ledger.BOUNDARY_KEY] = repair_ledger.stamp(
+                                phone_repair_ledger.HOLD, merged_question.key,
+                                active_exchange.get("exchange_id"), "held",
+                            )
+                        else:
+                            answer_reask_counts[merged_question.key] = merged_seen + 1
                         stale_handle = reply_handle[0]
                         interrupt = getattr(stale_handle, "interrupt", None)
                         if callable(interrupt):
@@ -13645,7 +13783,14 @@ async def _run_native_phone_screening(
                 ):
                     answer_present = True  # M036 S13: the barge-in supplied the held part
                 interrupted_seen = interrupted_reask_counts.get(question.key, 0)
-                if answer_present or interrupted_seen >= INTERRUPTED_REASK_CAP:
+                fix3_verdict = (
+                    repair_ledger.decide("interrupted_inherited", question.key, exchange_state["id"])
+                    if repair_ledger is not None and not answer_present else None
+                )
+                if answer_present or (
+                    not fix3_verdict.admitted if fix3_verdict is not None
+                    else interrupted_seen >= INTERRUPTED_REASK_CAP
+                ):
                     # (b) real answer on this turn, or (c) the one interrupted
                     # re-ask was already spent — clear the latch and let the
                     # substantive commit path below run. Do NOT authorize a re-ask
@@ -13678,7 +13823,10 @@ async def _run_native_phone_screening(
                     # Explicitly authorize the generation so the model actually
                     # speaks (a bare instruction with no armed objective could be
                     # dropped by the one-question validator).
-                    interrupted_reask_counts[question.key] = interrupted_seen + 1
+                    if fix3_verdict is not None:
+                        repair_ledger.take(fix3_verdict)  # M036 S20
+                    else:
+                        interrupted_reask_counts[question.key] = interrupted_seen + 1
                     prior_turn_interrupted["value"] = False
                     setattr(agent, "_turn_policy", "interrupted_reask")
                     add_turn_instruction(turn_ctx, "The previous question was interrupted. Ask that same topic again in your own natural words and wait; do not advance. They have not answered it yet, so do not thank them or react as if they had. Do not mention the line or the audio.")
@@ -13949,8 +14097,18 @@ async def _run_native_phone_screening(
                     + answer_reask_counts.get(question.key, 0)
                     + interrupted_reask_counts.get(question.key, 0)
                 )
-                if drift_seen < 2 and gate_holds < combined_reask_cap:
-                    ask_drift_reask_counts[question.key] = drift_seen + 1
+                drift_verdict = (
+                    repair_ledger.decide("drift", question.key, exchange_state["id"])
+                    if repair_ledger is not None else None
+                )
+                if (
+                    drift_verdict.admitted if drift_verdict is not None
+                    else drift_seen < 2 and gate_holds < combined_reask_cap
+                ):
+                    if drift_verdict is not None:
+                        repair_ledger.take(drift_verdict)  # M036 S20
+                    else:
+                        ask_drift_reask_counts[question.key] = drift_seen + 1
                     setattr(agent, "_turn_policy", "answer_reask")
                     set_question_reply_snapshot(question, text)
                     authorize_generated_reply(
@@ -15705,6 +15863,8 @@ async def _run_native_phone_screening(
                     qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
                 if m036_stale is not None:  # M036 S04: recovery owns this output
                     m036_stale.release_for_fallback(generation)
+                if repair_ledger is not None:  # M036 S20: recorded, never refused
+                    repair_ledger.record("s02_fallback", None, exchange_state["id"])
                 speech = session.say(fallback, allow_interruptions=True)
                 # M036 S02: bound fallback-to-first-output; a fault stops here.
                 if m036_ep is not None and not await m036_recovery.after_say(
@@ -15906,6 +16066,8 @@ async def _run_native_phone_screening(
                 qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
             if m036_stale is not None:  # M036 S04: recovery owns this output
                 m036_stale.release_for_fallback(generation)
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("s14_tail", None, exchange_state["id"])
             try:
                 speech = session.say(spoken_fallback, allow_interruptions=True)
                 if not await m036_recovery.after_say(episode, speech, speech_first_audio):
@@ -16119,6 +16281,8 @@ async def _run_native_phone_screening(
                 m036_stale.release_for_fallback(generation)
             m036_yield.resolved_by_recovery(handle)
             entry["spoken"] = spoken_fallback
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("s18_yield", None, exchange_state["id"])
             try:
                 speech = session.say(spoken_fallback, allow_interruptions=True)
                 if not await m036_recovery.after_say(episode, speech, speech_first_audio):
@@ -16761,6 +16925,8 @@ async def _run_native_phone_screening(
             "unknown_event", error_type="phone_reconnect_seam",
             error_category="q1_cut_respoken",
         )
+        if repair_ledger is not None:  # M036 S20: recorded, never refused
+            repair_ledger.record("s16_respeak")
         task = asyncio.create_task(_speak_preloop(text, "preloop_q1_respoken"))
         m036_leg_tasks.add(task)  # cancelled with the leg at teardown
         task.add_done_callback(m036_leg_tasks.discard)

@@ -352,6 +352,11 @@ class RepairLedger:
             self._emit(verdict, "refused")
         return verdict
 
+    def log_refusal(self, verdict: RepairVerdict) -> None:
+        """Log a refusal a caller peeked with ``log=False``."""
+        if not verdict.admitted:
+            self._emit(verdict, "refused")
+
     def take(self, verdict: RepairVerdict) -> RepairVerdict:
         """Spend an admitted verdict: the ONLY writer of the inherited
         counters while the ledger is installed. A coalesced verdict spends
@@ -390,7 +395,9 @@ class RepairLedger:
         family = FAMILIES[family_name]
         ex = exchange_id if isinstance(exchange_id, int) and not isinstance(exchange_id, bool) else None
         ck = self._coalesce_key(family, key, ex)
-        if ck is not None and ck in self._taken:
+        if (ck is not None and ck in self._taken) or (
+            family.kind == REQUESTED and isinstance(ex, int) and ex in self._repeat_exchanges
+        ):
             verdict = RepairVerdict(True, "coalesced", family.kind, family.name, key, ex,
                                     self._next_seq(), coalesced=True)
             self._emit(verdict, "coalesced")
