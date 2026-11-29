@@ -2850,6 +2850,103 @@ def _turn_started_after(item: Any, anchor_ms: int | None) -> bool:
     return started >= anchor_ms
 
 
+def _m036_install_bank_floor(
+    *, session: Any, agent: Any, enabled: bool,
+    speaking: "Callable[[], bool]", active: "Callable[[], bool]",
+) -> Any:
+    """M036 S01 (lane G): the held-bank endpointing floor for one leg, or None.
+
+    Installed only with S01 on, on the fixed-local endpointing lane, and on a
+    session with the supported ``update_options`` seam. The per-question
+    minimum (``agent._endpointing_phase``) applies through it, so its value is
+    kept and restored when the floor drops. It hears every STT final through
+    its own ``user_input_transcribed`` handler and every local speech start
+    through its own ``user_state_changed`` handler (both removed by
+    ``close``). The bot "has a live speech" (the SDK's bank condition) while
+    ``session.current_speech`` is set or the agent state is ``speaking``.
+    """
+    if not (
+        enabled
+        and phone.phone_turn_detection() == phone.PHONE_TURN_DETECTION_LOCAL
+        and not phone.phone_dynamic_endpointing_enabled()
+        and callable(getattr(session, "update_options", None))
+        and callable(getattr(session, "on", None))
+    ):
+        return None
+
+    def apply_min(value: float) -> None:
+        session.update_options(endpointing_opts={"min_delay": float(value)})
+
+    def bot_speaking() -> bool:
+        return (
+            getattr(session, "current_speech", None) is not None
+            or getattr(session, "agent_state", None) == "speaking"
+        )
+
+    floor = endpointing_phase.HeldBankFloor(
+        apply_min=apply_min,
+        base_min=phone.phone_static_endpointing_min_delay,
+        max_delay=phone.phone_static_endpointing_max_delay,
+        active=active, speaking=speaking, bot_speaking=bot_speaking,
+        call_later=lambda delay, fn: asyncio.get_running_loop().call_later(delay, fn),
+        log=_log.info,
+    )
+    phase = getattr(agent, "_endpointing_phase", None)
+    if hasattr(phase, "set_floor"):
+        phase.set_floor(floor)
+
+    def on_final(event: Any) -> None:
+        if bool(getattr(event, "is_final", False)) and str(
+            getattr(event, "transcript", "") or "",
+        ).strip():
+            floor.on_final()
+
+    def on_user_state(event: Any) -> None:
+        if getattr(event, "new_state", None) == "speaking":
+            # The same anchor production stamps for the candidate's speech
+            # start (the event's own creation time, else now).
+            floor.note_speech_start(_user_state_anchor_ms(event, time.time()))
+
+    session.on("user_input_transcribed", on_final)
+    session.on("user_state_changed", on_user_state)
+    close = floor.close
+
+    def close_and_detach() -> None:
+        close()
+        off = getattr(session, "off", None)
+        if callable(off):
+            for name, handler in (
+                ("user_input_transcribed", on_final),
+                ("user_state_changed", on_user_state),
+            ):
+                try:
+                    off(name, handler)
+                except Exception:  # noqa: BLE001 - teardown only
+                    pass
+        if hasattr(phase, "set_floor"):
+            phase.set_floor(None)
+
+    floor.close = close_and_detach  # type: ignore[method-assign]
+    return floor
+
+
+#: M036 S01 (lane G): the newest speech onset of a floor-held turn must be at
+#: least this far after the latest line's first audio to count as a reply to
+#: it (clock skew between the TTS and VAD anchors; anything closer keeps the
+#: SDK's overlap verdict).
+M036_HELD_ONSET_MARGIN_MS = 500
+
+
+def _m036_held_bank_onset_after(onset_ms: Any, question_anchor_ms: Any) -> bool:
+    """M036 S01 (lane G): True when a floor-held turn's newest speech onset is
+    after the latest line's first audio (plus the margin)."""
+    return (
+        isinstance(onset_ms, int) and not isinstance(onset_ms, bool)
+        and isinstance(question_anchor_ms, int) and not isinstance(question_anchor_ms, bool)
+        and onset_ms >= question_anchor_ms + M036_HELD_ONSET_MARGIN_MS
+    )
+
+
 def _native_turn_predates_question(message: Any, question_anchor_ms: int | None) -> bool:
     """True only when both real anchors prove the final belongs before this ask."""
     started_ms = _turn_anchor_ms(message)
@@ -7581,6 +7678,14 @@ async def _run_native_phone_screening(
     # Continuation asks issued per question key (cap PHONE_CONTINUATION_ASK_CAP).
     continuation_counts: dict[str, int] = {}
     interrupted_credit_guard = phone.phone_interrupted_credit_guard_enabled()
+    # M036 S01 (lane G): while a final the SDK refused is banked, the next
+    # end-of-turn waits for that speech's own final (`endpointing_phase.
+    # HeldBankFloor`). Fixed-local endpointing only; None with S01 off.
+    m036_bank_floor = _m036_install_bank_floor(
+        session=session, agent=agent, enabled=interrupted_credit_guard,
+        speaking=lambda: bool((candidate_speaking or {}).get("value")),
+        active=lambda: not finished.is_set(),
+    )
     credit_decision: list[Any] = [None]
     # S01 (rig lane F): wall ms of the previous turn-hook entry; the local
     # VAD onsets of THIS turn are read in the window after it.
@@ -8687,6 +8792,22 @@ async def _run_native_phone_screening(
             "Say this to the candidate, in these words, and nothing else. Do NOT "
             "ask a screening question and do NOT add anything:\n" + line,
         )
+        _m036_arm_fixed_line(line)
+
+    def _m036_arm_fixed_line(line: str) -> None:
+        """M036 S15 (lane G): a fixed line is spoken word for word.
+
+        The model was only ASKED to say it: on the rig (954eff72) the fixed
+        withdrawal re-ask came out as "Understood. I'll end the call here...
+        take care", then the opt-out goodbye followed (two goodbyes). With S15
+        on, `llm_node` streams the exact line with no model call (lane A's
+        `arm_m036_fixed_reply`), wording unchanged. Off: nothing is armed.
+        """
+        if not s15_on:
+            return
+        arm = getattr(agent, "arm_m036_fixed_reply", None)
+        if callable(arm):
+            arm(line)
 
     def _end_midcall_opted_out(turn_ctx: Any, category: str) -> None:
         """Speak the opt-out closing and arm HALT_CANDIDATE_OPTED_OUT."""
@@ -8704,6 +8825,7 @@ async def _run_native_phone_screening(
             "ask a screening question and do NOT add anything:\n"
             + phone.PHONE_OPT_OUT_TEXT,
         )
+        _m036_arm_fixed_line(phone.PHONE_OPT_OUT_TEXT)
         arm_terminal_reply(phone.HALT_CANDIDATE_OPTED_OUT)
         _withdrawal_log(category)
 
@@ -11289,6 +11411,11 @@ async def _run_native_phone_screening(
         # re-pursuit as stale (kills B1 on any fragmented answer, common on
         # phone). See `_uncount_continuation_fragment`.
         native_turn_seq[0] += 1
+        # M036 S01 (lane G): the bank went with it. A turn that carried a
+        # held bank returns the newest speech onset (else None).
+        m036_held_onset_ms = (
+            m036_bank_floor.on_turn() if m036_bank_floor is not None else None
+        )
         callback_mono = _monotonic()
         callback_wall = time.time()
         # S01 (rig lane F): this turn's VAD window opens at the previous entry.
@@ -12298,6 +12425,22 @@ async def _run_native_phone_screening(
             _log.info(
                 "unknown_event", error_type="phone_interrupted_recovery",
                 error_category="overlap_answer_after_delivery",
+            )
+        elif (
+            interrupted_credit_guard and overlap
+            and screening_anchor[0] is not None
+            and not _native_turn_predates_question(message, screening_anchor[0])
+            and _m036_held_bank_onset_after(m036_held_onset_ms, latest_assistant_anchor[0])
+        ):
+            # M036 S01 (lane G): this commit carried a bank the floor held, so
+            # it keeps the BANK's older speech-start anchor. The newest words
+            # began after the latest line's first audio: they answer it. Not
+            # an overlap (rig drop_reconnect: "30 days. 30 days." was re-asked
+            # twice, the candidate said "30 days" four times).
+            overlap = False
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="overlap_bank_floor_newest_speech",
             )
         if overlap and (
             screening_anchor[0] is None
@@ -15932,6 +16075,8 @@ async def _run_native_phone_screening(
             await asyncio.gather(watchdog, return_exceptions=True)
         if m036_stale is not None:  # M036 S04: nothing outlives the leg
             await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
+        if m036_bank_floor is not None:  # M036 S01 (lane G): timer and handler
+            m036_bank_floor.close()
         if m036_leg_tasks:  # M036 bundle fixes: nothing outlives the leg.
             for m036_task in list(m036_leg_tasks):
                 m036_task.cancel()

@@ -155,3 +155,95 @@ def build_phone_tts(provider: Any, *, enabled: bool, model: str, speaker: str,
         _emit(diagnostic, "release_blocked_fallback")
         raise RuntimeError("phone TTS release blocked: known v3 profile unavailable") from None
     return _mark(result, "v3_fallback", True)
+
+
+# M036 S10 (lane G): a long silent stretch inside one v4 reply is not spoken.
+#
+# Rig 2026-11-29 (bundle d163b373, 58 calls): in 4 calls bulbul:v4-flash
+# returned the first word or clause ("Ah,", "I", "That makes sense, Sam,") and
+# then 17-32 s of near-silent audio (peak 1-2 of 32767) inside the same reply;
+# today's v3 arm had none. The candidate hears dead air while the bot is
+# "speaking" (no turn can start, barge-in needs words), until the S02 playout
+# bound cuts the line. Natural pauses between v4 sentences are well under a
+# second. ``SilenceRunTrimmer`` keeps every voiced frame and the first
+# ``V4_SILENCE_KEEP_SEC`` of any silent run. The rest of the run is HELD, not
+# dropped: it is discarded only when a voiced frame follows it (proof the words
+# go on), so that speech plays at once. A run no voiced frame follows before the
+# reply ends is released unchanged (``release``): the line then stalls exactly
+# as it did before this trimmer, and the S02 playout bound reports it as not
+# delivered (a gate line fails the gate, a reply line is cut). The trimmer can
+# therefore never make a line whose words were never spoken look complete
+# (review lane G, finding 3: a Legal line must never count as delivered on
+# silence). Per reply, no timers, no retries.
+V4_SILENCE_PEAK = 64
+V4_SILENCE_KEEP_SEC = 1.0
+# The separately synthesized FIRST clause: once it has been voiced and its own
+# synthesis then streams this much silence, the rest is padding (v4 pads a
+# tiny standalone synthesis) and reading it is abandoned so the body starts.
+# Rig pause_then_resume (lane G tree, 2026-11-29): the padding streamed for
+# 8.6 s of wall time inside "Ah, my mistake, ..." even with the run held.
+V4_FIRST_FRAGMENT_PADDING_SEC = 1.5
+
+
+def _frame_peak(frame: Any) -> int | None:
+    data = getattr(frame, "data", None)
+    if data is None:
+        return None
+    try:
+        from array import array
+
+        samples = array("h")
+        samples.frombytes(bytes(data))
+        if not samples:
+            return 0
+        return max(max(samples), -min(samples))
+    except Exception:  # noqa: BLE001 - unknown frame shape: keep the frame
+        return None
+
+
+def _frame_seconds(frame: Any) -> float:
+    try:
+        rate = float(getattr(frame, "sample_rate", 0) or 0)
+        samples = float(getattr(frame, "samples_per_channel", 0) or 0)
+        return samples / rate if rate > 0 else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+class SilenceRunTrimmer:
+    """Discards the over-long part of a silent run once speech follows it."""
+
+    def __init__(self, *, keep_sec: float = V4_SILENCE_KEEP_SEC,
+                 peak: int = V4_SILENCE_PEAK) -> None:
+        self.keep_sec = float(keep_sec)
+        self.peak = int(peak)
+        self.run = 0.0
+        self.held: list[Any] = []
+        self.trimmed = 0.0
+        self.runs_trimmed = 0
+        self.runs_released = 0
+
+    def admit(self, frame: Any) -> list[Any]:
+        """The frames to send now, in order (empty while a run is held)."""
+        peak = _frame_peak(frame)
+        if peak is None or peak > self.peak:
+            if self.held:
+                # Speech follows the held run: the words go on, so the long
+                # silence before them is not played.
+                self.trimmed += sum(_frame_seconds(held) for held in self.held)
+                self.runs_trimmed += 1
+                self.held = []
+            self.run = 0.0
+            return [frame]
+        self.run += _frame_seconds(frame)
+        if self.run <= self.keep_sec + 1e-6:  # float sums of 20 ms frames
+            return [frame]
+        self.held.append(frame)
+        return []
+
+    def release(self) -> list[Any]:
+        """End of the reply: a held run no speech followed, unchanged."""
+        held, self.held = self.held, []
+        if held:
+            self.runs_released += 1
+        return held

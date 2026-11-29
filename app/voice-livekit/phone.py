@@ -16662,6 +16662,22 @@ def is_company_review_question(text: Any) -> bool:
     return isinstance(text, str) and bool(_COMPANY_REVIEW_QUESTION_RE.search(text))
 
 
+#: M036 S03 (lane G): Saaras v4 spells the closed-mouth backchannel "Mm-hmm." /
+#: "Mhm." where v3 wrote "Hmm hmm" (rig 2026-11-29, constant_backchannels: the
+#: same caller audio). The filler classifiers know only the v3 spelling, so on
+#: v4 a bare "Mm-hmm." became a substantive answer and was credited to the
+#: notice question. With S03 on, the v4 spellings read as the v3 token.
+#: Not after a letter, digit or apostrophe: "I'm hmm" keeps its "I'm".
+_V4_BACKCHANNEL_RE = re.compile(r"(?<![\w'])(?:m+[- ]?h+m+|m+h+m+|mhm+)\b", re.IGNORECASE)
+
+
+def phone_v4_backchannel_spelling(clean: str) -> str:
+    """``clean`` with Saaras v4 backchannel spellings as the v3 token (S03 on)."""
+    if not phone_saaras_v4_enabled():
+        return clean
+    return _V4_BACKCHANNEL_RE.sub("hmm", clean)
+
+
 def candidate_turn_route(text: Any) -> str | None:
     """Classify only the local conversational turns that must not advance.
 
@@ -16676,6 +16692,7 @@ def candidate_turn_route(text: Any) -> str | None:
     clean = " ".join(text.strip().split())
     if not clean or is_explicit_end_call_request(clean):
         return None
+    clean = phone_v4_backchannel_spelling(clean)  # M036 S03 (lane G)
     if _HESITATION_ONLY_RE.fullmatch(clean):
         return "hesitation"
     if _ROLE_CLARIFICATION_RE.search(clean):
@@ -17748,6 +17765,7 @@ def phone_turn_substance(text: Any) -> str:
         # An empty final is not an answer; treat as hesitation so the bot waits
         # rather than replying to nothing.
         return PHONE_SUBSTANCE_HESITATION
+    clean = phone_v4_backchannel_spelling(clean)  # M036 S03 (lane G)
     # Explicit thinking statement → encourage, never suppress. Checked before the
     # substantive-short allowlist so a leading "okay" filler cannot mask it.
     if _THINKING_STATEMENT_RE.fullmatch(clean):
@@ -19197,6 +19215,62 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             min_chars = phone_tts_flush_min_chars()
             first_frame_seen = False
             frame_generation = self._reply_generation
+            # M036 S10 (lane G): an over-long silent run inside a v4 reply is
+            # not played once speech follows it; a run no speech follows is
+            # released at the reply's end, unchanged (see
+            # `phone_tts.SilenceRunTrimmer`). Off: None, every frame as is.
+            trimmer = None
+            padding_sec = 0.0
+            if phone_bulbul_v4_enabled():
+                from phone_tts import V4_FIRST_FRAGMENT_PADDING_SEC, SilenceRunTrimmer
+                trimmer = SilenceRunTrimmer()
+                padding_sec = V4_FIRST_FRAGMENT_PADDING_SEC
+
+            def _m036_admit(frame: Any) -> list[Any]:
+                """The frames to send now for ``frame`` (itself when off)."""
+                if trimmer is None:
+                    return [frame]
+                runs = trimmer.runs_trimmed
+                out = trimmer.admit(frame)
+                if trimmer.runs_trimmed != runs:
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="silence_run_trimmed",
+                    )
+                return out
+
+            #: M036 S10 (lane G): per-reply state of the first-fragment padding cut.
+            m036_tts = {"abandoned": False, "body_voiced": False}
+
+            def _m036_stop_current_speech() -> None:
+                try:
+                    speech = getattr(getattr(self, "session", None), "current_speech", None)
+                except Exception:  # noqa: BLE001 - no live session (tests, teardown)
+                    speech = None
+                interrupt = getattr(speech, "interrupt", None)
+                if not callable(interrupt):
+                    return
+                try:
+                    interrupt(force=True)
+                except TypeError:
+                    try:
+                        interrupt()
+                    except Exception:  # noqa: BLE001 - best effort
+                        pass
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
+
+            def _m036_release() -> list[Any]:
+                """End of the reply: a held run no speech followed (S10 on)."""
+                if trimmer is None:
+                    return []
+                held = trimmer.release()
+                if held:
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="silence_run_released",
+                    )
+                return held
 
             def _generation_current() -> bool:
                 return (
@@ -19243,9 +19317,14 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if inspect.isawaitable(result):
                     result = await result
                 async for frame in result:
+                    for out in _m036_admit(frame):
+                        if not await _note_first_frame():
+                            return
+                        yield out
+                for out in _m036_release():
                     if not await _note_first_frame():
                         return
-                    yield frame
+                    yield out
                 return
 
             async def _one_text(payload: str) -> Any:
@@ -19254,7 +19333,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # differently than a per-chunk strip would.
                 yield strip_markdown_for_speech(payload)
 
-            async def _drive(stream: Any) -> Any:
+            async def _drive(stream: Any, *, first_fragment: bool = False) -> Any:
                 # Run ONE downstream super().tts_node over `stream`, handling the
                 # awaitable-vs-async-iterable return exactly like the rollback
                 # path, and yield its frames in order. No new tasks — the two
@@ -19265,10 +19344,62 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 )
                 if inspect.isawaitable(result):
                     result = await result
+                voiced = False
                 async for frame in result:
+                    for out in _m036_admit(frame):
+                        if not await _note_first_frame():
+                            return
+                        yield out
+                    if trimmer is None:
+                        continue
+                    if trimmer.run == 0.0:
+                        voiced = True
+                        if not first_fragment:
+                            m036_tts["body_voiced"] = True
+                    elif (
+                        first_fragment and voiced and trimmer.run >= padding_sec
+                        and self._screening_authorized
+                    ):
+                        # M036 S10 (lane G): the first clause was voiced and its
+                        # own synthesis now streams only silence (v4 pads a
+                        # tiny standalone synthesis; rig pause_then_resume: an
+                        # 8.6 s underrun inside "Ah, my mistake, ..."). The
+                        # clause is spoken; stop reading its padding so the
+                        # body starts now. The held silence stays held: it is
+                        # dropped only if the body's speech follows. Screening
+                        # replies only: a pre-consent gate line (disclosure,
+                        # consent) keeps the read-everything timing.
+                        m036_tts["abandoned"] = True
+                        _log.warn(
+                            "unknown_event", error_type="phone_tts_silence",
+                            error_category="first_fragment_padding_abandoned",
+                        )
+                        closer = getattr(result, "aclose", None)
+                        if callable(closer):
+                            try:
+                                await closer()
+                            except Exception:  # noqa: BLE001 - best effort
+                                pass
+                        return
+
+            async def _release_held(*, body: bool = False) -> Any:
+                # M036 S10 (lane G): the reply's end. A held silent run no
+                # speech followed plays unchanged (S10 off: nothing held).
+                if body and m036_tts["abandoned"] and not m036_tts["body_voiced"]:
+                    # The first clause's padding was abandoned and the body
+                    # then voiced nothing: its words were never spoken. The
+                    # line must not end as if delivered: it is stopped as a cut
+                    # line (what the S02 playout bound did after the stall).
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="first_fragment_body_unvoiced",
+                    )
+                    _m036_stop_current_speech()
+                    return
+                for out in _m036_release():
                     if not await _note_first_frame():
                         return
-                    yield frame
+                    yield out
 
             # FIRST-FRAGMENT-ONLY early flush. Read the source until the first
             # clause boundary (or `min_chars`) THAT ALSO CARRIES A LETTER; that
@@ -19379,6 +19510,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # it carries a letter (else nothing speakable).
                 if any(c.isalpha() for c in first):
                     async for frame in _drive(_one_text(first)):
+                        yield frame
+                    async for frame in _release_held():
                         yield frame
                 return
 
@@ -19525,7 +19658,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # 1) Synthesize the first speakable clause ALONE → fast first-audio.
                 #    `first` carries a letter and the fold never introduced a letter-
                 #    free sentence into it, so this call cannot hand Sarvam one.
-                async for frame in _drive(_one_text(first)):
+                async for frame in _drive(_one_text(first), first_fragment=True):
                     yield frame
 
                 # 2) Synthesize the ENTIRE REMAINDER as ONE call → Sarvam native
@@ -19571,6 +19704,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
 
                     async for frame in _drive(_rest()):
                         yield frame
+                async for frame in _release_held(body=bool(lead)):
+                    yield frame
             finally:
                 _abandon_pending_chunk_task()
 
