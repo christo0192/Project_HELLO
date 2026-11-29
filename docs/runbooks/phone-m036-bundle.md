@@ -55,6 +55,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_NATURAL_RECONNECT` | S16 | - | - |
 | voice | `PHONE_OPENING_SEAM` | S16 | - | - |
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
+| voice | `PHONE_SUSTAINED_SPEECH_YIELD` | S18 (lane B) | S01, S02 (inert otherwise; the false-yield recovery is an S02 `speech_yield` episode) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | both | voice `PHONE_DATED_ROLE_FACTS` == API `PHONE_SCORE_STT_AWARE` (effective) | pair | - | `s09_s05_pair` |
@@ -62,7 +63,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 Child configuration values (owner-pinned; the tool refuses any other value):
 `PHONE_BULBUL_V4_VOICE=simran_en_conversation` (model `bulbul:v4-flash`),
 `PHONE_ROLE_FACTS_PROFILE=UNKNOWN`, `PHONE_ROLE_JOINING_DATE=UNKNOWN`,
-`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely). Known role facts
+`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely), `PHONE_SPEECH_YIELD_SEC=1.2` (voiced seconds of candidate speech that stop an interruptible generated screening line) and `PHONE_SPEECH_YIELD_MAX_FALSE=2` (false yields before the call's yield turns itself off). Known role facts
 stay off on both sides (`PHONE_ROLE_FACTS_SCORER_PAIRED=False` in the voice
 worker; the API resolves no profile) until a later change wires one shared,
 owner-verified profile into both readers.
@@ -109,8 +110,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `6d7e-7b53-4aed-edb6` | `6551-89e0-9d44-c4c3` |
-| baseline / rollback (`all-off`, and an unset profile) | `ed55-ad57-a8f8-7d54` | `4feb-b362-94fe-b826` |
+| complete bundle ON (`all-on`) | `4da5-d21e-9d82-043e` | `6551-89e0-9d44-c4c3` |
+| baseline / rollback (`all-off`, and an unset profile) | `05e7-0231-a7fa-ca6b` | `4feb-b362-94fe-b826` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -233,7 +234,7 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=6d7e-7b53-4aed-edb6`,
+     Every machine must show `bundle_on`, `schema=4da5-d21e-9d82-043e`,
      `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
      show `bundle_on`, `schema=6551-89e0-9d44-c4c3`.
@@ -271,7 +272,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=ed55-ad57-a8f8-7d54` (phone worker) and
+4. Verify `bundle_off` with `schema=05e7-0231-a7fa-ca6b` (phone worker) and
    `schema=4feb-b362-94fe-b826` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.

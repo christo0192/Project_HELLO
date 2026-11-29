@@ -868,6 +868,99 @@ def report_tail_output(controller: RecoveryController, episode: Episode) -> None
     controller.count("tail_gap_over_7s" if gap > HEALTHY_TARGET_SEC else "tail_success")
 
 
+# ── M036 lane B: sustained-speech yield recovery through this single owner ──
+#
+# ``phone_speech_yield`` stops an audible generated line when the candidate
+# keeps talking over it (flag read there). The stopped line's owed question is
+# handed to THIS controller as one ``speech_yield`` episode: the exact handle's
+# drain is observed (bounded), then the ordinary quiet wait runs with the
+# yield moment as its fire time. A candidate turn that commits supersedes the
+# episode through the ordinary arm (its words take the interrupted-turn path);
+# only when no turn arrives does the coordinator speak the one fallback the
+# live authorized snapshot allows. Nothing here speaks.
+
+EXITS = EXITS | frozenset({"yield_superseded", "yield_already_recovered", "yield_no_handle"})
+
+
+class YieldEpisode(TailEpisode):
+    """A recovery episode opened by a sustained-speech yield."""
+
+
+def open_yield(controller: RecoveryController, *, generation: int, exchange: int,
+               revision: int, snapshot: dict) -> tuple[YieldEpisode | None, int | None]:
+    """Open the one yield episode, or ``(None, None)`` when disabled or another
+    episode already owns the call (it keeps ownership; no second path)."""
+    if not controller.enabled:
+        return None, None
+    if controller.active is not None:
+        controller.count("yield_owned_by_active")
+        controller._emit("yield_owned_by_active", episode=controller.active)
+        return None, None
+    controller._token += 1
+    token = controller._token
+    controller._armed = token
+    episode = YieldEpisode(
+        token, generation, exchange, revision, snapshot.get("phase"),
+        _usable_fallback(snapshot), controller._clock(),
+    )
+    episode.cause = "speech_yield"
+    controller.active = episode
+    controller.count("yield_eligible")
+    controller._emit("yield_eligible", episode=episode)
+    return episode, token
+
+
+async def prepare_yield(
+    controller: RecoveryController, episode: YieldEpisode, *, handle: Any,
+    is_current: Callable[[], bool], speech_state: dict, speech_ended: asyncio.Event,
+    live_snapshot: Callable[[], dict],
+) -> dict | None:
+    """Observe the stopped handle's drain, wait for real quiet, resolve the
+    live action. Returns the CURRENT authorized snapshot or ``None`` after a
+    named exit. Unlike a tail episode, an interrupted handle is the expected
+    state here (the yield stopped it), not a hand-off to the candidate."""
+    started = controller._clock()
+    wait = getattr(handle, "wait_for_playout", None)
+    try:
+        value = wait() if callable(wait) else None
+    except Exception:  # noqa: BLE001
+        controller._finish(episode, "drain_failed")
+        return None
+    if inspect.isawaitable(value):
+        drain = asyncio.ensure_future(value)
+        done, _ = await asyncio.wait({drain}, timeout=DRAIN_WAIT_SEC)
+        if done:
+            if drain.cancelled() or drain.exception() is not None:
+                controller._finish(episode, "drain_failed")
+                return None
+            controller._emit("drain_confirmed", episode=episode,
+                             duration=controller._clock() - started)
+        else:
+            # Not proof the handle stopped: the quiet wait keeps observing it.
+            episode.drain_task = drain
+            controller.count("drain_timeout")
+            controller._emit("drain_timeout_observing", level="warn", episode=episode,
+                             duration=controller._clock() - started)
+    if not is_current():
+        controller._finish(episode, "superseded")
+        return None
+    verdict = await controller._await_quiet(
+        episode, is_current=is_current, speech_state=speech_state,
+        speech_ended=speech_ended,
+    )
+    if verdict is None:
+        return None
+    if not is_current():
+        controller._finish(episode, "superseded")
+        return None
+    snapshot = live_snapshot()
+    if not _usable_fallback(snapshot):
+        controller.count("missing_objective")
+        controller._finish(episode, "missing_objective")
+        return None
+    return snapshot
+
+
 # ── bundle integration: bounded playout once output has started ───────────
 #: Bundle review B (major): S02 bounds "no first TTS frame" only. Once a frame
 #: exists nothing bounded a playout that then wedges (Bulbul v4's in-band

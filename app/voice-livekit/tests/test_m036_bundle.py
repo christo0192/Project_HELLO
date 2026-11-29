@@ -45,6 +45,7 @@ import observability
 import phone
 import phone_m036_bundle as bundle
 import phone_recovery
+import phone_speech_yield
 import phone_stale_cancel
 import phone_warm_facts
 
@@ -56,8 +57,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "6d7e-7b53-4aed-edb6"
-FINGERPRINT_ALL_OFF = "ed55-ad57-a8f8-7d54"
+FINGERPRINT_ALL_ON = "4da5-d21e-9d82-043e"
+FINGERPRINT_ALL_OFF = "05e7-0231-a7fa-ca6b"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -79,6 +80,7 @@ READERS = {
     "PHONE_NATURAL_RECONNECT": phone.phone_natural_reconnect_enabled,
     "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled,
     "PHONE_DELIVERED_QNA_CLOSE": closing.delivered_qna_close_enabled,
+    "PHONE_SUSTAINED_SPEECH_YIELD": phone_speech_yield.sustained_speech_yield_enabled,
 }
 
 
@@ -237,9 +239,9 @@ class TestDependencyRules(unittest.TestCase):
 
     def test_every_supported_surgical_off_state(self):
         expected_closures = {
-            "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL"},
+            "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_WATCHDOG_SPEECH_PAUSE": {"PHONE_STALE_REPLY_CANCEL", "PHONE_STREAMED_TAIL_RECOVERY",
-                                            "PHONE_DELIVERED_QNA_CLOSE"},
+                                            "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
         }
         for name in CHILDREN:
@@ -255,8 +257,9 @@ class TestDependencyRules(unittest.TestCase):
 
     def test_every_broken_rule_is_reported_by_id(self):
         broken = {
-            "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01",),
-            "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02"),
+            "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01", "s18_requires_s01"),
+            "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
+                                            "s18_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
         }
         for prerequisite, rules in broken.items():
@@ -306,7 +309,7 @@ class TestStartupDiagnostic(unittest.TestCase):
         self.assertEqual(lines[0]["level"], "error")
         self.assertEqual(lines[0]["error_category"], "unsupported_profile")
         self.assertEqual([l.get("rejection_reason") for l in lines[1:]],
-                         ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02"])
+                         ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02", "s18_requires_s02"])
         self.assertNotIn("PHONE_", json.dumps(lines))
 
     def test_a_failing_check_is_logged_and_never_stops_the_worker(self):

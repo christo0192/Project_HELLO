@@ -91,6 +91,10 @@ kill_timeout = 300
   PHONE_OPENING_SEAM = "off"
   # S15 delivered Q&A invite + bounded goodbye (rollback: "off").
   PHONE_DELIVERED_QNA_CLOSE = "off"
+  # S18 sustained-speech yield + held short input (rollback: "off").
+  PHONE_SUSTAINED_SPEECH_YIELD = "off"
+  PHONE_SPEECH_YIELD_SEC = "1.2"
+  PHONE_SPEECH_YIELD_MAX_FALSE = "2"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the
