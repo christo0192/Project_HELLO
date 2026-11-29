@@ -51,7 +51,12 @@ GOODBYE = (
 ANSWER_MARK = "do not ask a question or invite more questions"
 CLOSE_MARK = "wish them well, and say goodbye"
 REINVITE = closing_mod.PHONE_QNA_REINVITE_TEXT
-StopResponse = sys.modules["livekit.agents"].StopResponse
+
+
+def _stop_response():
+    """Read at use time: test discovery can import another module that
+    replaces the ``livekit.agents`` stub after this one was imported."""
+    return sys.modules["livekit.agents"].StopResponse
 
 
 class TestS15LogAllowlist(overlap_tests.TestNewLogCallsUseOnlyAllowlistedKeys):
@@ -284,7 +289,7 @@ class _S15Case(unittest.IsolatedAsyncioTestCase):
         try:
             await hooks["on_native_turn"](
                 text, types.SimpleNamespace(text_content=text), ctx)
-        except StopResponse:
+        except _stop_response():
             return str(ctx.items).lower(), True
         return str(ctx.items).lower(), False
 
