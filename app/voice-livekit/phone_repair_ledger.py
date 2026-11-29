@@ -11,21 +11,29 @@ speaks. It answers admit / refuse with a named reason, and it is the only
 writer of the coordinator's per-key re-ask counters while it is installed:
 
 * ``answer``    a delivered question whose answer is missing or unusable
-                (inherited answer gate, its coalesced form, the S01 heard
-                re-ask, S07 essential repair, S13 follow-up). Per key: the
-                inherited answer cap and the combined per-key ceiling, with
-                the LAST combined slot kept for delivery (review R2). Per
-                call: three, logged only (``answer_call_would_refuse``), never
-                enforced on the inherited gate in v1 (review R3); S07 / S13
-                keep their own per-call allowance (the probe ledger).
+                (inherited answer gate, its coalesced form, S07 essential
+                repair, S13 follow-up). Per key: the inherited answer cap and
+                the combined per-key ceiling, with the LAST combined slot
+                kept for delivery (review R2). Per call: three, logged only
+                (``answer_call_would_refuse``), never enforced on the
+                inherited gate in v1 (review R3); S07 / S13 keep their own
+                per-call allowance (the probe ledger). The S01 heard-cut
+                re-ask is answer-kind for the trace but keeps today's rule
+                exactly (``interrupted < 1`` and combined ``< 3``, no
+                reserved slot: finalizer M2).
 * ``delivery``  the question was never heard (inherited interrupted re-ask,
                 delivery-gate drift, S01 unheard asks, the overlap router,
                 S13's cut follow-up). Exactly today's sub-caps and today's
                 combined ceiling of three (review R1/R2): the answer budget
                 can never take the last slot from them.
 * ``requested`` the candidate asked ("sorry?", "come again", "hello?"): S06.
-                Its own pool, two per key and five per call, never debited
-                from the answer budget. One count per logical exchange.
+                Today's accounting exactly (finalizer M1/M3): a counted
+                request debits the answer counter under the answer cap and the
+                combined per-key ceiling of three, one count per logical
+                exchange, and there is NO per-call bound. The risk plan keeps
+                the combined ceiling of three and gives requests "their
+                existing separate reasons and limits"; a separate request pool
+                that could exceed that ceiling needs the owner's sign-off.
 * ``recovery`` / ``presence_bot`` re-says after a stalled, cut or yielded
                 line (S02, S14, S18, S15, S16, the S01 unsettled ask, the
                 capped overlap ask) and the silence ladder. Recorded for the
@@ -82,8 +90,6 @@ CONTINUATION_PER_KEY = 2
 DRIFT_PER_KEY = 2
 #: Review R3: logged only on the inherited answer gate (never refuses in v1).
 ANSWER_PER_CALL = 3
-REQUESTED_PER_KEY = 2
-REQUESTED_PER_CALL = 5
 
 #: Boundary key of the immutable verdict the commit consumes.
 BOUNDARY_KEY = "m036_repair_verdict"
@@ -98,8 +104,11 @@ class Family:
     name: str
     kind: str
     #: Coalescing group (same logical exchange + key + group = one spend).
-    #: Always the family itself (review R5: only the same mechanism's own
-    #: re-authoring coalesces). None: never coalesced here.
+    #: The family itself (review R5: only the same mechanism's own
+    #: re-authoring coalesces); S13's cut re-ask shares the inherited
+    #: interrupted re-ask's group because it is that branch's own sub-path.
+    #: None: never coalesced here (S06 coalesces per exchange through
+    #: ``repeat_counted_exchanges``, exactly as today).
     group: str | None
     #: Which inherited counter an admit writes (None: the ledger's own records).
     counter: str | None
@@ -119,10 +128,13 @@ _FAMILY_LIST = (
     Family("guard_unheard_interrupted", DELIVERY, "guard_unheard_interrupted", "interrupted"),
     Family("router_continuation", DELIVERY, "router_continuation", "continuation"),
     Family("router_overlap", DELIVERY, "router_overlap", "interrupted"),
-    Family("s13_interrupted", DELIVERY, "s13_interrupted", "interrupted"),
-    # candidate requests
-    Family("s06_repeat", REQUESTED, "s06_repeat", None),
-    Family("s06_late_repeat", REQUESTED, "s06_late_repeat", None),
+    # S13's cut follow-up IS the inherited interrupted re-ask's own branch
+    # (same counter, same cap): one coalescing group (finalizer N4).
+    Family("s13_interrupted", DELIVERY, "interrupted_inherited", "interrupted"),
+    # candidate requests: today's S06 debit of the answer counter; coalesced
+    # per logical exchange through ``repeat_counted_exchanges`` (as today).
+    Family("s06_repeat", REQUESTED, None, "answer"),
+    Family("s06_late_repeat", REQUESTED, None, "answer"),
     # record-only: never refused, never counted against a refusal predicate
     Family("guard_unsettled", RECOVERY, None, None),
     Family("router_overlap_capped", RECOVERY, None, None),
@@ -145,8 +157,7 @@ REASONS = frozenset({
     "admitted", "coalesced", "recorded_never_refused",
     "answer_key_spent", "answer_combined_spent", "answer_reserved_for_delivery",
     "interrupted_key_spent", "continuation_key_spent", "drift_key_spent",
-    "delivery_combined_spent", "requested_key_spent", "requested_call_spent",
-    "probe_key_spent", "probe_call_spent", "probe_essential_spent",
+    "delivery_combined_spent", "probe_key_spent", "probe_call_spent", "probe_essential_spent",
     "probe_action_conflict", "probe_already_reserved", "unchecked_write",
     "no_key", "advanced", "held",
 })
@@ -224,12 +235,6 @@ class RepairLedger:
     def answer_calls(self) -> int:
         return sum(1 for r in self.records if r.kind == ANSWER)
 
-    def requested_for(self, key: str) -> int:
-        return sum(1 for r in self.records if r.kind == REQUESTED and r.question_key == key)
-
-    def requested_calls(self) -> int:
-        return sum(1 for r in self.records if r.kind == REQUESTED)
-
     def answer_open(self, key: str | None) -> bool:
         """THE answer-repair predicate: the turn hook's answer gate and the
         commit fence's fallback read exactly this (one predicate)."""
@@ -239,11 +244,6 @@ class RepairLedger:
             self.count("answer", key) < self._answer_cap()
             and self.combined(key) < self.combined_cap - 1
         )
-
-    def requested_open(self, key: str | None) -> bool:
-        if not isinstance(key, str):
-            return False
-        return self.requested_for(key) < REQUESTED_PER_KEY and self.requested_calls() < REQUESTED_PER_CALL
 
     # ── decisions ───────────────────────────────────────────────────────
     def _next_seq(self) -> int:
@@ -260,9 +260,11 @@ class RepairLedger:
         name = family.name
         if family.kind == ANSWER:
             if name == "guard_heard":
+                # Finalizer M2: today's rule exactly, no reserved slot.
                 if self.count("interrupted", key) >= self.interrupted_cap:
                     return "interrupted_key_spent"
-            elif self.count("answer", key) >= self._answer_cap():
+                return "admitted" if self.combined(key) < self.combined_cap else "answer_combined_spent"
+            if self.count("answer", key) >= self._answer_cap():
                 return "answer_key_spent"
             if self.combined(key) >= self.combined_cap:
                 return "answer_combined_spent"
@@ -310,11 +312,10 @@ class RepairLedger:
                     else "interrupted_key_spent"
                 )
         if family.kind == REQUESTED:
-            if self.requested_for(key) >= REQUESTED_PER_KEY:
-                return "requested_key_spent"
-            if self.requested_calls() >= REQUESTED_PER_CALL:
-                return "requested_call_spent"
-            return "admitted"
+            # Today's S06 expression exactly (no reserved slot, no call bound).
+            if self.count("answer", key) >= self._answer_cap():
+                return "answer_key_spent"
+            return "admitted" if self.combined(key) < self.combined_cap else "answer_combined_spent"
         raise ValueError("unrouted family: " + name)
 
     def decide(
@@ -460,8 +461,6 @@ class RepairLedger:
         if isinstance(key, str) and family is not None:
             if family.counter is not None:
                 count = self.count(family.counter, key)
-            elif family.kind == REQUESTED:
-                count = self.requested_for(key)
         try:
             self._log(
                 "unknown_event", error_type=LOG_TYPE,

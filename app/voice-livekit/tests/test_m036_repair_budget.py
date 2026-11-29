@@ -103,8 +103,8 @@ class TestAnswerRules(unittest.TestCase):
         self.assertEqual(ledger.admit("interrupted_inherited", "k1", 4).reason, "interrupted_key_spent")
 
     def test_delivery_is_never_starved_by_answer_records(self):
-        # Three answer records on k1 (gate x2, S07 elsewhere spent the call):
-        # an unheard k1 ask keeps today's delivery allowance.
+        # Two answer records on k1 (and one on k2, so three in the call): an
+        # unheard k1 ask keeps today's delivery allowance.
         ledger, *_ = _ledger()
         ledger.admit("answer_gate", "k1", 1)
         ledger.admit("answer_gate", "k1", 2)
@@ -177,28 +177,52 @@ class TestCoalescing(unittest.TestCase):
         self.assertFalse(first.coalesced)
         self.assertTrue(second.coalesced)
         self.assertEqual(repeats, {3})
-        self.assertEqual(ledger.requested_for("k1"), 1)
+        self.assertEqual(counters["answer"], {"k1": 1}, "one debit per logical exchange, as today")
 
-
-class TestRequestedPool(unittest.TestCase):
-    def test_requests_never_debit_the_answer_budget(self):
+    def test_s13_cut_reask_coalesces_with_the_inherited_interrupted_reask(self):
+        # Finalizer N4: a same-exchange FIX3 re-entry is coalesced; the S13
+        # cut re-ask it routes to must not write the interrupted count again.
         ledger, counters, *_ = _ledger()
+        ledger.write_unchecked("s13_interrupted", "k2", 6)
+        again = ledger.decide("interrupted_inherited", "k2", 6)
+        self.assertTrue(again.admitted and again.coalesced)
+        self.assertTrue(ledger.write_unchecked("s13_interrupted", "k2", 6).coalesced)
+        self.assertEqual(counters["interrupted"], {"k2": 1})
+
+
+class TestRequestedEqualsToday(unittest.TestCase):
+    """Finalizer M1/M3: a candidate's request keeps today's S06 accounting
+    exactly (risk plan: combined per-key ceiling 3; requests keep "their
+    existing separate reasons and limits"). No per-call bound exists."""
+
+    def test_requests_debit_the_answer_budget_as_today(self):
+        ledger, counters, repeats, *_ = _ledger()
         ledger.admit("s06_repeat", "k1", 1)
         ledger.admit("s06_repeat", "k1", 2)
-        self.assertEqual(counters["answer"], {})
-        self.assertTrue(ledger.answer_open("k1"))
-        self.assertEqual(ledger.admit("s06_repeat", "k1", 3).reason, "requested_key_spent")
-
-    def test_requests_are_served_after_the_answer_budget_is_spent(self):
-        ledger, *_ = _ledger(answer={"k1": 2})
+        self.assertEqual(counters["answer"], {"k1": 2})
+        self.assertEqual(repeats, {1, 2})
         self.assertFalse(ledger.answer_open("k1"))
-        self.assertTrue(ledger.admit("s06_repeat", "k1", 1).admitted)
+        self.assertEqual(ledger.admit("s06_repeat", "k1", 3).reason, "answer_key_spent")
 
-    def test_requested_per_call_bound(self):
+    def test_no_per_call_bound_on_requests(self):
+        # The review's M1 schedule: one request on each of many questions.
         ledger, *_ = _ledger()
-        for i in range(rl.REQUESTED_PER_CALL):
-            self.assertTrue(ledger.admit("s06_repeat", "k%d" % (i // 2), i).admitted)
-        self.assertEqual(ledger.admit("s06_repeat", "k9", 99).reason, "requested_call_spent")
+        for i in range(12):
+            with self.subTest(i=i):
+                self.assertTrue(ledger.admit("s06_repeat", "k%d" % i, i).admitted)
+                self.assertTrue(ledger.decide("s06_late_repeat", "k%d" % i, 100 + i).admitted)
+        self.assertFalse(hasattr(rl, "REQUESTED_PER_CALL"))
+
+    def test_exhaustive_small_states_equal_the_inherited_expression(self):
+        cap = 2
+        for a in range(4):
+            for d in range(3):
+                for i in range(2):
+                    ledger, *_ = _ledger(cap=cap, answer={"k": a}, drift={"k": d}, interrupted={"k": i})
+                    expected = a < cap and a + d + i < 3
+                    for family in ("s06_repeat", "s06_late_repeat"):
+                        with self.subTest(family=family, a=a, d=d, i=i):
+                            self.assertEqual(ledger.decide(family, "k", 1, log=False).admitted, expected)
 
 
 class TestRecordOnly(unittest.TestCase):
@@ -254,9 +278,11 @@ class TestDeliveryRulesEqualToday(unittest.TestCase):
                             self.assertEqual(ledger.decide("answer_gate", "k", 1, log=False).admitted,
                                              a < cap and holds < 3 and holds < 2)
                             self.assertEqual(ledger.answer_open("k"), a < cap and holds < 2)
+                        # Finalizer M2: the heard-cut re-ask keeps today's rule
+                        # exactly (no reserved slot).
                         with self.subTest(family="guard_heard", a=a, d=d, i=i):
                             self.assertEqual(ledger.decide("guard_heard", "k", 1, log=False).admitted,
-                                             i < 1 and holds < 2)
+                                             i < 1 and holds < 3)
 
 
 class TestBoundaryVerdicts(unittest.TestCase):
@@ -509,26 +535,27 @@ class TestCoalescedGateVerdict(_S20Coordinator):
 
 
 class TestCommitFenceVerdicts(_S20Coordinator):
-    def _boundary(self, agent, state, text, *, verdict=None):
+    def _boundary(self, agent, state, text, *, verdict=None, evidence=False):
         boundary = {
             "question": state.question_at(0), "prompt": state.question_at(0).spoken_text,
             "candidate": text, "expected_index": 0, "ask_delivered": True,
             "source_event_id": phone.plan_source_event_id("k1"),
             "exchange_id": 5, "input_revision": 1, "revision": 1,
-            "answer_disposition": phone.PHONE_ANSWER_ANSWERED, "answer_evidence": False,
+            "answer_disposition": phone.PHONE_ANSWER_ANSWERED, "answer_evidence": evidence,
             "topic_relation": "related", "covered_following_keys": [],
         }
         if verdict is not None:
             boundary[rl.BOUNDARY_KEY] = agent._m036_repair_ledger.stamp(verdict, "k1", 5, "advanced")
         return boundary
 
-    def _commit(self, profile, text, verdict):
+    def _commit(self, profile, text, verdict, *, evidence=False):
         async def scenario(clock):
             agent, session, state, client, hooks = await self.coordinator()
             try:
                 hooks["assistant_delivery_complete"].set()
                 use = verdict if agent._m036_repair_ledger is not None else None
-                await agent._commit_after_reply(self._boundary(agent, state, text, verdict=use))
+                await agent._commit_after_reply(
+                    self._boundary(agent, state, text, verdict=use, evidence=evidence))
                 await asyncio.sleep(.2)
                 return self.snapshot(agent, client, hooks)
             finally:
@@ -555,6 +582,22 @@ class TestCommitFenceVerdicts(_S20Coordinator):
         self.assertEqual(on["keys"], ["k1"])
         self.assertEqual(on["outcomes"], ["asked_unanswered"])
 
+    def test_advanced_boundary_with_answer_evidence_keeps_the_hooks_fields(self):
+        # Finalizer N1: only an evidence-free boundary is downgraded; one the
+        # hook recorded WITH answer evidence commits with the hook's fields.
+        for text in ("Umm", NONANSWER):
+            with self.subTest(text=text):
+                on = self._commit(S20_ON, text, rl.ADVANCE, evidence=True)
+                self.assertEqual(on["keys"], ["k1"])
+                self.assertEqual(on["outcomes"], ["asked_answered"])
+                self.assertEqual(on["commit_fences"].count("non_substantive_committed_unanswered")
+                                 + on["commit_fences"].count("nonanswer_committed_unanswered"), 0)
+
+    def test_one_log_line_per_downgraded_boundary(self):
+        on = self._commit(S20_ON, "Umm", rl.ADVANCE)
+        self.assertEqual(on["commit_fences"].count("non_substantive_committed_unanswered"), 1)
+        self.assertNotIn("nonanswer_committed_unanswered", on["commit_fences"])
+
     def test_hold_verdict_is_skipped_and_no_verdict_uses_the_one_predicate(self):
         on = self._commit(S20_ON, ANSWERS[0], rl.HOLD)
         self.assertEqual(on["keys"], [])
@@ -567,32 +610,107 @@ class TestCommitFenceVerdicts(_S20Coordinator):
         self.assertEqual(on["keys"], ["k1"])
 
 
-class TestRequestedPoolCoordinator(_S20WithChildren):
+def _without_ledger(result):
+    """The trace minus S20's own log lines (the only allowed S20-on delta)."""
+    return {k: v for k, v in result.items() if k != "ledger"}
+
+
+class TestRequestedCoordinator(_S20WithChildren):
+    """Finalizer M1/M3: S06 requests behave exactly as today with S20 on."""
     CHILDREN = (S06,)
 
-    def test_a_request_never_spends_the_answer_budget(self):
+    def test_a_request_spends_the_answer_budget_as_today(self):
         before, on = self.run_s20([REPEAT, NONANSWER, NONANSWER])
-        # Today the request spends one of k1's two answer re-asks.
         self.assertEqual(before["gate"], ["nonanswer_reask", "reask_cap_reached_advancing"])
         self.assertEqual(before["keys"], ["k1"])
-        self.assertEqual(on["gate"], ["nonanswer_reask", "nonanswer_reask"])
-        self.assertEqual(on["answer_reasks"], {"k1": 2})
-        self.assertEqual(on["keys"], [])
+        self.assertEqual(_without_ledger(on), _without_ledger(before))
         self.assertIn(("requested_admitted", "admitted", "s06_repeat"), on["ledger"])
 
     def test_a_spent_request_takes_the_inherited_bounded_advance(self):
-        # The third explicit repeat request on one key (requested pool of
-        # two) takes the inherited path exactly as today: a spoken bounded
-        # advance, recorded unanswered (never silence, never an answer).
+        # The third explicit repeat request on one key takes the inherited
+        # path exactly as today: a spoken bounded advance, recorded
+        # unanswered (never silence, never an answer).
         before, on = self.run_s20([REPEAT] * 3)
-        for result in (before, on):
-            self.assertEqual(result["keys"], ["k1"])
-            self.assertEqual(result["outcomes"], ["asked_unanswered"])
-            self.assertTrue(result["trace"][2]["instructions"])
-            self.assertEqual(result["categories"], ["repeat_hold", "repeat_hold", "repeat_exhausted"])
-        self.assertEqual(before["answer_reasks"], {"k1": 2})
-        self.assertEqual(on["answer_reasks"], {})
-        self.assertIn(("requested_refused", "requested_key_spent", "s06_repeat"), on["ledger"])
+        self.assertEqual(_without_ledger(on), _without_ledger(before))
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertEqual(on["outcomes"], ["asked_unanswered"])
+        self.assertTrue(on["trace"][2]["instructions"])
+        self.assertEqual(on["categories"], ["repeat_hold", "repeat_hold", "repeat_exhausted"])
+        self.assertEqual(on["answer_reasks"], {"k1": 2})
+        self.assertIn(("requested_refused", "answer_key_spent", "s06_repeat"), on["ledger"])
+
+
+SEVEN = tuple(
+    [("k1", "Tell me about your recent role."), ("k2", "What is your notice period?"),
+     ("k3", "Which city are you based in?")]
+    + [("k%d" % i, "Question number %d about your background?" % i) for i in range(4, 8)]
+)
+
+
+class TestRequestsAcrossTheCall(_S20WithChildren):
+    """Review M1: one request on each of six questions (a bad line). Today
+    every request is served; S20 on must equal S20 off (no per-call bound)."""
+    CHILDREN = (S06,)
+
+    async def coordinator(self, **kwargs):
+        state = _default_state(questions=[
+            {"key": key, "text": text, "mandatory": True, "hint": None} for key, text in SEVEN
+        ])
+        start = functools.partial(agent_mod._run_native_phone_screening, latency_state={})
+        with patch.object(agent_mod, "_run_native_phone_screening", start):
+            result = await _make_native_coordinator(turn_mode="toolless", state=state, **kwargs)
+        agent, session, state, client, hooks = result
+        hooks["latest_assistant"][0] = SEVEN[0][1]
+        hooks["latest_assistant_anchor"][0] = 1
+        hooks["assistant_delivery_complete"].clear()
+        return result
+
+    def _six(self, request):
+        turns = []
+        for i in range(6):
+            turns += [request, "My honest answer for question %d is that I have five years of it." % (i + 1)]
+        return turns
+
+    def test_six_repeat_requests_are_all_served(self):
+        before, on = self.run_s20(self._six(REPEAT))
+        self.assertEqual(before["categories"].count("repeat_hold"), 6)
+        self.assertEqual(before["keys"], ["k1", "k2", "k3", "k4", "k5", "k6"])
+        self.assertEqual(_without_ledger(on), _without_ledger(before))
+        self.assertFalse([x for x in on["ledger"] if x[0].endswith("refused")])
+
+    def test_six_presence_checks_are_all_served(self):
+        before, on = self.run_s20(self._six("Hello?"))
+        self.assertEqual(_without_ledger(on), _without_ledger(before))
+        self.assertNotIn("nonanswer_reask", on["gate"])
+
+
+class TestHeardCutKeepsTodaysRule(_VirtualCoordinatorTest):
+    """Review M2: k2 already had its answer re-asks (or one answer and one
+    drift re-ask); the candidate then cuts the heard k2 line with unrelated
+    words. Today (S01 on): one heard re-ask under the ceiling of three. S20
+    on must give exactly the same call."""
+    schedule = ic.TestCoordinatorMatrix.schedule
+    SEEDS = (
+        {"_answer_reask_counts": {"k2": 2}},
+        {"_answer_reask_counts": {"k2": 1}, "_ask_drift_reask_counts": {"k2": 1}},
+    )
+    seed: dict = {}
+
+    async def coordinator(self, **kwargs):
+        result = await ic.TestCoordinatorMatrix.coordinator(self, **kwargs)
+        for attr, values in self.seed.items():
+            getattr(result[0], attr).update(values)
+        return result
+
+    def test_heard_cut_reask_equal_with_and_without_s20(self):
+        scenario = lambda clock: self.schedule(clock, cut="question", answer=s07.UNRELATED)  # noqa: E731
+        for seed in self.SEEDS:
+            with self.subTest(seed=seed):
+                self.seed = seed
+                before = self.run_virtual(scenario, ic.ON)
+                self.assertEqual(before["interrupt_reasks"], {"k2": 1}, "today: one heard re-ask")
+                after = self.run_virtual(scenario, {**ic.ON, FLAG: "on"})
+                self.assertEqual(after, before)
 
 
 class TestS07Equivalence(s07._S07Coordinator):
@@ -644,6 +762,30 @@ class TestSingleWriterPin(unittest.TestCase):
 
     WATCHED = {"answer_reask_counts", "ask_drift_reask_counts", "interrupted_reask_counts",
                "continuation_counts", "reask_counter"}
+    VERDICTS = ("request", "overlap", "s07", "s13", "guard", "merged", "fix3", "drift", "gate")
+    GUARD = __import__("re").compile(
+        r"\b(?:repair_ledger|(?:%s)_verdict) is not None\b" % "|".join(VERDICTS)
+    )
+
+    def test_guard_names_are_exactly_the_ledger_verdicts(self):
+        # Every `<name>_verdict` local in the coordinator is assigned from a
+        # ledger call or None, so `is not None` implies the ledger is ON.
+        source, fn, _ = self._coordinator()
+        assigned = {}
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id.endswith("_verdict"):
+                assigned.setdefault(node.targets[0].id, []).append(ast.get_source_segment(source, node.value) or "")
+        for name in self.VERDICTS:
+            values = assigned.get(name + "_verdict")
+            with self.subTest(verdict=name):
+                self.assertTrue(values, "no assignment of %s_verdict" % name)
+                for value in values:
+                    self.assertTrue(
+                        value.strip() == "None" or "repair_ledger" in value
+                        or value.startswith("_m036_guard_repair_verdict("), value)
+        self.assertFalse(self.GUARD.search("foo_verdict is not None"))
+        self.assertTrue(self.GUARD.search("repair_ledger is not None"))
 
     def _coordinator(self):
         source = (VOICE / "agent.py").read_text(encoding="utf-8")
@@ -682,7 +824,9 @@ class TestSingleWriterPin(unittest.TestCase):
             while parent is not None:
                 if isinstance(parent, ast.If) and any(child is n or self._contains(n, child) for n in parent.orelse):
                     test = ast.get_source_segment(source, parent.test) or ""
-                    if "repair_ledger is not None" in test or "_verdict is not None" in test:
+                    # Finalizer N6: only the ledger itself or a NAMED ledger
+                    # verdict (set only when the ledger is installed) guards.
+                    if self.GUARD.search(test):
                         guarded = True
                         break
                 child, parent = parent, parents.get(parent)

@@ -10286,9 +10286,9 @@ async def _run_native_phone_screening(
         exchange_id = exchange_state["id"]
         request_verdict = None
         if repair_ledger is not None:
-            # M036 S20: a candidate's request has its OWN pool (never the
-            # answer budget); one count per logical exchange, as before.
-            seen = repair_ledger.requested_for(owed.key)
+            # M036 S20: today's S06 accounting, decided and written by the
+            # ledger (answer counter, combined ceiling, one per exchange).
+            seen = repair_ledger.count("answer", owed.key)
             if debit:
                 request_verdict = repair_ledger.decide("s06_repeat", owed.key, exchange_id)
                 counted = request_verdict.coalesced
@@ -10456,8 +10456,8 @@ async def _run_native_phone_screening(
             return None
         debit = phone.candidate_turn_route(text) not in {"connectivity_check", "candidate_question"}
         if repair_ledger is not None:
-            # M036 S20: the requested pool (the write follows in apply).
-            seen = repair_ledger.requested_for(owed.key)
+            # M036 S20: today's S06 rule (the write follows in apply).
+            seen = repair_ledger.count("answer", owed.key)
             late_open = (
                 repair_ledger.decide("s06_late_repeat", owed.key).admitted if debit else True
             )
@@ -15080,12 +15080,23 @@ async def _run_native_phone_screening(
                 error_category="commit_halted_persistence",
             )
 
-    def _m036_record_unanswered(boundary: dict[str, Any]) -> None:
+    def _m036_record_unanswered(boundary: dict[str, Any]) -> bool:
         """M036 S20: a boundary the hook advanced past without an answer is
         recorded as unanswered (asked_unanswered / skipped / not delivered by
-        its own delivery bit), never as an answer to its key."""
+        its own delivery bit), never as an answer to its key. A boundary the
+        hook recorded WITH answer evidence keeps the hook's fields (the hook
+        owns that judgement). True when the boundary was downgraded (False
+        when it already read unanswered: today's at-cap commit, unchanged)."""
+        if boundary.get("answer_evidence") is True:
+            return False
+        if (
+            boundary.get("answer_disposition") == phone.PHONE_ANSWER_NONANSWER
+            and boundary.get("answer_evidence") is False
+        ):
+            return False
         boundary["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
         boundary["answer_evidence"] = False
+        return True
 
     async def commit_after_reply(
         exchange: dict[str, Any] | None = None,
@@ -15335,6 +15346,7 @@ async def _run_native_phone_screening(
                 error_category="repair_hold_commit_skipped",
             )
             return
+        repair_recorded_unanswered = False
         if (
             phone.phone_patience_gate_enabled()
             and not guarded_advance
@@ -15344,11 +15356,12 @@ async def _run_native_phone_screening(
             if repair_action == phone_repair_ledger.ADVANCE:
                 # The hook already authored the next question: the commit
                 # lands, recorded honestly as unanswered (never as an answer).
-                _m036_record_unanswered(boundary)
-                _log.info(
-                    "unknown_event", error_type="phone_toolless_commit",
-                    error_category="non_substantive_committed_unanswered",
-                )
+                if _m036_record_unanswered(boundary):
+                    repair_recorded_unanswered = True
+                    _log.info(
+                        "unknown_event", error_type="phone_toolless_commit",
+                        error_category="non_substantive_committed_unanswered",
+                    )
             else:
                 _log.info(
                     "unknown_event", error_type="phone_toolless_commit",
@@ -15396,11 +15409,11 @@ async def _run_native_phone_screening(
                     repair_action is None
                     and not repair_ledger.answer_open(commit_question.key)
                 ):
-                    _m036_record_unanswered(boundary)
-                    _log.info(
-                        "unknown_event", error_type="phone_toolless_commit",
-                        error_category="nonanswer_committed_unanswered",
-                    )
+                    if not repair_recorded_unanswered and _m036_record_unanswered(boundary):
+                        _log.info(
+                            "unknown_event", error_type="phone_toolless_commit",
+                            error_category="nonanswer_committed_unanswered",
+                        )
                 else:
                     _log.info(
                         "unknown_event", error_type="phone_toolless_commit",
