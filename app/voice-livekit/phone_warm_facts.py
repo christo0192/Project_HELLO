@@ -1259,9 +1259,19 @@ def phone_warm_ack_number_moved_from_answer(clause: Any, last_answer: Any, asked
     if not isinstance(last_answer, str) or not last_answer.strip():
         return False
     pairs, money_bare = phone_warm_ack_number_facts([last_answer])
+    # Only the question itself counts, never the acknowledgement before it
+    # ("That's a clear path, ten years at Dell... what's your current CTC?").
+    question = " ".join(
+        part for part in re.split(r"(?<=[.!?…])\s+", asked if isinstance(asked, str) else "")
+        if "?" in part
+    )
+    if _MONEY_CONTEXT_RE.search(question):
+        # A bare number answering a pay question is money ("8.5" to "what's
+        # your expected annual CTC?").
+        money_bare = money_bare | _number_claims(last_answer)[1]
     for claim in _number_claims(clause)[0]:
         pattern = _ASKED_UNIT_RE.get(claim[0])
-        if pattern is not None and isinstance(asked, str) and pattern.search(asked) \
+        if pattern is not None and pattern.search(question) and claim[2] not in money_bare \
                 and not any(spoken == claim[2] for _, _, spoken in pairs):
             continue
         if _number_moved(claim, pairs, money_bare, any_unit=True):

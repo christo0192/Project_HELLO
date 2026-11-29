@@ -1074,6 +1074,23 @@ class TestFixCAckGuard(unittest.TestCase):
             candidate_texts=earlier + ["8.5 CTC"], last_answer="8.5 CTC",
             asked="And what's your current annual CTC?")
         self.assertEqual(_stream(g, reply, 3), wf.PHONE_WARM_NEUTRAL_ACK + " What's your expected CTC?")
+        # Smoke 4 (same call): the bare "8.5" answered the expected-CTC
+        # question; a bare number answering a pay question is money.
+        reply = "Eight and a half years at Miles is a solid run. So what's your notice period?"
+        g = wf.PhoneWarmAckGuard(
+            wf.phone_warm_ack_support(earlier, "8.5 Yeah, very nice."), objective="What's your notice period?",
+            candidate_texts=earlier + ["8.5 Yeah, very nice."], last_answer="8.5 Yeah, very nice.",
+            asked="What's your expected annual CTC for this role?")
+        self.assertEqual(_stream(g, reply, 3), wf.PHONE_WARM_NEUTRAL_ACK + " So what's your notice period?")
+        # Smoke 3 (same call): "years" in the acknowledgement BEFORE the
+        # question ("ten years at Dell...") is not the unit the question asked.
+        reply = "Eight and a half years at Miles, that's a good long run. What's your expected CTC?"
+        g = wf.PhoneWarmAckGuard(
+            wf.phone_warm_ack_support(earlier, "8.5 CTC"), objective="What's your expected CTC?",
+            candidate_texts=earlier + ["8.5 CTC"], last_answer="8.5 CTC",
+            asked="That's a clear path, ten years at Dell, then EdTech. Could you tell me "
+                  "what your current yearly CTC is?")
+        self.assertEqual(_stream(g, reply, 3), wf.PHONE_WARM_NEUTRAL_ACK + " What's your expected CTC?")
         g = wf.PhoneWarmAckGuard(
             wf.phone_warm_ack_support(["8.5"]), objective="What's your current CTC?",
             candidate_texts=["8.5"], last_answer="8.5", asked="How many years were you at Miles?")
