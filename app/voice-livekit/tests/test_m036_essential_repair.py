@@ -1056,18 +1056,36 @@ class TestCorrectionHoldFinalReview(_S07Coordinator):
                     self.assertEqual(self._comparable(on),
                                      self._comparable(self._prelane(scenario, profile)))
 
-    def test_a_bare_marker_split_final_runs_as_before(self):
-        turns = [self.FIRST, "Sorry, correction:", self.ANSWER]
-        scenario = lambda clock: self.run_turns(  # noqa: E731
-            clock, turns, fragment=(1, "five years, not six."))
+    def test_a_bare_marker_split_final_is_judged_as_one_final(self):
+        """Fix integration 2 (F1). Lane D pinned this split ("Sorry,
+        correction:" | pre-audio "five years, not six.") to the pre-lane path:
+        the merged words were committed as the notice answer and the real
+        notice answer reached no boundary, so the notice question was skipped
+        only because STT split one sentence. Under the owner's rule that pin
+        was wrong. The merged text is now judged exactly as one final with the
+        same words: the correction is thanked, the notice period asked, and the
+        boundaries equal the unsplit ones. A bare marker ALONE still never
+        holds (`test_answers_refusals_and_bare_markers_never_take_this_branch`).
+        """
+        split = lambda clock: self.run_turns(  # noqa: E731
+            clock, [self.FIRST, "Sorry, correction:", self.ANSWER],
+            fragment=(1, "five years, not six."))
+        whole = lambda clock: self.run_turns(  # noqa: E731
+            clock, [self.FIRST, "Sorry, correction: five years, not six.", self.ANSWER])
         for label, profile in (("S01+S07", self.S01_ON), ("S07", ON)):
             with self.subTest(profile=label):
-                on = self.run_virtual(scenario, profile)
-                self.assertNotIn("essential_hold", on["s07"])
+                on = self.run_virtual(split, profile)
+                one = self.run_virtual(whole, profile)
+                self.assertIn("essential_hold", on["s07"])
+                self.assertIn("essential_hold", one["s07"])
                 self.assertFalse(any("didn't quite catch" in (t["fallback"] or "")
                                      for t in on["trace"]))
-                self.assertEqual(self._comparable(on),
-                                 self._comparable(self._prelane(scenario, profile)))
+                self.assertIn(self.CORRECTION_LINE, [t["fallback"] for t in on["trace"]])
+                self.assertEqual(on["keys"], ["k1", "k2"])
+                self.assertEqual(on["keys"], one["keys"])
+                self.assertEqual(on["outcomes"], one["outcomes"])
+                self.assertEqual(on["boundaries"], one["boundaries"])
+                self.assertEqual(on["boundaries"][1][3][-1], ("candidate", self.ANSWER))
 
     def test_a_held_correction_keeps_its_line_through_a_pre_audio_fragment(self):
         # (A bare-short fragment such as "not six." takes the inherited
@@ -1196,6 +1214,337 @@ class TestSplitFinalCommitLandsFirst(_S07Coordinator):
                     self._comparable(self.run_virtual(scenario, self.MASTER_OFF_ALL)),
                     self._comparable(self.run_virtual(scenario, OFF)),
                 )
+
+
+class TestFixIntegration2SplitAndCredit(_S07Coordinator):
+    """Fix integration 2 review findings F1-F5 and F7 (coordinator level).
+
+    F1: a split correction is judged as one final. F2: a slow commit never
+    makes a turn read the stale question, and never adds more than the short
+    split wait. F3: an aside after "give me a moment" and an answer to the
+    OTHER essential question are never credited to the asked key. F4: the
+    fallback re-armed after a coalesce asks the question owed next. F5: an
+    unrelated in-flight task never holds a turn. F7: the realistic delivery
+    (the reply that was really in flight plays) and per-key answer text.
+    """
+
+    QUESTIONS = (("k1", OFFICE_Q), ("k2", NOTICE_Q), ("k3", CURRENT_Q))
+    FIRST = PREVIOUS_ROLE_ANSWER
+    NOTICE_ANSWER = "My notice period is thirty days."
+    CTC_ANSWER = "My current fixed CTC is ten lakhs per annum."
+    S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
+    ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on"}
+    MASTER_OFF_ALL = {**ALL_ON, "PHONE_M036_BUNDLE": "off"}
+    CORRECTION_LINE = (phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
+                       + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)
+    ASIDE_LINE = phone.PHONE_ESSENTIAL_ASIDE_LEAD + " " + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK
+    OTHER_TOPIC_CTC_LINE = phone.PHONE_ESSENTIAL_OTHER_TOPIC_LEAD + " " + CURRENT_Q
+
+    async def drive(self, clock, turns, *, fragment=None, slow=0.0, judge=False,
+                    real=False, unrelated_task=False):
+        """`run_turns` plus a slow commit RPC, the coverage judge, per-turn
+        hook durations and (``real``) delivery of the reply that was really in
+        flight when the fragment was coalesced."""
+        agent, session, state, client, hooks = await self.coordinator(
+            coverage_judge_enabled=judge)
+        original = client.commit_boundary
+
+        async def slow_commit(*args, **kwargs):
+            await asyncio.sleep(slow)
+            return await original(*args, **kwargs)
+
+        if slow:
+            client.commit_boundary = slow_commit
+        dummy = None
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace, durations = [], []
+            for index, text in enumerate(turns):
+                if unrelated_task and index == 1 and dummy is None:
+                    dummy = asyncio.ensure_future(asyncio.sleep(60))
+                    agent._commit_tasks.add(dummy)
+                started = asyncio.get_running_loop().time()
+                context = await self.turn(hooks, text)
+                durations.append(asyncio.get_running_loop().time() - started)
+                authored = agent._endpointing_reply_snapshot.get("fallback")
+                if fragment is not None and index == fragment[0]:
+                    hooks["reply_started"].set()
+                    hooks["speech_first_audio"].clear()
+                    hooks["assistant_delivery_complete"].clear()
+                    hooks["reply_handle"][0] = _FakeSpeech()
+                    context = await self.turn(hooks, fragment[1])
+                await asyncio.sleep(.05)
+                snapshot = agent._endpointing_reply_snapshot
+                trace.append({
+                    "fallback": snapshot.get("fallback"),
+                    "objective": agent._generation_objective,
+                    "instructions": "\n".join(str(i.get("content")) for i in context.items),
+                })
+                held = snapshot.get("fallback") or ""
+                spoken = (
+                    authored if real and fragment is not None and index == fragment[0]
+                    and phone.PHONE_ESSENTIAL_CORRECTION_LEAD not in held
+                    and phone.PHONE_ESSENTIAL_ASIDE_LEAD not in held
+                    and phone.PHONE_ESSENTIAL_OTHER_TOPIC_LEAD not in held
+                    else held
+                )
+                self.deliver(hooks, spoken or "")
+            await asyncio.sleep(4 * slow + 1.5)
+            result = self.snapshot(agent, client, hooks)
+            result.update(
+                trace=trace, durations=durations,
+                outcomes=[row["disposition"] for row in client.boundaries],
+                s07=_categories(hooks),
+                s01=[
+                    call.kwargs.get("error_category")
+                    for call in hooks["log"].info.call_args_list + hooks["log"].warn.call_args_list
+                    if call.kwargs.get("error_type") == "phone_interrupted_recovery"
+                ],
+            )
+            return result
+        finally:
+            if dummy is not None:
+                dummy.cancel()
+                agent._commit_tasks.discard(dummy)
+            await self.close(hooks)
+
+    @staticmethod
+    def _texts(result):
+        return {
+            row[0]: [text for speaker, text in row[3] if speaker == "candidate"]
+            for row in result["boundaries"]
+        }
+
+    def _assert_plan_complete(self, result, *, notice=NOTICE_ANSWER, ctc=CTC_ANSWER):
+        self.assertEqual(result["keys"], ["k1", "k2", "k3"], result["outcomes"])
+        self.assertEqual([(row[0], row[1]) for row in result["boundaries"]],
+                         [("k1", 0), ("k2", 1), ("k3", 2)])
+        texts = self._texts(result)
+        self.assertEqual(texts["k1"][-1], self.FIRST)
+        self.assertEqual(texts["k2"][-1], notice, "the notice answer is the notice key's")
+        self.assertEqual(texts["k3"][-1], ctc, "the CTC answer is the CTC key's")
+        self.assertNotIn(ctc, " ".join(texts["k2"]))
+        self.assertNotIn(notice, " ".join(texts["k3"]))
+        objectives = [t["objective"] for t in result["trace"]]
+        self.assertEqual(objectives.count(CURRENT_Q), 1, "CTC asked exactly once")
+
+    # ── F1 ────────────────────────────────────────────────────────────────
+    def test_f1_a_split_correction_equals_one_final(self):
+        split = lambda clock, real: self.drive(  # noqa: E731
+            clock, [self.FIRST, "Sorry, correction:", self.NOTICE_ANSWER, self.CTC_ANSWER],
+            fragment=(1, "five years, not six."), real=real)
+        whole = lambda clock: self.drive(  # noqa: E731
+            clock, [self.FIRST, "Sorry, correction: five years, not six.",
+                    self.NOTICE_ANSWER, self.CTC_ANSWER])
+        for label, profile in (("S01+S06+S07", self.S01_ON), ("S06+S07", ON),
+                               ("all children", self.ALL_ON)):
+            one = self.run_virtual(whole, profile)
+            for real in (False, True):
+                with self.subTest(profile=label, real=real):
+                    on = self.run_virtual(lambda clock: split(clock, real), profile)
+                    self._assert_plan_complete(on)
+                    self.assertIn(self.CORRECTION_LINE, [t["fallback"] for t in on["trace"]])
+                    self.assertIn("essential_hold", on["s07"])
+                    self.assertEqual(on["boundaries"], one["boundaries"])
+                    self.assertEqual(on["outcomes"], one["outcomes"])
+                    self.assertEqual(on["outcomes"], ["asked_answered"] * 3)
+
+    def test_f1_flag_off_keeps_the_baseline(self):
+        scenario = lambda clock: self.drive(  # noqa: E731
+            clock, [self.FIRST, "Sorry, correction:", self.NOTICE_ANSWER, self.CTC_ANSWER],
+            fragment=(1, "five years, not six."))
+        off = self.run_virtual(scenario, OFF)
+        self.assertEqual(off["s07"], [])
+        for profile in (self.MASTER_OFF_ALL, MASTER_OFF):
+            self.assertEqual(self._comparable(self.run_virtual(scenario, profile)),
+                             self._comparable(off))
+
+    # ── F2 / F7 ───────────────────────────────────────────────────────────
+    def test_f2_a_slow_commit_never_reads_the_stale_question(self):
+        turns = [self.FIRST, "My notice period is", self.CTC_ANSWER]
+        for slow in (0.5, 2.9, 3.5):
+            for judge in (True, False):
+                for real in (True, False):
+                    for label, profile in (("S01+S06+S07", self.S01_ON),
+                                           ("all children", self.ALL_ON)):
+                        with self.subTest(slow=slow, judge=judge, real=real, profile=label):
+                            on = self.run_virtual(lambda clock: self.drive(
+                                clock, turns, fragment=(1, "thirty days."), slow=slow,
+                                judge=judge, real=real), profile)
+                            self._assert_plan_complete(
+                                on, notice="My notice period is thirty days.")
+                            objectives = [t["objective"] for t in on["trace"]]
+                            self.assertEqual(objectives.count(NOTICE_Q), 1, "notice asked once")
+                            if judge:
+                                # Production default (judge on): the split wait
+                                # is the only wait, bounded.
+                                bound = agent_mod.PHONE_SPLIT_COMMIT_WAIT_SEC + 0.1
+                                self.assertTrue(all(d <= bound for d in on["durations"]),
+                                                on["durations"])
+                            if judge and slow > agent_mod.PHONE_SPLIT_COMMIT_WAIT_SEC:
+                                self.assertIn("split_commit_pinned", on["s01"])
+
+    def test_f2_flag_off_keeps_the_baseline(self):
+        turns = [self.FIRST, "My notice period is", self.CTC_ANSWER]
+        for judge in (True, False):
+            scenario = lambda clock, judge=judge: self.drive(  # noqa: E731
+                clock, turns, fragment=(1, "thirty days."), slow=3.5, judge=judge)
+            with self.subTest(judge=judge):
+                self.assertEqual(
+                    self._comparable(self.run_virtual(scenario, self.MASTER_OFF_ALL)),
+                    self._comparable(self.run_virtual(scenario, OFF)))
+
+    # ── F3 ────────────────────────────────────────────────────────────────
+    def test_f3_an_aside_after_give_me_a_moment_is_not_the_notice_answer(self):
+        schedules = {
+            "split": dict(turns=[self.FIRST, "Sorry, give me a moment, I",
+                                 self.NOTICE_ANSWER, self.CTC_ANSWER],
+                          fragment=(1, "was thinking about my role.")),
+            "two finals": dict(turns=[self.FIRST, "Sorry, give me a moment, I",
+                                      "was thinking about my role.",
+                                      self.NOTICE_ANSWER, self.CTC_ANSWER]),
+        }
+        for name, schedule in schedules.items():
+            for label, profile in (("S06+S07", ON), ("S01+S06+S07", self.S01_ON),
+                                   ("all children", self.ALL_ON)):
+                with self.subTest(schedule=name, profile=label):
+                    on = self.run_virtual(
+                        lambda clock, s=schedule: self.drive(clock, **s), profile)
+                    self._assert_plan_complete(on)
+                    fallbacks = [t["fallback"] for t in on["trace"]]
+                    if name == "split":
+                        # The aside continues the held line before its audio.
+                        self.assertIn(self.ASIDE_LINE, fallbacks)
+                        self.assertIn("essential_aside", on["s07"])
+                    else:
+                        # A separate final after "Take your time." played: the
+                        # inherited delivery gate already re-asks the notice
+                        # question (the latest line never asked it).
+                        self.assertEqual(fallbacks[1], "Take your time.")
+                        self.assertEqual(on["trace"][2]["objective"], NOTICE_Q)
+
+    def test_f3_the_notice_answer_given_to_the_pay_question_is_not_the_pay_answer(self):
+        turns = [self.FIRST, self.NOTICE_ANSWER, self.NOTICE_ANSWER, self.CTC_ANSWER]
+        for label, profile in (("S06+S07", ON), ("all children", self.ALL_ON)):
+            with self.subTest(profile=label):
+                on = self.run_virtual(lambda clock: self.drive(clock, turns), profile)
+                self.assertEqual(on["keys"], ["k1", "k2", "k3"])
+                texts = self._texts(on)
+                self.assertEqual(texts["k2"][-1], self.NOTICE_ANSWER)
+                self.assertEqual(texts["k3"][-1], self.CTC_ANSWER)
+                self.assertIn(self.OTHER_TOPIC_CTC_LINE, [t["fallback"] for t in on["trace"]])
+                self.assertIn("essential_other_topic", on["s07"])
+
+    def test_f3_a_pay_answer_given_to_the_notice_question_is_not_the_notice_answer(self):
+        turns = [self.FIRST, self.CTC_ANSWER, self.NOTICE_ANSWER, self.CTC_ANSWER]
+        line = (phone.PHONE_ESSENTIAL_OTHER_TOPIC_LEAD + " "
+                + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)
+        for label, profile in (("S06+S07", ON), ("all children", self.ALL_ON)):
+            with self.subTest(profile=label):
+                on = self.run_virtual(lambda clock: self.drive(clock, turns), profile)
+                self.assertEqual(on["keys"], ["k1", "k2", "k3"])
+                texts = self._texts(on)
+                self.assertEqual(texts["k2"][-1], self.NOTICE_ANSWER)
+                self.assertEqual(texts["k3"][-1], self.CTC_ANSWER)
+                self.assertIn(line, [t["fallback"] for t in on["trace"]])
+
+    def test_f3_flag_off_keeps_the_baseline(self):
+        for turns, fragment in (
+            ([self.FIRST, "Sorry, give me a moment, I", self.NOTICE_ANSWER, self.CTC_ANSWER],
+             (1, "was thinking about my role.")),
+            ([self.FIRST, self.NOTICE_ANSWER, self.NOTICE_ANSWER, self.CTC_ANSWER], None),
+            ([self.FIRST, self.CTC_ANSWER, self.NOTICE_ANSWER, self.CTC_ANSWER], None),
+        ):
+            scenario = lambda clock, t=turns, f=fragment: self.drive(  # noqa: E731
+                clock, t, fragment=f)
+            with self.subTest(turns=turns[1]):
+                off = self.run_virtual(scenario, OFF)
+                for profile in (self.MASTER_OFF_ALL, MASTER_OFF, PREREQ_OFF):
+                    self.assertEqual(self._comparable(self.run_virtual(scenario, profile)),
+                                     self._comparable(off))
+
+    # ── F4 ────────────────────────────────────────────────────────────────
+    def test_f4_the_fallback_after_a_coalesce_asks_the_next_question(self):
+        # The re-armed fallback is what plays when the watchdog / S02 fires.
+        turns = [self.FIRST, "My notice period is", self.CTC_ANSWER]
+        for label, profile in (("S01+S06+S07", self.S01_ON), ("all children", self.ALL_ON)):
+            with self.subTest(profile=label):
+                on = self.run_virtual(lambda clock: self.drive(
+                    clock, turns, fragment=(1, "thirty days.")), profile)
+                after_fragment = on["trace"][1]
+                self.assertEqual(after_fragment["objective"], CURRENT_Q)
+                self.assertIn(CURRENT_Q, after_fragment["fallback"])
+                self._assert_plan_complete(on, notice="My notice period is thirty days.")
+
+    # ── F5 ────────────────────────────────────────────────────────────────
+    def test_f5_an_unrelated_in_flight_task_never_holds_the_turn(self):
+        turns = [self.FIRST, "My notice period is", self.CTC_ANSWER]
+        for label, profile in (("S01+S06+S07", self.S01_ON), ("all children", self.ALL_ON)):
+            with self.subTest(profile=label):
+                on = self.run_virtual(lambda clock: self.drive(
+                    clock, turns, fragment=(1, "thirty days."), slow=0.3, judge=True,
+                    real=True, unrelated_task=True), profile)
+                self._assert_plan_complete(on, notice="My notice period is thirty days.")
+                self.assertTrue(all(d <= 0.4 for d in on["durations"]), on["durations"])
+
+
+class TestFixIntegration2Predicates(unittest.TestCase):
+    """F3's two narrow predicates: what they hold, and what they never hold."""
+
+    def test_other_topic_holds_only_the_other_essential_answer(self):
+        for objective, reply in (
+            (CURRENT_Q, "My notice period is thirty days."),
+            (CURRENT_Q, "Notice period is 60 days."),
+            (CURRENT_Q, "My notice is two months."),
+            (NOTICE_Q, "My current CTC is ten lakhs per annum."),
+            (NOTICE_Q, "I'm expecting 12 LPA."),
+        ):
+            with self.subTest(reply=reply):
+                self.assertIsNotNone(phone.phone_essential_other_topic_kind(objective, reply))
+        for objective, reply in (
+            (CURRENT_Q, "Ten lakhs per annum."),
+            (CURRENT_Q, "Thirty days notice, and my CTC is ten lakhs."),
+            (CURRENT_Q, "I can join immediately."),
+            (CURRENT_Q, "What is the notice period you need?"),
+            (CURRENT_Q, "I'd prefer not to share my notice period."),
+            (NOTICE_Q, "Thirty days."),
+            (NOTICE_Q, "Thirty days, my CTC is ten lakhs."),
+            (NOTICE_Q, "I can join in one month, current package is ten lakhs."),
+            (NOTICE_Q, "Is the salary negotiable?"),
+            (OFFICE_Q, "My notice period is thirty days."),
+        ):
+            with self.subTest(control=reply):
+                self.assertIsNone(phone.phone_essential_other_topic_kind(objective, reply))
+
+    def test_aside_holds_only_a_thinking_aloud_aside_after_a_hold(self):
+        hold = "Sorry, give me a moment, I"
+        self.assertEqual(phone.phone_turn_substance(hold), phone.PHONE_SUBSTANCE_THINKING)
+        for reply in ("was thinking about my role.", "was thinking about it.",
+                      "I was thinking about the team."):
+            with self.subTest(reply=reply):
+                self.assertEqual(phone.phone_essential_aside_kind(NOTICE_Q, hold, reply), "notice")
+        for reply in ("think it's thirty days.", "can join immediately.",
+                      "was thinking, it's negotiable.", "I'm serving notice right now.",
+                      "I am not working currently.", "I don't know.", "what was the question?",
+                      "think 30.", "can you repeat that?", "I'm a fresher."):
+            with self.subTest(control=reply):
+                self.assertIsNone(phone.phone_essential_aside_kind(NOTICE_Q, hold, reply))
+        # The previous final must itself have been held as thinking.
+        self.assertIsNone(phone.phone_essential_aside_kind(
+            NOTICE_Q, "I worked in operations.", "was thinking about my role."))
+        self.assertIsNone(phone.phone_essential_aside_kind(
+            OFFICE_Q, hold, "was thinking about my role."))
+
+    def test_new_copy_is_not_legal_wording_and_has_no_numbers(self):
+        for text in (phone.PHONE_ESSENTIAL_OTHER_TOPIC_LEAD, phone.PHONE_ESSENTIAL_ASIDE_LEAD):
+            self.assertNotRegex(text.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
+            self.assertNotRegex(text, r"\d")
+        self.assertEqual(
+            phone.phone_essential_repair_line("notice", NOTICE_Q, style="aside"),
+            phone.PHONE_ESSENTIAL_ASIDE_LEAD + " " + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)
+        self.assertEqual(
+            phone.phone_essential_repair_line("compensation", CURRENT_Q, style="other_topic"),
+            phone.PHONE_ESSENTIAL_OTHER_TOPIC_LEAD + " " + CURRENT_Q)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -682,7 +682,7 @@ class TestTtsNodeFirstFragmentPath(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("silence_run_trimmed", log)
 
     async def padded_line(self, lead_silence=0.0, env=None, *, screening=True,
-                          padding_frames=30000, body_voiced=True):
+                          padding_frames=30000, body_voiced=True, parts=None):
         """The first clause's synthesis voices 0.4 s, then streams silence for
         as long as it is read (v4 padding); the body voices 3 s."""
         state = {"consumed": 0, "closed": False, "stopped": 0}
@@ -720,7 +720,7 @@ class TestTtsNodeFirstFragmentPath(unittest.IsolatedAsyncioTestCase):
         agent.session = types.SimpleNamespace(current_speech=speech)
 
         async def src():
-            for part in ["Ah, my mistake, ", "go on, I'm listening."]:
+            for part in parts or ["Ah, my mistake, ", "go on, I'm listening."]:
                 yield part
 
         log = []
@@ -760,6 +760,18 @@ class TestTtsNodeFirstFragmentPath(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["consumed"], 250)
         self.assertNotIn("first_fragment_padding_abandoned", log)
         self.assertEqual(_seconds(out), 4.4)
+
+    async def test_a_legal_line_keeps_reading_its_padding(self):
+        # Fix integration 2 (F6): after consent a Legal / protected line (the
+        # opt-out closing) keeps every frame of its first clause, so no word
+        # after a long silent run inside it can ever be cut.
+        head, _, tail = phone.PHONE_OPT_OUT_TEXT.partition(" ")
+        out, _, state, log = await self.padded_line(
+            padding_frames=250, parts=[head + " ", tail])
+        self.assertEqual(state["consumed"], 250)
+        self.assertNotIn("first_fragment_padding_abandoned", log)
+        self.assertTrue(phone.phone_m036_protected_line(head))
+        self.assertFalse(phone.phone_m036_protected_line("Ah, my mistake,"))
 
     async def test_an_abandoned_clause_whose_body_never_voices_is_stopped_as_cut(self):
         # Review finding 3 again: the words never came. The line must not end

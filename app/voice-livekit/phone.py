@@ -17457,17 +17457,165 @@ def phone_essential_repair_kind(
     return kind
 
 
-def phone_essential_repair_line(kind: str, spoken_question: Any, *, correction: bool = False) -> str:
+#: Fix integration 2 (F3): the lead when the reply answered the OTHER essential
+#: question (the bot heard it; "didn't catch that" would be false), and the
+#: lead after a thinking-aloud aside that followed the candidate's own request
+#: for a moment. Ordinary copy, not Legal, no numbers.
+PHONE_ESSENTIAL_OTHER_TOPIC_LEAD = "Thanks, I've noted that."
+PHONE_ESSENTIAL_ASIDE_LEAD = "No problem."
+#: Words that can only be about pay (never about notice or joining time): a
+#: reply carrying one is never read as a notice-only answer.
+_ESSENTIAL_PAY_ONLY_WORDS = frozenset("""
+ctc salary salaries lakh lakhs lac lacs lpa package pay paid paying payment thousand thousands k
+rupees rs inr crore crores cr compensation stipend income earning earnings inhand hike increment
+percent percentage band ctc's salary's
+""".split())
+#: Thinking-aloud words an aside after a hold request may carry ("I was
+#: thinking about my role"); every other possible answer word still abstains.
+_ESSENTIAL_ASIDE_ALLOWED = frozenset(("think", "thinking", "thought"))
+
+
+def phone_essential_other_topic_kind(objective_text: Any, candidate_text: Any) -> str | None:
+    """F3: the essential kind when the reply answers the OTHER essential ask.
+
+    Simulator split2 (fix integration 2): asked the CTC, the candidate said
+    "My notice period is thirty days."; the broad answer gate credited it as
+    the CTC answer and no CTC was ever collected. Every condition must hold,
+    else ``None`` (the inherited path runs):
+
+    * asked the pay question: the reply names the notice topic with a
+      duration or joining word (the same high-confidence evidence the notice
+      objective uses), has no labelled pay slot and no pay-only word;
+    * asked the notice question: the reply carries a labelled pay slot or a
+      pay-only word and no notice or joining word at all (so "thirty days,
+      and my CTC is ten lakhs" is never held);
+
+    and it is no question, clarification, decline or repeat / presence
+    control. Pure; never reads the environment. Ambiguity abstains.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str):
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or "?" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (dims["candidate_question"] or dims["directed_question"]
+            or dims["clarification"] or dims["decline"] or dims["answer_evidence"]):
+        return None
+    tokens = _essential_correction_tokens(clean)
+    pay_word = any(tok in _ESSENTIAL_PAY_ONLY_WORDS for tok in tokens)
+    if kind == "compensation":
+        if dims["slots"] or pay_word or "notice" not in tokens:
+            return None
+        if not phone_answer_covers_objective("What is your notice period?", clean):
+            return None
+        return kind
+    if not (phone_compensation_slots(clean) or pay_word):
+        return None
+    if "notice" in tokens or any(tok in _ESSENTIAL_TOPIC_WORDS["notice"] for tok in tokens):
+        return None
+    return kind
+
+
+def phone_essential_aside_kind(
+    objective_text: Any, hold_text: Any, candidate_text: Any,
+) -> str | None:
+    """F3: the essential kind for a thinking-aloud aside after a hold request.
+
+    Simulator split2 (fix integration 2): asked the notice period, the
+    candidate said "Sorry, give me a moment, I" (the bot: "Take your time."),
+    then "was thinking about my role."; the aside was credited as the notice
+    answer. ``hold_text`` is the candidate's immediately previous final for
+    the same question, which the patience gate held as thinking. The aside
+    must carry nothing that could be an answer: no digit, no possible answer
+    word (`_ESSENTIAL_ABSTAIN_WORDS`, thinking-aloud words aside), no question,
+    clarification, decline, answer evidence or slot. Pure; ambiguity abstains.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str) or not isinstance(hold_text, str):
+        return None
+    if phone_turn_substance(hold_text) != PHONE_SUBSTANCE_THINKING:
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or "?" in clean or "%" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isdigit() for ch in clean) or any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None
+    tokens = _essential_correction_tokens(clean)
+    if not tokens:
+        return None
+    for tok in tokens:
+        if tok in _ESSENTIAL_ASIDE_ALLOWED:
+            continue
+        if tok in _ESSENTIAL_ABSTAIN_WORDS or (
+                tok.endswith("'s") and tok[:-2] in _ESSENTIAL_ABSTAIN_WORDS):
+            return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (dims["candidate_question"] or dims["directed_question"]
+            or dims["clarification"] or dims["decline"]
+            or dims["answer_evidence"] or dims["slots"]):
+        return None
+    return kind
+
+
+#: Fix integration 2 (F6): module constants whose wording is Legal (the same
+#: name pattern the Legal-wording check reads) plus the fixed closings.
+_M036_PROTECTED_NAME_RE = re.compile(
+    r"DISCLOS|CONSENT|RECORD|OPT_?OUT|APPEAL|JURISDICTION|PRIVACY|LEGAL|WITHDRAW", re.I,
+)
+_M036_PROTECTED_LINES: list[tuple[str, ...]] = []
+
+
+def phone_m036_protected_line(first_fragment: Any) -> bool:
+    """F6: True when a reply's first clause opens Legal or protected copy.
+
+    S10's first-fragment padding cut stops reading a v4 clause's trailing
+    silence; a Legal line keeps every frame instead. Matched as a prefix of
+    the normalised wording of every Legal-named string constant of this
+    module and the fixed candidate-end / assessment closings. Pure.
+    """
+    text = " ".join(str(first_fragment or "").split()).casefold()
+    if not text:
+        return False
+    if not _M036_PROTECTED_LINES:
+        names = [
+            name for name, value in globals().items()
+            if isinstance(value, str) and name.isupper() and _M036_PROTECTED_NAME_RE.search(name)
+            and len(value.split()) >= 3
+        ] + ["PHONE_CANDIDATE_END_TEXT", "PHONE_ASSESSMENT_CLOSING_TEXT"]
+        _M036_PROTECTED_LINES.append(tuple(
+            " ".join(str(globals().get(name) or "").split()).casefold() for name in names
+            if globals().get(name)
+        ))
+    return any(line.startswith(text) for line in _M036_PROTECTED_LINES[0])
+
+
+def phone_essential_repair_line(
+    kind: str, spoken_question: Any, *, correction: bool = False, style: str | None = None,
+) -> str:
     """The warm repair line: the lead plus ONLY the authorized essential ask.
 
     A notice-period objective gets the targeted notice ask when it still
     covers the objective; anything else repeats the owed question verbatim, so
     the line can never ask a detail the plan did not authorize. ``correction``
     (lane D): the reply corrected an earlier answer, so the lead thanks for
-    the correction instead of claiming the bot did not catch it.
+    the correction instead of claiming the bot did not catch it. ``style``
+    (F3): ``"other_topic"`` / ``"aside"`` pick their own lead; the bot heard
+    the reply, and no notice period was given yet, so the ask is plain.
     """
     lead = PHONE_ESSENTIAL_CORRECTION_LEAD if correction else PHONE_ESSENTIAL_REPAIR_LEAD
     ask = PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK if correction else PHONE_ESSENTIAL_NOTICE_ASK
+    if style == "other_topic":
+        lead, ask = PHONE_ESSENTIAL_OTHER_TOPIC_LEAD, PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK
+    elif style == "aside":
+        lead, ask = PHONE_ESSENTIAL_ASIDE_LEAD, PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK
     question = " ".join(str(spoken_question or "").split())
     if kind == "notice" and _ESSENTIAL_NOTICE_PERIOD_RE.search(question):
         targeted = lead + " " + ask
@@ -19333,7 +19481,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # differently than a per-chunk strip would.
                 yield strip_markdown_for_speech(payload)
 
-            async def _drive(stream: Any, *, first_fragment: bool = False) -> Any:
+            async def _drive(
+                stream: Any, *, first_fragment: bool = False, protected: bool = False,
+            ) -> Any:
                 # Run ONE downstream super().tts_node over `stream`, handling the
                 # awaitable-vs-async-iterable return exactly like the rollback
                 # path, and yield its frames in order. No new tasks — the two
@@ -19358,7 +19508,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             m036_tts["body_voiced"] = True
                     elif (
                         first_fragment and voiced and trimmer.run >= padding_sec
-                        and self._screening_authorized
+                        and self._screening_authorized and not protected
                     ):
                         # M036 S10 (lane G): the first clause was voiced and its
                         # own synthesis now streams only silence (v4 pads a
@@ -19658,7 +19808,12 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # 1) Synthesize the first speakable clause ALONE → fast first-audio.
                 #    `first` carries a letter and the fold never introduced a letter-
                 #    free sentence into it, so this call cannot hand Sarvam one.
-                async for frame in _drive(_one_text(first), first_fragment=True):
+                async for frame in _drive(
+                    _one_text(first), first_fragment=True,
+                    # Fix integration 2 (F6): Legal / protected copy keeps
+                    # every frame of its first clause.
+                    protected=trimmer is not None and phone_m036_protected_line(first),
+                ):
                     yield frame
 
                 # 2) Synthesize the ENTIRE REMAINDER as ONE call → Sarvam native

@@ -774,11 +774,16 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
         # on a fully heard, uninterrupted ask). Not suppressions either; their
         # own suites own them (test_m036_essential_repair delivery-proof cases,
         # test_m036_general_followups interrupted-probe cases).
+        # Fix integration 2 (F3): S07's thinking-hold record carries the same
+        # delivery proof for the ask the hold answered (a record, never a
+        # suppression: the patience reply is unchanged).
         probe_delivery = {
             id(node)
             for call in ast.walk(tree)
             if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-            and call.func.id in {"_essential_repair_turn", "_general_followup_turn"}
+            and call.func.id in {
+                "_essential_repair_turn", "_general_followup_turn", "_s07_record_thinking_hold",
+            }
             for kw in call.keywords if kw.arg == "delivered"
             for node in ast.walk(kw.value)
         }
@@ -826,7 +831,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             f"a latch read sits outside a recognised condition:\n{code}",
         )
         self.assertEqual(s06_late_proofs, 1, "M036 S06's late-repeat claim reads the latch once")
-        self.assertEqual(probe_proofs, 2, "M036 S07's and S13's delivery proofs read the latch once each")
+        self.assertEqual(
+            probe_proofs, 3,
+            "M036 S07's and S13's delivery proofs and S07's thinking-hold record read the latch once each",
+        )
         # Bundle review B (nit): the S01 guard's own reads are pinned too, so a
         # NEW suppression written as `interrupted_credit_guard and ... and not
         # prior_interrupted` cannot hide among the "gated" reads.
