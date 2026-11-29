@@ -730,9 +730,144 @@ def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
         # still works when something comes up at home." and it is never said again after it.
         words += [w for w in dict.fromkeys(re.findall(r"[a-z]+", text.lower()))
                   if len(w) == 4 and w not in _MARKER_STOPWORDS_4 and w not in words]
+    # Astra review 1b: a sentence that carries a deadline or an amount ("in six months", "five
+    # hundred to seven hundred dollars") is said only when each of those figures is heard, in
+    # words or digits: "My contract renewal is in two years." never proves "... in six months.".
+    # A count ("two kids", "three weeks") is not required; a different one is still a
+    # contradiction (``r1_roleplay._staged_consistent``).
+    figures = ''.join(rf'(?=[\s\S]*(?:{alt}))' for alt in staged_figure_patterns(text))
     if len(words) < 2:
-        return ((r'\b(?:' + '|'.join(words) + r')\b',),) if words else ()
-    return (tuple(rf'(?=[\s\S]*\b{a}\b)[\s\S]*\b{b}\b' for a, b in combinations(words, 2)),)
+        return ((figures + r'\b(?:' + '|'.join(words) + r')\b',),) if words else ()
+    return (tuple(rf'{figures}(?=[\s\S]*\b{a}\b)[\s\S]*\b{b}\b'
+                  for a, b in combinations(words, 2)),)
+
+
+# Astra review 1b: figures in words or digits. "one" is left out (it is a pronoun far more often
+# than a figure: "a big one-time decision", "that one").
+_FIGURE_UNITS = {'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8,
+                 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14,
+                 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19,
+                 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60, 'seventy': 70,
+                 'eighty': 80, 'ninety': 90}
+_FIGURE_SCALES = {'hundred': 100, 'thousand': 1000}
+
+
+def _figure_word_run():
+    import re
+    word = '|'.join(sorted((*_FIGURE_UNITS, *_FIGURE_SCALES), key=len, reverse=True))
+    return re.compile(rf"\b(?:{word})(?:[\s-]+(?:{word}))*\b", re.I)
+
+
+def _figure_value(run: str) -> int:
+    import re
+    total = current = 0
+    for w in re.split(r'[\s-]+', run.lower()):
+        if w in _FIGURE_UNITS:
+            current += _FIGURE_UNITS[w]
+        elif w == 'hundred':
+            current = max(current, 1) * 100
+        elif w == 'thousand':
+            total += max(current, 1) * 1000
+            current = 0
+    return total + current
+
+
+def _figure_runs(text: str, *, substantive: bool = False) -> list[tuple[str, int]]:
+    """Each figure of ``text`` in the order said: ``(as written, value)``. Digits ("$1,200",
+    "6") and word runs ("five hundred", "seven thousand", "six") alike. ``substantive``: only an
+    amount (a hundred or more, or dollars) or a span of months (a deadline)."""
+    import re
+    out = []
+    lowered = str(text or '').lower()
+    for m in re.finditer(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", lowered):
+        digits = m.group(0).replace(',', '')
+        if '.' not in digits:
+            out.append((m.start(), m.end(), m.group(0), int(digits)))
+    for m in _figure_word_run().finditer(lowered):
+        out.append((m.start(), m.end(), m.group(0), _figure_value(m.group(0))))
+    span = re.compile(r"\s*(?:(?:-|to|or)\s*(?:\w+\s*)?)?(?:months?|dollars?)\b")
+    return [(written, value) for _, end, written, value in sorted(out)
+            if not substantive or value >= 100 or span.match(lowered, end)]
+
+
+def staged_figures(text: str) -> frozenset[int]:
+    """Astra review 1a/1b: the figures ``text`` names, as numbers."""
+    return frozenset(value for _, value in _figure_runs(text))
+
+
+def staged_figure_patterns(text: str) -> tuple[str, ...]:
+    """Astra review 1b: one regex alternation per deadline or amount figure of ``text``, matching
+    it in words ("six", "five hundred") or digits ("6", "$500", "1,200")."""
+    import re
+    seen: dict[int, list[str]] = {}
+    for written, value in _figure_runs(text, substantive=True):
+        alts = seen.setdefault(value, [])
+        if written[0].isdigit():
+            continue
+        words = r'[\s-]+'.join(re.escape(w) for w in re.split(r'[\s-]+', written))
+        if rf'\b{words}\b' not in alts:
+            alts.append(rf'\b{words}\b')
+    out = []
+    for value, alts in seen.items():
+        digits = str(value)
+        if value >= 1000:
+            digits = f'{digits[:-3]},?{digits[-3:]}'
+        alts.append(rf'(?<![\d,.]){digits}(?!\d|,\d)')
+        out.append('|'.join(alts))
+    return tuple(out)
+
+
+# Astra review, move markers: a clause that denies the worry or the test ("My schedule isn't
+# packed at all", "so I'm not worried", "Seven thousand dollars is actually not an option, no
+# doubt about it", "Supervision never takes over my study slots", "I don't need to discuss any
+# next step") proves no move. Read on her generated staged words only, clause by clause, never
+# inside a question ("Isn't that a problem for someone like me?" still asks).
+_DENIAL = (
+    r"\b(?:not|never|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t be|wouldn'?t be|is not|are not)\s+"
+    r"(?:really\s+|that\s+|too\s+|very\s+|at all\s+|actually\s+|even\s+|much (?:of )?)?"
+    r"(?:a |an |any )?(?:worr\w*|issues?|problems?|concern\w*|options?|packed|busy|full|tight"
+    r"|crowded|hectic|swamped|stretched|unpredictable|unsure|hesitant|stuck|behind|real|true"
+    r"|genuine|valid|difficult|hard)\b",
+    r"\bno (?:real |big |major )?(?:worr(?:y|ies)|problems?|issues?|concerns?|doubts?)\b",
+    r"\bnothing to (?:worry|compare|fix|lose|discuss)\b",
+    r"\bnot something (?:i|we) (?:worry|think|stress)\b",
+    r"\b(?:don'?t|do not|doesn'?t|won'?t|never)\s+(?:need to |have to )?(?:worry|stress)\b",
+    r"\b(?:never|don'?t|do not|doesn'?t|does not|won'?t|didn'?t)\s+(?:ever\s+|really\s+)?"
+    r"(?:miss\w*|skip\w*|lose|lost|fall\w* behind|get\w* stuck|takes? over|took over"
+    r"|interrupt\w*|break\w* up)\b",
+    r"\b(?:don'?t|do not|doesn'?t|does not|won'?t)\s+(?:need|have)\s+to\s+(?:discuss|talk|plan"
+    r"|decide|run|show|explain|go through|check)\b",
+    r"\bno need (?:to|for)\b",
+    r"\b(?:i'?m|i am) not unsure\b",
+    r"\b(?:i'?m|i am) (?:definitely|totally|completely|fully|absolutely) ready\b",
+    r"\b(?:i'?ve|i have)? ?never (?:tried|done|taken|studied|used|watched)\b",
+)
+_CLAUSE_SPLIT = r"[,;:]|\s[-—]\s|\b(?:but|so|though|although|because)\b"
+
+
+def staged_denials_removed(text: str) -> str:
+    """``text`` without the clauses that deny a worry or a test (see ``_DENIAL``); a question
+    is kept whole."""
+    import re
+    from r1_text import fold, split_sentences
+    denial = re.compile('|'.join(_DENIAL), re.I)
+    out = []
+    for sentence in split_sentences(text):
+        if sentence.rstrip().endswith('?') or not denial.search(fold(sentence)):
+            out.append(sentence)
+            continue
+        clauses = [c for c in re.split(_CLAUSE_SPLIT, sentence, flags=re.I)
+                   if c and c.strip() and not denial.search(fold(c))]
+        if clauses:
+            out.append(' '.join(c.strip() for c in clauses))
+    return ' '.join(out)
+
+
+def staged_move_proven(markers: tuple[tuple[str, ...], ...], text: str) -> bool:
+    """Astra review: ``markers`` prove a staged move in her generated words once the clauses
+    that deny the worry or the test are left out."""
+    from r1_scheduler import markers_match
+    return markers_match(markers, staged_denials_removed(text))
 
 
 def staged_sentence_markers(text: str) -> tuple[tuple[str, ...], ...]:

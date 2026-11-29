@@ -386,5 +386,95 @@ class ReviewFixes(unittest.TestCase):
             self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
 
 
+GENERIC_PITCH = 'Our programme has lots of great features.'
+
+
+def cut_strongest_hint(persona, fact):
+    """A staged call (every line voiced by its authored text) until her strongest ``fact`` hint,
+    cut by the candidate right after its identifying sentence. Returns the engine, the heard
+    text and the next plan."""
+    from tests.test_r1_staged_voice import engine, hear
+    e = engine(persona)
+    r = 10
+    for _ in range(120):
+        plan = e.plan_turn(GENERIC_PITCH, r)
+        if plan.line_id == f'ST-HINT-{fact}-3':
+            spec = e.staged_facts.facts[fact]
+            heard = 'Right. ' + spec.hint_identifiers[2] + '.'
+            e.compose_speech(plan, 'Right.')
+            e.record_spoken(plan, heard, r_sec=e.last_r + 2, interrupted=True, by_candidate=True)
+            return e, heard, e.plan_turn('Hmm, okay.', r + 20)
+        hear(e, plan, r=r)
+        r += 30
+    raise AssertionError(f'no strongest {fact} hint')
+
+
+class AstraCutHint(unittest.TestCase):
+    """Finding 5: after a strongest hint cut after its identifying sentence, the next reminder,
+    the guard exemption and the branches keyed on the fact rely only on what was heard; the hint
+    strength recorded for HR stays 3 as designed."""
+
+    def test_the_reminder_quotes_only_what_was_heard(self):
+        e, heard, nxt = cut_strongest_hint('p2_recent_grad', 'time')
+        rec = e.staged_facts.records['time']
+        self.assertEqual(rec['max_hint_strength'], 3)  # HR's record, as designed
+        self.assertIsNotNone(rec['first_reveal_turn'])
+        self.assertIsNotNone(nxt.reminder)
+        identifying = e.staged_facts.facts['time'].hint_identifiers[2]
+        self.assertIn(identifying, nxt.reminder)
+        self.assertNotIn('I need to see how study would fit into the same week.', nxt.reminder)
+        self.assertNotIn(e.staged_facts.facts['time'].full_text, nxt.reminder)
+
+    def test_the_guard_exempts_only_the_heard_part(self):
+        from r1_guard import guard_text
+        e, heard, nxt = cut_strongest_hint('p2_recent_grad', 'time')
+        self.assertNotIn('time', nxt.guard_ctx.staged_known_facts)
+        unheard = 'I need to see how study would fit into the same week.'
+        self.assertEqual(guard_text(unheard, nxt.guard_ctx).text, '')
+        # Her heard words, said again in other words, stay hers to say.
+        again = 'My contract reporting work and interview preparation both take up my evenings.'
+        self.assertEqual(guard_text(again, nxt.guard_ctx).text, again)
+
+    def test_a_later_full_answer_makes_the_whole_fact_hers(self):
+        from tests.test_r1_staged_voice import hear
+        e, heard, nxt = cut_strongest_hint('p2_recent_grad', 'time')
+        hear(e, nxt)
+        r = e.last_r + 30
+        full = e.staged_facts.facts['time'].full_text
+        for _ in range(6):
+            plan = e.plan_turn('How do your evenings and the rest of your week work right now?', r)
+            hear(e, plan, r=r)
+            r += 30
+            if 'time' in e.staged_facts._told:
+                break
+        self.assertIn('time', e.staged_facts._told)
+        later = e.plan_turn(GENERIC_PITCH, r)
+        self.assertIsNotNone(later.reminder)
+        self.assertIn(full, later.reminder)
+        self.assertIn('time', later.guard_ctx.staged_known_facts)
+
+    def test_a_fact_told_in_her_own_words_is_reminded_as_she_said_it(self):
+        from tests.test_r1_staged_voice import WORK, engine, hear
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('How do your evenings and the rest of your week work at the moment?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-time')
+        own = ('Well, with my two kids I only get evenings and weekends to study. I need a plan '
+               'that still works when something comes up at home.')
+        hear(e, plan, own, 40)
+        later = e.plan_turn(GENERIC_PITCH, 70)
+        self.assertIsNotNone(later.reminder)
+        self.assertIn('with my two kids I only get evenings and weekends to study', later.reminder)
+        self.assertNotIn(e.staged_facts.facts['time'].full_text, later.reminder)
+
+    def test_the_pricing_branch_keys_on_the_heard_part(self):
+        for persona, branch in (('p2_recent_grad', 'emi'),
+                                ('p3_data_analyst', 'upfront_reassurance')):
+            with self.subTest(persona=persona):
+                e, heard, nxt = cut_strongest_hint(persona, 'funding')
+                self.assertEqual(e.staged_facts.records['funding']['max_hint_strength'], 3)
+                self.assertEqual(e.staged_facts.select_pricing_branch(nxt.turn), branch)
+
+
 if __name__ == '__main__':
     unittest.main()
