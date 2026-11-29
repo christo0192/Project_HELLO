@@ -29,6 +29,8 @@ from tools.m036_simulator_api import StrictPhoneApi
 PROVIDER_HOSTS = {"api.sarvam.ai", "api.deepseek.com", "api.openai.com",
                   "generativelanguage.googleapis.com"}
 ACTIVE_TRACE = ContextVar("s17_trace", default=None)
+#: Bot playout frames buffered before capture_frame waits (back-pressure only).
+OUTPUT_QUEUE_FRAMES = 400
 
 
 def read_environment(path):
@@ -364,7 +366,14 @@ def sdk_io(timeline, recorder, notify_start, notify_end):
         def __init__(self):
             super().__init__(label="test-only-telephone-playout",
                              capabilities=io.AudioOutputCapabilities(pause=False), sample_rate=RATE)
-            self.queue = asyncio.Queue(maxsize=400)
+            # Unbounded, with the back-pressure in capture_frame: flush()'s
+            # end-of-segment marker must never be refused. A bounded queue made
+            # flush() raise QueueFull whenever a long line had filled it; the
+            # marker was lost, playback_finished never fired and the line
+            # "played" silent until the S02 bound cut it (rig 2026-11-29,
+            # bbca7083 and 97002006: 17-20 s of rig-made dead air each).
+            self.queue = asyncio.Queue()
+            self.capacity = OUTPUT_QUEUE_FRAMES
             self.generation = 0
             self.played = 0.
             self.active = False
@@ -380,6 +389,8 @@ def sdk_io(timeline, recorder, notify_start, notify_end):
             await super().capture_frame(frame)
             # Every synthesized bot frame, played or later cut (TTS usage).
             self.captured_seconds += frame.samples_per_channel / frame.sample_rate
+            while self.queue.qsize() >= self.capacity:
+                await asyncio.sleep(FRAME_SECONDS / 2)
             await self.queue.put((self.generation, bytes(frame.data)))
 
         def flush(self):
