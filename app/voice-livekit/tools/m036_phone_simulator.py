@@ -752,6 +752,8 @@ def _failure_codes(r: dict) -> set:
                       ("not_persisted_turn_ids", "unpersisted"), ("unconsumed_turn_ids", "unconsumed")):
         if audit.get(key):
             codes.add(code)
+    # Responsive caller only: its strict new codes (absent in recorded mode).
+    codes.update((r.get("responsive_audit") or {}).get("failure_codes") or ())
     return codes
 
 
@@ -782,7 +784,7 @@ def baseline_comparison(runs: list[dict]) -> dict:
 def build_report(results: list[dict], manifest: dict, *, mode: str = "deterministic",
                  negative_control: bool = False, adversarial: list[dict] | None = None,
                  journal_summary: dict | None = None, subset: bool = False, evaluation: dict | None = None,
-                 isolation_arms: list[str] | None = None) -> dict:
+                 isolation_arms: list[str] | None = None, caller_fidelity_min: float = 0.95) -> dict:
     comparisons = compare_arms(results)
     adversarial = adversarial or []
     audits = [r for r in results if r.get("audit")]
@@ -861,7 +863,100 @@ def build_report(results: list[dict], manifest: dict, *, mode: str = "determinis
         report["status"] = "PASS"
     if capped:
         report["status_reason"] = "provider cap refused requests in some runs; those runs ran on fallbacks"
+    if any(r.get("caller") for r in results):
+        # Responsive caller only: the default report keys are unchanged.
+        report["caller"] = caller_report(results, mode=mode, fidelity_min=caller_fidelity_min)
+        if report["caller"]["invalid_runs"] or report["caller"]["fidelity"]["status"] == "FAIL":
+            report["release_gate"]["status"] = "FAIL"
+            report["release_gate"]["caller"] = "invalid responsive runs or OFF fidelity below the minimum"
+        if report["status"] == "PASS" and report["caller"]["low_or_invalid_on_share"] > 0.20:
+            report["status"] = "INSUFFICIENT"
+            report["status_reason"] = "more than 20% of ON runs are low or invalid caller confidence"
     return report
+
+
+def caller_report(results: list[dict], *, mode: str, fidelity_min: float = 0.95) -> dict:
+    """Recorded versus generated lines, fidelity and confidence per arm."""
+    out: dict = {"by_arm": {}, "per_call": [], "invalid_runs": [], "scenario_units": "scripted controls (v1)"}
+    for r in results:
+        caller, audit = r.get("caller") or {}, r.get("responsive_audit") or {}
+        if not caller:
+            continue
+        arm = r.get("variant")
+        row = out["by_arm"].setdefault(arm, {"runs": 0, "recorded_lines": 0, "generated_lines": 0,
+                                             "generated_by_kind": {}, "not_needed_by_reason": {},
+                                             "non_gate_source_turns": 0, "recorded_played_non_gate": 0,
+                                             "recorded_in_place_non_gate": 0, "late_recorded": 0,
+                                             "prefixed_recorded": 0, "in_place_runs": 0,
+                                             "confidence": {}, "failure_codes": {}, "symptoms": {},
+                                             "unheard_question_answered": 0, "judge_calls": 0,
+                                             "guard_rejections": {}, "caller_requests": 0, "cache_hits": 0})
+        row["runs"] += 1
+        states, fid = audit.get("line_states") or {}, audit.get("fidelity_inputs") or {}
+        row["recorded_lines"] += states.get("recorded", 0)
+        row["generated_lines"] += states.get("generated", 0)
+        for name, value in (states.get("generated_by_kind") or {}).items():
+            row["generated_by_kind"][name] = row["generated_by_kind"].get(name, 0) + value
+        for name, value in (audit.get("not_needed_by_reason") or {}).items():
+            row["not_needed_by_reason"][name] = row["not_needed_by_reason"].get(name, 0) + value
+        row["non_gate_source_turns"] += fid.get("non_gate_source_turns", 0)
+        row["recorded_played_non_gate"] += fid.get("recorded_played_non_gate", 0)
+        if "recorded_in_place_non_gate" in fid:
+            row["in_place_runs"] += 1
+            for name in ("recorded_in_place_non_gate", "late_recorded", "prefixed_recorded"):
+                row[name] += fid.get(name, 0)
+        tier = audit.get("confidence") or "unknown"
+        row["confidence"][tier] = row["confidence"].get(tier, 0) + 1
+        for code in audit.get("failure_codes") or ():
+            row["failure_codes"][code] = row["failure_codes"].get(code, 0) + 1
+        for name, value in (caller.get("symptoms") or {}).items():
+            row["symptoms"][name] = row["symptoms"].get(name, 0) + value
+        row["unheard_question_answered"] += audit.get("unheard_question_answered", 0)
+        counters = caller.get("counters") or {}
+        row["judge_calls"] += counters.get("judge_calls", 0)
+        for name, value in (counters.get("guard_rejections") or {}).items():
+            row["guard_rejections"][name] = row["guard_rejections"].get(name, 0) + value
+        row["caller_requests"] += caller.get("requests", 0)
+        row["cache_hits"] += caller.get("cache_hits", 0)
+        if tier == "invalid":
+            out["invalid_runs"].append({"run_id": r.get("run_id"), "source_id": r.get("source_id"), "arm": arm,
+                                        "causes": audit.get("invalid_causes")})
+        out["per_call"].append({"source_id": r.get("source_id"), "arm": arm, "seed": r.get("seed"),
+                                "recorded_lines": states.get("recorded", 0),
+                                "generated_lines": states.get("generated", 0),
+                                "not_needed": states.get("not_needed", 0), "F_source": fid.get("F_source"),
+                                "generated_share": audit.get("generated_share"), "confidence": tier,
+                                "codes": audit.get("failure_codes")})
+    for row in out["by_arm"].values():
+        spoken = row["recorded_lines"] + row["generated_lines"]
+        row["F_source"] = (round(row["recorded_played_non_gate"] / row["non_gate_source_turns"], 4)
+                           if row["non_gate_source_turns"] else None)
+        row["F_total"] = round(row["recorded_lines"] / spoken, 4) if spoken else None
+        # Review M-5: verbatim, unprefixed and at its own question; late and
+        # prefixed recorded lines are reported beside it, never as faithful.
+        row["F_in_place"] = (round(row["recorded_in_place_non_gate"] / row["non_gate_source_turns"], 4)
+                             if row["non_gate_source_turns"] and row["in_place_runs"] else None)
+    off = out["by_arm"].get("off") or {}
+    status = "INSUFFICIENT"
+    if off.get("F_source") is not None and mode == "deterministic":
+        status = "PASS" if off["F_source"] >= fidelity_min else "FAIL"
+    elif off.get("F_source") is not None:
+        status = "MEASURED"
+    in_place = off.get("F_in_place")
+    out["fidelity"] = {"status": status, "minimum": fidelity_min, "off_F_source": off.get("F_source"),
+                       "off_F_total": off.get("F_total"), "off_F_in_place": in_place,
+                       "off_late_recorded": off.get("late_recorded"), "off_prefixed_recorded": off.get("prefixed_recorded"),
+                       "in_place_status": (None if in_place is None else "PASS" if in_place >= fidelity_min
+                                           else "BELOW"),
+                       "in_place_rule": ("absolute F_in_place is reported; the binding in-place gate is paired "
+                                         "against a recorded-mode run of the same calls and seed "
+                                         "(m036_caller_cards fidelity --recorded-out): within 1 point, and no "
+                                         "failure code the recorded run lacks"),
+                       "rule": "deterministic OFF: recorded lines played / non-gate source turns >= minimum"}
+    on_runs = [p for p in out["per_call"] if p["arm"] != "off"]
+    out["low_or_invalid_on_share"] = (round(sum(p["confidence"] in {"low", "invalid"} for p in on_runs)
+                                            / len(on_runs), 4) if on_runs else 0.0)
+    return out
 
 
 # ── output safety ────────────────────────────────────────────────────────
@@ -900,7 +995,8 @@ def _tree_commit() -> str | None:
         return None
 
 
-def open_baseline(path: str, *, manifest: dict, speed: float, effective_settings: dict | None = None) -> dict:
+def open_baseline(path: str, *, manifest: dict, speed: float, effective_settings: dict | None = None,
+                  caller: dict | None = None) -> dict:
     """An earlier provider output directory whose OFF units may be reused.
 
     It must hold the SAME corpus (manifest digest), the same playout speed,
@@ -916,6 +1012,10 @@ def open_baseline(path: str, *, manifest: dict, speed: float, effective_settings
     projection = json.loads((base / "projection.json").read_text(encoding="utf-8"))
     if projection.get("mode") != "provider" or float(projection.get("speed") or 0) != float(speed):
         raise CorpusError("baseline mode or playout speed differs")
+    if (projection.get("caller") or {}).get("config") != ((caller or {}).get("config") if caller else None):
+        # Absent means the recorded caller: a responsive run never pairs with
+        # recorded OFF units, nor with another caller configuration.
+        raise CorpusError("baseline caller configuration differs")
     if effective_settings is not None and projection.get("effective_settings") != effective_settings:
         raise CorpusError("baseline effective settings differ")
     caps = json.loads((base / "caps.json").read_text(encoding="utf-8"))
@@ -952,6 +1052,9 @@ def baseline_units(baseline: dict, units: list[dict]) -> dict[str, Path]:
 
 def run_id_for(unit: dict) -> str:
     identity = ":".join(str(unit.get(k)) for k in ("kind", "source_id", "scenario", "arm", "seed", "mode"))
+    if "caller" in unit:
+        # Responsive caller only: the default identity is unchanged.
+        identity += ":caller=" + _digest(unit["caller"]["config"])
     return hashlib.sha256(identity.encode()).hexdigest()[:20]
 
 
@@ -1065,6 +1168,18 @@ async def run_unit(unit: dict, calls_by_id: dict, *, journal=None) -> dict:
         if unit["kind"] == "scenario":
             result = await scenarios.run_scenario(unit["scenario"], variant=unit["arm"], seed=unit["seed"],
                                                   upstream=upstream, journal=journal, speed=unit["speed"])
+        elif "caller" in unit:
+            call = calls_by_id[unit["source_id"]]
+            card, backend_factory = load_caller(unit, call)
+            result = await session.run_call(call, variant=unit["arm"], seed=unit["seed"],
+                                            upstream=upstream, journal=journal, speed=unit["speed"],
+                                            candidate_model_factory=None,
+                                            max_wall_sec=unit.get("max_wall_sec", 1800.0),
+                                            caller="responsive", caller_card=card,
+                                            caller_backend_factory=backend_factory,
+                                            caller_limits={"max_generated": unit["caller"]["config"]["max_generated"],
+                                                           "max_requests": unit["caller"]["config"]["max_requests"]},
+                                            caller_judge=unit["caller"]["config"]["judge"] == "auto")
         else:
             result = await session.run_call(calls_by_id[unit["source_id"]], variant=unit["arm"], seed=unit["seed"],
                                             upstream=upstream, journal=journal, speed=unit["speed"],
@@ -1073,6 +1188,56 @@ async def run_unit(unit: dict, calls_by_id: dict, *, journal=None) -> dict:
     result["negative_control"] = negative
     result.update(summarize_for_comparison(result))
     return result
+
+
+def caller_tool_digest() -> str:
+    """Digest of the responsive caller's tool sources (part of its run identity)."""
+    # N5: the session's hearing code (heard_turn) and the rig module are part
+    # of the caller's behaviour, so they are part of its identity too.
+    names = ("m036_caller_validity", "m036_caller_persona", "m036_caller_generate", "m036_caller_responsive",
+             "m036_caller_audit", "m036_caller_rig", "m036_simulator_session")
+    return _digest([(n, hashlib.sha256((VOICE_ROOT / "tools" / f"{n}.py").read_bytes()).hexdigest())
+                    for n in names])
+
+
+def persona_set(persona_dir: str, manifest: dict) -> dict:
+    """The verified card set: outside the repository and built from the SAME
+    full corpus (manifest digest), every card's source digest checked later."""
+    root = Path(persona_dir).resolve()
+    if _inside_repository(root) or not (root / "manifest.json").is_file() or not (root / "cards").is_dir():
+        raise CorpusError("--persona-dir must be a built card directory outside the repository")
+    data = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    if data.get("corpus_manifest_sha256") != manifest["sha256"]:
+        raise CorpusError("persona cards were built from a different corpus")
+    return {"dir": str(root), "sha256": hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()}
+
+
+def load_caller(unit: dict, call) -> tuple[dict, Any]:
+    """Worker: the call's card, re-verified at load (a fact that no longer
+    verifies is a STOP), and the provider backend factory (provider mode)."""
+    from tools import m036_caller_generate as cgen
+    from tools import m036_caller_persona as cpersona
+    config = unit["caller"]
+    path = Path(config["persona_dir"]) / "cards" / f"{call.source_id}.json"
+    if not path.is_file():
+        raise CorpusError("facts card missing for a selected call")
+    card = json.loads(path.read_text(encoding="utf-8"))
+    if card.get("source_sha256") != call.source_sha256 or card.get("schema") != cpersona.CARD_SCHEMA:
+        raise CorpusError("facts card does not match its source call")
+    again, _ = cpersona.verify_card(card, call)
+    if [f.get("id") for f in again.get("facts", [])] != [f.get("id") for f in card.get("facts", [])]:
+        raise CorpusError("a card fact failed re-verification at load")
+    if unit["mode"] != "provider":
+        return again, None
+    import phone
+    cache = cgen.PublishOnceCache(Path(config["cache_dir"]))
+    digest = cpersona.card_digest(again)
+    model = unit.get("candidate_model") or phone.phone_primary_model()
+
+    def factory(client):
+        return cgen.ModelGenerator(client, url=phone._phone_interviewer_chat_url(), model=model,
+                                   key=phone.phone_llm_api_key(), cache=cache, card_sha256=digest)
+    return again, factory
 
 
 NEGATIVE_CONTROL_SUFFIX = "\n(M036 negative control: deliberate ON-only prompt change.)"
@@ -1155,6 +1320,13 @@ def _index_row(result: dict) -> dict:
     row["provider_requests"] = [{k: o.get(k) for k in ("purpose", "ttft_sec", "first_sentence_sec", "total_sec",
                                                        "status", "usage", "retry_of_previous_payload")}
                                 for o in result.get("provider_requests", [])]
+    if result.get("caller"):
+        # Responsive caller only: counts, never transcript text.
+        audit = result.get("responsive_audit") or {}
+        row["caller"] = {"states": result["caller"].get("states"), "confidence": audit.get("confidence"),
+                         "failure_codes": audit.get("failure_codes"), "fidelity": audit.get("fidelity_inputs"),
+                         "not_needed_by_reason": audit.get("not_needed_by_reason"),
+                         "requests": result["caller"].get("requests")}
     return row
 
 
@@ -1196,6 +1368,16 @@ def main(argv=None) -> int:
     parser.add_argument("--teacher-forced-turns", type=int,
                         help="bound eligible teacher-forced requests per pair (default: every eligible one; 0 = off)")
     parser.add_argument("--scorer-command", help="JSON list: command run with the scoring-cases directory (S05)")
+    parser.add_argument("--caller", choices=("recorded", "responsive"), default="recorded",
+                        help="candidate: the recorded replay (default, unchanged) or the responsive caller that "
+                             "answers what the bot actually said from the call's verified facts card")
+    parser.add_argument("--persona-dir", help="responsive: verified facts cards (outside the repository)")
+    parser.add_argument("--caller-max-generated", type=int, default=12)
+    parser.add_argument("--caller-max-requests", type=int, default=16)
+    parser.add_argument("--caller-judge", choices=("auto", "off"), default="auto")
+    parser.add_argument("--caller-cache-dir", help="responsive: generated-line cache (default under --persona-dir)")
+    parser.add_argument("--caller-fidelity-min", type=float, default=0.95)
+    parser.add_argument("--caller-estimate-per-run", type=int, default=6)
     parser.add_argument("--worker-unit", help=argparse.SUPPRESS)
     parser.add_argument("--worker-capability", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -1210,6 +1392,35 @@ def main(argv=None) -> int:
         detail = str(exc) if isinstance(exc, (CorpusError, AdapterUnavailable)) else "operation failed; source-bearing detail withheld"
         print(f"simulator: {type(exc).__name__}: {detail}", file=sys.stderr)
         return 2
+
+
+def responsive_caller_config(args, manifest: dict, *, provider: bool) -> dict:
+    """The responsive caller's unit field: an identity config (versions,
+    caps, card set) plus private paths that are never part of the run id."""
+    from tools import m036_caller_generate as cgen
+    from tools import m036_caller_persona as cpersona
+    from tools import m036_caller_responsive as cresp
+    from tools import m036_caller_validity as cval
+    if not args.persona_dir:
+        raise CorpusError("--caller responsive needs --persona-dir")
+    if not 1 <= args.caller_max_generated <= 40 or not 0 <= args.caller_max_requests <= 64:
+        raise CorpusError("--caller-max-generated 1..40 and --caller-max-requests 0..64 required")
+    if not 0.5 <= args.caller_fidelity_min <= 1.0 or not 0 <= args.caller_estimate_per_run <= 64:
+        raise CorpusError("invalid caller fidelity minimum or estimate")
+    cards = persona_set(args.persona_dir, manifest)
+    judge = args.caller_judge if provider else "off"
+    config = {"mode": "responsive", "persona_set_sha256": cards["sha256"],
+              "max_generated": args.caller_max_generated, "max_requests": args.caller_max_requests if provider else 0,
+              "judge": judge, "versions": {"responsive": cresp.RESPONSIVE_VERSION, "classifier": cval.CLASSIFIER_VERSION,
+                                           "generator": cgen.GENERATOR_VERSION, "guard": cgen.GUARD_VERSION,
+                                           "verifier": cpersona.VERIFIER_VERSION,
+                                           "templates": _digest([cgen.TEMPLATES, cgen.HINGLISH_TEMPLATES, cgen.LEADS])},
+              "tool_digest": caller_tool_digest()}
+    cache_dir = Path(args.caller_cache_dir).resolve() if args.caller_cache_dir else \
+        Path(cards["dir"]) / "caller-cache" / _digest(config)[:16]
+    if _inside_repository(cache_dir):
+        raise CorpusError("--caller-cache-dir must stay outside the repository")
+    return {"config": config, "persona_dir": cards["dir"], "cache_dir": str(cache_dir)}
 
 
 def selected_scenarios(raw: str | None, names: tuple[str, ...]) -> tuple[str, ...]:
@@ -1295,8 +1506,15 @@ def _parent_main(args) -> int:
             for name in chosen:
                 for arm in variants:
                     units.append({"kind": "scenario", "scenario": name, "arm": arm, "seed": seed})
+    caller = None
+    if args.caller == "responsive":
+        caller = responsive_caller_config(args, manifest, provider=provider)
+    elif any(v is not None for v in (args.persona_dir, args.caller_cache_dir)):
+        raise CorpusError("caller options need --caller responsive")
     for unit in units:
         unit.update(mode=args.mode, speed=args.speed)
+        if caller is not None and unit["kind"] == "call":
+            unit["caller"] = caller
         unit["run_id"] = run_id_for(unit)
     # Evaluation pairs OFF with ON per CALL (scenario units are never
     # evaluated), and its budget is reserved BEFORE the per-session cap is
@@ -1313,12 +1531,16 @@ def _parent_main(args) -> int:
         if not provider or "off" not in variants:
             raise CorpusError("--baseline-dir needs provider mode and an off arm")
         baseline = open_baseline(args.baseline_dir, manifest=manifest, speed=args.speed,
-                                 effective_settings=effective)
+                                 effective_settings=effective, caller=caller)
         if args.max_calls_per_session not in (None, baseline["call_cap"]):
             raise CorpusError("baseline per-session cap differs; the paired arms must share one cap")
         args.max_calls_per_session = baseline["call_cap"]
+    # Responsive caller only: its requests are reserved from the run cap
+    # BEFORE the bot's per-session cap is derived (both share the run cap).
+    caller_units = sum("caller" in u for u in units) if provider else 0
+    caller_reserve = caller_units * args.caller_max_requests if caller is not None else 0
     if provider and args.max_calls_per_session is None:
-        per_session = max(0, (args.max_model_calls - evaluation_requests - self_check_requests)
+        per_session = max(0, (args.max_model_calls - evaluation_requests - self_check_requests - caller_reserve)
                           // max(1, len(units)))
     else:
         per_session = args.max_calls_per_session
@@ -1337,6 +1559,13 @@ def _parent_main(args) -> int:
                   "effective_settings": effective,
                   "evaluation_pairs": eval_pairs, "evaluation_requests": evaluation_requests,
                   "isolation_arms": isolation_arms}
+    if caller is not None:
+        projection["caller"] = {"config": caller["config"], "units": sum("caller" in u for u in units),
+                                "reserved_requests": caller_reserve,
+                                "projected_requests": (caller_units - sum(u["run_id"] in imported for u in units
+                                                                          if "caller" in u))
+                                * args.caller_estimate_per_run if provider else 0}
+        projection["projected_model_requests"] += projection["caller"]["projected_requests"]
     print(json.dumps({"projection": projection}))
     if provider and (projection["projected_model_requests"] + projection["self_check_requests"]
                      + projection["evaluation_requests"]) > args.max_model_calls:
@@ -1436,7 +1665,8 @@ def _parent_main(args) -> int:
             journal_summary = Journal(out / "journal.sqlite", **json.loads((out / "caps.json").read_text())).summary()
     report = build_report(conversations, manifest, mode=args.mode, negative_control=args.negative_control,
                           adversarial=adversarial, journal_summary=journal_summary, subset=subset,
-                          evaluation=evaluation, isolation_arms=isolation_arms)
+                          evaluation=evaluation, isolation_arms=isolation_arms,
+                          caller_fidelity_min=args.caller_fidelity_min)
     report["projection"] = projection
     if baseline:
         from tools.m036_simulator_provider import Journal
