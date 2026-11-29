@@ -569,6 +569,37 @@ agenda-speak, no sentence heard twice in a call, every check passed; reasonable 
 14/14, never-asks 0/2. Offline gates are unchanged (cohort 384/480, held-out 28/28 as expected,
 stress 0.78, judges 192/240, matrix 884/884, stub replay 14/14).
 
+S12b review (independent, live listening plus the stub attacks; staged content revision 63, the
+legacy pin 55 unchanged). Found by reading 18 further live calls (16 scripted: interrupter,
+off-topic, one-word, ends-early, rambler, long-silence, weak and average on p1-p4 and variants
+v2/v3, plus 2 replayed past sessions not used before), 529 learner turns:
+
+* She reacted to a non-answer as if he had told her something (31 of 74 turns where he said a
+  word or two, e.g. "so that's the figure" when no figure was named). When his turn is not
+  substantive the reminder now says he told her nothing (`STAGED_VOICE_NOTHING_SAID`; not in the
+  finish stage, so her goodbye stays), and after two unanswered fee asks it says no figure was
+  named.
+* She told her background three to five times in a call (31 retellings): an invitation that
+  already said her work in substance now counts as her background spoken (no ST-DOMAIN after it),
+  and every later reminder says it was told (`STAGED_VOICE_WORK_TOLD`); her last lines are quoted
+  with "do not start your reply the same way".
+* "What happened the last time you tried to learn this?" was read as a time question: she told
+  the wrong fact and the call map logged a time probe nobody asked. "last/first/same/next/this/
+  that/one/long/every/any time" no longer reads as her time.
+* Her natural wordings of the time and value worries ("could study shift around my reporting
+  deadlines?", "whether it fits around research and supervision", "translating research into an
+  industry case") missed the markers, so the authored worry was said again after her own (six
+  double questions). The F2/F3 primary markers now read them; loose wordings ("fit with my
+  background", "How many weeks is it?", "What does the course cover?") still prove nothing.
+* Guard wordings that slipped through in every stage: the agenda in other words ("What else
+  should we cover?", "Let's continue.", "Okay, moving on.", "That covers it for me."), a yes in
+  her own words ("Book me in.", "Okay, I'm ready to start.", "Put me down for it."; a negated or
+  conditional readiness worry still passes), "hidden fact", and the total in other words before
+  pricing ("What does it run to?"). A generated sentence counts as her authored line only when it
+  IS one of its sentences, not a clause cut out of it ("I want to move forward." out of her
+  decision fact skipped the commitment cap). None of the new patterns hits any of 1,415 model
+  sentences from the live runs.
+
 Not certified here: live naturalness, accent/STT interpretation, real judge precision/recall,
 real TTS interruptions, latency, cost and perceived pacing; activation, cutover and deployment
 configuration are outside this offline half of S10.
