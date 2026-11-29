@@ -105,9 +105,12 @@ class TestHeldBankFloor(unittest.TestCase):
         self.loop.fire()
         self.assertTrue(floor.raised)
         self.speaking["value"] = False
+        floor.note_speech_start(T0 + 9000)
         floor.on_final()  # the tail's final after the pause
         self.assertFalse(floor.raised)
         self.assertEqual(self.applied, [1.5, 0.3])
+        # No bank: the turn keeps the SDK's own speech-start anchor.
+        self.assertIsNone(floor.on_turn())
 
     def test_a_bank_earlier_in_the_turn_still_raises_after_the_bot_stops(self):
         # "Yes, okay." over the line (a bank), then more speech after the
@@ -677,6 +680,94 @@ class TestTtsNodeFirstFragmentPath(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(a is b for a, b in zip(out, flat)))
         self.assertIn("silence_run_released", log)
         self.assertNotIn("silence_run_trimmed", log)
+
+    async def padded_line(self, lead_silence=0.0, env=None, *, screening=True,
+                          padding_frames=30000, body_voiced=True):
+        """The first clause's synthesis voices 0.4 s, then streams silence for
+        as long as it is read (v4 padding); the body voices 3 s."""
+        state = {"consumed": 0, "closed": False, "stopped": 0}
+        seen = []
+
+        class BaseAgent:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+                self.chat_ctx = types.SimpleNamespace(items=[])
+
+            async def tts_node(self, text, model_settings):
+                chunks = [c async for c in text]
+                seen.append("".join(chunks))
+                if len(seen) == 1:
+                    try:
+                        for frame in _silence(lead_silence) + _speech(0.4):
+                            yield frame
+                        for _ in range(padding_frames):  # default 600 s
+                            state["consumed"] += 1
+                            await asyncio.sleep(0)
+                            yield _frame(2)
+                    finally:
+                        state["closed"] = True
+                else:
+                    for frame in (_speech(3.0) if body_voiced else _silence(3.0)):
+                        yield frame
+
+        agent = phone.phone_agent_class(BaseAgent)(
+            "sys", client=overlap.fixtures.FakeEventClient(),
+            attempt_id=overlap.fixtures._ATTEMPT_ID, say=AsyncMock(),
+            on_user_turn=lambda *a, **k: None, native_turns=True)
+        agent._screening_authorized = screening
+        speech = types.SimpleNamespace(
+            interrupt=lambda force=False: state.__setitem__("stopped", state["stopped"] + 1))
+        agent.session = types.SimpleNamespace(current_speech=speech)
+
+        async def src():
+            for part in ["Ah, my mistake, ", "go on, I'm listening."]:
+                yield part
+
+        log = []
+        with patch.dict(phone.os.environ, env or self.ENV), \
+                patch.object(phone._log, "warn",
+                             side_effect=lambda *a, **k: log.append(k.get("error_category"))):
+            out = await asyncio.wait_for(
+                self._collect(agent.tts_node(src(), None)), timeout=30)
+        return out, seen, state, log
+
+    @staticmethod
+    async def _collect(stream):
+        return [f async for f in stream]
+
+    async def test_first_fragment_padding_is_abandoned_and_the_body_starts(self):
+        out, seen, state, log = await self.padded_line()
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(_seconds(out), 4.4)  # 0.4 voiced + 1.0 kept + 3.0 body
+        self.assertTrue(state["closed"])
+        # Read only to the padding bound, not the 600 s of silence.
+        self.assertLessEqual(state["consumed"] * 0.02, phone_tts.V4_FIRST_FRAGMENT_PADDING_SEC + 0.05)
+        self.assertIn("first_fragment_padding_abandoned", log)
+        self.assertIn("silence_run_trimmed", log)
+
+    async def test_leading_silence_before_any_voice_is_never_abandoned(self):
+        out, _, state, log = await self.padded_line(lead_silence=2.0)
+        # Voice came after 2 s of silence: that silence is kept up to 1 s and
+        # the rest held then dropped when the voice came; only the padding
+        # AFTER the voice ends the read.
+        self.assertIn("first_fragment_padding_abandoned", log)
+        self.assertEqual(_seconds(out), round(1.0 + 0.4 + 1.0 + 3.0, 2))
+
+    async def test_a_gate_line_keeps_reading_its_padding(self):
+        # Pre-consent (disclosure, consent): no abandon; the held run is still
+        # dropped when the body's speech follows.
+        out, _, state, log = await self.padded_line(screening=False, padding_frames=250)
+        self.assertEqual(state["consumed"], 250)
+        self.assertNotIn("first_fragment_padding_abandoned", log)
+        self.assertEqual(_seconds(out), 4.4)
+
+    async def test_an_abandoned_clause_whose_body_never_voices_is_stopped_as_cut(self):
+        # Review finding 3 again: the words never came. The line must not end
+        # early looking delivered; it is stopped as a cut line at once.
+        out, _, state, log = await self.padded_line(body_voiced=False)
+        self.assertIn("first_fragment_padding_abandoned", log)
+        self.assertIn("first_fragment_body_unvoiced", log)
+        self.assertEqual(state["stopped"], 1)
 
     async def test_off_is_frame_for_frame(self):
         calls = [_speech(0.4) + _silence(20.0), _speech(3.0)]

@@ -147,6 +147,12 @@ def build_phone_tts(provider: Any, *, enabled: bool, model: str, speaker: str,
 # silence). Per reply, no timers, no retries.
 V4_SILENCE_PEAK = 64
 V4_SILENCE_KEEP_SEC = 1.0
+# The separately synthesized FIRST clause: once it has been voiced and its own
+# synthesis then streams this much silence, the rest is padding (v4 pads a
+# tiny standalone synthesis) and reading it is abandoned so the body starts.
+# Rig pause_then_resume (lane G tree, 2026-11-29): the padding streamed for
+# 8.6 s of wall time inside "Ah, my mistake, ..." even with the run held.
+V4_FIRST_FRAGMENT_PADDING_SEC = 1.5
 
 
 def _frame_peak(frame: Any) -> int | None:

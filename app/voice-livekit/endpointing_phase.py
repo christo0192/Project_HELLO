@@ -441,7 +441,10 @@ class HeldBankFloor:
         held_onset: Optional[int] = None
         try:
             self._turn_seq += 1
-            if self._held_since_turn:
+            if self._held_since_turn and self._bank_since_turn:
+                # Only a held BANK: a floor raised for a mid-utterance final
+                # alone keeps the SDK's anchor (that speech may truly have
+                # begun before the line).
                 held_onset = self._newest_onset_ms
             self._held_since_turn = False
             self._bank_since_turn = False
