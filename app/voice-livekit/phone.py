@@ -16615,7 +16615,8 @@ def is_company_review_question(text: Any) -> bool:
 #: same caller audio). The filler classifiers know only the v3 spelling, so on
 #: v4 a bare "Mm-hmm." became a substantive answer and was credited to the
 #: notice question. With S03 on, the v4 spellings read as the v3 token.
-_V4_BACKCHANNEL_RE = re.compile(r"\b(?:m+[- ]?h+m+|m+h+m+|mhm+)\b", re.IGNORECASE)
+#: Not after a letter, digit or apostrophe: "I'm hmm" keeps its "I'm".
+_V4_BACKCHANNEL_RE = re.compile(r"(?<![\w'])(?:m+[- ]?h+m+|m+h+m+|mhm+)\b", re.IGNORECASE)
 
 
 def phone_v4_backchannel_spelling(clean: str) -> str:
