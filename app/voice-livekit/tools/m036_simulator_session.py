@@ -592,6 +592,14 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         upstream = fake.transport()
     endpoints = {phone._phone_interviewer_chat_url(), phone.phone_judge_url()}
     call_id = hashlib.sha256(f"{call.source_sha256}:{variant}:{seed}:{failure}:{persona}".encode()).hexdigest()[:24]
+    if journal is not None:
+        # A re-run of an interrupted unit (killed parent, reboot) gets a fresh
+        # request-id namespace: reusing the earlier attempt's ids made every
+        # early request a duplicate_request_id refusal (cap_exhausted). The
+        # earlier attempt's requests stay charged against the run cap.
+        prior = journal.attempts(call_id)
+        if prior:
+            call_id = f"{call_id}-a{prior + 1}"
     meter = prov.metered_transport(journal, call_id, endpoints, transport=upstream)
     http = httpx.AsyncClient(transport=meter, timeout=30)
     judge_transport = provider_resilience.HttpxTransport(

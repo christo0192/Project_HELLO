@@ -936,6 +936,10 @@ def baseline_units(baseline: dict, units: list[dict]) -> dict[str, Path]:
         if (row.get("run_id"), row.get("variant"), row.get("seed"), row.get("source_id"), row.get("mode")) != (
                 unit["run_id"], "off", unit["seed"], unit["source_id"], unit["mode"]):
             raise CorpusError("baseline result does not match its unit")
+        if row.get("cap_exhausted"):
+            # The journal refused some of its requests, so it ran on fallbacks
+            # and is never evidence: run it fresh here under the shared cap.
+            continue
         found[unit["run_id"]] = path
     return found
 
