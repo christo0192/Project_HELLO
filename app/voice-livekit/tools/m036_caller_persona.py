@@ -30,7 +30,7 @@ from typing import Any
 from tools.m036_simulator_audit import consent_reply_kind, is_pure_control_utterance, number_values, tokens
 
 CARD_SCHEMA = "m036.caller_card.v1"
-VERIFIER_VERSION = "verify-v2"
+VERIFIER_VERSION = "verify-v4"
 MAX_QUOTE_WORDS = 60
 _AFFIRM_WORDS = frozenset("yes yeah yep yup sure okay ok haan ha ji definitely possible fine".split())
 SLOTS = ("intro_summary", "years_experience", "current_role", "day_shift_ok", "current_ctc", "expected_ctc",
@@ -67,8 +67,9 @@ _NEGATORS = frozenset("not no never nahi nahin cannot cant can't won't wont didn
 _CUES_CURRENT = frozenset("current currently present presently now drawing getting earning existing".split())
 _CUES_EXPECTED = frozenset("expect expecting expected expectation expectations looking want wanting hike asking".split())
 FLAG_CUES = {
-    "negotiable": re.compile(r"\b(?:negotiab\w*|flexib\w*|open|discuss\w*|adjust\w*|reduce\w*|buy ?out)\b", re.I),
-    "early_join": re.compile(r"\b(?:early|earlier|sooner|immediate\w*|buy ?out|can join|join (?:in|within|by))\b",
+    "negotiable": re.compile(r"\b(?:negotia\w*|flexib\w*|open|discuss\w*|adjust\w*|reduce\w*|buy ?out)\b", re.I),
+    "early_join": re.compile(r"\b(?:early|earlier|sooner|immediate\w*|buy ?out|can (?:join|start)|start (?:from|by|on)|"
+                             r"join (?:in|within|by|from|on))\b",
                              re.I),
 }
 
@@ -113,24 +114,6 @@ def _content(text: str) -> list[str]:
 
 def negated(text: str) -> bool:
     return any(w in _NEGATORS or w.endswith("n't") for w in tokens(text))
-
-
-def _cue_assignment(quote: str) -> dict[str, str]:
-    """number value -> "current"/"expected" by the nearest preceding cue word."""
-    words = tokens(quote)
-    out: dict[str, str] = {}
-    for i, w in enumerate(words):
-        kind = "current" if w in _CUES_CURRENT else "expected" if w in _CUES_EXPECTED else None
-        if kind is None:
-            continue
-        window = []
-        for w2 in words[i + 1:i + 10]:
-            if w2 in _CUES_CURRENT or w2 in _CUES_EXPECTED:
-                break
-            window.append(w2)
-        for value in number_values(" ".join(window)):
-            out.setdefault(value, kind)
-    return out
 
 
 def _bot_before(turns: dict, turn_id: int) -> str:
@@ -181,26 +164,56 @@ def _check_value(value: Any, evidence: list, *, paraphrase: bool = False, polari
     return None
 
 
+_CUE_RE = re.compile(r"\b(" + "|".join(sorted(_CUES_CURRENT | _CUES_EXPECTED, key=len, reverse=True)) + r")\b",
+                     re.I)
+
+
+def cue_segments(quote: str) -> list[tuple[str | None, set]]:
+    """The quote split at money cue words: (cue kind, numbers in the segment).
+    Numbers before the first cue belong to that first cue ("8.5 LPA I'm
+    expecting")."""
+    parts = _CUE_RE.split(quote or "")
+    segments: list[tuple[str | None, set]] = []
+    lead = number_values(parts[0]) if parts else set()
+    for i in range(1, len(parts), 2):
+        word = parts[i].lower()
+        kind = "current" if word in _CUES_CURRENT else "expected"
+        segments.append((kind, number_values(parts[i + 1] if i + 1 < len(parts) else "")))
+    if segments and lead:
+        segments[0] = (segments[0][0], segments[0][1] | lead)
+    elif lead:
+        segments.append((None, lead))
+    return segments
+
+
 def _check_t8(slot: str, value: str | None, evidence: list, call_owner: dict[int, str | None],
-              keys: dict[str, str]) -> str | None:
+              keys: dict[str, str], turns: dict | None = None) -> str | None:
+    """Current versus expected CTC: a value must sit with its own cue word.
+    With both cue kinds in one quote each number goes to the cue before it
+    (or the first cue for leading numbers). With no cue the call context
+    decides: the cited turn answers the slot's question, or the bot turn just
+    before it asked about that slot."""
     if slot not in {"current_ctc", "expected_ctc"} or not value:
         return None
     want = "current" if slot == "current_ctc" else "expected"
-    other = "expected" if want == "current" else "current"
     nums = number_values(value)
     if not nums:
         return None
+    ask = re.compile(r"\bcurrent|present\b" if want == "current" else r"\bexpect", re.I)
     for ev in evidence:
         quote = ev["quote"]
-        quote_nums = number_values(quote)
-        if not nums & quote_nums:
+        if not nums & number_values(quote):
             continue
-        assign = _cue_assignment(quote)
-        has_other = any(w in (_CUES_EXPECTED if other == "expected" else _CUES_CURRENT) for w in tokens(quote))
-        if len(quote_nums) >= 2 or has_other:
-            if not all(assign.get(n) == want for n in nums):
+        segments = cue_segments(quote)
+        kinds = {k for k, _ in segments if k}
+        if len(kinds) == 2:
+            owned = set().union(*(n for k, n in segments if k == want))
+            if not nums <= owned:
                 return "T8"
-        elif not any(assign.get(n) == want for n in nums) and call_owner.get(ev["turn"]) != keys.get(slot):
+        elif kinds and kinds != {want}:
+            return "T8"
+        elif not kinds and call_owner.get(ev["turn"]) != keys.get(slot) and not ask.search(
+                _bot_before(turns or {}, ev["turn"])):
             return "T8"
     return None
 
@@ -248,7 +261,7 @@ def verify_card(card: dict, call: Any) -> tuple[dict, dict]:
                                             "years_experience", "tenure_history"}
             rule = _check_value(fact.get("value"), fact["evidence"], polarity=polarity)
         if rule is None:
-            rule = _check_t8(fact["slot"], fact.get("value"), fact["evidence"], owners, keys)
+            rule = _check_t8(fact["slot"], fact.get("value"), fact["evidence"], owners, keys, turns)
         if rule is None:
             for old in fact.get("history") or []:
                 if not isinstance(old, dict):
@@ -270,14 +283,20 @@ def verify_card(card: dict, call: Any) -> tuple[dict, dict]:
                 # before the cited turn asked about that very thing.
                 asked = " ".join(_bot_before(turns, ev["turn"]) for ev in fact["evidence"])
                 said = set(tokens(joined))
+                kept = {}
                 for name, flag in flags.items():
                     topic = bool(FLAG_CUES[name].search(asked))
-                    if flag is True and not (FLAG_CUES[name].search(joined) or topic and said & _AFFIRM_WORDS):
-                        rule = "T5"
-                    elif flag is False and not negated(joined):
-                        rule = "T5"
-                    elif flag not in (True, False, None):
-                        rule = "T5"
+                    bad = (flag is True and not (FLAG_CUES[name].search(joined) or topic and said & _AFFIRM_WORDS)
+                           or flag is False and not negated(joined) or flag not in (True, False, None))
+                    if bad:
+                        # The unverified FLAG is removed (never fixed); the
+                        # value it rode on is still checked on its own.
+                        total += 1
+                        dropped.append({"id": fid, "rule": "T5", "part": f"flag:{name}"})
+                        kept[name] = None
+                    else:
+                        kept[name] = flag
+                fact["flags"] = kept
         if rule:
             dropped.append({"id": fid if isinstance(fid, str) else None, "rule": rule})
             continue

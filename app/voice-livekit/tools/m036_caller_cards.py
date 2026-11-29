@@ -230,6 +230,25 @@ def verify(args) -> int:
     calls = sim.load_corpus(args.source_dir)
     root = _safe_dir(args.persona_dir, create=False)
     changed = []
+    if getattr(args, "refresh_from_raw", False):
+        # Zero requests: re-derive every card from its stored raw model output
+        # with the CURRENT deterministic verifier (e.g. after a verifier fix).
+        for call in calls:
+            raw_path = root / "raw" / f"{call.source_id}.json"
+            path = root / "cards" / f"{call.source_id}.json"
+            if not raw_path.is_file() or not path.is_file():
+                continue
+            old = json.loads(path.read_text(encoding="utf-8"))
+            card = finish_card(call, json.loads(raw_path.read_text(encoding="utf-8")),
+                               status=(old.get("extraction") or {}).get("status") or "ok",
+                               model=(old.get("extraction") or {}).get("model"),
+                               request_ids=(old.get("extraction") or {}).get("request_ids") or [])
+            _write(path, card, [])
+        manifest_path = root / "manifest.json"
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest.update(verifier=persona.VERIFIER_VERSION, cards=summarize(root, calls))
+            _write(manifest_path, manifest, [])
     for call in calls:
         path = root / "cards" / f"{call.source_id}.json"
         if not path.is_file():
@@ -359,6 +378,8 @@ def main(argv=None) -> int:
     v = sub.add_parser("verify")
     v.add_argument("--source-dir", required=True)
     v.add_argument("--persona-dir", required=True)
+    v.add_argument("--refresh-from-raw", action="store_true",
+                   help="re-derive every card from its stored raw output with the current verifier (0 requests)")
     f = sub.add_parser("fidelity")
     f.add_argument("--source-dir", required=True)
     f.add_argument("--responsive-out", required=True)

@@ -283,10 +283,14 @@ class TestCard(unittest.TestCase):
                    "evidence": [{"turn": bot_turn, "quote": "notice period"}]},
             "T4": {"id": "F", "slot": "current_ctc", "value": "four lakhs at Acme",
                    "evidence": [{"turn": t3, "quote": "Four lakhs per annum"}]},
-            "T5": {"id": "F", "slot": "current_ctc", "value": "four lakhs", "flags": {"negotiable": True},
-                   "evidence": [{"turn": t3, "quote": "Four lakhs per annum"}]},
             "schema": {"id": "F", "slot": "favourite_colour", "value": "x", "evidence": [{"turn": t3, "quote": "Four"}]},
         }
+        # T5: an unverified flag is REMOVED (the value it rode on is kept).
+        facts, report = self.verify({"id": "F", "slot": "current_ctc", "value": "four lakhs",
+                                     "flags": {"negotiable": True},
+                                     "evidence": [{"turn": t3, "quote": "Four lakhs per annum"}]})
+        self.assertEqual(facts[0]["flags"], {"negotiable": None})
+        self.assertEqual(report["dropped"], [{"id": "F", "rule": "T5", "part": "flag:negotiable"}])
         for rule, fact in cases.items():
             facts, report = self.verify(fact)
             self.assertEqual(facts, [], rule)
@@ -323,6 +327,23 @@ class TestCard(unittest.TestCase):
         self.assertEqual([f["id"] for f in out["facts"]], ["F3"])
         self.assertEqual(sorted(d["rule"] for d in report["dropped"]), ["T4", "T8"])
 
+    def test_ctc_ranges_and_cues_after_the_number_are_kept(self):
+        call = make_call([(PLAN[3][1], "Around 8.5 to 9 LPA I'm expecting.", False),
+                          (PLAN[2][1], "Right now I'm getting 6.75 fixed.", False),
+                          (PLAN[3][1], "Eight to nine.", False)])
+        a, b, c = (f.turn_id for f in call.facts)
+        card = {"facts": [
+            {"id": "F1", "slot": "expected_ctc", "value": "8.5 to 9 LPA",
+             "evidence": [{"turn": a, "quote": "Around 8.5 to 9 LPA I'm expecting"}]},
+            {"id": "F2", "slot": "current_ctc", "value": "6.75 fixed",
+             "evidence": [{"turn": b, "quote": "Right now I'm getting 6.75 fixed"}]},
+            {"id": "F3", "slot": "other", "value": "Eight to nine", "evidence": [{"turn": c, "quote": "Eight to nine"}]}]}
+        out, report = persona.verify_card(card, call)
+        self.assertEqual([f["id"] for f in out["facts"]], ["F1", "F2", "F3"], report)
+        swapped = {"facts": [{"id": "F4", "slot": "current_ctc", "value": "8.5 to 9 LPA",
+                              "evidence": [{"turn": a, "quote": "Around 8.5 to 9 LPA I'm expecting"}]}]}
+        self.assertEqual(persona.verify_card(swapped, call)[1]["dropped"][0]["rule"], "T8")
+
     def test_history_must_be_earlier_than_the_value(self):
         call = make_call([(PLAN[1][1], "Sixty days.", False), (None, "Sorry, thirty days.", False)])
         a, b = (f.turn_id for f in call.facts)
@@ -343,8 +364,8 @@ class TestCard(unittest.TestCase):
         bad = {"id": "F2", "slot": "current_ctc", "value": "Yes", "flags": {"negotiable": True},
                "evidence": [{"turn": b, "quote": "Yes"}]}
         out, report = persona.verify_card({"facts": [ok, bad]}, call)
-        self.assertEqual([f["id"] for f in out["facts"]], ["F1"])
-        self.assertEqual(report["dropped"], [{"id": "F2", "rule": "T5"}])
+        self.assertEqual([f["flags"] for f in out["facts"]], [{"early_join": True}, {"negotiable": None}])
+        self.assertEqual(report["dropped"], [{"id": "F2", "rule": "T5", "part": "flag:negotiable"}])
 
     def test_untraceable_paraphrase_is_discarded_and_the_quote_kept(self):
         t = turn_of(self.call, "inside sales")
