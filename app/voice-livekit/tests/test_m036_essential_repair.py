@@ -332,6 +332,64 @@ class TestPredicate(unittest.TestCase):
                 value, notice if value == NOTICE_LINE else pay))
 
 
+#: Lane D (simulator real_correction, provider mode, both arms): after the
+#: notice question the candidate corrected the PREVIOUS answer. The bot took
+#: the correction as the notice answer, the real notice answer then landed
+#: in Q&A. Synthetic corrections of an earlier answer, to an essential ask:
+SELF_CORRECTIONS = (
+    (NOTICE_Q, "Sorry, correction: five years, not six."),
+    (NOTICE_Q, "Correction: five years."),
+    (NOTICE_Q, "Sorry, I meant five years in operations, not six."),
+    (NOTICE_Q, "I misspoke, it was five years of experience."),
+    (NOTICE_Q, "Let me correct that, 5 years not 6."),
+    (CURRENT_Q, "Sorry, correction: five years, not six."),
+    (EXPECTED_Q, "Correction, I led a team of eight, not ten."),
+)
+#: Corrections that DO carry the essential topic, or are otherwise not a
+#: correction of an earlier answer: never this branch.
+SELF_CORRECTION_CONTROLS = (
+    (NOTICE_Q, "Correction, my notice is two months, not one."),
+    (NOTICE_Q, "Sorry, correction: thirty days, not sixty."),
+    (NOTICE_Q, "Correction, I can join in fifteen days."),
+    (NOTICE_Q, "Correction: 30, not 60."),
+    (NOTICE_Q, "Correction, what do you mean by notice?"),
+    (NOTICE_Q, "Five years, not six."),
+    (NOTICE_Q, "Actually I am not working right now."),
+    (CURRENT_Q, "Correction, my CTC is six lakhs, not five."),
+    (CURRENT_Q, "Correction: 6, not 5."),
+    (CURRENT_Q, "Sorry, I meant twelve lakhs fixed."),
+    (EXPECTED_Q, "Correction, expected is ten lakhs."),
+    (OFFICE_Q, "Sorry, correction: five years, not six."),
+)
+
+
+class TestSelfCorrectionOfThePreviousAnswer(unittest.TestCase):
+    def test_corrections_of_an_earlier_answer_are_essential_repairs(self):
+        for objective, reply in SELF_CORRECTIONS:
+            with self.subTest(reply=reply, objective=objective):
+                expected = "notice" if objective == NOTICE_Q else "compensation"
+                self.assertEqual(phone.phone_essential_self_correction(objective, reply), expected)
+                self.assertEqual(phone.phone_essential_repair_kind(objective, reply), expected)
+
+    def test_topic_bearing_or_non_correction_replies_never_take_this_branch(self):
+        for objective, reply in SELF_CORRECTION_CONTROLS:
+            with self.subTest(reply=reply, objective=objective):
+                self.assertIsNone(phone.phone_essential_self_correction(objective, reply))
+        for objective, reply in CONTROLS + PARAPHRASES:
+            with self.subTest(control=reply):
+                self.assertIsNone(phone.phone_essential_self_correction(objective, reply))
+
+    def test_the_correction_line_thanks_and_asks_only_the_authorized_detail(self):
+        notice = phone.PhonePlanQuestion("k", NOTICE_Q, True, None).spoken_text
+        line = phone.phone_essential_repair_line("notice", notice, correction=True)
+        self.assertEqual(line, phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " " + phone.PHONE_ESSENTIAL_NOTICE_ASK)
+        self.assertNotRegex(line, r"\d")
+        self.assertNotIn("catch", line)
+        self.assertTrue(phone.phone_generated_objective_covered(line, notice))
+        # The default lead is unchanged.
+        self.assertEqual(phone.phone_essential_repair_line("notice", notice), NOTICE_LINE)
+
+
 class TestArbiterAndLedger(unittest.TestCase):
     base = dict(exchange_id=4, revision=1, question_key="k1")
 
@@ -518,6 +576,24 @@ class TestEssentialRepairCoordinator(_S07Coordinator):
         # answer and "Thirty days." was credited to the pay question.
         self.assertEqual(off["keys"], ["k1", "k2"])
         self.assertEqual(off["s07"], [])
+
+    def test_correction_of_the_previous_answer_then_the_notice_answer(self):
+        """Lane D: the correction is not taken as the notice answer; the bot
+        thanks, asks the notice period once more, and the real answer is
+        the one committed for the notice question."""
+        correction = "Sorry, correction: five years, not six."
+        off, on = self.case([correction, "My notice period is thirty days."])
+        held = on["trace"][0]
+        self.assertEqual(held["keys"], [], "nothing commits while the repair is asked")
+        self.assertEqual(held["fallback"], phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
+                         + phone.PHONE_ESSENTIAL_NOTICE_ASK)
+        self.assertEqual(on["keys"], ["k1"])
+        self.assertIn("thirty days", on["boundaries"][0][3][-1][1])
+        self.assertEqual(on["s07"], ["essential_hold"])
+        # Baseline defect, unchanged OFF: the correction is k1's answer and the
+        # notice answer is credited to the pay question.
+        self.assertEqual(off["keys"], ["k1", "k2"])
+        self.assertIn(correction, off["boundaries"][0][3][-1][1])
 
     def test_repeated_garble_advances_once_honestly(self):
         off, on = self.case([UNRELATED, GARBLE])

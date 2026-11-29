@@ -16878,6 +16878,9 @@ PHONE_SPONTANEOUS_PROBE_MIN_REMAINING_SEC = 30.0
 #: Warm, non-judging screening copy (not Legal-owned gate wording).
 PHONE_ESSENTIAL_REPAIR_LEAD = "Sorry, I didn't quite catch that."
 PHONE_ESSENTIAL_NOTICE_ASK = "Could you say your notice period once more?"
+#: Lane D: the lead when the reply corrected the PREVIOUS answer (the bot
+#: heard it; "didn't catch that" would be false). Ordinary copy, not Legal.
+PHONE_ESSENTIAL_CORRECTION_LEAD = "Thanks for correcting that."
 
 _ESSENTIAL_NOTICE_PERIOD_RE = re.compile(r"\bnotice\s*[-–]?\s*period\b", re.IGNORECASE)
 #: Any of these words means the reply may be an essential answer, a partial,
@@ -16957,8 +16960,71 @@ def phone_essential_objective_kind(objective_text: Any) -> str | None:
     return None
 
 
+#: Lane D: an explicit self-correction marker ("correction", "I meant", ...).
+_ESSENTIAL_SELF_CORRECTION_RE = re.compile(
+    r"\b(?:correction|i\s+meant|i\s+misspoke|let\s+me\s+correct|i\s+made\s+a\s+mistake)\b",
+    re.IGNORECASE,
+)
+#: A correction naming any of these words may be about the essential topic
+#: itself (a notice or pay answer, or a correction of one): abstain.
+_ESSENTIAL_TOPIC_WORDS: dict[str, frozenset[str]] = {
+    "notice": frozenset("""
+notice serve serving served relieve relieved relieving relief release released join joining
+joined immediate immediately buyout lwd resign resigned resignation day days week weeks month
+months fortnight date dates start starting available availability hafte hafta din mahina mahine
+""".split()),
+    "compensation": frozenset("""
+ctc salary salaries lakh lakhs lac lacs lpa package pay paid paying payment thousand thousands k
+rupees rs inr crore crores cr fixed variable annum annual annually month months monthly hike
+increment inhand take home percent percentage compensation stipend income earning earnings
+drawn drawing expected expectation current band offer
+""".split()),
+}
+#: Units that make a digit about the earlier answer, not the essential one.
+_ESSENTIAL_CORRECTION_UNITS = frozenset(("year", "years", "yr", "yrs", "experience"))
+
+
+def phone_essential_self_correction(objective_text: Any, candidate_text: Any) -> str | None:
+    """Lane D: the essential kind when the reply CORRECTS AN EARLIER ANSWER.
+
+    The simulator's `real_correction` (provider mode, both arms): asked the
+    notice period, the candidate said "Sorry, correction: five years, not
+    six." about the previous question; it was committed as the notice answer
+    and the real notice answer landed in Q&A. Every condition must hold: a
+    supported essential objective; an explicit correction marker; no word of
+    the essential topic (a correction of the notice or pay answer itself is
+    an answer); a digit only next to an experience unit; no question, repeat
+    / presence control, clarification or decline. Ambiguity abstains.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str):
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or "?" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if not _ESSENTIAL_SELF_CORRECTION_RE.search(clean):
+        return None
+    tokens = [tok.strip("'") for tok in re.findall(r"[a-z']+", clean.casefold().replace("\u2019", "'"))]
+    if any(tok in _ESSENTIAL_TOPIC_WORDS[kind] for tok in tokens):
+        return None
+    if any(ch.isdigit() for ch in clean) and not any(tok in _ESSENTIAL_CORRECTION_UNITS for tok in tokens):
+        return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (dims["candidate_question"] or dims["directed_question"]
+            or dims["clarification"] or dims["decline"]):
+        return None
+    return kind
+
+
 def phone_essential_repair_kind(objective_text: Any, candidate_text: Any) -> str | None:
     """The essential kind when the reply is NARROWLY unrelated, else ``None``.
+
+    Lane D: a reply that explicitly corrects an EARLIER answer
+    (`phone_essential_self_correction`) is also a repair of the essential
+    ask; it is checked first because its digits / number words would
+    otherwise make the narrow predicate below abstain.
 
     Every condition must hold: a supported essential objective; not a repeat /
     presence control (S06 owns those); the inherited dimensions say answered
@@ -16969,6 +17035,9 @@ def phone_essential_repair_kind(objective_text: Any, candidate_text: Any) -> str
     a hold request or a line problem. Ambiguity abstains. Never reads the
     environment and never normalises or guesses a number.
     """
+    correction = phone_essential_self_correction(objective_text, candidate_text)
+    if correction is not None:
+        return correction
     kind = phone_essential_objective_kind(objective_text)
     if kind is None or not isinstance(candidate_text, str):
         return None
@@ -17006,19 +17075,22 @@ def phone_essential_repair_kind(objective_text: Any, candidate_text: Any) -> str
     return kind
 
 
-def phone_essential_repair_line(kind: str, spoken_question: Any) -> str:
+def phone_essential_repair_line(kind: str, spoken_question: Any, *, correction: bool = False) -> str:
     """The warm repair line: the lead plus ONLY the authorized essential ask.
 
     A notice-period objective gets the targeted notice ask when it still
     covers the objective; anything else repeats the owed question verbatim, so
-    the line can never ask a detail the plan did not authorize.
+    the line can never ask a detail the plan did not authorize. ``correction``
+    (lane D): the reply corrected an earlier answer, so the lead thanks for
+    the correction instead of claiming the bot did not catch it.
     """
+    lead = PHONE_ESSENTIAL_CORRECTION_LEAD if correction else PHONE_ESSENTIAL_REPAIR_LEAD
     question = " ".join(str(spoken_question or "").split())
     if kind == "notice" and _ESSENTIAL_NOTICE_PERIOD_RE.search(question):
-        targeted = PHONE_ESSENTIAL_REPAIR_LEAD + " " + PHONE_ESSENTIAL_NOTICE_ASK
+        targeted = lead + " " + PHONE_ESSENTIAL_NOTICE_ASK
         if phone_generated_objective_covered(targeted, question):
             return targeted
-    return (PHONE_ESSENTIAL_REPAIR_LEAD + " " + question).strip()
+    return (lead + " " + question).strip()
 
 
 def phone_spontaneous_probe_time_gate(

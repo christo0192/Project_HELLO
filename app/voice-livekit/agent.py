@@ -9730,9 +9730,13 @@ async def _run_native_phone_screening(
             )
         return True
 
-    def _author_essential_repair(turn_ctx: Any, question: Any, kind: str) -> None:
+    def _author_essential_repair(
+        turn_ctx: Any, question: Any, kind: str, *, correction: bool = False,
+    ) -> None:
         """M036 S07: the warm lead plus ONLY the authorized essential ask."""
-        line = phone.phone_essential_repair_line(kind, question.spoken_text)
+        line = phone.phone_essential_repair_line(
+            kind, question.spoken_text, correction=correction,
+        )
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(
             line, objective=question.spoken_text,
@@ -9884,7 +9888,12 @@ async def _run_native_phone_screening(
             return False
         spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
         answer_reask_counts[question.key] = seen + 1
-        _author_essential_repair(turn_ctx, question, kind)
+        _author_essential_repair(
+            turn_ctx, question, kind,
+            # Lane D: the reply corrected an earlier answer; thank, never
+            # "didn't catch that".
+            correction=phone.phone_essential_self_correction(question.text, text) is not None,
+        )
         _log.info(
             "unknown_event", error_type="phone_essential_repair",
             error_category="essential_hold", turn_index=decision.reask_index,
