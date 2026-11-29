@@ -87,7 +87,7 @@ def noisy_call():
     for i in range(108):
         if c.r >= 1500:
             break
-        if c.stage in ('discovery', 'time', 'value') and i % 2 == 0:
+        if c.stage in ('discovery', 'time', 'value') and i % 3 != 2:
             c.say(pushy[i % 4 // 2], step=12)
         elif c.stage in ('discovery',):
             c.say(s05.DISCOVERY[i % len(s05.DISCOVERY)], step=12)

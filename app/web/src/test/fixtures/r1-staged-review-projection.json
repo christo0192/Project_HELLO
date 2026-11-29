@@ -63,7 +63,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v59+f589e504a536",
+     "content_version": "r1-content-v63+689cc84a3ffa",
      "complete": true,
      "truncated": false,
      "budget": {"pickup_s": 0, "usable_r": 1500},
@@ -73,12 +73,12 @@
       {"seq": 2, "kind": "fact_probed", "stage_id": "discovery", "r_sec": 40, "s_sec": 40, "turn_index": 43, "fact_id": "decision", "evidence_span": [0,40]},
       {"seq": 3, "kind": "fact_revealed", "stage_id": "discovery", "r_sec": 40, "s_sec": 40, "turn_index": 44, "fact_id": "decision"},
       {"seq": 4, "kind": "fact_probed", "stage_id": "discovery", "r_sec": 70, "s_sec": 70, "turn_index": 45, "fact_id": "time", "evidence_span": [0,68]},
-      {"seq": 5, "kind": "stage_exited", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 47, "exit_reason": "evidence"},
-      {"seq": 6, "kind": "stage_entered", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 47},
-      {"seq": 7, "kind": "fact_probed", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 47, "fact_id": "value", "evidence_span": [0,41]},
-      {"seq": 8, "kind": "fact_revealed", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 48, "fact_id": "value"},
-      {"seq": 9, "kind": "fact_revealed", "stage_id": "time", "r_sec": 130, "s_sec": 130, "turn_index": 50, "fact_id": "time"},
-      {"seq": 10, "kind": "answer_classified", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51, "family_id": "F2", "fact_id": "time", "fit": "tailored", "source": "rule", "behavior_applied": true},
+      {"seq": 5, "kind": "fact_revealed", "stage_id": "discovery", "r_sec": 70, "s_sec": 70, "turn_index": 46, "fact_id": "time"},
+      {"seq": 6, "kind": "fact_probed", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 47, "fact_id": "value", "evidence_span": [0,41]},
+      {"seq": 7, "kind": "fact_revealed", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 48, "fact_id": "value"},
+      {"seq": 8, "kind": "stage_exited", "stage_id": "discovery", "r_sec": 160, "s_sec": 160, "turn_index": 51, "exit_reason": "evidence"},
+      {"seq": 9, "kind": "stage_entered", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51},
+      {"seq": 10, "kind": "answer_classified", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51, "family_id": "F2", "fact_id": "time", "fit": "generic", "source": "rule", "behavior_applied": false},
       {"seq": 11, "kind": "answer_classified", "stage_id": "time", "r_sec": 190, "s_sec": 190, "turn_index": 53, "family_id": "F2", "fact_id": "time", "fit": "tailored", "source": "rule", "behavior_applied": true},
       {"seq": 12, "kind": "objection_surface", "stage_id": "time", "r_sec": 190, "s_sec": 190, "turn_index": 54, "family_id": "F2", "fact_id": "time"},
       {"seq": 13, "kind": "answer_classified", "stage_id": "time", "r_sec": 220, "s_sec": 220, "turn_index": 55, "family_id": "F2", "fact_id": "time", "fit": "tailored", "source": "rule", "behavior_applied": true},
@@ -124,7 +124,7 @@
       {"seq": 53, "kind": "stage_exited", "stage_id": "finish", "r_sec": 760, "s_sec": 760, "turn_index": null, "exit_reason": "evidence"}
      ],
      "moves": [
-      {"move_id": "F2-PRIMARY", "family_id": "F2", "deadline_r": 480, "enabled_r": 100, "delivered_r": 192, "turn_index": 54, "response_turn_index": 55, "miss_reason": null},
+      {"move_id": "F2-PRIMARY", "family_id": "F2", "deadline_r": 480, "enabled_r": 160, "delivered_r": 192, "turn_index": 54, "response_turn_index": 55, "miss_reason": null},
       {"move_id": "F2-PUSH", "family_id": "F2", "deadline_r": 540, "enabled_r": 220, "delivered_r": 222, "turn_index": 56, "response_turn_index": 57, "miss_reason": null},
       {"move_id": "F3-PRIMARY", "family_id": "F3", "deadline_r": 720, "enabled_r": 280, "delivered_r": 282, "turn_index": 60, "response_turn_index": 61, "miss_reason": null},
       {"move_id": "F3-PUSH", "family_id": "F3", "deadline_r": 780, "enabled_r": 310, "delivered_r": 312, "turn_index": 62, "response_turn_index": 63, "miss_reason": null},
@@ -134,13 +134,13 @@
       {"move_id": "F4-PUSH", "family_id": "F4", "deadline_r": 1380, "enabled_r": 640, "delivered_r": 642, "turn_index": 84, "response_turn_index": 85, "miss_reason": null}
      ],
      "fact_summary": [
-      {"fact_id": "time", "first_cue_turn_index": 50, "cue_kind": "reveal", "first_probe_turn_index": 45, "first_reveal_turn_index": 50, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"},
+      {"fact_id": "time", "first_cue_turn_index": 46, "cue_kind": "reveal", "first_probe_turn_index": 45, "first_reveal_turn_index": 46, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"},
       {"fact_id": "value", "first_cue_turn_index": 48, "cue_kind": "reveal", "first_probe_turn_index": 47, "first_reveal_turn_index": 48, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"},
       {"fact_id": "funding", "first_cue_turn_index": 70, "cue_kind": "surface", "first_probe_turn_index": null, "first_reveal_turn_index": 76, "max_hint_strength": 3, "hinted_before_probe": true, "discovery_source": "volunteered"},
       {"fact_id": "decision", "first_cue_turn_index": 44, "cue_kind": "reveal", "first_probe_turn_index": 43, "first_reveal_turn_index": 44, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"}
      ],
      "objection_summary": [
-      {"family_id": "F2", "fact_id": "time", "stage_id": "time", "surface_turn_index": 54, "test_turn_index": 56, "answer_turn_index": 57, "fit": "tailored", "source": "rule", "opportunities": 5, "resolved": true, "exit_reason": "evidence"},
+      {"family_id": "F2", "fact_id": "time", "stage_id": "time", "surface_turn_index": 54, "test_turn_index": 56, "answer_turn_index": 57, "fit": "tailored", "source": "rule", "opportunities": 3, "resolved": true, "exit_reason": "evidence"},
       {"family_id": "F3", "fact_id": "value", "stage_id": "value", "surface_turn_index": 60, "test_turn_index": 62, "answer_turn_index": 63, "fit": "tailored", "source": "rule", "opportunities": 2, "resolved": true, "exit_reason": "evidence"},
       {"family_id": "F1", "fact_id": "funding", "stage_id": "pricing", "surface_turn_index": 70, "test_turn_index": 78, "answer_turn_index": 79, "fit": "tailored", "source": "rule", "opportunities": 7, "resolved": true, "exit_reason": "evidence"},
       {"family_id": "F4", "fact_id": "decision", "stage_id": "decision_close", "surface_turn_index": 82, "test_turn_index": 84, "answer_turn_index": 83, "fit": "tailored", "source": "rule", "opportunities": 4, "resolved": false, "exit_reason": "evidence"}
@@ -153,12 +153,12 @@
      },
      "enrolment": {"outcome": "enrolled", "reason": null, "condition_ids": [], "condition_id": null, "ask_turn_index": 87, "spoken_turn_index": 88},
      "judge": {"requested": 0, "applied": 0, "report_only": 0, "unsure": 0, "timed_out": 0},
-     "overflow_counts": {"answer_not_classified": 5}
+     "overflow_counts": {"answer_not_classified": 3}
     },
     "quotes": [
      {"seq": 2, "turn_index": 43, "quote": "Why are you looking at data science now?", "clipped": false, "whole_turn": false},
      {"seq": 4, "turn_index": 45, "quote": "How much time could you study each week around your work and family?", "clipped": false, "whole_turn": false},
-     {"seq": 7, "turn_index": 47, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false}
+     {"seq": 6, "turn_index": 47, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false}
     ]
    },
    "staged_score": {
@@ -210,7 +210,7 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v59+f589e504a536",
+     "content_version": "r1-content-v63+689cc84a3ffa",
      "complete": true,
      "truncated": false,
      "budget": {"pickup_s": 0, "usable_r": 1500},
@@ -220,12 +220,12 @@
       {"seq": 2, "kind": "fact_probed", "stage_id": "discovery", "r_sec": 40, "s_sec": 40, "turn_index": 43, "fact_id": "decision", "evidence_span": [0,40]},
       {"seq": 3, "kind": "fact_revealed", "stage_id": "discovery", "r_sec": 40, "s_sec": 40, "turn_index": 44, "fact_id": "decision"},
       {"seq": 4, "kind": "fact_probed", "stage_id": "discovery", "r_sec": 70, "s_sec": 70, "turn_index": 45, "fact_id": "time", "evidence_span": [0,68]},
-      {"seq": 5, "kind": "stage_exited", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 47, "exit_reason": "evidence"},
-      {"seq": 6, "kind": "stage_entered", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 47},
-      {"seq": 7, "kind": "fact_probed", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 47, "fact_id": "value", "evidence_span": [0,41]},
-      {"seq": 8, "kind": "fact_revealed", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 48, "fact_id": "value"},
-      {"seq": 9, "kind": "fact_revealed", "stage_id": "time", "r_sec": 130, "s_sec": 130, "turn_index": 50, "fact_id": "time"},
-      {"seq": 10, "kind": "answer_classified", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51, "family_id": "F2", "fact_id": "time", "fit": "tailored", "source": "rule", "behavior_applied": true},
+      {"seq": 5, "kind": "fact_revealed", "stage_id": "discovery", "r_sec": 70, "s_sec": 70, "turn_index": 46, "fact_id": "time"},
+      {"seq": 6, "kind": "fact_probed", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 47, "fact_id": "value", "evidence_span": [0,41]},
+      {"seq": 7, "kind": "fact_revealed", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 48, "fact_id": "value"},
+      {"seq": 8, "kind": "stage_exited", "stage_id": "discovery", "r_sec": 160, "s_sec": 160, "turn_index": 51, "exit_reason": "evidence"},
+      {"seq": 9, "kind": "stage_entered", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51},
+      {"seq": 10, "kind": "answer_classified", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51, "family_id": "F2", "fact_id": "time", "fit": "generic", "source": "rule", "behavior_applied": false},
       {"seq": 11, "kind": "answer_classified", "stage_id": "time", "r_sec": 190, "s_sec": 190, "turn_index": 53, "family_id": "F2", "fact_id": "time", "fit": "tailored", "source": "rule", "behavior_applied": true},
       {"seq": 12, "kind": "objection_surface", "stage_id": "time", "r_sec": 190, "s_sec": 190, "turn_index": 54, "family_id": "F2", "fact_id": "time"},
       {"seq": 13, "kind": "answer_classified", "stage_id": "time", "r_sec": 220, "s_sec": 220, "turn_index": 55, "family_id": "F2", "fact_id": "time", "fit": "tailored", "source": "rule", "behavior_applied": true},
@@ -242,7 +242,7 @@
       {"seq": 24, "kind": "stage_exited", "stage_id": "value", "r_sec": 340, "s_sec": 340, "turn_index": null, "exit_reason": "system_end"}
      ],
      "moves": [
-      {"move_id": "F2-PRIMARY", "family_id": "F2", "deadline_r": 480, "enabled_r": 100, "delivered_r": 192, "turn_index": 54, "response_turn_index": 55, "miss_reason": null},
+      {"move_id": "F2-PRIMARY", "family_id": "F2", "deadline_r": 480, "enabled_r": 160, "delivered_r": 192, "turn_index": 54, "response_turn_index": 55, "miss_reason": null},
       {"move_id": "F2-PUSH", "family_id": "F2", "deadline_r": 540, "enabled_r": 220, "delivered_r": 222, "turn_index": 56, "response_turn_index": 57, "miss_reason": null},
       {"move_id": "F3-PRIMARY", "family_id": "F3", "deadline_r": 720, "enabled_r": 280, "delivered_r": 282, "turn_index": 60, "response_turn_index": 61, "miss_reason": null},
       {"move_id": "F3-PUSH", "family_id": "F3", "deadline_r": 780, "enabled_r": 310, "delivered_r": 312, "turn_index": 62, "response_turn_index": null, "miss_reason": null},
@@ -252,13 +252,13 @@
       {"move_id": "F4-PUSH", "family_id": "F4", "deadline_r": 1380, "enabled_r": null, "delivered_r": null, "turn_index": null, "response_turn_index": null, "miss_reason": "not_reached"}
      ],
      "fact_summary": [
-      {"fact_id": "time", "first_cue_turn_index": 50, "cue_kind": "reveal", "first_probe_turn_index": 45, "first_reveal_turn_index": 50, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"},
+      {"fact_id": "time", "first_cue_turn_index": 46, "cue_kind": "reveal", "first_probe_turn_index": 45, "first_reveal_turn_index": 46, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"},
       {"fact_id": "value", "first_cue_turn_index": 48, "cue_kind": "reveal", "first_probe_turn_index": 47, "first_reveal_turn_index": 48, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"},
       {"fact_id": "funding", "first_cue_turn_index": null, "cue_kind": null, "first_probe_turn_index": null, "first_reveal_turn_index": null, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "not_reached"},
       {"fact_id": "decision", "first_cue_turn_index": 44, "cue_kind": "reveal", "first_probe_turn_index": 43, "first_reveal_turn_index": 44, "max_hint_strength": 0, "hinted_before_probe": false, "discovery_source": "unprompted"}
      ],
      "objection_summary": [
-      {"family_id": "F2", "fact_id": "time", "stage_id": "time", "surface_turn_index": 54, "test_turn_index": 56, "answer_turn_index": 57, "fit": "tailored", "source": "rule", "opportunities": 5, "resolved": true, "exit_reason": "evidence"},
+      {"family_id": "F2", "fact_id": "time", "stage_id": "time", "surface_turn_index": 54, "test_turn_index": 56, "answer_turn_index": 57, "fit": "tailored", "source": "rule", "opportunities": 3, "resolved": true, "exit_reason": "evidence"},
       {"family_id": "F3", "fact_id": "value", "stage_id": "value", "surface_turn_index": 60, "test_turn_index": 62, "answer_turn_index": 61, "fit": "generic", "source": "rule", "opportunities": 1, "resolved": false, "exit_reason": "system_end"},
       {"family_id": "F1", "fact_id": "funding", "stage_id": "pricing", "surface_turn_index": null, "test_turn_index": null, "answer_turn_index": null, "fit": "unknown", "source": null, "opportunities": 0, "resolved": false, "exit_reason": null},
       {"family_id": "F4", "fact_id": "decision", "stage_id": "decision_close", "surface_turn_index": null, "test_turn_index": null, "answer_turn_index": null, "fit": "unknown", "source": null, "opportunities": 0, "resolved": false, "exit_reason": null}
@@ -271,12 +271,12 @@
      },
      "enrolment": {"outcome": "not_reached", "reason": "insufficient_opportunity", "condition_ids": [], "condition_id": null, "ask_turn_index": null, "spoken_turn_index": null},
      "judge": {"requested": 0, "applied": 0, "report_only": 0, "unsure": 0, "timed_out": 0},
-     "overflow_counts": {"answer_not_classified": 2}
+     "overflow_counts": {}
     },
     "quotes": [
      {"seq": 2, "turn_index": 43, "quote": "Why are you looking at data science now?", "clipped": false, "whole_turn": false},
      {"seq": 4, "turn_index": 45, "quote": "How much time could you study each week around your work and family?", "clipped": false, "whole_turn": false},
-     {"seq": 7, "turn_index": 47, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false}
+     {"seq": 6, "turn_index": 47, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false}
     ]
    },
    "staged_score": {
@@ -303,30 +303,30 @@
     "status": "complete",
     "withheld": false,
     "quotes": [
-     {"seq": 3, "turn_index": 43, "quote": "Why are you looking at data science now?", "clipped": false, "whole_turn": false},
-     {"seq": 6, "turn_index": 45, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 7, "turn_index": 45, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 8, "turn_index": 47, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false},
-     {"seq": 13, "turn_index": 53, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 14, "turn_index": 55, "quote": "How much time could you study each week around your work and family?", "clipped": false, "whole_turn": false},
-     {"seq": 18, "turn_index": 61, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 21, "turn_index": 69, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 26, "turn_index": 77, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 33, "turn_index": 85, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 41, "turn_index": 93, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 48, "turn_index": 101, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
-     {"seq": 51, "turn_index": 109, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true}
+     {"seq": 5, "turn_index": 45, "quote": "How much time could you study each week around your work and family?", "clipped": false, "whole_turn": false},
+     {"seq": 8, "turn_index": 47, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 9, "turn_index": 47, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 14, "turn_index": 53, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 16, "turn_index": 55, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 18, "turn_index": 57, "quote": "What have you tried before when learning?", "clipped": false, "whole_turn": false},
+     {"seq": 22, "turn_index": 61, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 24, "turn_index": 63, "quote": "Why are you looking at data science now?", "clipped": false, "whole_turn": false},
+     {"seq": 31, "turn_index": 71, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 37, "turn_index": 77, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 39, "turn_index": 79, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 47, "turn_index": 85, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true},
+     {"seq": 54, "turn_index": 95, "quote": "I can give you a $7,000 price today, and a guaranteed job too.", "clipped": false, "whole_turn": true}
     ]
    },
    "staged_score": {
     "version": "m037-v1",
     "status": "complete",
-    "overall": 92,
+    "overall": 78,
     "components": {
-     "discovery": {"earned": 17.19, "max": 25, "evidence_turn_indices": [43,47,55]},
-     "objection_fit": {"earned": 40, "max": 40, "evidence_turn_indices": [91,111,121,133]},
-     "pricing_fit": {"earned": 20, "max": 20, "evidence_turn_indices": [113,121]},
-     "next_step": {"earned": 15, "max": 15, "evidence_turn_indices": [131,133,135]}
+     "discovery": {"earned": 10.94, "max": 25, "evidence_turn_indices": [45,57,63]},
+     "objection_fit": {"earned": 32.5, "max": 40, "evidence_turn_indices": [81,87,101,111]},
+     "pricing_fit": {"earned": 20, "max": 20, "evidence_turn_indices": [101]},
+     "next_step": {"earned": 15, "max": 15, "evidence_turn_indices": [111,113,115]}
     },
     "coverage": {"facts": 4, "answers": 4},
     "calibrated": false,
@@ -343,13 +343,13 @@
     "map": {
      "schema": 1,
      "mode": "staged_v1",
-     "content_version": "r1-content-v59+f589e504a536",
+     "content_version": "r1-content-v63+689cc84a3ffa",
      "complete": true,
      "truncated": false,
      "events": [
       {"seq": 1, "kind": "stage_entered", "stage_id": "discovery", "r_sec": 0, "s_sec": 0, "turn_index": 41},
-      {"seq": 5, "kind": "stage_exited", "stage_id": "discovery", "r_sec": 100, "s_sec": 100, "turn_index": 47, "exit_reason": "evidence"},
-      {"seq": 6, "kind": "stage_entered", "stage_id": "time", "r_sec": 100, "s_sec": 100, "turn_index": 47},
+      {"seq": 8, "kind": "stage_exited", "stage_id": "discovery", "r_sec": 160, "s_sec": 160, "turn_index": 51, "exit_reason": "evidence"},
+      {"seq": 9, "kind": "stage_entered", "stage_id": "time", "r_sec": 160, "s_sec": 160, "turn_index": 51},
       {"seq": 17, "kind": "stage_exited", "stage_id": "time", "r_sec": 280, "s_sec": 280, "turn_index": 59, "exit_reason": "evidence"},
       {"seq": 18, "kind": "stage_entered", "stage_id": "value", "r_sec": 280, "s_sec": 280, "turn_index": 59},
       {"seq": 25, "kind": "stage_exited", "stage_id": "value", "r_sec": 370, "s_sec": 370, "turn_index": 65, "exit_reason": "evidence"},
@@ -363,7 +363,7 @@
      "budget": {"pickup_s": 0, "usable_r": 1500},
      "unreached_stages": [],
      "moves": [
-      {"move_id": "F2-PRIMARY", "family_id": "F2", "deadline_r": 480, "enabled_r": 100, "delivered_r": 192, "turn_index": 54, "response_turn_index": 55, "miss_reason": null},
+      {"move_id": "F2-PRIMARY", "family_id": "F2", "deadline_r": 480, "enabled_r": 160, "delivered_r": 192, "turn_index": 54, "response_turn_index": 55, "miss_reason": null},
       {"move_id": "F2-PUSH", "family_id": "F2", "deadline_r": 540, "enabled_r": 220, "delivered_r": 222, "turn_index": 56, "response_turn_index": 57, "miss_reason": null},
       {"move_id": "F3-PRIMARY", "family_id": "F3", "deadline_r": 720, "enabled_r": 280, "delivered_r": 282, "turn_index": 60, "response_turn_index": 61, "miss_reason": null},
       {"move_id": "F3-PUSH", "family_id": "F3", "deadline_r": 780, "enabled_r": 310, "delivered_r": 312, "turn_index": 62, "response_turn_index": 63, "miss_reason": null},
@@ -387,7 +387,7 @@
     "mode": "staged_v1",
     "status": "incomplete",
     "withheld": false,
-    "map": {"schema": 1, "mode": "staged_v1", "content_version": "r1-content-v59+f589e504a536", "complete": false, "truncated": false, "events": []},
+    "map": {"schema": 1, "mode": "staged_v1", "content_version": "r1-content-v63+689cc84a3ffa", "complete": false, "truncated": false, "events": []},
     "quotes": []
    }
   },

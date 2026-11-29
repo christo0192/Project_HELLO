@@ -7,7 +7,7 @@ LINES/PLAN collections or the exact-text audio-cache key algorithm.
 from dataclasses import asdict, dataclass
 from r1_stages import STAGED_TIMING, STAGES, CALL_MAP_SCHEMA, CALL_MAP_EVENT_KINDS, DEPTH_LIMITS
 
-STAGED_CONTENT_REVISION = 59
+STAGED_CONTENT_REVISION = 63
 LEGACY_BASE_SHA256 = '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc'
 
 # Separate collections: never append to the legacy LINES or scheduler PLAN.
@@ -16,8 +16,10 @@ STAGED_LINES = {
     'ST-PRICE-PARK-AGAIN': "I'd like to finish understanding the fit first; we can discuss cost afterwards.",
     'ST-INVITE': "What would you like to understand about my work and background?",
     'ST-CONTINUE': "How would that work for my situation?",
-    'ST-ACK': "That helps me understand how it could work for me. Let's look at the next point.",
-    'ST-UNRESOLVED': "I still need to work that part out, but let's look at the next point.",
+    # S12b: a stage exit is silent in her speech (a director event, never agenda-speak): these
+    # are only the fallback reaction when her own words are blocked or empty.
+    'ST-ACK': "That helps me understand how it could work for me.",
+    'ST-UNRESOLVED': "I still need to work that part out.",
     'ST-FINISH': "What would the next step be for me?",
     'ST-ASK-PARK': "I'd like to understand how this fits me before we agree a next step.",
     'ST-TIME-CUE': "I've got a couple of minutes left; what would the next step be?",
@@ -84,6 +86,263 @@ STAGED_CONFIRM_LINES = {
                       "remaining details are confirmed in writing."),
 }
 STAGED_AFTER_OUTCOME = "Thanks, that's everything from me for now."
+# D4/S12: authored variants of the lines the director can need on several nearby turns. In S12
+# these are the FALLBACK layer only: the turn is voiced by the model (``STAGED_VOICE_BRIEFS``)
+# and a variant is said only when the generated reply is blocked, empty or failed. The first of
+# each is the line above; a later one (id ``<line>-V<n>``) is used whenever that text was heard
+# within the last REPEAT_WINDOW - 1 learner turns, so she never repeats herself.
+STAGED_LINE_VARIANTS = {
+    'ST-INVITE': (
+        STAGED_LINES['ST-INVITE'],
+        "Is there anything else you'd like to know about my situation?",
+        "I'm happy to tell you more about where I'm coming from, if that helps.",
+        "What else would help you understand what I'm looking for?"),
+    'ST-CONTINUE': (
+        STAGED_LINES['ST-CONTINUE'],
+        "Could you make that a bit more specific to me?",
+        "What would that look like for me in practice?",
+        "I'm not sure yet how that applies to me. Can you say a little more?"),
+    'ST-FINISH': (
+        STAGED_LINES['ST-FINISH'],
+        "Where would you suggest we go from here?",
+        "Is there anything else you'd suggest before we finish?",
+        "What would you recommend I do from here?"),
+    'ST-ACK': (
+        STAGED_LINES['ST-ACK'],
+        "Okay, that's clearer for me now.",
+        "Thanks, that gives me a better picture.",
+        "Right, that makes sense to me."),
+    'ST-UNRESOLVED': (
+        STAGED_LINES['ST-UNRESOLVED'],
+        "I'm still not fully sure about that part.",
+        "That part is still a bit open for me.",
+        "I'll need to think a bit more about that."),
+    'ST-ASK-PARK': (
+        STAGED_LINES['ST-ASK-PARK'],
+        "Let's come back to next steps once I've seen how this fits me.",
+        "I'd rather understand the fit a bit more before we talk about next steps.",
+        "Can we hold that until I know whether this works for me?"),
+    # S12b: her repeat parking is never the same sentence twice in a call; the later wordings say
+    # no price word at all (the API gate's parking sentences stay the two authored lines).
+    'ST-PRICE-PARK-AGAIN': (
+        STAGED_LINES['ST-PRICE-PARK-AGAIN'],
+        "Let's come back to that once I know this fits me.",
+        "I'd rather leave that until I'm sure this is right for me.",
+        "Can we hold that thought until we've covered how this would work for me?"),
+    'ST-AFTER-OUTCOME': (
+        STAGED_AFTER_OUTCOME,
+        "Thanks again for your time today.",
+        "That's all from my side. Thank you.",
+        "Thank you, I appreciate you walking me through it."),
+}
+# S12: how the staged learner is voiced. The stage director owns WHAT the turn does; the model
+# says it in her own words through one INTENT call (brief, markers that prove delivery, and the
+# authored line above as the fallback appended only when the reply misses). Briefs are plain
+# language written here, never candidate text, and the reminder is the only per-turn prompt part:
+# the session prefix (``STAGED_PREFIX`` + public context) stays byte-stable for prompt caching.
+STAGED_VOICE_STAGE_BRIEFS = {
+    'discovery': ("The advisor is getting to know you. Answer what he asks about you briefly and "
+                  "honestly; you have not raised any worry yet."),
+    'time': "You are talking about whether you could really find the time for the course.",
+    'value': "You are talking about whether this way of learning would actually work for you.",
+    'pricing': "You are now talking about the cost and how you would pay for it.",
+    'decision_close': "You are now thinking about whether and how you would go ahead.",
+    'finish': "The call is coming to its end.",
+}
+STAGED_VOICE_BRIEFS = {
+    'ST-INVITE': ("React to what he just said. If he asked about you, answer from your background "
+                  "in one sentence. Then invite him to ask more about your work or situation."),
+    'ST-CONTINUE': ("React to what he just said in your own words, then ask one short question "
+                    "about how it would work for you personally."),
+    # S12b: exits are silent reactions; the next worry comes on her next turn.
+    'ST-ACK': ("His answer helped you on this point. React to what he just said in one short "
+               "sentence of your own, as you naturally would. Do not say you have decided "
+               "anything, and do not talk about moving on or what to discuss next."),
+    'ST-UNRESOLVED': ("His answer did not fully settle this point for you. Say so kindly and "
+                      "briefly, in your own words and without repeating anything you said before. "
+                      "Do not talk about moving on or what to discuss next."),
+    'ST-FINISH': ("Ask him what he would suggest as the next step for you. Do not suggest a next "
+                  "step yourself."),
+    'ST-ASK-PARK': ("He asked you to commit to a next step already. Say kindly that you first want "
+                    "to understand how this fits you."),
+    'ST-AFTER-OUTCOME': ("You have already given your decision and it stays exactly as you said "
+                         "it. Reply briefly and kindly to what he just said. Do not repeat or "
+                         "change your decision."),
+    # S12b: asked or volunteered, she first replies to what he said, so it never sounds pasted.
+    'ST-DOMAIN': ("Reply briefly to what he just said, then tell him about your work in your own "
+                  "words, from this: {text}"),
+    'ST-MOTIVATION': ("Reply briefly to what he just said, then tell him in your own words why you "
+                      "are looking at this now, from this: {text}"),
+    'fact': ("He asked about your situation. Answer his actual question and, in your own words, "
+             "tell him this about yourself: {text}"),
+    'surface': ("Raise this worry now, in your own words, so that it follows from what he just "
+                "said: {text}"),
+    'test': ("Ask him this about your own situation, in your own words, following on from what "
+             "he just said: {text}"),
+    'counter': ("Ask him, in your own words, to confirm this, and say the amount as seven "
+                "thousand dollars: {text}"),
+    'probe': "{text}",
+    # S12b: the lead is told the exact pre-written sentence that follows it, so it connects.
+    'lead': ("Reply with only one short opening sentence, with no question, that reacts to what "
+             "he just said and leads naturally into the words that follow it automatically, "
+             "exactly as written: \"{text}\" Never include those words or anything from them "
+             "in your sentence, and say nothing that contradicts them. Start it differently from "
+             "your earlier replies."),
+}
+STAGED_VOICE_PRICE_RULES = {
+    False: ("Do not mention the fee, cost, price, payments, EMI, discounts, a budget or any amount "
+            "of money."),
+    True: ("If you talk about money, use only amounts the advisor has said or that you have "
+           "told him."),
+}
+STAGED_REMINDER = (
+    "Reply note, private: never read it out. {stage} {goal} "
+    "What you have told the advisor about yourself so far: {told} "
+    "Say nothing else about your private life. {price} "
+    "{extra}Do not raise any other worry or a topic for later in the call. Do not give a number "
+    "of hours you could study. Do not agree to enrol, to pay or to a call, and do not ask to "
+    "enrol. Answer in one or two short spoken sentences, at most {words} words."
+)
+# S12b: per-turn extras of the reminder (worker-written; her own recent lines are hers).
+STAGED_VOICE_AVOID = ("You have just said: {lines} Do not say that again; say something new, and "
+                      "do not start your reply the same way. ")
+STAGED_VOICE_FEE_ASKED = ("You have already asked him the fee twice and he has not named any "
+                          "figure. Do not ask about it or complain about it again, and never say "
+                          "he gave you a figure; react to what he says instead. ")
+# S12b review: a word or two from him ("Okay.", "Enrol?") tells her nothing: she never thanks
+# him for an answer or reacts as if he explained, named or agreed anything (the live one-word
+# calls heard "Alright, so that's the figure." after he only said "Okay.").
+STAGED_VOICE_NOTHING_SAID = ("He only said a word or two and told you nothing new. Do not thank "
+                             "him for an answer or react as if he had explained, named or agreed "
+                             "anything. ")
+# S12b review: once she has told him about her work, she never describes it again unasked (the
+# live calls heard her background three to five times in one call).
+STAGED_VOICE_WORK_TOLD = ("You have already told him about your work; do not describe it again "
+                          "unless he asks about it. ")
+STAGED_VOICE_NOTHING_TOLD = "only your public background."
+STAGED_VOICE_WORDS = {'lead': 12, 'reply': 35}
+# Markers that prove an objection move or a follow-up was raised in her own words: every group
+# must hit (``r1_scheduler.markers_match``), and every authored line of the move satisfies them.
+# Revision 61 (S12 review): a move is proven only by the worry itself, posed to him, or by her
+# own personal test; never by a loosely related course question ("How many weeks is it?", "What
+# does the course cover?", "When does it start?"), which leaves the authored line to be appended.
+# S12b: a question, or the same question asked indirectly ("I'd like to know what it costs").
+STAGED_INDIRECT_ASK = (r"\b(?:(?:need|want|like|love) to (?:know|understand|see|hear)"
+                       r"|(?:could|can|would) you (?:tell|walk|show) me|tell me|wonder(?:ing)?)\b")
+_ASKS = (r'\?', STAGED_INDIRECT_ASK)
+_WORRY = (r'\?', STAGED_INDIRECT_ASK, r"\b(?:not sure|unsure|worr(?:y|ied|ies)|concern(?:ed|s)?|doubt\w*|wonder\w*)\b")
+_FIRST_PERSON = r"\b(?:i|i'm|i'd|i've|i'll|me|my)\b"
+STAGED_MOVE_MARKERS = {
+    # The time worry: her own week has no room, or she doubts she can fit study in around it.
+    'F2-PRIMARY': (
+        (r'\b(?:my|our)\b[^.?!]{0,30}\b(?:schedule|week|weeks|days|evenings|calendar|time)\b'
+         r'[^.?!]{0,25}\b(?:packed|crowded|busy|full|unpredictable|hard to predict|stretched|tight'
+         r'|limited|swamped|hectic)\b',
+         r'\b(?:fit|find|make|squeeze|carve)\w*\b[^.?!]{0,20}\b(?:time|this|it|study|studying'
+         r'|the course|classes|sessions)\b[^.?!]{0,30}\b(?:in|into|around|alongside|between)\b',
+         r"\b(?:not sure|unsure|worr\w*|doubt\w*|wonder\w*|don'?t know)\b[^.?!]{0,30}"
+         r"\b(?:i|i'?d|i'?ll)\b[^.?!]{0,25}\b(?:time|fit|manage|keep up|cope)\b",
+         r"\b(?:don'?t|do not|doesn'?t|does not|won'?t|wouldn'?t)\b[^.?!]{0,10}\b(?:have|leave|get)\b"
+         r"[^.?!]{0,10}\b(?:much |enough |any |a lot of )?(?:time|room|spare time|free time)\b",
+         # S12b review: her worry in the words a live reply used ("Could study actually shift
+         # around my reporting deadlines?", "whether it fits around research and supervision",
+         # "keep that up with work and interviews"); "fit with my background" is no time worry.
+         r"\b(?:fits?|fitting|keep (?:it|that|this) up|keep up|shift\w*|flex\w*|work)\b[^.?!]{0,30}"
+         r"\b(?:around|alongside|with|into)\b[^.?!]{0,25}\b(?:schedule|week|weeks|deadlines?"
+         r"|research(?! (?:interests?|skills?|background|knowledge|experience))|supervision|kids"
+         r"|family|evenings?|crunch\w*|interviews?|reporting|work|job|commitments"
+         r"|responsibilities)\b"),
+        _WORRY),
+    # Her personal test: what she does when she misses or loses study time, or how her own week
+    # would divide; about her, not people in general.
+    'F2-PUSH': (
+        (r'\b(?:miss|misses|missed|missing|lose|loses|lost|skip|skips|skipped)\b[^.?!]{0,30}'
+         r'\b(?:sessions?|evenings?|weeks?|class(?:es)?|slots?|study|lessons?|days?|nights?)\b',
+         r'\b(?:fall|falls|falling|fell|slip|slips|slipping|get|getting|left|leaves?|be|end up)\b'
+         r'[^.?!]{0,12}\bbehind\b',
+         r'\bcatch\w* up\b',
+         r'\b(?:interrupt\w*|takes? over|breaks? up|crunch\w*)\b',
+         r'\b(?:divide|divided|split|splitting|balance)\b[^.?!]{0,30}\b(?:week|weeks|time|evenings?'
+         r'|days?)\b',
+         r"\b(?:weekly|week'?s?) split\b",
+         r'\brealistic\b[^.?!]{0,15}\b(?:study |working )?(?:week|workload|schedule|plan)\b'),
+        (_FIRST_PERSON, r'\b(?:research|supervision|kids|reporting|crunch|quarter.end|interviews?)\b'),
+        _ASKS),
+    # The value worry: she has tried this or can already get it, and doubts it would be different
+    # or would help her progress.
+    'F3-PRIMARY': (
+        (r"\b(?:i'?ve|i have|i|i'?d)\b[^.?!]{0,15}\b(?:tried|done|taken|studied|started|quit|stopped"
+         r"|watched|used)\b[^.?!]{0,40}\b(?:before|already|on my own|myself|online|courses?"
+         r"|videos?)\b",
+         r'\b(?:i|i\'?ve|i can)\b[^.?!]{0,10}\b(?:already )?(?:find|get|watch|access)\b[^.?!]{0,25}'
+         r'\b(?:online|free|youtube|videos?|lessons?|courses?)\b',
+         r'\b(?:beyond|past|more than|instead of repeating|not just)\b[^.?!]{0,20}\b(?:the )?basics\b',
+         # S12b: past what she already uses ("past the SQL and Python I already use").
+         r'\b(?:beyond|past|more than)\b[^.?!]{0,40}\b(?:i already (?:use|know)|sql|python|excel)\b',
+         r'\b(?:apply|applying|use|using|translate)\b[^.?!]{0,30}\b(?:what i (?:study|learn|know)'
+         r'|my (?:research|skills|knowledge))\b',
+         # S12b review: "I freeze translating research into an industry case".
+         r'\btranslat\w*\b[^.?!]{0,20}\b(?:my |the )?(?:research|skills|knowledge|statistics)\b'
+         r'[^.?!]{0,30}\b(?:industry|interviews?|cases?|applications?)\b',
+         r'\b(?:help|make)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:progress|keep going|stick with)\b'),
+        # S12b review: "what would make me keep going this time", "how does that actually work".
+        (r'\b(?:different|differently|help|work for me|progress|beyond|apply|use|keep going'
+         r'|stick with|actually work)\b',),
+        _WORRY),
+    # Her personal test: what she would do when stuck again, or how she would practise and
+    # progress beyond what she already has.
+    'F3-PUSH': (
+        (r"\b(?:get|getting|got|am|i'?m|feel)\b[^.?!]{0,10}\bstuck\b",
+         r'\b(?:practi[cs]e|practi[cs]ing)\b[^.?!]{0,40}\b(?:putting|together|apply|applying'
+         r'|interview|case|translat\w*|ml)\b',
+         r'\b(?:translat\w*|connect\w*)\b[^.?!]{0,30}\b(?:research|knowledge|background|skills)\b',
+         r'\b(?:advanced|depth)\b[^.?!]{0,30}\b(?:progression|beyond|missing|build)\b',
+         r'\b(?:progression|beyond)\b[^.?!]{0,30}\b(?:advanced|basics|sql|python|already use)\b',
+         r'\b(?:differ|different|differently)\b[^.?!]{0,40}\b(?:videos?|before|already|last time'
+         r'|watched)\b',
+         r'\b(?:stop|keep)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:getting stuck|stuck|going)\b',
+         r'\bkeep (?:going|making progress)\b'),
+        (_FIRST_PERSON,),
+        _ASKS),
+    # The price question: the fee, or how the total or the payments would work, asked by her.
+    'F1-ANCHOR': (
+        (r'\b(?:fee|fees|cost|costs|price|total|payments?|instal\w*|emi|upfront|monthly|amount'
+         r'|budget)\b',
+         r'\bhow much\b[^.?!]{0,20}\b(?:is it|does it|would it|is the|for the|for this|each month'
+         r'|a month|per month)\b',
+         r'\b(?:a|each|per) month\b'),
+        _ASKS),
+    # The $7,000 check: the figure, and whether it is real or can be confirmed.
+    'F1-COUNTER': (
+        (r'\bseven thousand\b', r'\b7,?000\b'),
+        (r'\b(?:option|available|real|true|confirm\w*|actually|in writing|genuine|valid)\b',),
+        _WORRY),
+    # The readiness worry: she hesitates (not sure, still thinking, needs time) about starting.
+    'F4-PRIMARY': (
+        (r"\b(?:i'?m|i am)\b[^.?!]{0,20}\b(?:not sure|unsure|still thinking|thinking about|wondering"
+         r"|hesitant|torn)\b[^.?!]{0,40}\b(?:ready|whether|if|join\w*|start\w*|take|commit\w*"
+         r"|decid\w*)\b",
+         r"\b(?:i|i'?d|i'?ll|i may|i might|i want)\b[^.?!]{0,15}\b(?:need|want|have|like)\b"
+         r"[^.?!]{0,15}\b(?:time|to think|to decide|to talk|to discuss|to sleep on)\b",
+         r"\b(?:am i|i'?m not|i am not|not sure i'?m)\b[^.?!]{0,15}\bready\b"),
+        (r'\b(?:ready|decid\w*|decision|commit\w*|take (?:this|it) on|start\w*|join\w*|go ahead'
+         r'|next step|transition)\b',)),
+    # Her personal test: what she would take to the person she decides with (or to her own
+    # deadline) as the next step.
+    'F4-PUSH': (
+        (r'\b(?:husband|wife|partner|father|mother|parents?|family|spouse)\b',
+         r'\b(?:for us|between us|together)\b',
+         r'\b(?:funding ends|renewal|opening|deadline)\b'),
+        (r'\b(?:next step|plan|summary|take to|discuss|talk\w* (?:it )?(?:over|through)|run it by'
+         r'|agree)\b',),
+        _ASKS),
+}
+STAGED_FOLLOWUP_MOVE = {'time': 'F2-PUSH', 'value': 'F3-PUSH', 'funding': 'F1-ANCHOR',
+                        'decision': 'F4-PUSH'}
+# S12b: the next-step question in her own words (a bare "next" or "another" is not one).
+STAGED_FINISH_MARKERS = ((r'\b(?:next steps?|happens next|comes next|do next|from here'
+                          r'|suggest\w*|recommend\w*|advise\w*)\b',), _ASKS)
+
 # Rescue = strongest remaining hint (or this lead when none is left) + one last personal test.
 STAGED_RESCUE_PREFIX = "Before we finish, can I come back to one thing?"
 STAGED_COUNTER_MENTIONED = (
@@ -91,6 +350,10 @@ STAGED_COUNTER_MENTIONED = (
     "can you confirm it in writing?"
 )
 STAGED_MOVES_FEE_QUESTION = 'What is the course fee?'
+# S12b: the price anchor once she has asked the fee twice without an answer (she never badgers),
+# and once a figure was named but her own budget is still hers (never the fee asked again).
+STAGED_FEE_STILL_OPEN = "I'd still need to hear the fee before I can weigh any of this."
+STAGED_FEE_KNOWN = 'The total feels big. What would the payment options look like for me?'
 STAGED_PRICING_OPENERS = {
     'emi': 'The total feels big for us. Before I decide, how could the monthly payments fit what I can manage?',
     'upfront_reassurance': 'I could use savings if the fit is clear. What would the upfront option look like, and how would it address the doubts we discussed?',
@@ -308,7 +571,11 @@ STAGED_FACTS = {
             ('My working week is hard to predict.',
              'Research and supervision can interrupt time I thought was my own.',
              'Research and supervision regularly break up fixed study slots. I need to understand the workload alongside those responsibilities.'),
-            (r'\bresearch\b', r'\bsupervision\b', r'\bfixed.*slots?\b'),
+            # S12b: her research itself is her public work; only its clash with study time is
+            # the hidden fact.
+            (r'\bsupervision\b', r'\bfixed.*slots?\b',
+             r'\bresearch\b[^.?!]{0,40}\b(?:interrupt\w*|break\w* up|takes? over|unpredictable'
+             r'|slots?|study time)\b'),
             'What would a realistic study week look like when research or supervision interrupts it?',
             'My schedule is unpredictable because of research and supervision. How much time would I need?',
             'What would I do in a week when supervision takes over the study slots?'),
@@ -341,6 +608,34 @@ STAGED_FACTS = {
             'How would that next step fit the eight months before my funding ends?'),
     ),
 }
+
+
+_MARKER_STOPWORDS = frozenset(
+    'about after again also because been before being could doing during every having into '
+    'mostly really since still their there these thing things those through under until using '
+    'which while would years work haven'.split())
+
+
+def staged_text_markers(text: str) -> tuple[tuple[str, ...], ...]:
+    """S12: one any-of marker group from an authored answer's own content words (five letters
+    or more), so her generated version of it is proven by saying something of its substance.
+    S12 review: two DIFFERENT content words of it must be heard (one when it has only one); a
+    single shared word such as "study" or "evenings" is not the sentence."""
+    import re
+    from itertools import combinations
+    words = list(dict.fromkeys(w for w in re.findall(r"[a-z]+", text.lower())
+                               if len(w) >= 5 and w not in _MARKER_STOPWORDS))
+    if len(words) < 2:
+        return ((r'\b(?:' + '|'.join(words) + r')\b',),) if words else ()
+    return (tuple(rf'(?=[\s\S]*\b{a}\b)[\s\S]*\b{b}\b' for a, b in combinations(words, 2)),)
+
+
+def staged_sentence_markers(text: str) -> tuple[tuple[str, ...], ...]:
+    """S12: one marker group per authored sentence, so a generated answer that leaves out a
+    sentence's substance misses (and that sentence is appended from the authored text)."""
+    import re
+    return tuple(group for sentence in re.split(r'(?<=[.?!])\s+', text.strip())
+                 for group in staged_text_markers(sentence))
 
 
 def staged_facts(persona) -> dict[str, FactSpec]:
@@ -384,11 +679,27 @@ def staged_manifest() -> dict:
         'judge_system': STAGED_JUDGE_SYSTEM,
         'background': STAGED_BACKGROUND,
         'fee_question': STAGED_MOVES_FEE_QUESTION,
+        'fee_still_open': STAGED_FEE_STILL_OPEN,
+        'fee_known': STAGED_FEE_KNOWN,
+        'voice_avoid': STAGED_VOICE_AVOID,
+        'voice_fee_asked': STAGED_VOICE_FEE_ASKED,
+        'voice_nothing_said': STAGED_VOICE_NOTHING_SAID,
+        'voice_work_told': STAGED_VOICE_WORK_TOLD,
         'pricing_openers': STAGED_PRICING_OPENERS,
         'outcome_lines': STAGED_OUTCOME_LINES,
         'condition_lines': STAGED_CONDITION_LINES,
         'confirm_lines': STAGED_CONFIRM_LINES,
         'after_outcome': STAGED_AFTER_OUTCOME,
+        'voice_stage_briefs': STAGED_VOICE_STAGE_BRIEFS,
+        'voice_briefs': STAGED_VOICE_BRIEFS,
+        'voice_price_rules': {str(k).lower(): v for k, v in STAGED_VOICE_PRICE_RULES.items()},
+        'voice_reminder': STAGED_REMINDER,
+        'voice_nothing_told': STAGED_VOICE_NOTHING_TOLD,
+        'voice_words': STAGED_VOICE_WORDS,
+        'move_markers': {k: [list(g) for g in v] for k, v in STAGED_MOVE_MARKERS.items()},
+        'followup_moves': STAGED_FOLLOWUP_MOVE,
+        'finish_markers': [list(g) for g in STAGED_FINISH_MARKERS],
+        'line_variants': {key: list(texts) for key, texts in STAGED_LINE_VARIANTS.items()},
         'rescue_prefix': STAGED_RESCUE_PREFIX,
     }
 

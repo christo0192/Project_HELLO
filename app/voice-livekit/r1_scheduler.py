@@ -2989,7 +2989,8 @@ class OwedMoveScheduler:
             self.commitment_resolved = True
         return delivery
 
-    def spoken_proves(self, move_id: str, spoken_text: object) -> bool:
+    def spoken_proves(self, move_id: str, spoken_text: object,
+                      markers: tuple[tuple[str, ...], ...] = ()) -> bool:
         """Whether the played text raised ``move_id``: its markers, else its verbatim line.
 
         A move with markers is proven by them (the model voices it in its own words, or the
@@ -3000,8 +3001,12 @@ class OwedMoveScheduler:
         if state is None:
             return False
         if self.stage_policy is not None:
-            # Authored staged tests must be fully audible, including the final clause.
-            return normalize(state.text) in normalize(spoken_text)
+            # Authored staged tests must be fully audible, including the final clause. M037 S12:
+            # a reply the model voiced in her own words proves the move by its staged
+            # ``markers`` (passed only for a generated reply, never for a cut authored line).
+            if normalize(state.text) in normalize(spoken_text):
+                return True
+            return bool(markers) and markers_match(markers, spoken_text)
         if state.markers:
             return markers_match(state.markers, spoken_text)
         if fuzzy_contains(spoken_text, state.text, MATCH_THRESHOLD):
@@ -3020,7 +3025,7 @@ class OwedMoveScheduler:
 
     def confirm_if_spoken(
         self, move_id: str, spoken_text: object, r_sec: float, *, interrupted: bool = False,
-        source_turn: int | None = None,
+        source_turn: int | None = None, markers: tuple[tuple[str, ...], ...] = (),
     ) -> Delivery | None:
         """Confirm delivery from the text that was actually played.
 
@@ -3031,7 +3036,7 @@ class OwedMoveScheduler:
         state = self._states.get(move_id)
         if state is None or state.status != "pending":
             return None
-        if not self.spoken_proves(move_id, spoken_text):
+        if not self.spoken_proves(move_id, spoken_text, markers):
             if interrupted:
                 state.interruptions += 1
             return None

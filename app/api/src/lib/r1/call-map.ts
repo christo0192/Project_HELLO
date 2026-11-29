@@ -4,8 +4,8 @@
  * __tests__/fixtures/r1-staged-call-map.json. A map claims `complete` only when the worker
  * finalized it with every summary section; `complete` never means every objection resolved.
  */
-export const STAGED_CONTENT_SHA256 = 'f589e504a53632dad5848ba293e9fa4b34e1849ef2da2ea12d8bf3df6cfa667a';
-export const STAGED_CONTENT_VERSION = 'r1-content-v59+f589e504a536';
+export const STAGED_CONTENT_SHA256 = '689cc84a3ffa7d50721343dd1249d52d89c2cabc799e813d3b52e899660233d5';
+export const STAGED_CONTENT_VERSION = 'r1-content-v63+689cc84a3ffa';
 export type R1RoleplayMode = 'legacy' | 'staged_v1';
 export const R1_STAGE_IDS = ['discovery', 'time', 'value', 'pricing', 'decision_close', 'finish'] as const;
 export type R1StageId = typeof R1_STAGE_IDS[number];

@@ -175,5 +175,58 @@ class Judge(unittest.TestCase):
         self.assertIn('active_fact is null', STAGED_JUDGE_SYSTEM)
 
 
+class JudgedEngagement(unittest.TestCase):
+    """D3: a confident, validated judge positive for turn N becomes an engagement act when turn
+    N+1 is planned (one turn late), never on reply N; unsure, missing and timed-out judges leave
+    the engagement record exactly as the rules made it (design sections 2 and 6)."""
+
+    TEXT = 'Your evenings with the kids stay protected; anything missed moves to Sunday.'
+
+    def tracker(self):
+        from r1_tracker import StagedFactTracker
+        t = StagedFactTracker(resolve_persona('p1_career_switcher', variant='v1'))
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        return t
+
+    def judged_turn(self, t, raw):
+        t.observe_candidate(self.TEXT, turn=2, stage_id='time')
+        self.assertNotEqual(t.classify_answer(self.TEXT, 'time'), 'tailored')  # the rules miss it
+        self.assertIsNone(t.observe_engagement(self.TEXT, turn=2))
+        t.capture_judge(self.TEXT, turn=2, stage_id='time', family_id='F2', last_learner_turn=1,
+                        content_version='v')
+        t.enqueue_judge(raw, 2)
+        self.assertEqual(t.engagement, [])  # the fast verdict cannot touch reply 2
+        t.observe_candidate('Okay, go on.', turn=3, stage_id='time')
+        t.drain_judge(next_turn=3, stage_id='time')
+
+    def test_a_confident_late_tailored_verdict_is_a_meaningful_act_for_its_turn(self):
+        t = self.tracker()
+        self.judged_turn(t, verdict(self.TEXT))
+        self.assertEqual([(a['turn'], a['kind'], a['fact_id'], a['constraint'])
+                          for a in t.engagement], [(2, 'plan', 'time', True)])
+        self.assertTrue(t.answered_tailored('time'))
+        # Idempotent: the same verdict again, or a duplicate drain, adds nothing.
+        t.enqueue_judge(verdict(self.TEXT), 2)
+        t.drain_judge(next_turn=3, stage_id='time')
+        self.assertEqual(len(t.engagement), 1)
+
+    def test_unsure_missing_timeout_generic_and_stale_verdicts_add_no_act(self):
+        for raw in (None, '{', {'schema': 1, 'asked_fact': {}, 'answer': {'fit': 'unsure'}},
+                    verdict(self.TEXT, fit='generic')):
+            t = self.tracker()
+            self.judged_turn(t, raw)
+            self.assertEqual(t.engagement, [], raw)
+        t = self.tracker()
+        t.observe_candidate(self.TEXT, turn=2, stage_id='time')
+        t.capture_judge(self.TEXT, turn=2, stage_id='time', family_id='F2', last_learner_turn=1,
+                        content_version='v')
+        t.observe_candidate('Okay, go on.', turn=3, stage_id='time')
+        t.drain_judge(next_turn=3, stage_id='time')
+        t.enqueue_judge(verdict(self.TEXT), 2)  # arrives after turn 3 began: report only
+        t.observe_candidate('Right.', turn=4, stage_id='time')
+        t.drain_judge(next_turn=4, stage_id='time')
+        self.assertEqual(t.engagement, [])
+
+
 if __name__ == '__main__':
     unittest.main()

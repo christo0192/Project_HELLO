@@ -1072,6 +1072,47 @@ def ask_acts(text: object) -> dict[AskKind, Ask]:
     return found
 
 
+# D2 (staged only): a callback request is a request to talk again. The legacy call readers also
+# read study scheduling ("let's build a plan ... and schedule catch-up after", "set up study
+# sessions") and the "what's the next step?" question as call asks.
+_STAGED_TALK_CUE = re.compile(
+    r"\b(?:call|calls|ring|phone|chat|meeting|consultation|conversation|talk|speak|"
+    r"touch base|get back to you|reach out|demo"
+    # S12 review: talking again in other words ("reconnect", "a check-in", "a follow-up",
+    # "a slot with you", "go over it", "discuss your plan", "with you and your husband").
+    r"|re-?connect|connect with|check[- ]?in|follow[- ]?up|pick (?:this|it|that) up|meet\w*"
+    r"|discuss\w*"
+    r"|go (?:over|through) (?:it|this|that|everything|the plan|your plan)"
+    r"|(?:slot|time|session|appointment) with (?:you|me|us|him|her|them)|appointment)\b",
+    re.IGNORECASE)
+_STAGED_STUDY_CUE = re.compile(
+    r"\b(?:study\w*|learn\w*|lessons?|class(?:es)?|recordings?|catch[- ]?ups?|catch up|plan|"
+    r"plans|routine|blocks?|evenings?|weekends?|crunch\w*|sessions?|modules?|practi[cs]e|"
+    r"projects?|recover\w*)\b", re.IGNORECASE)
+_STAGED_NEXT_STEP_Q = re.compile(
+    r"\bwhat(?:'s| is| would be| will be) (?:the |a |your )?(?:best |good |right )?next step",
+    re.IGNORECASE)
+
+
+def staged_callback_request(text: object) -> bool:
+    """A genuine request to speak again (the staged callback), in any stage (D2).
+
+    A sentence the legacy call readers flag counts only when it names talking (a call, a chat,
+    speaking again) or, with no talk word, when it is neither study scheduling nor the
+    next-step question. Legacy calls never use this reader.
+    """
+    for sentence in split_sentences(text):
+        call_text = _call_ask_text(sentence)
+        if (call_proposal_in(call_text) or production_call_ask_in(call_text)) is None:
+            continue
+        folded = fold(sentence).lower()
+        if _STAGED_TALK_CUE.search(folded):
+            return True
+        if not _STAGED_STUDY_CUE.search(folded) and not _STAGED_NEXT_STEP_Q.search(folded):
+            return True
+    return False
+
+
 def detect_ask(text: object) -> Ask | None:
     """Return the strongest enrolment or call ask in the advisor's ``text``, if any.
 

@@ -57,9 +57,14 @@ class Startup(unittest.IsolatedAsyncioTestCase):
             self.assertIn('come back to cost', spoken)
             spoken = await rig.converse('How could this fit your needs?', advance=350)
             self.assertTrue(rig.engine.scheduler.is_delivered('F2-PRIMARY'))
-            self.assertEqual(spoken, rig.engine.staged_facts.facts['time'].surface_text)
+            # S12: the session streams the model's reply for the staged turn through the guard
+            # and appends the authored surface only because the reply missed its markers.
+            surface = rig.engine.staged_facts.facts['time'].surface_text
+            self.assertTrue(spoken.endswith(surface), spoken)
+            self.assertNotEqual(spoken, surface)
             spoken = await rig.converse('The programme is flexible for everyone.', advance=10)
-            self.assertEqual(spoken, rig.engine.staged_facts.facts['time'].hints[0])
+            # A hint is heard verbatim after the model's short lead-in.
+            self.assertTrue(spoken.endswith(rig.engine.staged_facts.facts['time'].hints[0]), spoken)
             self.assertEqual(rig.engine.staged_facts.records['time']['max_hint_strength'], 1)
             rig.clock.advance(70)
             self.assertEqual(rig.engine.director.stage_id, 'time')
@@ -88,8 +93,8 @@ class Startup(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved[parked[0]['reply_turn_index']]['speaker'], 'bot')
             self.assertIn('come back to cost', saved[parked[0]['reply_turn_index']]['text'])
             surface = next(e for e in m['events'] if e['kind'] == 'objection_surface')
-            self.assertEqual(saved[surface['turn_index']]['text'],
-                             rig.engine.staged_facts.facts['time'].surface_text)
+            self.assertIn(rig.engine.staged_facts.facts['time'].surface_text,
+                          saved[surface['turn_index']]['text'])
 
     def interview(self, staged=True):
         interview = R1Interview.__new__(R1Interview)

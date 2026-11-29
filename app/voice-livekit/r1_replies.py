@@ -46,6 +46,7 @@ from r1_prompts import (
     interviewer_reminder,
     learner_prefix,
     select_context,
+    staged_learner_prefix,
 )
 from r1_roleplay import (
     FLAG_WRAPUP_ANSWERS,
@@ -421,8 +422,11 @@ def llm_messages(
     if reply.plan is not None:
         return assemble_messages(
             # M032 SWEEP-8, SWEEP-13, SWEEP-17 and SWEEP-21: the session's latched prefix
-            # (byte-stable for the whole session).
-            learner_prefix(
+            # (byte-stable for the whole session). M037 S12 review: a staged plan carries the
+            # staged prefix (no $7,000 test, no legacy card), as the engine's checks assume.
+            staged_learner_prefix(persona)
+            if reply.plan.staged_prefix
+            else learner_prefix(
                 persona,
                 offer_realism=reply.plan.offer_realism,
                 probe_first=reply.plan.probe_first,

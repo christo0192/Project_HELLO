@@ -332,6 +332,39 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(out.count('I quit my job.'), 1, out)
         self.assertNotIn('9876543210', out)
 
+    def test_d1_very_short_specific_answers_count_without_an_offer_phrase(self):
+        """D1 (design section 6 rule 3): "Very short specific responses count." A clipped plan
+        that names her constraint, an action and its own specifics is tailored with no "let's"
+        or "we'll"; restating her words, a bare noun phrase, negation and hypotheticals are not."""
+        def tracker(ident='p1_career_switcher'):
+            return StagedFactTracker(resolve_persona(ident, variant='v1'))
+        t = tracker()
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        t.cue('time', 'test', 2, t.facts['time'].test_text)
+        for text in ('Two weeknight hours once the kids sleep, recordings on Sunday for missed ones.',
+                     'Kids first: Tuesday and Thursday nights, Sunday catch-up block.',
+                     'Evenings after bedtime, plus a Saturday recovery hour.'):
+            self.assertEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        for text in ('Your kids need a plan.', 'A weekend catch-up.', 'Your evening schedule.',
+                     'Kids, evenings, weekends, a plan to catch up.',
+                     "If I were you I'd use recordings on Sundays around the kids.",
+                     'Imagine Sunday recordings for missed nights with the kids.',
+                     'No recordings on Sundays around the kids, sorry.',
+                     "Recordings won't work around the kids on Sundays.",
+                     'Evenings are hard with kids; many learners schedule extra time.',
+                     'Most students with kids just use the weekend recordings.'):
+            self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        # The same reading holds for every persona's own constraint and action words.
+        short = {
+            'p2_recent_grad': ('value', 'Mock ML case rounds every Friday, mentor feedback after each one.'),
+            'p3_data_analyst': ('time', 'After each quarter-end crunch, two recovery evenings that week.'),
+            'p4_research_scholar': ('value', 'Weekly industry case drills, reviewed against interview rubrics.'),
+        }
+        for ident, (fact, text) in short.items():
+            u = tracker(ident)
+            u.record_spoken('ST-FACT-' + fact, u.facts[fact].full_text, turn=1)
+            self.assertEqual(u.classify_answer(text, fact), 'tailored', (ident, text))
+
     def test_contracted_offers_count_as_tailored_actions(self):
         t = StagedFactTracker(resolve_persona('p1_career_switcher', variant='v1'))
         t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)

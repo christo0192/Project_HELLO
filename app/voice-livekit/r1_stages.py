@@ -62,6 +62,21 @@ CALL_MAP_EVENT_KINDS = (
     'pricing_branch_selected', 'price_parked', 'red_flag', 'enrol_asked', 'enrolment_outcome',
 )
 DEPTH_LIMITS = {'F2': (2, 6), 'F3': (2, 6), 'F1': (3, 7), 'F4': (2, 7)}
+# D4: no learner line is said verbatim twice within this many consecutive learner turns.
+REPEAT_WINDOW = 4
+# D4: the director's waiting lines (said while nothing is owed) and its exit lines.
+WAITING_LINE_IDS = ('ST-INVITE', 'ST-CONTINUE', 'ST-FINISH')
+EXIT_LINE_IDS = ('ST-ACK', 'ST-UNRESOLVED')
+# D4: consecutive non-answers (backchannels, repairs) after which a stage whose moves are all
+# heard moves on instead of nudging again.
+UNANSWERED_LIMIT = 3
+
+
+def base_line_id(line_id: str | None) -> str | None:
+    """The authored line a variant id speaks for (``ST-INVITE-V2`` -> ``ST-INVITE``)."""
+    if line_id and re.search(r'-V\d+$', line_id):
+        return line_id.rsplit('-V', 1)[0]
+    return line_id
 
 
 _COURSE_PRICE = (
@@ -172,6 +187,11 @@ class StageDirector:
         self.discovery_spoken: set[str] = set()
         self.explored_facts: set[str] = set()
         self._time_cue_spoken = False
+        # D4: per-stage waiting state (reset on every stage entry).
+        self._ready_turn: int | None = None
+        self._waiting_spoken_turn: int | None = None
+        self._followup_turn: int | None = None
+        self._unanswered = 0
 
     @property
     def stage_id(self) -> str:
@@ -190,9 +210,16 @@ class StageDirector:
         return self.index >= 4 and self.response_after('F4-PUSH')
 
     def response_after(self, move_id: str) -> bool:
+        """The candidate had a response opportunity after ``move_id`` was heard: a substantive
+        turn, or (S12, the matrix's silent and one-word loops) UNANSWERED_LIMIT non-answers in a
+        row since it, after which she presses on with her next point instead of waiting with
+        one waiting line after another until the clock backstop."""
         delivery = self.delivered.get(move_id)
-        return (delivery is not None
-                and self._last_opportunity_turn > delivery['response_after_turn'])
+        if delivery is None:
+            return False
+        return (self._last_opportunity_turn > delivery['response_after_turn']
+                or (self._unanswered >= UNANSWERED_LIMIT
+                    and self._last_observed_turn > delivery['response_after_turn']))
 
     @property
     def depth_exhausted(self) -> bool:
@@ -212,12 +239,34 @@ class StageDirector:
         self._last_spoken_turn = -1
         self._exit_pending = None
         self._exit_spoken_turn = None
+        self._ready_turn = None
+        self._waiting_spoken_turn = None
+        self._followup_turn = None
+        self._unanswered = 0
         self._event('stage_entered', r_sec, turn)
 
     def exit_on_outcome(self, r_sec: float, *, turn: int):
         """S05: a spoken enrolment outcome plus the candidate's reply ends the decision stage."""
         if self.index == 4:
             self._advance(r_sec, turn, 'semantic')
+
+    def exit_unasked(self, r_sec: float, *, turn: int):
+        """D4: the decision stage's next-step invitation was heard and answered without an
+        enrolment ask: the stage's work is done, so the call goes to its closing (finish)
+        instead of repeating the invitation until the clock backstop."""
+        if self.index == 4:
+            self._advance(r_sec, turn, 'budget')
+
+    @property
+    def decision_spent(self) -> bool:
+        """D4: the decision stage's deep path is spent (depth budget, or the follow-up test
+        was heard and answered), so the next waiting line is the next-step invitation."""
+        return self.index == 4 and (self.depth_exhausted or (
+            self._followup_turn is not None and self._last_opportunity_turn > self._followup_turn))
+
+    def _owed(self) -> str | None:
+        return next((m for m, _ in self.schedule[self.index].move_deadlines
+                     if m not in self.delivered), None)
 
     def tick(self, r_sec: float, *, turn: int):
         """Evaluate clocks on a safe reply opportunity, without emitting a backlog."""
@@ -249,8 +298,20 @@ class StageDirector:
             self.pending_enrol_ask_turn = None
         elif enrol_ask and self.pending_enrol_ask_turn is None:
             self.pending_enrol_ask_turn = turn
-        if not substantive:
-            return
+        # S12: in an objection stage a turn that only talks price (parked, never a response
+        # opportunity) answers her point no more than a backchannel does.
+        price_only = self._price_now and 0 < self.index < 4
+        if not substantive or price_only:
+            # D4: a stage whose moves are all heard moves on after repeated non-answers instead
+            # of nudging until the clock (never before an owed surface or test is heard).
+            self._unanswered += 1
+            if (self.index < 4 and not self._exit_pending and self._owed() is None
+                    and self._unanswered >= UNANSWERED_LIMIT):
+                self._exit_pending = 'budget'
+            if not substantive:
+                return
+        else:
+            self._unanswered = 0
         self._substantive_turns += 1
         self.explored_facts.update(explored_facts)
         for move_id, delivery in self.delivered.items():
@@ -262,8 +323,18 @@ class StageDirector:
                 self._opportunity_spoken_turn = self._last_spoken_turn
             self._last_opportunity_turn = turn
         if self.index == 0:
-            if {'domain', 'motivation'} <= self.discovery_spoken and len(self.explored_facts) >= 2 and linked:
+            ready = ({'domain', 'motivation'} <= self.discovery_spoken
+                     and len(self.explored_facts) >= 2)
+            if ready and self._ready_turn is None:
+                self._ready_turn = turn
+            if ready and linked:
                 self._exit_pending = 'semantic'
+            elif (ready and self._waiting_spoken_turn is not None
+                  and self._waiting_spoken_turn >= self._ready_turn
+                  and turn > self._waiting_spoken_turn and not self._exit_pending):
+                # D4: everything discovery needs was found and one invitation went unlinked:
+                # move on (truthfully "budget"), never the same invitation until R 6:00.
+                self._exit_pending = 'budget'
         elif self.index < 4:
             moves = self.schedule[self.index].move_deadlines
             test = self.delivered.get(moves[-1][0])
@@ -272,32 +343,42 @@ class StageDirector:
                 self._exit_pending = 'semantic'
             elif self.depth_exhausted:
                 self._exit_pending = 'budget'
+            elif (self._followup_turn is not None and turn > self._followup_turn
+                  and self.opportunities >= DEPTH_LIMITS[self.family_id][0]
+                  and not self._exit_pending):
+                # D4 (design section 4, deep path): after the one concrete follow-up test a
+                # generic answer is an explicitly unresolved exit, not more waiting.
+                self._exit_pending = 'budget'
 
     def next_intent(self, r_sec: float, *, turn: int) -> StageIntent:
         self.tick(r_sec, turn=turn)
-        moves = self.schedule[self.index].move_deadlines
-        owed = next((m for m, _ in moves if m not in self.delivered), None)
+        owed = self._owed()
         if (self._price_now and self._last_park_opportunity is None
                 and not (owed and self._parking_attempted)):
             self._parking_attempted = True
             return StageIntent(self.stage_id, line_id='ST-PRICE-PARK')
         if self._exit_pending:
-            return StageIntent(self.stage_id, line_id='ST-ACK' if self._exit_pending == 'semantic' else 'ST-UNRESOLVED')
+            # Discovery has no objection to leave unresolved: it always closes with the ack.
+            semantic = self._exit_pending == 'semantic' or self.index == 0
+            return StageIntent(self.stage_id, line_id='ST-ACK' if semantic else 'ST-UNRESOLVED')
         # Every owed surface/test outranks repeat parking, even after repeated price asks.
         if owed:
             return StageIntent(self.stage_id, move_id=owed)
         if self.index == 4 and r_sec >= 1320 * max(0, self.budget_sec - 60) / 1440 and not self._time_cue_spoken:
             return StageIntent(self.stage_id, line_id='ST-TIME-CUE')
-        if self.index == 4 and self.depth_exhausted:
+        if self.decision_spent:
             return StageIntent(self.stage_id, line_id='ST-FINISH')
+        # D4: the exact repeat parking line is never said twice within REPEAT_WINDOW turns
+        # (at most once per two substantive turns, design section 2, and never verbatim again).
         if (self._price_now and self._last_park_opportunity is not None
-                and self._substantive_turns - self._last_park_opportunity >= 2):
+                and self._substantive_turns - self._last_park_opportunity >= REPEAT_WINDOW):
             return StageIntent(self.stage_id, line_id='ST-PRICE-PARK-AGAIN')
         return StageIntent(self.stage_id, line_id='ST-FINISH' if self.index == 5 else 'ST-INVITE')
 
     def record_spoken(self, intent_id: str, r_sec: float, *, turn: int, complete: bool = True):
         if not complete:
             return
+        intent_id = base_line_id(intent_id)
         # Keep the source turn for evidence, but do not reinterpret a candidate
         # turn committed before this audio acknowledgement as a later response.
         self._last_spoken_turn = max(self._last_spoken_turn, turn, self._last_observed_turn)
@@ -310,8 +391,14 @@ class StageDirector:
             for event in self.price_parking:
                 if event['turn'] == turn:
                     event.update(parking_spoken=True, reply_turn=turn, spoken_r_sec=r_sec)
-        if intent_id in ('ST-ACK', 'ST-UNRESOLVED') and self._exit_pending:
+        if intent_id in EXIT_LINE_IDS and self._exit_pending:
             self._exit_spoken_turn = max(turn, self._last_observed_turn)
+        if intent_id in dict(self.schedule[self.index].move_deadlines):
+            self._unanswered = 0
+        if intent_id in WAITING_LINE_IDS:
+            self._waiting_spoken_turn = max(turn, self._last_observed_turn)
+        if intent_id.startswith('ST-FOLLOWUP-'):
+            self._followup_turn = max(turn, self._last_observed_turn)
         if intent_id == 'ST-DOMAIN':
             self.discovery_spoken.add('domain')
         if intent_id == 'ST-MOTIVATION':

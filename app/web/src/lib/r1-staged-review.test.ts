@@ -343,6 +343,7 @@ type FixtureCase = { turns?: FixtureTurn[]; entry: Record<string, unknown>; stag
  * Each case is one `call_maps` entry exactly as the review route sends it, produced by the API's own
  * `projectR1CallMap` and `computeStagedScore` from the API's cross-language fixture. The API fixture is
  * read here too (as `lib/__tests__/scorecard-what-if.test.ts` reads its fixture), so the two cannot drift.
+ * Regenerate it from the repository root with `node app/web/scripts/r1-staged-review-fixture.ts`.
  */
 const PROJECTION = JSON.parse(readFileSync(resolve(process.cwd(), 'src/test/fixtures/r1-staged-review-projection.json'), 'utf8')) as {
   session_id: string;
@@ -398,9 +399,11 @@ describe('the API review projection, as sent', () => {
     const map = read('enrolled')!;
     expect(map.state).toBe('complete');
     expect(map.skipped).toBe(0);
+    // S12b: she tells the time and value facts she was asked for inside discovery, so its exit
+    // waits for the next candidate turn (turn 51, role-play second 160) instead of cutting her off.
     expect(map.stages.map((stage) => [stage.id, stage.reached, stage.fromSec, stage.toSec, stage.exitWords])).toEqual([
-      ['discovery', true, 0, 100, 'Ended on what was said'],
-      ['time', true, 100, 280, 'Ended on what was said'],
+      ['discovery', true, 0, 160, 'Ended on what was said'],
+      ['time', true, 160, 280, 'Ended on what was said'],
       ['value', true, 280, 370, 'Ended on what was said'],
       ['pricing', true, 370, 610, 'Ended on what was said'],
       ['decision_close', true, 610, 730, 'Ended on what was said'],
@@ -439,7 +442,7 @@ describe('the API review projection, as sent', () => {
         { key: 'next_step', earned: 15, max: 15, turnIndices: [83, 85, 87] },
       ],
     });
-    expect(stagedScoreOf({ staged_score: projected('noisy').score })).toMatchObject({ status: 'complete', overall: 92 });
+    expect(stagedScoreOf({ staged_score: projected('noisy').score })).toMatchObject({ status: 'complete', overall: 78 });
     const early = stagedScoreOf({ staged_score: projected('early_end').score })!;
     expect(early.status).toBe('insufficient_evidence');
     expect(early.overall).toBeNull();
@@ -468,13 +471,16 @@ describe('the API review projection, as sent', () => {
     // No span was recorded, so the server sent the whole turn: shown as that, and never as proof of the claim.
     const first = map.redFlags[0];
     expect(first).toMatchObject({ words: 'A price that is not on the deck', certainty: 'Review this claim' });
-    expect(first.evidence).toMatchObject({ turnIndex: 45, wholeTurn: true, quote: expect.stringContaining('$7,000') });
+    expect(first.evidence).toMatchObject({ turnIndex: 47, wholeTurn: true, quote: expect.stringContaining('$7,000') });
     expect(map.redFlags.every((flag) => flag.certainty === 'Review this claim')).toBe(true);
     expect(map.earlyPrices).toHaveLength(16);
-    expect(map.earlyPrices.filter((price) => !price.parkedAloud)).toHaveLength(3);
+    // S12: a repeat of the parking line is not spoken again while it is still fresh; the price turn is still logged.
+    expect(map.earlyPrices.filter((price) => !price.parkedAloud)).toHaveLength(11);
     expect(map.earlyPricesNotListed).toBe(2);
-    expect(map.facts.find((fact) => fact.id === 'time')).toMatchObject({ words: 'Hint 1 needed', evidence: { turnIndex: 55 } });
-    expect(map.enrolment).toMatchObject({ words: 'Enrolment: conditional yes', conditions: ['Confirm the offer in writing'], ask: { turnIndex: 131 } });
+    expect(map.facts.find((fact) => fact.id === 'time')).toMatchObject({ words: 'Hint 1 needed', evidence: { turnIndex: 45 } });
+    expect(map.enrolment).toMatchObject({
+      words: 'Enrolment: conditional yes', conditions: ['Confirm the offer in writing', 'Confirm the details'], ask: { turnIndex: 113 },
+    });
   });
 
   it('keeps the stage timings only when the API withholds the entry, and the round alone does the same', () => {

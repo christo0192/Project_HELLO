@@ -19,8 +19,8 @@ from r1_commitment import (
     staged_conditions, staged_outcome, staged_outcome_line_id,
 )
 from r1_personas import PERSONAS, resolve_persona
-from r1_roleplay import RolePlayEngine
-from r1_staged_content import STAGED_CONFIRM_LINES, STAGED_OUTCOME_LINES
+from r1_roleplay import RolePlayEngine, TurnMode, normalize
+from r1_staged_content import STAGED_AFTER_OUTCOME, STAGED_CONFIRM_LINES, STAGED_OUTCOME_LINES
 
 FIXTURE = (Path(__file__).resolve().parents[2] / 'api' / 'src' / '__tests__' / 'fixtures'
            / 'r1-staged-outcome-masks.json')
@@ -419,6 +419,39 @@ class Asks(unittest.TestCase):
         c2.say(ASK)
         self.assertEqual(c2.outcome, 'enrolled')
 
+    def test_d2_only_a_genuine_callback_request_counts_in_every_stage(self):
+        """D2: the legacy ``detect_ask`` reads study scheduling ("let's build a plan ... and
+        schedule catch-up after") as a CALL request. In decision/finish that withdrew a pending
+        enrolment ask and could end the call callback_only. Only a request to talk again counts."""
+        from r1_commitment import staged_callback_request
+        for text in (TAILORED['p3_data_analyst']['time'], TAILORED['p1_career_switcher']['time'],
+                     "We'll plan lighter crunch weeks, then catch up after quarter-end.",
+                     'Let us set up study sessions on Tuesday and Thursday evenings.',
+                     'What would the next step be for you?', 'Can I enrol you today?',
+                     GENERIC):
+            self.assertFalse(staged_callback_request(text), text)
+        for text in ('Can we book a call next week to talk again?',
+                     'Shall I call you back tomorrow at six?',
+                     "Let's set up a quick chat with your husband on Friday.",
+                     'Are you free on Monday afternoon?',
+                     "Let's book a call to go over your study plan."):
+            self.assertTrue(staged_callback_request(text), text)
+        c = Call('p3_data_analyst')
+        c.say(ASK)
+        c.discovery()
+        c.objections()
+        self.assertEqual(c.stage, 'decision_close')
+        c.say(TAILORED['p3_data_analyst']['time'])  # study talk in the decision stage
+        self.assertEqual(c.e.director.pending_enrol_ask_turn, 1)
+        self.assertIsNone(c.e._staged_enrol['call_ask_turn'])
+        c.decision()
+        self.assertIn(c.final()['outcome'], ('enrolled', 'conditional_enrolment'))
+        # A genuine call request still replaces the pending ask, in any stage.
+        c = Call()
+        c.say(ASK)
+        c.say('Can we book a call next week to talk again?')
+        self.assertIsNone(c.e.director.pending_enrol_ask_turn)
+
     def test_call_talk_before_decision_is_not_a_callback_request(self):
         c, out = full_call(close=(GENERIC,) * 40)  # tailored time answers say "schedule a catch-up"
         self.assertIsNone(out['call_ask_turn'])
@@ -584,7 +617,15 @@ class ReviewFixes(unittest.TestCase):
         c.say('Great, I will send it.')
         c.say('Anything else you want to know?')
         c.r = 590  # an unusually fast call: never an earned finish before R = 10:00
-        self.assertEqual(c.say('The batch starts on Monday.').line_id, 'ST-AFTER-OUTCOME')
+        # D4/S12: short of the floor she replies in her own words (a generated reply that
+        # cannot change the decision), never her closing line again; its authored fallback is
+        # an after-outcome line she has not just said.
+        plan = c.say('The batch starts on Monday.')
+        self.assertTrue(plan.line_id.startswith('ST-AFTER-OUTCOME'), plan.line_id)
+        self.assertEqual((plan.mode, plan.intent.kind), (TurnMode.INTENT, 'staged_free'))
+        self.assertFalse(plan.exit_roleplay)
+        self.assertEqual(plan.guard_ctx.commitment_cap, Level.WEAK)
+        self.assertNotEqual(normalize(plan.intent.fallback), normalize(STAGED_AFTER_OUTCOME))
         c.r = 610
         self.assertTrue(c.say('Okay.').exit_roleplay)
 
@@ -645,7 +686,7 @@ class FlagOff(unittest.TestCase):
     def test_content_identity_moves_only_the_staged_pin(self):
         from r1_content import content_identity
         self.assertEqual(content_identity(False).revision, 55)
-        self.assertEqual(content_identity(True).revision, 59)
+        self.assertEqual(content_identity(True).revision, 63)
 
 
 if __name__ == '__main__':
