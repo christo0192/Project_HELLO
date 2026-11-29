@@ -30,7 +30,7 @@ from typing import Any
 from tools.m036_simulator_audit import consent_reply_kind, is_pure_control_utterance, number_values, tokens
 
 CARD_SCHEMA = "m036.caller_card.v1"
-VERIFIER_VERSION = "verify-v5"
+VERIFIER_VERSION = "verify-v6"
 MAX_QUOTE_WORDS = 60
 _AFFIRM_WORDS = frozenset("yes yeah yep yup sure okay ok haan ha ji definitely possible fine".split())
 SLOTS = ("intro_summary", "years_experience", "current_role", "day_shift_ok", "current_ctc", "expected_ctc",
@@ -199,23 +199,44 @@ def _check_t8(slot: str, value: str | None, evidence: list, call_owner: dict[int
     nums = number_values(value)
     if not nums:
         return None
-    ask = re.compile(r"\bcurrent|present\b" if want == "current" else r"\bexpect", re.I)
     for ev in evidence:
         quote = ev["quote"]
         if not nums & number_values(quote):
             continue
         segments = cue_segments(quote)
         kinds = {k for k, _ in segments if k}
+        if not kinds and _WEAK_CURRENT.search(quote) and _CORRECTION.match(quote):
+            # Review M-8: "No, the fixed part is ..." corrects the CURRENT pay
+            # even while the bot is asking the expected figure.
+            kinds = {"current"}
         if len(kinds) == 2:
             owned = set().union(*(n for k, n in segments if k == want))
             if not nums <= owned:
                 return "T8"
         elif kinds and kinds != {want}:
             return "T8"
-        elif not kinds and call_owner.get(ev["turn"]) != keys.get(slot) and not ask.search(
-                _bot_before(turns or {}, ev["turn"])):
+        elif not kinds and not _asks_pay_slot(_bot_before(turns or {}, ev["turn"]), want):
+            # No cue word: the bot turn just before must have asked THIS
+            # slot (the transcript owner alone no longer vouches; M-8).
             return "T8"
     return None
+
+
+#: Pay words that name the current figure only inside a correction (an
+#: expected answer may well say "ten lakhs fixed"); "fake" is a common STT
+#: form of "fixed" in this corpus.
+_WEAK_CURRENT = re.compile(r"\b(?:fixed|fix|fake|basic)\b", re.I)
+_CORRECTION = re.compile(r"^\W*(?:no+|nope|sorry|actually|i mean|wait|correction|not)\b", re.I)
+
+
+def _asks_pay_slot(bot: str, want: str) -> bool:
+    low = (bot or "").lower()
+    expect = re.search(r"\bexpect|\blooking for\b|\bhike\b", low)
+    if want == "expected":
+        return bool(expect)
+    current = re.search(r"\b(?:current|currently|present|right now|at the moment|drawing|existing)\b", low)
+    pay = re.search(r"\b(?:ctc|salary|package|compensation|pay)\b", low)
+    return bool(current) or (bool(pay) and not expect)
 
 
 def _check_history(fact: dict) -> str | None:
@@ -384,7 +405,7 @@ def card_digest(card: dict) -> str:
     return hashlib.sha256(json.dumps(card, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-# â”€â”€ style traits â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# -- style traits ------------------------------------------------------------
 _BACKCHANNEL = frozenset("yes yeah ok okay hmm mm haan ji right sure achha accha hm mhm".split())
 _REPEAT = re.compile(r"\b(?:repeat|again|pardon|come again|didn'?t get|didn'?t catch)\b", re.I)
 _PRESENCE = re.compile(r"\b(?:hello|hear|there)\b", re.I)

@@ -32,7 +32,7 @@ import re
 
 from tools.m036_simulator_audit import is_control_utterance, is_pure_control_utterance, number_values, tokens
 
-RESPONSIVE_VERSION = "responsive-v1"
+RESPONSIVE_VERSION = "responsive-v2"
 DEFAULT_LIMITS = {"max_generated": 12, "max_requests": 16, "per_key": 3}
 #: Re-asks of an answered key the caller tolerates before objecting / leaving
 #: (fixed and documented: the corpus has too few cases to measure tolerance).
@@ -62,6 +62,41 @@ def is_answer_content(text: str) -> bool:
     return True
 
 
+def is_request_line(text: str) -> bool:
+    """A repeat, presence or line request: control, never answer content
+    (wider than the pure-control vocabulary: "sorry, I missed you there, come
+    again?" is one; review M-3)."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if is_pure_control_utterance(stripped):
+        return True
+    if is_answer_content(stripped) or number_values(stripped):
+        return False
+    return bool(is_control_utterance(stripped) or _REQUEST.search(stripped))
+
+
+def ledger_justifies(text: str, stored: str) -> bool:
+    """A recorded line is already on the server: its own words as a run, or
+    its numbers and negotiable cues, are in the stored candidate text. The
+    card plays no part (review M-6)."""
+    if not (stored or "").strip():
+        return False
+    want, have = tokens(text), tokens(stored)
+    if want and any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1)):
+        return True
+    nums = number_values(text)
+    if nums and nums <= number_values(stored):
+        cues = {m.group(0).lower() for m in val.NEGOTIABLE_CUE.finditer(text)}
+        return all(c in stored.lower() for c in cues)
+    return False
+
+
+_YES_NO_QUESTION = re.compile(r"^(?:and |so |okay,? |also |now )*(?:are|is|do|does|did|can|could|would|will|have|"
+                              r"has|were|was|shall|should)\b", re.I)
+_BARE_YES = _ACK_ONLY | frozenset("yup definitely possible haan ha".split())
+
+
 class ResponsiveCandidateScript:
     """The responsive caller for one call. ``respond`` is the only entry."""
 
@@ -80,12 +115,17 @@ class ResponsiveCandidateScript:
         self.lines: list[dict] = []
         self.accounted: list[dict] = []
         self.journal: list[dict] = []
-        self.ctx = val.recorded_context(call, self.table)
         self.keys = tuple(q.key for q in call.questions)
         self.rank = {k: i for i, k in enumerate(self.keys)}
         self.plan_text = tuple((q.key, q.text) for q in call.questions)
         self.question = dict(self.plan_text)
         self.slot_keys = persona.slot_keys(call)
+        self.slot_of_key = {v: k for k, v in self.slot_keys.items() if k not in persona.SLOT_ALIASES}
+        self.ctx = val.recorded_context(call, self.table, self.slot_keys)
+        #: Source turns really played (a card quote citing one is said).
+        self.played_ids: set[int] = set()
+        #: Follow-up facets the bot already asked per key (asked again: a re-ask).
+        self.asked_facets: dict[str, set[str]] = {}
         self.style = card.get("style") or persona.measure_style(call)
         self.mix = self.style.get("mix", "none")
         self.done: set[int] = set()
@@ -103,8 +143,9 @@ class ResponsiveCandidateScript:
         self.gate_repeats = 0
         self.last_gate_text: str | None = None
         self.occurrence: dict[str, int] = {}
-        self.counters = {"bot_reask_after_answer": {}, "bot_sayback_unsupported": 0, "bot_text_objective_mismatch": 0,
-                         "unheard_repairs": 0, "presence_after_content": 0, "bot_multi_question_turns": 0,
+        self.counters = {"bot_reask_after_answer": {}, "bot_repair_after_answer": {}, "bot_sayback_unsupported": 0,
+                         "bot_text_objective_mismatch": 0, "secondary_objective_mismatch": 0,
+                         "repeat_after_caller_request": 0, "unheard_repairs": 0, "presence_after_content": 0, "bot_multi_question_turns": 0,
                          "caller_objections": 0, "caller_lost_patience": 0, "late_additions": 0,
                          "barge_deferred": 0, "judge_calls": 0, "guard_rejections": {}, "cap": None}
         self.hangup: str | None = None
@@ -170,12 +211,13 @@ class ResponsiveCandidateScript:
                   answer_key: str | None = None) -> dict:
         for fact in facts:
             self.done.add(fact.turn_id)
+            self.played_ids.add(fact.turn_id)
         text = gen.join_lead(prefix, " ".join(f.text for f in facts)) if prefix else " ".join(f.text for f in facts)
         head = facts[0]
         key = answer_key or head.question_key
         if key is not None and not head.gate:
             self.delivered_by_key.setdefault(key, []).append(" ".join(f.text for f in facts))
-            answers = [f.text for f in facts if is_answer_content(f.text)]
+            answers = [f.text for f in facts if self._line_answers_key(f, key)]
             if answers:
                 self.content_keys.add(key)
                 self.answers_by_key.setdefault(key, []).append(" ".join(answers))
@@ -225,8 +267,49 @@ class ResponsiveCandidateScript:
         return " ".join(self.delivered_by_key.get(key or "", []))
 
     def _undelivered_quotes(self, key: str | None) -> list[tuple[str, str, int]]:
-        said = self._delivered_text(key) + " " + " ".join(t for lines in self.delivered_by_key.values() for t in lines)
-        return [q for q in self._key_quotes(key) if not val.value_in(said, q[1])]
+        """Card quotes of ``key`` not yet said in this run. Key-scoped (review
+        M-4): a quote is said when its own source turn was played, or its
+        words are in a line delivered FOR THIS KEY; a number that happens to
+        be in another key's line never counts."""
+        said = self._delivered_text(key)
+        return [q for q in self._key_quotes(key) if q[2] not in self.played_ids and not val.value_in(said, q[1])]
+
+    def _cited_turns(self, key: str | None) -> set[int] | None:
+        """Turns the card cites for ``key`` (None: the card knows nothing of it)."""
+        turns = {ev["turn"] for f in persona.facts_for_key(self.card, key) for ev in f.get("evidence") or []}
+        turns |= {ev["turn"] for p in (self.card.get("answers") or {}).get(key or "", {}).get("points") or []
+                  for ev in p.get("evidence") or []}
+        return turns or None
+
+    def _line_answers_key(self, fact, key: str | None) -> bool:
+        """A recorded line counts as an answer to ``key`` only if it is answer
+        content AND, when the card cites turns for the key, it is one of them
+        (a misowned or bare line never marks a key answered; review M-3)."""
+        if not is_answer_content(fact.text):
+            return False
+        cited = self._cited_turns(key)
+        return cited is None or fact.turn_id in cited
+
+    @staticmethod
+    def _quote_fits(quote: str, intent: val.Intent | None) -> bool:
+        """A bare "yes" quote only answers a yes/no question (review N3)."""
+        words = set(tokens(quote))
+        if words and words <= _BARE_YES:
+            return bool(intent is not None and _YES_NO_QUESTION.match((intent.sentence or "").strip()))
+        return True
+
+    def _caller_requested_repeat(self) -> bool:
+        """The caller's own last line asked the bot to repeat (or checked the line)."""
+        last = next((r for r in reversed(self.lines) if (r.get("text") or "").strip()), None)
+        return bool(last) and (last.get("decision_reason") == "unheard_question" or is_request_line(last["text"]))
+
+    def _missing_facets(self, intent: val.Intent, key: str) -> set[str]:
+        """What a question on an answered key asks that this candidate has not
+        given and the bot has not asked before (empty: a re-ask; review M-1)."""
+        facets = val.asked_facets(intent.sentence, self.question.get(key, ""), slot=self.slot_of_key.get(key))
+        delivered = self._delivered_text(key)
+        before = self.asked_facets.get(key, set())
+        return {f for f in facets if f not in before and not val.facet_satisfied(f, delivered)}
 
     def fact_tokens(self, fact) -> dict:
         """What a recorded line carries: its numbers, the card quotes citing
@@ -284,13 +367,19 @@ class ResponsiveCandidateScript:
                                        "template", reason + ":per_key_cap", answer_key=key)
             return self._generated(gen.template("decline_unknown", self._rng("decline", situation), mix=self.mix),
                                    "template", reason + ":per_key_cap", answer_key=key)
-        pending = self._undelivered_quotes(key)
+        pending = [q for q in self._undelivered_quotes(key) if self._quote_fits(q[1], intent)]
         if pending:
             # The candidate's own words for this key, not yet said in this run.
             chosen = pending[:2]
             text = " ".join(q[1] for q in chosen)
             return self._generated(text, "card_quote", reason, answer_key=key, fact_ids=[q[0] for q in chosen],
                                    source_ids=[], content=True)
+        elsewhere = [q for q in self._key_quotes(key) if q[2] in self.played_ids and self._quote_fits(q[1], intent)]
+        if elsewhere and key not in self.content_keys and not followup:
+            # Said earlier under another question (an early answer): a person
+            # says it again when asked, never "not sure".
+            return self._generated(elsewhere[-1][1], "reuse", reason + ":said_under_another_question",
+                                   answer_key=key, fact_ids=[elsewhere[-1][0]], content=True)
         if self.backend is not None and self.backend.requests < self.limits["max_requests"]:
             quotes = {fid: [q] for fid, q, _ in self._key_quotes(key)}
             payload = {"BOT_TURN": turn.heard[-600:], "REQUEST_KIND": intent.kind,
@@ -318,7 +407,7 @@ class ResponsiveCandidateScript:
         said = self.answers_by_key.get(key) or []
         text = said[-1] if said else ""
         rng = self._rng("lead", f"{lead_kind}:{key}:{self._occ('lead:' + key)}")
-        quotes = self._key_quotes(key)
+        quotes = [q for q in self._key_quotes(key) if self._quote_fits(q[1], None)]
         if lead_kind == "already_told" and quotes:
             text = quotes[-1][1]
         if not text and quotes:
@@ -333,7 +422,10 @@ class ResponsiveCandidateScript:
     async def respond(self, turn: val.BotTurn, server: val.ServerView | None = None) -> dict:
         server = server or val.ServerView()
         row = {"n": len(self.journal) + 1, "pace": turn.pace, "server_key": turn.server_key, "phase": turn.phase,
-               "heard_chars": len(turn.heard), "lost_audio": turn.lost_audio}
+               "heard_chars": len(turn.heard), "lost_audio": turn.lost_audio,
+               # Bot words only (private run outputs): the rig's in-place
+               # fidelity re-reads them (review M-5/M-10).
+               "heard_text_all": turn.heard[-600:]}
         line = await self._decide(turn, server, row)
         row.update(provenance=line.get("provenance"), line_state=line.get("line_state"),
                    answer_key=line.get("answer_key"), source_turn_ids=line.get("source_turn_ids"),
@@ -369,19 +461,26 @@ class ResponsiveCandidateScript:
         row["signals"] = sorted(k for k, v in signals.items() if v)
         if signals["text_objective_mismatch"]:
             self.counters["bot_text_objective_mismatch"] += 1
+        if signals["secondary_objective_mismatch"]:
+            self.counters["secondary_objective_mismatch"] += 1
         if signals["multi_question"]:
             self.counters["bot_multi_question_turns"] += 1
         row["head_available"] = head is not None and not head.gate
         row["heard_question"] = val.heard_question(intents)
         # ── M2: never answer a question that was not heard ──
         if turn.lost_audio:
-            full, _ = val.classify(val.BotTurn(heard=turn.full, phase=turn.phase, server_key=turn.server_key,
-                                               keys=turn.keys, plan_text=turn.plan_text), self.table,
+            full, _ = val.classify(val.BotTurn(heard=turn.full, full=turn.full, phase=turn.phase,
+                                               server_key=turn.server_key, keys=turn.keys,
+                                               plan_text=turn.plan_text), self.table,
                                    delivered_by_key=self.delivered_by_key, slot_keys=self.slot_keys)
             row["full_question"] = val.heard_question(full)
-            if val.heard_question(full) and not val.heard_question(intents):
+            # The words themselves, so the audit can re-classify them on its
+            # own (review M-2); bot text only, kept in private run outputs.
+            row["heard_text"], row["full_text"] = turn.heard[-1200:], turn.full[-1200:]
+            reason = val.unheard_reason(turn, intents, full)
+            if reason:
                 self.counters["unheard_repairs"] += 1
-                row["unheard"] = True
+                row["unheard"] = reason
                 rng = self._rng("repeat_request", f"unheard:{self._occ('unheard')}")
                 return self._generated(gen.template("repeat_request", rng), "template", "unheard_question")
         if turn.phase == "gate":
@@ -461,11 +560,12 @@ class ResponsiveCandidateScript:
                 break
             if not head.text.strip() or is_pure_control_utterance(head.text):
                 self._not_needed(head, "passed_control", evidence=self.fact_tokens(head))
+            elif is_request_line(head.text):
+                # "Sorry, come again?" about a question already gone (M-3).
+                self._not_needed(head, "passed_repeat_request", evidence=self.fact_tokens(head))
             elif self._said_already(head, server):
-                self._not_needed(head, "already_stored", evidence=self.fact_tokens(head))
-            elif server.has_boundary(owner) and any(owner in cov for _, cov in server.covered) \
-                    and self.facts_filed(head, server):
-                self._not_needed(head, "answered_early", evidence=self.fact_tokens(head))
+                own = any(k == owner and t.strip() for k, t in server.boundary_text)
+                self._not_needed(head, "already_stored" if own else "answered_early", evidence=self.fact_tokens(head))
             else:
                 late.append(head)
                 self.done.add(head.turn_id)
@@ -477,14 +577,8 @@ class ResponsiveCandidateScript:
     def _said_already(self, fact, server: val.ServerView) -> bool:
         """The line's own words, or every fact it carries, are already in
         the stored candidate text of ITS OWN question (or one covering it)."""
-        stored = server.text_for(fact.question_key)
-        if not stored:
-            return False
-        want, have = tokens(fact.text), tokens(stored)
-        if want and any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1)):
-            return True
-        carried = self.fact_tokens(fact)
-        return bool(carried["numbers"] or carried["quotes"]) and self.facts_filed(fact, server)
+        # The same ledger-only rule the audit re-checks at the end (M-6).
+        return ledger_justifies(fact.text, server.text_for(fact.question_key))
 
     async def _screening(self, main, intents, head, turn, server, row) -> dict:
         kind, key = main.kind, main.key
@@ -548,17 +642,17 @@ class ResponsiveCandidateScript:
             return self._sayback_reply(sayback, situation_rng)
         is_repair = kind == "repair_request" or any(i.kind == "repair_lead" for i in intents)
         answered = key in self.content_keys
-        planned_followup = bool(turn.snapshot_fallback) and val.plan_overlap(
-            turn.snapshot_fallback, self.question.get(key, "")) < 0.85
-        if kind == "ask" and answered and planned_followup:
-            # The words name the plan question, but the bot planned a reply
-            # that is not the plan question itself: a follow-up for a missing
-            # part ("and how open are you to negotiating?"), not a re-ask.
+        if answered and not is_repair and kind in {"ask", "followup", "followup_or_ask"}:
+            # Review M-1 / N1: whatever its wording, and whatever the bot
+            # planned, a question on an answered key is a re-ask unless its
+            # WORDS ask for a part this candidate has not given and the bot
+            # has not asked before ("could you join earlier if needed?").
+            missing = self._missing_facets(main, key)
+            row["facets_missing"] = sorted(missing)
+            if not missing:
+                return await self._reask(main, key, head, rec, turn, sayback)
+            self.asked_facets.setdefault(key, set()).update(missing)
             kind = "followup"
-            row["planned_followup"] = True
-        if kind in {"ask", "followup_or_ask"} and answered and not is_repair and not (
-                kind == "followup_or_ask" and not self._repeats_plan_question(main, key)):
-            return await self._reask(main, key, head, rec, turn, sayback)
         if is_repair:
             return await self._repair(main, key, head, rec, turn)
         if kind in {"followup", "followup_or_ask"} and answered:
@@ -584,9 +678,6 @@ class ResponsiveCandidateScript:
         if head is not None and rec and rec.control and owner is not None and owner != key:
             return await self._answer(key, main, turn, "ask_head_is_other_control")
         return self._with_sayback(await self._answer(key, main, turn, "ask_no_recorded_line"), sayback, key)
-
-    def _repeats_plan_question(self, intent: val.Intent, key: str) -> bool:
-        return val.plan_overlap(intent.sentence, self.question.get(key, "")) >= 0.4
 
     def _with_sayback(self, line: dict, sayback: val.Intent | None, key: str | None) -> dict:
         """A matching say-back before the ask: the reply opens with a yes.
@@ -650,6 +741,11 @@ class ResponsiveCandidateScript:
                 "ask", "followup_or_ask", "repair_request"}:
             # The historical bot asked again too: the recorded reply fits.
             return self._recorded([head], "recorded_reply_to_reask")
+        if self._caller_requested_repeat():
+            # The bot honours the caller's own repeat request (review M-3):
+            # permitted, never counted; the candidate simply answers again.
+            self.counters["repeat_after_caller_request"] += 1
+            return self._reuse(key, None, "repeat_after_caller_request", loop=False)
         complete = not self._undelivered_quotes(key)
         counts = self.counters["bot_reask_after_answer"]
         if complete:
@@ -678,9 +774,15 @@ class ResponsiveCandidateScript:
             if head is not None and head.question_key == key:
                 return self._recorded([head], "repair_before_answer_head")
             return await self._answer(key, main, turn, "repair_before_answer")
+        if self._caller_requested_repeat():
+            self.counters["repeat_after_caller_request"] += 1
+            return self._reuse(key, None, "repeat_after_caller_request", loop=False)
         if self._undelivered_quotes(key):
             # S3: the repair asks for a value the delivered words lacked.
             return await self._answer(key, main, turn, "repair_card_quote")
+        # "Didn't catch that" after a complete answer: counted (review M-1).
+        counts = self.counters["bot_repair_after_answer"]
+        counts[key] = counts.get(key, 0) + 1
         return self._reuse(key, None, "repair_hearing_reuse", loop=True)
 
     async def _judge(self, head, rec, turn, key, row) -> bool | None:

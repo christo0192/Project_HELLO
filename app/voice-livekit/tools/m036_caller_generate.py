@@ -16,13 +16,14 @@ import os
 from pathlib import Path
 import random
 import re
+import time
 import uuid
 from typing import Any
 
 from tools.m036_simulator_audit import number_values, tokens
 
 GENERATOR_VERSION = "gen-v1"
-GUARD_VERSION = "guard-v2"
+GUARD_VERSION = "guard-v3"
 CLOSE_REPLY = "No, that's all. Thank you."
 
 TEMPLATES: dict[str, tuple[str, ...]] = {
@@ -156,15 +157,26 @@ def guard(value: Any, *, request_kind: str, cited_quotes: dict[str, list[str]], 
     if not number_values(text) <= allowed_numbers:
         return None, "G3"
     words = tokens(text)
+    if not _numbers_in_context(words, quotes):
+        # G3 (review M-7): a number must keep the words around it in its
+        # quote; "join in fifteen days" from "thirty days, fifteen days
+        # notice served" recombines a number into another claim.
+        return None, "G3"
     quote_words = {w for q in quotes for w in tokens(q)}
+    # G4 / G8 (challenge S7, review M-7): STT text is lowercase, so a
+    # capital-letter test misses names; EVERY word must be generic lexicon or
+    # a cited quote word. A word only the bot said (a name, a place, an
+    # employer in its question) may appear in a decline, never in a claim
+    # (checked after G10 below). Exemplars are no allowance source.
+    strict_unknown = [w for w in words if not (w in _LEXICON or w in quote_words or w in _FILLER
+                                               or number_values(w) or len(w) <= 2)]
     bot_words = set(tokens(bot_turn))
-    # G4 / G8 (challenge S7): STT text is lowercase, so a capital-letter test
-    # misses names; EVERY word must be generic lexicon, a cited quote word or
-    # a word the bot just said. Exemplars are no allowance source.
-    unknown = [w for w in words if not (w in _LEXICON or w in quote_words or w in bot_words or w in _FILLER
-                                        or number_values(w) or len(w) <= 2)]
-    if unknown:
+    if [w for w in strict_unknown if w not in bot_words]:
         return None, "G8"
+    if ids and kind in {"answer", "confirm", "correct"} and not _same_polarity(text, quotes):
+        # G11 (review M-7): a yes/no or a negation must agree with the cited
+        # facts ("Yes, I can relocate" citing "I cannot relocate").
+        return None, "G11"
     if len(words) > min(120, max(2 * target_words, 12)):
         return None, "G5"
     if "?" in text and kind not in {"question", "repeat"}:
@@ -176,10 +188,56 @@ def guard(value: Any, *, request_kind: str, cited_quotes: dict[str, list[str]], 
         # a claim the card does not support ("Yes, I'm open to negotiating"
         # echoed from the bot's own question). Only a decline may cite none.
         return None, "G10"
+    if strict_unknown and kind not in {"decline", "presence", "repeat", "close", "question"}:
+        # G8 (review M-7): a claim may not take a name or place from the bot's
+        # own words ("Yes, I worked at <the employer the bot named>").
+        return None, "G8"
     norm = " ".join(words)
     if any(norm == " ".join(tokens(r)) for r in recent[-2:]):
         return None, "G9"
     return text, None
+
+
+_NEGATORS = frozenset("not no never nahi nahin cannot cant won't wont didn't didnt don't dont haven't havent isn't "
+                      "isnt wasn't wasnt couldn't couldnt nope".split())
+_YES = frozenset("yes yeah yep yup sure haan ji definitely absolutely".split())
+
+
+def _negated(text: str) -> bool:
+    return any(w in _NEGATORS or w.endswith("n't") for w in tokens(text))
+
+
+def _same_polarity(text: str, quotes: list[str]) -> bool:
+    words = tokens(text)
+    quote_negated = any(_negated(q) for q in quotes)
+    if words and words[0] in _YES and quote_negated and not any(w in _YES for q in quotes for w in tokens(q)[:1]):
+        return False
+    if words and words[0] in {"no", "nope", "nahi"} and not quote_negated:
+        return False
+    body = words[1:] if words and words[0] in _YES | {"no", "nope", "nahi"} else words
+    return _negated(" ".join(body)) == quote_negated or not body
+
+
+def _numbers_in_context(words: list[str], quotes: list[str]) -> bool:
+    """Every number word of the text sits in a window of up to three words
+    that is a contiguous run of one cited quote."""
+    runs = [tokens(q) for q in quotes]
+    for i, word in enumerate(words):
+        if not number_values(word):
+            continue
+        ok = False
+        for qt in runs:
+            width = min(3, len(qt), len(words))
+            for start in range(max(0, i - width + 1), min(i, len(words) - width) + 1):
+                window = words[start:start + width]
+                if any(qt[j:j + width] == window for j in range(len(qt) - width + 1)):
+                    ok = True
+                    break
+            if ok:
+                break
+        if not ok:
+            return False
+    return True
 
 
 class PublishOnceCache:
@@ -214,12 +272,22 @@ class PublishOnceCache:
             except FileExistsError:
                 return json.loads(path.read_text(encoding="utf-8"))
             except (PermissionError, NotImplementedError, OSError):
+                # No hard links (some file systems): an exclusive claim file
+                # picks the one writer, which then moves its complete temp file
+                # into place atomically. A reader never sees a partial file
+                # (review N6); a racing writer waits briefly for the winner.
+                claim = path.parent / f".{digest}.claim"
                 try:
-                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    os.close(os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                 except FileExistsError:
+                    for _ in range(200):
+                        if path.is_file():
+                            return json.loads(path.read_text(encoding="utf-8"))
+                        time.sleep(0.01)
+                    return value
+                if path.is_file():
                     return json.loads(path.read_text(encoding="utf-8"))
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(data)
+                os.replace(tmp, path)
             return value
         finally:
             try:

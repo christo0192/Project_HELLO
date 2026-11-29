@@ -882,6 +882,8 @@ def caller_report(results: list[dict], *, mode: str, fidelity_min: float = 0.95)
         row = out["by_arm"].setdefault(arm, {"runs": 0, "recorded_lines": 0, "generated_lines": 0,
                                              "generated_by_kind": {}, "not_needed_by_reason": {},
                                              "non_gate_source_turns": 0, "recorded_played_non_gate": 0,
+                                             "recorded_in_place_non_gate": 0, "late_recorded": 0,
+                                             "prefixed_recorded": 0, "in_place_runs": 0,
                                              "confidence": {}, "failure_codes": {}, "symptoms": {},
                                              "unheard_question_answered": 0, "judge_calls": 0,
                                              "guard_rejections": {}, "caller_requests": 0, "cache_hits": 0})
@@ -895,6 +897,10 @@ def caller_report(results: list[dict], *, mode: str, fidelity_min: float = 0.95)
             row["not_needed_by_reason"][name] = row["not_needed_by_reason"].get(name, 0) + value
         row["non_gate_source_turns"] += fid.get("non_gate_source_turns", 0)
         row["recorded_played_non_gate"] += fid.get("recorded_played_non_gate", 0)
+        if "recorded_in_place_non_gate" in fid:
+            row["in_place_runs"] += 1
+            for name in ("recorded_in_place_non_gate", "late_recorded", "prefixed_recorded"):
+                row[name] += fid.get(name, 0)
         tier = audit.get("confidence") or "unknown"
         row["confidence"][tier] = row["confidence"].get(tier, 0) + 1
         for code in audit.get("failure_codes") or ():
@@ -922,14 +928,26 @@ def caller_report(results: list[dict], *, mode: str, fidelity_min: float = 0.95)
         row["F_source"] = (round(row["recorded_played_non_gate"] / row["non_gate_source_turns"], 4)
                            if row["non_gate_source_turns"] else None)
         row["F_total"] = round(row["recorded_lines"] / spoken, 4) if spoken else None
+        # Review M-5: verbatim, unprefixed and at its own question; late and
+        # prefixed recorded lines are reported beside it, never as faithful.
+        row["F_in_place"] = (round(row["recorded_in_place_non_gate"] / row["non_gate_source_turns"], 4)
+                             if row["non_gate_source_turns"] and row["in_place_runs"] else None)
     off = out["by_arm"].get("off") or {}
     status = "INSUFFICIENT"
     if off.get("F_source") is not None and mode == "deterministic":
         status = "PASS" if off["F_source"] >= fidelity_min else "FAIL"
     elif off.get("F_source") is not None:
         status = "MEASURED"
+    in_place = off.get("F_in_place")
     out["fidelity"] = {"status": status, "minimum": fidelity_min, "off_F_source": off.get("F_source"),
-                       "off_F_total": off.get("F_total"),
+                       "off_F_total": off.get("F_total"), "off_F_in_place": in_place,
+                       "off_late_recorded": off.get("late_recorded"), "off_prefixed_recorded": off.get("prefixed_recorded"),
+                       "in_place_status": (None if in_place is None else "PASS" if in_place >= fidelity_min
+                                           else "BELOW"),
+                       "in_place_rule": ("absolute F_in_place is reported; the binding in-place gate is paired "
+                                         "against a recorded-mode run of the same calls and seed "
+                                         "(m036_caller_cards fidelity --recorded-out): within 1 point, and no "
+                                         "failure code the recorded run lacks"),
                        "rule": "deterministic OFF: recorded lines played / non-gate source turns >= minimum"}
     on_runs = [p for p in out["per_call"] if p["arm"] != "off"]
     out["low_or_invalid_on_share"] = (round(sum(p["confidence"] in {"low", "invalid"} for p in on_runs)
@@ -1170,8 +1188,10 @@ async def run_unit(unit: dict, calls_by_id: dict, *, journal=None) -> dict:
 
 def caller_tool_digest() -> str:
     """Digest of the responsive caller's tool sources (part of its run identity)."""
+    # N5: the session's hearing code (heard_turn) and the rig module are part
+    # of the caller's behaviour, so they are part of its identity too.
     names = ("m036_caller_validity", "m036_caller_persona", "m036_caller_generate", "m036_caller_responsive",
-             "m036_caller_audit")
+             "m036_caller_audit", "m036_caller_rig", "m036_simulator_session")
     return _digest([(n, hashlib.sha256((VOICE_ROOT / "tools" / f"{n}.py").read_bytes()).hexdigest())
                     for n in names])
 

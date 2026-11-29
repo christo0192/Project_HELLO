@@ -275,9 +275,12 @@ def _recorded_played(call, result) -> int:
 
 
 def fidelity(args) -> int:
-    """F_source (owner's measure), the paired anchor against a recorded run,
-    the not-needed share by reason, and every OFF line generated while a
-    recorded line was available (written privately for a human read)."""
+    """F_source (owner's measure), F_in_place (verbatim, unprefixed, at its
+    own question; review M-5) paired against a recorded run of the same calls
+    and seed, the responsive-only failure codes of the deterministic OFF arm
+    (review M-4), the not-needed share by reason, and every OFF line
+    generated while a recorded line was available (written privately)."""
+    from tools import m036_caller_audit as caudit
     calls = {c.source_id: c for c in sim.load_corpus(args.source_dir)}
     resp = [r for r in _runs(args.responsive_out) if r.get("caller")]
     rec = {(r["source_id"], r["seed"], r["variant"]): r for r in _runs(args.recorded_out)} if args.recorded_out else {}
@@ -290,7 +293,10 @@ def fidelity(args) -> int:
         arm = out["by_arm"].setdefault(r["variant"], {"runs": 0, "non_gate": 0, "played": 0, "recorded_lines": 0,
                                                        "generated_lines": 0, "generated_with_head": 0,
                                                        "not_needed": {}, "recorded_mode_played": 0,
-                                                       "recorded_mode_skipped": 0, "paired_runs": 0})
+                                                       "recorded_mode_skipped": 0, "paired_runs": 0,
+                                                       "in_place": 0, "late": 0, "prefixed": 0,
+                                                       "paired_in_place_responsive": 0,
+                                                       "paired_in_place_recorded": 0})
         arm["runs"] += 1
         arm["non_gate"] += fid["non_gate_source_turns"]
         arm["played"] += fid["recorded_played_non_gate"]
@@ -299,14 +305,22 @@ def fidelity(args) -> int:
         arm["generated_with_head"] += fid["generated_with_recorded_head"]
         for reason, n in (audit.get("not_needed_by_reason") or {}).items():
             arm["not_needed"][reason] = arm["not_needed"].get(reason, 0) + n
+        placed = caudit.in_place(call, r.get("trace") or [])
+        arm["in_place"] += placed["in_place"]
+        arm["late"] += placed["late"]
+        arm["prefixed"] += placed["prefixed"]
         base = rec.get((r["source_id"], r["seed"], r["variant"]))
         if base is not None:
             arm["paired_runs"] += 1
             played = _recorded_played(call, base)
             arm["recorded_mode_played"] += played
             arm["recorded_mode_skipped"] += len((base.get("audit") or {}).get("skipped_question_turn_ids") or [])
+            base_placed = caudit.in_place(call, base.get("trace") or [])
+            arm["paired_in_place_responsive"] += placed["in_place"]
+            arm["paired_in_place_recorded"] += base_placed["in_place"]
             out["pairs"].append({"source_id": r["source_id"][:8], "arm": r["variant"],
                                  "responsive_played": fid["recorded_played_non_gate"], "recorded_played": played,
+                                 "responsive_in_place": placed["in_place"], "recorded_in_place": base_placed["in_place"],
                                  "non_gate": fid["non_gate_source_turns"]})
         for j in r["caller"]["journal"]:
             if j.get("line_state") == "generated" and j.get("head_available"):
@@ -316,6 +330,7 @@ def fidelity(args) -> int:
         arm["F_source"] = round(arm["played"] / arm["non_gate"], 4) if arm["non_gate"] else None
         spoken = arm["recorded_lines"] + arm["generated_lines"]
         arm["F_total"] = round(arm["recorded_lines"] / spoken, 4) if spoken else None
+        arm["F_in_place"] = round(arm["in_place"] / arm["non_gate"], 4) if arm["non_gate"] else None
         nn = sum(arm["not_needed"].values())
         arm["not_needed_share"] = round(nn / arm["non_gate"], 4) if arm["non_gate"] else None
         if arm["paired_runs"]:
@@ -329,9 +344,25 @@ def fidelity(args) -> int:
             anchor["status"] = "PASS" if anchor["responsive"] >= anchor["recorded"] - 0.01 else "FAIL"
             anchor["not_needed_status"] = ("PASS" if (arm["not_needed_share"] or 0)
                                            <= anchor["recorded_skipped_share"] + 0.01 else "FAIL")
+            anchor["in_place_responsive"] = round(arm["paired_in_place_responsive"] / paired_non_gate, 4)
+            anchor["in_place_recorded"] = round(arm["paired_in_place_recorded"] / paired_non_gate, 4)
+            anchor["in_place_status"] = ("PASS" if anchor["in_place_responsive"]
+                                         >= anchor["in_place_recorded"] - 0.01 else "FAIL")
     off = out["by_arm"].get("off") or {}
     out["status"] = ("PASS" if off.get("F_source") is not None and off["F_source"] >= args.minimum else
                      "FAIL" if off.get("F_source") is not None else "INSUFFICIENT")
+    deterministic = [r for r in resp if r.get("mode") == "deterministic"]
+    if rec:
+        out["responsive_only_codes"] = caudit.responsive_only_codes(deterministic, list(rec.values()))
+        anchor = off.get("paired_anchor") or {}
+        gates = [anchor.get("status"), anchor.get("in_place_status"), anchor.get("not_needed_status")]
+        if deterministic:
+            gates.append(out["responsive_only_codes"]["status"])
+        if out["status"] == "PASS" and any(g == "FAIL" for g in gates):
+            out["status"] = "FAIL"
+    out["literal_owner_measure"] = {"off_recorded_share_of_spoken_lines": off.get("F_total"),
+                                    "off_in_place_share_of_source_turns": off.get("F_in_place"),
+                                    "minimum": args.minimum}
     out["minimum"] = args.minimum
     out["generated_with_head_lines"] = len(sample)
     private = Path(args.responsive_out) / "caller-fidelity-sample.json"

@@ -25,13 +25,15 @@ from __future__ import annotations
 import types
 from typing import Any
 
+from tools import m036_caller_persona as persona
 from tools import m036_caller_validity as val
 from tools.m036_phone_simulator import SourceFact
 from tools.m036_simulator_audit import audit_call, is_pure_control_utterance, number_values, tokens
 
 SYNTHETIC_BASE = 100_000
 FAILURE_CODES = ("generated_lost", "generated_wrong_owner", "generated_unpersisted", "unjustified_not_needed",
-                 "bot_reask_after_answer", "bot_sayback_unsupported", "bot_text_objective_mismatch",
+                 "bot_reask_after_answer", "bot_repair_after_answer", "bot_sayback_unsupported",
+                 "bot_text_objective_mismatch",
                  "unheard_question_answered", "presence_after_content", "caller_exhausted_by_bot_loop",
                  "caller_lost_patience", "answer_needed_redelivery", "passed_with_missing_fact")
 INVALID_CAUSES = ("caller_generation_cap", "caller_guard_escape", "card_low_trust", "caller_cap_refused")
@@ -80,7 +82,8 @@ def _fact_line(line: dict) -> bool:
 def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[dict], accounted: list[dict],
                      journal: list[dict], summary: dict, card: dict, table: dict | None = None,
                      carry_labels: int | None = None) -> dict:
-    from tools.m036_caller_responsive import ResponsiveCandidateScript, is_answer_content
+    from tools.m036_caller_responsive import (ResponsiveCandidateScript, is_answer_content, is_request_line,
+                                              ledger_justifies)
     assert_turn_ids(call)
     keys = [q.key for q in call.questions]
     rows = [r for r in trace if r.get("kind") == "candidate"]
@@ -130,7 +133,8 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
             continue
         for turn_id in row.get("source_turn_ids", []):
             fact = facts.get(turn_id)
-            if fact is None or not helper.carries_fact(fact) or helper.facts_filed(fact, view):
+            if fact is None or not is_answer_content(fact.text) or \
+                    ledger_justifies(fact.text, view.text_for(fact.question_key)):
                 continue
             if not view.text_for(fact.question_key).strip():
                 missing.append(turn_id)
@@ -142,25 +146,42 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
         if not reason.startswith("not_needed:"):
             continue
         fact = facts.get(row["source_turn_id"])
-        justified = fact is not None and (not helper.carries_fact(fact) or helper.facts_filed(fact, view))
+        # Review M-6: a non-control line is justified by the FINAL ledger
+        # alone (its own words, or its numbers and cues, stored on its own or
+        # a covering key); the card's completeness plays no part.
+        justified = fact is not None and (not fact.text.strip() or is_request_line(fact.text)
+                                          or ledger_justifies(fact.text, view.text_for(fact.question_key)))
         not_needed.append({"source_turn_id": row["source_turn_id"], "reason": reason[len("not_needed:"):],
                            "justified": justified})
         if not justified:
             unjustified.append(row["source_turn_id"])
 
     # ── 3. bot behaviour the responsive caller exposes ──
-    recorded_counts = val.recorded_reasks(call, table)
+    slots = persona.slot_keys(call)
+    recorded_counts = val.recorded_reasks(call, table, slot_keys=slots)
     reask = counters.get("bot_reask_after_answer") or {}
     excess = {k: n - recorded_counts.get(k, 0) for k, n in reask.items() if n > recorded_counts.get(k, 0)}
-    # Independent of the decider's own branch: any content reply to a turn
-    # whose only question was in audio that never played.
-    content = {"recorded"}
+    recorded_repairs = val.recorded_reasks(call, table, repairs=True, slot_keys=slots)
+    repair = counters.get("bot_repair_after_answer") or {}
+    repair_excess = {k: n - recorded_repairs.get(k, 0) for k, n in repair.items() if n > recorded_repairs.get(k, 0)}
+    # Independent of the decider (review M-2): the audit re-reads the HEARD
+    # words itself. A content reply to a lost-audio turn on which no question
+    # sentence of the full bot text was heard whole is an unheard answer.
     unheard_answered = 0
     for j in journal:
-        if not (j.get("lost_audio") and j.get("full_question") and not j.get("heard_question")):
+        if not j.get("lost_audio"):
             continue
-        if j.get("line_state") in content or (j.get("line_state") == "generated" and j.get("answer_key")
-                                              and not str(j.get("reason", "")).startswith("unheard")):
+        content = j.get("line_state") == "recorded" or (
+            j.get("line_state") == "generated" and j.get("answer_key")
+            and not str(j.get("reason", "")).startswith("unheard"))
+        if not content:
+            continue
+        if "heard_text" in j:
+            full = j.get("full_text") or ""
+            asked = any(val.is_question(s) for s in val.split_sentences(full))
+            if asked and not val.complete_questions_heard(j.get("heard_text") or "", full):
+                unheard_answered += 1
+        elif j.get("full_question") and not j.get("heard_question"):
             unheard_answered += 1
     redelivery = []
     for key in keys:
@@ -196,6 +217,7 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
     played_ids = {i for r in recorded_lines for i in r.get("source_turn_ids", []) if i in facts and not facts[i].gate}
     played_any = {i for r in recorded_lines for i in r.get("source_turn_ids", []) if i in facts}
     with_head = sum(1 for j in journal if j.get("line_state") == "generated" and j.get("head_available"))
+    placed = in_place(call, trace, table)
     share = len(generated_lines) / len(spoken) if spoken else 0.0
     cap = counters.get("cap")
     invalid = []
@@ -208,10 +230,15 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
     if (card.get("verification") or {}).get("trust") == "low":
         invalid.append("card_low_trust")
     tier = "invalid" if invalid else "high" if share <= 0.10 else "medium" if share <= 0.25 else "low"
+    # N6: a provider failure became a silent decline: lower confidence a tier.
+    unavailable = int(((counters.get("guard_rejections") or {}).get("model_unavailable")) or 0)
+    if unavailable and tier in {"high", "medium"}:
+        tier = {"high": "medium", "medium": "low"}[tier]
     codes = set()
     for name, present in (("generated_lost", generated["lost"]), ("generated_wrong_owner", generated["wrong_owner"]),
                           ("generated_unpersisted", generated["unpersisted"]),
                           ("unjustified_not_needed", unjustified), ("bot_reask_after_answer", excess),
+                          ("bot_repair_after_answer", repair_excess),
                           ("bot_sayback_unsupported", counters.get("bot_sayback_unsupported")),
                           ("bot_text_objective_mismatch", counters.get("bot_text_objective_mismatch")),
                           ("unheard_question_answered", unheard_answered),
@@ -233,6 +260,8 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
         "not_needed": not_needed, "not_needed_by_reason": dict(sorted(reasons.items())),
         "unjustified_not_needed_turn_ids": sorted(unjustified),
         "bot_reask_after_answer": reask, "recorded_reasks": recorded_counts, "bot_reask_excess": excess,
+        "bot_repair_after_answer": repair, "recorded_repairs": recorded_repairs, "bot_repair_excess": repair_excess,
+        "model_unavailable": unavailable,
         "answer_needed_redelivery_keys": redelivery, "passed_with_missing_fact_turn_ids": sorted(set(missing)),
         "unheard_question_answered": unheard_answered,
         "guard_escapes": len(escapes),
@@ -243,9 +272,97 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
                             "recorded_played_all": len(played_any), "source_turns": len(call.facts),
                             "recorded_lines": len(recorded_lines), "generated_lines": len(generated_lines),
                             "generated_with_recorded_head": with_head,
-                            "F_source": round(len(played_ids) / len(non_gate), 4) if non_gate else None},
+                            "F_source": round(len(played_ids) / len(non_gate), 4) if non_gate else None,
+                            # Review M-5: verbatim, unprefixed, at its own question.
+                            "recorded_in_place_non_gate": placed["in_place"], "late_recorded": placed["late"],
+                            "prefixed_recorded": placed["prefixed"],
+                            "F_in_place": round(placed["in_place"] / len(non_gate), 4) if non_gate else None},
         "generated_share": round(share, 4), "confidence": tier, "invalid_causes": invalid,
     }
+
+
+def in_place(call: Any, trace: list[dict], table: dict | None = None) -> dict:
+    """Recorded source lines played verbatim, with no lead, at a turn where
+    the bot was on their own question (review M-5). The same rule reads a
+    recorded-mode trace and a responsive one, so the two pair fairly.
+
+    A line is in place when the heard bot words before it name its own key,
+    or name no key while the server cursor is on it; a split continuation is
+    in place when the line before it was; an unowned line (the candidate's
+    own question) is in place in the Q&A or epilogue."""
+    facts = {f.turn_id: f for f in call.facts}
+    plan_text = tuple((q.key, q.text) for q in call.questions)
+    keys = tuple(q.key for q in call.questions)
+    slots = persona.slot_keys(call)
+    heard: list[str] = []
+    placed, late, prefixed, last_ok = set(), 0, 0, False
+    for row in trace:
+        if row.get("kind") == "bot_line":
+            if row.get("text"):
+                heard.append(row["text"])
+            continue
+        if row.get("kind") != "candidate":
+            continue
+        bot, heard = " ".join(heard), []
+        ids = [i for i in row.get("source_turn_ids", []) if i in facts and not facts[i].gate]
+        if not str(row.get("provenance", "")).startswith("historical") or not ids:
+            last_ok = False
+            continue
+        if row.get("decision_reason") == "late_addition":
+            late += 1
+            last_ok = False
+            continue
+        if row.get("prefix"):
+            prefixed += 1
+            last_ok = False
+            continue
+        server_key = row.get("server_key")
+        intents, _ = val.classify(val.BotTurn(heard=bot, full=bot, phase=row.get("phase") or "screening",
+                                              server_key=server_key, keys=keys, plan_text=plan_text),
+                                  table or {}, slot_keys=slots)
+        main = val.primary(intents) if bot.strip() else None
+        ok = True
+        for turn_id in ids:
+            fact = facts[turn_id]
+            owner = fact.question_key
+            if fact.follows_candidate and not bot.strip():
+                fits = last_ok
+            elif owner is None:
+                fits = server_key is None or main is None or main.key is None
+            elif main is not None and main.key is not None:
+                fits = main.key == owner
+            else:
+                fits = server_key == owner
+            if fits:
+                placed.add(turn_id)
+            ok = ok and fits
+        last_ok = ok
+    non_gate = [f for f in call.facts if not f.gate and f.text.strip()]
+    return {"in_place": len(placed), "late": late, "prefixed": prefixed, "non_gate": len(non_gate)}
+
+
+def responsive_only_codes(responsive: list[dict], recorded: list[dict]) -> dict:
+    """Review M-4 gate: on the deterministic OFF arm (unchanged bot) the
+    responsive caller must raise NO failure code that recorded mode lacks for
+    the same call and seed. Every such code is listed with its run."""
+    from tools.m036_phone_simulator import _failure_codes
+    base = {(r.get("source_id"), r.get("seed"), r.get("variant")): r for r in recorded}
+    rows, codes, paired = [], {}, 0
+    for r in responsive:
+        if r.get("variant") != "off":
+            continue
+        other = base.get((r.get("source_id"), r.get("seed"), r.get("variant")))
+        if other is None:
+            continue
+        paired += 1
+        extra = sorted(_failure_codes(r) - _failure_codes(other))
+        for code in extra:
+            codes[code] = codes.get(code, 0) + 1
+        if extra:
+            rows.append({"source_id": str(r.get("source_id"))[:8], "seed": r.get("seed"), "codes": extra})
+    status = "INSUFFICIENT" if not paired else "PASS" if not codes else "FAIL"
+    return {"status": status, "paired_off_runs": paired, "codes": dict(sorted(codes.items())), "runs": rows,
+            "rule": "deterministic OFF: no failure code that recorded mode lacks on the same call and seed"}
 
 
 def _count(values) -> dict:
@@ -264,7 +381,7 @@ def symptoms(call: Any, result: dict, table: dict | None = None) -> dict:
     facts = {f.turn_id: f for f in call.facts}
     out = {"caller_repeat_loops": 0, "gate_line_repeats": 0, "confirm_turns": 0, "confirm_on_topic": 0,
            "presence_turns": 0, "presence_answered": 0, "off_question_recorded": 0, "decline_replies": 0,
-           "candidate_lines": 0}
+           "candidate_lines": 0, "late_additions": 0}
     heard: list[str] = []
     previous: list[str] = []
     for row in trace:
@@ -296,6 +413,10 @@ def symptoms(call: Any, result: dict, table: dict | None = None) -> dict:
             out["presence_turns"] += 1
             if set(tokens(text)) & {"yes", "here", "hear", "haan", "ji", "hello"}:
                 out["presence_answered"] += 1
+        if row.get("decision_reason") == "late_addition":
+            # Review M-5: a recorded answer said out of order is still a
+            # displaced line, reported beside the off-question count.
+            out["late_additions"] += 1
         if (row.get("provenance", "").startswith("historical") and main and main.kind == "ask"
                 and row.get("decision_reason") != "late_addition"):
             ids = [i for i in row.get("source_turn_ids", []) if i in facts]
@@ -308,4 +429,5 @@ def symptoms(call: Any, result: dict, table: dict | None = None) -> dict:
             out["decline_replies"] += 1
     audit = result.get("audit") or {}
     out["unconsumed"] = len(audit.get("unconsumed_turn_ids") or [])
+    out["off_question_or_late"] = out["off_question_recorded"] + out["late_additions"]
     return out

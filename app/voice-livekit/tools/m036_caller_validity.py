@@ -19,7 +19,7 @@ from typing import Any, Iterable
 from tools.m036_simulator_audit import INVITE, is_pure_control_utterance, number_values, tokens
 
 #: Signal-table version; part of the responsive run identity.
-CLASSIFIER_VERSION = "validity-v1"
+CLASSIFIER_VERSION = "validity-v2"
 
 # ── fixed production copy, mapped by NAME (S2: explicit, never by fragment) ──
 #: Every candidate-facing ``PHONE_*`` constant and what it asks of the
@@ -214,6 +214,82 @@ NEGOTIABLE_CUE = re.compile(r"\b(?:negotiab\w*|flexib\w*|open to|discuss\w*|buyo
                             r"sooner|reduce\w*)\b", re.I)
 
 
+#: Distinctive words that name a plan slot without its plan wording ("how
+#: soon could you join?" is the notice question). Ambiguous pay words (ctc,
+#: salary, package) name neither current nor expected pay.
+SLOT_WORDS: dict[str, frozenset] = {
+    "notice_period": frozenset("notice join joining start starting soon availability available relieve "
+                               "relieved relieving serve serving onboard".split()),
+    "current_ctc": frozenset("current currently drawing earning present presently".split()),
+    "expected_ctc": frozenset("expect expecting expected expectation expectations".split()),
+    "lives_in_city": frozenset("live living based stay staying located location city area commute".split()),
+    "day_shift_ok": frozenset("shift shifts timing timings schedule".split()),
+    "talk_time": frozenset("talktime talk dial dialing dialling calls".split()),
+    "results_vs_target": frozenset("target targets quota achieve achieved achievement".split()),
+    "products_sold": frozenset("product products sell sold selling".split()),
+    "intro_summary": frozenset("yourself background introduce".split()),
+}
+#: Words of any re-ask that carry no new request ("would you be able to").
+GENERIC_ASK = frozenset("able selected possible need needed required kindly mind share know let quickly again once "
+                        "roughly approximately exactly actually also just still sure okay right now currently "
+                        "us here role job position company team period days months were saying said "
+                        "mentioned told remind think".split())
+#: What a follow-up can ask for beyond the plan question. A facet the
+#: candidate's delivered words already satisfy, or one already asked on the
+#: key, is no missing part: the question is then a re-ask (review M-1).
+FACETS: dict[str, re.Pattern] = {
+    "negotiable": re.compile(r"\b(?:negotia\w*|flexib\w*|open to|discuss\w*|adjust\w*)\b", re.I),
+    "early": re.compile(r"\b(?:earlier|early|sooner|immediate\w*|buy ?out|if (?:needed|required|necessary))\b", re.I),
+    "breakdown": re.compile(r"\b(?:fixed|variable|in[- ]?hand|take[- ]?home|incentives?|bonus|break ?up|"
+                            r"components?)\b", re.I),
+    "reason": re.compile(r"\b(?:why|reasons?|what made)\b", re.I),
+    "detail": re.compile(r"\b(?:example|instance|specific\w*|elaborate|tell me more|walk me through|what kind|"
+                         r"how did you|what did you)\b", re.I),
+}
+SATISFIED: dict[str, re.Pattern | None] = {
+    "negotiable": re.compile(r"\b(?:negotia\w*|flexib\w*|open|discuss\w*|adjust\w*|fixed|final)\b", re.I),
+    "early": re.compile(r"\b(?:earlier|early|sooner|immediate\w*|buy ?out|can (?:join|start))\b", re.I),
+    "breakdown": re.compile(r"\b(?:fixed|variable|in[- ]?hand|take[- ]?home|incentives?|bonus|break ?up)\b", re.I),
+    "reason": re.compile(r"\b(?:because|since|reason|due to|so that|as i)\b", re.I),
+    "detail": None,
+}
+
+
+def slot_word_key(sentence: str, slot_keys: dict[str, str] | None) -> str | None:
+    """The plan key whose distinctive slot words the sentence uses (one slot
+    must win outright; a tie names none)."""
+    if not slot_keys:
+        return None
+    words = set(re.findall(r"[a-z0-9]+", str(sentence).lower()))
+    hits = {slot: len(words & vocab) for slot, vocab in SLOT_WORDS.items() if slot_keys.get(slot)}
+    best = max(hits.values(), default=0)
+    if best == 0:
+        return None
+    winners = [slot for slot, n in hits.items() if n == best]
+    return slot_keys[winners[0]] if len(winners) == 1 else None
+
+
+def asked_facets(sentence: str, question: str, *, slot: str | None = None) -> set[str]:
+    """Facets the sentence asks for beyond its plan question, plus a
+    ``words:`` facet for content words that are in no plan wording, no slot
+    word of its key and no generic re-ask word."""
+    out = {name for name, rx in FACETS.items() if rx.search(sentence) and not rx.search(question or "")}
+    novel = content_words(sentence) - content_words(question or "") - GENERIC_ASK - (
+        SLOT_WORDS.get(slot or "", frozenset()))
+    novel -= {w for rx in FACETS.values() for w in novel if rx.search(w)}
+    if novel:
+        out.add("words:" + " ".join(sorted(novel)))
+    return out
+
+
+def facet_satisfied(facet: str, delivered: str) -> bool:
+    if facet.startswith("words:"):
+        have = content_words(delivered)
+        return set(facet[len("words:"):].split()) <= have
+    rx = SATISFIED.get(facet)
+    return bool(rx and rx.search(delivered or ""))
+
+
 def is_question(sentence: str) -> bool:
     s = sentence.strip()
     return s.endswith("?") or bool(QUESTION_START.match(s))
@@ -275,7 +351,9 @@ def classify(turn: BotTurn, table: dict[str, str], *, delivered_by_key: dict[str
     delivered = [t for lines in delivered_by_key.values() for t in lines]
     plan_text = tuple(turn.plan_text)
     intents: list[Intent] = []
-    signals = {"multi_question": False, "text_objective_mismatch": False, "objective_tiebreak": False}
+    signals = {"multi_question": False, "text_objective_mismatch": False, "objective_tiebreak": False,
+               "secondary_objective_mismatch": False}
+    mismatches: list[bool] = []
     objective_key = None
     if turn.snapshot_objective:
         objective_key, _ = best_plan_key(turn.snapshot_objective, plan_text, prefer=turn.server_key, threshold=0.6)
@@ -350,9 +428,14 @@ def classify(turn: BotTurn, table: dict[str, str], *, delivered_by_key: dict[str
         if question:
             questions += 1
             if key is not None:
-                if objective_key is not None and objective_key != key:
-                    signals["text_objective_mismatch"] = True
+                mismatches.append(objective_key is not None and objective_key != key)
                 intents.append(Intent("ask", key, signal=f"text_overlap:{score:.2f}", sentence=sentence))
+                continue
+            words_key = slot_word_key(sentence, slot_keys)
+            if words_key is not None:
+                # Reworded: the heard words still name the slot (review M-1).
+                mismatches.append(objective_key is not None and objective_key != words_key)
+                intents.append(Intent("followup_or_ask", words_key, signal="slot_words", sentence=sentence))
             elif objective_key is not None:
                 # The heard words name no plan question: the bot's own
                 # objective breaks the tie (a reworded ask or a follow-up).
@@ -366,6 +449,11 @@ def classify(turn: BotTurn, table: dict[str, str], *, delivered_by_key: dict[str
             continue
         intents.append(Intent("statement", key, signal="text", sentence=sentence))
     signals["multi_question"] = questions > 1
+    # N2: the mismatch code is about the PRIMARY (last) question only; an
+    # earlier question sentence that differs is a separate counter.
+    if mismatches:
+        signals["text_objective_mismatch"] = mismatches[-1]
+        signals["secondary_objective_mismatch"] = any(mismatches[:-1])
     return intents, signals
 
 
@@ -408,6 +496,41 @@ def heard_question(intents: list[Intent]) -> bool:
                           "withdrawal_confirm", "name_confirm", "clarify", "qna_invite"} for i in intents)
 
 
+TIEBREAK_SIGNALS = frozenset({"objective_tiebreak", "server_key_tiebreak"})
+
+
+def unheard_reason(turn: BotTurn, intents: list[Intent], full_intents: list[Intent]) -> str | None:
+    """Why a lost-audio turn's question was NOT heard (None: it was).
+
+    Review M-2: on a turn with lost audio the topic must come from the HEARD
+    words; the objective or the server cursor never supplies it, and a
+    question sentence the cut ended inside is not heard either."""
+    if not turn.lost_audio or not heard_question(full_intents):
+        return None
+    main = primary(intents)
+    if main is None or not (heard_question(intents) or main.kind in {"presence", "sayback"}):
+        return "no_question_heard"
+    if main.signal in TIEBREAK_SIGNALS or (main.kind == "question" and main.key is None):
+        return "topic_not_heard"
+    full_sentences = {" ".join(tokens(s)) for s in split_sentences(turn.full)}
+    if " ".join(tokens(main.sentence)) not in full_sentences:
+        return "question_cut"
+    return None
+
+
+def complete_questions_heard(heard: str, full: str) -> bool:
+    """Audit-side, independent of the decider: some question sentence of the
+    full bot text was heard whole (token-equal run inside the heard text)."""
+    have = tokens(heard)
+    for sentence in split_sentences(full):
+        if not is_question(sentence):
+            continue
+        want = tokens(sentence)
+        if want and any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1)):
+            return True
+    return False
+
+
 # ── the recorded context of each source turn ─────────────────────────────
 @dataclass(frozen=True)
 class RecordedTurn:
@@ -423,7 +546,8 @@ class RecordedTurn:
     previous_id: int | None
 
 
-def recorded_context(call: Any, table: dict[str, str] | None = None) -> dict[int, RecordedTurn]:
+def recorded_context(call: Any, table: dict[str, str] | None = None,
+                     slot_keys: dict[str, str] | None = None) -> dict[int, RecordedTurn]:
     """For every candidate fact: the historical bot words before it and their
     primary intent (classified exactly like a live turn, objective unknown)."""
     table = table or {}
@@ -444,7 +568,7 @@ def recorded_context(call: Any, table: dict[str, str] | None = None) -> dict[int
         text = " ".join(t for t in bot_buffer if t)
         turn = BotTurn(heard=text, full=text, phase="gate" if fact.gate else "screening",
                        server_key=fact.question_key, keys=keys, plan_text=plan_text)
-        intents, _ = classify(turn, table)
+        intents, _ = classify(turn, table, slot_keys=slot_keys)
         main = primary(intents) if text else None
         out[fact.turn_id] = RecordedTurn(
             turn_id=fact.turn_id, owner=fact.question_key, gate=fact.gate, interrupted=fact.interrupted,
@@ -460,17 +584,21 @@ def recorded_context(call: Any, table: dict[str, str] | None = None) -> dict[int
     return out
 
 
-def recorded_reasks(call: Any, table: dict[str, str] | None = None) -> dict[str, int]:
-    """How many times the HISTORICAL bot asked a key again after the
-    candidate had given content for it (the recorded call's own count)."""
-    ctx = recorded_context(call, table)
+def recorded_reasks(call: Any, table: dict[str, str] | None = None, *, repairs: bool = False,
+                    slot_keys: dict[str, str] | None = None) -> dict[str, int]:
+    """How many times the HISTORICAL bot asked a key again (``repairs``:
+    asked to repeat it) after the candidate had given content for it (the
+    recorded call's own count)."""
+    ctx = recorded_context(call, table, slot_keys)
     content: set[str] = set()
     out: dict[str, int] = {}
     for fact in call.facts:
         rec = ctx[fact.turn_id]
-        if (rec.recorded_primary in {"ask", "followup_or_ask"} and rec.recorded_key in content
-                and not REPAIR.search(rec.recorded_bot or "")):
-            out[rec.recorded_key] = out.get(rec.recorded_key, 0) + 1
+        repair = bool(REPAIR.search(rec.recorded_bot or "")) or rec.recorded_primary == "repair_request"
+        key = rec.recorded_key or (fact.question_key if repair else None)
+        if key in content and (repair if repairs else (
+                rec.recorded_primary in {"ask", "followup_or_ask"} and not repair)):
+            out[key] = out.get(key, 0) + 1
         if fact.question_key and not fact.gate and not rec.control and fact.text.strip():
             content.add(fact.question_key)
     return out
