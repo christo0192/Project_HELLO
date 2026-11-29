@@ -514,11 +514,13 @@ class TestResponsiveFlows(unittest.TestCase):
         bot.hear(run(script.respond(bot.say(CONSENT))))
         bot.started = True
         bot.cursor = 1
-        late = bot.hear(run(script.respond(bot.say(PLAN[1][1]), bot.server())))  # passed q1: said late, first
-        self.assertEqual(late["decision_reason"], "late_addition")
-        self.assertTrue(script.has_pending())
-        line = bot.hear(run(script.respond(bot.cont(), bot.server())))  # then the q2 answer, back to back
+        # The q2 answer first, then (back to back) what was left of passed q1:
+        # the late facts END the turn, so a short one stays findable.
+        line = bot.hear(run(script.respond(bot.say(PLAN[1][1]), bot.server())))
         self.assertIn("Thirty days", line["text"])
+        self.assertTrue(script.has_pending())
+        late = bot.hear(run(script.respond(bot.cont(), bot.server())))
+        self.assertEqual(late["decision_reason"], "late_addition")
         self.assertFalse(script.has_pending())
         line = run(script.respond(bot.say("And roughly how soon could you join, if needed?",
                                           objective=PLAN[1][1]), bot.server()))

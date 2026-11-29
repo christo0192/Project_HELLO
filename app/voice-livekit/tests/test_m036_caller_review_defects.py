@@ -264,6 +264,35 @@ class TestKeyScopedDelivery(unittest.TestCase):
         bot.hear(run(script.respond(bot.say(PLAN[2][1]), bot.server())))
         self.assertEqual([q[0] for q in script._undelivered_quotes("q4")], ["F3"])
 
+    def test_a_line_carrying_another_keys_fact_never_answers_this_key(self):
+        # Under the expected-pay question the candidate corrects CURRENT pay:
+        # the card files that turn on current pay, so a second expected ask
+        # is no re-ask (det OFF finding on a real call, invented words here).
+        call = T.make_call([(CONSENT, "Yes.", True), (PLAN[0][1], "I sell online courses to adults.", False),
+                            (PLAN[2][1], "Four lakhs.", False),
+                            (PLAN[3][1], "No no, my fixed part is three lakhs.", False)])
+        t3, t4 = T.turn_of(call, "Four lakhs"), T.turn_of(call, "my fixed part")
+        card = {"facts": [{"id": "F2", "slot": "current_ctc", "value": "three lakhs",
+                           "evidence": [{"turn": t4, "quote": "No no, my fixed part is three lakhs"}]}],
+                "answers": {"q4": {"points": [{"id": "A4", "evidence": [
+                    {"turn": t4, "quote": "No no, my fixed part is three lakhs"}]}]}},
+                "consent": {"value": "absent", "evidence": []}}
+        card, report = persona.verify_card(card, call)
+        self.assertEqual(report["facts_dropped"], 0, report)
+        card["style"] = persona.measure_style(call)
+        script = resp.ResponsiveCandidateScript(call, card=card, seed=17)
+        bot = T.FakeBot(call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.commit([bot.hear(run(script.respond(bot.say(PLAN[0][1]), bot.server())))["text"]])
+        bot.commit([])
+        bot.commit([bot.hear(run(script.respond(bot.say(PLAN[2][1]), bot.server())))["text"]])
+        bot.hear(run(script.respond(bot.say(PLAN[3][1]), bot.server())))
+        self.assertNotIn("q4", script.content_keys)
+        again = run(script.respond(bot.say(PLAN[3][1]), bot.server()))
+        self.assertEqual(script.counters["bot_reask_after_answer"], {})
+        self.assertFalse((again.get("text") or "").startswith(("Like I said", "As I said")))
+
     def test_deterministic_off_gate_flags_codes_only_the_responsive_mode_raised(self):
         recorded = [{"source_id": "s", "seed": 17, "variant": "off", "audit": {"lost_turn_ids": [3]}}]
         responsive = [{"source_id": "s", "seed": 17, "variant": "off", "audit": {"lost_turn_ids": [3]},
@@ -289,6 +318,26 @@ class TestInPlaceFidelity(unittest.TestCase):
         self.assertLess(fid["F_in_place"], fid["F_source"])
         symptoms = caudit.symptoms(call, {"trace": bot.trace, "audit": {}})
         self.assertGreaterEqual(symptoms["late_additions"], 1)
+
+    def test_a_short_late_fact_survives_a_merged_turn(self):
+        # STT merges the reply and the late addition into one turn; the
+        # unchanged audit only finds a short fact at the start or end of a
+        # turn, so the late facts must END it (review M-4 follow-up).
+        from tools.m036_simulator_audit import _contains
+        call = T.make_call([(CONSENT, "Yes.", True), (PLAN[0][1], "I sell online courses to adults.", False),
+                            (PLAN[1][1], "I am serving notice now, my last day is near.", False),
+                            (None, "Thirty days.", False), (PLAN[2][1], "Four lakhs per annum.", False)])
+        card = persona.deterministic_card(call)
+        script = resp.ResponsiveCandidateScript(call, card=card, seed=17)
+        bot = T.FakeBot(call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.commit([bot.hear(run(script.respond(bot.say(PLAN[0][1]), bot.server())))["text"]])
+        bot.commit([])  # the bot moves past q2 before its answer
+        spoken = [x.get("text") for x in ask(script, bot, PLAN[2][1])]
+        merged = " ".join(spoken)
+        self.assertTrue(_contains(merged, "Thirty days."), spoken)
+        self.assertTrue(_contains(merged, "Four lakhs per annum."), spoken)
 
     def test_unchanged_bot_is_fully_in_place(self):
         call = T.basic_call()

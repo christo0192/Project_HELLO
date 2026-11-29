@@ -252,9 +252,11 @@ class ResponsiveCandidateScript:
         for fact in persona.facts_for_key(self.card, key):
             for ev in fact.get("evidence") or []:
                 out.append((fact["id"], ev["quote"], ev["turn"]))
+        foreign = self._foreign_turns(key)
         for point in (self.card.get("answers") or {}).get(key or "", {}).get("points") or []:
             for ev in point.get("evidence") or []:
-                out.append((point["id"], ev["quote"], ev["turn"]))
+                if ev["turn"] not in foreign:
+                    out.append((point["id"], ev["quote"], ev["turn"]))
         seen, unique = set(), []
         for fid, quote, turn in sorted(out, key=lambda r: r[2]):
             norm = " ".join(tokens(quote))
@@ -274,18 +276,28 @@ class ResponsiveCandidateScript:
         said = self._delivered_text(key)
         return [q for q in self._key_quotes(key) if q[2] not in self.played_ids and not val.value_in(said, q[1])]
 
+    def _foreign_turns(self, key: str | None) -> set[int]:
+        """Turns a slot fact of ANOTHER key cites and no slot fact of ``key``
+        does: the candidate was answering that other question there (a
+        current-pay correction under the expected-pay question)."""
+        own = {ev["turn"] for f in persona.facts_for_key(self.card, key) for ev in f.get("evidence") or []}
+        other = {ev["turn"] for f in self.card.get("facts") or [] if f.get("key") not in (None, key)
+                 for ev in f.get("evidence") or []}
+        return other - own
+
     def _cited_turns(self, key: str | None) -> set[int] | None:
         """Turns the card cites for ``key`` (None: the card knows nothing of it)."""
         turns = {ev["turn"] for f in persona.facts_for_key(self.card, key) for ev in f.get("evidence") or []}
         turns |= {ev["turn"] for p in (self.card.get("answers") or {}).get(key or "", {}).get("points") or []
                   for ev in p.get("evidence") or []}
-        return turns or None
+        return (turns - self._foreign_turns(key)) or None
 
     def _line_answers_key(self, fact, key: str | None) -> bool:
         """A recorded line counts as an answer to ``key`` only if it is answer
-        content AND, when the card cites turns for the key, it is one of them
-        (a misowned or bare line never marks a key answered; review M-3)."""
-        if not is_answer_content(fact.text):
+        content AND, when the card cites turns for the key, it is one of them,
+        and no other key's slot fact claims it (a misowned or bare line never
+        marks a key answered; review M-3)."""
+        if not is_answer_content(fact.text) or fact.turn_id in self._foreign_turns(key):
             return False
         cited = self._cited_turns(key)
         return cited is None or fact.turn_id in cited
@@ -495,19 +507,26 @@ class ResponsiveCandidateScript:
         addition = None
         if late:
             # M5: what the candidate still had to say on a question the bot
-            # moved past is said FIRST ("Oh, and about the earlier question,
-            # ..."), registered before the reply is chosen (no double say),
-            # and the reply to THIS turn follows back to back (never late).
+            # moved past ("Oh, and about the earlier question, ...") is
+            # registered before the reply is chosen (no double say). The reply
+            # to THIS turn is spoken first and the late addition right after
+            # it: STT merges the two into one turn, and the unchanged audit
+            # finds a short fact only at the start or end of a turn, so the
+            # late facts must end it (det OFF: a short late fact mid-turn was
+            # a caller-made lost_answer).
             rng = self._rng("late", f"late:{late[0].question_key}")
             addition = self._recorded(late, "late_addition", prefix=gen.lead("late", rng))
         line = await self._screening_reply(main, intents, head, turn, server, row)
         if addition is None:
             return line
         if line.get("text") and not str(line.get("provenance", "")).startswith("hang_up_"):
-            if self.lines and self.lines[-1] is line:
-                self.lines.pop()
-            self.pending.append(line)
-        elif str(line.get("provenance", "")).startswith("hang_up_"):
+            for index in range(len(self.lines) - 1, -1, -1):
+                if self.lines[index] is addition:
+                    del self.lines[index]
+                    break
+            self.pending.append(addition)
+            return line
+        if str(line.get("provenance", "")).startswith("hang_up_"):
             self.hangup = self.hangup or line["provenance"][len("hang_up_"):]
         return addition
 
