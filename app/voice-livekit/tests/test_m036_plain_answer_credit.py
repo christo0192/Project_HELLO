@@ -173,7 +173,9 @@ class TestPlainLocationAnswerIsCredited(_Flow):
         self.assertEqual([c["disposition"] for c in _q9_row(child_off)], ["asked_unanswered"])
 
     def test_an_off_topic_reply_is_still_filed_unanswered(self):
-        for reply in ("I enjoy cooking Italian food on weekends.", "No problem for that"):
+        # A part-answer whose words share nothing with the question keeps the
+        # inherited filing too ("from Kerala" is an origin, not a residence).
+        for reply in ("I enjoy cooking Italian food on weekends.", "No problem for that", "I'm from Kerala."):
             with self.subTest(reply=reply):
                 on = self.run_call(h.ON, _script({h.Q9: reply}))
                 self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_unanswered"])

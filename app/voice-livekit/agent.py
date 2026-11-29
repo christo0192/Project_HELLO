@@ -15313,11 +15313,11 @@ async def _run_native_phone_screening(
             early_answers is not None
             and pending.get("topic_relation") == "unrelated"
             and pending.get("answer_disposition") == phone.PHONE_ANSWER_ANSWERED
-            and _m036_plain_answer(question, pending.get("candidate")) is not None
+            and _m036_plain_answer(question, pending.get("candidate")) == phone_question_slots.PLAIN_FULL
         ):
-            # M036 S23 (lane J): a plain answer the topic check cannot read
-            # ("I stay in <area>.") is on topic: filed answered, never
-            # unanswered.
+            # M036 S23 (lane J): a full plain answer the topic check cannot
+            # read ("I stay in <area>.") is on topic: filed answered, never
+            # unanswered. A part-answer keeps the inherited filing.
             pending["topic_relation"] = "related"
             _m036_plain_answer_log("related")
         if early_partial_answered:
