@@ -105,6 +105,15 @@ def provenance_source_event_id(
     return wire
 
 
+def provenance_unfit(base: Any, owner_indexes: Iterable[Any], wire: Any) -> bool:
+    """True when carried words had owners but the marked id could not be built
+    (too many owners, a long key, a bad index), so the boundary went out under
+    the bare ``base`` id and the API falls back to its shape inference."""
+    return wire == base and any(
+        isinstance(i, int) and not isinstance(i, bool) for i in owner_indexes
+    )
+
+
 def parse_provenance(
     source_event_id: Any, question_key: Any, question_index: Any,
 ) -> tuple[int, ...] | None:
@@ -157,6 +166,7 @@ class AnswerSeals:
     leg: int = field(default_factory=lambda: next(_LEGS))
     _sealed: dict[str, SealedBoundary] = field(default_factory=dict)
     _committed: set[str] = field(default_factory=set)
+    _in_flight: dict[str, int] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=lambda: {
         "sealed": 0, "reused": 0, "already_committed": 0, "committed": 0,
     })
@@ -166,6 +176,26 @@ class AnswerSeals:
 
     def committed(self, question_key: Any) -> bool:
         return isinstance(question_key, str) and question_key in self._committed
+
+    def begin_attempt(self, question_key: str) -> None:
+        """A sealed request for ``question_key`` is about to be sent."""
+        self._in_flight[question_key] = self._in_flight.get(question_key, 0) + 1
+
+    def end_attempt(self, question_key: str) -> None:
+        """That request returned or raised (always paired with begin)."""
+        left = self._in_flight.get(question_key, 0) - 1
+        if left > 0:
+            self._in_flight[question_key] = left
+        else:
+            self._in_flight.pop(question_key, None)
+
+    def holds(self, question_key: Any) -> bool:
+        """The sealed answer of ``question_key`` is applied, or a request for it
+        is still in flight (it will advance unless that request fails). False
+        once every attempt has failed: the key is then still current."""
+        return isinstance(question_key, str) and (
+            question_key in self._committed or self._in_flight.get(question_key, 0) > 0
+        )
 
     def seal(
         self, question_key: str, *, exchange_id: Any, revision: Any,

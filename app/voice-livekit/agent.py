@@ -11103,6 +11103,7 @@ async def _run_native_phone_screening(
                 commit_kwargs["disposition"] = disposition
         flush_source = boundary["source_event_id"]
         flush_covered: list[str] = []
+        flush_index = cursor
         if m036_assembly is not None:
             # M036 S22 (review Y6): one wire id and one payload per key per
             # leg across every commit site. An applied key is never sent
@@ -11124,13 +11125,14 @@ async def _run_native_phone_screening(
             flush_source = seal.source_event_id
             turns = seal.turns_payload()
             flush_covered = list(seal.covered)
+            flush_index = seal.expected_index  # review N4: the rule on_advance uses
             commit_kwargs.pop("disposition", None)
             if seal.disposition is not None:
                 commit_kwargs["disposition"] = seal.disposition
         try:
             outcome = await asyncio.wait_for(
                 events.commit_boundary(
-                    session_id, question.key, cursor, flush_source, turns, flush_covered,
+                    session_id, question.key, flush_index, flush_source, turns, flush_covered,
                     **commit_kwargs,
                 ),
                 timeout=PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
@@ -13444,17 +13446,26 @@ async def _run_native_phone_screening(
             # sealed) this answer, so appending here would reach no boundary.
             # The words are carried, naming this answer as their owner; the
             # sealed answer itself is never changed.
+            # Only while that read commit is in flight or applied (review S3b):
+            # once every attempt has failed, the key is still current and the
+            # inherited merge and re-ask below are the right answer.
+            m036_split_question = active_exchange.get("question")
             m036_split_sealed = bool(
                 m036_assembly is not None
                 and active_exchange.get("exchange_id") is not None
                 and active_exchange.get("m036_commit_read_exchange")
                 == active_exchange.get("exchange_id")
+                and isinstance(m036_split_question, phone.PhonePlanQuestion)
+                and m036_assembly.holds(m036_split_question.key)
             )
+            m036_split_carry = ""
             if m036_split_sealed:
                 merged_candidate = prior
                 if fragment and fragment.casefold() not in prior.casefold():
                     merged_candidate = (prior + " " + fragment).strip()[:8000]
-                    _m036_carry_continuation(active_exchange, fragment)
+                    # Carried below, once the turn is known not to be
+                    # rerouted to a clarification (review N3).
+                    m036_split_carry = fragment
                 _log.info(
                     "unknown_event", error_type="phone_answer_assembly",
                     error_category="assembly_sealed_split_carried",
@@ -13572,6 +13583,9 @@ async def _run_native_phone_screening(
             _uncount_continuation_fragment()
             if conflict_rerouted:
                 return
+            if m036_split_carry:
+                # M036 S22: the sealed answer's continuation, owner named.
+                _m036_carry_continuation(active_exchange, m036_split_carry)
             if (
                 # M036 S07 (fix integration 2, F1): the merged text gets the
                 # decision one final with the same words gets (same order as
@@ -14963,12 +14977,19 @@ async def _run_native_phone_screening(
                     turns=turns, covered=list(boundary.get("covered_following_keys") or []),
                     disposition=commit_kwargs.get("disposition"),
                 )
+                if m036_seal.source_event_id != base_id:
+                    m036_seal_category = "assembly_sealed_with_provenance"
+                elif phone_answer_assembly.provenance_unfit(
+                    base_id, owners or [], m036_seal.source_event_id,
+                ):
+                    # Review N2: words were carried but the marker did not fit;
+                    # the API keeps its shape inference for this row.
+                    m036_seal_category = "assembly_provenance_unfit"
+                else:
+                    m036_seal_category = "assembly_sealed"
                 _log.info(
                     "unknown_event", error_type="phone_answer_assembly",
-                    error_category=(
-                        "assembly_sealed_with_provenance"
-                        if m036_seal.source_event_id != base_id else "assembly_sealed"
-                    ),
+                    error_category=m036_seal_category,
                     option_count=len(turns),
                 )
             else:
@@ -14982,11 +15003,15 @@ async def _run_native_phone_screening(
             commit_kwargs.pop("disposition", None)
             if m036_seal.disposition is not None:
                 commit_kwargs["disposition"] = m036_seal.disposition
-            outcome = await events.commit_boundary(
-                session_id, question.key, expected_index,
-                m036_seal.source_event_id, turns, list(m036_seal.covered),
-                **commit_kwargs,
-            )
+            m036_assembly.begin_attempt(question.key)
+            try:
+                outcome = await events.commit_boundary(
+                    session_id, question.key, expected_index,
+                    m036_seal.source_event_id, turns, list(m036_seal.covered),
+                    **commit_kwargs,
+                )
+            finally:
+                m036_assembly.end_attempt(question.key)
             m036_covered: list[str] | None = list(m036_seal.covered)
         else:
             m036_covered = None

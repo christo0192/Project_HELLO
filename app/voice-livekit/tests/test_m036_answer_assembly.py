@@ -20,6 +20,7 @@ Synthetic data only.
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import os
 import types
@@ -29,7 +30,7 @@ from unittest.mock import patch
 from tests.test_m036_continuation_carry import S01_ONLY, _CarryCase, _SlowFirstCommitClient
 from tests.test_m036_preoutput_cancel import OFF, ON, PREREQ, _CONT, _Schedule
 from tests.test_m036_timing_bank import _FIRST, _Q2, _VirtualCoordinatorTest
-from tests.test_phone_gate import FakeEventClient, _FakeSpeech
+from tests.test_phone_gate import FakeEventClient, _FakeSpeech, _default_state, _make_native_coordinator
 
 import agent as agent_mod
 import phone_answer_assembly as pa
@@ -363,6 +364,193 @@ class TestSealedPreAudioSplit(_VirtualCoordinatorTest):
                          self.run_virtual(self._scenario, master_off)["boundaries"])
 
 
+_Q3 = "What salary are you expecting?"
+_COUNTER_HEAD = "Okay so how many rounds does"
+_COUNTER_TAIL = "the interview process have?"
+_CONFLICT_SPLIT = "I spent two years in sales and advisory roles."
+
+
+class _SlowOrFailingFirstCommit(FakeEventClient):
+    """The first boundary request takes ``delay`` virtual seconds and then
+    applies, or raises (an ambiguous transport failure) when ``fail_first``."""
+
+    def __init__(self, delay, fail_first=False):
+        super().__init__()
+        self.delay = delay
+        self.fail_first = fail_first
+        self.requests = []
+
+    async def commit_boundary(self, session_id, question_key, expected_index, source_event_id, turns,
+                              covered_question_keys=None, disposition=None):
+        self.requests.append((question_key, expected_index, source_event_id,
+                              tuple((t["speaker"], t["text"]) for t in turns)))
+        if len(self.requests) == 1:
+            await asyncio.sleep(self.delay)
+            if self.fail_first:
+                raise RuntimeError("ambiguous transport failure")
+        return await super().commit_boundary(
+            session_id, question_key, expected_index, source_event_id, turns,
+            covered_question_keys=covered_question_keys, disposition=disposition,
+        )
+
+
+class TestSealedSplitSchedules(_VirtualCoordinatorTest):
+    """Review S3 / N3: the behaviour S22 changes on a split final that arrives
+    after the in-flight commit read the answer (three-question plan, slow or
+    failing first commit, virtual clock)."""
+
+    resume_facts = None
+
+    async def coordinator(self, **kwargs):
+        questions = [{"key": "k1", "text": "Tell me about your recent role.", "mandatory": True, "hint": None},
+                     {"key": "k2", "text": _Q2, "mandatory": True, "hint": None},
+                     {"key": "k3", "text": _Q3, "mandatory": True, "hint": None}]
+        state = _default_state(questions=questions)
+        state.resume_facts = dict(self.resume_facts or {})
+        start = functools.partial(agent_mod._run_native_phone_screening, latency_state={})
+        with patch.object(agent_mod, "_run_native_phone_screening", start):
+            result = await _make_native_coordinator(turn_mode="toolless", state=state, **kwargs)
+        agent, session, state, client, hooks = result
+        hooks["latest_assistant"][0] = questions[0]["text"]
+        hooks["latest_assistant_anchor"][0] = 1
+        hooks["assistant_delivery_complete"].clear()
+        return result
+
+    def _scenario(self, first, split, later, *, delay=2.0, fail_first=False):
+        async def scenario(clock):
+            client = _SlowOrFailingFirstCommit(delay, fail_first)
+            agent, session, state, client, hooks = await self.coordinator(client=client)
+            marks = []
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, first)
+                marks.append(clock.now_ms)
+                hooks["reply_handle"][0] = _FakeSpeech()
+                hooks["reply_started"].set()
+                await asyncio.sleep(1.0)          # the commit read k1 at 0.65 s
+                await self.turn(hooks, split)
+                marks.append(clock.now_ms)
+                await asyncio.sleep(2.5)
+                prompts = [_Q2, _Q3]
+                for index, text in enumerate(later):
+                    hooks["speech_first_audio"].set()
+                    hooks["latest_assistant"][0] = prompts[min(index, 1)]
+                    hooks["assistant_delivery_complete"].set()
+                    await self.turn(hooks, text)
+                    marks.append(clock.now_ms)
+                    await asyncio.sleep(2.0)
+                snap = self.snapshot(agent, client, hooks)
+                snap["requests"] = list(client.requests)
+                snap["marks"] = marks
+                seals = getattr(agent, "_m036_answer_seals", None)
+                snap["counters"] = dict(seals.counters) if seals is not None else None
+                return snap
+            finally:
+                await self.close(hooks)
+        return scenario
+
+    def _both(self, *args, **kwargs):
+        off = self.run_virtual(self._scenario(*args, **kwargs), S01_ONLY)
+        on = self.run_virtual(self._scenario(*args, **kwargs), _with(S01_ONLY))
+        return off, on
+
+    def test_split_counter_question_after_commit_is_not_re_asked_under_s22(self):
+        """S3(a), reviewer schedule X1: the commit read the first fragment and
+        then applied. Off re-asks k1 although k1 is already durable, and k2's
+        row then holds the notice answer twice. On: no re-ask of the committed
+        key, the tail is carried to k2 with k1 named as its owner, and k2 holds
+        the candidate's own answer once."""
+        off, on = self._both(_COUNTER_HEAD, _COUNTER_TAIL, [_ANSWER_Q2])
+        # Inherited (flag off), pinned as it is today.
+        self.assertEqual(off["answer_reasks"], {"k1": 1})
+        off_k2 = [b for b in off["boundaries"] if b[0] == "k2"]
+        self.assertEqual(len(off_k2), 1)
+        self.assertEqual([t for t in off_k2[0][3] if t == ("candidate", _ANSWER_Q2)],
+                         [("candidate", _ANSWER_Q2)] * 2)
+        # S22 on.
+        self.assertEqual(on["answer_reasks"], {})
+        self.assertEqual(on["keys"], ["k1", "k2"])
+        k1, k2 = on["boundaries"]
+        self.assertEqual(k1, off["boundaries"][0])          # k1's bytes unchanged
+        self.assertEqual(k2[2], "q:k2:cv1:1:0")
+        self.assertEqual(k2[3], (("bot", _Q2), ("candidate", _COUNTER_TAIL),
+                                 ("candidate", _ANSWER_Q2)))
+        self.assertEqual(len(on["requests"]), 2, "one request per committed key")
+        self.assertEqual(on["marks"], off["marks"], "no added delay on any hook")
+
+    def test_a_commit_that_already_failed_does_not_suppress_the_re_ask(self):
+        """S3(b): the in-flight commit read k1 and then FAILED (ambiguous)
+        before the split counter-question arrived. k1 is still the current
+        question, so the inherited coalesced re-ask of k1 is correct and S22
+        must not suppress it (it suppresses it only while the read commit is in
+        flight or applied)."""
+        off, on = self._both(_COUNTER_HEAD, _COUNTER_TAIL, [], delay=0.1, fail_first=True)
+        self.assertEqual(off["answer_reasks"], {"k1": 1})
+        self.assertEqual(on["answer_reasks"], off["answer_reasks"])
+        self.assertEqual(on["marks"], off["marks"])
+        self.assertNotIn(_COUNTER_TAIL, str(on["boundaries"]))   # nothing carried to another key
+
+    def test_a_commit_that_fails_after_the_skip_is_bounded(self):
+        """S3(b), the rare branch S22 cannot see in time: the split arrives
+        while the read commit is still in flight (re-ask skipped), and the
+        request then fails ambiguously. Bounded: no halt, every k1 request is
+        the identical sealed payload, k1 is applied once, and no later answer
+        is ever sent under k1's id with different words."""
+        later = [_ANSWER_Q2, "Around twelve lakh per year.", "No questions, thanks."]
+        off, on = self._both(_COUNTER_HEAD, _COUNTER_TAIL, later, fail_first=True)
+        self.assertNotEqual(on["terminal"].get("reason"), "persistence_failure")
+        k1 = [r for r in on["requests"] if r[0] == "k1"]
+        self.assertGreaterEqual(len(k1), 2)
+        self.assertEqual(len(set(k1)), 1, "every k1 request is the sealed payload")
+        self.assertEqual(on["counters"]["committed"], len(on["keys"]))
+        self.assertEqual(on["keys"].count("k1"), 1)
+        self.assertEqual(on["marks"], off["marks"])
+
+    def test_words_that_raised_a_conflict_are_not_carried(self):
+        """N3: a sealed split whose merged text raises the résumé conflict is
+        rerouted to the clarification; its words must not ride the next key's
+        boundary (flag off they reach no boundary either)."""
+        self.resume_facts = {"current_role": {"title": "Data Engineer"}}
+        try:
+            off, on = self._both(_FIRST, _CONFLICT_SPLIT, [_ANSWER_Q2], delay=2.0)
+        finally:
+            self.resume_facts = None
+        self.assertNotIn(_CONFLICT_SPLIT, str(off["boundaries"]))
+        self.assertNotIn(_CONFLICT_SPLIT, str(on["boundaries"]))
+        self.assertEqual(on["marks"], off["marks"])
+
+
+class TestProvenanceUnfitIsLogged(unittest.TestCase):
+    """N2: a boundary that carries words but whose marked id cannot be built
+    (too many owners, or a long key) falls back to the bare id; that fallback
+    gets its own log category instead of looking like nothing was carried."""
+
+    def test_the_seal_log_names_the_unfit_fallback(self):
+        source = inspect.getsource(agent_mod._run_native_phone_screening)
+        self.assertIn('"assembly_provenance_unfit"', source)
+        self.assertTrue(pa.provenance_unfit("q:k9", [0, 1, 2, 3, 4], "q:k9"))
+        self.assertFalse(pa.provenance_unfit("q:k9", [], "q:k9"))
+        self.assertFalse(pa.provenance_unfit("q:k9", [1], "q:k9:cv1:8:1"))
+
+
+class TestSealAttemptInFlight(unittest.TestCase):
+    def test_holds_only_while_in_flight_or_once_applied(self):
+        seals = pa.AnswerSeals()
+        self.assertFalse(seals.holds("k1"))
+        seals.begin_attempt("k1")
+        self.assertTrue(seals.holds("k1"))
+        seals.end_attempt("k1")
+        self.assertFalse(seals.holds("k1"), "a failed attempt no longer holds the answer")
+        seals.begin_attempt("k1")
+        seals.begin_attempt("k1")
+        seals.end_attempt("k1")
+        self.assertTrue(seals.holds("k1"), "attempts are counted")
+        seals.end_attempt("k1")
+        seals.mark_committed("k1")
+        self.assertTrue(seals.holds("k1"))
+        self.assertFalse(seals.holds("k2"))
+
+
 from tests import test_m036_general_followups as s13  # noqa: E402
 from tests import test_phone_overlap_merge as overlap_tests  # noqa: E402
 
@@ -444,7 +632,7 @@ class TestCommitSitesAllGoThroughTheSeal(unittest.TestCase):
         # the S13 terminal flush: one request fed from the seal when on.
         self.assertEqual(sites, 3)
         self.assertIn("m036_seal.source_event_id, turns, list(m036_seal.covered)", source)
-        self.assertIn("session_id, question.key, cursor, flush_source, turns, flush_covered", source)
+        self.assertIn("session_id, question.key, flush_index, flush_source, turns, flush_covered", source)
 
 
 if __name__ == "__main__":

@@ -57,11 +57,21 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
 | voice | `PHONE_TURN_INSTRUCTION_ORDER` | S19 | - | - |
 | voice | `PHONE_SUSTAINED_SPEECH_YIELD` | S18 (lane B) | S01, S02 (inert otherwise; the false-yield recovery is an S02 `speech_yield` episode) | - |
-| voice | `PHONE_ANSWER_ASSEMBLY` | S22 (structural stage 3) | S01 (inert otherwise; it seals S01's boundary payload and names the owner of S01's carried turns) | - |
+| voice | `PHONE_ANSWER_ASSEMBLY` | S22 (structural stage 3: answer seal + carried-word provenance only; the assembly window was not built, so answer ownership is still an open go-live item) | S01 (inert otherwise; it seals S01's boundary payload and names the owner of S01's carried turns) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
 | both | voice `PHONE_DATED_ROLE_FACTS` == API `PHONE_SCORE_STT_AWARE` (effective) | pair | - | `s09_s05_pair` |
+
+S22 notes for operators: the first time a commit reads a question's answer, that
+exact payload is frozen for the rest of the call leg. After an ambiguous commit
+failure the retry re-sends that first payload, so a newer answer to the same
+question in the same leg stays in the transcript only (the server's duplicate
+read-back would keep the first payload anyway). Words said after the final
+question's commit stay transcript-only. Carried words name their owner in the
+row's `source_event_id` (`q:<key>:cv1:<own index>:<owners>`); when the marker
+cannot be built (more than 4 owners, a key over about 100 characters) the row
+keeps `q:<key>` and the log says `assembly_provenance_unfit`.
 
 Child configuration values (owner-pinned; the tool refuses any other value):
 `PHONE_BULBUL_V4_VOICE=simran_en_conversation` (model `bulbul:v4-flash`),
