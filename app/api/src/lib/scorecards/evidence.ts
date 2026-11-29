@@ -117,6 +117,9 @@ export interface CarriedCreditProgressRow {
  * shape inference; its own index among the owners credits nothing. A marker
  * that fails its self-check (key or own index differ, bad shape) credits
  * nothing. Unmarked rows (S22-off workers) keep the shape inference above.
+ * `PHONE_SCORER_POLICY_VERSION` (phone-bundle.ts) is deliberately not bumped:
+ * only S22-on workers write marked rows, so every existing row scores exactly
+ * as before; a bump would relabel every phone score, S22 or not.
  */
 const CARRIED_PROVENANCE_MARK = ':cv1:';
 const CARRIED_PROVENANCE = /^q:(.+):cv1:(\d{1,4}):(\d{1,4}(?:\.\d{1,4}){0,3})$/;
