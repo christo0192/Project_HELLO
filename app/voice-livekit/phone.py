@@ -18335,6 +18335,17 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         asked=last_assistant,
                         **({"extra_check": _m036_sayback_check(sayback)} if sayback is not None else {}),
                     )
+                elif (
+                    sayback is not None and self._turn_policy == "substantive"
+                    and self._generation_phase in ("screening", "wind_down")
+                    and not self._generation_allow_closing
+                ):
+                    # M036 S23: the candidate's turn asked something, so S09
+                    # stands aside; the say-back fidelity check still runs, alone.
+                    ack_guard = phone_warm_facts.PhoneWarmAckGuard(
+                        set(), objective=self._generation_objective,
+                        extra_check=_m036_sayback_check(sayback), only_extra=True,
+                    )
             except Exception:  # noqa: BLE001 - a guard must never break a reply
                 return result
             if not name_filter.active and ack_guard is None:

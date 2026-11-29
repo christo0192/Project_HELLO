@@ -97,7 +97,8 @@ class EarlyAnswerFlow(_S06Coordinator):
         hooks["assistant_delivery_complete"].clear()
         return result
 
-    async def call(self, clock, answer_for, *, max_turns=14, script=None, lines=None, fragment=None):
+    async def call(self, clock, answer_for, *, max_turns=14, script=None, lines=None, fragment=None,
+                   before=None):
         """``answer_for(asked_line, index)`` -> the candidate line, or None to stop.
 
         ``script`` fixes the candidate lines instead; ``lines`` maps a turn index
@@ -114,6 +115,8 @@ class EarlyAnswerFlow(_S06Coordinator):
                     answer_for(asked, index) if script is None else None)
                 if text is None:
                     break
+                if before is not None and index in before:
+                    before[index](agent)
                 context = await self.turn(hooks, text)
                 if fragment is not None and index == fragment[0]:
                     hooks["reply_started"].set()

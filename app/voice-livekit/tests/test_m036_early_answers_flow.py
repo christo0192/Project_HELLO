@@ -135,12 +135,26 @@ class TestFullSkip(_Flow):
                 self.assertFalse({"skip_full", "skip_partial"} & set(self.early(on)))
                 self.assertEqual(self.riders(on), [])
 
-    def test_a_question_back_defers_the_skip_and_asks_normally(self):
+    def test_a_tag_question_in_the_answer_still_skips(self):
+        # 5acba9be shape: the notice answer carries an "okay?"; S09 stands aside
+        # for a candidate question, the say-back check still runs alone.
         script = _script({h.Q4: "Yes. I'm staying in Koramangala.",
-                          h.Q8_OPEN: "My notice period is 30 days. What are the shift timings?"})
-        on = self.run_call(h.ON, script)
-        self.assertTrue(self.asked(on, h.Q9))
-        self.assertIn("skip_deferred", self.early(on))
+                          h.Q8_OPEN: "I'll be back on the 22nd, okay? My notice period is 30 days.",
+                          h.Q9: []})
+        on = self.run_call(h.ON, script, lines={7: SAYBACK_LINE})
+        self.assertEqual(self.asked(on, h.Q9), [])
+        self.assertIn("skip_full", self.early(on))
+
+    def test_a_conflict_reply_turn_defers_the_skip(self):
+        # A turn the conflict machinery owns never skips: the question is asked.
+        script = _script({h.Q4: "Yes. I'm staying in Koramangala."})
+
+        def conflict(agent):
+            agent._conflict_reply_pending["value"] = True
+        on = self.run_call(h.ON, script, before={7: conflict})
+        step = on["trace"][7]
+        self.assertFalse(any("already told" in i for i in step["instructions"]))
+        self.assertIn(h.Q8_OPEN, step["delivered"])  # the owed question again
 
     def test_a_say_back_that_never_played_is_rearmed_once(self):
         # M9: the reply that carried the say-back was replaced (here by the
@@ -149,7 +163,7 @@ class TestFullSkip(_Flow):
         script = _script({h.Q4: "Yes. I'm staying in Koramangala.", h.Q9: []})
         on = self.run_call(h.ON, script, fragment=(7, "and I can start soon after that."))
         self.assertEqual(self.asked(on, h.Q9), [])
-        self.assertIn("sayback_unheard", self.early(on))
+        self.assertEqual(self.early(on).count("sayback_unheard"), 1)
         riders = self.riders(on)
         self.assertEqual(len(riders), 2)
         self.assertIn('"I\'m staying in Koramangala"', riders[1])

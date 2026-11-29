@@ -1376,10 +1376,12 @@ class PhoneWarmAckGuard:
         self, support: set[str], *, objective: Any = "",
         candidate_texts: Any = None, neutral: str = PHONE_WARM_NEUTRAL_ACK,
         last_answer: Any = None, asked: Any = "", extra_check: Any = None,
+        only_extra: bool = False,
     ) -> None:
         self._support = set(support or ())
         #: M036 S23: one more flag (the say-back fidelity check), or None.
         self._extra_check = extra_check if callable(extra_check) else None
+        self._only_extra = bool(only_extra) and self._extra_check is not None
         self._objective_words = _ack_overlap_words(objective)
         self._numbers = (
             phone_warm_ack_number_facts(candidate_texts)
@@ -1414,6 +1416,8 @@ class PhoneWarmAckGuard:
         return self._drain(final=True)
 
     def _flagged(self, clause: str) -> bool:
+        if self._only_extra:
+            return bool(self._extra_check(clause))
         return phone_warm_ack_clause_unsupported(clause, self._support) \
             or phone_warm_ack_number_unsupported(clause, self._numbers) \
             or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked) \

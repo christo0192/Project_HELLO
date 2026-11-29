@@ -271,6 +271,20 @@ class TestSayBackFidelity(unittest.TestCase):
                 moved = "Noted, 60 days' notice. " + h.Q10
                 self.assertNotIn("60 days", self._guarded(moved, facts, answer, step))
 
+    def test_only_the_sayback_check_runs_when_s09_stands_aside(self):
+        check = phone._m036_sayback_check(
+            (ea.sayback_facts([(ea.NOTICE, "30 days")]), "Okay? My notice is 30 days."))
+        guard = phone.phone_warm_facts.PhoneWarmAckGuard(set(), objective=h.Q9, extra_check=check,
+                                                         only_extra=True)
+        for reply, kept in (("Sure, the shift is a day shift. Noted, 30 days. " + h.Q9, True),
+                            ("Sure, the shift is a day shift. Noted, 45 days. " + h.Q9, False)):
+            out = "".join(guard.feed(reply[i:i + 5]) for i in range(0, len(reply), 5)) + guard.flush()
+            self.assertEqual("30 days" in out, kept)
+            self.assertNotIn("45 days", out)
+            self.assertIn(h.Q9, out)
+            guard = phone.phone_warm_facts.PhoneWarmAckGuard(set(), objective=h.Q9, extra_check=check,
+                                                             only_extra=True)
+
     def test_without_a_sayback_the_guard_is_unchanged(self):
         reply = "Got it, and you're staying in Whitefield. " + h.Q10
         plain = phone.phone_warm_facts.PhoneWarmAckGuard(set(), objective=h.Q10)

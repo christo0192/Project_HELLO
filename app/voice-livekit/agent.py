@@ -11168,8 +11168,9 @@ async def _run_native_phone_screening(
         one-shot that a regenerated reply could lose). Returns "" when there
         is nothing to add (the inherited instruction stands)."""
         style = phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
-        facts = [(coverage.kind, coverage.span) for _, coverage in skipped]
-        for kind, span in early_answers.take_rearm():
+        fresh = [(coverage.kind, coverage.span) for _, coverage in skipped]
+        facts = list(fresh)
+        for kind, span in early_answers.take_rearm():  # re-armed ONCE, never again
             if (kind, span) not in facts:
                 facts.append((kind, span))
         correction = early_answers.take_correction()
@@ -11204,8 +11205,8 @@ async def _run_native_phone_screening(
             return ""
         for question, _ in skipped:
             early_answers.note_skipped(question, exchange_state["id"])
-        if facts:
-            early_answers.arm_sayback(facts, exchange_state["id"])
+        if fresh:
+            early_answers.arm_sayback(fresh, exchange_state["id"])
         # S09's guard reads these words as the candidate's own (support, the
         # number check, the drift suppression) and checks the say-back's
         # values against them (M8); cleared by the next turn hook.
@@ -14573,10 +14574,11 @@ async def _run_native_phone_screening(
                 and guarded_decision is None and not delivery_cap_exhausted
                 and not interrupted_cap_forced_advance
                 and not conflict_reply_pending["value"]
+                # A conflict clarification reply belongs to that loop (its
+                # boundary is fenced): never a skip.
+                and exchange_state["id"] not in conflict_consumed_exchange_ids
                 and s06_kind is None and not identity_response
                 and _repeat_presence_protected() is None
-                # The say-back is only ever spoken where S09's guard checks it.
-                and phone_warm_facts.phone_warm_ack_guard_applies(text)
             )
         # A candidate may volunteer a later structured objective early. Skip
         # only contiguous, high-confidence matches; ambiguous objectives remain
