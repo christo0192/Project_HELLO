@@ -1010,6 +1010,14 @@ def phone_warm_ack_guard_applies(candidate_text: Any) -> bool:
         and _CANDIDATE_ASKS_RE.search(candidate_text) is None
 
 
+_ACK_MONTH_RE = re.compile(
+    r"^(?:january|february|march|april|june|july|august|september|october|"
+    r"november|december)$"
+)
+#: Words that move a date the candidate gave ("mid", "end of", "early").
+_ACK_DATE_SHIFT_WORDS = frozenset({"mid", "early", "late", "end", "beginning", "start"})
+
+
 def phone_warm_ack_clause_unsupported(clause: Any, support: set[str]) -> bool:
     """True when an acknowledgement clause states its own reading of a
     sensitive topic (notice, leave, pay, location, commute, dates): it names
@@ -1024,6 +1032,12 @@ def phone_warm_ack_clause_unsupported(clause: Any, support: set[str]) -> bool:
         w for w in words
         if w not in _ACK_STOPWORDS and len(w) > 2 and not _ack_supported(w, support)
     ]
+    if any(_ACK_MONTH_RE.match(w) for w in words) and any(
+        w in _ACK_DATE_SHIFT_WORDS and w not in support for w in words
+    ):
+        # "so you're looking at mid-November" after "10th of November": a
+        # date the candidate never gave, however short the clause.
+        return True
     return len(novel) >= PHONE_WARM_ACK_MIN_UNSUPPORTED
 
 

@@ -905,6 +905,10 @@ class TestFixCAckGuard(unittest.TestCase):
             "Okay, so you're looking at something in the same range as now. "
             "And what's your notice period?", "8.5 CTC", "8.5 Yeah, very nice. Okay, so well")
         self.assertEqual((out, dropped), ("Okay, And what's your notice period?", 1))
+        # Sim 385114ef ON: "10th of November, yes." became "mid-November".
+        out, _ = self.guard("Got it, so you're looking at mid-November. Are you based in Bangalore?",
+                            "10th of November, yes.", "What would your notice period look like?")
+        self.assertEqual(out, "Got it, Are you based in Bangalore?")
         # "range" meaning variety is not a pay claim.
         reply = "That's a solid range of courses. Have you sold tech courses?"
         self.assertEqual(self.guard(reply, "CAT, CLAT and CA courses."), (reply, 0))
