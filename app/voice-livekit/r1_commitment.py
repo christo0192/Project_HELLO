@@ -1307,13 +1307,31 @@ _STAGED_TOPIC_ASIDE = re.compile(
     r"(?:aside|to one side)\b", re.IGNORECASE)
 
 
+# Integration review: what is set aside is a topic, never something held for her ("my seat").
+_STAGED_ASIDE_HELD = re.compile(r"\b(?:seat|spot|place|slot|time|call|date|day)\b")
+# Integration review: a step beside the topic set aside ("and book it", "send me the link", "I'm
+# in", "yes") keeps the sentence a commitment.
+_STAGED_ASIDE_STEP = re.compile(
+    r"\b(?:link|enrol\w*|enroll\w*|sign\w*|register\w*|join\w*|start\w*|begin\w*"
+    r"|go(?:ing)? ahead|proceed\w*|move forward|do it|do this|i'?m in|count me|seat|spot|place"
+    r"|slot|book\w*|lock\w*|schedul\w*|pencil\w*|deposit|deal|yes|yeah|set up|line up)\b")
+_STAGED_ASIDE_JOIN = re.compile(r"^[\s,;:-]*(?:(?:and|then|so)\b\s*)?")
+
+
 def _staged_sets_topic_aside(lowered: str) -> bool:
-    """The only MEDIUM reading of ``lowered`` is a topic set aside: no call, day or time."""
-    return (bool(_STAGED_TOPIC_ASIDE.search(lowered)) and not _CALL_TALK.search(lowered)
+    """The only MEDIUM reading of ``lowered`` is a topic set aside: no call, day or time, and
+    nothing beside it that is a step of its own ("Let's set that aside and book it.")."""
+    match = _STAGED_TOPIC_ASIDE.search(lowered)
+    if match is None or _STAGED_ASIDE_HELD.search(match.group()):
+        return False
+    rest = lowered[:match.start()] + _STAGED_ASIDE_JOIN.sub('', lowered[match.end():], count=1)
+    return (not _CALL_TALK.search(lowered)
             and not _STAGED_SPECIFIC_TIME.search(lowered) and not _STAGED_REACH_ME.search(lowered)
             and not re.search(r"\b(?:call|chat|meeting|session|tomorrow|tonight|today|monday"
                               r"|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)\b",
-                              lowered))
+                              lowered)
+            and not _STAGED_ASIDE_STEP.search(rest)
+            and classify_learner_commitment(rest) < Level.MEDIUM)
 
 
 def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:

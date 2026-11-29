@@ -746,6 +746,31 @@ class IntegrationSetAside(unittest.TestCase):
         self.assertEqual(classify_learner_commitment("Let's set the fee aside for now."),
                          Level.MEDIUM)
 
+    def test_a_step_beside_a_topic_set_aside_is_still_a_commitment(self):
+        """Integration review: the topic set aside is no step, but the rest of the sentence still
+        is read: a booking, a time locked in, a seat held, the link, going ahead or a yes in her
+        own words beside it is never spoken before the scripted outcome."""
+        from r1_commitment import Level, classify_learner_commitment
+        for text in ("Let's set that aside and book it.",
+                     "Let's set that aside and lock in a time.",
+                     "Let's set the cost aside; can we lock a slot?",
+                     "Let's set the worries aside and lock it in.",
+                     "Let's set the details aside and schedule it.",
+                     "Please set my seat aside, that's fine.",
+                     "Let's set the fee aside, send me the link.",
+                     "Let's set the money aside and go ahead with enrolling.",
+                     "Let's set my doubts aside, I'm in.",
+                     "Let's set the fee aside if I can pay monthly, yes.",
+                     "If the monthly plan works, let's set the rest aside and do it.",
+                     "Let's set the paperwork aside and just start."):
+            with self.subTest(text=text):
+                self.assertGreaterEqual(classify_learner_commitment(text, staged=True),
+                                        Level.MEDIUM)
+        for text in ("Let's set the price aside for the time being.",
+                     "Let's put that question aside for a second."):
+            with self.subTest(text=text):
+                self.assertLess(classify_learner_commitment(text, staged=True), Level.MEDIUM)
+
 
 if __name__ == '__main__':
     unittest.main()
