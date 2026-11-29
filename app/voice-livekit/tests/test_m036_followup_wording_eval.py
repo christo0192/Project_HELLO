@@ -48,6 +48,21 @@ class TestClassifier(unittest.TestCase):
         self.assertTrue(figure["judgement"])
         self.assertEqual(self.classify("Thanks for sharing that.")["hard_veto"], "question_mark_count")
 
+    def test_classify_gates_the_s09_guard_as_production_does_in_any_environment(self):
+        """MF4: the acknowledgement guard must be measured as the bundle runs
+        it, even when the shell that runs the tool has S09 off."""
+        record = {"slot": "q9.relocation", "index": 0, "answer": "I am in Chennai right now.",
+                  "plan_question": tool.PLAN["q9"], "next_question": tool.PLAN["q10"]}
+        line = "Okay, so you're near Anna Nagar in Chennai. Would you be open to relocating to Bangalore?"
+        bare = {"PHONE_M036_BUNDLE": "off", "PHONE_WARM_FACTUAL_REPLIES": "off"}
+        with patch.dict(os.environ, bare):
+            row = tool.classify(record, line)
+            self.assertEqual(os.environ["PHONE_WARM_FACTUAL_REPLIES"], "off", "the shell env is restored")
+        self.assertTrue(row["ack_changed"], row["spoken"])
+        self.assertNotIn("Anna Nagar", row["spoken"])
+        self.assertTrue(row["spoken"].endswith("Would you be open to relocating to Bangalore?"))
+        self.assertEqual(tool.production_env()["PHONE_FOLLOWUP_WORDING"], "model")
+
     def test_report_reads_blind_labels_and_wilson(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

@@ -469,7 +469,28 @@ def _ack_guarded(text: str, record: dict) -> tuple[str, bool]:
     return out, " ".join(out.split()) != " ".join(text.split())
 
 
+_PRODUCTION_ENV: dict[str, str] = {}
+
+
+def production_env() -> dict[str, str]:
+    """The bundle's all-on arm with the default (model) wording: the flags
+    production gates the follow-up's S09 guards and checks on."""
+    if not _PRODUCTION_ENV:
+        from tools import m036_phone_simulator as sim
+        _PRODUCTION_ENV.update(sim.default_profiles()["on"])
+        _PRODUCTION_ENV["PHONE_FOLLOWUP_WORDING"] = "model"
+    return dict(_PRODUCTION_ENV)
+
+
 def classify(record: dict, text: str) -> dict:
+    """Production checks under the production flags, whatever the shell has
+    (the S09 guard is gated on PHONE_WARM_FACTUAL_REPLIES)."""
+    from unittest.mock import patch
+    with patch.dict(os.environ, production_env()):
+        return _classify(record, text)
+
+
+def _classify(record: dict, text: str) -> dict:
     import agent as agent_mod
     import phone
     spoken, ack_changed = _ack_guarded(text or "", record)

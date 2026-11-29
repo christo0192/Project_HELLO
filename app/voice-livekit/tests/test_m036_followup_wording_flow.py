@@ -218,7 +218,18 @@ class TestProductionHookInTheGuardedNode(unittest.IsolatedAsyncioTestCase):
     NO_PREFIX = "And how much talk time did you average on those calls?"
     REJECTED = "Thanks for sharing that with me."
 
-    async def _run(self, reply, *, armed, env=MODEL):
+    async def test_the_cut_re_ask_is_not_reply_checked_as_today(self):
+        """Pinned as found (pre-existing, every interrupted re-ask): the
+        `interrupted_reask` policy streams the line unchecked, so a re-ask
+        with no question is spoken as is (no hard veto, no recovery) and the
+        passed-line hook never fires on it; the delivery check at the next
+        turn then spends the follow-up."""
+        events = await self._run(self.REJECTED, armed=True, policy="interrupted_reask")
+        self.assertNotIn(("rejected",), events)
+        self.assertEqual("".join(e[1] for e in events if e[0] == "audio"), self.REJECTED)
+        self.assertEqual([e for e in events if e[0] == "hook"], [])
+
+    async def _run(self, reply, *, armed, env=MODEL, policy="clarification"):
         from dataclasses import dataclass
 
         @dataclass
@@ -241,7 +252,7 @@ class TestProductionHookInTheGuardedNode(unittest.IsolatedAsyncioTestCase):
             native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS,
         )
         agent.authorize_screening()
-        agent._turn_policy = "clarification"
+        agent._turn_policy = policy
         agent.authorize_generation(Q["q3"], phase="screening",
                                    control_text=agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL)
         agent._generation_candidate_text = "I used to handle around 120 calls daily."
@@ -384,6 +395,10 @@ class TestRecoveryAndRepeat(_Case):
         for text in FIXED_TEXTS:
             self.assertFalse(any(text in line for line in spoken), text)
         self.assertIn("general_followup_recovered", result["s13"])
+        # N7: the recovery spoke the planned question, so the delivery check
+        # does not judge it as a drifted follow-up; the part stays unread.
+        self.assertEqual(result["s13"], ["general_hold", "general_followup_recovered",
+                                         "general_slot_unread"])
 
     def test_once_the_models_line_passed_recovery_replays_its_own_question(self):
         async def scenario(clock):

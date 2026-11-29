@@ -11124,6 +11124,11 @@ async def _run_native_phone_screening(
             general_followup.get("fallbacks_at_hold") or 0
         ):
             _general_followup_log("general_followup_recovered")
+            if not general_followup.get("model_line"):
+                # The recovery spoke the planned question (no model line had
+                # passed): not a model follow-up to judge; the part stays unread.
+                _general_followup_log("general_slot_unread")
+                return
         played = _played_text_of_cut_line(line)
         if played is not None:
             _general_followup_log("general_followup_cut")
