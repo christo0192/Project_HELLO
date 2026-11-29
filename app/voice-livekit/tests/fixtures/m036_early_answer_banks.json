@@ -383,6 +383,14 @@
    "text": "Do you have an office near Marathahalli? I stay in Hebbal.",
    "span": "Hebbal",
    "coverage": "full"
+  },
+  {
+   "id": "I07",
+   "kind": "location",
+   "said_while": "q4",
+   "text": "Yes, always I worked day shifts. And it would be great if it would be the Koramangala location, because I'm staying in Koramangala only.",
+   "span": "Koramangala",
+   "coverage": "full"
   }
  ],
  "negatives": [
@@ -977,6 +985,16 @@
    "id": "J32",
    "kind": "location",
    "text": "I'm staying in Koramangala. Would it be okay if I shift to Whitefield?"
+  },
+  {
+   "id": "J33",
+   "kind": "location",
+   "text": "I'm staying in Koramangala because I will shift to Pune for my studies."
+  },
+  {
+   "id": "J34",
+   "kind": "notice",
+   "text": "My notice period is 30 days because they may extend it to 60 days."
   }
  ]
 }

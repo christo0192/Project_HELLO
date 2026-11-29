@@ -239,7 +239,7 @@ _INTERROGATIVE_RE = re.compile(
 _SENTENCE_RE = re.compile(r"(?:[^.?!;]|(?<=\d)\.(?=\d))+[.?!;]*")
 _CLAUSE_SPLIT_RE = re.compile(
     r",\s*(?=(?:but|and|so|also|plus|however|whereas|though|although)\b)|\bbut\b|\bhowever\b|"
-    r"\bwhereas\b|\balthough\b|\bthough\b|"
+    r"\bwhereas\b|\balthough\b|\bthough\b|\bbecause\b|"
     r"\band\s+(?=(?:i|i'm|i'?ve|my|we|we're)\b)", re.I)
 _NO_NOTICE_RE = re.compile(r"\bno\s+notice\s+period\b", re.I)
 _HINDI_NUM_UNIT_RE = re.compile(
@@ -425,7 +425,9 @@ def _notice_clause(clause: str, sentence: str) -> Extract | None:
         return Extract("ask", "immediate_other_scope")
     if _DUR_RANGE_RE.search(clause):
         return Extract("ask", "range")
-    durations = [m.group(0) for m in _DUR_RE.finditer(clause)]
+    # Every duration in the SENTENCE counts ("30 days because they may
+    # extend it to 60 days" is two values, not a notice of 30 days).
+    durations = [m.group(0) for m in _DUR_RE.finditer(sentence)]
     if imm:
         if durations:
             return Extract("ask", "two_values")
