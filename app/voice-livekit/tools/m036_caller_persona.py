@@ -30,7 +30,9 @@ from typing import Any
 from tools.m036_simulator_audit import consent_reply_kind, is_pure_control_utterance, number_values, tokens
 
 CARD_SCHEMA = "m036.caller_card.v1"
-VERIFIER_VERSION = "verify-v1"
+VERIFIER_VERSION = "verify-v2"
+MAX_QUOTE_WORDS = 60
+_AFFIRM_WORDS = frozenset("yes yeah yep yup sure okay ok haan ha ji definitely possible fine".split())
 SLOTS = ("intro_summary", "years_experience", "current_role", "day_shift_ok", "current_ctc", "expected_ctc",
          "expected_negotiable", "lives_in_city", "relocation_ok", "notice_period", "early_join", "products_sold",
          "results_vs_target", "talk_time", "tenure_history", "other")
@@ -131,6 +133,14 @@ def _cue_assignment(quote: str) -> dict[str, str]:
     return out
 
 
+def _bot_before(turns: dict, turn_id: int) -> str:
+    for i in range(turn_id - 1, max(-1, turn_id - 6), -1):
+        row = turns.get(i)
+        if row is not None and row.get("speaker") == "bot":
+            return row.get("text", "")
+    return ""
+
+
 def _check_evidence(evidence: Any, turns: dict, *, allow_gate: bool) -> tuple[str | None, bool]:
     """(failed rule or None, cited a bot turn)."""
     if not isinstance(evidence, list) or not evidence:
@@ -146,7 +156,7 @@ def _check_evidence(evidence: Any, turns: dict, *, allow_gate: bool) -> tuple[st
         if row.get("gate") and not allow_gate:
             return "T1", False
         quote = ev["quote"]
-        if not 1 <= len(tokens(quote)) <= 40 or not _contains_run(row.get("text", ""), quote):
+        if not 1 <= len(tokens(quote)) <= MAX_QUOTE_WORDS or not _contains_run(row.get("text", ""), quote):
             return "T2", False
     return None, False
 
@@ -256,8 +266,13 @@ def verify_card(card: dict, call: Any) -> tuple[dict, dict]:
                 rule = "T5"
             else:
                 joined = " ".join(ev["quote"] for ev in fact["evidence"])
+                # A bare "yes" / "no" carries a flag only when the bot turn just
+                # before the cited turn asked about that very thing.
+                asked = " ".join(_bot_before(turns, ev["turn"]) for ev in fact["evidence"])
+                said = set(tokens(joined))
                 for name, flag in flags.items():
-                    if flag is True and not FLAG_CUES[name].search(joined):
+                    topic = bool(FLAG_CUES[name].search(asked))
+                    if flag is True and not (FLAG_CUES[name].search(joined) or topic and said & _AFFIRM_WORDS):
                         rule = "T5"
                     elif flag is False and not negated(joined):
                         rule = "T5"
@@ -286,10 +301,14 @@ def verify_card(card: dict, call: Any) -> tuple[dict, dict]:
                 continue
             rule, bot = _check_evidence(point.get("evidence"), turns, allow_gate=False)
             bot_cited = bot_cited or bot
-            rule = rule or _check_value(point.get("text"), point.get("evidence") or [], paraphrase=True)
             if rule:
                 dropped.append({"id": point["id"], "rule": rule})
                 continue
+            if _check_value(point.get("text"), point.get("evidence") or [], paraphrase=True):
+                # The persona speaks quotes, never paraphrases: an untraceable
+                # paraphrase is discarded, the verified quotes stay.
+                point = {k: v for k, v in point.items() if k != "text"}
+                point["text_dropped"] = True
             points.append(point)
         answers[key] = {"points": points}
     out["answers"] = answers
