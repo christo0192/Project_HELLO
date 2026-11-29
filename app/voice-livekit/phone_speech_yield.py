@@ -418,6 +418,11 @@ class SpeechYield:
         record = self.by_handle.get(id(handle)) if handle is not None else None
         if record is None or record.resolved is not None:
             return
+        if record.content_words > 0:
+            # The candidate did say words: not a false yield, whatever the
+            # recovery had to do next.
+            record.resolved = "answer"
+            return
         record.resolved = "no_words"
         self._false_yield(record, "no_words")
 

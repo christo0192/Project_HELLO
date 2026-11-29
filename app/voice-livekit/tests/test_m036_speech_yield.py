@@ -544,6 +544,15 @@ class TestCoordinatorYield(_YieldCoordinatorCase):
         self.assertEqual(result["counters"].get("false_no_words"), 1)
         self.assertEqual(result["keys"], ["k1"])  # nothing credited to k2
 
+    def test_yield_never_speaks_over_a_monologue_past_the_speech_cap(self):
+        # Rig 2026-11-29 long_monologue: after a yield the S02 speech cap
+        # (60 s) forced a fallback while the candidate was still talking.
+        result = self.run_case(ON, speech=phone_recovery.SPEECH_WAIT_CAP_SEC + 6.0, settle=3.0)
+        self.assertEqual(result["interrupts"], [False])
+        spoken_during = [t for t, _ in result["says"] if t < result["marks"]["speech_end"]]
+        self.assertEqual(spoken_during, [])
+        self.assertEqual(result["entries"][0]["exit"], "yield_speech_held")
+
     def test_yield_then_real_answer_takes_the_turn_without_a_fallback(self):
         result = self.run_case(ON, speech=3.0, finals=("My notice period is thirty days.",))
         # No recovery fallback: the turn owns the next action (here the plan

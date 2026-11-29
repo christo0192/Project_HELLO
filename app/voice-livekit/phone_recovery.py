@@ -879,7 +879,8 @@ def report_tail_output(controller: RecoveryController, episode: Episode) -> None
 # only when no turn arrives does the coordinator speak the one fallback the
 # live authorized snapshot allows. Nothing here speaks.
 
-EXITS = EXITS | frozenset({"yield_superseded", "yield_already_recovered", "yield_no_handle"})
+EXITS = EXITS | frozenset({"yield_superseded", "yield_already_recovered", "yield_no_handle",
+                           "yield_speech_held"})
 
 
 class YieldEpisode(TailEpisode):
@@ -944,11 +945,27 @@ async def prepare_yield(
     if not is_current():
         controller._finish(episode, "superseded")
         return None
-    verdict = await controller._await_quiet(
-        episode, is_current=is_current, speech_state=speech_state,
-        speech_ended=speech_ended,
-    )
+    # A yield means the candidate is talking: "no words yet" is never proof of
+    # noise while a FRESH local inference still hears speech (finals-only STT
+    # can go 30 s without a final in a monologue). The same rule S03's v4
+    # profile applies; restored right after this episode's wait.
+    finals_only = controller.finals_only_stt
+    controller.finals_only_stt = True
+    try:
+        verdict = await controller._await_quiet(
+            episode, is_current=is_current, speech_state=speech_state,
+            speech_ended=speech_ended,
+        )
+    finally:
+        controller.finals_only_stt = finals_only
     if verdict is None:
+        return None
+    if verdict == "forced" and speech_state.get("value"):
+        # The speech cap (or missing evidence) ran out while the candidate
+        # is still flagged speaking. A yield exists so the bot stops talking
+        # over them: it never speaks over them now. Their turn owns the reply.
+        controller.count("yield_speech_held")
+        controller._finish(episode, "yield_speech_held")
         return None
     if not is_current():
         controller._finish(episode, "superseded")
