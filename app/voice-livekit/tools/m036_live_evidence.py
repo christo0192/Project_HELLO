@@ -242,11 +242,18 @@ REPEAT_CLASSES = {
 }
 JUSTIFIED_REPEAT_CLASSES = ("a", "b", "c", "d")
 #: A repeat / clarification request in the candidate's own words (STT final).
+#: Anchored to request wording WITH an object ("didn't get that", "can you
+#: repeat"), so ordinary answers ("I don't get any variable", "I didn't get a
+#: hike", "my manager didn't understand my work") are not requests.
 _REPEAT_REQUEST_RE = re.compile(
-    r"\b(?:repeat|come again|pardon|once more|say (?:that|it) again|"
+    r"\b(?:(?:can|could|would|will) you (?:please )?(?:repeat|say (?:that|it) again)|"
+    r"please repeat|repeat (?:that|it|the question|your question|again|once more|please)|"
+    r"come again|pardon|say (?:that|it) (?:again|once more)|once more please|"
     r"(?:didn'?t|did not|couldn'?t|could not|can'?t|cannot|don'?t|do not) "
-    r"(?:get|catch|hear|understand|follow)|not (?:audible|clear)|"
-    r"(?:voice|line) is (?:breaking|not clear)|what do you mean|which \w+(?: \w+)? do you mean)\b")
+    r"(?:get|catch|hear|understand|follow) (?:that|it|this|you|the question|your question|"
+    r"what you|me|properly|clearly)|"
+    r"(?:you are|you're|voice is|line is|audio is|it is|it's) (?:breaking|not (?:audible|clear))|"
+    r"not audible|what do you mean|which \w+(?: \w+)? do you mean)\b")
 #: Trace events that justify a repeat, per class (error_type:error_category;
 #: a bare error_type matches every category).
 _REPEAT_EVIDENCE = {
@@ -300,21 +307,39 @@ def _ask_rows(snapshots, planned):
     return asks
 
 
+def _window_turns(trace, events, low, high):
+    finals = [e for e in events if e.get("kind") == "stt_final" and low < e.get("t", -1.) <= high
+              and normalise(e.get("text", ""))]
+    turns = {e.get("turn") for e in finals}
+    oracle = [r for r in trace if r.get("kind") == "caller_oracle" and r.get("turn") in turns
+              and normalise(r.get("stt_text", ""))]
+    return finals, oracle
+
+
+def _answered_rows(oracle, key):
+    return [r for r in oracle if r.get("role", "answer") == "answer" and r.get("question_key") == key
+            and not r.get("backchannel") and r.get("control") in (None, False, "repeat_known_fact")]
+
+
+def repeat_after_heard_answer(trace, events, key, low, high):
+    """True when the rig oracle says the candidate ANSWERED ``key`` with words
+    the STT heard inside the window, whatever class the repeat gets."""
+    _finals, oracle = _window_turns(trace, events, low, high)
+    return bool(_answered_rows(oracle, key))
+
+
 def classify_repeat(trace, events, key, low, high, line=None):
     """One counted repeat: (class, evidence) for the window (low, high].
 
     ``low`` is the earlier ask's first audio, ``high`` the repeat's end.
     Deterministic, from the trace only: candidate finals, oracle roles and
     coordinator events. Priority: presence after silence, a candidate
-    request, an S07 / S13 repair, never asked (drift), the candidate had
-    ANSWERED this key (unjustified), cut or continuation, any other
-    non-answer turn, nothing at all (unjustified)."""
+    request, an S07 / S13 repair, the candidate had ANSWERED this key
+    (unjustified, even when a drift, cut or continuation event exists), never
+    asked (drift), cut or continuation, any other non-answer turn, nothing at
+    all (unjustified)."""
     names = _log_names(trace, low, high)
-    finals = [e for e in events if e.get("kind") == "stt_final" and low < e.get("t", -1.) <= high
-              and normalise(e.get("text", ""))]
-    turns = {e.get("turn") for e in finals}
-    oracle = [r for r in trace if r.get("kind") == "caller_oracle" and r.get("turn") in turns
-              and normalise(r.get("stt_text", ""))]
+    finals, oracle = _window_turns(trace, events, low, high)
     line = line or {}
     if line.get("fixed_copy"):
         found = _matching(names, _REPEAT_EVIDENCE["d"])
@@ -339,13 +364,12 @@ def classify_repeat(trace, events, key, low, high, line=None):
     found = _matching(names, _REPEAT_EVIDENCE["d"])
     if found and not finals:
         return "d", found
+    answered = _answered_rows(oracle, key)
+    if answered:
+        return "e", "re-asked after the candidate answered it (turn %s)" % answered[0].get("turn")
     found = _matching(names, _REPEAT_EVIDENCE["b_never_asked"])
     if found:
         return "b", found + " (the earlier line did not ask it)"
-    answered = [r for r in oracle if r.get("role", "answer") == "answer" and r.get("question_key") == key
-                and not r.get("backchannel") and r.get("control") in (None, False, "repeat_known_fact")]
-    if answered:
-        return "e", "re-asked after the candidate answered it (turn %s)" % answered[0].get("turn")
     cut = next((e for e in events if e.get("kind") == "bot_cut" and low < e.get("t", -1.) < high), None)
     if cut is not None:
         return "b", "bot_cut at %.1f s" % cut["t"]
@@ -406,13 +430,17 @@ def repeat_breakdown(trace, events, verified=(), planned=None, total=None):
     items = []
     for item in sorted(chosen, key=lambda i: i["t"]):
         kind, why = classify_repeat(trace, events, item["key"], item["low"], item["high"], item["line"])
+        after = repeat_after_heard_answer(trace, events, item["key"], item["low"], item["high"])
         items.append({"t": item["t"], "key": item["key"], "source": item["source"], "class": kind,
                       "justified": kind in JUSTIFIED_REPEAT_CLASSES, "evidence": why,
-                      "line": (item["text"] or "")[:160]})
+                      "after_heard_answer": after, "line": (item["text"] or "")[:160]})
     counts = {name: sum(i["class"] == name for i in items) for name in REPEAT_CLASSES}
     return {"total": len(items), "reported_total": total,
             "justified": sum(i["justified"] for i in items),
             "unjustified": sum(not i["justified"] for i in items),
+            # Visible on its own: a re-ask that followed an answer the STT
+            # heard, even when a request / S07 / S13 event justifies it.
+            "after_heard_answer": sum(i["after_heard_answer"] for i in items),
             "by_class": counts, "items": items}
 
 
@@ -630,25 +658,28 @@ def transition(name, before, after):
 
 
 def row_repeat_breakdown(row):
-    """A result's repeat split: stored by the rig, else rebuilt from its trace
-    (results written before lane F). None when the trace is not stored."""
+    """A result's repeat split, rebuilt from its stored trace with the current
+    classifier (so every arm is classified by the same rules), else the split
+    the rig stored. None when neither is stored."""
     stored = row.get("repeat_breakdown")
+    if "ownership_trace" in row and "events" in row:
+        return repeat_breakdown(row["ownership_trace"], row["events"], row.get("verified_bot_audio") or [],
+                                None, (row.get("metrics") or {}).get("repeated_questions"))
     if isinstance(stored, dict) and "items" in stored:
         return stored
-    if "ownership_trace" not in row or "events" not in row:
-        return None
-    return repeat_breakdown(row["ownership_trace"], row["events"], row.get("verified_bot_audio") or [],
-                            None, (row.get("metrics") or {}).get("repeated_questions"))
+    return None
 
 
 def repeat_split(rows):
     """Arm totals of the lane F split. ``total`` is the existing metric."""
-    result = {"total": 0, "justified": 0, "unjustified": 0, "unexplained_calls": [],
-              "by_class": {name: 0 for name in REPEAT_CLASSES}}
+    result = {"total": 0, "justified": 0, "unjustified": 0, "after_heard_answer": 0,
+              "unexplained_calls": [], "by_class": {name: 0 for name in REPEAT_CLASSES}}
     for row in rows:
         split = row_repeat_breakdown(row)
         metric = (row.get("metrics") or {}).get("repeated_questions") or 0
         result["total"] += metric
+        if split is not None:
+            result["after_heard_answer"] += split.get("after_heard_answer", 0)
         if split is None or split["total"] != metric:
             # Never silently re-labelled: a repeat the split could not
             # attribute counts as unjustified.
@@ -725,7 +756,7 @@ def compare(today, new, out):
         for arm, rows in (("today", before), ("new", after)):
             split = row_repeat_breakdown(rows[name])
             pair[arm] = None if split is None else {
-                key: split[key] for key in ("total", "justified", "unjustified")}
+                key: split.get(key, 0) for key in ("total", "justified", "unjustified", "after_heard_answer")}
         if any(pair[arm] and pair[arm]["total"] for arm in pair):
             split_calls.append({"scenario": name, **pair})
     report["repeat_split"] = {"classes": REPEAT_CLASSES,
@@ -748,17 +779,22 @@ def compare(today, new, out):
         table.append(f"\nLatency regression: {percentile} exceeds matched baseline by >0.3 s.")
     split = report["repeat_split"]
     table += ["", "Repeated questions split (lane F; the total is the metric above):", "",
-              "| Arm | Total | Justified | Unjustified | a | b | c | d | e |",
-              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+              "| Arm | Total | Justified | Unjustified | After a heard answer | a | b | c | d | e |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for arm in ("today", "new"):
         row = split[arm]
         table.append(f"| {arm} | {row['total']} | {row['justified']} | {row['unjustified']} | "
+                     f"{row['after_heard_answer']} | "
                      + " | ".join(str(row["by_class"][name]) for name in REPEAT_CLASSES) + " |")
     table += [""] + [f"- {name}: {text}" for name, text in REPEAT_CLASSES.items()]
-    table += ["", "| Call | Today total / justified / unjustified | New total / justified / unjustified |",
+    table += ["- After a heard answer: re-asks that followed an answer the STT heard for that question "
+              "(any class; S13 follow-ups and candidate requests included)."]
+    table += ["", "| Call | Today total / justified / unjustified / after answer "
+              "| New total / justified / unjustified / after answer |",
               "|---|---|---|"]
     for row in split["calls"]:
-        cells = ["-" if row[arm] is None else "{total} / {justified} / {unjustified}".format(**row[arm])
+        cells = ["-" if row[arm] is None
+                 else "{total} / {justified} / {unjustified} / {after_heard_answer}".format(**row[arm])
                  for arm in ("today", "new")]
         table.append(f"| {row['scenario']} | {cells[0]} | {cells[1]} |")
     table += ["", "Failing or insufficient calls:", ""]

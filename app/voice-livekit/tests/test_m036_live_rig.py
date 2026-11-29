@@ -1171,7 +1171,55 @@ class RepeatSplitTests(unittest.TestCase):
             self.assertEqual(split["new"]["by_class"]["c"], 1)
             table = (root / "out" / "comparison.md").read_text(encoding="utf-8")
             self.assertIn("| today | 1 | 0 | 1 |", table)
-            self.assertIn("| a | 1 / 0 / 1 | 1 / 1 / 0 |", table)
+            # Lane F review F5: the per-call cells also show re-asks after a
+            # heard answer (none here).
+            self.assertIn("| a | 1 / 0 / 1 / 0 | 1 / 1 / 0 / 0 |", table)
+            self.assertIn("After a heard answer", table)
+
+    def _answered_then_reasked(self, final_text, extra_trace=()):
+        trace = [_ask(10., "notice", NOTICE, "What is your notice period?"),
+                 {"kind": "caller_oracle", "turn": 0, "question_key": "notice", "role": "answer",
+                  "control": False, "stt_text": final_text},
+                 *extra_trace,
+                 _ask(20., "notice", NOTICE, "And your notice period?")]
+        events = [{"kind": "bot_audio_start", "t": 6.}, {"kind": "bot_audio_start", "t": 16.},
+                  {"kind": "stt_final", "t": 12., "turn": 0, "text": final_text}]
+        return self.split(trace, events, 1)
+
+    def test_ordinary_answers_are_not_repeat_requests(self):
+        # Lane F review F5: the request pattern needs request wording with
+        # an object; these answers were filed as justified (a) before.
+        for text in ("I don't get any variable, my fixed is 5 lakhs.",
+                     "I didn't get a hike last year.",
+                     "I could not get leave, notice is 60 days.",
+                     "My manager didn't understand my work."):
+            with self.subTest(text=text):
+                item = self._answered_then_reasked(text)["items"][0]
+                self.assertEqual(item["class"], "e")
+                self.assertTrue(item["after_heard_answer"])
+        for text in ("Sorry, I didn't get that.", "Can you repeat the question?", "Come again?",
+                     "I couldn't hear you.", "Sorry, which period do you mean?"):
+            with self.subTest(text=text):
+                self.assertEqual(self._answered_then_reasked(text)["items"][0]["class"], "a")
+
+    def test_a_reask_after_a_heard_answer_is_unjustified_even_with_a_drift_event(self):
+        # Lane F review F4/F5 (pause_then_resume, lane F tree): "30 days." was
+        # heard, the delivery gate's drift re-ask asked notice again.
+        result = self._answered_then_reasked(
+            "30 days.", [_log_row(12., "phone_delivery_gate", "mandatory_ask_drift_reask")])
+        self.assertEqual(result["items"][0]["class"], "e")
+        self.assertEqual((result["justified"], result["unjustified"], result["after_heard_answer"]), (0, 1, 1))
+        # The same after a cut or a continuation event.
+        for row in (_log_row(12., "phone_turn_overlap", "overlap_reask"),
+                    _log_row(12., "phone_m036_tail", "tail_truncated_ask_owed")):
+            with self.subTest(event=row["record"]["error_category"]):
+                self.assertEqual(self._answered_then_reasked("30 days.", [row])["items"][0]["class"], "e")
+
+    def test_an_s13_followup_after_an_answer_stays_justified_but_is_counted(self):
+        result = self._answered_then_reasked(
+            "Yeah.", [_log_row(12., "phone_general_followup", "general_hold")])
+        self.assertEqual(result["items"][0]["class"], "c")
+        self.assertEqual((result["justified"], result["after_heard_answer"]), (1, 1))
 
     def test_a_result_without_a_trace_counts_its_repeats_as_unexplained(self):
         row = {"scenario": "x", "metrics": {"repeated_questions": 2}}
