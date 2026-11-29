@@ -426,10 +426,24 @@ class TestTurnTakingWholeBundle(ttm._MatrixCoordinator):
 
     def test_whole_bundle_on_equals_the_turn_taking_owners_alone(self):
         owners_only = full_env(off=tuple(n for n in CHILDREN if n not in ttm._NAMES))
+        # M036 S20: the shared repair ledger owns the re-ask counters. With it
+        # OFF the whole bundle equals the owners alone exactly, as before S20.
+        # With it ON it equals the owners plus S20 exactly, and differs from
+        # the owners alone only in its own counter coalescing (a re-ask S04
+        # cancelled before output is re-authored, not charged again).
+        s20 = "PHONE_REPAIR_BUDGET"
+        owners_and_s20 = full_env(off=tuple(
+            n for n in CHILDREN if n not in ttm._NAMES and n != s20))
         for name in self.SCHEDULES:
             with self.subTest(case=name):
+                owners = self.run_case(owners_only, name)
+                self.assertEqual(self.run_case(full_env(off=(s20,)), name), owners)
                 whole = self.run_case(ALL_ON, name)
-                self.assertEqual(whole, self.run_case(owners_only, name))
+                self.assertEqual(whole, self.run_case(owners_and_s20, name))
+                self.assertEqual(
+                    {k: v for k, v in whole.items() if k != "interrupt_reasks"},
+                    {k: v for k, v in owners.items() if k != "interrupt_reasks"},
+                )
                 self.assertLessEqual(len(whole["says"]), 1, whole["says"])
                 self.assertFalse(whole["owner"]["active_after_teardown"])
                 self.assertGreaterEqual(whole["counters"].get("cancelled", 0), 1, "S04 really acted")

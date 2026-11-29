@@ -134,21 +134,34 @@ class TestAnswerRules(unittest.TestCase):
 
 
 class TestCoalescing(unittest.TestCase):
-    def test_same_exchange_same_group_spends_once(self):
+    def test_same_exchange_same_family_spends_once(self):
         ledger, counters, *_ = _ledger()
-        first = ledger.admit("answer_gate", "k1", 7)
+        first = ledger.admit("answer_gate_coalesced", "k1", 7)
         second = ledger.admit("answer_gate_coalesced", "k1", 7)
         self.assertTrue(first.admitted and not first.coalesced)
         self.assertTrue(second.admitted and second.coalesced)
         self.assertEqual(counters["answer"], {"k1": 1})
         self.assertEqual(len(ledger.records), 1)
 
+    def test_another_family_in_the_same_exchange_spends_its_own_allowance(self):
+        # Review R5: only the same mechanism's re-authoring coalesces. The S01
+        # guard's interrupted ask after its continuation allowance (same
+        # exchange, S04-superseded) spends the interrupted re-ask, as today.
+        ledger, counters, *_ = _ledger(continuation={"k2": 1})
+        ledger.admit("guard_unheard_continuation", "k2", 4)
+        self.assertEqual(ledger.decide("guard_unheard_continuation", "k2", 4).reason, "coalesced")
+        v = ledger.admit("guard_unheard_interrupted", "k2", 4)
+        self.assertTrue(v.admitted and not v.coalesced)
+        self.assertEqual(counters["interrupted"], {"k2": 1})
+        self.assertFalse(ledger.admit("answer_gate", "k1", 7).coalesced)
+        self.assertFalse(ledger.admit("answer_gate_coalesced", "k1", 7).coalesced)
+
     def test_coalesced_is_admitted_even_after_the_cap_is_spent(self):
         ledger, counters, *_ = _ledger()
         ledger.admit("answer_gate", "k1", 1)
         ledger.admit("answer_gate", "k1", 2)
         # A split fragment of exchange 2 re-authors the same re-ask.
-        self.assertTrue(ledger.admit("answer_gate_coalesced", "k1", 2).coalesced)
+        self.assertTrue(ledger.admit("answer_gate", "k1", 2).coalesced)
         self.assertEqual(counters["answer"], {"k1": 2})
 
     def test_different_group_or_exchange_does_not_coalesce(self):
@@ -687,6 +700,65 @@ class TestSingleWriterPin(unittest.TestCase):
             if isinstance(node, ast.Await):
                 text = ast.get_source_segment(source, node) or ""
                 self.assertNotIn("repair_ledger", text)
+
+
+
+class TestAddedLatency(_S20WithChildren):
+    """Zero added delay: on the S12 virtual clock every hook return and every
+    commit lands at the same millisecond with S20 ON (any added wait, sleep
+    or timeout would move the virtual clock)."""
+    CHILDREN = (S06, "PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_INTERRUPTED_CREDIT_GUARD",
+                "PHONE_WATCHDOG_SPEECH_PAUSE")
+
+    async def timeline(self, clock, turns):
+        agent, session, state, client, hooks = await self.coordinator()
+        commits = []
+        original = client.commit_boundary
+
+        async def timed(*args, **kwargs):
+            outcome = await original(*args, **kwargs)
+            commits.append(clock.now_ms)
+            return outcome
+        client.commit_boundary = timed
+        try:
+            hooks["assistant_delivery_complete"].set()
+            returns = []
+            for text in turns:
+                await self.turn(hooks, text)
+                returns.append(clock.now_ms)
+                await asyncio.sleep(.05)
+                self.deliver(hooks, agent._endpointing_reply_snapshot.get("fallback") or "")
+            await asyncio.sleep(.8)
+            return {"returns": returns, "commits": commits, "keys": list(client.committed_keys)}
+        finally:
+            await self.close(hooks)
+
+    def test_hook_and_commit_times_are_identical(self):
+        schedules = (
+            [NONANSWER, NONANSWER, NONANSWER, ANSWERS[1]],
+            [ANSWERS[0], ANSWERS[1], ANSWERS[2], ANSWERS[3]],
+            [REPEAT, ANSWERS[0], NONANSWER, ANSWERS[1]],
+        )
+        _, _, before_arm, on_arm = self.arms()
+        for turns in schedules:
+            with self.subTest(turns=turns):
+                scenario = lambda clock, turns=turns: self.timeline(clock, turns)  # noqa: E731
+                before = self.run_virtual(scenario, before_arm)
+                after = self.run_virtual(scenario, on_arm)
+                self.assertEqual(after, before)
+                self.assertTrue(before["commits"])
+
+
+class TestLedgerCost(unittest.TestCase):
+    def test_a_decision_costs_microseconds(self):
+        import time
+        ledger, *_ = _ledger()
+        start = time.perf_counter()
+        for i in range(2000):
+            ledger.admit("answer_gate", "k%d" % (i % 50), i)
+            ledger.decide("router_overlap", "k%d" % (i % 50), i, log=False)
+        per_call_us = (time.perf_counter() - start) / 4000 * 1e6
+        self.assertLess(per_call_us, 500.0)
 
 
 if __name__ == "__main__":

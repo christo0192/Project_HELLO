@@ -37,8 +37,8 @@ withdrawal, appeal, identity / conflict, callback, closing) are not routed
 here at all, so they can never be budget-refused.
 
 Coalescing (review R5): a second admit in the SAME logical exchange, for the
-same key and the same mechanism group, is admitted again as ``coalesced`` (the
-same repair is re-authored) and spends nothing. The probe-ledger families
+same key and the same family, is admitted again as ``coalesced`` (the same
+repair is re-authored) and spends nothing. The probe-ledger families
 (S07, S13) never coalesce here: their reservation is always made.
 
 Boundaries the turn hook populates carry one immutable verdict
@@ -98,7 +98,8 @@ class Family:
     name: str
     kind: str
     #: Coalescing group (same logical exchange + key + group = one spend).
-    #: None: never coalesced here.
+    #: Always the family itself (review R5: only the same mechanism's own
+    #: re-authoring coalesces). None: never coalesced here.
     group: str | None
     #: Which inherited counter an admit writes (None: the ledger's own records).
     counter: str | None
@@ -107,21 +108,21 @@ class Family:
 _FAMILY_LIST = (
     # answer repairs
     Family("answer_gate", ANSWER, "answer_gate", "answer"),
-    Family("answer_gate_coalesced", ANSWER, "answer_gate", "answer"),
-    Family("guard_heard", ANSWER, "guard", "interrupted"),
+    Family("answer_gate_coalesced", ANSWER, "answer_gate_coalesced", "answer"),
+    Family("guard_heard", ANSWER, "guard_heard", "interrupted"),
     Family("s07_essential", ANSWER, None, "answer"),
     Family("s13_followup", ANSWER, None, "answer"),
     # delivery repairs (the question was never heard)
     Family("interrupted_inherited", DELIVERY, "interrupted_inherited", "interrupted"),
     Family("drift", DELIVERY, "drift", "drift"),
-    Family("guard_unheard_continuation", DELIVERY, "guard", "continuation"),
-    Family("guard_unheard_interrupted", DELIVERY, "guard", "interrupted"),
-    Family("router_continuation", DELIVERY, "router", "continuation"),
-    Family("router_overlap", DELIVERY, "router", "interrupted"),
+    Family("guard_unheard_continuation", DELIVERY, "guard_unheard_continuation", "continuation"),
+    Family("guard_unheard_interrupted", DELIVERY, "guard_unheard_interrupted", "interrupted"),
+    Family("router_continuation", DELIVERY, "router_continuation", "continuation"),
+    Family("router_overlap", DELIVERY, "router_overlap", "interrupted"),
     Family("s13_interrupted", DELIVERY, "s13_interrupted", "interrupted"),
     # candidate requests
-    Family("s06_repeat", REQUESTED, "s06", None),
-    Family("s06_late_repeat", REQUESTED, "s06", None),
+    Family("s06_repeat", REQUESTED, "s06_repeat", None),
+    Family("s06_late_repeat", REQUESTED, "s06_late_repeat", None),
     # record-only: never refused, never counted against a refusal predicate
     Family("guard_unsettled", RECOVERY, None, None),
     Family("router_overlap_capped", RECOVERY, None, None),
