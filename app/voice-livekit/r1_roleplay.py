@@ -9908,7 +9908,31 @@ def _staged_negated(tokens: list[str], i: int, before: int) -> bool:
     nxt = tokens[i + 1] if i + 1 < len(tokens) else ''
     if denies(i + 1) and nxt not in _STAGED_DETERMINER_NEGATORS:
         return True
-    return nxt in _STAGED_AUX and denies(i + 2)
+    if nxt in _STAGED_AUX and denies(i + 2):
+        return True
+    # Integration review: a bare verdict straight after the word's clause denies that clause
+    # ("Discussing it with my father, not needed."); a contrast ("..., not the other way") does
+    # not.
+    end = i + 1
+    while end < len(tokens) and tokens[end] != _STAGED_CLAUSE_MARK:
+        end += 1
+    if end + 1 < len(tokens) and tokens[end + 1] in ('not', 'never'):
+        stop = end + 2
+        while stop < len(tokens) and tokens[stop] != _STAGED_CLAUSE_MARK:
+            stop += 1
+        verdict = ' '.join(t for t in tokens[end + 2:stop] if t not in _STAGED_VERDICT_SOFT)
+        return verdict in _STAGED_VERDICTS
+    return False
+
+
+# Integration review: what a bare verdict clause says ("not needed", "not for me"), less its
+# softeners ("not really necessary").
+_STAGED_VERDICTS = frozenset({
+    'needed', 'necessary', 'required', 'important', 'relevant', 'helpful', 'useful', 'realistic',
+    'possible', 'likely', 'true', 'interested', 'worried', 'for me', 'my thing', 'the case',
+    'an issue', 'a problem', 'a worry', 'a concern', 'a priority', 'happening', 'an option'})
+_STAGED_VERDICT_SOFT = frozenset({'really', 'so', 'very', 'that', 'too', 'at', 'all', 'even',
+                                  'honestly', 'actually', 'exactly', 'quite'})
 
 
 def _staged_consistent(authored: str, heard: str) -> bool:

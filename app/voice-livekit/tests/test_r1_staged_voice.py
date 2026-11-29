@@ -2315,6 +2315,36 @@ class IntegrationLiveNegationScope(unittest.TestCase):
             "I don't worry about repeating basics."))
 
 
+class IntegrationReviewPostposedVerdict(unittest.TestCase):
+    """Integration review: the clause bound keeps "X, not the other way" agreeing, but a bare
+    verdict after the clause ("..., not needed.", "...? Not for me.") still denies it, as it did
+    before the bound. Every sentence is invented."""
+
+    def test_a_bare_verdict_after_the_clause_denies_it(self):
+        from r1_roleplay import _staged_consistent
+        push = 'What specific next step could I discuss with my father before the renewal?'
+        plan = 'I need a structured plan with weekly feedback.'
+        for authored, heard in (
+                (push, 'Discussing the next step with my father, not needed.'),
+                (push, 'A next step with my father? Not needed.'),
+                (plan, 'A structured plan, not for me.'),
+                (plan, 'Weekly feedback - not really necessary.')):
+            with self.subTest(heard=heard):
+                self.assertFalse(_staged_consistent(authored, heard))
+
+    def test_a_contrast_after_the_clause_still_agrees(self):
+        from r1_roleplay import _staged_consistent
+        worry = 'I worry that supervision will take over my study slots.'
+        plan = 'I need a structured plan with weekly feedback.'
+        for authored, heard in (
+                (worry, 'I worry supervision will take over my study slots, not the other way.'),
+                (plan, 'I need a structured plan, not a pep talk, with weekly feedback.'),
+                (plan, 'I need a structured plan, no question, with weekly feedback.'),
+                (plan, 'Not only a structured plan, but weekly feedback too.')):
+            with self.subTest(heard=heard):
+                self.assertTrue(_staged_consistent(authored, heard))
+
+
 class IntegrationBudgetConsistency(unittest.TestCase):
     """Integration listening (live, five of sixteen runs): when the advisor names a monthly figure
     inside her own range before she has told it, her generated lead called it "a lot", "a
