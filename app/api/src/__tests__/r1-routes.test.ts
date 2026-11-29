@@ -100,7 +100,7 @@ function appFor(role: 'admin' | 'interviewer' | 'viewer', id = OWNER, tables = b
       if (args.p_action === 'reissue') { row.link_token_digest = args.p_link_token_digest; row.expires_at = args.p_expires_at; }
       row.version += 1; return { data: { status: 'ok' }, error: null };
     }
-    if (fn === 'r1_record_usage') { const duplicate = tables.r1_usage_ledger.some((r) => r.session_id === args.p_session_id && r.event_key === args.p_event_key); if (!duplicate) tables.r1_usage_ledger.push({ session_id: args.p_session_id, round_id: args.p_round_id, participant_kind: args.p_participant_kind, event: args.p_event, seconds: args.p_seconds, event_key: args.p_event_key }); return { data: { duplicate }, error: null }; }
+    if (fn === 'r1_record_usage') { const duplicate = tables.r1_usage_ledger.some((r) => r.session_id === args.p_session_id && r.event_key === args.p_event_key); if (!duplicate) tables.r1_usage_ledger.push({ session_id: args.p_session_id, round_id: args.p_round_id, participant_kind: args.p_participant_kind, event: args.p_event, seconds: args.p_seconds, event_key: args.p_event_key }); return { data: { status: 'ok', duplicate }, error: null }; }
     if (fn === 'r1_stamp_dashboard_reading') {
       // Models the 0119 RPC: the DATABASE supplies the clock and the pool-estimate baseline.
       if (tables.r1_settings[0].__stampFails) return { data: null, error: { message: 'boom' } };
@@ -123,7 +123,7 @@ function appFor(role: 'admin' | 'interviewer' | 'viewer', id = OWNER, tables = b
 
 function internalApp(tables = baseTables()) {
   from.mockImplementation((table: string) => query(table, tables));
-  rpc.mockImplementation(async (fn: string, args: any) => { if (fn === 'r1_record_usage') { const duplicate = tables.r1_usage_ledger.some((row) => row.session_id === args.p_session_id && row.event_key === args.p_event_key); if (!duplicate) tables.r1_usage_ledger.push({ session_id: args.p_session_id, event_key: args.p_event_key }); return { data: { duplicate }, error: null }; } return { data: null, error: null }; });
+  rpc.mockImplementation(async (fn: string, args: any) => { if (fn === 'r1_record_usage') { const duplicate = tables.r1_usage_ledger.some((row) => row.session_id === args.p_session_id && row.event_key === args.p_event_key); if (!duplicate) tables.r1_usage_ledger.push({ session_id: args.p_session_id, event_key: args.p_event_key }); return { data: { status: 'ok', duplicate }, error: null }; } return { data: null, error: null }; });
   const app = express();
   app.use(express.json());
   app.use('/api/internal/r1', r1InternalRouter);
@@ -990,6 +990,28 @@ describe('R1 internal worker routes', () => {
       const response = await usage(app, { participant_kind: 'preflight', event: 'connect', seconds: 16, event_key: 'staged-pf' });
       expect(response.status).toBe(400);
       expect(recorded()).toBeUndefined();
+    });
+
+    it('answers the RPC business status truthfully: a refused ledger write is never a 201', async () => {
+      // r1_record_usage (0147) answers {status:'ok', duplicate} or a refusal; a refusal records nothing.
+      const answer = (data: unknown) => {
+        const { app } = internalApp(readyTables());
+        rpc.mockImplementation(async (fn: string) => (fn === 'r1_record_usage' ? { data, error: null } : { data: null, error: null }));
+        return usage(app, { participant_kind: 'agent', event: 'disconnect', seconds: 600, event_key: 'status-check' });
+      };
+      for (const [data, status, body] of [
+        [{ status: 'ok', duplicate: false }, 201, { ok: true, duplicate: false }],
+        [{ status: 'ok', duplicate: true }, 200, { ok: true, duplicate: true }],
+        [{ status: 'session_invalid' }, 409, { error: 'r1_session' }],
+        [{ status: 'invalid_usage' }, 400, { error: 'invalid_usage' }],
+        [{ duplicate: false }, 503, { error: 'service_unavailable' }],
+        [{ status: 'something_new' }, 503, { error: 'service_unavailable' }],
+        [null, 503, { error: 'service_unavailable' }],
+      ] as const) {
+        const response = await answer(data);
+        expect(response.status, JSON.stringify(data)).toBe(status);
+        expect(response.body, JSON.stringify(data)).toEqual(body);
+      }
     });
 
     it('still refuses what is not a usable number, an unknown kind, a bad key, a stale clock, and a long preflight', async () => {
