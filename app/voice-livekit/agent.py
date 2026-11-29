@@ -2077,6 +2077,9 @@ class _GateJudgeWiring:
         # reuse the busy verdict that started it instead of judging the same
         # reply twice.
         self.last_decision: "gate_judge.GateDecision | None" = None
+        # M036 S08 (lane I): an identity reply was judged identity_confirmed;
+        # the grant veto is then never armed for this call.
+        self._identity_confirmed = False
 
     # ── mode ─────────────────────────────────────────────────────────────
     @property
@@ -2146,6 +2149,25 @@ class _GateJudgeWiring:
             return None
         return _carrier_callback_shaped
 
+    def carrier_grant_shape(self, request: "gate_judge.GateJudgeRequest") -> Any:
+        """M036 S08 (lane I): the grant-veto predicate for this judgement, or None.
+
+        Armed exactly when `carrier_shape` is, and additionally never once an
+        identity reply of this call was judged ``identity_confirmed``
+        (`note_identity_verdict`): a person who said "yes, it's me" in carrier
+        words ("aap jis number pe call kar rahe ho wahi hai") is a person,
+        whatever the latch's carrier ownership says. The predicate itself is
+        the NARROW recording-system reading (`_carrier_grant_shaped`).
+        """
+        if self._identity_confirmed or self.carrier_shape(request) is None:
+            return None
+        return _carrier_grant_shaped
+
+    def note_identity_verdict(self, intent: Any) -> None:
+        """An identity decision of this call (any source). Never re-arms."""
+        if intent == gate_judge.INTENT_IDENTITY_CONFIRMED:
+            self._identity_confirmed = True
+
     # ── decisions ────────────────────────────────────────────────────────
     async def decide(
         self,
@@ -2165,6 +2187,7 @@ class _GateJudgeWiring:
         """
         request = self.request(phase, bot_line)
         carrier_shape = self.carrier_shape(request)
+        carrier_grant_shape = self.carrier_grant_shape(request)
         person_before = self.latch.person_confirmed
         decision = await gate_judge.judge_gate(
             request,
@@ -2172,8 +2195,10 @@ class _GateJudgeWiring:
             pending=self.pending_speech, wait_for_more=wait_for_more,
             config=self.config, transport=self.transport, breaker=self.breaker,
             log=self.log, clock=self.clock, voicemail_shape=_voicemail_shaped,
-            carrier_shape=carrier_shape,
+            carrier_shape=carrier_shape, carrier_grant_shape=carrier_grant_shape,
         )
+        if phase == gate_judge.PHASE_IDENTITY:
+            self.note_identity_verdict(decision.intent)
         if decision.source == gate_judge.SOURCE_LLM and decision.intent is not None:
             if (decision.guard_rejected_reason
                     == gate_judge.GUARD_VOICEMAIL_NOT_MACHINE_SHAPED):
@@ -2232,6 +2257,7 @@ class _GateJudgeWiring:
             return None
         request = self.request(phase, bot_line)
         carrier_shape = self.carrier_shape(request)
+        carrier_grant_shape = self.carrier_grant_shape(request)
 
         def _shadow_log(**fields: Any) -> None:
             # A shadow decision is audited on its own line, so the acting
@@ -2245,7 +2271,7 @@ class _GateJudgeWiring:
                 request, timeout_sec=self.timeout_sec, legacy=None,
                 config=self.config, transport=self.transport, breaker=self.breaker,
                 log=_shadow_log, clock=self.clock, voicemail_shape=_voicemail_shaped,
-                carrier_shape=carrier_shape,
+                carrier_shape=carrier_shape, carrier_grant_shape=carrier_grant_shape,
             )
             if legacy_intent is not None:
                 self._log_agreement(phase, decision, legacy_intent)
@@ -5228,6 +5254,52 @@ def _carrier_callback_shaped(value: str, context: "str | None" = None) -> bool:
     lines = _carrier_lines(value)
     joined = " ".join(line.strip() for line in lines if line.strip())
     return _CARRIER_STRONG_RE.search(joined) is not None
+
+
+# ── M036 S08 (lane I review): the grant veto's NARROW shape ─────────────────
+#
+# A grant may be vetoed only on words a RECORDING SYSTEM says: a voicemail
+# instruction or a forwarded-to-voicemail notice. A carrier STATUS message
+# ("the number / person you are calling…", "aap jis number…", "this number is
+# not reachable") is not here: a willing person can echo it ("Haan, aap jis
+# number pe call kar rahe ho wahi hai, boliye", "the person you are calling is
+# speaking, go ahead"), and today's judge never granted such a message in the
+# lane I bank (0 of 40 carrier items, 0 of 19 in the review's). Each phrase is
+# also matched by `_CARRIER_STRONG_RE`, so a vetoed grant arms the latch the
+# way every carrier reading does. Bare "you may hang up" is left out (a person
+# can say it); the system says it after "finished recording", which is here.
+_CARRIER_RECORDING_RE = re.compile(
+    r"\b(?:when|once)\s+you\s+(?:have\s+|'ve\s+)?finished\s+recording\b|"
+    r"\b(?:please|kindly|like\s+to|wish\s+to)\s+(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:leave|record)\s+(?:a|an|your)\s+(?:(?:additional|short|brief|voice)\s+)?message\s+"
+    r"(?:after|at)\s+the\s+(?:tone|beep)\b|"
+    r"\bvoice\s*mail\b[^.?!\n]{0,40}\b(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:reply|speak)\s+after\s+the\s+(?:tone|beep)\b|\bat\s+the\s+(?:tone|beep)\b|"
+    r"\byour\s+call\s+(?:has\s+been|is\s+being|is)\s+(?:forwarded|diverted|transferred)\b|"
+    r"\bautomated\s+voice\s+messag",
+    re.IGNORECASE,
+)
+
+
+def _carrier_grant_shaped(value: str, context: "str | None" = None) -> bool:
+    """M036 S08 (lane I): may a grant resting on ``value`` be vetoed?
+
+    The same person-marker rule as `_carrier_callback_shaped` (one marker
+    anywhere in ``context`` and it is a person), but only the recording-system
+    wording of `_CARRIER_RECORDING_RE`. Used only to take a grant away before
+    a person was confirmed; never a machine verdict, never a grant.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    heard = context if isinstance(context, str) and context.strip() else value
+    for line in _carrier_lines(heard):
+        if _FIRST_PERSON_RE.search(line) or _CARRIER_PERSON_RE.search(line):
+            return False
+    lines = _carrier_lines(value)
+    joined = " ".join(line.strip() for line in lines if line.strip())
+    return _CARRIER_RECORDING_RE.search(joined) is not None
 
 
 def _carrier_callback_vetoed(value: str, *, path: str, log: bool = True) -> bool:

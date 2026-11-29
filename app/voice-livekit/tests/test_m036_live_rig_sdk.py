@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import contextlib
 import math
 import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -387,6 +390,209 @@ class LiveRigOnRealSession(unittest.IsolatedAsyncioTestCase):
         for at in backchannels:
             self.assertTrue(any(begin <= at <= end for begin, end in spans), (at, spans))
         self.assertEqual(raw["usage"]["billed"], False)
+
+
+class _RecordingFakes(Fakes):
+    """Fakes whose speaker LLM records, per request, each item's role and
+    whether it is a turn-only item (absent from the agent's own history: the
+    turn hook's per-turn instruction lives only in the SDK's temporary
+    context), plus whether the strict chat-item clock was active."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.requests = []
+
+    def llm(self):
+        return _RecordingLLM(self)
+
+
+if agents_llm is not None:
+    class _RecordingLLM(_FakeLLM):
+        def chat(self, *, chat_ctx, tools=None, **kwargs):
+            from tools import m036_simulator_sdk as sdkio
+            history = getattr(getattr(self.fakes.agent, "chat_ctx", None), "items", None) or []
+            known = {getattr(item, "id", None) for item in history}
+            factory = agents_llm.ChatMessage.model_fields["created_at"].default_factory
+            self.fakes.requests.append({
+                "rows": [(getattr(item, "role", None), getattr(item, "id", None) not in known)
+                         for item in chat_ctx.items],
+                "strict": factory is sdkio._strict_item_stamp})
+            return super().chat(chat_ctx=chat_ctx, tools=tools, **kwargs)
+
+
+class _coarse_sdk_clock:  # noqa: N801 - used as a context manager
+    """Stamp SDK chat items with a 1 s host clock: the line and the turn
+    instruction of one turn always share a tick, on every host. That is the
+    Windows 15.6 ms tie made deterministic. Restores the SDK's own stamp."""
+
+    def __enter__(self):
+        import pydantic
+        from livekit.agents.llm import chat_context as cc
+        real = time.time
+        self.saved = {}
+        for model in vars(cc).values():
+            if (isinstance(model, type) and issubclass(model, pydantic.BaseModel)
+                    and "created_at" in model.model_fields):
+                self.saved[model] = model.model_fields["created_at"].default_factory
+                model.model_fields["created_at"].default_factory = lambda: float(int(real()))
+                model.model_rebuild(force=True)
+        if not self.saved:
+            raise RuntimeError("no SDK chat item model with created_at")
+        return self
+
+    def __exit__(self, *exc):
+        for model, factory in self.saved.items():
+            model.model_fields["created_at"].default_factory = factory
+            model.model_rebuild(force=True)
+        return False
+
+
+#: The turn hook adds a developer item; the phone llm_node hands it to the
+#: speaker as a system item. Either role, turn-only, is the instruction.
+INSTRUCTION_ROLES = frozenset({"developer", "system"})
+
+
+def _turn_instruction_order_violations(requests):
+    """Requests where a turn-only instruction precedes the newest candidate
+    line. Production on Linux always sends [..., candidate line, instruction]."""
+    bad = []
+    for request in requests:
+        rows = request["rows"]
+        turn_only = [i for i, (role, fresh) in enumerate(rows) if role in INSTRUCTION_ROLES and fresh]
+        users = [i for i, (role, _fresh) in enumerate(rows) if role == "user"]
+        if turn_only and users and max(users) > min(turn_only):
+            bad.append([role for role, _fresh in rows])
+    return bad
+
+
+@unittest.skipUnless(agents_llm is not None or REQUIRED, "livekit-agents is not installed (bare CI)")
+class RigChatItemClock(unittest.IsolatedAsyncioTestCase):
+    """The rig holds the simulator's strict chat-item clock for every call
+    (lane H fixed only the simulator): chat items created in the same host
+    clock tick keep creation order, so the turn hook's instruction is sent
+    after the candidate's line, as production on Linux sends it."""
+
+    async def asyncSetUp(self):
+        from tools import m036_live_providers as providers
+        self.providers = providers
+        self.root = Path(tempfile.mkdtemp(prefix="s17-clock-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    @staticmethod
+    def _sdk_turn():
+        """The SDK's own sequence for one candidate turn: the line's message
+        is created first, the turn hook then adds its instruction to the
+        temporary context, and the SDK inserts the line by ``created_at``."""
+        base = agents_llm.ChatContext()
+        base.add_message(role="assistant", content="Question?")
+        line = agents_llm.ChatMessage(role="user", content=["Answer."])
+        turn = base.copy()
+        turn.add_message(role="developer", content="Per-turn guidance.")
+        turn.insert(line)
+        return [item.role for item in turn.items], [item.created_at for item in turn.items]
+
+    def _provider(self):
+        return self.providers.RealProviders(ENV, "today", self.root, fakes=Fakes())
+
+    async def test_same_tick_items_keep_creation_order_inside_a_rig_call(self):
+        provider = self._provider()
+
+        async def frozen_run(scenario, folder, *, max_seconds):
+            with patch("time.time", return_value=1000.0):
+                return self._sdk_turn()
+        with patch.object(provider, "_run", frozen_run):
+            roles, stamps = await provider.run(None, self.root, max_seconds=1)
+        self.assertEqual(roles, ["assistant", "user", "developer"])
+        self.assertEqual(stamps, sorted(set(stamps)))
+        # Control: the same tie without the rig wrapper puts the instruction first.
+        base = agents_llm.ChatContext()
+        base.add_message(role="assistant", content="Question?", created_at=1000.0)
+        line = agents_llm.ChatMessage(role="user", content=["Answer."], created_at=1000.0)
+        base.add_message(role="developer", content="Per-turn guidance.", created_at=1000.0)
+        base.insert(line)
+        self.assertEqual([item.role for item in base.items], ["assistant", "developer", "user"])
+        # Restored after the call: the SDK's own time.time stamp is back.
+        with patch("time.time", return_value=1000.0):
+            self.assertGreater(agents_llm.ChatMessage(role="user", content=["x"]).created_at, 1_600_000_000.0)
+
+    async def test_the_clock_is_restored_when_a_rig_call_raises(self):
+        provider = self._provider()
+
+        async def failing_run(scenario, folder, *, max_seconds):
+            raise RuntimeError("rig call failed")
+        with patch.object(provider, "_run", failing_run), self.assertRaises(RuntimeError):
+            await provider.run(None, self.root, max_seconds=1)
+        with patch("time.time", return_value=1000.0):
+            self.assertGreater(agents_llm.ChatMessage(role="user", content=["x"]).created_at, 1_600_000_000.0)
+        self.assertIsNone(self.providers.ACTIVE_TRACE.get())
+
+    async def test_concurrent_rig_calls_share_the_clock_until_the_last_exits(self):
+        from tools import m036_simulator_sdk as sdkio
+        first, second = self._provider(), self._provider()
+        release_first, release_second, both_in = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        seen = {}
+
+        def strict_now():
+            return agents_llm.ChatMessage.model_fields["created_at"].default_factory is sdkio._strict_item_stamp
+
+        async def run_first(scenario, folder, *, max_seconds):
+            await release_first.wait()
+            return strict_now()
+
+        async def run_second(scenario, folder, *, max_seconds):
+            both_in.set()
+            await release_second.wait()
+            with patch("time.time", return_value=1000.0):
+                return strict_now(), self._sdk_turn()[0]
+        with patch.object(first, "_run", run_first), patch.object(second, "_run", run_second):
+            a = asyncio.ensure_future(first.run(None, self.root, max_seconds=1))
+            b = asyncio.ensure_future(second.run(None, self.root, max_seconds=1))
+            await both_in.wait()
+            release_first.set()
+            seen["first"] = await a
+            # The first call has exited; the second still runs on the strict clock.
+            release_second.set()
+            seen["second"] = await b
+        self.assertTrue(seen["first"])
+        self.assertEqual(seen["second"], (True, ["assistant", "user", "developer"]))
+        self.assertFalse(strict_now())
+
+    async def _clean_call(self):
+        from tools import m036_live_scenarios as scenarios
+        from tools.m036_phone_simulator import network_forbidden
+        from tools import m036_simulator_sdk as sdkio
+        scenario = scenarios.load("clean")[0]
+        profile, _ = self.providers.arm_environment(ENV, "today", self.providers.production_profile())
+        fakes = _RecordingFakes()
+        coarse = types.SimpleNamespace(time=lambda real=time.time: float(int(real())))
+        with patch.dict(os.environ, profile, clear=False), network_forbidden(), _coarse_sdk_clock(), \
+                patch.object(sdkio, "time", coarse):
+            async with agents_utils.http_context.open() if hasattr(agents_utils, "http_context") else _null():
+                provider = self.providers.RealProviders(ENV, "today", self.root, environment=profile, fakes=fakes)
+                provider.initialize()
+                folder = self.root / f"clean-{len(list(self.root.iterdir()))}"
+                folder.mkdir()
+                try:
+                    raw = await asyncio.wait_for(provider.run(scenario, folder, max_seconds=150), 160)
+                finally:
+                    await provider.aclose()
+        return raw, fakes
+
+    async def test_a_rig_call_sends_the_line_before_the_instruction_on_a_tied_clock(self):
+        raw, fakes = await self._clean_call()
+        self.assertEqual(raw["errors"], [], raw["errors"])
+        with_instruction = [r for r in fakes.requests
+                            if any(role in INSTRUCTION_ROLES and fresh for role, fresh in r["rows"])]
+        self.assertTrue(with_instruction, "the turn hook must add a per-turn instruction")
+        self.assertTrue(all(r["strict"] for r in fakes.requests), "every request runs on the strict clock")
+        self.assertEqual(_turn_instruction_order_violations(fakes.requests), [])
+        # Control: the same tied clock without the rig wrapper reproduces the
+        # Windows order (instruction before the line), so this test can fail.
+        from tools import m036_simulator_sdk as sdkio
+        with patch.object(sdkio, "strict_chat_item_clock", contextlib.nullcontext):
+            _raw, control = await self._clean_call()
+        self.assertFalse(any(r["strict"] for r in control.requests))
+        self.assertTrue(_turn_instruction_order_violations(control.requests), control.requests)
 
 
 class _null:

@@ -80,6 +80,17 @@ Labelled fallbacks (each adds a warning, and any warning turns PASS into INSUFFI
   (`agent.classify_answer_text`) on the committed turn, not with the LLM gate judge, so
   the consent latency excludes the judge's round trip.
 
+Chat-item clock (fix integration 3): every rig call (`RealProviders.run`, the whole
+session lifetime) runs under the simulator's `tools.m036_simulator_sdk.strict_chat_item_clock()`.
+On a Windows host `time.time()` ticks every 15.6 ms, so the candidate's line and the turn
+hook's per-turn instruction often share a `created_at` stamp, and the SDK then sent the
+instruction BEFORE the line (about 39% of turns), an order production on Linux never sends.
+The strict clock stamps chat items strictly increasing, so the rig now sends the line first,
+as production does; it is re-entrant across concurrent calls and restores the SDK's own stamp
+on exit. Windows rig results from before this change are not comparable on turn order.
+Test: `tests.test_m036_live_rig_sdk.RigChatItemClock` (real SDK; a 1 s tied clock with and
+without the wrapper).
+
 What the rig cannot prove: the phone network leg, the SIP codec and jitter, handset
 loudness and echo, the RNNoise input filter, LiveKit room transport and reconnect
 hand-off, the outer `_run_phone_session` closures (watchdog, persistence), the

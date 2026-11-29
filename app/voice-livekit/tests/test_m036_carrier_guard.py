@@ -11,8 +11,9 @@ only before a person was confirmed:
   (``carrier_callback_veto``), never a callback;
 * the legacy classifier (legacy mode, the judge-unavailable fallback and the
   identity reader) does the same;
-* the judge prompt at identity/consent/consent_retry says a recorded carrier
-  message is never ``not_now_busy``;
+* the judge prompt is NOT changed (lane I: a carrier-aware copy refused
+  willing consent on the real judge model); the request is byte-identical to
+  today's at every phase (`tests/test_m036_carrier_consent_parity.py`);
 * a person's own unavailability ("I'm sorry, I'm not available right now")
   keeps the existing callback path.
 
@@ -333,60 +334,30 @@ class JudgeGuardUnit(_Base):
             (_utt(0, "This person is not available."),),
             phase=gate_judge.PHASE_CONSENT, carrier_shape=boom))
 
-    def test_prompt_bytes_off_and_on_by_phase(self):
+    def test_prompt_bytes_are_todays_on_and_off_at_every_phase(self):
+        # Lane I: ON sends exactly today's request (prompt and DATA).
         for phase in gate_judge.PHASES:
             off = gate_judge.build_judge_messages(
                 gate_judge.GateJudgeRequest(phase=phase, bot_line="x", utterances=()))
             self.assertEqual(off[0]["content"], gate_judge._JUDGE_SYSTEM_PROMPT)
             on = gate_judge.build_judge_messages(gate_judge.GateJudgeRequest(
                 phase=phase, bot_line="x", utterances=(), carrier_guard=True))
-            if phase in gate_judge.CARRIER_GUARD_PHASES:
-                self.assertEqual(on[0]["content"], gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER)
-            else:
-                self.assertEqual(on[0]["content"], gate_judge._JUDGE_SYSTEM_PROMPT, phase)
-            self.assertEqual(on[1], off[1], "the DATA message never changes")
+            self.assertEqual(on, off, phase)
+            self.assertEqual(gate_judge.prompt_version_for(gate_judge.GateJudgeRequest(
+                phase=phase, bot_line="x", utterances=(), carrier_guard=True)),
+                gate_judge.PROMPT_VERSION, phase)
 
-    def test_on_prompt_is_the_off_prompt_plus_the_carrier_rule_only(self):
-        off, on = gate_judge._JUDGE_SYSTEM_PROMPT, gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER
-        self.assertNotIn("another live person", off)
-        self.assertIn("is never not_now_busy", on)
-        self.assertIn('"text":"I\'m sorry, this person is not available."', on)
-        # Removing the two inserted pieces gives back the OFF bytes exactly.
-        back = on.replace(gate_judge._CARRIER_BUSY_RULE_ON, gate_judge._CARRIER_BUSY_RULE_OFF)
-        back = back.replace(gate_judge._CARRIER_EXAMPLES_ON, "")
-        self.assertEqual(back, off)
-        self.assertNotEqual(gate_judge.PROMPT_VERSION_CARRIER, gate_judge.PROMPT_VERSION)
-        # Each synthetic example is valid output for the parser.
-        for line in gate_judge._CARRIER_EXAMPLES_ON.splitlines():
-            if not line.startswith("DATA "):
-                self.assertIsInstance(gate_judge.parse_judge_output(line), gate_judge.JudgeVerdict)
-
-    def test_on_prompt_agrees_with_the_deterministic_guard(self):
-        # Review fix: the guard makes a busy verdict on "this person is not
-        # available" unclear, so the ON prompt teaches unclear for it too:
-        # never voicemail_machine (a relative says the same words, and a
-        # machine verdict hangs up silently).
-        lines = gate_judge._CARRIER_EXAMPLES_ON.splitlines()
-        rca = lines.index(
-            'DATA {"phase":"consent_retry","utterances":[{"order":1,"tag":"post_question",'
-            '"text":"I\'m sorry, this person is not available."}]}')
-        self.assertEqual(gate_judge.parse_judge_output(lines[rca + 1]).intent,
-                         gate_judge.INTENT_UNCLEAR)
-        rule = gate_judge._CARRIER_BUSY_RULE_ON
-        machine_part = rule.split("Only a voicemail greeting", 1)[1]
-        self.assertIn("is voicemail_machine", machine_part)
-        self.assertNotIn("not available", machine_part)
-        self.assertIn('this person is not available") are unclear', rule)
-        self.assertNotIn('"intent":"voicemail_machine","evidence":"this person is not available"',
-                         gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER)
+    def test_no_carrier_aware_prompt_copy_remains(self):
+        # Lane I: the first cut's carrier-aware copy is gone, not just unused.
+        for name in ("_JUDGE_SYSTEM_PROMPT_CARRIER", "PROMPT_VERSION_CARRIER",
+                     "_CARRIER_BUSY_RULE_ON", "_CARRIER_EXAMPLES_ON", "_carrier_prompt"):
+            self.assertFalse(hasattr(gate_judge, name), name)
+        self.assertNotIn("another live person", gate_judge._JUDGE_SYSTEM_PROMPT)
 
     def test_decision_log_carries_the_prompt_version_actually_used(self):
         decision = gate_judge.GateDecision(intent="unclear", source="llm")
         self.assertIn(f"pv:{gate_judge.PROMPT_VERSION}_", gate_judge.decision_schema(
             evidence_len=0, n_tagged=0, acoustic_ms=None, confidence=None, rejudges=0))
-        self.assertIn(f"pv:{gate_judge.PROMPT_VERSION_CARRIER}_", gate_judge.decision_schema(
-            evidence_len=0, n_tagged=0, acoustic_ms=None, confidence=None, rejudges=0,
-            prompt_version=gate_judge.PROMPT_VERSION_CARRIER))
         sink = []
         gate_judge.log_decision(decision, phase="consent", log=lambda **f: sink.append(f))
         self.assertIn(f"pv:{gate_judge.PROMPT_VERSION}_", sink[0]["schema"])
@@ -422,11 +393,11 @@ class JudgeGateUnit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decision.guard_rejected_reason, gate_judge.GUARD_CARRIER_CALLBACK_VETO)
         self.assertIsNone(decision.callback)
         self.assertEqual(transport.bodies[0]["messages"][0]["content"],
-                         gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER)
+                         gate_judge._JUDGE_SYSTEM_PROMPT)
         line = [f for f in logs if f.get("error_type") == "phone_gate_decision"][0]
         self.assertEqual(line["error_category"], "llm.unclear")
         self.assertEqual(line["rejection_reason"], "carrier_callback_veto")
-        self.assertIn(f"pv:{gate_judge.PROMPT_VERSION_CARRIER}_", line["schema"])
+        self.assertIn(f"pv:{gate_judge.PROMPT_VERSION}_", line["schema"])
         self.assertNotIn("person", json.dumps(logs))
 
     async def test_post_consent_carrier_is_the_negative_control(self):
@@ -547,7 +518,7 @@ class ReplayConsent(_ReplayBase):
         self.assertEqual((client.propose_calls, client.confirm_calls), ([], []))
         self.assertNotIn("callback", result.spoken_kinds())
         self.assertEqual(_decisions(result), [("llm.unclear", "carrier_callback_veto")])
-        self.assertEqual(systems, [gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER])
+        self.assertEqual(systems, [gate_judge._JUDGE_SYSTEM_PROMPT])
         # Same latch effect as the busy verdict had: a deferral, never machine.
         self.assertTrue(result.glue.spoke.confirmed)
         self.assertEqual(result.logs_of("phone_classify_fallback_machine"), [])
@@ -778,16 +749,17 @@ class ReplayConsent(_ReplayBase):
         self.assertEqual(on, base)
         self.assertEqual(base["decision"], phone.CLASSIFY_MACHINE)
 
-    def test_on_with_no_carrier_words_equals_off_except_the_prompt(self):
+    def test_on_with_no_carrier_words_equals_off_byte_for_byte(self):
+        # Lane I: the same prompt bytes and decision line (schema included).
         fixture = _carrier_fixture("Yes, go ahead.")
         responses = {"consent": [(gr.judge_json("consent_granted", "Yes, go ahead"), 700)]}
         off = _trace(*_run(fixture, responses, {}))
         on = _trace(*_run(fixture, responses, ON))
         self.assertEqual(off["systems"], [gate_judge._JUDGE_SYSTEM_PROMPT])
-        self.assertEqual(on["systems"], [gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER])
         self.assertEqual(on["decision"], phone.CLASSIFY_HUMAN)
-        strip = lambda t: {**t, "systems": None, "logs": [  # noqa: E731
-            (a, b, c, None, e) for a, b, c, _d, e in t["logs"]]}
+        strip = lambda t: {**t, "judge_calls": [  # noqa: E731
+            (p, {k: v for k, v in payload.items() if k != "now_ist"})
+            for p, payload in t["judge_calls"]]}
         self.assertEqual(strip(on), strip(off))
 
     def test_identity_judge_busy_on_carrier_fails_open_to_unclear(self):
@@ -992,7 +964,7 @@ class ReplayCarrierAcrossAttempts(_ReplayBase):
         result, systems = _run(fixture, self.BUSY_TWICE, ON, callback_client=client)
         self.assertEqual(result.decision, phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE)
         self.assertEqual(_decisions(result), [("llm.unclear", "carrier_callback_veto")] * 2)
-        self.assertEqual(systems, [gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER] * 2)
+        self.assertEqual(systems, [gate_judge._JUDGE_SYSTEM_PROMPT] * 2)
         self.assertEqual((client.propose_calls, client.confirm_calls), ([], []))
         self.assertIsNone(result.callback_end)
         self.assertNotIn("callback", result.spoken_kinds())
@@ -1153,12 +1125,12 @@ class FallbackPromptVersion(_ReplayBase):
         self.assertTrue(lines)
         return lines, systems
 
-    def test_on_fallback_line_carries_the_carrier_prompt_version(self):
+    def test_on_fallback_line_carries_todays_prompt_version(self):
+        # Lane I: ON sends today's prompt, so the line names today's version.
         lines, systems = self._schemas(ON)
-        self.assertEqual(systems, [gate_judge._JUDGE_SYSTEM_PROMPT_CARRIER])
+        self.assertEqual(systems, [gate_judge._JUDGE_SYSTEM_PROMPT])
         for schema in lines:
-            self.assertTrue(schema.startswith(f"pv:{gate_judge.PROMPT_VERSION_CARRIER}_"),
-                            schema)
+            self.assertTrue(schema.startswith(f"pv:{gate_judge.PROMPT_VERSION}_"), schema)
 
     def test_off_fallback_line_keeps_the_baseline_version(self):
         for env in OFF_STATES:
