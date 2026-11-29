@@ -25,6 +25,7 @@ from tools.m036_live_audio import (CALLER_MODEL, CALLER_VOICE, RATE, FRAME_SECON
 from tools.m036_live_evidence import install_redaction, repeat_breakdown, semantic_checks
 from tools.r1_stt_ab import redact
 from tools.m036_simulator_api import StrictPhoneApi
+from tools import m036_simulator_sdk as sdkio
 
 PROVIDER_HOSTS = {"api.sarvam.ai", "api.deepseek.com", "api.openai.com",
                   "generativelanguage.googleapis.com"}
@@ -773,10 +774,17 @@ class RealProviders:
         return rows
 
     async def run(self, scenario, folder, *, max_seconds):
-        try:
-            return await self._run(scenario, folder, max_seconds=max_seconds)
-        finally:
-            ACTIVE_TRACE.set(None)
+        # The whole session lifetime (``_run`` closes the session itself) runs
+        # under the simulator's strict chat-item clock: on a Windows host
+        # ``time.time()`` ticks every 15.6 ms, the candidate's line and the turn
+        # hook's instruction tie, and the SDK would send the instruction BEFORE
+        # the line, an order production on Linux never sends. Re-entrant, so
+        # concurrent rig calls in one process share it. Test tool only.
+        with sdkio.strict_chat_item_clock():
+            try:
+                return await self._run(scenario, folder, max_seconds=max_seconds)
+            finally:
+                ACTIVE_TRACE.set(None)
 
     async def _run(self, scenario, folder, *, max_seconds):
         timeline, recorder = Timeline(), Recorder()
