@@ -78,6 +78,12 @@ class TestFullConversation(_Base):
         self.assertTrue(audit["evidence_complete"], audit)
         self.assertTrue(audit["goodbye_delivered"])
         self.assertEqual([b["question_key"] for b in result["api"]["boundaries"]], ["q1", "q2"])
+        # M036 lane E: the production worker sends its per-key disposition only
+        # when the client's signature lists it (agent.py probes it). The leg
+        # wrapper must expose the real signature, or every simulated boundary
+        # records NULL and "mandatory answered" is unmeasurable.
+        self.assertEqual([b["disposition"] for b in result["api"]["boundaries"]],
+                         ["asked_answered", "asked_answered"])
         self.assertEqual(result["api"]["violations"], [])
         self.assertEqual(result["live_tasks_cancelled_at_teardown"], 0)
         events = [e["event"] for e in result["api"]["events"] if e.get("applied")]
@@ -386,7 +392,16 @@ class TestEvaluationStage(_Base):
                                               teacher_turns=2, judges=True, scorer_command=None,
                                               upstream=Upstream()))
             cases = sorted(p.name for p in (out / "evaluation" / "scoring-cases").iterdir())
+            exported_on = json.loads(next((out / "evaluation" / "scoring-cases").glob("*-on-*.json"))
+                                     .read_text(encoding="utf-8"))
             usage = journal.summary()
+        # M036 lane E: the real ledger's gate rows stay gate (production scores
+        # is_gate = false only) and the boundary ledger rides as progress.
+        items = [i for i in on["api"]["items"] if (i.get("text") or "").strip()]
+        self.assertEqual([t["gate"] for t in exported_on["turns"]], [i.get("is_gate") is True for i in items])
+        self.assertTrue(any(t["gate"] for t in exported_on["turns"]))
+        self.assertEqual([p["question_key"] for p in exported_on["progress"]],
+                         [b["question_key"] for b in on["api"]["boundaries"]])
         self.assertEqual(summary["failures"], [])
         self.assertEqual(summary["teacher_forced"]["by_arm"], {"off": 4, "on": 4})  # 2 turns x 2 draws per arm
         self.assertEqual(seen.count("blind_judge"), 2)

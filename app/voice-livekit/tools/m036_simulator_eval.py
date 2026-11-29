@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -40,6 +41,42 @@ def scrub(text: str) -> str:
     for pattern in _CONTACT:
         text = pattern.sub("[contact]", text)
     return text
+
+
+def scored_transcript(result: dict) -> list[dict]:
+    """The per-item ledger with its gate marks, as production's scorer reads it.
+
+    Production scores ``transcript_turns`` with ``is_gate = false`` only; the
+    pre-consent identity/consent exchange is never model input. The mark is
+    the item's own ``is_gate`` (0105), never assumed.
+    """
+    rows = []
+    for item in (result.get("api") or {}).get("items", []):
+        text = (item.get("text") or "").strip()
+        if text and item.get("speaker") in {"bot", "candidate"}:
+            rows.append({"speaker": item["speaker"], "text": scrub(text), "gate": item.get("is_gate") is True})
+    return rows
+
+
+def boundary_ledger(result: dict) -> list[dict]:
+    """The applied question boundaries as production's ``phone_session_progress``
+    rows (0086): the boundary's own row (``turn_count`` = ``len(p_turns)``,
+    which an S01 carried continuation makes larger than 2), then one
+    ``volunteered_with_evidence`` row per covered key at ``cursor + i`` with
+    the source id ``<source>:coverage:<md5(key)>`` and the same turn count."""
+    rows = []
+    for b in (result.get("api") or {}).get("boundaries", []):
+        index, source = b.get("expected_index"), b.get("source_event_id")
+        turn_count = len(b.get("turns") or [])
+        rows.append({"question_key": b.get("question_key"), "question_index": index, "source_event_id": source,
+                     "turn_count": turn_count, "disposition": b.get("disposition")})
+        for offset, key in enumerate(b.get("covered_question_keys") or [], start=1):
+            rows.append({"question_key": key,
+                         "question_index": index + offset if isinstance(index, int) else None,
+                         "source_event_id": (f"{source}:coverage:{hashlib.md5(str(key).encode()).hexdigest()}"[:200]
+                                             if isinstance(source, str) else None),
+                         "turn_count": turn_count, "disposition": "volunteered_with_evidence"})
+    return rows
 
 
 def delivered_transcript(result: dict) -> list[dict]:
@@ -182,15 +219,17 @@ def export_scoring_cases(results: list[dict], calls_by_id: dict, directory: Path
     for off, on in _paired_rows(results):
         call = calls_by_id[off["source_id"]]
         for result in (off, on):
-            turns = [{"i": i, "speaker": t["speaker"], "text": t["text"], "gate": False}
-                     for i, t in enumerate(delivered_transcript(result))]
+            turns = [{"i": i, **t} for i, t in enumerate(scored_transcript(result))]
             case = {"session_id": f"{call.source_id}-{result['variant']}-{result['seed']}",
                     "origin": "simulated", "arm": result["variant"], "seed": result["seed"],
                     "source_id": call.source_id, "plan": {"question_count": len(call.questions),
                                                           "questions": [{"key": q.key, "text": q.text,
                                                                          "mandatory": q.mandatory}
                                                                         for q in call.questions]},
-                    "turns": turns, "progress": None,
+                    "turns": turns, "progress": boundary_ledger(result),
+                    # The role the real bot named in its gate line (worker
+                    # context, never candidate knowledge); None when unspoken.
+                    "role_title": getattr(call, "role_title", None),
                     "scoring_context": {k: v for k, v in call.scoring_context.items()
                                         if k in {"source_id", "call_timestamp_ist", "question_plan"}}}
             (directory / f"{case['session_id']}.json").write_text(json.dumps(case, ensure_ascii=False),
@@ -268,17 +307,50 @@ async def evaluate(results: list[dict], calls_by_id: dict, out: Path, *, journal
                                                               encoding="utf-8")
         report["blind_judges"] = summarize_judges(judged, seed=seed)
     cases = export_scoring_cases(results, calls_by_id, out / "evaluation" / "scoring-cases")
-    report["scoring"] = {"exported_cases": cases, "status": "INSUFFICIENT",
-                         "reason": "no --scorer-command: S05 non-writing adapter not executed"}
-    if scorer_command and cases:
-        completed = subprocess.run([*scorer_command, str(out / "evaluation" / "scoring-cases")],
-                                   capture_output=True, text=True, timeout=7200)
-        (out / "evaluation" / "scorer-output.json").write_text(completed.stdout, encoding="utf-8")
-        report["scoring"].update(status="MEASURED" if completed.returncode == 0 else "FAILED",
-                                 returncode=completed.returncode,
-                                 reason="S05 adapter output stored; changed verdicts need human review")
+    report["scoring"] = run_scorer_command(scorer_command, out, cases=cases)
     report["provider_requests"] = sum(len(m.observations) for m in meters)
     return report
+
+
+#: Wall-clock budget per exported case for the scorer command. The fresh
+#: production-model scorer measured about 3.7 min per case (4 sequential
+#: deepseek-v4-pro high requests); 10 min leaves room for repairs and retries.
+SCORER_SECONDS_PER_CASE = 600
+SCORER_MIN_TIMEOUT_SEC = 7200
+
+
+def run_scorer_command(scorer_command: list[str] | None, out: Path, *, cases: int) -> dict:
+    """Run the explicit ``--scorer-command`` on the exported cases.
+
+    The timeout scales with the case count. A timeout or a command that cannot
+    start is reported FAILED with a fixed reason (never a crash that loses the
+    whole evaluation report); only exit 0 is MEASURED.
+    """
+    scoring: dict = {"exported_cases": cases, "status": "INSUFFICIENT",
+                     "reason": "no --scorer-command: S05 non-writing adapter not executed"}
+    if not (scorer_command and cases):
+        return scoring
+    timeout = max(SCORER_MIN_TIMEOUT_SEC, SCORER_SECONDS_PER_CASE * cases)
+    scoring["timeout_sec"] = timeout
+    # The evaluation child runs on the isolated profile_environment("off"),
+    # which pins PHONE_M036_SIMULATION=off; the test-only scorer refuses to
+    # run without it. The simulator itself only runs under that switch, so the
+    # scorer it launches gets it back. Nothing else of the env changes.
+    env = {**os.environ, "PHONE_M036_SIMULATION": "on"}
+    try:
+        completed = subprocess.run([*scorer_command, str(out / "evaluation" / "scoring-cases")],
+                                   capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        scoring.update(status="FAILED", returncode=None, reason="scorer_timeout")
+        return scoring
+    except OSError:
+        scoring.update(status="FAILED", returncode=None, reason="scorer_not_started")
+        return scoring
+    (out / "evaluation" / "scorer-output.json").write_text(completed.stdout or "", encoding="utf-8")
+    scoring.update(status="MEASURED" if completed.returncode == 0 else "FAILED",
+                   returncode=completed.returncode,
+                   reason="S05 adapter output stored; changed verdicts need human review")
+    return scoring
 
 
 def summarize_judges(judged: list[dict], *, seed: int) -> dict:

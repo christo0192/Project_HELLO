@@ -154,6 +154,73 @@ paired outputs remain private adjudication material, and the exports do not
 establish a complete resume or authenticated delivery provenance. The CLI still
 offers recorded-output mode only.
 
+## Fresh-inference simulator scorer (test only)
+
+`app/api/scripts/m036-score-fresh.ts` scores the simulator's exported OFF/ON
+transcripts (`<out>/evaluation/scoring-cases/`) by FRESH inference. It refuses
+to run unless `PHONE_M036_SIMULATION=on`. It drives `replayScorePairs` with a
+`production-model` adapter: each transcript is scored with the S05 policy
+absent (`baseline`, flag effectively off) and present (`stt-aware`, flag on),
+through the production prompt builders, parsers and bounded repair, and the
+production DeepSeek runner with the scoring model, reasoning effort, endpoint,
+timeout and output limit read from `app/api/fly.toml` `[env]`. The role
+scorecard is the immutable metric snapshot of the SOURCE call export
+(`<source-dir>/<source_id>.json`); no snapshot means unavailable. The
+simulator's boundary ledger is passed as delivery provenance, as production
+passes `phone_session_progress`.
+
+Safety: the API key is read from `--env-file` by path and never printed; the
+database settings the shared env module requires are overwritten with
+synthetic unroutable values and no database, service, route or ATS module is
+imported (static or dynamic, pinned by a test); a hard request cap
+(`--max-requests`, default 60) refuses every request past it and every request
+to another endpoint. Full results (with evidence excerpts) are written only to
+`<out>/evaluation/scorer-fresh.json`; stdout (stored by the simulator as
+`scorer-output.json`) is ASCII aggregates only: scores, statuses, verdicts and
+mandatory-question counts by case index, with no transcript text or call id.
+`mandatory` reports, per case, which mandatory questions the production
+evidence rule (`ANSWERED_DISPOSITIONS`) counts as answered; a NULL disposition
+is reported unmeasured, as production treats it. `mandatoryCarriedCredit` is
+the same rule with the API child `PHONE_SCORE_CARRIED_ANSWERS` on (an
+`asked_unanswered` row whose answer S01 carried onto the next boundary counts,
+`carriedAnswerOwners` in `src/lib/scorecards/evidence.ts`). The role title is
+the one the real bot named in its gate line (export `role_title`); the generic
+`Local role snapshot` is used only when none was spoken.
+
+Simulator results recorded before the 2026-11-29 `LegClient` fix
+(`tools/m036_simulator_api.py`, `functools.wraps`) carry NULL dispositions on
+every boundary (the worker's signature probe could not see the parameter):
+never compare them with newer runs on any disposition-based measure.
+
+```powershell
+Set-Location app/api
+$env:PHONE_M036_SIMULATION = 'on'
+node node_modules/tsx/dist/cli.mjs scripts/m036-score-fresh.ts --fresh-inference `
+  --env-file C:\tmp\rca-spa\sim.env --source-dir C:\tmp\rca-spa\calls --max-requests 60 `
+  <simulator out>\evaluation\scoring-cases
+```
+
+As a simulator `--scorer-command` (the cases folder is appended last). Give the
+full path of `node.exe` when `node` is not on PATH (this laptop):
+`'["C:/tmp/node-v22.11.0-win-x64/node.exe", "<api>/node_modules/tsx/dist/cli.mjs", "<api>/scripts/m036-score-fresh.ts", "--fresh-inference", "--env-file", "C:/tmp/rca-spa/sim.env", "--source-dir", "C:/tmp/rca-spa/calls", "--max-requests", "60", "--concurrency", "2"]'`.
+
+Exit codes: 0 only when EVERY exported case scored with no refused request; 2
+when any case failed, is `partial` (a request was refused but the fail-soft
+integrity call let the scorecard return), is unavailable (no source scorecard
+snapshot), or the cap refused anything; 1 for a usage or set-up error. The
+simulator records `MEASURED` only on 0.
+
+Size limits: each case costs 4 requests (scorecard and integrity, flag off and
+on) and took about 3.7 minutes sequentially on deepseek-v4-pro high (measured
+2026-11-29). `--max-requests` is capped at 400, so one run scores at most 100
+cases; set it to `4 x cases` plus headroom for repairs. `--concurrency 2`
+roughly halves the wall time. The simulator's scorer stage times out after
+max(2 h, 10 min x cases) and then reports `FAILED / scorer_timeout`, never a
+crash. For a full arm above 100 cases, run the CLI standalone on copies of the
+scoring-cases folder split into batches of at most 100 files.
+`modelQualityVerified` stays false: scores are model output for human review,
+not proof of fairness.
+
 ## Local verification and remaining gates
 
 The 115 local exports all paired in recorded-output-contract mode: no unavailable

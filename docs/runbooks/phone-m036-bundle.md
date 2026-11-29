@@ -57,6 +57,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
+| api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
 | both | voice `PHONE_DATED_ROLE_FACTS` == API `PHONE_SCORE_STT_AWARE` (effective) | pair | - | `s09_s05_pair` |
 
 Child configuration values (owner-pinned; the tool refuses any other value):
@@ -69,6 +70,19 @@ today's voice time, see the S10 runbook),
 stay off on both sides (`PHONE_ROLE_FACTS_SCORER_PAIRED=False` in the voice
 worker; the API resolves no profile) until a later change wires one shared,
 owner-verified profile into both readers.
+
+`PHONE_SCORE_CARRIED_ANSWERS` (API, first phone scores only): with the voice
+S01 guard on, an answer split by the turn detector ("Hmm, between." then the
+range) leaves its own question `asked_unanswered` and rides the NEXT
+question's boundary as an extra candidate turn (that row's `turn_count` is
+above 2). With this child on, the coverage read counts the owning row as
+answered (`carriedAnswerOwners`, `app/api/src/lib/scorecards/evidence.ts`). It
+changes `evidence_answered` only, so it makes auto-reject (answered >= half)
+and the partial-call `decision` grade (answered >= 3/4) reachable where today
+the card is held. It never changes the scorer prompt, a disposition or a
+rescore. The SQL readers of dispositions (the 0090 funnel answered count, the
+0114 repair) are unchanged and still undercount such calls. Rig call 00ace925:
+6/10 today, 8/10 with the child on.
 
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).
@@ -112,8 +126,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `14d5-d82b-700e-d07b` | `6551-89e0-9d44-c4c3` |
-| baseline / rollback (`all-off`, and an unset profile) | `92db-ce04-c0f8-c3e3` | `4feb-b362-94fe-b826` |
+| complete bundle ON (`all-on`) | `14d5-d82b-700e-d07b` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `92db-ce04-c0f8-c3e3` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -239,7 +253,7 @@ the halt is ever lifted.
      Every machine must show `bundle_on`, `schema=14d5-d82b-700e-d07b`,
      `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
-     show `bundle_on`, `schema=6551-89e0-9d44-c4c3`.
+     show `bundle_on`, `schema=e796-9c22-f19e-b8df`.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its
      `phone_tts_profile` line `selected_v4` with `simran_en_conversation`; any
      `release_blocked_*` row is a release failure.
@@ -275,7 +289,7 @@ Emergency (any first-day halt trigger in section 6):
    ```
 
 4. Verify `bundle_off` with `schema=92db-ce04-c0f8-c3e3` (phone worker) and
-   `schema=4feb-b362-94fe-b826` (API); the next call's `phone_stt_profile` /
+   `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
 5. Resume admissions only when healthy. Later, to return to the manifests'
@@ -353,6 +367,10 @@ Evidence sources:
 - **SCORE** = S05 non-writing scorer replay (`app/api/scripts/m036-score-replay.ts`:
   `paired`, `changedVerdicts`, `changedAssessments`, `policyPromptPairsChanged`)
   plus manual review of every changed verdict - `docs/runbooks/phone-m036-s05.md`.
+  For simulated OFF/ON transcripts the fresh-inference adapter
+  (`app/api/scripts/m036-score-fresh.ts`, test switch `PHONE_M036_SIMULATION`)
+  scores each transcript with `PHONE_SCORE_STT_AWARE` effectively off and on
+  on the production scoring model.
 - **STT** / **TTS** = S03 three-arm streamed STT rehearsal and S10 v3/v4 TTS
   rehearsal - `phone-m036-s03.md`, `phone-m036-s10.md`.
 - **OWNER** = the fifteen-scenario production battery (section 4 step 5).

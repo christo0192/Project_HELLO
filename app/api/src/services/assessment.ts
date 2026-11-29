@@ -14,11 +14,13 @@ import { analyzeResumeIntegrity } from '../lib/scorecards/integrity.js';
 import {
   appendPhoneScoringPolicy,
   buildPhoneScoringContext,
+  phoneCarriedAnswerCreditEnabled,
   phoneSttScoringEnabled,
 } from '../lib/scorecards/phone-policy.js';
 import {
   ANSWERED_DISPOSITIONS,
   EVIDENCE_COLUMN_NAMES,
+  carriedAnswerOwners,
   canAutoReject,
   evidenceColumns,
   gradeEvidence,
@@ -624,7 +626,11 @@ async function runAssessmentImpl(
           partial: isPartial,
           candidateTurns,
           disconnectReason: isPartial ? (options?.disconnectReason ?? 'disconnected') : null,
-          measurement: await readEvidenceMeasurement(sessionId),
+          // M036 lane E: a FIRST phone score may credit an answer S01 carried
+          // onto the next boundary (master + PHONE_SCORE_CARRIED_ANSWERS).
+          measurement: await readEvidenceMeasurement(sessionId, {
+            carriedAnswers: phoneCarriedAnswerCreditEnabled({ channel: 'phone', isRescore }),
+          }),
         });
   if (isPhone) {
     Object.assign(basePayload, evidenceColumns(evidence));
@@ -1044,7 +1050,12 @@ function stripEvidenceOnStaleSchema(
  */
 async function readEvidenceMeasurement(
   sessionId: string,
+  options: { readonly carriedAnswers?: boolean } = {},
 ): Promise<EvidenceMeasurement | 'read_failed'> {
+  // M036 lane E: the carried-answer credit also needs each row's position,
+  // source id (to skip 0086 coverage rows) and turn count. Off: the read is
+  // the unchanged single-column select.
+  const carried = options.carriedAnswers === true;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const { data: plan, error: planError } = await supabase
@@ -1055,7 +1066,7 @@ async function readEvidenceMeasurement(
       if (planError) continue;
       const { data: rows, error: rowsError } = await supabase
         .from('phone_session_progress')
-        .select('disposition')
+        .select(carried ? 'disposition,question_index,source_event_id,turn_count' : 'disposition')
         .eq('session_id', sessionId);
       if (rowsError) continue;
       const list = Array.isArray(rows) ? (rows as Array<{ disposition?: unknown }>) : [];
@@ -1065,7 +1076,7 @@ async function readEvidenceMeasurement(
         progressRows: list.length,
         answeredRows: list.filter(
           (r) => typeof r.disposition === 'string' && ANSWERED_DISPOSITIONS.includes(r.disposition),
-        ).length,
+        ).length + (carried ? carriedAnswerOwners(list).length : 0),
         nullDispositionRows: list.filter((r) => r.disposition == null).length,
       };
     } catch {

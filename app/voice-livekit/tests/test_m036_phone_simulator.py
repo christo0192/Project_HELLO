@@ -1305,6 +1305,30 @@ class TestLegAttribution(unittest.TestCase):
         check = scenarios.old_leg_writes_refused({"api": ledger})
         self.assertEqual(check, ["old_leg_state_write_applied"])
 
+    def test_leg_client_exposes_the_real_signature_so_the_worker_sends_dispositions(self):
+        # agent.py sends `disposition` only when
+        # inspect.signature(events.commit_boundary) lists it. A bare
+        # (*args, **kwargs) wrapper hides it and every simulated boundary
+        # recorded NULL (review of lane E, finding 2).
+        import inspect
+        api = _api()
+        leg = api.for_leg(1)
+        params = inspect.signature(leg.commit_boundary).parameters
+        self.assertIn("disposition", params)
+        self.assertEqual(list(params)[:5], ["session_id", "question_key", "expected_index", "source_event_id",
+                                            "turns"])
+        self.assertTrue(asyncio.iscoroutinefunction(leg.commit_boundary))
+
+        async def go():
+            await leg.post_event("att", "disclosure.delivered", epoch=1)
+            await leg.start_assessment("att", "ses")
+            return await leg.commit_boundary(
+                "ses", "k1", 0, "e1", [{"speaker": "bot", "text": "Q?"}, {"speaker": "candidate", "text": "A."}],
+                [], disposition="asked_answered")
+        self.assertTrue(run(go()).ok)
+        self.assertEqual(api.boundaries[0]["disposition"], "asked_answered")
+        self.assertEqual(api.boundaries[0]["leg"], 1)
+
     def test_held_calls_wait_for_release(self):
         api = _api()
         leg1 = api.for_leg(1)
@@ -1490,6 +1514,174 @@ class TestNumberWordsAndProjection(unittest.TestCase):
         self.assertLessEqual(projection["per_session_cap"] * projection["units"] + projection["evaluation_requests"]
                              + projection["self_check_requests"], int(flags["--max-model-calls"]))
         self.assertGreaterEqual(projection["per_session_cap"], 50)
+
+
+class TestScoringCaseExport(unittest.TestCase):
+    """M036 lane E: the scoring hand-off must give the fresh scorer what
+    production scores: the per-item ledger with its REAL gate marks (production
+    reads ``is_gate = false`` only) and the boundary ledger (production's
+    ``phone_session_progress`` question_key / question_index / disposition)."""
+
+    @staticmethod
+    def _result(variant):
+        # Shape of the sim ON smoke (ebe5f4b9): the split half rides the next
+        # question's boundary as a carried turn (no anchor) while its per-item
+        # row sits in time order after an interrupted next-question line.
+        items = [
+            {"speaker": "bot", "text": "This call is recorded. Is it okay to continue?", "is_gate": True},
+            {"speaker": "candidate", "text": "Yes, go ahead.", "is_gate": True},
+            {"speaker": "bot", "text": "How many calls did you handle per day?", "is_gate": False},
+            {"speaker": "candidate", "text": "Talk time is 3.5 hours.", "is_gate": False},
+            {"speaker": "bot", "text": "[interrupted question] Have you worked day shifts be", "is_gate": False},
+            {"speaker": "candidate", "text": "And almost 150 to 200 connected calls.", "is_gate": False},
+            {"speaker": "bot", "text": "Have you worked day shifts before?", "is_gate": False},
+            {"speaker": "candidate", "text": "Yes, day shifts.", "is_gate": False},
+        ]
+        boundaries = [
+            {"question_key": "q3", "expected_index": 0, "disposition": "asked_answered",
+             "turns": [{"speaker": "bot", "text": "How many calls?", "turn_started_at_ms": 1},
+                       {"speaker": "candidate", "text": "Talk time is 3.5 hours.", "turn_started_at_ms": 2}]},
+            {"question_key": "q4", "expected_index": 1, "disposition": None,
+             "turns": [{"speaker": "bot", "text": "Have you worked day shifts before?", "turn_started_at_ms": 3},
+                       {"speaker": "candidate", "text": "And almost 150 to 200 connected calls.",
+                        "turn_started_at_ms": None},
+                       {"speaker": "candidate", "text": "Yes, day shifts.", "turn_started_at_ms": 4}]},
+        ]
+        return {"source_id": "00000000-0000-4000-8000-000000000001", "seed": 17, "variant": variant,
+                "scenario": None, "audit": {"ok": True}, "cap_exhausted": False,
+                "api": {"items": items, "boundaries": boundaries}}
+
+    def test_export_keeps_gate_marks_and_the_boundary_ledger(self):
+        from tools import m036_simulator_eval as ev
+
+        @dataclasses.dataclass
+        class Q:
+            key: str
+            text: str
+            mandatory: bool
+
+        @dataclasses.dataclass
+        class Call:
+            source_id: str
+            questions: list
+            scoring_context: dict
+
+        call = Call("00000000-0000-4000-8000-000000000001",
+                    [Q("q3", "How many calls?", False), Q("q4", "Day shifts?", True)],
+                    {"source_id": "00000000-0000-4000-8000-000000000001", "call_timestamp_ist": "2026-10-28 09:03",
+                     "question_plan": [], "candidate_profile": {"skills": ["NEVER_EXPORTED"]}})
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "evaluation" / "scoring-cases"
+            count = ev.export_scoring_cases([self._result("off"), self._result("on")], {call.source_id: call},
+                                            directory)
+            on = json.loads((directory / f"{call.source_id}-on-17.json").read_text(encoding="utf-8"))
+        self.assertEqual(count, 2)
+        self.assertEqual([t["gate"] for t in on["turns"]], [True, True, False, False, False, False, False, False])
+        self.assertEqual([t["text"] for t in on["turns"]][5], "And almost 150 to 200 connected calls.")
+        # Production's phone_session_progress row: turn_count is len(p_turns)
+        # (0086), so the carried continuation shows as q4's third turn.
+        self.assertEqual(on["progress"], [
+            {"question_key": "q3", "question_index": 0, "source_event_id": None, "turn_count": 2,
+             "disposition": "asked_answered"},
+            {"question_key": "q4", "question_index": 1, "source_event_id": None, "turn_count": 3,
+             "disposition": None}])
+        self.assertNotIn("candidate_profile", on["scoring_context"])
+        self.assertNotIn("NEVER_EXPORTED", json.dumps(on))
+        self.assertIsNone(on["role_title"], "no role line spoken: no title is invented")
+
+    def test_boundary_ledger_adds_production_coverage_rows(self):
+        # 0086 commit_phone_question_boundary_with_coverage: one extra
+        # volunteered_with_evidence row per covered key at cursor + i, with the
+        # source id suffixed ':coverage:' || md5(key) and the same turn count.
+        import hashlib
+        from tools import m036_simulator_eval as ev
+        result = {"api": {"boundaries": [
+            {"question_key": "q1", "expected_index": 0, "source_event_id": "q:q1", "disposition": "asked_answered",
+             "covered_question_keys": ["q2", "q3"],
+             "turns": [{"speaker": "bot", "text": "Q1?"}, {"speaker": "candidate", "text": "A."}]},
+            {"question_key": "q4", "expected_index": 3, "source_event_id": "q:q4", "disposition": "asked_unanswered",
+             "covered_question_keys": [],
+             "turns": [{"speaker": "bot", "text": "Q4?"}, {"speaker": "candidate", "text": "Hmm."}]},
+        ]}}
+        md5 = lambda key: hashlib.md5(key.encode()).hexdigest()  # noqa: E731
+        self.assertEqual(ev.boundary_ledger(result), [
+            {"question_key": "q1", "question_index": 0, "source_event_id": "q:q1", "turn_count": 2,
+             "disposition": "asked_answered"},
+            {"question_key": "q2", "question_index": 1, "source_event_id": f"q:q1:coverage:{md5('q2')}",
+             "turn_count": 2, "disposition": "volunteered_with_evidence"},
+            {"question_key": "q3", "question_index": 2, "source_event_id": f"q:q1:coverage:{md5('q3')}",
+             "turn_count": 2, "disposition": "volunteered_with_evidence"},
+            {"question_key": "q4", "question_index": 3, "source_event_id": "q:q4", "turn_count": 2,
+             "disposition": "asked_unanswered"}])
+
+    def test_export_carries_the_spoken_role_title(self):
+        from tools import m036_simulator_eval as ev
+
+        @dataclasses.dataclass
+        class Call:
+            source_id: str
+            questions: list
+            scoring_context: dict
+            role_title: str | None
+
+        call = Call("00000000-0000-4000-8000-000000000001", [], {}, "Sales Program Advisor")
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "evaluation" / "scoring-cases"
+            ev.export_scoring_cases([self._result("off"), self._result("on")], {call.source_id: call}, directory)
+            on = json.loads((directory / f"{call.source_id}-on-17.json").read_text(encoding="utf-8"))
+        self.assertEqual(on["role_title"], "Sales Program Advisor")
+
+
+class TestScorerCommandStage(unittest.TestCase):
+    """Review of lane E, finding 4: a slow or missing scorer must be reported
+    FAILED with a fixed reason, never crash the evaluation (no report)."""
+
+    def _evaluate(self, run_side_effect):
+        from tools import m036_simulator_eval as ev
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / "evaluation").mkdir()
+            with patch.object(ev.subprocess, "run", side_effect=run_side_effect) as runner:
+                scoring = ev.run_scorer_command(["node", "score.ts"], out, cases=40)
+            return {"scoring": scoring}, runner
+
+    def test_timeout_is_failed_not_a_crash_and_scales_with_the_case_count(self):
+        def boom(*args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs.get("timeout"))
+        report, runner = self._evaluate(boom)
+        self.assertEqual(report["scoring"]["status"], "FAILED")
+        self.assertEqual(report["scoring"]["reason"], "scorer_timeout")
+        self.assertGreaterEqual(runner.call_args.kwargs["timeout"], 40 * 600)
+
+    def test_missing_executable_is_failed(self):
+        def missing(*args, **kwargs):
+            raise FileNotFoundError("node")
+        report, _ = self._evaluate(missing)
+        self.assertEqual(report["scoring"]["status"], "FAILED")
+        self.assertEqual(report["scoring"]["reason"], "scorer_not_started")
+
+    def test_nonzero_exit_is_failed_and_zero_is_measured(self):
+        done = subprocess.CompletedProcess(args=[], returncode=2, stdout="{}", stderr="")
+        report, _ = self._evaluate(lambda *a, **k: done)
+        self.assertEqual((report["scoring"]["status"], report["scoring"]["returncode"]), ("FAILED", 2))
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr="")
+        report, _ = self._evaluate(lambda *a, **k: done)
+        self.assertEqual(report["scoring"]["status"], "MEASURED")
+
+    def test_the_scorer_gets_the_test_switch_the_isolated_evaluation_env_turns_off(self):
+        # The evaluation child runs on profile_environment("off"), which pins
+        # PHONE_M036_SIMULATION=off; the fresh scorer refuses to run without
+        # it ON, so every --scorer-command run was FAILED (found end to end).
+        # Only the switch is added; nothing else of the child env changes.
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr="")
+        with patch.dict(os.environ, {"PHONE_M036_SIMULATION": "off", "PHONE_M036_BUNDLE": "off"}):
+            _, runner = self._evaluate(lambda *a, **k: done)
+            env = runner.call_args.kwargs["env"]
+            self.assertEqual(env["PHONE_M036_SIMULATION"], "on")
+            self.assertEqual(env["PHONE_M036_BUNDLE"], "off")
+            self.assertEqual({k: v for k, v in env.items() if k != "PHONE_M036_SIMULATION"},
+                             {k: v for k, v in os.environ.items() if k != "PHONE_M036_SIMULATION"})
+            self.assertEqual(os.environ["PHONE_M036_SIMULATION"], "off", "the parent env is not mutated")
 
 
 if __name__ == "__main__":

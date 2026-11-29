@@ -348,6 +348,8 @@ describe('the env contract holds in BOTH directions', () => {
     'PHONE_SCORE_STT_AWARE',
     // M036 S11: the API mirror of the voice date policy, paired with the scorer.
     'PHONE_DATED_ROLE_FACTS',
+    // M036 lane E: the API half of S01 (carried continuations in the evidence count).
+    'PHONE_SCORE_CARRIED_ANSWERS',
     'PHONE_SCREENING_ENABLED',
     'PHONE_RUNTIME_ENABLED',
     'PHONE_DIAL_MODE',
