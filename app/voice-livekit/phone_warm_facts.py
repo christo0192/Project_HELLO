@@ -460,8 +460,9 @@ def phone_dated_hint(hint: Any, *, rewritten: bool) -> Any:
 #: block so it refines, never contradicts, the warmth rules above it.
 PHONE_WARM_FACTUAL_TEXT = (
     "\n\nWarm and factual (mandatory):\n"
-    "- Keep warmth specific: a short thanks or reaction tied to what they "
-    "actually said. Never give a verdict on an answer: do not call their "
+    "- Keep warmth specific: react to one concrete thing they actually said "
+    "(a role, a number, a place or a product they named) instead of a stock "
+    "thanks. Never give a verdict on an answer: do not call their "
     "current or expected pay, notice period, joining date, location or commute "
     "fine, good, reasonable, workable or a match.\n"
     "- Do not open replies with \"Noted\" or the same stock acknowledgement "
