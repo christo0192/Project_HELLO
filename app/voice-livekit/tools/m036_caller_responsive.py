@@ -473,6 +473,11 @@ class ResponsiveCandidateScript:
                 return self._recorded([head], "barge_recorded")
             self.counters["barge_deferred"] += 1
             return {"defer": True}
+        if turn.pace == "split_continuation" and head is not None and self._passed_leftover(head, turn):
+            # A passed key's fact kept back when its late group was split at
+            # a short fact: it waits for the bot's next turn (said straight
+            # on, it would put the short fact mid-turn again).
+            return self._silence("silence_no_evidence", "leftover_waits_for_bot")
         if turn.pace == "split_continuation" and head is not None and head.follows_candidate and self.lines \
                 and self.lines[-1].get("line_state") == "recorded" and not (head.gate and turn.phase == "screening"):
             return self._recorded([head], "split_continuation")
@@ -606,7 +611,25 @@ class ResponsiveCandidateScript:
         if late:
             self.counters["late_additions"] += 1
             self.late_done.add(late[0].question_key)
-        return self.peek(), late
+        return self._reply_head(turn), late
+
+    def _passed_leftover(self, fact, turn) -> bool:
+        if fact.gate or fact.question_key is None or not turn.server_key and turn.phase != "screening":
+            return False
+        current = self.rank.get(turn.server_key, len(self.keys)) if turn.server_key else len(self.keys)
+        return self.rank.get(fact.question_key, -1) < current and fact.question_key in self.late_done
+
+    def _reply_head(self, turn):
+        """The first unsaid fact that is not a passed key's leftover kept for
+        the next turn (a late group split at a short fact)."""
+        current = self.rank.get(turn.server_key, len(self.keys)) if turn.server_key else len(self.keys)
+        for fact in self.facts[self.index:]:
+            if fact.turn_id in self.done:
+                continue
+            if not fact.gate and fact.question_key is not None and self.rank.get(fact.question_key, -1) < current:
+                continue
+            return fact
+        return None
 
     def _said_already(self, fact, server: val.ServerView) -> bool:
         """The line's own words, or every fact it carries, are already in

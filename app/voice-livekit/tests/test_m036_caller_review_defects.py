@@ -354,6 +354,13 @@ class TestInPlaceFidelity(unittest.TestCase):
         bot.commit([])
         first = " ".join(x.get("text") for x in ask(script, bot, PLAN[2][1]))
         self.assertTrue(_contains(first, "Thirty days."), first)
+        # The reply to the current question is still its recorded answer.
+        self.assertIn("Four lakhs per annum.", first)
+        self.assertNotIn("not sure", first.lower())
+        # The simulator asks for a split continuation next: the leftover of
+        # the passed key waits for the bot instead of re-merging the turn.
+        more = run(script.respond(bot.cont(), bot.server()))
+        self.assertFalse((more.get("text") or "").strip(), more)
         second = " ".join(x.get("text") or "" for x in ask(script, bot, "Thanks. Anything else on that?"))
         self.assertIn("join a little earlier", first + " " + second)
 
