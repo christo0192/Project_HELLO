@@ -17,8 +17,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = 'fc4c-09c1-d3fd-0bd8';
-const VOICE_ALL_OFF = 'd21f-4aa2-0275-e815';
+const VOICE_ALL_ON = '6aaf-d40f-1ad2-e124';
+const VOICE_ALL_OFF = '4e15-ab69-b4e3-016e';
 const API_ALL_ON = 'e796-9c22-f19e-b8df';
 const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
 

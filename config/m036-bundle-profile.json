@@ -39,7 +39,8 @@
         "PHONE_ROLE_JOINING_DATE": "UNKNOWN",
         "PHONE_ROLE_PAY_CEILING": "UNKNOWN",
         "PHONE_SPEECH_YIELD_SEC": "1.2",
-        "PHONE_SPEECH_YIELD_MAX_FALSE": "2"
+        "PHONE_SPEECH_YIELD_MAX_FALSE": "2",
+        "PHONE_RECONNECT_PROBES": "fresh"
       }
     },
     "api": {

@@ -8086,7 +8086,7 @@ async def _run_native_phone_screening(
     # M036 S13: bounded general missing-slot follow-ups (dark; requires S06).
     # Read once per call. `general_followup` holds the uncommitted words of
     # the key whose ONE missing part was asked; a coordinator that starts on
-    # restored progress cannot know the spent allowance and asks none.
+    # restored progress follows PHONE_RECONNECT_PROBES (lane L, below).
     general_followups = phone.phone_general_followups_enabled()
     general_followup: dict[str, Any] = {
         "key": None, "exchange_id": None, "fragments": [], "slot": None,
@@ -8098,6 +8098,23 @@ async def _run_native_phone_screening(
         "staged": None, "accepted": None,
     }
     general_followup_restored = bool(cursor or completed)
+    # M036 lane L (PHONE_RECONNECT_PROBES): read once per coordinator, only
+    # while S07 or S13 is effective. On a leg entered on restored progress or
+    # on `consent.resumed`, "fresh" (default) gives S07 / S13 a fresh per-leg
+    # allowance inside the unchanged per-leg caps; "none" keeps the earlier
+    # fail-closed rule. Only the ENTRY key (owed at the restored cursor) can
+    # have been probed on an earlier leg: every earlier key is completed (the
+    # cursor moves only on a server-confirmed commit) and no later key was
+    # ever current, so a probe on the entry key is logged (content-free).
+    reconnect_probe_policy: tuple[str, bool] | None = (
+        phone.phone_reconnect_probe_policy()
+        if essential_answer_repair or general_followups else None
+    )
+    reconnect_entry_key = (
+        getattr(state.question_at(cursor), "key", None)
+        if reconnect_probe_policy is not None else None
+    )
+    reconnect_probe_warned = [False]
 
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
@@ -10713,16 +10730,41 @@ async def _run_native_phone_screening(
         if turn_ctx is not None:
             add_turn_instruction(turn_ctx, PHONE_ESSENTIAL_REPAIR_INSTRUCTION + line)
 
-    def _probe_budget_unknown() -> bool:
-        """M036 S07/S13 x S16: the shared probe ledger and the probe clock are
-        in memory for ONE leg. A coordinator entered on restored progress
+    def _probe_restored_leg() -> bool:
+        """M036 S07/S13 x S16: this coordinator entered on restored progress
         (cursor / completed keys) or on a leg whose gate applied
-        `consent.resumed` (S16's flag-independent `resumed_leg` fact) cannot
-        know what an earlier leg spent or how long it was connected, so it
-        admits no NEW bot-initiated probe (spent attempts never reset on a
-        reconnect). Read only when S07 or S13 is effective.
-        """
+        `consent.resumed` (S16's flag-independent `resumed_leg` fact)."""
         return general_followup_restored or bool(reconnect_seam.get("resumed_leg"))
+
+    def _probe_refused_on_restored_leg() -> bool:
+        """M036 S07/S13 x S16 (lane L): the shared probe ledger and the probe
+        clock are in memory for ONE leg. On a restored / resumed leg the
+        default (`PHONE_RECONNECT_PROBES` fresh, owner choice) admits probes
+        with this leg's fresh allowance under the unchanged per-leg caps and
+        time window; the rollback value `none` admits no NEW bot-initiated
+        probe there (today's fail-closed rule). Never refuses on a leg that
+        never dropped. Read only when S07 or S13 is effective.
+        """
+        if not _probe_restored_leg():
+            return False
+        policy, recognized = reconnect_probe_policy or (phone.PHONE_RECONNECT_PROBES_NONE, True)
+        if not recognized and not reconnect_probe_warned[0]:
+            reconnect_probe_warned[0] = True
+            _log.warn(
+                "unknown_event", error_type="phone_reconnect_probes",
+                error_category="reconnect_probes_unrecognized",
+            )
+        return policy == phone.PHONE_RECONNECT_PROBES_NONE
+
+    def _note_reconnect_entry_probe(error_type: str, prefix: str, key: str) -> None:
+        """M036 lane L: an admitted probe on the restored leg's ENTRY key, the
+        one key an earlier leg may already have probed (content-free count
+        of the owner's accepted "heard twice" worst case)."""
+        if _probe_restored_leg() and reconnect_entry_key is not None and key == reconnect_entry_key:
+            _log.info(
+                "unknown_event", error_type=error_type,
+                error_category=prefix + "_reconnect_entry_key",
+            )
 
     def _probe_time_gate(key: str) -> str:
         """M036 S07: shared time admission for a NEW bot-initiated probe.
@@ -10870,9 +10912,9 @@ async def _run_native_phone_screening(
             delivered = bool(hold_ctx.get("delivered"))
         if not delivered:
             return False  # an unheard / drifted ask belongs to its own gates
-        if _probe_budget_unknown():
-            # Restored progress / resumed leg: the allowance an earlier leg
-            # spent is unknown, so no NEW probe; baseline path.
+        if _probe_refused_on_restored_leg():
+            # Restored progress / resumed leg under the rollback value: the
+            # allowance an earlier leg spent is unknown, so no NEW probe.
             _log.info(
                 "unknown_event", error_type="phone_essential_repair",
                 error_category="essential_budget_unknown",
@@ -10952,6 +10994,7 @@ async def _run_native_phone_screening(
             "unknown_event", error_type="phone_essential_repair",
             error_category="essential_hold", turn_index=decision.reask_index,
         )
+        _note_reconnect_entry_probe("phone_essential_repair", "essential", question.key)
         return True
 
     def _s07_record_thinking_hold(question: Any, text: str, *, delivered: bool) -> None:
@@ -11013,7 +11056,7 @@ async def _run_native_phone_screening(
             return False
         if not context.get("delivered"):
             return False
-        if _probe_budget_unknown():
+        if _probe_refused_on_restored_leg():
             _log.info(
                 "unknown_event", error_type="phone_essential_repair",
                 error_category="essential_budget_unknown",
@@ -11093,6 +11136,7 @@ async def _run_native_phone_screening(
             "unknown_event", error_type="phone_essential_repair",
             error_category="essential_hold", turn_index=decision.reask_index,
         )
+        _note_reconnect_entry_probe("phone_essential_repair", "essential", question.key)
         return True
 
     def _consume_essential_decision(boundary: dict[str, Any]) -> bool:
@@ -11623,7 +11667,7 @@ async def _run_native_phone_screening(
             reason = "general_owner_unsettled"
         elif not delivered or not phone_question_slots.delivery_contract_met(resolved, prompt):
             reason = "general_not_delivered"
-        elif _probe_budget_unknown():
+        elif _probe_refused_on_restored_leg():
             reason = "general_budget_unknown"
         else:
             time_gate = _probe_time_gate(question.key)
@@ -11677,6 +11721,7 @@ async def _run_native_phone_screening(
         general_followup_snapshot[question.key] = (ask[0], ask[1])
         _author_general_followup(turn_ctx, question)
         _general_followup_log("general_hold", turn_index=decision.reask_index)
+        _note_reconnect_entry_probe("phone_general_followup", "general", question.key)
         return True
 
     def _general_followup_interrupted_reask(
@@ -17543,7 +17588,7 @@ async def _run_native_phone_screening(
     # until that question begins. Anything else keeps the baseline path.
     def _m036_reconnect_arm(gate_result: Any, opening: str | None) -> str | None:
         # Inert, flag-independent fact for sibling slices (S07/S13 follow-up
-        # allowances must fail closed on ANY resumed leg, switch on or off).
+        # allowances read it on ANY resumed leg, switch on or off; lane L).
         reconnect_seam["resumed_leg"] = phone.phone_leg_consent_resumed(gate_result)
         setattr(agent, "_m036_reconnect_seam", reconnect_seam)
         if not (

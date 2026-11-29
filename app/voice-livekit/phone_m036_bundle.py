@@ -102,6 +102,8 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("PHONE_ROLE_PAY_CEILING", "UNKNOWN"),
     ("PHONE_SPEECH_YIELD_SEC", "1.2"),
     ("PHONE_SPEECH_YIELD_MAX_FALSE", "2"),
+    # M036 lane L: S07 / S13 probes on a resumed leg ("none" = rollback).
+    ("PHONE_RECONNECT_PROBES", "fresh"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

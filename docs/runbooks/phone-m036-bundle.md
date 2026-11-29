@@ -82,7 +82,7 @@ Child configuration values (owner-pinned; the tool refuses any other value):
 read the Legal opener in 12.6-12.9 s against 9.0 s today; 1.2 lands within 4% of
 today's voice time, see the S10 runbook),
 `PHONE_ROLE_FACTS_PROFILE=UNKNOWN`, `PHONE_ROLE_JOINING_DATE=UNKNOWN`,
-`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely), `PHONE_SPEECH_YIELD_SEC=1.2` (voiced seconds of candidate speech that stop an interruptible generated screening line) and `PHONE_SPEECH_YIELD_MAX_FALSE=2` (false yields before the call's yield turns itself off). Known role facts
+`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely), `PHONE_SPEECH_YIELD_SEC=1.2` (voiced seconds of candidate speech that stop an interruptible generated screening line) and `PHONE_SPEECH_YIELD_MAX_FALSE=2` (false yields before the call's yield turns itself off) and `PHONE_RECONNECT_PROBES=fresh` (S07 re-asks and S13 follow-ups get a fresh per-leg allowance on a leg resumed after a dropped line; `none` is the rollback to no new probe on such a leg; read only when S07 or S13 is effective, see the S07 runbook). Known role facts
 stay off on both sides (`PHONE_ROLE_FACTS_SCORER_PAIRED=False` in the voice
 worker; the API resolves no profile) until a later change wires one shared,
 owner-verified profile into both readers.
@@ -176,8 +176,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `fc4c-09c1-d3fd-0bd8` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `d21f-4aa2-0275-e815` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `6aaf-d40f-1ad2-e124` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `4e15-ab69-b4e3-016e` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -300,7 +300,7 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=fc4c-09c1-d3fd-0bd8`,
+     Every machine must show `bundle_on`, `schema=6aaf-d40f-1ad2-e124`,
      `option_count=22` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
@@ -340,7 +340,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=d21f-4aa2-0275-e815` (phone worker) and
+4. Verify `bundle_off` with `schema=4e15-ab69-b4e3-016e` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
