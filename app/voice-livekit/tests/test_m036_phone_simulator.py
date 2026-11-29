@@ -812,6 +812,15 @@ class TestProfiles(unittest.TestCase):
 
 
 class TestCliBoundaries(unittest.TestCase):
+    def test_scenario_name_subset_is_explicit_and_validated(self):
+        names = scenarios.SCENARIO_NAMES
+        self.assertEqual(sim.selected_scenarios(None, names), names)
+        self.assertEqual(sim.selected_scenarios("stalled_tts_output, real_correction", names),
+                         ("real_correction", "stalled_tts_output"))
+        for raw in ("", "real_correction,", "nope", "real_correction,real_correction"):
+            with self.subTest(raw=raw), self.assertRaises(sim.CorpusError):
+                sim.selected_scenarios(raw, names)
+
     def test_mode_argument_rules(self):
         with patch.dict(os.environ, {FLAGS[0]: "on", FLAGS[1]: "on"}):
             self.assertEqual(sim.main(["--mode", "provider", "--source-dir", "x", "--out", "y"]), 2)

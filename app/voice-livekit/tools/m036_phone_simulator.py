@@ -1165,6 +1165,8 @@ def main(argv=None) -> int:
                              "developer instructions); the comparison must detect it")
     parser.add_argument("--scenarios", action="store_true", help="also run the adversarial scenario bank")
     parser.add_argument("--only-scenarios", action="store_true", help="run the scenario bank only")
+    parser.add_argument("--scenario-names",
+                        help="explicit scenario subset (comma-separated bank names); the report is marked subset")
     parser.add_argument("--limit-calls", type=int, help="explicit subset (smoke); the report is marked subset")
     parser.add_argument("--call-ids", help="explicit subset by source id (comma-separated); the report is marked subset")
     parser.add_argument("--concurrency", type=int, default=1)
@@ -1201,6 +1203,21 @@ def main(argv=None) -> int:
         return 2
 
 
+def selected_scenarios(raw: str | None, names: tuple[str, ...]) -> tuple[str, ...]:
+    """The scenario bank, or an explicit subset of it in bank order (lane D).
+
+    Unknown, empty or duplicate names are refused, never silently dropped."""
+    if raw is None:
+        return tuple(names)
+    wanted = [part.strip() for part in raw.split(",")]
+    if not wanted or any(not w for w in wanted) or len(set(wanted)) != len(wanted):
+        raise CorpusError("--scenario-names needs distinct, non-empty names")
+    unknown = [w for w in wanted if w not in names]
+    if unknown:
+        raise CorpusError(f"unknown scenario name(s): {len(unknown)}")
+    return tuple(name for name in names if name in set(wanted))
+
+
 def _parent_main(args) -> int:
     if not simulation_enabled():
         raise CorpusError("harness requires PHONE_M036_BUNDLE=on and PHONE_M036_SIMULATION=on")
@@ -1215,7 +1232,7 @@ def _parent_main(args) -> int:
                                  if args.profiles else default_profiles(surgical=args.surgical_off))
     variants = args.variants.split(",")
     seeds = [int(s) for s in args.seeds.split(",")]
-    subset = args.limit_calls is not None or args.call_ids is not None
+    subset = args.limit_calls is not None or args.call_ids is not None or args.scenario_names is not None
     if args.limit_calls is not None and args.call_ids is not None:
         raise CorpusError("--limit-calls and --call-ids are mutually exclusive")
     if any(v not in profiles for v in variants) or "off" not in variants:
@@ -1260,10 +1277,13 @@ def _parent_main(args) -> int:
             for call in ordered:
                 for arm in variants:
                     units.append({"kind": "call", "source_id": call.source_id, "arm": arm, "seed": seed})
+    if args.scenario_names is not None and not (args.scenarios or args.only_scenarios):
+        raise CorpusError("--scenario-names needs --scenarios or --only-scenarios")
     if args.scenarios or args.only_scenarios:
         from tools.m036_simulator_scenarios import SCENARIO_NAMES
+        chosen = selected_scenarios(args.scenario_names, SCENARIO_NAMES)
         for seed in seeds:
-            for name in SCENARIO_NAMES:
+            for name in chosen:
                 for arm in variants:
                     units.append({"kind": "scenario", "scenario": name, "arm": arm, "seed": seed})
     for unit in units:
