@@ -839,11 +839,21 @@ PART_LABEL: dict[str, str] = {
 #: measured best; a "six words or fewer" variant was measured and dropped
 #: (q3 / q5: more "you've covered the ..." meta talk, no fewer verdicts).
 PART_ACK_NOTE: dict[str, str] = {
-    "q3.talk_time": "Do not describe how many calls that was (nothing like busy, a lot, high volume or a good number).",
+    "q3.talk_time": (
+        "Do not mention their calls, the phone, their day or their workload at all this "
+        "time: instead of naming what they talked about, open with only a very short, "
+        "warm lead-in of two to four plain words, picked fresh each time (such as "
+        "okay, right, sure, alright, got it, or a thank-you), then ask your question. "
+        "Never say anything about how many calls that was (nothing like busy, a lot, "
+        "high volume, through the day, a big part of the day or a good number)."
+    ),
     "q5.durations": (
-        "Do not rate or explain their reasons for moving: name the reason in a few plain "
-        "words and stop there, never saying it makes sense, is common, usual, fair, valid, "
-        "understandable or a good reason."
+        "Do not name, describe or react to their reason for moving this time: instead of "
+        "naming what they talked about, open with only a very short, warm lead-in of two "
+        "to four plain words, picked fresh each time (such as okay, right, sure, "
+        "alright, got it, or a thank-you), then ask your question. Never "
+        "say the reason makes sense, is clear, common, usual, fair, valid, understandable "
+        "or a good reason."
     ),
     "q4.prior_day_shift": "Do not comment on the office, the area or the commute (nothing like great, good, handy or convenient).",
     "q9.area": "Do not comment on the city or the area (nothing like lovely, great, nice or a good spot).",
