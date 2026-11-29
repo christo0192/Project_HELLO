@@ -81,6 +81,8 @@ kill_timeout = 300
   PHONE_REPEAT_PRESENCE_REPAIR = "off"
   PHONE_ESSENTIAL_ANSWER_REPAIR = "off"
   PHONE_GENERAL_FOLLOWUPS = "off"
+  # S13 follow-up wording (rollback: "fixed").
+  PHONE_FOLLOWUP_WORDING = "model"
   # S09 (rollback: "off"; the facts stay UNKNOWN until owner-verified).
   PHONE_WARM_FACTUAL_REPLIES = "off"
   PHONE_DATED_ROLE_FACTS = "off"

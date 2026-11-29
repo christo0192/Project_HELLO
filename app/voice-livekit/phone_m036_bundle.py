@@ -94,6 +94,9 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("PHONE_ROLE_PAY_CEILING", "UNKNOWN"),
     ("PHONE_SPEECH_YIELD_SEC", "1.2"),
     ("PHONE_SPEECH_YIELD_MAX_FALSE", "2"),
+    # S13 follow-up wording; the release tool also accepts its rollback
+    # value "fixed" (config/m036-bundle-profile.json `configRollback`).
+    ("PHONE_FOLLOWUP_WORDING", "model"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

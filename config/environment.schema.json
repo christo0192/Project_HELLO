@@ -251,6 +251,7 @@
         "PHONE_REPEAT_PRESENCE_REPAIR": { "requiredInProduction": false, "secret": false },
         "PHONE_ESSENTIAL_ANSWER_REPAIR": { "requiredInProduction": false, "secret": false },
         "PHONE_GENERAL_FOLLOWUPS": { "requiredInProduction": false, "secret": false },
+        "PHONE_FOLLOWUP_WORDING": { "requiredInProduction": false, "secret": false },
         "PHONE_WARM_FACTUAL_REPLIES": { "requiredInProduction": false, "secret": false },
         "PHONE_DATED_ROLE_FACTS": { "requiredInProduction": false, "secret": false },
         "PHONE_ROLE_FACTS_PROFILE": { "requiredInProduction": false, "secret": false },

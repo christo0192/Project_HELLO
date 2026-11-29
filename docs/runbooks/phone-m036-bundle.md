@@ -128,8 +128,9 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `6489-ec13-059d-3028` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `f7a8-a5d1-b9de-a579` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `7ca5-f5e2-1578-8f40` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `4fd9-0aa2-99b7-0795` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `979a-512e-38da-60df` | `e796-9c22-f19e-b8df` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -252,7 +253,7 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=6489-ec13-059d-3028`,
+     Every machine must show `bundle_on`, `schema=7ca5-f5e2-1578-8f40`,
      `option_count=18` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
@@ -292,7 +293,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=f7a8-a5d1-b9de-a579` (phone worker) and
+4. Verify `bundle_off` with `schema=4fd9-0aa2-99b7-0795` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
@@ -315,6 +316,22 @@ node scripts/m036-release-profile.mjs fingerprint --app voice --profile "$p\voic
 
 The start-up line must then be `bundle_on` with the printed fingerprint; an
 `unsupported_profile` means the state is not supported: roll the master back.
+
+S13 follow-up wording rollback (the bundle stays ON; S13's follow-ups go back
+to the previous fixed sentences, byte for byte). `PHONE_FOLLOWUP_WORDING` is
+S13's one configuration value: `model` (default, the model words the one
+missing-part follow-up) or `fixed`. It is the only supported changed value;
+`all-on` plus `fixed` by hand, or any surgical state plus `fixed`, is refused
+as `untested_state`. Same halt / drain / gate first:
+
+```powershell
+node scripts/m036-release-profile.mjs generate --app voice --target rollback:PHONE_FOLLOWUP_WORDING --out "$poice.env"
+node scripts/m036-release-profile.mjs generate --app api   --target rollback:PHONE_FOLLOWUP_WORDING --out "$ppi.env"
+node scripts/m036-release-profile.mjs validate --voice "$poice.env" --api "$ppi.env"
+node scripts/m036-release-profile.mjs commands --target rollback:PHONE_FOLLOWUP_WORDING
+```
+
+Expect `bundle_on` with `schema=979a-512e-38da-60df` on the phone worker.
 
 ## 6. First-day watch
 

@@ -17722,6 +17722,34 @@ def phone_general_followups_enabled() -> bool:
     return master_on and child_on and prerequisite_on
 
 
+#: M036 S13 child configuration value `PHONE_FOLLOWUP_WORDING` (read only when
+#: S13 is effective). "model" (default): the code tells the model which part
+#: is missing and the model words the follow-up. "fixed": the rollback, the
+#: previous fixed follow-up lines byte for byte.
+PHONE_FOLLOWUP_WORDING_MODEL = "model"
+PHONE_FOLLOWUP_WORDING_FIXED = "fixed"
+
+
+def _phone_followup_wording_raw() -> str | None:
+    raw = os.getenv("PHONE_FOLLOWUP_WORDING")
+    return None if raw is None else raw.strip()
+
+
+def phone_followup_wording() -> str:
+    """Exact match (the bundle fingerprint hashes the stripped value): only
+    ``fixed`` selects the rollback; unset, ``model`` or anything else runs
+    ``model``."""
+    raw = _phone_followup_wording_raw()
+    return PHONE_FOLLOWUP_WORDING_FIXED if raw == PHONE_FOLLOWUP_WORDING_FIXED \
+        else PHONE_FOLLOWUP_WORDING_MODEL
+
+
+def phone_followup_wording_invalid() -> bool:
+    """True when the value is set but is neither ``model`` nor ``fixed``."""
+    raw = _phone_followup_wording_raw()
+    return raw is not None and raw not in (PHONE_FOLLOWUP_WORDING_MODEL, PHONE_FOLLOWUP_WORDING_FIXED)
+
+
 # ── The patience gate (X10, live call 23, 2026-08-29) ─────────────────
 #
 # PHONE_TURN_DETECTION=stt delivers a final transcript on EVERY pause. On call
