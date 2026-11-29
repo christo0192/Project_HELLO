@@ -38,6 +38,7 @@ import { mintR1MeetGridToken, r1MeetThrottleDigest, verifyR1MeetGridToken } from
 import { R1_MEET_GRID_PATTERN, R1_MEET_READ_IP_LIMIT } from '../lib/r1/meet/public/tokens.js';
 import { R1_PUBLIC_SLOTS_CACHE_MS } from '../lib/r1/meet/public/slots-service.js';
 import { R1_PUBLIC_TEMPLATE_CACHE_MS } from '../lib/r1/meet/public/consent-template.js';
+import { R1_LEGACY_MEET_CONSENT_RELEASE } from '../lib/r1/consent-releases.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { fixtureId } from './support/r1-meet-harness.js';
 
@@ -291,6 +292,27 @@ describe('GET consent-template and GET slots', () => {
       body_md: h.w.template.body_md, required_consents: h.w.template.required_consents });
     expect(response.body.consent_items.map((item: { type: string }) => item.type)).toEqual(h.w.template.required_consents);
     expect(inspect(response.body)).not.toContain(h.w.template.id);
+  });
+
+  it('M035 S10: the recording label follows the notice release (the Meet wording only under a Meet release)', async () => {
+    const keys = ['ai_interview', 'video_audio_recording', 'ai_evaluation', 'data_processing'];
+    const plain = world();
+    for (const row of plain.w.db.tables.interview_round_consent_templates) row.required_consents = keys;
+    const label = (body: any): string =>
+      body.consent_items.find((item: { type: string }) => item.type === 'video_audio_recording').label;
+    const before = await request(mount(plain.deps)).get('/api/r1/book/consent-template');
+    expect(label(before.body)).toMatch(/camera video and voice/);
+    const meet = world();
+    for (const row of meet.w.db.tables.interview_round_consent_templates) {
+      row.version = R1_LEGACY_MEET_CONSENT_RELEASE;
+      row.required_consents = keys;
+    }
+    const after = await request(mount(meet.deps)).get('/api/r1/book/consent-template');
+    expect(after.status).toBe(200);
+    expect(after.body.version).toBe(R1_LEGACY_MEET_CONSENT_RELEASE);
+    expect(label(after.body)).toBe(
+      'I agree to my voice, and my camera video on the interview web page, being recorded for review by the hiring team.',
+    );
   });
 
   it.each(['missing', 'newer in another locale', 'driver error'])('the notice %s answers 503 temporarily_unavailable', async (mode) => {

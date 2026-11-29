@@ -34,6 +34,11 @@ import {
   readR1StagedReadiness,
 } from '../lib/r1/staged-readiness.js';
 import {
+  R1_LEGACY_MEET_CONSENT_RELEASE,
+  R1_STAGED_CONSENT_RELEASES,
+  R1_STAGED_MEET_CONSENT_RELEASE,
+} from '../lib/r1/consent-releases.js';
+import {
   BUSY_RETRY_AFTER_SEC,
   R1_FORMAT,
   R1_STAGED_FORMAT,
@@ -148,6 +153,49 @@ describe('readR1StagedReadiness', () => {
         ['2026-12-09.1', 'en-IN', true], ['2026-12-09.1', 'en-IN-x-staff', true]),
     };
     expect(await readR1StagedReadiness(fakeDb(tables))).toEqual({ ready: false, reason: 'notice_not_staged' });
+  });
+
+  // M035 S10 (0149): the Meet wording is a second axis. The staged role-play may run under the
+  // staged Meet notice too (it says 35 minutes), never under the legacy Meet notice (30 minutes).
+  it('is ready at hold 85 with the staged Meet notice (2026-12-03.2) the greatest active release', async () => {
+    const tables: Tables = {
+      r1_settings: [{ singleton: true, admission_hold_minutes: 85 }],
+      interview_round_consent_templates: templates(
+        ['2026-10-16.1', 'en-IN', true], ['2026-10-16.1', 'en-IN-x-staff', true],
+        [R1_STAGED_CONSENT_RELEASE, 'en-IN', false], [R1_STAGED_CONSENT_RELEASE, 'en-IN-x-staff', false],
+        [R1_LEGACY_MEET_CONSENT_RELEASE, 'en-IN', false], [R1_LEGACY_MEET_CONSENT_RELEASE, 'en-IN-x-staff', false],
+        [R1_STAGED_MEET_CONSENT_RELEASE, 'en-IN', true], [R1_STAGED_MEET_CONSENT_RELEASE, 'en-IN-x-staff', true]),
+    };
+    expect(await readR1StagedReadiness(fakeDb(tables))).toEqual({ ready: true });
+  });
+
+  it.each([
+    ['the legacy Meet notice in force (it says 30 minutes)', [R1_LEGACY_MEET_CONSENT_RELEASE, true, true], 'notice_not_staged'],
+    ['the staged Meet notice for one audience only', [R1_STAGED_MEET_CONSENT_RELEASE, true, false], 'notice_not_staged'],
+    ['the staged Meet notice shipped inactive (0149, dark)', [R1_STAGED_MEET_CONSENT_RELEASE, false, false], 'notice_not_staged'],
+  ] as const)('is not ready at hold 85 with %s', async (_label, [version, candidate, staff], reason) => {
+    const tables: Tables = {
+      r1_settings: [{ singleton: true, admission_hold_minutes: 85 }],
+      interview_round_consent_templates: templates(
+        ['2026-10-16.1', 'en-IN', true], ['2026-10-16.1', 'en-IN-x-staff', true],
+        [version, 'en-IN', candidate], [version, 'en-IN-x-staff', staff]),
+    };
+    expect(await readR1StagedReadiness(fakeDb(tables))).toEqual({ ready: false, reason });
+  });
+
+  it('is not ready at hold 65 even with the staged Meet notice in force', async () => {
+    const tables: Tables = {
+      r1_settings: [{ singleton: true, admission_hold_minutes: 65 }],
+      interview_round_consent_templates: templates(
+        [R1_STAGED_MEET_CONSENT_RELEASE, 'en-IN', true], [R1_STAGED_MEET_CONSENT_RELEASE, 'en-IN-x-staff', true]),
+    };
+    expect(await readR1StagedReadiness(fakeDb(tables))).toEqual({ ready: false, reason: 'hold_not_staged' });
+  });
+
+  it('accepts exactly the two 35-minute releases, both sorting after 2026-12-02.1 for the Meet one', () => {
+    expect(R1_STAGED_CONSENT_RELEASES).toEqual([R1_STAGED_CONSENT_RELEASE, R1_STAGED_MEET_CONSENT_RELEASE]);
+    expect(R1_STAGED_MEET_CONSENT_RELEASE > R1_STAGED_CONSENT_RELEASE).toBe(true);
+    expect(R1_LEGACY_MEET_CONSENT_RELEASE > R1_STAGED_CONSENT_RELEASE).toBe(true);
   });
 
   it('fails closed on any failed read', async () => {

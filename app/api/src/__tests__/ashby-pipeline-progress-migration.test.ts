@@ -91,6 +91,7 @@ describe('0138 shape', () => {
     // 0146_r1_meet_calendar_fencing.sql (M035 S05 review fix) adds two lease columns to r1_meet_bookings and one RPC; it touches none of these tables.
     // 0147_r1_staged_capacity.sql (M037 S08, the staged R1 capacity) re-declares R1 capacity functions and CHECKs; it touches none of these tables.
     // 0148_r1_staged_consent.sql (M037 S09, the staged R1 consent notice, inactive) adds two R1 notice rows and four R1 functions; it touches none of these tables.
+    // 0149_r1_meet_consent_notice.sql (M035 S10, the Meet-aware R1 consent notices, inactive) adds four R1 notice rows and five R1 functions; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -101,6 +102,7 @@ describe('0138 shape', () => {
       '0146_r1_meet_calendar_fencing.sql',
       '0147_r1_staged_capacity.sql',
       '0148_r1_staged_consent.sql',
+      '0149_r1_meet_consent_notice.sql',
     ]);
   });
 

@@ -7,8 +7,9 @@
  *
  *   - the admission hold is 85 participant-minutes (0147; a hold of 85 is only possible once 0147's
  *     widened CHECKs, and with them the 2490 s usage bound, are in place), and
- *   - the notice in force (the greatest ACTIVE release, the one admission accepts) is 0148's
- *     2026-12-02.1, which says "about 35 minutes", for both audiences.
+ *   - the notice in force (the greatest ACTIVE release, the one admission accepts) says "about 35
+ *     minutes", for both audiences: 0148's 2026-12-02.1, or 0149's staged Meet notice 2026-12-03.2
+ *     once the owner has switched the Meet wording on (consent-releases.ts).
  *
  * Both change only together, in the paused activation (`r1_set_staged_rollout('staged')`). Until
  * then the flag alone starts nothing: the candidate status says paused, a new attempt is refused
@@ -17,11 +18,12 @@
  */
 
 import type { supabase } from '../supabase.js';
+import { isR1StagedConsentRelease } from './consent-releases.js';
 
 type Db = typeof supabase;
 
 /** 0148's release. It must sort after every release before it (the newest active one wins). */
-export const R1_STAGED_CONSENT_RELEASE = '2026-12-02.1';
+export { R1_STAGED_CONSENT_RELEASE } from './consent-releases.js';
 /** 0147's staged admission hold (two participants x 2490 s, rounded up with headroom). */
 export const R1_STAGED_HOLD_MINUTES = 85;
 /** The two audiences whose notices ship together (0123). */
@@ -50,8 +52,8 @@ export async function readR1StagedReadiness(db: Db): Promise<R1StagedReadiness> 
       if (newest === null || row.version > newest) newest = row.version;
     }
     const inForce = (locale: string) =>
-      rows.some((row) => row.version === R1_STAGED_CONSENT_RELEASE && row.locale === locale);
-    if (newest !== R1_STAGED_CONSENT_RELEASE || !AUDIENCES.every(inForce)) {
+      rows.some((row) => row.version === newest && row.locale === locale);
+    if (newest === null || !isR1StagedConsentRelease(newest) || !AUDIENCES.every(inForce)) {
       return { ready: false, reason: 'notice_not_staged' };
     }
     return { ready: true };

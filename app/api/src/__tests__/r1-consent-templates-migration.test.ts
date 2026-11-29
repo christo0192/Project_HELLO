@@ -521,7 +521,7 @@ describe('P3 consent items: every key has its own label at the point of consent'
     expect(Object.keys(R1_CONSENT_ITEMS).sort()).toEqual([CANDIDATE_LOCALE, STAFF_LOCALE].sort());
     for (const r of ROWS) {
       expect(R1_CONSENT_ITEMS[r.locale].map((item) => item.type)).toEqual(r.requiredConsents);
-      expect(r1ConsentItems(r.locale, r.requiredConsents)).toEqual(R1_CONSENT_ITEMS[r.locale]);
+      expect(r1ConsentItems(r.locale, r.requiredConsents, r.version)).toEqual(R1_CONSENT_ITEMS[r.locale]);
     }
   });
 
@@ -566,20 +566,20 @@ describe('P3 consent items: every key has its own label at the point of consent'
   });
 
   it('refuses to present an unknown locale, an unknown key, or a prototype name', () => {
-    expect(r1ConsentItems('hi-IN', KEYS)).toBeNull();
-    expect(r1ConsentItems('constructor', KEYS)).toBeNull();
-    expect(r1ConsentItems('__proto__', KEYS)).toBeNull();
-    expect(r1ConsentItems(CANDIDATE_LOCALE, [...KEYS, 'recording'])).toBeNull();
-    expect(r1ConsentItems(CANDIDATE_LOCALE, ['recording'])).toBeNull();
+    expect(r1ConsentItems('hi-IN', KEYS, ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems('constructor', KEYS, ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems('__proto__', KEYS, ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems(CANDIDATE_LOCALE, [...KEYS, 'recording'], ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems(CANDIDATE_LOCALE, ['recording'], ROWS[0].version)).toBeNull();
   });
 
   it('returns copies in the requested order and supports a required subset', () => {
-    const picked = r1ConsentItems(CANDIDATE_LOCALE, ['data_processing', 'ai_interview']);
+    const picked = r1ConsentItems(CANDIDATE_LOCALE, ['data_processing', 'ai_interview'], ROWS[0].version);
     expect(picked?.map((item) => item.type)).toEqual(['data_processing', 'ai_interview']);
     expect(picked).not.toBeNull();
     (picked as R1ConsentItem[])[0].label = 'changed';
     expect(R1_CONSENT_ITEMS[CANDIDATE_LOCALE][3].label).not.toBe('changed');
-    expect(r1ConsentItems(CANDIDATE_LOCALE, [])).toEqual([]);
+    expect(r1ConsentItems(CANDIDATE_LOCALE, [], ROWS[0].version)).toEqual([]);
   });
 
   it('names the file that holds the labels in the migration, and the labels are frozen', () => {

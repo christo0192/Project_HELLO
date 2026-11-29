@@ -99,7 +99,7 @@ export function R1BookNotice({
                   aria-describedby={invalid ? consentsErrorId : undefined}
                   onChange={(event) => onToggle(type, event.target.checked)}
                 />
-                <span>{consentLabel(type, labels.get(type))}</span>
+                <span>{consentLabel(type, labels.get(type), template.version)}</span>
               </label>
             );
           })}
