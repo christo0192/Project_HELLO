@@ -960,6 +960,9 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     persistence_calls: list[str] = []
 
     with ExitStack() as stack:
+        # Production (Linux) chat item order on a coarse Windows clock: the
+        # turn hook's instruction after the candidate's line, never a tie.
+        stack.enter_context(sdkio.strict_chat_item_clock())
         blocked = stack.enter_context(sim.network_forbidden(
             allow_hosts=prov.allowed_hosts(endpoints) if fake is None else ()))
         stack.enter_context(patch.object(agent_mod, "AgentSession", InMemorySession))
@@ -1080,7 +1083,8 @@ def assemble_result(call, *, variant, seed, failure, persona, api, trace, script
     ledger = api.ledger()
     audit = audit_call(call, trace=trace, ledger=ledger, script_accounted=script.accounted,
                        lines=script.lines, tts_requests=tts.requests, segments=out.segments,
-                       goodbye_shape=phone_mod.phone_closing_goodbye_shape, legal=legal_texts(phone_mod))
+                       goodbye_shape=phone_mod.phone_closing_goodbye_shape, legal=legal_texts(phone_mod),
+                       carry_labels=(log_counts or {}).get("phone_interrupted_recovery:continuation_carried", 0))
     speaker_requests = [o for o in meter.observations if o["purpose"] == "speaker" and o.get("status") != "cap_refused"]
     cap_refused = list(getattr(meter, "cap_refused", []))
     return {

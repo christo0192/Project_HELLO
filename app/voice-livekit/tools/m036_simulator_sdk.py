@@ -33,6 +33,63 @@ def _sdk():
     return rtc, stt, tts, vad, utils, io
 
 
+_ITEM_CLOCK = {"depth": 0, "last": 0.0, "saved": {}}
+#: Step between two chat items stamped in the same host clock tick.
+ITEM_CLOCK_STEP_SEC = 1e-5
+
+
+def _strict_item_stamp() -> float:
+    now = time.time()
+    if now <= _ITEM_CLOCK["last"]:
+        now = _ITEM_CLOCK["last"] + ITEM_CLOCK_STEP_SEC
+    _ITEM_CLOCK["last"] = now
+    return now
+
+
+class strict_chat_item_clock:  # noqa: N801 - used as a context manager
+    """Stamp SDK chat items (``created_at``) strictly increasing.
+
+    On livekit-agents 1.6.4 the candidate's ``ChatMessage`` is created before
+    the user-turn hook adds its per-turn instruction, and
+    ``ChatContext.insert`` places the message after the last item whose
+    ``created_at`` is <= its own. On Linux (Fly, CI) the instruction's stamp
+    is always later, so the instruction is sent LAST. On a Windows host
+    ``time.time()`` ticks every 15.6 ms: the two stamps tie and the line lands
+    after the instruction, an order production never sends (about 40% of the
+    115-call replay's speaker requests). The default factory is bound at
+    import (``Field(default_factory=time.time)``), so patching ``time.time``
+    cannot fix it; this swaps the factory on every chat item model and
+    restores the SDK's own on the last exit (re-entrant: concurrent calls in
+    one process share it). Simulator only; never imported by a worker.
+    """
+
+    def __enter__(self):
+        import pydantic
+        from livekit.agents.llm import chat_context as cc
+        if _ITEM_CLOCK["depth"] == 0:
+            saved = {}
+            for model in vars(cc).values():
+                if (isinstance(model, type) and issubclass(model, pydantic.BaseModel)
+                        and "created_at" in model.model_fields):
+                    saved[model] = model.model_fields["created_at"].default_factory
+                    model.model_fields["created_at"].default_factory = _strict_item_stamp
+                    model.model_rebuild(force=True)
+            if not saved:
+                raise RuntimeError("no SDK chat item model with created_at: the clock fix cannot apply")
+            _ITEM_CLOCK["saved"] = saved
+        _ITEM_CLOCK["depth"] += 1
+        return self
+
+    def __exit__(self, *exc):
+        _ITEM_CLOCK["depth"] -= 1
+        if _ITEM_CLOCK["depth"] == 0:
+            for model, factory in _ITEM_CLOCK["saved"].items():
+                model.model_fields["created_at"].default_factory = factory
+                model.model_rebuild(force=True)
+            _ITEM_CLOCK["saved"] = {}
+        return False
+
+
 def speech_seconds(text: str) -> float:
     words = max(1, len((text or "").split()))
     return words / SPEECH_WORDS_PER_SEC

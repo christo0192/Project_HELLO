@@ -28,8 +28,8 @@ CANDIDATE_EVIDENCE = HISTORICAL + ("repeated_own_answer_after_reask", "reformula
 #: utterance, not answer evidence: production may legitimately keep it out of
 #: the question boundary (it is still persisted as a transcript item).
 _CONTROL = re.compile(
-    r"^\W*(?:hello\W*|hi\W*|sorry\W*|yes\W*|yeah\W*|ok(?:ay)?\W*)*"
-    r"(?:(?:can|could) you (?:please )?(?:repeat|say (?:that|it) again|pardon)|pardon|come again|"
+    r"^\W*(?:hello\W*|hi\W*|sorry\W*|yes\W*|yeah\W*|ok(?:ay)?\W*|hmm+\W*|hm+\W*|um+\W*|uh+\W*)*"
+    r"(?:(?:can|could) you (?:please )?(?:repeat|say (?:that|it) again|pardon|come again)|pardon|come again|"
     r"(?:can|could) you hear me|are you there|i can'?t hear|you(?:'re| are) breaking|not audible|"
     r"repeat(?: (?:that|the question|again|please))*|what\W*$|sorry\W*$|hello\W*$)", re.I)
 _WORD = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
@@ -41,6 +41,30 @@ SHORT_ANSWER_WORDS = 3
 def is_control_utterance(text: str) -> bool:
     words = (text or "").split()
     return 0 < len(words) <= 9 and bool(_CONTROL.search(text or ""))
+
+
+#: Words a pure control utterance may use (presence, repeat and line-quality
+#: requests, fillers). Anything else (a number, a role word, "meant",
+#: "customers") is answer content.
+_CONTROL_VOCAB = frozenset((
+    "hello hi hey sorry yes yeah ok okay please again once more one time the a last previous question "
+    "that it this what pardon me you i can could would will repeat say come hear are there can't cannot "
+    "couldn't didn't did not get got catch understand voice line breaking break is was your audible clear "
+    "properly louder speak up ma'am madam sir with").split())
+_FILLER_WORD = re.compile(r"^(?:h+m+|m+h*|u+m+|u+h+|a+h+)$")
+
+
+def is_pure_control_utterance(text: str) -> bool:
+    """A control utterance with NO answer content anywhere in it.
+
+    ``is_control_utterance`` only anchors the start ("Can you hear me?
+    Twelve lakhs per annum." passes it). Excusing a boundary mismatch needs
+    the whole text to be control words, or a true mis-filing would hide.
+    """
+    if not is_control_utterance(text):
+        return False
+    words = tokens(text)
+    return bool(words) and all(w in _CONTROL_VOCAB or _FILLER_WORD.match(w) for w in words)
 
 
 def _norm(text: str) -> str:
@@ -239,7 +263,11 @@ INVITE = re.compile(r"\bany (?:other |more |further )?questions\b|\bquestions? f
 
 def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: list[dict], lines: list[dict],
                tts_requests: list[dict], segments: list[dict],
-               goodbye_shape: Callable[[str], bool], legal: dict[str, str] | None = None) -> dict:
+               goodbye_shape: Callable[[str], bool], legal: dict[str, str] | None = None,
+               carry_labels: int | None = None) -> dict:
+    """``carry_labels``: how many carried continuation turns the worker
+    labelled (its ``phone_interrupted_recovery:continuation_carried`` log
+    count). ``None`` means unknown, and no carried turn is recognised."""
     keys = [q.key for q in call.questions]
     rank = {k: i for i, k in enumerate(keys)}
     facts = {f.turn_id: f for f in call.facts}
@@ -264,6 +292,35 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
         return found
 
     per_fact, not_persisted, lost, wrong_owner, late_other_key = [], [], [], [], []
+    carried_ids: list[int] = []
+
+    # S01 carried continuation (agent.py ``_m036_carried_turns``): words that
+    # continue an answer whose boundary is already durable are stored on the
+    # NEXT boundary as extra candidate turns between its bot line and its
+    # answer, with no start time. Recognised only while every such turn is
+    # matched by one worker carry label; otherwise none is (fail closed).
+    def carried_turn(turns: list[dict], j: int) -> bool:
+        return (len(turns) > 2 and 0 < j < len(turns) - 1 and turns[j].get("speaker") == "candidate"
+                and turns[j].get("turn_started_at_ms") is None)
+
+    carried_shape_count = sum(carried_turn(b.get("turns", []), j) for b in boundaries
+                              for j in range(len(b.get("turns", []))))
+    carries_labelled = isinstance(carry_labels, int) and 0 < carried_shape_count <= carry_labels
+
+    def carried_continuation(text: str, expected: set) -> bool:
+        """Every boundary copy of ``text`` is a labelled carried turn, on the
+        boundary committed right after the expected question's own one."""
+        if not carries_labelled or len(expected) != 1:
+            return False
+        (key,) = expected
+        own = [i for i, b in enumerate(boundaries) if b.get("question_key") == key]
+        hits = []
+        for i, b in enumerate(boundaries):
+            turns = b.get("turns", [])
+            for j, t in enumerate(turns):
+                if t.get("speaker") == "candidate" and _contains(t.get("text", ""), text):
+                    hits.append((i, carried_turn(turns, j)))
+        return bool(own and hits) and all(c for _, c in hits) and {i for i, _ in hits} == {own[0] + 1}
 
     def classify(text: str, expected: set, gate: bool, row: dict, ids: list[int]) -> tuple[str, list[str]]:
         persisted = any(_contains(i.get("text", ""), text) for i in items) or (
@@ -276,13 +333,28 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
             owners = boundary_keys_with(text)
             server_key = row.get("server_key")
             first = min(rank.get(k, 10**6) for k in expected)
+            # A boundary that production marked as also covering a question
+            # (covered_question_keys) is that question's evidence too.
+            covered = {k for b in boundaries if b.get("question_key") in owners
+                       for k in (b.get("covered_question_keys") or ())}
             if expected & set(owners):
                 status = "own_boundary"
+            elif expected & covered:
+                status = "covered_boundary"
             elif owners:
                 delivered_late = server_key in rank and rank[server_key] > first
                 if delivered_late and server_key in owners:
                     status = "late_correction_other_key"
                     late_other_key.extend(ids)
+                elif is_pure_control_utterance(text) and persisted:
+                    # A presence or repeat request ("Hello", "Can you come
+                    # again?") carries no answer: matching the start of some
+                    # other answer turn is not a mis-filing. Only a PURE one:
+                    # "Can you hear me? Twelve lakhs." is answer evidence.
+                    status = "control_utterance_persisted"
+                elif carried_continuation(text, expected):
+                    status = "carried_continuation"
+                    carried_ids.extend(ids)
                 else:
                     status = "wrong_owner"
                     wrong_owner.extend(ids)
@@ -290,7 +362,7 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
                 # Delivered after the plan was exhausted (Q&A / closing): no
                 # question boundary exists for it; the transcript item holds it.
                 status = "post_plan_persisted"
-            elif is_control_utterance(text) and persisted:
+            elif is_pure_control_utterance(text) and persisted:
                 status = "control_utterance_persisted"
             elif row.get("phase") == "screening" and ledger.get("cursor", 0) > first:
                 status = "lost_from_boundary"
@@ -403,6 +475,9 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
         "not_persisted_turn_ids": sorted(set(not_persisted)), "lost_turn_ids": sorted(set(lost)),
         "wrong_owner_turn_ids": sorted(set(wrong_owner)),
         "late_correction_other_key_turn_ids": sorted(set(late_other_key)),
+        #: S01 carried continuations on the next boundary (labelled by the
+        #: worker): intended filing, reported and never a failure code.
+        "carried_continuation_turn_ids": sorted(set(carried_ids)),
         #: Facts whose question the simulated bot moved past before the
         #: candidate could give them (provider branching): a measured
         #: skipped-question count, never silently "accounted".
