@@ -272,6 +272,13 @@ class TestCard(unittest.TestCase):
                           "years_experience": "q1"})
         self.assertEqual(card["verification"]["trust"], "ok")
 
+    def test_answer_points_must_cite_turns_of_their_own_question(self):
+        t4 = turn_of(self.call, "expecting")
+        card = {"answers": {"q1": {"points": [{"id": "A9", "evidence": [{"turn": t4, "quote": "expecting six lakhs"}]}]}}}
+        out, report = persona.verify_card(card, self.call)
+        self.assertEqual(out["answers"]["q1"]["points"], [])
+        self.assertEqual(report["dropped"], [{"id": "A9", "rule": "T7"}])
+
     def test_slot_map_reads_the_question_not_a_stray_word(self):
         self.assertEqual(persona.slot_for_question(
             "How did your actual results compare to the targets you were expected to reach?"), "results_vs_target")

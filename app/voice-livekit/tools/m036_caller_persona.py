@@ -30,7 +30,7 @@ from typing import Any
 from tools.m036_simulator_audit import consent_reply_kind, is_pure_control_utterance, number_values, tokens
 
 CARD_SCHEMA = "m036.caller_card.v1"
-VERIFIER_VERSION = "verify-v4"
+VERIFIER_VERSION = "verify-v5"
 MAX_QUOTE_WORDS = 60
 _AFFIRM_WORDS = frozenset("yes yeah yep yup sure okay ok haan ha ji definitely possible fine".split())
 SLOTS = ("intro_summary", "years_experience", "current_role", "day_shift_ok", "current_ctc", "expected_ctc",
@@ -320,6 +320,11 @@ def verify_card(card: dict, call: Any) -> tuple[dict, dict]:
                 continue
             rule, bot = _check_evidence(point.get("evidence"), turns, allow_gate=False)
             bot_cited = bot_cited or bot
+            if rule is None and any(owners.get(ev["turn"]) != key for ev in point["evidence"]):
+                # T7 for answer points: a point of a plan question cites turns
+                # the transcript gives to THAT question (an early answer to
+                # another question is a slot fact, never a point).
+                rule = "T7"
             if rule:
                 dropped.append({"id": point["id"], "rule": rule})
                 continue
@@ -379,7 +384,7 @@ def card_digest(card: dict) -> str:
     return hashlib.sha256(json.dumps(card, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-# ── style traits ─────────────────────────────────────────────────────────
+# â”€â”€ style traits â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _BACKCHANNEL = frozenset("yes yeah ok okay hmm mm haan ji right sure achha accha hm mhm".split())
 _REPEAT = re.compile(r"\b(?:repeat|again|pardon|come again|didn'?t get|didn'?t catch)\b", re.I)
 _PRESENCE = re.compile(r"\b(?:hello|hear|there)\b", re.I)
