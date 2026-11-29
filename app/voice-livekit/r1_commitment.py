@@ -1267,6 +1267,40 @@ _WEAK = _compile(
 )
 
 
+# Peer review (staged reading only): her usual free time ("I'm free on weekends mostly", "I'm
+# usually available in the evenings"), with no call, no named day and no clock time, is when she
+# could study, never a callback she proposes.
+_STAGED_FREE_HABIT = re.compile(
+    r"\b(?:i'?m|i am)\s+(?:\w+\s+)?(?:free|available)\b[^.?!]{0,25}"
+    r"\b(?:on |in the |at |most |during (?:the )?)?"
+    r"(?:weekends|weekdays|evenings|mornings|afternoons|nights)\b",
+    re.IGNORECASE,
+)
+_STAGED_SPECIFIC_TIME = re.compile(
+    r"\b(?:" + _DAY + r"|this|next|today|later)\b|" + _CLOCK
+    + r"|\b(?:at|around|after|before) (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten"
+    r"|eleven|twelve|noon)\b",
+    re.IGNORECASE,
+)
+
+
+_STAGED_REACH_ME = re.compile(
+    r"\b(?:reach|contact|ring|phone|text|message|email|e-mail|ping|call|find) me\b", re.IGNORECASE)
+
+
+def _staged_study_availability(lowered: str) -> bool:
+    """The only MEDIUM reading of ``lowered`` is her usual free time for study."""
+    if not _STAGED_FREE_HABIT.search(lowered) or _CALL_TALK.search(lowered):
+        return False
+    if '?' in lowered or _STAGED_REACH_ME.search(lowered):
+        # Lane review: "I'm free on weekends, so maybe then?" or "..., you could reach me then"
+        # offers the advisor a time to get back to her: that stays a callback.
+        return False
+    if _STAGED_SPECIFIC_TIME.search(lowered):
+        return False
+    return not any(p.search(lowered) for p in _MEDIUM if p is not _MEDIUM[6])
+
+
 def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
     """The highest commitment level expressed in learner ``text``.
 
@@ -1285,6 +1319,10 @@ def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
         if any(p.search(s) for p in _STAGED_STRONG for s in sentences):
             return Level.STRONG
         level = classify_learner_commitment(text)
+        if level == Level.MEDIUM and _staged_study_availability(lowered):
+            # Peer review: "I'm free on weekends mostly" tells when she could study; it
+            # proposes no call, day or time to talk, so it is no callback.
+            level = Level.NONE
         if any(p.search(s) for p in _STAGED_WEAK for s in sentences):
             return max(Level.WEAK, level)
         return level

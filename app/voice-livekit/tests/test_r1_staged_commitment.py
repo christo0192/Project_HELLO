@@ -689,5 +689,35 @@ class FlagOff(unittest.TestCase):
         self.assertEqual(content_identity(True).revision, 64)
 
 
+class PeerStudyAvailability(unittest.TestCase):
+    """Peer review: her usual free time for study is no callback in the staged reading; a call,
+    a named day or a clock time still is. The legacy reading is unchanged."""
+
+    def test_her_usual_free_time_is_no_callback(self):
+        from r1_commitment import Level, classify_learner_commitment
+        for text in ("I'm free on weekends mostly.", "I'm usually available in the evenings.",
+                     "I'm mostly free on weekdays after the kids sleep, honestly.",
+                     "I am free most evenings."):
+            with self.subTest(text=text):
+                self.assertLess(classify_learner_commitment(text, staged=True), Level.MEDIUM)
+
+    def test_a_slot_or_a_call_is_still_a_callback(self):
+        from r1_commitment import Level, classify_learner_commitment
+        for text in ("I'm free on Thursday at six.", "I'm free this evening.",
+                     "I'm free tomorrow evening.", "I'm free on weekends, so call me then.",
+                     "I'm available next week in the mornings.", "I'm free at 6 pm.",
+                     # Lane review: a time offered for him to get back to her.
+                     "I'm free on weekends, so maybe then?",
+                     "I'm free on weekends mostly, you could reach me then."):
+            with self.subTest(text=text):
+                self.assertGreaterEqual(classify_learner_commitment(text, staged=True),
+                                        Level.MEDIUM)
+
+    def test_the_legacy_reading_is_unchanged(self):
+        from r1_commitment import Level, classify_learner_commitment
+        self.assertEqual(classify_learner_commitment("I'm free on weekends mostly."),
+                         Level.MEDIUM)
+
+
 if __name__ == '__main__':
     unittest.main()

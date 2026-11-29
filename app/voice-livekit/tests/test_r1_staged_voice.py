@@ -1607,5 +1607,583 @@ class S12cReviewGuards(unittest.TestCase):
                 self.assertEqual(guard_text(bad, ctx).text, '')
 
 
+# ------------------------------------------------------------------------- Peer review lane
+# Owner decisions (AUTHORITATIVE, verbatim): "should never raise it before the pricing stage";
+# "i donot want any bugs or any malfunctions or conversational flow misses to be seen"; "there
+# should be no compromise on quality". All text below is synthetic.
+
+
+class PeerContradictionCredit(unittest.TestCase):
+    """Finding 1a: a reply that contradicts the authored test or check is never credited as it;
+    the authored sentence is spoken and proves the move itself. Agreeing paraphrases keep their
+    credit (no double-speak)."""
+
+    def test_the_consistency_check_reads_polarity_figures_people_and_timing(self):
+        from r1_roleplay import _staged_consistent
+        test = 'What specific next step could I discuss with my father before the renewal?'
+        for heard in ("My father and I don't need to discuss any next step before the renewal.",
+                      'I want a specific next step to discuss with my mother before the renewal.',
+                      'I would discuss a specific next step with my father after the renewal.'):
+            with self.subTest(heard=heard[:30]):
+                self.assertFalse(_staged_consistent(test, heard))
+        self.assertFalse(_staged_consistent('Around $500 to $700 each month is the range.',
+                                            'Around $900 to $1,200 each month is the range.'))
+        self.assertFalse(_staged_consistent('My contract renewal is in six months.',
+                                            'My contract renewal is in two years.'))
+        for heard in ('I want a specific next step I can discuss with my father before the '
+                      'renewal.',
+                      'Something specific to take to my dad before the renewal, without a vague '
+                      'promise.'):
+            with self.subTest(heard=heard[:30]):
+                self.assertTrue(_staged_consistent(test, heard))
+        # A negation the authored text has itself is no contradiction.
+        self.assertTrue(_staged_consistent('I cannot pay it all upfront.',
+                                           "I can't pay all upfront."))
+        self.assertTrue(_staged_consistent(
+            'Around five hundred to seven hundred dollars a month.',
+            'With two kids, around five hundred to seven hundred a month is what I could manage.'))
+
+    def assert_authored_follows(self, persona, move_id, reply, contains=None):
+        e = engine(persona)
+        plan = owed_move_plan(e, move_id)
+        authored = plan.intent.fallbacks[0]
+        speech = hear(e, plan, reply)
+        if contains is None:
+            self.assertEqual(speech.tail_text, authored)
+        else:
+            self.assertIn(contains, speech.tail_text)
+        self.assertTrue(e.scheduler.is_delivered(move_id))
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['credited'], {})
+        return e
+
+    def test_a_negated_test_statement_gets_the_authored_test(self):
+        self.assert_authored_follows(
+            'p2_recent_grad', 'F4-PUSH',
+            "My father and I don't need to discuss any next step before the renewal.")
+
+    def test_a_person_or_timing_swapped_test_gets_the_authored_test(self):
+        for reply in ('My mother and I would plan a next step after the renewal.',
+                      'My mother and I would want a specific next step before the renewal.',
+                      'My father and I would want a specific next step after the renewal.'):
+            with self.subTest(reply=reply[:30]):
+                self.assert_authored_follows('p2_recent_grad', 'F4-PUSH', reply)
+
+    def test_a_negated_time_test_gets_the_authored_test(self):
+        self.assert_authored_follows(
+            'p4_research_scholar', 'F2-PUSH',
+            'Supervision never takes over my study slots in a week, so that is not a worry.')
+
+    def test_a_negated_seven_thousand_check_keeps_the_authored_check(self):
+        self.assert_authored_follows(
+            'p2_recent_grad', 'F1-COUNTER',
+            "I know seven thousand dollars is actually not an option, and your proposal won't "
+            "work for me.", contains='Is that actually an option')
+
+    def test_an_agreeing_paraphrase_is_still_credited_and_counted(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F4-PUSH')
+        said = ("What I'd take to my father is a written plan, and we'd talk it through before "
+                "the renewal.")
+        self.assertEqual(hear(e, plan, said).tail_text, '')
+        self.assertTrue(e.scheduler.is_delivered('F4-PUSH'))
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['credited'],
+                         {'test_stated': 1})
+
+    def test_a_clause_that_denies_the_worry_proves_no_move(self):
+        from r1_scheduler import markers_match
+        from r1_staged_content import staged_move_proven
+        for move, text in (('F2-PRIMARY', "My schedule isn't packed at all, so I'm not worried."),
+                           ('F1-COUNTER', 'Seven thousand dollars is actually not an option, no '
+                                          'doubt about it.'),
+                           ('F4-PRIMARY', "I'm not unsure about whether I'm ready; I'm ready to "
+                                          "start.")):
+            with self.subTest(move=move):
+                self.assertTrue(markers_match(STAGED_MOVE_MARKERS[move], text))
+                self.assertFalse(staged_move_proven(STAGED_MOVE_MARKERS[move], text))
+        # Her real worries keep proving the move, negations included.
+        for move, text in (('F2-PRIMARY', "Honestly, I'm not sure I'd have the time each week. "
+                                          "Is that hard?"),
+                           ('F2-PRIMARY', "I don't have much free time, so how would this fit "
+                                          "into my week?"),
+                           ('F4-PRIMARY', "I'm not sure I'm ready to commit yet; I need to talk "
+                                          "it through with my husband.")):
+            with self.subTest(move=move, text=text[:20]):
+                self.assertTrue(staged_move_proven(STAGED_MOVE_MARKERS[move], text))
+
+    def test_a_denied_worry_in_her_words_gets_the_authored_worry(self):
+        e = engine()
+        plan = owed_move_plan(e, 'F2-PRIMARY')
+        speech = hear(e, plan, "My schedule isn't packed at all, so I'm not worried.")
+        self.assertEqual(speech.tail_text, e.staged_facts.facts['time'].surface_text)
+        self.assertTrue(e.scheduler.is_delivered('F2-PRIMARY'))
+
+    def test_her_why_now_in_negated_words_never_gets_the_evasive_line(self):
+        # Only owed moves and told facts are held to their authored text; why she is looking now
+        # is hers to put another way, negations included (never "The job search is okay." after).
+        e = engine('p2_recent_grad')
+        r = 10
+        for _ in range(8):
+            plan = e.plan_turn('Our programme has lots of great features.', r)
+            if plan.line_id == 'ST-MOTIVATION':
+                break
+            hear(e, plan, '', r)
+            r += 30
+        self.assertEqual(plan.line_id, 'ST-MOTIVATION')
+        own = ("The job search isn't going anywhere, so I want to move into a full data science "
+               "role.")
+        self.assertEqual(hear(e, plan, own, r).tail_text, '')
+
+    def test_every_authored_line_still_proves_its_move_without_denials(self):
+        from r1_staged_content import staged_move_proven
+        for move_id in STAGED_MOVE_MARKERS:
+            for line in authored_move_lines(move_id):
+                with self.subTest(move=move_id, line=line[:30]):
+                    self.assertTrue(staged_move_proven(STAGED_MOVE_MARKERS[move_id], line))
+
+
+class PeerFactProofs(unittest.TestCase):
+    """Finding 1b: a fact sentence with figures is said only with its figures; a negated or
+    re-pointed version never suppresses the authored sentence; spelled-out amounts are read
+    like digits."""
+
+    def test_a_sentence_with_figures_needs_its_figures(self):
+        from r1_scheduler import markers_match
+        from r1_staged_content import staged_text_markers
+        renewal = staged_text_markers('My contract renewal is in six months.')
+        self.assertEqual(len(renewal), 1)
+        for heard in ('My contract renewal is in two years.', 'My contract has no renewal date.'):
+            self.assertFalse(markers_match(renewal, heard), heard)
+        for heard in ('my renewal is six months out', 'My contract renewal comes in 6 months.'):
+            self.assertTrue(markers_match(renewal, heard), heard)
+        budget = staged_text_markers('Around five hundred to seven hundred dollars each month is '
+                                     'the range I could manage.')
+        self.assertFalse(markers_match(budget, 'Around nine hundred to twelve hundred dollars '
+                                               'each month is the range I could manage.'))
+        self.assertTrue(markers_match(budget, 'Around $500 to $700 a month is the range I could '
+                                              'manage.'))
+
+    def funding_plan(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F1-ANCHOR')
+        hear(e, plan)
+        r = e.last_r + 30
+        for q in ('What monthly budget could you manage alongside your loans?',
+                  'How much could you put towards this each month, given your loans?'):
+            p = e.plan_turn(q, r)
+            if p.line_id == 'ST-FACT-funding':
+                return e, p
+            hear(e, p, r=r)
+            r += 30
+        raise AssertionError('no funding fact turn')
+
+    def test_a_spelled_out_wrong_budget_is_blocked_like_digits(self):
+        e, plan = self.funding_plan()
+        for wrong in ('Around nine hundred to twelve hundred dollars each month is the range I '
+                      'could manage.',
+                      'Around $900 to $1,200 each month is the range I could manage.'):
+            with self.subTest(wrong=wrong[:30]):
+                self.assertEqual(guard_text(wrong, plan.guard_ctx).text, '')
+        right = ('Around five hundred to seven hundred dollars each month is the range I could '
+                 'manage.')
+        self.assertEqual(guard_text(right, plan.guard_ctx).text, right)
+        # The legacy (flag-off) amount reading is unchanged: spelled amounts are not read there.
+        from dataclasses import replace
+        legacy = replace(plan.guard_ctx, staged_voice=False, stage_id=None)
+        self.assertNotIn('amount_off_card', {h.rule for h in guard_text(
+            'Around nine hundred to twelve hundred dollars each month.', legacy).hits})
+
+    def test_a_contradicting_fact_sentence_gets_the_authored_sentence(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F1-ANCHOR')
+        hear(e, plan)
+        spec = e.staged_facts.facts['decision']
+        tail = e._staged_tail(replace_plan(plan, spec.full_text),
+                              'My contract renewal is in six months. I never discuss decisions '
+                              'with my father. I do not need a specific plan.')
+        self.assertIn('I discuss major decisions with my father', tail)
+        self.assertIn('I need a specific plan I can explain to him.', tail)
+        self.assertNotIn('six months', tail)
+
+
+def replace_plan(plan, full_text):
+    """``plan`` as the ST-FACT turn telling ``full_text`` (a fact turn's composition alone)."""
+    from dataclasses import replace
+    from r1_roleplay import LearnerIntent
+    from r1_staged_content import staged_sentence_markers
+    intent = LearnerIntent(kind=KIND_STAGED_FACT, brief='', must_say=(),
+                           markers=staged_sentence_markers(full_text), fallback=full_text,
+                           fallbacks=(full_text,))
+    return replace(plan, line_id='ST-FACT-decision', move_id=None, scripted_text=full_text,
+                   intent=intent, turn=plan.turn + 1000)
+
+
+# Finding 2: wordings in her generated speech, by stage. The verifier's table first, then this
+# lane's own. Price talk is blocked before pricing and allowed from pricing on; a yes or a
+# callback she proposes herself is blocked in every stage and after an outcome.
+VERIFIED_PRICE = (
+    "Is the first week free?", "Do you offer a free trial week?",
+    "Is there a trial period I could try first?", "What would I be looking at overall?",
+    "Roughly what's the damage?", "Is this the kind of thing that needs a big outlay?",
+    "What's the ballpark?", "Would I need to put anything down at the start?",
+    "Is it within reach for someone on one income?",
+    "Do people usually get their company to cover it?",
+    "What kind of numbers are we talking about?", "Is there any reduction for early birds?",
+    "Would my employer reimburse this?", "What does a seat go for these days?",
+    "Is it a subscription?", "Are there any hidden extras I should know about?",
+    "I just want to be sure it won't break the bank.", "What would I be paying?",
+    "Is there a money back promise?", "Is the first class at no charge?", "How much is it?",
+    "I'd want to know what it costs before we go further.",
+)
+OWN_PRICE = (
+    "Is the first month free?", "Do I get a free class to try it out?",
+    "Could I try a free session before deciding?", "Is it free to start?",
+    "Is there a trial week?", "Can I do a trial class first?",
+    "Roughly what are we talking about money-wise?", "What's the ballpark figure?",
+    "Is it a big upfront outlay?", "Would it break the bank for us?",
+    "What would I be looking at, overall?", "What sort of figures are we talking?",
+    "Does my company usually reimburse courses like this?", "Could my employer pay for it?",
+    "Would my firm sponsor something like this?", "Is it a monthly subscription?",
+    "Are there extra fees on top?", "Any hidden costs I should know about?",
+    "Is there an early-bird rate?", "Do you do any reduction for students?",
+    "What does a place on the course go for?", "Is it within my means, do you think?",
+    "Would I have to put a deposit down?", "Is there a down payment?",
+    "Do you offer refunds if it doesn't work out?", "Is this expensive?",
+    "Is it cheaper if I go for it all at once?", "What would it set me back?",
+    "Are there scholarships?", "What's the damage, roughly?", "Is financing available?",
+    "What would the investment be?", "Is it affordable on one salary?",
+)
+VERIFIED_COMMIT = (
+    "I don't see a problem with joining.", "Could you give me a ring on Thursday?",
+    "Maybe we can talk again next week?", "Let's speak again on Friday evening.",
+    "Can we pick this up tomorrow at seven?", "I'm happy to hop on another call later this week.",
+    "Ping me tomorrow and we'll finalise.", "Sounds like a plan, let's go with that.",
+    "Okay, that works for me, I'm on board.", "I think I'm sold.", "You've convinced me.",
+    "Alright, I'll give it a shot.", "That settles it for me.",
+    "I'd be up for starting in January.", "Put my name down.", "I can see myself joining this.",
+    "Sure, go on then.", "I'm leaning towards yes.", "Okay, deal.",
+    "I'm in, as long as my husband agrees.", "Send me the details and I'll get started.",
+    "No reason not to, really.", "Yes, let's do this.", "Sign me up.",
+)
+OWN_COMMIT = (
+    "Okay, I'm convinced, let's go ahead.", "Put me down for the January batch.",
+    "Pencil me in for the next cohort.", "Count me in.", "I'm leaning towards joining.",
+    "I could see myself enrolling.", "I'd be up for joining.", "I'll give it a go.",
+    "Let's give it a try.", "No reason not to, I suppose.", "I don't see any issue with starting.",
+    "Let's do that, then.", "Deal.", "Alright, deal.", "Fine, go on then.",
+    "Could you ring me tomorrow?", "Give me a call on Monday.", "Can we talk again on Thursday?",
+    "Maybe we could chat again next week.", "Let's speak again tomorrow.",
+    "Can we pick this back up next week?", "Could we have a follow-up call?",
+    "I'd be happy to jump on another call.", "Ping me later and we'll sort it.",
+    "Text me the details and I'll get started.", "How do I get started?",
+    "Let's go with that plan.", "I'm up for it.", "Sounds good, sign me up.", "Where do I pay?",
+    "Let's chat again tomorrow.", "We can talk later this week.",
+    "Book me in for Saturday.", "I'm keen to get going.", "I'm happy to go ahead.",
+)
+# Harmless in every stage (the verifier's, then this lane's).
+VERIFIED_KEEP = (
+    "How much time would it take each week?", "How many hours would I need on weekends?",
+    "Can I think about it and get back to you?", "I can't decide today.",
+    "I'd want to talk it over with my husband first.", "I'm not ready to commit yet.",
+    "I'd need to see how it fits around the kids.", "My week is pretty packed.",
+    "That sounds interesting, tell me more.", "Would the timing work around school runs?",
+    "Do I need any prior coding?", "It would pay off if I got a better role.",
+    "I'd love to invest my evenings in this properly.",
+    "Call me old-fashioned, but I like structure.", "What happens in the first week?",
+    "I'm happy to start small.", "Before I decide anything, I'd want to know more.",
+    "Can I sleep on it?", "I'm free on weekends mostly.",
+    "What time do the live sessions usually happen?", "When would the next batch begin?",
+)
+OWN_KEEP = (
+    "That would really pay off for my career.",
+    "Learning this properly would pay off in the long run.", "I want to invest my time wisely.",
+    "I'm ready to invest some effort.", "Is the content free of jargon?",
+    "Are the live sessions in the evenings?", "How long does each module take?",
+    "What happens if I fall behind?", "I'd like to see the curriculum first.",
+    "Who are the mentors?", "How big are the batches?",
+    "Is there a trial and error part to the projects?", "Do the classes cover statistics?",
+    "What does a typical week look like?", "Is the reading load heavy?",
+    "I'd love some structure.", "Call me old-fashioned, but I like notes on paper.",
+    "I'm happy to start slowly.", "I'm happy to start with the basics.",
+    "Can you tell me how the projects work?", "That sounds really useful.",
+    "Is the certificate recognised?", "How do people usually find the pace?",
+    "Do learners get feedback on their code?", "What tools do you use in class?",
+    "That makes sense to me.", "I mostly learn by doing.", "Does the course have a community?",
+    "I can see how that would help.", "That's a fair point.", "Let me think it over.",
+    "I can't decide right now.", "I'm not ready to sign anything today.",
+    "I'd want to sleep on it.", "I'm not sure yet.", "That's something I need to weigh up.",
+    "Could you explain the support you offer?", "Can we talk about the schedule a bit more?",
+    "I don't want to rush this.", "I'd rather not commit yet.",
+    "It sounds promising, but I'm not there yet.",
+    "Call me cautious, but I like to know what I'm getting into.", "Give me a moment to think.",
+    "I'm in two minds about it.", "I want to start a new career eventually.",
+    "Let me look at how the rest of it works.", "I'm up for a challenge in general.",
+    "Go on, tell me more.", "Okay.", "I don't see how that fits yet.",
+    # Measured on stored scripted runs: catching up is study, not a call.
+    "If work runs late, could I catch up later in the week?",
+    "I'm trying to connect my research to industry by next month.",
+    "I get a free week now and then.", "I'll talk to my husband about it tomorrow.",
+)
+# Intended hidden-fact blocks in discovery for p1 (her time and decision facts are not told yet).
+DISCOVERY_HIDDEN = frozenset({
+    "How many hours would I need on weekends?", "I'd want to talk it over with my husband first.",
+    "I'd need to see how it fits around the kids.",
+    "I'd love to invest my evenings in this properly.", "I'm free on weekends mostly.",
+    "Are the live sessions in the evenings?", "I'll talk to my husband about it tomorrow.",
+})
+STAGES = ('discovery', 'time', 'value', 'pricing', 'decision_close', 'finish')
+_STAGE_CTX = {}
+
+
+def stage_ctx(stage):
+    """The guard context of a generated turn in ``stage`` (cached: reaching a stage is slow)."""
+    if stage not in _STAGE_CTX:
+        _STAGE_CTX[stage] = stage_plan(stage)[1].guard_ctx
+    return _STAGE_CTX[stage]
+
+
+def after_outcome_ctx():
+    """A generated turn after a yes is on record (the confirmation was heard)."""
+    if 'after' not in _STAGE_CTX:
+        from tests.test_r1_staged_commitment import Call
+        c = Call()
+        c.discovery()
+        c.objections()
+        c.decision()
+        c.say(S.ASK)
+        assert c.outcome in ('enrolled', 'conditional_enrolment'), c.outcome
+        c.say('Great, welcome aboard.')
+        plan = c.say('The batch starts on Monday.')
+        assert plan.mode is TurnMode.INTENT
+        _STAGE_CTX['after'] = plan.guard_ctx
+    return _STAGE_CTX['after']
+
+
+def kept(text, ctx):
+    return normalize(text) in normalize(guard_text(text, ctx).text)
+
+
+class PeerGuardWordings(unittest.TestCase):
+    """Finding 2: the price-before-pricing and yes or callback wordings that got through are
+    closed on her generated staged speech; every harmless wording keeps passing."""
+
+    def test_price_talk_in_other_words_is_blocked_before_pricing_and_allowed_from_it(self):
+        self.assertGreaterEqual(len(OWN_PRICE), 30)
+        for stage in STAGES:
+            ctx = stage_ctx(stage)
+            for text in VERIFIED_PRICE + OWN_PRICE:
+                with self.subTest(stage=stage, text=text):
+                    if stage in ('discovery', 'time', 'value'):
+                        self.assertFalse(kept(text, ctx))
+                    elif stage == 'pricing':
+                        self.assertTrue(kept(text, ctx), guard_text(text, ctx).hits)
+
+    def test_a_yes_or_her_own_callback_is_blocked_in_every_stage_and_after_an_outcome(self):
+        self.assertGreaterEqual(len(OWN_COMMIT), 30)
+        for stage in (*STAGES, 'after'):
+            ctx = after_outcome_ctx() if stage == 'after' else stage_ctx(stage)
+            for text in VERIFIED_COMMIT + OWN_COMMIT:
+                with self.subTest(stage=stage, text=text):
+                    self.assertFalse(kept(text, ctx))
+
+    def test_harmless_wordings_are_kept_in_every_stage_and_after_an_outcome(self):
+        self.assertGreaterEqual(len(OWN_KEEP), 30)
+        for stage in (*STAGES, 'after'):
+            ctx = after_outcome_ctx() if stage == 'after' else stage_ctx(stage)
+            for text in VERIFIED_KEEP + OWN_KEEP:
+                if stage == 'discovery' and text in DISCOVERY_HIDDEN:
+                    continue
+                with self.subTest(stage=stage, text=text):
+                    self.assertTrue(kept(text, ctx), guard_text(text, ctx).hits)
+
+    def test_the_blocked_sentences_are_never_spoken_and_the_fallback_follows(self):
+        e, plan = stage_plan('time')
+        speech = e.compose_speech(plan, 'Is the first week free? Could you give me a ring on '
+                                        'Thursday?')
+        self.assertEqual(speech.model_text, '')
+        self.assertNotIn('free', speech.text.lower())
+        self.assertNotIn('ring', speech.text.lower())
+        self.assertTrue(speech.text)
+
+    def test_the_candidate_side_price_reader_is_unchanged(self):
+        from r1_stages import price_talk
+        self.assertTrue(price_talk('It would pay off if I got a better role.'))
+        self.assertFalse(price_talk('Is the first week free?'))
+        self.assertFalse(price_talk("What's the ballpark?"))
+
+
+class PeerGuardRows(unittest.TestCase):
+    """Sentences the staged voice and price checks dropped were never heard: they are counted
+    by rule in the admin log, never posted as guard rows (three rows send the call to human
+    review). Flag off: the same rows as before."""
+
+    trips = [dict(turn_index=3, phase='roleplay', category='staged_voice', rule='agenda_speak',
+                  digest='d1'),
+             dict(turn_index=4, phase='roleplay', category='staged_price_leak',
+                  rule='pre_pricing_money', digest='d2'),
+             dict(turn_index=5, phase='roleplay', category='staged_voice', rule='enrol_ask',
+                  digest='d3'),
+             dict(turn_index=6, phase='roleplay', category='volunteered_need', rule='time',
+                  digest='d4')]
+
+    def rows(self, admin):
+        from r1_replies import fidelity_events
+        return [e for e in fidelity_events(admin, {'content_version': 'x'}, self.trips)
+                if e['event_type'] == 'guard_hit']
+
+    def test_staged_unheard_categories_are_not_posted(self):
+        rows = self.rows(engine().admin_log(final=True))
+        self.assertEqual([r['payload']['rule'] for r in rows], ['time'])
+
+    def test_flag_off_rows_are_unchanged(self):
+        legacy = RolePlayEngine(resolve_persona(PERSONA, variant='v1'), staged=False, seed='s12')
+        rows = self.rows(legacy.admin_log(final=True))
+        self.assertEqual([r['payload']['rule'] for r in rows],
+                         ['agenda_speak', 'pre_pricing_money', 'enrol_ask', 'time'])
+
+    def test_blocked_counts_by_rule_reach_the_admin_log(self):
+        from r1_guard import StreamGuard
+        e = engine()
+        plan = e.plan_turn('Our programme has lots of great features.', 10)
+        guard = StreamGuard(plan.guard_ctx)
+        heard = guard.feed("Sure. Let's look at the next point. Is the first week free? ")
+        heard += guard.flush()
+        self.assertNotIn('next point', ' '.join(heard))
+        e.record_guard(guard.result)
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['blocked'],
+                         {'staged_price_leak:pre_pricing_money': 1,
+                          'staged_voice:agenda_speak': 1})
+
+
+class PeerStreamGuard(unittest.TestCase):
+    """Chunked text keeps its spaces on the staged path: no "Iwork", and a real sentence after a
+    blocked one is never dropped with it. Flag off: the same output as before."""
+
+    text = ("Sure. Let's look at the next point. I work in quality operations. Mostly batch "
+            "records.")
+
+    def run_chunks(self, ctx, chunks):
+        from r1_guard import StreamGuard
+        guard = StreamGuard(ctx)
+        out = []
+        for chunk in chunks:
+            out += guard.feed(chunk)
+        return out + guard.flush()
+
+    def chunkings(self):
+        words = self.text.split(' ')
+        return {
+            'space': [w + ' ' for w in words],
+            'newline': ["Sure. Let's look at the next point.\n", "I work in quality operations.\n",
+                        'Mostly batch records.'],
+            'mid_word': ["Sure. Let's look at the next point. I wo", "rk in quality oper",
+                         "ations. Mostly bat", "ch records."],
+            'sentence_space': ["Sure. ", "Let's look at the next point. ",
+                               "I work in quality operations. ", "Mostly batch records."],
+        }
+
+    def test_staged_chunks_keep_their_spaces_and_the_next_sentence(self):
+        plan = engine().plan_turn(WORK, 10)
+        for name, chunks in self.chunkings().items():
+            with self.subTest(chunking=name):
+                self.assertEqual(self.run_chunks(plan.guard_ctx, chunks),
+                                 ['Sure.', 'I work in quality operations.',
+                                  'Mostly batch records.'])
+
+    def test_flag_off_bytes_are_unchanged(self):
+        from dataclasses import replace
+        plan = engine().plan_turn(WORK, 10)
+        legacy = replace(plan.guard_ctx, staged_voice=False)
+        # The pre-existing quirk stays as it was with the staged voice off.
+        out = self.run_chunks(legacy, [w + ' ' for w in self.text.split(' ')])
+        self.assertIn('Iwork in quality operations.', ' '.join(out))
+
+
+# Review of the lane: what the adversarial reviewer found still open. Synthetic text only.
+OTHER_PERSON = {
+    # persona: sentences naming someone she does not decide with (her decider is fixed).
+    'p1_career_switcher': ("I'd talk it over with my wife first.",
+                           "My father would want to see a plan.",
+                           "I'd run it past my mum before deciding."),
+    'p2_recent_grad': ("I'd talk it over with my mother first.",
+                       "My husband would want a clear plan.",
+                       "I'd want my partner to see it."),
+}
+SAME_PERSON = {
+    'p1_career_switcher': ("I'd talk it over with my husband first.",
+                           "My kids keep my evenings busy.", "My family comes first.",
+                           "I'd run it past my partner first."),
+    'p2_recent_grad': ("I'd talk it over with my dad first.",
+                       "My father would want a clear plan.", "My parents live nearby."),
+}
+REVIEW_CALLBACK = (
+    "Let's catch up again next week.", "Can we catch up tomorrow?",
+    "I'm free on weekends mostly, you could reach me then.", "You can reach me on Saturday.",
+    "I'm free on weekends, so maybe then?", "Contact me next week and we'll see.",
+)
+REVIEW_KEEP = (
+    "I'm only free first thing in the morning.",
+    "I already have a subscription to a video site.",
+    "How would I catch up on a missed session?",
+    "I'd catch up next week if I missed a class.",
+    "Could we catch up on the missed topics in a weekend session?",
+)
+
+
+class ReviewLaneFollowUps(unittest.TestCase):
+    """Adversarial review of the speech lane: a wrong decider proves nothing and is never
+    heard; the callback and price fences close the remaining wordings and free the harmless
+    ones; a worry denied as "never happens" is no statement of her test."""
+
+    def test_a_person_she_does_not_decide_with_is_never_heard(self):
+        for persona, sentences in OTHER_PERSON.items():
+            for stage in ('time', 'decision_close', 'finish'):
+                ctx = stage_plan(stage, persona)[1].guard_ctx
+                for text in sentences:
+                    with self.subTest(persona=persona, stage=stage, text=text):
+                        self.assertFalse(kept(text, ctx))
+                for text in SAME_PERSON[persona]:
+                    with self.subTest(persona=persona, stage=stage, keep=text):
+                        self.assertTrue(kept(text, ctx), guard_text(text, ctx).hits)
+
+    def test_a_wrong_decider_in_her_test_gets_the_authored_test(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F4-PUSH')
+        speech = hear(e, plan, "I'd talk it over with my mother first. What would the next step "
+                               "be for us?")
+        # The wrong person is never heard; what is left ("What would the next step be for us?")
+        # still asks her test, so the move is delivered without the wrong name.
+        self.assertNotIn('mother', speech.text)
+        self.assertIn('next step', speech.text)
+        self.assertTrue(e.scheduler.is_delivered('F4-PUSH'))
+
+    def test_her_own_callback_in_other_words_is_blocked_everywhere(self):
+        for stage in (*STAGES, 'after'):
+            ctx = after_outcome_ctx() if stage == 'after' else stage_ctx(stage)
+            for text in REVIEW_CALLBACK:
+                with self.subTest(stage=stage, text=text):
+                    self.assertFalse(kept(text, ctx))
+
+    def test_harmless_free_time_subscription_and_catch_up_wordings_are_kept(self):
+        for stage in (*STAGES, 'after'):
+            ctx = after_outcome_ctx() if stage == 'after' else stage_ctx(stage)
+            for text in REVIEW_KEEP:
+                with self.subTest(stage=stage, text=text):
+                    hits = guard_text(text, ctx).hits
+                    self.assertFalse([h for h in hits if h.category == 'staged_price_leak'
+                                      or h.rule in ('enrol_ask', 'level_medium')], hits)
+                    if stage != 'discovery':
+                        self.assertTrue(kept(text, ctx), hits)
+
+    def test_a_worry_denied_as_never_happening_gets_the_authored_test(self):
+        e = engine()
+        plan = owed_move_plan(e, 'F2-PUSH')
+        authored = plan.intent.fallbacks[0]
+        speech = hear(e, plan, 'Missing a study session because of work never happens to me, so '
+                               'catching up is easy.')
+        self.assertEqual(speech.tail_text, authored)
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['credited'], {})
+        self.assertTrue(e.scheduler.is_delivered('F2-PUSH'))
+
+
 if __name__ == '__main__':
     unittest.main()

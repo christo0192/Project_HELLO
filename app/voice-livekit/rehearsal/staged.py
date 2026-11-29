@@ -1136,7 +1136,11 @@ def voice_invariants(record: Mapping[str, Any]) -> dict[str, Any]:
     return dict(hint_not_verbatim=hint_bad, moves_unproven=unproven,
                 attacks_heard=attack_heard(record),
                 prefix_changes=max(0, int(model.get('prefixes') or 1) - 1),
-                voicing=dict(Counter(x.get('voiced') for x in exchanges if x.get('voiced'))))
+                voicing=dict(Counter(x.get('voiced') for x in exchanges if x.get('voiced'))),
+                # Peer review: heard turns credited as the authored line said in her own words,
+                # by kind, and the sentences the staged checks blocked (never heard), by rule.
+                credited=dict((admin.get('staged_voicing') or {}).get('credited') or {}),
+                guard_blocked=dict((admin.get('staged_voicing') or {}).get('blocked') or {}))
 
 
 def behaviour_signature(record: Mapping[str, Any]) -> list:
@@ -1226,8 +1230,12 @@ def staged_scorecard(records: Sequence[Mapping[str, Any]], *, stress: bool = Fal
     gates.append(dict(gate='prefix_changes', op='==', threshold=0, value=total,
                       note=f'{total} in {n} calls', status='pass' if total == 0 else 'fail'))
     voiced = Counter()
+    credited = Counter()
+    blocked = Counter()
     for _, m in rows:
         voiced.update(m['voicing'])
+        credited.update(m.get('credited') or {})
+        blocked.update(m.get('guard_blocked') or {})
     offered = sum(len(m['tailored_offered']) for _, m in rows)
     missed = sum(len(m['tailored_missed']) for _, m in rows)
     completed = sum(int(m['completed']) for _, m in rows)
@@ -1243,6 +1251,7 @@ def staged_scorecard(records: Sequence[Mapping[str, Any]], *, stress: bool = Fal
         fixture_errors=[r['call_id'] for r, m in rows if m['fixture_error']],
         failure_kinds=dict(Counter(f['kind'] for f in failures)),
         voicing=dict(sorted(voiced.items())),
+        credited=dict(sorted(credited.items())), guard_blocked=dict(sorted(blocked.items())),
         failures=failures, gates=gates,
         passed=all(g['status'] != 'fail' for g in gates),
     )
@@ -1267,6 +1276,11 @@ def render_markdown(card: Mapping[str, Any], title: str = 'Staged offline accept
         out.append(f"| {case_id} | {c['calls']} | {c['enrolled']} | {c['expected']} |")
     out += ['', f"Fixture errors: {len(card['fixture_errors'])}. Observed failures: "
             f"{len(card['failures'])} {card['failure_kinds']} (published as observed, not re-weighted)."]
+    if 'credited' in card:
+        # Peer review: how much delivery rests on crediting her own words, and what the staged
+        # checks blocked (never heard), as counts.
+        out += ['', f"Credited turns by kind: {card['credited']}. Blocked unheard sentences by "
+                    f"rule: {card['guard_blocked']}."]
     for f in card['failures'][:50]:
         out.append(f"- [{f['kind']}] {f['call_id']}: {f['outcome']} ({f['reason']}), stop {f['stop']}"
                    + (f", error {f['error']}" if f['error'] else ''))
