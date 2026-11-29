@@ -2892,25 +2892,57 @@ def _m036_note_vad_mark(speaking: Any, event_type: Any, event: Any, wall: float)
         pass
 
 
+def _m036_note_final_mark(speaking: Any, wall: float) -> None:
+    """M036 S01 (rig lane F, review F2): stamp the arrival time of one
+    NON-EMPTY STT final on the speech dict (content-free: a time only).
+    Called from the transcript hook only while S01 is effective; only S01
+    reads the ``m036_final_marks`` key. Bounded like the VAD marks. Never
+    raises."""
+    try:
+        if not isinstance(speaking, dict):
+            return
+        finals = speaking.setdefault("m036_final_marks", [])
+        finals.append(int(round(float(wall) * 1000)))
+        del finals[:-_M036_VAD_MARKS_MAX]
+    except Exception:  # noqa: BLE001 - observation never breaks the transcript hook
+        pass
+
+
 def _m036_vad_disproves_overlap(
     marks: Any, since_ms: int | None, anchor_ms: int | None,
+    finals: Any = None,
 ) -> bool:
     """M036 S01: True only when the local VAD proves the turn's speech began
     AFTER the latest bot line's first audio although the SDK's speech-start
     anchor says it began before (the SDK can leave that anchor at an earlier
     turn's commit; rig call pause_then_resume, 2026-11-29).
 
-    Proof needs all of: at least one speech onset reported since the previous
-    turn hook (``since_ms``), every such onset at or after ``anchor_ms``, and
-    the candidate not mid-speech at ``anchor_ms`` for THIS turn (the last
+    Proof needs all of: the arrival times of the STT finals (``finals``; no
+    record proves nothing); NO final arrival and NO VAD boundary between the
+    previous turn hook (``since_ms``) and ``anchor_ms`` (words or speech of
+    THIS turn that predate the line: rig call 897cb21a, "0.5" said and
+    finalised before "Sorry, I didn't quite catch that", dispatched only
+    after the next answer); at least one speech onset reported since the
+    previous hook, every such onset at or after ``anchor_ms``; and the
+    candidate not mid-speech at ``anchor_ms`` for THIS turn (the last
     boundary at or before it is an end; or a segment open at it had ended by
     the previous hook, which committed it as the earlier turn; or there is no
     boundary before it and the history is not truncated). Anything less keeps
     the SDK's verdict."""
     if not isinstance(marks, list) or not isinstance(anchor_ms, int) or isinstance(anchor_ms, bool):
         return False
+    if not isinstance(finals, list):
+        return False
     rows = [m for m in marks if isinstance(m, tuple) and len(m) == 3]
     since = since_ms if isinstance(since_ms, int) else None
+
+    def _in_gap(at: Any) -> bool:
+        return isinstance(at, int) and (since is None or at > since) and at <= anchor_ms
+
+    if any(_in_gap(at) for at in finals):
+        return False
+    if any(_in_gap(at) or _in_gap(arrival) for _kind, at, arrival in rows):
+        return False
     window = [onset for kind, onset, arrival in rows
               if kind == "start" and (since is None or arrival > since)]
     if not window or min(window) < anchor_ms:
@@ -11768,6 +11800,7 @@ async def _run_native_phone_screening(
             and _m036_vad_disproves_overlap(
                 candidate_speaking.get("m036_vad_marks"), m036_vad_since_ms,
                 latest_assistant_anchor[0],
+                finals=candidate_speaking.get("m036_final_marks"),
             )
         ):
             # S01 (rig lane F): the SDK's speech-start anchor is stale (it can
@@ -11793,12 +11826,14 @@ async def _run_native_phone_screening(
                 candidate_speaking.get("m036_vad_marks"), m036_vad_since_ms,
                 m036_delivered_wall_ms["value"],
             )
-            and phone.phone_interrupted_answer_supported(question.spoken_text, text)
+            and phone.phone_owed_answer_strict_evidence(question.spoken_text, text)
         ):
             # S01 (rig lane F): words said over the START of the line were
             # merged with words said after it played in full, and the turn
-            # answers that heard question (rig call over_talker: "30 days."
-            # over the line, then "30 days." after it). Credit it, never re-ask.
+            # carries POSITIVE answer evidence for that heard question (rig
+            # call over_talker: "30 days." over the line, then "30 days."
+            # after it). Credit it, never re-ask. The tail of an earlier
+            # answer plus "Okay, one second." is not evidence: asked again.
             overlap = False
             _log.info(
                 "unknown_event", error_type="phone_interrupted_recovery",
@@ -12717,6 +12752,15 @@ async def _run_native_phone_screening(
             and guarded_decision is None
         ):
             ask_on_objective = ask_covers_objective or (coverage_hint is True)
+
+            def _log_drift_notice_valve() -> bool:
+                # M036 S07 (rig lane F): content-free; True so the valve opens.
+                _log.info(
+                    "unknown_event", error_type="phone_essential_repair",
+                    error_category="drift_notice_answer_credited",
+                )
+                return True
+
             if (
                 not ask_on_objective
                 and (
@@ -12731,6 +12775,17 @@ async def _run_native_phone_screening(
                 # the candidate just answered. Same narrow high-confidence
                 # predicate the contiguous volunteered-objective skip uses.
                 and not phone.phone_answer_covers_objective(question.objective_text, text)
+                # M036 S07 (rig lane F): the same valve for a bare notice
+                # answer ("30 days.") given after a line that drifted off the
+                # notice question: credited, never asked again (rig call
+                # pause_then_resume said "30 days." four times).
+                and not (
+                    essential_answer_repair
+                    and phone.phone_drift_notice_answer_covers(
+                        question.objective_text, text, prompt,
+                    )
+                    and _log_drift_notice_valve()
+                )
                 # Baseline-fix 2a (session 4355b045, 2026-09-08): a MANDATORY
                 # question (compensation / notice-period — the only classes this
                 # delivery-drift branch fires on) that already exhausted its
@@ -14632,7 +14687,9 @@ async def _run_native_phone_screening(
         interrupted: bool = False, delivered_seq: int | None = None,
     ) -> None:
         """Commit terminal intent only for its correlated speech handle."""
-        if interrupted_credit_guard:  # S01 (rig lane F)
+        if interrupted_credit_guard and (
+            delivered_seq is None or delivered_seq == speech_sequence[0]
+        ):  # S01 (rig lane F): only the LATEST line's playout stamps it
             m036_delivered_wall_ms["value"] = (
                 None if interrupted else int(round(time.time() * 1000))
             )
@@ -16744,6 +16801,8 @@ async def _run_phone_session(
             if bool(getattr(event, "is_final", False)):
                 final_wall = time.time()
                 latency_state["final_transcript_wall"] = final_wall
+                if m036_vad_marks_on:  # M036 S01: dark unless master + child are on
+                    _m036_note_final_mark(candidate_speaking, final_wall)
                 _log.info(
                     "unknown_event", error_type="voice_phone_boundary",
                     error_category="stt_final_arrived",

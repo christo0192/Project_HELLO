@@ -908,6 +908,9 @@ class RealProviders:
                 signals["candidate_activity"].set()
             if event.is_final:
                 latency_state["final_transcript_wall"] = time.time()
+                if vad_marks_on and event.transcript and event.transcript.strip():
+                    # Production's transcript hook records the same S01 marks.
+                    mod._m036_note_final_mark(speaking, time.time())
                 add("stt_final", text=event.transcript)
                 finals.put_nowait(event.transcript)
                 if str(event.transcript or "").strip():
