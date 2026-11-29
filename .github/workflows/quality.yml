@@ -323,6 +323,19 @@ jobs:
           cat /tmp/m036-tail-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-tail-contract.log; then echo "::error::tail recovery SDK contract tests skipped"; exit 1; fi
 
+      # M036 lane B sustained-speech yield (phone_speech_yield.py): a held short
+      # final commits once through commit_user_turn, an empty commit latches the
+      # turn flag (so the coordinator never makes one), the SDK hold rule the
+      # owner mirrors, and interrupt(force=False) on the exact real handle.
+      # Checked against the REAL pinned SDK in the same venv; a skip is a failure.
+      - name: Speech yield real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          PHONE_SPEECH_YIELD_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_speech_yield_sdk -v > /tmp/speech-yield-contract.log 2>&1 || { cat /tmp/speech-yield-contract.log; exit 1; }
+          cat /tmp/speech-yield-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/speech-yield-contract.log; then echo "::error::speech yield SDK contract tests skipped"; exit 1; fi
+
       # M036 S17 live-like audio rig (tools/m036_live_*.py): a whole phone call on
       # the REAL livekit-agents 1.6.4 AgentSession with production's provider
       # session builder, phone Agent, gate and native coordinator; only the vendors
