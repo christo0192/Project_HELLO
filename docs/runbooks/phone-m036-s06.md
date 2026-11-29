@@ -55,6 +55,31 @@ A greeting mixed with an answer-bearing token ("Hello, yes", "Haan hello",
 keeps baseline routing. Affirmatives may still lead an explicit repeat or
 line phrase ("Okay sorry, could you repeat it?").
 
+### Fix-C additions (same flag)
+
+* Real-call shapes the first matcher missed are now `repeat`: "Can you
+  (please) come again?", "come again with the question", "Can you come back
+  to the question?", "Could you (please) pardon (again)?", "I'm so sorry,
+  could you...", "Sorry if you don't mind, could you...", "I am not getting
+  you". A filler-only turn ASKED with a question mark ("Sorry?", "Excuse
+  me?") is a pardon; it used to fall to the patience gate as a hesitation and
+  be suppressed. "Sorry", "I am so sorry" (no question mark) and answers that
+  merely contain "sorry", "again" or "come" keep baseline routing. Measured on
+  the 115 real calls: 11 more repeat requests matched, 0 new matches on any
+  other candidate turn.
+* Late repeat after a bare acknowledgement. When an exchange is only an
+  acknowledgement ("Yeah", "Okay, yes"), is still uncommitted, and the
+  candidate is already speaking again when its background commit runs, the
+  commit waits (at most `PHONE_REPEAT_LATE_HOLD_MAX_SEC`, 6 s; released by the
+  next final's hook entry, or `PHONE_REPEAT_LATE_FINAL_GRACE_SEC`, 2 s, after
+  that speech ended with no final; logged `late_repeat_commit_wait` with
+  `duration_sec`). If that next final is a repeat / line request that began
+  before the next line (or the next line was cut before its question), it
+  repeats the question the candidate heard (`late_repeat_hold`): the
+  acknowledgement is never committed as the answer
+  (`repeat_hold_commit_skipped`) and the cursor stays. Any other final
+  releases the commit unchanged. No reply waits on this hold.
+
 ## Single clarification arbiter
 
 `phone.phone_clarification_decision` returns one immutable

@@ -898,6 +898,17 @@ class TestFixCAckGuard(unittest.TestCase):
                             "be doable. Are you living in Bangalore?", "I need 15 days.")
         self.assertEqual(out, "Fifteen days is nice and quick, Are you living in Bangalore?")
 
+    def test_pay_comparison_the_candidate_never_made_is_dropped(self):
+        # Sim d7b4b9f8 ON: only "8.5" had been heard of the expected CTC; the
+        # candidate went on to say 13 lakhs minimum.
+        out, dropped = self.guard(
+            "Okay, so you're looking at something in the same range as now. "
+            "And what's your notice period?", "8.5 CTC", "8.5 Yeah, very nice. Okay, so well")
+        self.assertEqual((out, dropped), ("Okay, And what's your notice period?", 1))
+        # "range" meaning variety is not a pay claim.
+        reply = "That's a solid range of courses. Have you sold tech courses?"
+        self.assertEqual(self.guard(reply, "CAT, CLAT and CA courses."), (reply, 0))
+
     def test_specific_true_acknowledgements_are_kept(self):
         for reply, said in (
             ("Five years in operations, that's solid experience. What is your notice period?",
@@ -963,9 +974,13 @@ class TestFixCLlmNodeWiring(unittest.IsolatedAsyncioTestCase):
         @dataclass
         class Settings:
             tool_choice: str = "auto"
-        with _env(env), patch.object(phone, "phone_generative_objective_guard_enabled", return_value=False):
+        log = MagicMock()
+        with _env(env), patch.object(phone, "phone_generative_objective_guard_enabled", return_value=False), \
+                patch.object(phone, "_log", log):
             agent = self._agent()
             chunks = [c async for c in agent.llm_node(None, [], Settings())]
+        self.categories = [c.kwargs.get("error_category") for c in log.info.call_args_list
+                           if c.kwargs.get("error_type") == "phone_warm_output"]
         return "".join(c if isinstance(c, str) else "" for c in chunks)
 
     async def test_off_and_master_off_stream_is_unchanged(self):
@@ -977,6 +992,7 @@ class TestFixCLlmNodeWiring(unittest.IsolatedAsyncioTestCase):
         # The name was allowed once (first line of the call): kept. The
         # unsupported inference is dropped; the question is untouched.
         self.assertEqual(out, "No worries at all, Ravi. Are you living in Bangalore?")
+        self.assertEqual(self.categories, ["ack_unsupported_dropped"])
 
 
 if __name__ == "__main__":

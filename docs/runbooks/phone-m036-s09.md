@@ -66,6 +66,29 @@ deferral.
   ("we'll", "they'll", "the team'll") are matched. A date or "good fit"
   inside a QUESTION is an ask, not a claim. The fixed closing clause "the team
   will be in touch about next steps" is approved copy and is not counted.
+- Fix-C, deterministic output guards on every generated post-consent reply
+  (`PhoneScreeningAgent._m036_warm_output`, pure code in `phone_warm_facts.py`),
+  applied to the text stream before any other phone guard reads it, so audio
+  and transcript agree:
+  - Name cap: the record first name and any name the candidate gave ("my
+    name is X", "this is X") may be used in at most
+    `PHONE_WARM_NAME_MAX_USES` (2) generated replies after the greeting, with
+    at least `PHONE_WARM_NAME_MIN_GAP_LINES` (3) replies between uses; any
+    other use is removed with its comma ("No worries, X." -> "No worries.").
+    Logged `error_type=phone_warm_output`, `error_category=name_use_capped`.
+  - Unsupported acknowledgement: on an ordinary screening reply to an answer
+    (not a turn where the candidate asked something), an acknowledgement
+    clause that names notice, leave, pay, location, commute or a date AND adds
+    at least two content words the candidate (or the question) never said is
+    dropped; a reply whose whole opening was dropped starts with "Thanks for
+    explaining that." Any sentence with a question cue, or about the role, the
+    company or the résumé, is never changed. Logged `ack_unsupported_dropped`.
+    Measured on the 1,356 real-call bot lines that answer an answer: 102
+    changed (mostly commute and pay verdicts the block above forbids), 0
+    question sentences changed.
+  - The prompt block adds two rules (no added reading of notice/leave/pay/
+    location/dates; the name rarely, never in two replies in a row), and the
+    first rider swap keeps the base "react to the exact thing" anchor.
 
 ## Behaviour with PHONE_DATED_ROLE_FACTS on
 

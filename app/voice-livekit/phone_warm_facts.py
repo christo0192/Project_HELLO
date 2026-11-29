@@ -915,6 +915,11 @@ _ACK_SENSITIVE_RE = re.compile(
     r"immediate\w*|availab\w*|january|february|march|april|june|july|august|"
     r"september|october|november|december|mid-\w+)$"
 )
+#: A pay comparison the candidate may never have made ("the same range as now").
+_ACK_SENSITIVE_PHRASE_RE = re.compile(
+    r"\b(?:same|similar|higher|lower|bigger|smaller)\s+(?:range|band|bracket|ballpark|level)\b",
+    re.IGNORECASE,
+)
 #: Function words, stock acknowledgement words and question framing: never
 #: evidence of an added claim on their own.
 _ACK_STOPWORDS = frozenset("""
@@ -1010,7 +1015,9 @@ def phone_warm_ack_clause_unsupported(clause: Any, support: set[str]) -> bool:
     the topic and adds at least PHONE_WARM_ACK_MIN_UNSUPPORTED content words
     the candidate never said. Numbers are never counted. Pure."""
     words = _ack_words(clause)
-    if not any(_ACK_SENSITIVE_RE.match(w) for w in words):
+    if not any(_ACK_SENSITIVE_RE.match(w) for w in words) and not (
+        isinstance(clause, str) and _ACK_SENSITIVE_PHRASE_RE.search(clause)
+    ):
         return False
     novel = [
         w for w in words
