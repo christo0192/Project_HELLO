@@ -228,6 +228,25 @@ class TestPartLabels(unittest.TestCase):
                 self.assertNotIn(label, slots.FOLLOWUP_WORDING.values())
                 self.assertLessEqual(set(re.findall(r"\{(\w+)\}", label)), {"place", "city"})
 
+    def test_a_count_of_the_employers_is_not_a_guessed_figure(self):
+        """Final review N5: "each of those two companies" counts the employers
+        already named; it guesses no duration. A guessed duration still
+        drifts."""
+        resolved = slots.resolve_question_spec(
+            "Looking back at your company history, how long did you stay in each, and what led you to "
+            "move from one to the next?")
+        answer = ["I left for better growth and salary."]
+        for line, expected in (
+            ("Got it. And roughly how long were you at each of those two companies?", "delivered"),
+            ("Okay. Roughly how long did you stay at each of the two places?", "delivered"),
+            ("Right. How long were you with each of those three employers?", "delivered"),
+            ("So how long were you at each, about two years?", "guessed_figure"),
+            ("How long did you stay at each of those two companies, two years each?", "guessed_figure"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(slots.followup_delivery(
+                    resolved, "q5.durations", line, question_acts=1, candidate_fragments=answer), expected)
+
     def test_acknowledgement_notes_are_guidance_never_question_text(self):
         self.assertLessEqual(set(slots.PART_ACK_NOTE), set(slots.FOLLOWUP_WORDING))
         for key, note in slots.PART_ACK_NOTE.items():

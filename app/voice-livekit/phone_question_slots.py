@@ -1037,6 +1037,10 @@ _FIRST_ASK_RE = re.compile(
 _FIGURE_RE = re.compile(
     r"\d+(?:\.\d+)?|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|"
     r"forty|fifty|sixty|seventy|eighty|ninety|hundred|lakhs?|crores?)\b", re.I)
+#: "each of those two companies" counts the employers already named: context,
+#: not a guess at the missing figure (S13 final review N5). Bounded, no `.*`.
+_EMPLOYER_COUNT_RE = re.compile(
+    r"\b(?:two|three|four|2|3|4)\s+(?:companies|places|jobs|roles|employers|organi[sz]ations|firms)\b", re.I)
 #: The check reads at most this many characters of a line, and of each
 #: question sentence in it (latency bound).
 _DELIVERY_MAX_CHARS = 400
@@ -1165,7 +1169,8 @@ def followup_delivery(
     if any(_second_ask(part) for part in own):
         return "two_questions"
     said = {m.group(0).casefold() for f in (candidate_fragments or ()) for m in _FIGURE_RE.finditer(_normalise(f))}
-    if any(m.group(0).casefold() not in said for part in own for m in _FIGURE_RE.finditer(part)):
+    if any(m.group(0).casefold() not in said
+           for part in own for m in _FIGURE_RE.finditer(_EMPLOYER_COUNT_RE.sub(" ", part))):
         return "guessed_figure"
     return DELIVERED
 
