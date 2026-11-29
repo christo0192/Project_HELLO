@@ -81,15 +81,19 @@ deferral.
     "No worries."). A name used as a word of the sentence ("should I call you
     X or Y?", "years at Wipro", "what will be") is never cut. The identity
     check (`name_confirm`), the clarification policy and every protected
-    phase are never edited. Logged `error_type=phone_warm_output`,
+    phase are never edited; the generated goodbye (`closing`) counts against
+    the cap. Logged `error_type=phone_warm_output`,
     `error_category=name_use_capped`.
   - Unsupported acknowledgement: on an ordinary screening reply to an answer
     (not a turn where the candidate asked something), whole sentences only.
     A sentence is flagged when a clause names notice, leave, pay, location,
     commute or a date AND adds at least two content words the candidate (or
-    the question) never said, or when it moves a number the candidate said
-    onto another unit ("8.5" said as the CTC spoken back as "eight and a half
-    years"). A flagged sentence with nothing spoken yet is dropped (or, when
+    the question) never said, or when it moves a number onto another kind
+    of unit: a number from the answer just given spoken back with another
+    unit ("8.5 CTC" acknowledged as "eight and a half years"), or a pay
+    figure from anywhere in the call read back as a time span. A rounding
+    ("nearly three years") or a unit the candidate left out is not flagged,
+    and a bare answer may take the unit the question asked for. A flagged sentence with nothing spoken yet is dropped (or, when
     it opened the reply, replaced by a neutral line that rotates through
     `PHONE_WARM_NEUTRAL_ACKS`); one whose true opening was already spoken is
     closed there ("Tin Factory, got it."). The last sentence of a reply is
@@ -97,8 +101,10 @@ deferral.
     imperative ("please", "kindly", "next", "let's talk"), two content words
     shared with the authorized question, or a subject that is the role, the
     company or the résumé. Logged `ack_unsupported_dropped`. Measured on the
-    1,356 real-call bot lines that answer an answer: 100 changed, 0 last
-    sentences changed, 0 question sentences lost, 0 new broken joins.
+    1,356 real-call bot lines that answer an answer: 97 changed, 0 last
+    sentences changed, 0 question sentences lost, 0 new broken joins; the
+    first speakable fragment is held 0 characters at the median, 3 at p90
+    and 33 at p99 (offline, 3-character stream).
   - The wrapper keeps provider chunk objects (id and usage survive) and
     closes the provider stream when a downstream guard abandons the reply.
   - The prompt block adds two rules (no added reading of notice/leave/pay/
