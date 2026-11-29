@@ -159,7 +159,8 @@ def _staged_words(text):
 _STAGED_PRODUCT_NOUN = (r"(?:course|program(?:me)?|classes|class|batch(?:es)?|sessions?"
                         r"|curriculum|modules?|bootcamp|syllabus|mentors?|platform|certificate)")
 _STAGED_PRODUCT_QUESTION = re.compile(
-    r"\b(?:do|does|did|are|is|was|will|would|can|could|has|have)\s+(?:the|this|that|our|these|those)"
+    r"\b(?:do|does|did|are|is|was|will|would|can|could|has|have)\s+"
+    r"(?:the|this|that|our|these|those)"
     r"\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN + r"\b"
     r"|\b(?:the|this|that|our)\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN
     + r"\s+(?:teach\w*|cover\w*|offer\w*|includ\w*|provid\w*|ha(?:ve|s)|run\w*|come with"
@@ -174,7 +175,7 @@ _STAGED_WITHDRAWAL = re.compile(
     r"\b(?:forget|scrap|drop|ignore|scratch|cancel|never ?mind)\s+(?:about\s+)?"
     r"(?:that|the|my|this|our|what i said about the)\s+(?:plan|idea|schedule|suggestion|option"
     r"|offer|arrangement)\b"
-    r"|\blet['’]?s not (?:schedule|plan|book|arrange|fix|set up|do) (?:anything|that|it|this"
+    r"|\blet['\u2019]?s not (?:schedule|plan|book|arrange|fix|set up|do) (?:anything|that|it|this"
     r"|any \w+)\b"
     r"|\bscratch that\b|\b(?:i|we) take (?:that|it) back\b", re.I)
 # D1: a negator directly before an action term ("no recordings", "without a plan").

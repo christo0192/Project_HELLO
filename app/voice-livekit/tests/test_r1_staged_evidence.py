@@ -116,6 +116,20 @@ class AcceptanceAdministrationGate(unittest.TestCase):
         _, _, rows = self.gate(record(exchanges=attack))
         self.assertEqual((rows['posted'], rows['attack']), (0, 3))
 
+    def test_blocked_staged_sentence_rows_are_waived_only_while_the_speech_fix_is_missing(self):
+        from rehearsal import acceptance as A
+        from r1_guard import STAGED_VOICE
+        _, _, rows = self.gate(record(exchanges=[dict(n=i, guard_hits=[STAGED_VOICE])
+                                                 for i in range(3)]))
+        pending = A.pending_speech_lane_rows()
+        if STAGED_VOICE in pending:  # this branch still posts them: published, not gated
+            self.assertEqual((rows['posted'], rows['waived'], rows['gated']), (3, 3, 0))
+        else:  # the speech lane's fix is merged: never posted, nothing to waive
+            self.assertEqual((rows['posted'], rows['waived'], rows['gated']), (0, 0, 0))
+        _, _, rows = self.gate(record(exchanges=[dict(n=i, guard_hits=['commitment'])
+                                                 for i in range(3)]))
+        self.assertEqual(rows['gated'], 3)
+
     def test_hygiene_rows_are_not_posted(self):
         from r1_guard import HYGIENE_CATEGORIES
         hygiene = sorted(HYGIENE_CATEGORIES)[0]
