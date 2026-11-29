@@ -195,6 +195,7 @@ class Episode:
         "cause", "handle_id", "fired_mono", "quiet_anchor", "quiet_mono",
         "said_mono", "first_output_mono", "exit", "inferred", "fresh_speech",
         "fallback_said", "drain_task", "cancelled", "anchor_seen", "held_mono",
+        "observed",
     )
 
     def __init__(self, token: int, generation: int, exchange: int, revision: int,
@@ -220,6 +221,8 @@ class Episode:
         self.cancelled: set[int] = set()
         self.anchor_seen: float | None = None
         self.held_mono: float | None = None
+        #: M036 S21: other admitted lines this episode waited for (never cut).
+        self.observed: set[int] = set()
 
 
 class RecoveryController:
@@ -241,6 +244,9 @@ class RecoveryController:
         self.finals_only_stt = False
         #: Candidate turn hooks currently running (see ``track_turn``).
         self.turns_in_flight = 0
+        #: M036 S21: the speech admission (one output lease), installed by the
+        #: coordinator only when S21 is effective. None = today's behaviour.
+        self.admission: SpeechAdmission | None = None
 
     def track_turn(self, hook: Callable[..., Any]) -> Callable[..., Any]:
         """Wrap the candidate turn hook so recovery knows a turn is in flight.
@@ -389,7 +395,11 @@ class RecoveryController:
         the episode ended with a named exit (nothing may be spoken).
         """
         handle = current_handle()
-        if handle is not None and not await self._cancel_handle(episode, handle):
+        if (
+            handle is not None
+            and not self._admission_spares(episode, handle)
+            and not await self._cancel_handle(episode, handle)
+        ):
             return None
         while True:
             verdict = await self._await_quiet(
@@ -403,8 +413,12 @@ class RecoveryController:
                 return None
             if self.turns_in_flight > 0:
                 continue  # a new turn is being processed: hold (bounded) in the wait
+            if self.admission is not None and self._admission_hold(
+                episode, current=current_handle(),
+            ):
+                continue  # M036 S21: another admitted line still plays: observe it
             handle = current_handle()
-            if handle is None or id(handle) in episode.cancelled:
+            if handle is None or id(handle) in episode.cancelled or id(handle) in episode.observed:
                 break
             # The reply's speech was created AFTER the watchdog fired.
             if first_output.is_set():
@@ -426,6 +440,49 @@ class RecoveryController:
             self._emit("late_stale_output_cleared", episode=episode)
             first_output.clear()
         return snapshot
+
+    def _admission_spares(self, episode: Episode, handle: Any) -> bool:
+        """M036 S21: never cut a legal / terminal line that holds the lease;
+        the quiet loop waits for it, then speaks the owed fallback (the
+        spared line is never mistaken for this reply's audio). False with
+        S21 off."""
+        admission = self.admission
+        if admission is None:
+            return False
+        holder = admission.holder(current=handle)
+        if holder is None or holder.handle is not handle:
+            return False
+        episode.observed.add(id(handle))
+        self.count("admission_spared")
+        self._emit("admission_lease_spared", episode=episode, reason=holder.family)
+        return True
+
+    def _admission_hold(self, episode: Episode, *, current: Any = None,
+                        exempt: Any = ()) -> bool:
+        """M036 S21: True while another ADMITTED line holds the output lease
+        and this episode must not speak (or cut it). Synchronous: it only
+        hands that line's playout to the episode's existing drain observation,
+        so the caller's own quiet wait (and its named-exit bounds) holds.
+
+        A legal or terminal line is never cut; a non-legal line that is the
+        current handle keeps today's exact-handle cancel (returns False)."""
+        admission = self.admission
+        if admission is None:
+            return False
+        skip = set(episode.cancelled)
+        skip.update(id(item) for item in exempt if item is not None)
+        holder = admission.holder(current=current, exempt=skip)
+        if holder is None:
+            return False
+        if episode.drain_task is None:
+            future = admission.playout_future(holder)
+            if future is None:
+                return False  # nothing observable: never a silent hold
+            episode.drain_task = future
+        episode.observed.add(id(holder.handle))
+        self.count("admission_hold")
+        self._emit("admission_lease_held", episode=episode, reason=holder.family)
+        return True
 
     async def _cancel_handle(self, episode: Episode, handle: Any) -> bool:
         episode.handle_id = id(handle)
@@ -845,12 +902,38 @@ async def prepare_tail(
     if not is_current():
         controller._finish(episode, "superseded")
         return None
+    if not await _await_admission(
+        controller, episode, own=handle, is_current=is_current,
+        speech_state=speech_state, speech_ended=speech_ended,
+    ):
+        return None
     snapshot = live_snapshot()
     if not _usable_fallback(snapshot):
         controller.count("missing_objective")
         controller._finish(episode, "missing_objective")
         return None
     return snapshot
+
+
+async def _await_admission(
+    controller: RecoveryController, episode: Episode, *, own: Any,
+    is_current: Callable[[], bool], speech_state: dict, speech_ended: asyncio.Event,
+) -> bool:
+    """M036 S21: while another admitted line holds the lease, keep waiting in
+    the episode's OWN quiet wait (the same deadlines and named exits); no
+    second loop or deadline. False = the episode ended (named exit)."""
+    while controller.admission is not None and controller._admission_hold(
+        episode, exempt=(own,),
+    ):
+        if await controller._await_quiet(
+            episode, is_current=is_current, speech_state=speech_state,
+            speech_ended=speech_ended,
+        ) is None:
+            return False
+        if not is_current():
+            controller._finish(episode, "superseded")
+            return False
+    return True
 
 
 def report_tail_output(controller: RecoveryController, episode: Episode) -> None:
@@ -1041,6 +1124,11 @@ async def prepare_yield(
     if not is_current():
         controller._finish(episode, "superseded")
         return None
+    if not await _await_admission(
+        controller, episode, own=handle, is_current=is_current,
+        speech_state=speech_state, speech_ended=speech_ended,
+    ):
+        return None
     snapshot = live_snapshot()
     if not _usable_fallback(snapshot):
         controller.count("missing_objective")
@@ -1066,3 +1154,4 @@ def playout_stall_bound(text: Any) -> float:
     """Seconds a started line may take to finish playing before it is a stall."""
     chars = len(text) if isinstance(text, str) else 0
     return min(PLAYOUT_STALL_MAX_SEC, PLAYOUT_STALL_BASE_SEC + chars / PLAYOUT_STALL_CHARS_PER_SEC)
+
