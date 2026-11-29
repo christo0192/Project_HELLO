@@ -926,6 +926,34 @@ class TestScenarioAssertions(unittest.TestCase):
         vacuous["api"]["old_leg_writes"] = []
         self.assertEqual(scenarios.evaluate("late_old_leg_events", vacuous), ["no_late_old_leg_write_observed"])
 
+    def test_a_raised_stall_after_a_durable_terminal_is_a_named_outcome(self):
+        """Lane D: the worker posts `consent.failed`, closes the room and THEN
+        re-raises its named stall signal (the inherited gate re-raise). That is
+        bounded, not a crash; everything else that raises stays `failed`."""
+        from tools.m036_simulator_session import raised_outcome
+
+        class Stall(Exception):
+            pass
+
+        ok = raised_outcome(Stall(), prior_outcome="bounded_incomplete", terminal="consent.failed",
+                            stall_type=Stall)
+        self.assertEqual(ok, "terminal:output_stalled")
+        result = scenarios.healthy_result("stalled_tts_output")
+        result["outcome"] = ok
+        self.assertEqual(scenarios.evaluate("stalled_tts_output", result), [])
+        # Not the stall signal, no durable terminal, a wall cap first, or no
+        # worker stall type: still a failure, exactly as before.
+        self.assertEqual(raised_outcome(RuntimeError(), prior_outcome="bounded_incomplete",
+                                        terminal="consent.failed", stall_type=Stall), "failed")
+        self.assertEqual(raised_outcome(Stall(), prior_outcome="bounded_incomplete", terminal=None,
+                                        stall_type=Stall), "failed")
+        self.assertEqual(raised_outcome(Stall(), prior_outcome="wall_timeout", terminal="consent.failed",
+                                        stall_type=Stall), "failed")
+        self.assertEqual(raised_outcome(Stall(), prior_outcome="bounded_incomplete", terminal="consent.failed",
+                                        stall_type=None), "failed")
+        failed = dict(result, outcome="failed")
+        self.assertIn("unbounded:failed", scenarios.evaluate("stalled_tts_output", failed))
+
     def test_a_runner_that_never_advances_fails_every_progress_scenario(self):
         async def broken_runner(call, **kwargs):
             return {"outcome": "terminal:broken", "live_tasks_cancelled_at_teardown": 0,

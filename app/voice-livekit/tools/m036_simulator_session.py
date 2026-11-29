@@ -499,6 +499,26 @@ def _persistence_spy(name: str, calls: list[str]):
     return spy
 
 
+def raised_outcome(exc: BaseException, *, prior_outcome: str, terminal: str | None,
+                   stall_type: type | None) -> str:
+    """The outcome of a session task that RAISED (lane D, simulator fix).
+
+    The worker's gate turns a stalled playout into its named ``gate_failed``
+    exit: teardown posts the durable terminal, the room is closed, and only
+    then is the stall re-raised to the job (the inherited re-raise every gate
+    exception gets). Reporting that as ``failed`` (an unbounded crash) was a
+    harness misreading. It is ``terminal:output_stalled`` ONLY when all hold:
+    the exception is the worker's own named stall signal, the strict API
+    already holds a terminal the worker posted, and no wall cap fired first.
+    Any other exception, or a stall with no durable terminal, stays
+    ``failed``; a wall timeout stays a failure too.
+    """
+    if (prior_outcome == "bounded_incomplete" and stall_type is not None
+            and isinstance(exc, stall_type) and terminal):
+        return "terminal:output_stalled"
+    return "failed"
+
+
 # ── the run ──────────────────────────────────────────────────────────────
 async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, journal: Any = None,
                    speed: float = 1.0, candidate_model_factory: Callable | None = None,
@@ -1008,7 +1028,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             error = {"type": type(exc).__name__,
                      "site": [{"function": f.name, "line": f.lineno, "file": f.filename.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]}
                               for f in traceback.extract_tb(exc.__traceback__)][-6:]}
-            outcome = "failed"
+            outcome = raised_outcome(exc, prior_outcome=outcome, terminal=api.terminal,
+                                     stall_type=getattr(agent_mod, "PhoneOutputStalled", None))
         finally:
             old_leg_release.set()  # never leave an old-leg call parked
             for session in sessions:
