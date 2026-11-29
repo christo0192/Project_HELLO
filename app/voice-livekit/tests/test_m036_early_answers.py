@@ -184,6 +184,23 @@ class TestLedger(unittest.TestCase):
         cov = ledger.coverage(self.q9)
         self.assertEqual((cov.status, cov.span), (ea.FULL, "I stay in Whitefield"))
 
+    def test_an_earlier_move_is_not_a_contest(self):
+        # Provider smoke 5acba9be: "got married and shifted to Bangalore" (past)
+        # had contested a clear residence; a past move is not a refusal.
+        self.observe("Yes, I'm staying in Koramangala only.", 3, 1)
+        self.observe("I got married and shifted to Bangalore, I believe in stability.", 4, 2)
+        self.assertEqual(self.ledger.coverage(self.q9).status, ea.FULL)
+        self.observe("I will shift to Pune next month.", 5, 3)
+        self.assertEqual(self.ledger.coverage(self.q9).status, ea.NONE)
+
+    def test_a_yes_answers_the_one_binary_part_asked(self):
+        # Provider smoke 156ac17a: "Yeah, obviously." to the relocation-only ask.
+        self.observe("I'm comfortable, but currently I'm staying in Hyderabad.", 3, 1)
+        self.ledger.arm_partial(self.q9, self.ledger.coverage(self.q9))
+        self.assertTrue(self.ledger.partial_answered(self.q9, "Yeah, obviously."))
+        self.assertTrue(self.ledger.partial_answered(self.q9, "No, I can't relocate."))
+        self.assertFalse(self.ledger.partial_answered(self.q9, "I have two kids."))
+
     def test_a_later_refusal_of_the_same_kind_contests(self):
         self.observe("I'm staying in Koramangala.", 3, 1)
         self.observe("I will shift to Pune next month.", 5, 2)

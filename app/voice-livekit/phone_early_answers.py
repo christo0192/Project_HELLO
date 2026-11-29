@@ -239,10 +239,6 @@ _CLAUSE_SPLIT_RE = re.compile(
     r",\s*(?=(?:but|and|so|also|plus|however|whereas|though|although)\b)|\bbut\b|\bhowever\b|"
     r"\bwhereas\b|\balthough\b|\bthough\b|"
     r"\band\s+(?=(?:i|i'm|i'?ve|my|we|we're)\b)", re.I)
-#: "and uh" / "and um" ends a thought on the phone (e0995421 shape); other
-#: fillers are dropped so "I am uh staying in X" stays one clause.
-_AND_FILLER_RE = re.compile(r"\band\s+(?:uh+|um+|hmm+)\b,?", re.I)
-_FILLER_RE = re.compile(r"\b(?:uh+|um+|hmm+)\b,?\s*", re.I)
 _NO_NOTICE_RE = re.compile(r"\bno\s+notice\s+period\b", re.I)
 _HINDI_NUM_UNIT_RE = re.compile(
     r"\b(?:ek|do|teen|char|chaar|paanch|panch|chhe|saat|aath|das|pandrah|bees|tees|saath|nabbe)\s+"
@@ -323,6 +319,9 @@ _WORK_CONTEXT_RE = re.compile(
     r"centre|center|startup|start-up|sales|field|job|work|working|training|guest\s+house|hostel|pg\s+for|"
     r"project|client|site|side|for\s+now|temporarily|temporary|for\s+a\s+few|this\s+week|today|"
     r"had\s+to|stepped\s+out|for\s+a\s+call|guest)\b", re.I)
+_PAST_MOVE_RE = re.compile(r"\b(?:shifted|moved|relocated|came)\s+(?:to|in|here|into)\b", re.I)
+_FUTURE_CUE_RE = re.compile(r"\b(?:will|'ll|going\s+to|gonna|planning|plan\s+to|next\s+(?:week|month|year)|soon|"
+                            r"want|wish|would|might|may)\b", re.I)
 _MOVE_RE = re.compile(r"\b(?:shift\w*|mov(?:e|ed|ing)|relocat\w*|settl\w*|come\s+to|coming\s+to)\b", re.I)
 _ORIGIN_RE = re.compile(
     r"\b(?:i'?m|i\s+am|am)\s+(?:originally\s+|basically\s+)?from\b|\bnative\b|\bhometown\b|"
@@ -349,7 +348,7 @@ _NEUTRAL = {
     EXPECTED_CTC: frozenset({"past_or_other_employer", "third_party_or_general", "money_other_thing",
                              "topic_no_value", "current_pay"}),
     LOCATION: frozenset({"origin_not_residence", "place_no_residence_verb", "past_or_other_employer",
-                         "third_party_or_general", "future_no_residence"}),
+                         "third_party_or_general", "future_no_residence", "past_move"}),
 }
 
 
@@ -599,6 +598,8 @@ def _location_clause(clause: str, sentence: str, city: str | None) -> Extract | 
     if not reside and not im_in:
         if _ORIGIN_RE.search(clause):
             return Extract("ask", "origin_not_residence")
+        if _PAST_MOVE_RE.search(clause) and not _FUTURE_CUE_RE.search(clause):
+            return Extract("ask", "past_move")  # "I shifted to Bangalore": already moved
         if _WANT_FUTURE_RE.search(clause) or _hypothetical(clause):
             # A move is a real contest; a wish about the office is not.
             if _MOVE_RE.search(clause):
@@ -649,6 +650,8 @@ _CLAUSE_TOPIC = {
 
 _NON_ASCII_RE = re.compile(r"[^\x00-\x7f]")
 _MOVE_WORD_RE = re.compile(r"relocat|shift|mov", re.I)
+#: "and uh" / "and um" ends a thought on the phone (e0995421 shape); other
+#: fillers are dropped so "I am uh staying in X" stays one clause.
 _FILLERS_RE = re.compile(r"\band\s+(?:uh+|um+|hmm+)\b,?|\b(?:uh+|um+|hmm+)\b,?\s*", re.I)
 
 
@@ -932,6 +935,8 @@ class EarlyAnswerLedger:
                 continue  # a newer read of this exchange already decided
             if got.decision != "map":
                 events.append(("observed_ask", objective.kind, index))
+                if got.category in _NEUTRAL[objective.kind]:
+                    continue  # a mention of something else never contests a value
                 if previous is not None and previous.exchange_id != exchange_id and not previous.contested:
                     previous.contested = True
                     events.append(("contested", objective.kind, index))
@@ -1063,10 +1068,13 @@ class EarlyAnswerLedger:
         if armed is None or not isinstance(text, str):
             return False
         clean = phone_question_slots._normalise(text)
+        # A leading yes / no answers the one binary part the line asked
+        # ("Yeah, obviously." to "would you be willing to relocate?").
+        lead = bool(phone_question_slots._AFFIRM_RE.match(clean) or phone_question_slots._NEGATE_RE.match(clean))
         if armed.missing == "q7.stance":
-            return bool(_STANCE_RE.search(clean)) and not _hypothetical(clean)
+            return (bool(_STANCE_RE.search(clean)) or lead) and not _hypothetical(clean)
         if armed.missing == "q9.relocation":
-            return bool(_RELOCATE_YES_RE.search(clean) or _RELOCATE_NO_RE.search(clean))
+            return bool(_RELOCATE_YES_RE.search(clean) or _RELOCATE_NO_RE.search(clean) or lead)
         if armed.missing == "q9.area":
             low = " " + " ".join(_PLACE_WORD_RE.findall(clean.casefold())) + " "
             return any(" " + w + " " in low for w in _BLR_AREAS) or any(

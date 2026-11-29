@@ -11258,6 +11258,9 @@ async def _run_native_phone_screening(
         early_fragments = (
             early_answers.fragments_for(question) if early_answers is not None else []
         )
+        if early_fragments and early_answers.partial_answered(question, text):
+            # The reply answered the one remaining part that was asked.
+            return False
         slot = phone_question_slots.select_missing_slot(
             resolved, [*early_fragments, text], prompt or "",
         )
