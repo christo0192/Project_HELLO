@@ -17129,6 +17129,10 @@ async def _run_phone_session(
     # attachments: a __slots__-ed Agent only loses the per-question minimum.
     try:  # M036 S09: the call's one resolution, for the log-only claim audit.
         setattr(agent, "_m036_role_facts", m036_role_facts)
+        if phone_warm_facts.phone_warm_factual_replies_enabled():
+            # M036 S09 (fix-C): the record first name the name cap polices.
+            setattr(agent, "_m036_record_first_name",
+                    phone.phone_safe_first_name(instruction_state.candidate_name))
     except Exception:  # noqa: BLE001
         pass
     try:

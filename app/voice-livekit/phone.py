@@ -17646,6 +17646,120 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     error_category=category,
                 )
 
+        def _m036_warm_output(self, result: Any, chat_ctx: Any) -> Any:
+            """M036 S09 (fix-C): deterministic guards on the generated text.
+
+            OFF: ``result`` itself (byte-identical stream). ON: a wrapper that
+            caps the candidate's name (greeting plus at most two uses, never
+            in consecutive replies) and, on an ordinary screening reply to an
+            answer, drops an acknowledgement clause that states its own
+            reading of notice, pay, location or dates. Runs before every
+            other phone guard reads the stream, so audio and transcript agree.
+            """
+            if not phone_warm_facts.phone_warm_factual_replies_enabled():
+                return result
+            try:
+                user_texts: list[str] = []
+                last_assistant = ""
+                for item in list(getattr(chat_ctx, "items", None) or []):
+                    role = getattr(item, "role", None)
+                    text = getattr(item, "text_content", None)
+                    if not isinstance(text, str):
+                        content = getattr(item, "content", None)
+                        text = " ".join(c for c in (content or []) if isinstance(c, str)) \
+                            if isinstance(content, list) else ""
+                    if role == "user" and text:
+                        user_texts.append(text)
+                    elif role == "assistant" and text:
+                        last_assistant = text
+                names = getattr(self, "_m036_name_tokens", None)
+                if not isinstance(names, set):
+                    names = set()
+                names |= phone_warm_facts.phone_warm_name_tokens(
+                    getattr(self, "_m036_record_first_name", None), user_texts,
+                )
+                self._m036_name_tokens = names
+                ledger = getattr(self, "_m036_name_ledger", None)
+                if not isinstance(ledger, dict):
+                    ledger = {"line": 0, "uses": 0, "last_use_line": None}
+                    self._m036_name_ledger = ledger
+                ledger["line"] = int(ledger.get("line") or 0) + 1
+                name_filter = phone_warm_facts.PhoneWarmNameFilter(
+                    names, allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
+                )
+                ack_guard = None
+                if (
+                    self._turn_policy == "substantive"
+                    and self._generation_phase == "screening"
+                    and not self._generation_allow_closing
+                    and phone_warm_facts.phone_warm_ack_guard_applies(
+                        self._generation_candidate_text,
+                    )
+                ):
+                    ack_guard = phone_warm_facts.PhoneWarmAckGuard(
+                        phone_warm_facts.phone_warm_ack_support(
+                            user_texts, self._generation_candidate_text,
+                            last_assistant, self._generation_objective,
+                        )
+                    )
+            except Exception:  # noqa: BLE001 - a guard must never break a reply
+                return result
+            if not name_filter.active and ack_guard is None:
+                return result
+            return self._m036_warm_stream(result, name_filter, ack_guard, ledger)
+
+        async def _m036_warm_stream(
+            self, source: Any, name_filter: Any, ack_guard: Any, ledger: dict[str, Any],
+        ) -> Any:
+            line = ledger.get("line")
+            counted = False
+
+            def _text(chunk: Any) -> str | None:
+                if isinstance(chunk, str):
+                    return chunk
+                delta = getattr(chunk, "delta", None)
+                if delta is None or getattr(delta, "tool_calls", None):
+                    return None
+                content = getattr(delta, "content", None)
+                return content if isinstance(content, str) else None
+
+            def _apply(text: str, *, final: bool = False) -> str:
+                nonlocal counted
+                out = name_filter.feed(text)
+                if final:
+                    out += name_filter.flush()
+                if name_filter.used and not counted:
+                    counted = True
+                    ledger["uses"] = int(ledger.get("uses") or 0) + 1
+                    ledger["last_use_line"] = line
+                if ack_guard is not None:
+                    out = ack_guard.feed(out)
+                    if final:
+                        out += ack_guard.flush()
+                return out
+
+            async for chunk in source:
+                text = _text(chunk)
+                if not text:
+                    yield chunk
+                    continue
+                out = _apply(text)
+                if out:
+                    yield out
+            tail = _apply("", final=True)
+            if tail:
+                yield tail
+            if name_filter.stripped:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_output",
+                    error_category="name_use_capped",
+                )
+            if ack_guard is not None and ack_guard.dropped:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_output",
+                    error_category="ack_unsupported_dropped",
+                )
+
         @staticmethod
         def _tool_name(tool: Any) -> str:
             return str(getattr(tool, "name", None) or getattr(tool, "__name__", ""))
@@ -18043,6 +18157,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             result = super().llm_node(generation_ctx, tools, model_settings)
             if inspect.isawaitable(result):
                 result = await result
+            # M036 S09 (fix-C): name cap + unsupported-acknowledgement guard
+            # on the text stream itself. OFF: the same object, unchanged.
+            result = self._m036_warm_output(result, generation_ctx)
             # (T08a) The pre-consent speculative generation that used to be
             # drained and discarded here no longer runs: `llm_node` returns at
             # its top before consent, so this point is reached only after

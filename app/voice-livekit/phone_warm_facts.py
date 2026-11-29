@@ -475,8 +475,22 @@ PHONE_WARM_FACTUAL_TEXT = (
     "- Joining dates and the pay budget are facts you have only if a Role facts "
     "block below gives them. Otherwise never offer one yourself or say a figure "
     "or date works; only a date that is part of the question you are told to "
-    "ask may be mentioned, and only as that question."
+    "ask may be mentioned, and only as that question.\n"
+    "- React only to what the candidate actually said. Never add a reason, "
+    "consequence or reading of your own about their notice, leave, pay, "
+    "location, commute or dates (if they say the notice period cannot be "
+    "negotiated, never suggest anything gives them room); when unsure, just "
+    "thank them.\n"
+    "- Use the candidate's name rarely: at most twice in the whole call after "
+    "the greeting, and never in two replies in a row."
 )
+
+#: Fix-C (S09): deterministic name-use cap for GENERATED replies after the
+#: greeting (the gate's fixed identity line is the greeting). A reply may
+#: use the name only while fewer than MAX uses were spoken and at least GAP
+#: replies have passed since the last one ("never in consecutive lines").
+PHONE_WARM_NAME_MAX_USES = 2
+PHONE_WARM_NAME_MIN_GAP_LINES = 3
 
 #: Anchored swaps on ``phone.PHONE_TURN_STYLE_RIDER`` (per-turn, uncached).
 #: Applied as swaps, not a replacement constant, so a sibling slice's edit to
@@ -487,7 +501,10 @@ PHONE_WARM_FACTUAL_TEXT = (
 _RIDER_SWAPS: tuple[tuple[str, str], ...] = (
     (
         "Open by reacting to the exact thing the candidate just said, then",
-        "Open with a specific thanks or reaction, never a verdict on their answer or Noted, then",
+        # Fix-C: keep the "exact thing" anchor. "Open with a specific thanks"
+        # drew generic thanks ("That's helpful, thanks...") instead of the
+        # detail the candidate gave (rig: interrupt_every_line).
+        "Open by reacting to the exact thing they said, never a verdict or Noted, then",
     ),
     (
         "Two to three short sentences, no more.",
@@ -722,3 +739,415 @@ def phone_audit_reply_claims(
     if not phone_warm_factual_replies_enabled():
         return None
     return phone_reply_claim_category(speech, facts)
+
+
+# ── Fix-C: deterministic output guards (name cap, unsupported acknowledgement)
+#
+# Both run on the generated text stream itself, before any other phone guard
+# reads it, so audio and transcript always agree. They are pure (no I/O, no
+# logging); the agent wires them only while PHONE_WARM_FACTUAL_REPLIES is
+# effective and logs fixed categories.
+
+#: Words that never count as a name, whatever the capitalisation.
+_NOT_A_NAME = frozenset("""
+yes yeah ok okay sure fine good great here speaking calling currently working
+from with the a an and not no sorry hello hi this that it is am are was interested
+available ready free busy actually basically just only also very really well so
+mam maam madam sir ji haan right correct done there what who christy
+""".split())
+_SELF_NAME_STRONG_RE = re.compile(
+    r"\b(?:my name is|my name's|name is|myself|call me)\s+([A-Za-z][a-z]{2,})", re.IGNORECASE,
+)
+_SELF_NAME_WEAK_RE = re.compile(r"\b(?:this is|i am|i'm|im)\s+([A-Z][a-z]{2,})")
+
+
+def phone_candidate_self_names(texts: Any) -> set[str]:
+    """First names the candidate gave for themself ("my name is X", "this is X").
+
+    Strong cues accept any case; weak cues ("this is", "I am") need a
+    capitalised word. Common words never count. Pure.
+    """
+    names: set[str] = set()
+    for text in texts or ():
+        if not isinstance(text, str):
+            continue
+        for pattern in (_SELF_NAME_STRONG_RE, _SELF_NAME_WEAK_RE):
+            for match in pattern.finditer(text):
+                word = match.group(1)
+                if word.casefold() not in _NOT_A_NAME:
+                    names.add(word.casefold())
+    return names
+
+
+def phone_warm_name_tokens(record_first_name: Any, candidate_texts: Any) -> set[str]:
+    """The names a generated reply must not overuse: record + self-given."""
+    names = phone_candidate_self_names(candidate_texts)
+    if isinstance(record_first_name, str):
+        word = record_first_name.strip()
+        if len(word) >= 3 and word.isalpha() and word.casefold() not in _NOT_A_NAME:
+            names.add(word.casefold())
+    return names
+
+
+def phone_warm_name_allowed(ledger: dict[str, Any]) -> bool:
+    """May the reply now starting use the name? (cap and no-consecutive gap)"""
+    uses = int(ledger.get("uses") or 0)
+    last = ledger.get("last_use_line")
+    line = int(ledger.get("line") or 0)
+    return uses < PHONE_WARM_NAME_MAX_USES and (
+        last is None or line - int(last) >= PHONE_WARM_NAME_MIN_GAP_LINES
+    )
+
+
+_SENTENCE_END_CHARS = ".!?…"
+
+
+class PhoneWarmNameFilter:
+    """Streaming removal of the candidate's name beyond the allowed use.
+
+    ``allow_one``: this reply may keep its FIRST name use (``used`` is then
+    True); every other use is removed with its comma ("No worries, X." ->
+    "No worries.", "Alright, X, we" -> "Alright, we", "X, could you" ->
+    "Could you", "thanks X —" -> "thanks —"). Text is held back only while a
+    trailing comma or word could still become a name, so the stream is
+    delayed by at most a token or two.
+    """
+
+    def __init__(self, names: Any, *, allow_one: bool) -> None:
+        clean = sorted(
+            {n.casefold() for n in (names or ()) if isinstance(n, str) and len(n) >= 3 and n.isalpha()},
+            key=len, reverse=True,
+        )
+        self._names = clean
+        self._re = (
+            re.compile(r"\b(?:" + "|".join(re.escape(n) for n in clean) + r")\b", re.IGNORECASE)
+            if clean else None
+        )
+        self._allow = bool(allow_one)
+        self._buf = ""
+        self._tail = ""
+        self.used = False
+        self.stripped = 0
+
+    @property
+    def active(self) -> bool:
+        return self._re is not None
+
+    def feed(self, text: str) -> str:
+        if self._re is None:
+            return text
+        self._buf += text
+        return self._drain(final=False)
+
+    def flush(self) -> str:
+        if self._re is None:
+            return ""
+        return self._drain(final=True)
+
+    def _safe_cut(self, buf: str) -> int:
+        match = re.search(r"[,;]?\s*([A-Za-z']*)$", buf)
+        word = match.group(1)
+        if word and not any(name.startswith(word.casefold()) for name in self._names):
+            return len(buf)
+        return match.start()
+
+    def _emit(self, out: list[str], text: str) -> None:
+        if text:
+            out.append(text)
+            self._tail = (self._tail + text)[-8:]
+
+    def _drain(self, *, final: bool) -> str:
+        out: list[str] = []
+        assert self._re is not None
+        while True:
+            match = self._re.search(self._buf)
+            if match is None:
+                cut = len(self._buf) if final else self._safe_cut(self._buf)
+                self._emit(out, self._buf[:cut])
+                self._buf = self._buf[cut:]
+                break
+            pre, post = self._buf[:match.start()], self._buf[match.end():]
+            lead = re.search(r"[,;]?\s*$", pre).start()
+            post_comma = re.match(r"\s*,\s*", post)
+            if not final and (
+                not post.strip()
+                or (post_comma is not None and not post[post_comma.end():])
+            ):
+                # The shape depends on what follows the name: wait for it.
+                self._emit(out, self._buf[:lead])
+                self._buf = self._buf[lead:]
+                break
+            if self._allow and not self.used:
+                self.used = True
+                self._emit(out, self._buf[:match.end()])
+                self._buf = post
+                continue
+            self.stripped += 1
+            pre_sep = re.search(r"[,;]\s*$", pre)
+            before = (self._tail + "".join(out) + pre).rstrip()
+            sentence_start = not before or before[-1] in _SENTENCE_END_CHARS
+            stripped_post = post.lstrip()
+            if pre_sep is not None and post_comma is not None:
+                self._buf = pre + post[post_comma.end():]
+            elif pre_sep is not None and (
+                not stripped_post or stripped_post[0] in _SENTENCE_END_CHARS + "—–-"
+            ):
+                self._buf = pre[:pre_sep.start()] + post
+            elif sentence_start and post_comma is not None:
+                rest = post[post_comma.end():]
+                self._buf = pre + rest[:1].upper() + rest[1:]
+            elif sentence_start:
+                self._buf = pre + stripped_post[:1].upper() + stripped_post[1:]
+            elif pre.endswith(" "):
+                self._buf = pre[:-1] + post
+            else:
+                self._buf = pre + stripped_post
+        return "".join(out)
+
+
+#: Fix-C (S09): an acknowledgement clause about one of these topics is checked
+#: against the candidate's own words. Matched as word prefixes.
+_ACK_SENSITIVE_RE = re.compile(
+    r"^(?:notice|leaves?|negotia\w*|flexib\w*|room|salar\w*|ctc|lpa|packages?|"
+    r"pay|paid|hikes?|jump\w*|budget|offers?|offered|join|joins|joined|joining|"
+    r"start|starts|started|starting|dates?|locat\w*|commut\w*|travel\w*|"
+    r"distance|far|away|near|nearby|relocat\w*|shifts?|serving|buyout|"
+    r"immediate\w*|availab\w*|january|february|march|april|june|july|august|"
+    r"september|october|november|december|mid-\w+)$"
+)
+#: Function words, stock acknowledgement words and question framing: never
+#: evidence of an added claim on their own.
+_ACK_STOPWORDS = frozenset("""
+a an the and or but so then than that that's thats this these those it it's its is are was
+were be been being am i i'm i've i'd you you're you've you'd your yours we we're our us they
+them their he she his her me my of to in on at for with from by about as into over up down
+out off there here now just really very quite pretty much bit little lot all some any each
+every too also still already well yeah yes okay ok oh ah mm hmm right sure great nice good
+fine got get getting know knowing noted thanks thank helpful makes make made sense understood
+understand clear clearly appreciate sharing share shared explaining explain explained walking
+walk through telling tell told hear heard glad love totally completely absolutely enough
+perfect wow cool alright no not worries worry problem course mentioned mention said say saying
+sounds sound seems seem like have has had do does did doing can could would will should may
+might must if one being let let's lets picture side things thing sense idea moment point
+quick quickly part details detail situation background logistics again way kind sort
+zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen
+fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy
+eighty ninety hundred thousand lakh lakhs lac lacs crore lpa ctc percent per annum point
+half quarter month months year years week weeks day days k
+roughly around approximately between setup
+""".split())
+#: A sentence with one of these is (part of) the question: it is never
+#: changed, and the guard stops there.
+_ACK_ASK_CUE_RE = re.compile(
+    r"\?|\b(?:what|what's|whats|how|when|where|which|who|why|whether|tell me|walk me|"
+    r"let me ask|i'd like to know|i wanted to ask|reconcile|"
+    r"(?:would|could|can|do|did|does|are|were|have|has|will)\s+you|is\s+(?:it|there|that))\b",
+    re.IGNORECASE,
+)
+#: A sentence about the role, the company or the résumé states verified
+#: context, not the candidate's words: never changed (fail open).
+_ACK_CONTEXT_SUBJECT_RE = re.compile(
+    r"\b(?:(?:this|the|our)\s+(?:role|job|position|team|company|process|hiring)|"
+    r"we|we're|we'll|our|us|resume|résumé|cv|profile|i'll|i will|i'd rather|honestly)\b",
+    re.IGNORECASE,
+)
+_ACK_SENTENCE_END_RE = re.compile(r"[.!?…]\s*$|\n\s*$")
+#: An unsupported clause needs at least this many content words that the
+#: candidate (or the question) never said: one paraphrased word is allowed.
+PHONE_WARM_ACK_MIN_UNSUPPORTED = 2
+#: Spoken in place of a dropped acknowledgement when nothing was said yet.
+PHONE_WARM_NEUTRAL_ACK = "Thanks for explaining that."
+
+
+def _ack_words(text: Any) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    return re.findall(r"[a-z][a-z']*", text.casefold().replace("’", "'"))
+
+
+def _ack_supported(word: str, support: set[str]) -> bool:
+    if word in support:
+        return True
+    for said in support:
+        short, long_ = (word, said) if len(word) <= len(said) else (said, word)
+        if len(short) >= 4 and long_.startswith(short):
+            return True
+        if len(short) >= 5 and short[:5] == long_[:5]:
+            return True
+    return False
+
+
+def phone_warm_ack_support(*texts: Any) -> set[str]:
+    """The words the candidate (and the question) actually used."""
+    support: set[str] = set()
+    for text in texts:
+        if isinstance(text, (list, tuple, set)):
+            for item in text:
+                support.update(_ack_words(item))
+        else:
+            support.update(_ack_words(text))
+    return support
+
+
+_CANDIDATE_ASKS_RE = re.compile(
+    r"\?|^\W*(?:\w+\W+){0,3}?(?:what|how|when|where|which|why|who|can you|could you|"
+    r"will you|do you|is it|is there|are you|tell me)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_ack_guard_applies(candidate_text: Any) -> bool:
+    """The guard reads an acknowledgement of an ANSWER. A turn that asks the
+    interviewer something gets an answer from verified role facts, which are
+    not the candidate's words, so the guard stands aside (fail open)."""
+    return isinstance(candidate_text, str) and bool(candidate_text.strip()) \
+        and _CANDIDATE_ASKS_RE.search(candidate_text) is None
+
+
+def phone_warm_ack_clause_unsupported(clause: Any, support: set[str]) -> bool:
+    """True when an acknowledgement clause states its own reading of a
+    sensitive topic (notice, leave, pay, location, commute, dates): it names
+    the topic and adds at least PHONE_WARM_ACK_MIN_UNSUPPORTED content words
+    the candidate never said. Numbers are never counted. Pure."""
+    words = _ack_words(clause)
+    if not any(_ACK_SENSITIVE_RE.match(w) for w in words):
+        return False
+    novel = [
+        w for w in words
+        if w not in _ACK_STOPWORDS and len(w) > 2 and not _ack_supported(w, support)
+    ]
+    return len(novel) >= PHONE_WARM_ACK_MIN_UNSUPPORTED
+
+
+#: A clause ends at , ; — – … ! ? or a full stop that is not a decimal point.
+_ACK_CLAUSE_END_RE = re.compile(r"[;!?…—–]|(?<!\d)[.,]|[.,](?!\d)")
+
+
+class PhoneWarmAckGuard:
+    """Streaming check of the acknowledgement that opens a generated reply.
+
+    Clause by clause until the question starts (a question cue or "?"). A
+    clean clause is released at its boundary (no added delay). A clause that
+    ``phone_warm_ack_clause_unsupported`` flags is held with the rest of its
+    sentence; at the sentence end the flagged clauses are dropped, unless the
+    sentence turns out to carry a question cue or to be about the role, the
+    company or the résumé (then it is spoken unchanged). A reply whose whole
+    opening was dropped starts with PHONE_WARM_NEUTRAL_ACK. After the
+    question starts, text passes through unchanged.
+    """
+
+    def __init__(self, support: set[str]) -> None:
+        self._support = set(support or ())
+        self._buf = ""
+        self._done = False
+        self._emitted = False
+        self._capitalize = False
+        self._lead_space_pending = False
+        self._held: list[str] = []
+        #: Text emitted since the last sentence end (the sentence in progress).
+        self._sentence = ""
+        self.dropped = 0
+
+    def feed(self, text: str) -> str:
+        if self._done:
+            return self._cap(text)
+        self._buf += text
+        return self._drain(final=False)
+
+    def flush(self) -> str:
+        if self._done:
+            return ""
+        return self._drain(final=True)
+
+    def _cap(self, text: str) -> str:
+        if not self._capitalize or not text:
+            return text
+        for index, ch in enumerate(text):
+            if ch.isalpha():
+                self._capitalize = False
+                return text[:index] + ch.upper() + text[index + 1:]
+        return text
+
+    def _out(self, out: list[str], text: str) -> None:
+        if not text:
+            return
+        if self._lead_space_pending:
+            text = " " + text.lstrip()
+            self._lead_space_pending = False
+        text = self._cap(text)
+        out.append(text)
+        if text.strip():
+            self._emitted = True
+        self._sentence += text
+        if _ACK_SENTENCE_END_RE.search(self._sentence):
+            self._sentence = ""
+
+    def _release(self, out: list[str], rest: str = "") -> None:
+        """The question started: everything held and pending goes out as is."""
+        self._done = True
+        held, self._held = "".join(self._held), []
+        self._out(out, held + rest)
+        self._buf = ""
+
+    def _resolve(self, out: list[str]) -> None:
+        """End of a held sentence: drop its unsupported clauses."""
+        clauses, self._held = self._held, []
+        sentence = self._sentence + "".join(clauses)
+        if _ACK_CONTEXT_SUBJECT_RE.search(sentence):
+            self._out(out, "".join(clauses))
+            return
+        kept = []
+        for clause in clauses:
+            if phone_warm_ack_clause_unsupported(clause, self._support):
+                self.dropped += 1
+            else:
+                kept.append(clause)
+        ends = bool(_ACK_SENTENCE_END_RE.search("".join(clauses)))
+        text = "".join(kept)
+        if not text.strip():
+            if not self._emitted:
+                self._out(out, PHONE_WARM_NEUTRAL_ACK)
+                self._lead_space_pending = True
+            if ends:
+                self._capitalize = True
+                self._sentence = ""
+            return
+        if not self._sentence.strip():
+            self._capitalize = True
+            text = text.lstrip()
+            if self._emitted:
+                self._lead_space_pending = True
+        if ends and not _ACK_SENTENCE_END_RE.search(text):
+            text = re.sub(r"[\s,;—–-]+$", "", text) + "."
+        self._out(out, text)
+
+    def _drain(self, *, final: bool) -> str:
+        out: list[str] = []
+        while not self._done and self._buf:
+            match = _ACK_CLAUSE_END_RE.search(self._buf)
+            if match is not None and match.group(0) in ".," and match.end() == len(self._buf) \
+                    and match.start() > 0 and self._buf[match.start() - 1].isdigit() and not final:
+                match = None  # "8." may still become "8.5"
+            if match is None:
+                if _ACK_ASK_CUE_RE.search(self._buf):
+                    self._release(out, self._buf)
+                    break
+                if not final:
+                    break
+                clause, self._buf = self._buf, ""
+            else:
+                clause, self._buf = self._buf[:match.end()], self._buf[match.end():]
+            if _ACK_ASK_CUE_RE.search(clause):
+                self._release(out, clause + self._buf)
+                break
+            if self._held or phone_warm_ack_clause_unsupported(clause, self._support):
+                # Held to the end of its sentence: a question cue later in
+                # the same sentence keeps every word of it.
+                self._held.append(clause)
+                if _ACK_SENTENCE_END_RE.search(clause) or (final and not self._buf):
+                    self._resolve(out)
+                continue
+            self._out(out, clause)
+        if final and self._held:
+            self._resolve(out)
+        return "".join(out)

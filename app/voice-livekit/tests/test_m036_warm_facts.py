@@ -495,7 +495,10 @@ class TestPromptSnapshots(unittest.TestCase):
             # A rider without the anchors is returned unchanged.
             self.assertEqual(wf.phone_warm_turn_style_rider(" Other rider."), " Other rider.")
         self.assertEqual(composed, rider + " SIBLING RULE.")
-        self.assertIn("never a verdict on their answer or Noted", rider)
+        # Fix-C: the swap keeps the base rider's "exact thing" anchor (the
+        # earlier "Open with a specific thanks" wording drew generic thanks)
+        # and still forbids a verdict and "Noted".
+        self.assertIn("Open by reacting to the exact thing they said, never a verdict or Noted", rider)
         self.assertIn("Don't promise next steps or dates", rider)
         # The rules whose violation rejects a draft into a canned fallback stay.
         for kept in ("exactly ONE question \u2014 never two, never zero",
@@ -804,6 +807,176 @@ class TestCoordinatorObjective(_VirtualCoordinatorTest):
         self.assertNotEqual(on_rider, phone.PHONE_TURN_STYLE_RIDER)
         self.assertIn(on_rider, on["instructions"])
         self.assertNotIn("November", on["instructions"] + on["fallback"])
+
+
+def _stream(feeder, text, step):
+    out = "".join(feeder.feed(text[i:i + step]) for i in range(0, len(text), step))
+    return out + feeder.flush()
+
+
+class TestFixCNameCap(unittest.TestCase):
+    """Fix-C (defect 6i, sim ebe5f4b9 ON): the name was spoken 7 times in a
+    4-minute call. The cap is deterministic on the generated text."""
+
+    SHAPES = (
+        ("That's helpful, thanks Ravi — two years at the bank sounds busy. How did you do?",
+         "That's helpful, thanks — two years at the bank sounds busy. How did you do?"),
+        ("No worries at all, Ravi. How much talk time did you average?",
+         "No worries at all. How much talk time did you average?"),
+        ("That's alright, Ravi, we can leave that part. What's your current CTC?",
+         "That's alright, we can leave that part. What's your current CTC?"),
+        ("Ravi, could you tell me about your notice period?",
+         "Could you tell me about your notice period?"),
+        ("Thanks, Ravi!", "Thanks!"),
+        ("Thanks for that, ravi. What next?", "Thanks for that. What next?"),
+        # A longer word that merely starts with the name is not the name.
+        ("Ravindra Road is near? Okay.", "Ravindra Road is near? Okay."),
+    )
+
+    def test_shapes_and_stream_invariance(self):
+        for text, expected in self.SHAPES:
+            for step in (1, 2, 3, 7, 1000):
+                with self.subTest(text=text, step=step):
+                    f = wf.PhoneWarmNameFilter({"ravi"}, allow_one=False)
+                    self.assertEqual(_stream(f, text, step), expected)
+                    f = wf.PhoneWarmNameFilter({"ravi"}, allow_one=True)
+                    self.assertEqual(_stream(f, text, step), text)
+
+    def test_allowed_line_keeps_only_its_first_use(self):
+        f = wf.PhoneWarmNameFilter({"ravi"}, allow_one=True)
+        out = _stream(f, "Thanks, Ravi. So, Ravi, what is your notice period?", 2)
+        self.assertEqual(out, "Thanks, Ravi. So, what is your notice period?")
+        self.assertTrue(f.used)
+        self.assertEqual(f.stripped, 1)
+
+    def test_self_given_and_record_names(self):
+        names = wf.phone_warm_name_tokens(
+            "Asha", ["Yes, this is Ravi.", "my name is kiran and I am currently working",
+                     "I am fine", "This is Christy"])
+        self.assertEqual(names, {"asha", "ravi", "kiran"})
+        self.assertEqual(wf.phone_warm_name_tokens("", ["Okay, I am Interested"]), set())
+
+    def test_ledger_allows_two_spaced_uses(self):
+        ledger = {"line": 0, "uses": 0, "last_use_line": None}
+        allowed = []
+        for _ in range(12):
+            ledger["line"] += 1
+            ok = wf.phone_warm_name_allowed(ledger)
+            allowed.append(ok)
+            if ok:  # the model used the name whenever it was allowed to
+                ledger["uses"] += 1
+                ledger["last_use_line"] = ledger["line"]
+        self.assertEqual([i + 1 for i, ok in enumerate(allowed) if ok], [1, 4])
+        self.assertEqual(wf.PHONE_WARM_NAME_MAX_USES, 2)
+
+
+class TestFixCAckGuard(unittest.TestCase):
+    """Fix-C (defect 6ii, sim ebe5f4b9 ON): "the pending leaves give you a
+    little room there" after the candidate said he cannot negotiate."""
+
+    ANSWER = ("Yeah, although my notice period is of 30 days, but yes, few of my "
+              "leaves are pending, so I can't negotiate it.")
+    LOCATION_Q = "Are you currently living in Bangalore, and if so, which part of the city?"
+
+    def guard(self, text, *said, step=3):
+        g = wf.PhoneWarmAckGuard(wf.phone_warm_ack_support(*said))
+        return _stream(g, text, step), g.dropped
+
+    def test_inverted_notice_fact_is_dropped_question_kept(self):
+        reply = "Makes sense that the pending leaves give you a little room there. " + self.LOCATION_Q
+        for step in (1, 3, 1000):
+            with self.subTest(step=step):
+                out, dropped = self.guard(reply, self.ANSWER, step=step)
+                self.assertEqual(out, wf.PHONE_WARM_NEUTRAL_ACK + " " + self.LOCATION_Q)
+                self.assertEqual(dropped, 1)
+
+    def test_commute_and_date_verdicts_are_dropped(self):
+        out, _ = self.guard("Ah, Pune — that's a fair bit away from the office. "
+                            "Which courses did you sell?", "I'm living in Pune.")
+        self.assertEqual(out, "Ah, Pune — Which courses did you sell?")
+        out, _ = self.guard("Fifteen days is nice and quick, so the November start should "
+                            "be doable. Are you living in Bangalore?", "I need 15 days.")
+        self.assertEqual(out, "Fifteen days is nice and quick, Are you living in Bangalore?")
+
+    def test_specific_true_acknowledgements_are_kept(self):
+        for reply, said in (
+            ("Five years in operations, that's solid experience. What is your notice period?",
+             "I have five years in operations."),
+            ("Good to know it's a bit flexible. What's your notice period?",
+             "And it is a bit negotiable."),
+            ("Thirty days, thanks for being clear about that. Are you in Bangalore?",
+             "My notice period is 30 days."),
+            ("Got it, so the 30 days is fixed then. Are you in Bangalore?",
+             "My notice period is 30 days, I can't negotiate it."),
+        ):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.guard(reply, said), (reply, 0))
+
+    def test_question_sentences_are_never_changed(self):
+        for reply in (
+            "Quick one on logistics: what's your notice period, and could you join soon?",
+            "Your resume shows you left after three months to join another firm, so what made you move?",
+            "Just so I know how the commute would work, are you living in Bangalore right now?",
+            "This role is based out of our office, Monday to Friday. Have you worked day shifts?",
+        ):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.guard(reply, "Yes.")[0], reply)
+
+    def test_turn_that_asks_something_is_not_guarded(self):
+        self.assertFalse(wf.phone_warm_ack_guard_applies("Is this a work from home role?"))
+        self.assertFalse(wf.phone_warm_ack_guard_applies("What is the budget"))
+        self.assertTrue(wf.phone_warm_ack_guard_applies(self.ANSWER))
+        self.assertFalse(wf.phone_warm_ack_guard_applies(""))
+
+
+class TestFixCLlmNodeWiring(unittest.IsolatedAsyncioTestCase):
+    """The guards run on the screening stream only when S09 is effective."""
+
+    REPLY = ("No worries at all, Ravi. Makes sense that the pending leaves give "
+             "you a little room there. Are you living in Bangalore?")
+
+    def _agent(self):
+        class BaseAgent:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+
+            async def llm_node(self, chat_ctx, tools, model_settings):
+                async def chunks():
+                    for i in range(0, len(TestFixCLlmNodeWiring.REPLY), 4):
+                        yield TestFixCLlmNodeWiring.REPLY[i:i + 4]
+                return chunks()
+
+        agent = phone.phone_agent_class(BaseAgent)(
+            "instructions", client=MagicMock(), attempt_id="a", say=MagicMock(),
+            native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS,
+        )
+        agent.authorize_screening()
+        agent._turn_policy = "substantive"
+        agent.authorize_generation("Are you living in Bangalore?", phase="screening")
+        agent._generation_candidate_text = TestFixCAckGuard.ANSWER
+        agent._m036_record_first_name = "Ravi"
+        return agent
+
+    async def _run(self, env):
+        from dataclasses import dataclass
+
+        @dataclass
+        class Settings:
+            tool_choice: str = "auto"
+        with _env(env), patch.object(phone, "phone_generative_objective_guard_enabled", return_value=False):
+            agent = self._agent()
+            chunks = [c async for c in agent.llm_node(None, [], Settings())]
+        return "".join(c if isinstance(c, str) else "" for c in chunks)
+
+    async def test_off_and_master_off_stream_is_unchanged(self):
+        self.assertEqual(await self._run(OFF), self.REPLY)
+        self.assertEqual(await self._run(MASTER_OFF), self.REPLY)
+
+    async def test_on_caps_the_name_and_drops_the_inference(self):
+        out = await self._run(WARM_ONLY)
+        # The name was allowed once (first line of the call): kept. The
+        # unsupported inference is dropped; the question is untouched.
+        self.assertEqual(out, "No worries at all, Ravi. Are you living in Bangalore?")
 
 
 if __name__ == "__main__":
