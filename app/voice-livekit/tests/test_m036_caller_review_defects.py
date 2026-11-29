@@ -380,6 +380,22 @@ class TestCtcSwapCard(unittest.TestCase):
             out, report = persona.verify_card(card, call)
             self.assertEqual(out["facts"], [], word)
             self.assertEqual(report["dropped"][0]["rule"], "T8", word)
+            # The quote may be only the tail of the correcting turn.
+            tail = {"facts": [{"id": "F2", "slot": "expected_ctc", "value": "three point five",
+                               "evidence": [{"turn": b, "quote": f"the {word} part is three point five"}]}]}
+            out, report = persona.verify_card(tail, call)
+            self.assertEqual(out["facts"], [], word)
+            self.assertEqual(report["dropped"][0]["rule"], "T8", word)
+
+    def test_a_current_pay_restated_under_the_expected_question_stays_current(self):
+        call = T.make_call([(PLAN[2][1], "Four lakhs.", False),
+                            ("Got it, five fixed. " + PLAN[3][1], "Five lakhs I said. That is my fixed.", False)])
+        b = call.facts[-1].turn_id
+        current = {"facts": [{"id": "F1", "slot": "current_ctc", "value": "Five lakhs I said",
+                              "evidence": [{"turn": b, "quote": "Five lakhs I said. That is my fixed"}]}]}
+        self.assertEqual(len(persona.verify_card(current, call)[0]["facts"]), 1)
+        expected = {"facts": [dict(current["facts"][0], slot="expected_ctc")]}
+        self.assertEqual(persona.verify_card(expected, call)[1]["dropped"][0]["rule"], "T8")
 
     def test_an_expected_answer_with_fixed_stays(self):
         call = T.make_call([(PLAN[3][1], "Seven lakhs fixed would be good.", False)])

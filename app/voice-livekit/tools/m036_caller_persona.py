@@ -205,9 +205,11 @@ def _check_t8(slot: str, value: str | None, evidence: list, call_owner: dict[int
             continue
         segments = cue_segments(quote)
         kinds = {k for k, _ in segments if k}
-        if not kinds and _WEAK_CURRENT.search(quote) and _CORRECTION.match(quote):
+        turn_text = ((turns or {}).get(ev["turn"]) or {}).get("text", "")
+        if not kinds and _WEAK_CURRENT.search(quote) and (_corrects(quote) or _corrects(turn_text)):
             # Review M-8: "No, the fixed part is ..." corrects the CURRENT pay
-            # even while the bot is asking the expected figure.
+            # even while the bot is asking the expected figure (the quote may
+            # be only the tail of the correcting turn).
             kinds = {"current"}
         if len(kinds) == 2:
             owned = set().union(*(n for k, n in segments if k == want))
@@ -227,6 +229,12 @@ def _check_t8(slot: str, value: str | None, evidence: list, call_owner: dict[int
 #: form of "fixed" in this corpus.
 _WEAK_CURRENT = re.compile(r"\b(?:fixed|fix|fake|basic)\b", re.I)
 _CORRECTION = re.compile(r"^\W*(?:no+|nope|sorry|actually|i mean|wait|correction|not)\b", re.I)
+#: "<figure> I said, that is my fixed": restating a value already given.
+_RESTATED = re.compile(r"\b(?:i (?:said|told you|mentioned)|as i said|like i said|i meant)\b", re.I)
+
+
+def _corrects(text: str) -> bool:
+    return bool(_CORRECTION.match(text or "") or _RESTATED.search(text or ""))
 
 
 def _asks_pay_slot(bot: str, want: str) -> bool:
