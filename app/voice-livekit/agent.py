@@ -8059,14 +8059,6 @@ async def _run_native_phone_screening(
             return
         raise RuntimeError("phone_turn_context_unavailable")
 
-    def add_m036_fixed_copy_instruction(turn_ctx: Any, text: str) -> None:
-        """M036 S06/S07/S13 (lane H): add a fixed-copy turn instruction and
-        register it so the phone ``llm_node`` sends it AFTER the candidate's
-        line (``phone.phone_m036_fixed_copy_after_reply``). Called only from
-        those slices' own branches, each under its child flag."""
-        add_turn_instruction(turn_ctx, text)
-        setattr(agent, "_m036_fixed_copy_last", text)
-
     def arm_terminal_reply(reason: str) -> None:
         # F-P0a: any fresh arm is an ordinary (content-gated) terminal reply;
         # the deterministic-close bypass never survives a re-arm.
@@ -9558,7 +9550,7 @@ async def _run_native_phone_screening(
             question.spoken_text, control_text=PHONE_REPEAT_PRESENCE_CONTROL,
         )
         if turn_ctx is not None:
-            add_m036_fixed_copy_instruction(turn_ctx, PHONE_REPEAT_PRESENCE_INSTRUCTION + line)
+            add_turn_instruction(turn_ctx, PHONE_REPEAT_PRESENCE_INSTRUCTION + line)
 
     def _repeat_presence_protected() -> str | None:
         """M036 S06: the protected machinery that outranks a repeat, if any."""
@@ -9763,7 +9755,7 @@ async def _run_native_phone_screening(
             question.spoken_text, control_text=PHONE_ESSENTIAL_REPAIR_CONTROL,
         )
         if turn_ctx is not None:
-            add_m036_fixed_copy_instruction(turn_ctx, PHONE_ESSENTIAL_REPAIR_INSTRUCTION + line)
+            add_turn_instruction(turn_ctx, PHONE_ESSENTIAL_REPAIR_INSTRUCTION + line)
 
     def _probe_budget_unknown() -> bool:
         """M036 S07/S13 x S16: the shared probe ledger and the probe clock are
@@ -9953,7 +9945,7 @@ async def _run_native_phone_screening(
             question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
         )
         if turn_ctx is not None:
-            add_m036_fixed_copy_instruction(turn_ctx, PHONE_GENERAL_FOLLOWUP_INSTRUCTION + line)
+            add_turn_instruction(turn_ctx, PHONE_GENERAL_FOLLOWUP_INSTRUCTION + line)
 
     def _general_followup_repeat_line(question: Any, kind: str) -> str | None:
         """M036 S13: a candidate-requested repeat of the held follow-up repeats
@@ -10272,7 +10264,7 @@ async def _run_native_phone_screening(
         authorize_generated_reply(
             question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
         )
-        add_m036_fixed_copy_instruction(
+        add_turn_instruction(
             turn_ctx,
             "The previous line was cut off. Ask only this one missing part again, "
             "in these words, and wait; do not repeat a part already answered:\n" + ask,
