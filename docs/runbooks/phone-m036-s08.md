@@ -18,7 +18,7 @@ activation. Qualify and release the complete M036 bundle together.
 | Flag | Default | Effective ON behavior |
 | --- | --- | --- |
 | `PHONE_M036_BUNDLE` | `off` | Master prerequisite (declared by S12/S05). |
-| `PHONE_CARRIER_CALLBACK_GUARD` | `off` | Pre-human carrier-message callback veto (judge + legacy). |
+| `PHONE_CARRIER_CALLBACK_GUARD` | `off` | Pre-human carrier-message callback veto (judge + legacy) and grant veto (judge); judge request bytes unchanged. |
 
 Only trimmed, case-insensitive `on` enables a flag; unset, empty, `off`,
 `false` and invalid values disable it. Master OFF overrides child ON. The
@@ -27,18 +27,22 @@ never read it, and it is absent from `fly.toml`.
 
 - OFF: the judge prompt bytes, `PROMPT_VERSION`, provider request, gate
   routing, latch state and log lines are the baseline's.
+- ON or OFF, the judge request is byte-identical (same system prompt, same
+  `PROMPT_VERSION`, same DATA) at every phase. The first cut sent a
+  carrier-aware copy of the prompt at the pre-human phases; on the real judge
+  model it refused willing consent that today's prompt grants (lane I: the
+  worker's captured consent request for "Yes" then "Please" was granted by
+  today's prompt and judged `unclear` by the copy, on the same data), so the
+  copy was removed. The human consent judgment is exactly today's; the
+  carrier vetoes below are a separate, deterministic reading of the words
+  that can only take a callback or a grant away.
 - ON, at identity / consent / consent_retry only, and only before a PERSON
   was confirmed:
-  - the judge gets a copy of the prompt whose `not_now_busy` rule is limited
-    to a live person and which says a recorded carrier / voicemail-system
-    message is never `not_now_busy`: words that only say the person is not
-    available are `unclear` (what the deterministic veto below makes of a
-    busy verdict on them), and only a greeting or a recording instruction is
-    `voicemail_machine`, as the OFF prompt already says (two synthetic
-    examples added). The
-    decision line's `schema` carries the version actually used
-    (`pv:<PROMPT_VERSION_CARRIER>`), also on the judge-unavailable fallback
-    line.
+  - a `consent_granted` verdict whose own evidence utterance reads as a
+    carrier / voicemail-system message (`agent._carrier_callback_shaped`, no
+    person marker anywhere in the window) becomes `unclear` with
+    `rejection_reason=carrier_grant_veto`. Carrier words in any other
+    utterance never take a person's yes away.
   - a `not_now_busy` verdict whose cited + post-question words read as a
     carrier message (`agent._carrier_callback_shaped`, joined across split
     finals) becomes `unclear` with `rejection_reason=carrier_callback_veto`:
@@ -95,26 +99,19 @@ Rollback is the complete bundle's dark profile with the master OFF.
   the gate re-asks or defers, but that relative loses a schedulable callback.
   "Driving, please leave a message." from a person is the same kind of
   residual.
-- The ON prompt has no production-model evidence yet: every local test
-  replays scripted judge JSON. Before activation, S11's bundle battery must
-  run the recorded bank plus the S08 human controls (`HUMAN` in
-  `tests/test_m036_carrier_guard.py`) through the real judge model with the
-  ON prompt; any increase in `voicemail_machine` (or any new `not_now_busy`
-  loss) on a human control blocks release. A judged `voicemail_machine` still
-  needs `_voicemail_shaped` words to act as machine (otherwise it is the
-  weak-latch deferral, as today).
+- The judge reads carrier wording as it does today. Carrier words outside
+  the narrow shape list that today's judge calls `not_now_busy` still get
+  today's callback offer, and carrier words it calls `voicemail_machine` take
+  today's machine path (which still needs `_voicemail_shaped` words to act).
+  Nothing is looser than today; the veto only removes.
 - Latency (ON only): a pre-human `not_now_busy` verdict on a turn that is
   still open waits up to the grant quiescence bound and makes a second judge
   call, also for a person's own split busy reply ("I'm a bit busy," + "call
   me at 6 pm": 2 calls instead of 1, callback still booked). The wait shares
   the `waits` budget with a later grant re-judge. Accepted for the dark
   slice; S11 measures it on the bundle battery.
-- Prompt tripwire: `gate_judge._carrier_prompt` raises at import if the OFF
-  prompt's `not_now_busy` rule line or the voicemail example anchor changes,
-  so the phone worker fails to import (CI fails loudly) even with every flag
-  OFF. Any slice that edits those prompt lines (S07 / S13 touch the prompt)
-  must re-anchor `_CARRIER_BUSY_RULE_OFF` / `_CARRIER_EXAMPLE_ANCHOR`; S11's
-  integration checklist must include this re-anchor check.
+- No prompt tripwire remains: S08 no longer edits the prompt, so other
+  slices' prompt edits need no S08 re-anchor.
 - Broader identity / post-consent machine redesign stays out of scope.
 
 ## Owner test (after the complete bundle release only)
