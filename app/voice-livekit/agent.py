@@ -11353,7 +11353,7 @@ async def _run_native_phone_screening(
             boundary["answer_evidence"] = dims["answer_evidence"]
             _general_followup_log("general_repeat_exhausted_kept")
 
-    def _m036_plain_answer(question: Any, text: Any) -> str | None:
+    def _m036_plain_answer(question: Any, text: Any, *, question_tail: bool = False) -> str | None:
         """M036 S23 (lane J): ``full`` / ``partial`` when this turn plainly
         answers the CURRENT templated question (read with S13's own per-shape
         evaluators), else None. Dark unless S23 is on (its controller exists
@@ -11364,7 +11364,9 @@ async def _run_native_phone_screening(
         if phone.phone_repeat_presence_kind(text) is not None:
             return None
         try:
-            return phone_question_slots.plain_answer(getattr(question, "text", None), [text])
+            return phone_question_slots.plain_answer(
+                getattr(question, "text", None), [text], question_tail=question_tail,
+            )
         except Exception:  # noqa: BLE001 - a predicate must never break a turn
             return None
 
@@ -12584,7 +12586,7 @@ async def _run_native_phone_screening(
         guarded_decision = None
         guard_force_advance = False
         guard_skip_without_words = False
-        plain_volunteered = False  # M036 S23 (lane J): set by the guard only
+        plain_evidence = False  # M036 S23 (lane J): a credited plain answer
         # S01: a cut identity/conflict instruction line belongs to that
         # machinery (owed re-author), never to a planned key's credit guard.
         guard_instruction_line = interrupted_credit_guard and any(
@@ -13752,7 +13754,7 @@ async def _run_native_phone_screening(
                 # question played answer that question fully: credited as
                 # volunteered, never carried back and asked again.
                 volunteered = True
-                plain_volunteered = True
+                plain_evidence = True
                 _m036_plain_answer_log("volunteered")
             declined = heard and phone.phone_answer_disposition(question.objective_text, None, text) == phone.PHONE_ANSWER_DECLINED
             continuation = target is not None and not heard and not volunteered
@@ -14754,7 +14756,19 @@ async def _run_native_phone_screening(
             disposition = turn_dims["disposition"]
             if (
                 disposition == phone.PHONE_ANSWER_NONANSWER
-                and turn_dims["answer_evidence"]
+                and not turn_dims["answer_evidence"]
+                and early_answers is not None and s06_kind is None
+                and _m036_plain_answer(question, text, question_tail=True)
+                == phone_question_slots.PLAIN_FULL
+            ):
+                # M036 S23 (lane J): a plain answer followed by a question in
+                # its own sentence ("I stay in <area>. What are the timings?")
+                # is the mixed case below: the answer is kept, never re-asked.
+                plain_evidence = True
+                _m036_plain_answer_log("mixed")
+            if (
+                disposition == phone.PHONE_ANSWER_NONANSWER
+                and (turn_dims["answer_evidence"] or plain_evidence)
             ):
                 # ── Finding D: MIXED answer + question — the values SURVIVE.
                 # The utterance both answers the owed objective (high-
@@ -15310,9 +15324,10 @@ async def _run_native_phone_screening(
             # M036 S23 (M11): the turn's OWN words answer the asked remaining part.
             pending["answer_evidence"] = True
             pending["topic_relation"] = "related"
-        if plain_volunteered:
-            # M036 S23 (lane J): the guard credited a full plain answer to the
-            # unheard ask; the row records it as volunteered with evidence.
+        if plain_evidence:
+            # M036 S23 (lane J): a full plain answer was credited (over an
+            # unheard ask, or before a question of the candidate's own): the
+            # row records the evidence (volunteered / asked and answered).
             pending["answer_evidence"] = True
             pending["topic_relation"] = "related"
         if repair_ledger is not None:

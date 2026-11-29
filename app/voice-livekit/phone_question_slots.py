@@ -820,9 +820,14 @@ def _q9_strong_evidence(text: str) -> bool:
     )
 
 
-def plain_answer(question_text: Any, fragments: Any) -> str | None:
+def plain_answer(question_text: Any, fragments: Any, *, question_tail: bool = False) -> str | None:
     """``full`` / ``partial`` when the words plainly answer the question
-    ``question_text`` (a reviewed template shape); None otherwise."""
+    ``question_text`` (a reviewed template shape); None otherwise.
+
+    ``question_tail``: a turn that answers and THEN asks something in a
+    separate sentence ("I stay in <area>. What are the timings?") is read
+    on its statement sentences only; a question inside the same sentence,
+    or a turn that is only a question, still abstains."""
     resolved = resolve_question_spec(question_text)
     if resolved is None:
         return None
@@ -832,6 +837,11 @@ def plain_answer(question_text: Any, fragments: Any) -> str | None:
     if isinstance(fragments, str):
         fragments = [fragments]
     parts = [_normalise(f) for f in (fragments or []) if _normalise(f)]
+    if question_tail:
+        sentences = [s.strip() for part in parts for s in re.findall(r"[^.!?]+[.!?]*", part) if s.strip()]
+        if not any(s.endswith("?") for s in sentences):
+            return None  # no question sentence: not this reader's case
+        parts = [s for s in sentences if not s.endswith("?")]
     text = " ".join(parts)
     if not text or "?" in text or _DECLINE_RE.search(text) or _BARE_BINARY_RE.match(text):
         return None

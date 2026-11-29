@@ -116,6 +116,18 @@ class TestPlainAnswerPredicate(unittest.TestCase):
         self.assertIsNone(slots.plain_answer(None, "I stay in Koramangala."))
         self.assertIsNone(slots.plain_answer(h.Q9, None))
 
+    def test_an_answer_then_a_question_of_their_own(self):
+        tail = dict(question_tail=True)
+        self.assertEqual(slots.plain_answer(h.Q9, "I stay in Koramangala. What are the timings?", **tail),
+                         slots.PLAIN_FULL)
+        self.assertIsNone(slots.plain_answer(h.Q9, "I stay in Koramangala. What are the timings?"))
+        # One sentence that ends as a question, or only a question: abstain.
+        self.assertIsNone(slots.plain_answer(
+            h.Q9, "I stay in Koramangala, how many working days are there?", **tail))
+        self.assertIsNone(slots.plain_answer(h.Q9, "How many working days are there?", **tail))
+        self.assertIsNone(slots.plain_answer(h.Q9, "I stay in Koramangala.", **tail), "no question: not this case")
+        self.assertIsNone(slots.plain_answer(h.Q9, "Is it near? What are the timings?", **tail))
+
     def test_fragments_join_and_environment_is_never_read(self):
         self.assertEqual(slots.plain_answer(h.Q9, ["I stay", "in Koramangala."]), slots.PLAIN_FULL)
         with patch.dict(os.environ, {"PHONE_M036_BUNDLE": "off", "PHONE_GENERAL_FOLLOWUPS": "off"}):
@@ -142,6 +154,14 @@ class TestPlainLocationAnswerIsCredited(_Flow):
                 on = self.run_call(h.ON, _script({h.Q9: answer}))
                 self.assertEqual(len(self.asked(on, h.Q9)), 1)
                 self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_answered"])
+
+    def test_an_answer_with_a_question_of_their_own_is_kept(self):
+        mixed = "I stay in Koramangala. What are the timings?"
+        on = self.run_call(h.ON, _script({h.Q9: [mixed, PLAIN[h.Q9]]}))
+        self.assertEqual(len(self.asked(on, h.Q9)), 1, "answered: never asked again")
+        self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_answered"])
+        child_off = self.run_call(S23_OFF, _script({h.Q9: [mixed, PLAIN[h.Q9]]}))
+        self.assertEqual(len(self.asked(child_off, h.Q9)), 2, "the inherited re-ask, kept OFF")
 
     def test_child_off_and_master_off_keep_the_inherited_filing(self):
         script = _script({})
