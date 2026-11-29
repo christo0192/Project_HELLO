@@ -339,5 +339,109 @@ class ProbesAreAboutHer(unittest.TestCase):
                 self.assertTrue(any(r['first_probe_turn'] == 1 for r in t.records.values()), text)
 
 
+class DeliveryClock(unittest.IsolatedAsyncioTestCase):
+    """Finding 6: a staged delivery is stored at the playback acknowledgement, not the planning
+    clock; legacy keeps the plan clock byte for byte; the map's S clock counts paused asides."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests import test_r1_core as core
+        core.setUpModule()  # the session's structured logger prints by default
+
+    @classmethod
+    def tearDownClass(cls):
+        from tests import test_r1_core as core
+        core.tearDownModule()
+
+    def rig(self, staged=True):
+        from tests.test_r1_integration import Rig
+        env = {'R1_STAGED_ROLEPLAY': '1' if staged else '0', 'R1_PROBE_FIRST': '0'}
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return Rig()
+
+    async def test_staged_delivery_is_stored_at_the_acknowledgement(self):
+        rig = self.rig()
+        await rig.start_roleplay()
+        await rig.converse('What do you do for work?', advance=10)
+        await rig.converse('How could this fit your needs?', advance=350, first_audio_after=15)
+        plan = rig.plan()
+        self.assertEqual(plan.move_id, 'F2-PRIMARY')
+        planned = rig.interview._last_reply.r_sec
+        ack = rig.machine.roleplay_elapsed
+        self.assertAlmostEqual(ack - planned, 15.0)
+        self.assertAlmostEqual(rig.engine.director.delivered['F2-PRIMARY']['r_sec'], ack)
+        delivery = rig.engine.scheduler.deliveries_by_id()['F2-PRIMARY']
+        self.assertAlmostEqual(delivery.delivered_sec, ack)
+        await rig.flush()
+
+    async def test_legacy_delivery_keeps_the_plan_clock(self):
+        rig = self.rig(staged=False)
+        await rig.start_roleplay()
+        checked = 0
+        for n in range(40):
+            await rig.converse('Could you tell me more about how this works for you?',
+                               advance=30, first_audio_after=15)
+            reply = rig.interview._last_reply
+            move_id = reply.plan.move_id
+            delivery = rig.engine.scheduler.deliveries_by_id().get(move_id) if move_id else None
+            if delivery is not None and getattr(delivery, 'turn', None) in (None, reply.plan.turn):
+                self.assertAlmostEqual(delivery.delivered_sec, reply.r_sec)
+                checked += 1
+            if checked >= 2:
+                break
+        self.assertGreater(checked, 0)
+        await rig.flush()
+
+    async def test_an_aside_between_plan_and_acknowledgement_keeps_the_paused_clock(self):
+        from r1_phases import R1Phase
+        rig = self.rig()
+        await rig.start_roleplay()
+        await rig.converse('What do you do for work?', advance=10)
+        emit = rig.session.emit
+        held = {}
+
+        def pause_during_playback(event, payload=None, *rest):
+            if event == 'agent_state_changed' and getattr(payload, 'new_state', '') == 'speaking':
+                held['before'] = rig.machine.roleplay_elapsed
+                rig.machine.transition(R1Phase.ASIDE)
+                rig.clock.advance(40)  # a mute aside while her line plays
+            return emit(event, payload, *rest)
+
+        rig.session.emit = pause_during_playback
+        await rig.converse('How could this fit your needs?', advance=350, first_audio_after=5)
+        rig.session.emit = emit
+        stored = rig.engine.director.delivered['F2-PRIMARY']['r_sec']
+        self.assertAlmostEqual(stored, held['before'])
+        rig.machine.transition(R1Phase.ROLEPLAY)
+        await rig.flush()
+
+    async def test_the_map_session_clock_counts_a_paused_aside(self):
+        from r1_content import content_identity
+        from r1_phases import R1Phase
+        from r1_stages import staged_call_map, staged_map_failures
+        rig = self.rig()
+        await rig.start_roleplay()
+        self.assertEqual(rig.engine.director.pickup_s, rig.machine.session_clock)  # built at pickup
+        for text in ('What do you do for work?', 'Why are you looking at courses now?'):
+            await rig.converse(text, advance=20, first_audio_after=1.5)
+        rig.machine.transition(R1Phase.ASIDE)
+        rig.clock.advance(90)
+        rig.machine.transition(R1Phase.ROLEPLAY)
+        for text in ('How are your evenings with the kids?', 'What have you tried before?',
+                     'How could this fit your needs?'):
+            await rig.converse(text, advance=20, first_audio_after=1.5)
+        admin = rig.engine.admin_log(final=True, r_end=rig.machine.roleplay_elapsed)
+        cm = staged_call_map(admin, content_identity(True).version)
+        pickup = cm['budget']['pickup_s']
+        offsets = [round(e['s_sec'] - pickup - e['r_sec'], 1) for e in cm['events']]
+        self.assertEqual(offsets, sorted(offsets))  # never non-monotonic
+        self.assertEqual(set(offsets), {0.0, 90.0})
+        s = [e['s_sec'] for e in cm['events']]
+        self.assertEqual(s, sorted(s))
+        await rig.flush()
+
+
 if __name__ == '__main__':
     unittest.main()

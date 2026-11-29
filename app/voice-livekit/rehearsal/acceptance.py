@@ -393,7 +393,10 @@ async def drive(cfg: DriveConfig, source, *, learner=None, judge=None, offline_j
         cut_by_candidate = bool(cfg.interrupt_every and lines_said % cfg.interrupt_every == 0)
         cut_by_r1 = bool(inj.tts_cut_every and lines_said % inj.tts_cut_every == 0)
         spoken = _cut(text) if (cut_by_candidate or cut_by_r1) else text
-        engine.record_spoken(plan, spoken, r_sec=r_now + 2, interrupted=cut_by_candidate or cut_by_r1,
+        # Finding 6: as production, the delivery is the playback acknowledgement, not the plan.
+        next_r = None if cfg.step_sec is None else r + cfg.step_sec
+        engine.record_spoken(plan, spoken, r_sec=ST.delivery_r(r_now, spoken, next_r),
+                             interrupted=cut_by_candidate or cut_by_r1,
                              by_candidate=not cut_by_r1)
         entry.update(cut=cut_by_candidate or cut_by_r1, cut_by='candidate' if cut_by_candidate else (
             'r1' if cut_by_r1 else None))

@@ -223,6 +223,17 @@ class StageDirector:
         self._waiting_spoken_turn: int | None = None
         self._followup_turn: int | None = None
         self._unanswered = 0
+        # M037 finding 6: (R, paused seconds so far) each time the session saw the paused total
+        # grow, so the call map's S clock counts asides and disconnects. Bounded; empty without.
+        self.clock_offsets: list[list[float]] = []
+
+    def note_session_clock(self, r_sec: float, s_sec: float):
+        """The session's S and R at a playback acknowledgement (staged only). S minus pickup
+        minus R is the role-play's paused time so far; record it only when it grew."""
+        offset = round(max(0.0, s_sec - self.pickup_s - r_sec), 1)
+        last = self.clock_offsets[-1][1] if self.clock_offsets else 0.0
+        if offset >= last + 1.0 and len(self.clock_offsets) < 32:
+            self.clock_offsets.append([round(max(0.0, r_sec), 1), offset])
 
     @property
     def stage_id(self) -> str:
@@ -449,7 +460,8 @@ class StageDirector:
             early_price_turns=self.early_price_turns, early_price_count=self.early_price_count,
             price_parking=self.price_parking, spoken_lines=self.spoken_lines,
             pending_enrol_ask_turn=self.pending_enrol_ask_turn,
-            response_turns=self.response_turns, opportunities=self.opportunities))
+            response_turns=self.response_turns, opportunities=self.opportunities,
+            **({'clock_offsets': self.clock_offsets} if self.clock_offsets else {})))
 
 
 # ---------------------------------------------------------------- S06 call map serializer
@@ -536,6 +548,15 @@ def staged_call_map(admin, content_version: str) -> dict:
     items: list[tuple] = []  # (turn, phase, order, required, event)
     order = 0
 
+    # S = pickup + R + the role-play's paused seconds before R (finding 6). The paused total
+    # only grows with R, so S stays monotonic with R and the parser's order checks hold.
+    offsets = [(_clock(r0), _clock(off)) for r0, off in schedule.get('clock_offsets') or ()
+               if isinstance(r0, (int, float)) and isinstance(off, (int, float))]
+
+    def s_of(r):
+        paused = max([off for r0, off in offsets if r0 <= r] or [0.0])
+        return round(pickup + r + paused, 1)
+
     def add(turn, phase, required, kind, stage_id, r_sec, turn_index, **fields):
         nonlocal order
         if stage_id not in STAGE_ORDER or turn is None:
@@ -543,7 +564,7 @@ def staged_call_map(admin, content_version: str) -> dict:
             return
         order += 1
         event = dict(kind=kind, stage_id=stage_id, r_sec=_clock(r_sec),
-                     s_sec=round(pickup + _clock(r_sec), 1), turn_index=turn_index, **fields)
+                     s_sec=s_of(_clock(r_sec)), turn_index=turn_index, **fields)
         items.append((turn, phase, order, required, event))
 
     insufficient = bool(schedule.get('insufficient_opportunity'))
