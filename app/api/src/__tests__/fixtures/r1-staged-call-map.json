@@ -1089,7 +1089,7 @@
        77
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "pricing_feasibility": {
       "status": "met",
@@ -1103,17 +1103,16 @@
        79
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "follow_through": {
       "status": "met",
       "turn_indices": [
        83,
-       85,
-       87
+       85
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "decision_constraint": {
       "status": "met",
@@ -1122,7 +1121,7 @@
        85
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      }
     },
     "enrolment": {
@@ -1738,25 +1737,25 @@
       "status": "unknown",
       "turn_indices": [],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "pricing_feasibility": {
       "status": "unknown",
       "turn_indices": [],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "follow_through": {
       "status": "unknown",
       "turn_indices": [],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "decision_constraint": {
       "status": "unknown",
       "turn_indices": [],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      }
     },
     "enrolment": {
@@ -3770,7 +3769,7 @@
        101
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "pricing_feasibility": {
       "status": "met",
@@ -3778,17 +3777,16 @@
        101
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "follow_through": {
       "status": "met",
       "turn_indices": [
        111,
-       113,
        115
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      },
      "decision_constraint": {
       "status": "met",
@@ -3797,7 +3795,7 @@
        115
       ],
       "source": "rule",
-      "reader_version": "m037-s06-r1"
+      "reader_version": "m037-s06-r2"
      }
     },
     "enrolment": {

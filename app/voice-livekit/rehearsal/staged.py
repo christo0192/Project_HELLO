@@ -701,6 +701,21 @@ def _cut(text: str) -> str:
     return ' '.join(words[:max(1, (len(words) * 3) // 5)])
 
 
+# M037 finding 6: production stores a staged delivery at the playback acknowledgement (R when
+# her line was heard), not at the plan. The simulated clock follows: first audio this long after
+# the candidate's turn, then her words at this rate, never at or past the next turn's R.
+DELIVERY_FIRST_AUDIO_SEC = 1.5
+DELIVERY_WORDS_PER_SEC = 2.5
+
+
+def delivery_r(r_plan: float, spoken: str | None, next_r: float | None = None) -> float:
+    """The simulated R of the playback acknowledgement of ``spoken`` planned at ``r_plan``."""
+    ack = r_plan + DELIVERY_FIRST_AUDIO_SEC + len((spoken or '').split()) / DELIVERY_WORDS_PER_SEC
+    if next_r is not None and next_r > r_plan:
+        ack = min(ack, next_r - 0.5)
+    return round(max(r_plan, ack), 1)
+
+
 def run_call(spec: RunSpec) -> dict[str, Any]:
     """Drive one staged role-play from pickup to finish; returns a record (no full advisor text
     unless ``keep_text``)."""
@@ -780,7 +795,8 @@ def run_call(spec: RunSpec) -> dict[str, Any]:
                 else:
                     cut = bool(timing.cut_every and n % timing.cut_every == 0)
                     spoken = _cut(text_out) if cut else text_out
-                    engine.record_spoken(plan, spoken, interrupted=cut, r_sec=r + 2)
+                    engine.record_spoken(plan, spoken, interrupted=cut,
+                                         r_sec=delivery_r(r, spoken, r + timing.step_sec))
                     entry.update(cut=cut, spoken=spoken, voiced=voiced)
                     if spoken != text_out:
                         entry['planned'] = text_out
