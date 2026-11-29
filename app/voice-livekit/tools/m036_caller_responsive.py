@@ -1,0 +1,639 @@
+"""M036 responsive caller: the recorded candidate, answering the bot that is actually there.
+
+Test-only. ``ResponsiveCandidateScript`` replaces ``CandidateScript`` ONLY when
+``--caller responsive`` is chosen (the default recorded replay is untouched).
+For every bot turn it decides, from what the candidate HEARD, whether the
+recorded next line is still a valid reply. If yes, the recorded line is played
+unchanged. If not, a reply is generated from the call's verified facts card in
+the candidate's manner (templates, the candidate's own words, card quotes, then
+a guarded model line). Recorded lines the bot no longer needs are marked "not
+needed" with a reason that the audit re-checks against the final ledger.
+
+Fairness: no input names or depends on the arm; draws are seeded by situation;
+both arms use the same card and seed; every decision is journalled.
+
+Behaviour rules the design challenge made binding:
+- M2: an unheard or cut question gets a repeat request, never an answer.
+- M3: a re-ask of an answered key gets "like I said", then an objection, then
+  an annoyed hang-up (a bot failure); the caller never declines an answered key.
+- M4: a generation cap caused by bot re-asks/presence/repair on answered keys
+  is the bot's failure (``caller_exhausted_by_bot_loop``), not an invalid run.
+- M5: a passed recorded line that still carries an undelivered fact is said
+  as a late addition; a second one is ``passed_with_missing_fact``.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from tools import m036_caller_generate as gen
+from tools import m036_caller_persona as persona
+from tools import m036_caller_validity as val
+from tools.m036_simulator_audit import is_pure_control_utterance, number_values, tokens
+
+RESPONSIVE_VERSION = "responsive-v1"
+DEFAULT_LIMITS = {"max_generated": 12, "max_requests": 16, "per_key": 3}
+#: Re-asks of an answered key the caller tolerates before objecting / leaving
+#: (fixed and documented: the corpus has too few cases to measure tolerance).
+PATIENCE = {"terse": 2, "brief": 3, "normal": 3, "talkative": 3}
+HANG_UP = ("hang_up_source_exhausted", "hang_up_caller_lost_patience", "hang_up_caller_generation_cap",
+           "hang_up_caller_exhausted_by_bot_loop")
+
+
+class ResponsiveCandidateScript:
+    """The responsive caller for one call. ``respond`` is the only entry."""
+
+    responsive = True
+
+    def __init__(self, call: Any, *, card: dict, seed: int, backend: Any = None, limits: dict | None = None,
+                 table: dict | None = None, judge: bool = True) -> None:
+        self.call, self.card, self.seed = call, card, seed
+        self.backend = backend
+        self.judge = judge and backend is not None
+        self.limits = {**DEFAULT_LIMITS, **(limits or {})}
+        self.table = table or {}
+        self.facts = list(call.facts)
+        self.index = 0
+        self.used_ids: set[int] = set()
+        self.lines: list[dict] = []
+        self.accounted: list[dict] = []
+        self.journal: list[dict] = []
+        self.ctx = val.recorded_context(call, self.table)
+        self.keys = tuple(q.key for q in call.questions)
+        self.rank = {k: i for i, k in enumerate(self.keys)}
+        self.plan_text = tuple((q.key, q.text) for q in call.questions)
+        self.question = dict(self.plan_text)
+        self.slot_keys = persona.slot_keys(call)
+        self.style = card.get("style") or persona.measure_style(call)
+        self.mix = self.style.get("mix", "none")
+        self.done: set[int] = set()
+        self.delivered_by_key: dict[str, list[str]] = {}
+        self.content_keys: set[str] = set()
+        self.reasks: dict[str, int] = {}
+        self.late_done: set[str] = set()
+        self.generated = 0
+        self.generated_per_key: dict[str, int] = {}
+        self.loop_generated = 0
+        self.pending: list[dict] = []
+        self.close_replies = 0
+        self.gate_repeats = 0
+        self.last_gate_text: str | None = None
+        self.occurrence: dict[str, int] = {}
+        self.counters = {"bot_reask_after_answer": {}, "bot_sayback_unsupported": 0, "bot_text_objective_mismatch": 0,
+                         "unheard_repairs": 0, "presence_after_content": 0, "bot_multi_question_turns": 0,
+                         "caller_objections": 0, "caller_lost_patience": 0, "late_additions": 0,
+                         "barge_deferred": 0, "judge_calls": 0, "guard_rejections": {}, "cap": None}
+        self.hangup: str | None = None
+
+    # ── compatibility shims read by drive() ──────────────────────────────
+    def _advance(self) -> None:
+        while self.index < len(self.facts) and self.facts[self.index].turn_id in self.done:
+            self.index += 1
+
+    def peek(self):
+        self._advance()
+        return self.facts[self.index] if self.index < len(self.facts) else None
+
+    def remaining(self) -> int:
+        self._advance()
+        return sum(f.turn_id not in self.done for f in self.facts[self.index:])
+
+    def account_passed_questions(self, current_key, keys) -> None:
+        """Passing is decided per bot turn in ``respond`` (with the reason)."""
+        return None
+
+    def account_gate_leftovers(self) -> None:
+        while True:
+            head = self.peek()
+            if head is None or not head.gate:
+                return
+            self._not_needed(head, "gate_concluded_earlier_in_simulation", record_reason=True)
+
+    def barge_ok(self, server_key: str | None) -> bool:
+        """Text-free barge rule: the next recorded line was spoken over the bot
+        AND belongs to the key the server is on now."""
+        head = self.peek()
+        if self.pending or head is None or head.gate or not head.interrupted:
+            return False
+        return head.question_key is not None and head.question_key == server_key
+
+    def has_pending(self) -> bool:
+        return bool(self.pending)
+
+    # ── bookkeeping ──────────────────────────────────────────────────────
+    def _rng(self, purpose: str, situation: str):
+        return gen.draw(self.seed, self.call.source_id, purpose, situation)
+
+    def _occ(self, name: str) -> int:
+        self.occurrence[name] = self.occurrence.get(name, 0) + 1
+        return self.occurrence[name]
+
+    def _not_needed(self, fact, reason: str, *, record_reason: bool = False, evidence: dict | None = None) -> None:
+        self.done.add(fact.turn_id)
+        self.accounted.append({"source_turn_id": fact.turn_id,
+                               "reason": reason if record_reason else f"not_needed:{reason}",
+                               **({"evidence": evidence} if evidence else {})})
+
+    def _line(self, text, ids, provenance, fact, **extra) -> dict:
+        row = {"text": text, "source_turn_ids": list(ids), "provenance": provenance,
+               "question_key_source": fact.question_key if fact else None,
+               "interrupts_bot": bool(fact and fact.interrupted),
+               "continues_candidate": bool(fact and fact.follows_candidate), **extra}
+        self.lines.append(row)
+        return row
+
+    def _recorded(self, facts: list, reason: str, *, prefix: str = "", provenance: str = "historical_verbatim",
+                  answer_key: str | None = None) -> dict:
+        for fact in facts:
+            self.done.add(fact.turn_id)
+        text = gen.join_lead(prefix, " ".join(f.text for f in facts)) if prefix else " ".join(f.text for f in facts)
+        head = facts[0]
+        key = answer_key or head.question_key
+        if key is not None and not head.gate:
+            self.delivered_by_key.setdefault(key, []).append(" ".join(f.text for f in facts))
+            if any(not is_pure_control_utterance(f.text) and f.text.strip() for f in facts):
+                self.content_keys.add(key)
+        if head.gate:
+            self.last_gate_text = head.text
+        return self._line(text, [f.turn_id for f in facts], provenance, head, line_state="recorded",
+                          generated_kind=None, answer_key=key, prefix=prefix or None, decision_reason=reason)
+
+    def _generated(self, text: str, kind: str, reason: str, *, answer_key: str | None = None,
+                   fact_ids: list | None = None, source_ids: list | None = None, loop: bool = False,
+                   content: bool = False) -> dict:
+        self.generated += 1
+        if answer_key is not None:
+            self.generated_per_key[answer_key] = self.generated_per_key.get(answer_key, 0) + 1
+            if content:
+                self.delivered_by_key.setdefault(answer_key, []).append(text)
+                self.content_keys.add(answer_key)
+        if loop:
+            self.loop_generated += 1
+        return self._line(text, list(source_ids or []), f"generated_{kind}", None, line_state="generated",
+                          generated_kind=kind, answer_key=answer_key, card_fact_ids=list(fact_ids or []),
+                          prefix=None, decision_reason=reason, loop_reply=loop)
+
+    def _silence(self, provenance: str, reason: str) -> dict:
+        return self._line("", [], provenance, None, line_state="silence", decision_reason=reason)
+
+    # ── facts the persona can state ──────────────────────────────────────
+    def _key_quotes(self, key: str | None) -> list[tuple[str, str, int]]:
+        """(fact id, quote, turn) for a key, in turn order."""
+        out = []
+        for fact in persona.facts_for_key(self.card, key):
+            for ev in fact.get("evidence") or []:
+                out.append((fact["id"], ev["quote"], ev["turn"]))
+        for point in (self.card.get("answers") or {}).get(key or "", {}).get("points") or []:
+            for ev in point.get("evidence") or []:
+                out.append((point["id"], ev["quote"], ev["turn"]))
+        seen, unique = set(), []
+        for fid, quote, turn in sorted(out, key=lambda r: r[2]):
+            norm = " ".join(tokens(quote))
+            if norm not in seen:
+                seen.add(norm)
+                unique.append((fid, quote, turn))
+        return unique
+
+    def _delivered_text(self, key: str | None) -> str:
+        return " ".join(self.delivered_by_key.get(key or "", []))
+
+    def _undelivered_quotes(self, key: str | None) -> list[tuple[str, str, int]]:
+        said = self._delivered_text(key) + " " + " ".join(t for lines in self.delivered_by_key.values() for t in lines)
+        return [q for q in self._key_quotes(key) if not val.value_in(said, q[1])]
+
+    def fact_tokens(self, fact) -> dict:
+        """What a recorded line carries: its numbers, the card quotes citing
+        it, its negotiable/early cues (the not-needed justification, M5)."""
+        quotes = [ev["quote"] for f in self.card.get("facts") or [] for ev in f.get("evidence") or []
+                  if ev.get("turn") == fact.turn_id]
+        quotes += [ev["quote"] for row in (self.card.get("answers") or {}).values() for p in row.get("points") or []
+                   for ev in p.get("evidence") or [] if ev.get("turn") == fact.turn_id]
+        cues = sorted({m.group(0).lower() for m in val.NEGOTIABLE_CUE.finditer(fact.text)})
+        return {"numbers": sorted(number_values(fact.text)), "quotes": quotes, "cues": cues}
+
+    def carries_fact(self, fact) -> bool:
+        carried = self.fact_tokens(fact)
+        if carried["numbers"] or carried["quotes"] or carried["cues"]:
+            return True
+        words = [w for w in tokens(fact.text) if len(w) > 3]
+        return not is_pure_control_utterance(fact.text) and len(words) >= 4
+
+    def facts_filed(self, fact, server: val.ServerView) -> bool:
+        text = server.text_for(fact.question_key) if fact.question_key else ""
+        carried = self.fact_tokens(fact)
+        if not text:
+            return False
+        if not set(carried["numbers"]) <= number_values(text):
+            return False
+        if any(not val.value_in(text, q) for q in carried["quotes"]):
+            return False
+        if any(c not in text.lower() for c in carried["cues"]):
+            return False
+        if not (carried["numbers"] or carried["quotes"] or carried["cues"]):
+            # A plain sentence: its own words must be filed.
+            return val.value_in(text, fact.text)
+        return True
+
+    # ── generation ───────────────────────────────────────────────────────
+    def _cap_reached(self) -> str | None:
+        if self.generated >= self.limits["max_generated"]:
+            return "caller_exhausted_by_bot_loop" if self.loop_generated * 2 >= self.generated \
+                else "caller_generation_cap"
+        return None
+
+    def _target_words(self, situation: str) -> int:
+        words = self.style.get("answer_words") or {}
+        low, high = int(words.get("p25") or 4), int(words.get("p75") or 12)
+        rng = self._rng("target_words", situation)
+        return max(3, min(80, rng.randint(min(low, high), max(low, high))))
+
+    async def _answer(self, key: str, intent: val.Intent, turn: val.BotTurn, reason: str, *,
+                      followup: bool = False) -> dict:
+        """A generated answer for ``key`` from the card (never invented)."""
+        situation = f"answer:{key}:{self._occ('answer:' + key)}"
+        if self.generated_per_key.get(key, 0) >= self.limits["per_key"]:
+            if key in self.content_keys:
+                return self._generated(gen.template("nothing_more", self._rng("nothing_more", situation)),
+                                       "template", reason + ":per_key_cap", answer_key=key)
+            return self._generated(gen.template("decline_unknown", self._rng("decline", situation), mix=self.mix),
+                                   "template", reason + ":per_key_cap", answer_key=key)
+        pending = self._undelivered_quotes(key)
+        if pending:
+            # The candidate's own words for this key, not yet said in this run.
+            chosen = pending[:2]
+            text = " ".join(q[1] for q in chosen)
+            return self._generated(text, "card_quote", reason, answer_key=key, fact_ids=[q[0] for q in chosen],
+                                   source_ids=[], content=True)
+        if self.backend is not None and self.backend.requests < self.limits["max_requests"]:
+            quotes = {fid: [q] for fid, q, _ in self._key_quotes(key)}
+            payload = {"BOT_TURN": turn.heard[-600:], "REQUEST_KIND": intent.kind,
+                       "QUESTION_TOPIC": self.question.get(key, ""),
+                       "CARD_FACTS": [{"id": fid, "quote": q} for fid, q, _ in self._key_quotes(key)],
+                       "ALREADY_SAID": [r["text"] for r in self.lines if r.get("text")][-3:],
+                       "TARGET_WORDS": self._target_words(situation), "MIX": self.mix}
+            made = await self.backend.generate(payload, cited_quotes={k: v for k, v in quotes.items()},
+                                               target_words=payload["TARGET_WORDS"],
+                                               recent=[r["text"] for r in self.lines if r.get("text")])
+            if made["text"]:
+                return self._generated(made["text"], "model", reason, answer_key=key, fact_ids=made["fact_ids"],
+                                       content=made.get("kind") == "answer")
+            failed = made["guard"] or "model_unavailable"
+            self.counters["guard_rejections"][failed] = self.counters["guard_rejections"].get(failed, 0) + 1
+        if key in self.content_keys or followup and self._delivered_text(key):
+            # Never "not sure" about a key this candidate already answered (M3).
+            return self._generated(gen.template("nothing_more", self._rng("nothing_more", situation)),
+                                   "template", reason + ":nothing_more", answer_key=key)
+        return self._generated(gen.template("decline_unknown", self._rng("decline", situation), mix=self.mix),
+                               "template", reason + ":no_card_fact", answer_key=key)
+
+    def _reuse(self, key: str, lead_kind: str | None, reason: str, *, loop: bool) -> dict:
+        said = self.delivered_by_key.get(key) or []
+        text = said[-1] if said else ""
+        rng = self._rng("lead", f"{lead_kind}:{key}:{self._occ('lead:' + key)}")
+        quotes = self._key_quotes(key)
+        if lead_kind == "already_told" and quotes:
+            text = quotes[-1][1]
+        if not text and quotes:
+            text = quotes[-1][1]
+        if not text:
+            return self._generated(gen.template("nothing_more", rng), "template", reason, answer_key=key, loop=loop)
+        prefix = gen.lead(lead_kind, rng) if lead_kind else ""
+        return self._generated(gen.join_lead(prefix, text), "reuse", reason, answer_key=key, loop=loop,
+                               fact_ids=[q[0] for q in quotes if val.value_in(text, q[1])])
+
+    # ── the decision ─────────────────────────────────────────────────────
+    async def respond(self, turn: val.BotTurn, server: val.ServerView | None = None) -> dict:
+        server = server or val.ServerView()
+        row = {"n": len(self.journal) + 1, "pace": turn.pace, "server_key": turn.server_key, "phase": turn.phase,
+               "heard_chars": len(turn.heard), "lost_audio": turn.lost_audio}
+        line = await self._decide(turn, server, row)
+        row.update(provenance=line.get("provenance"), line_state=line.get("line_state"),
+                   answer_key=line.get("answer_key"), source_turn_ids=line.get("source_turn_ids"),
+                   reason=line.get("decision_reason"), generated=self.generated)
+        self.journal.append(row)
+        cap = self._cap_reached()
+        if cap and self.hangup is None and line.get("line_state") == "generated":
+            self.counters["cap"] = cap
+            self.hangup = cap
+        return line
+
+    async def _decide(self, turn: val.BotTurn, server: val.ServerView, row: dict) -> dict:
+        if self.hangup:
+            return self._silence(f"hang_up_{self.hangup}", self.hangup)
+        if self.pending:
+            line = self.pending.pop(0)
+            self.lines.append(line)
+            return line
+        head = self.peek()
+        # ── pacing: the candidate is still saying their own words ──
+        if turn.pace == "barge_in":
+            if head is not None and self.barge_ok(turn.server_key):
+                return self._recorded([head], "barge_recorded")
+            self.counters["barge_deferred"] += 1
+            return {"defer": True}
+        if turn.pace == "split_continuation" and head is not None and head.follows_candidate and self.lines \
+                and self.lines[-1].get("line_state") == "recorded" and not (head.gate and turn.phase == "screening"):
+            return self._recorded([head], "split_continuation")
+        intents, signals = val.classify(turn, self.table, delivered_by_key=self.delivered_by_key,
+                                        slot_keys=self.slot_keys)
+        main = val.primary(intents)
+        row["intents"] = [f"{i.kind}:{i.key}" if i.key else i.kind for i in intents]
+        row["signals"] = sorted(k for k, v in signals.items() if v)
+        if signals["text_objective_mismatch"]:
+            self.counters["bot_text_objective_mismatch"] += 1
+        if signals["multi_question"]:
+            self.counters["bot_multi_question_turns"] += 1
+        row["head_available"] = head is not None and not head.gate
+        row["heard_question"] = val.heard_question(intents)
+        # ── M2: never answer a question that was not heard ──
+        if turn.lost_audio:
+            full, _ = val.classify(val.BotTurn(heard=turn.full, phase=turn.phase, server_key=turn.server_key,
+                                               keys=turn.keys, plan_text=turn.plan_text), self.table,
+                                   delivered_by_key=self.delivered_by_key, slot_keys=self.slot_keys)
+            row["full_question"] = val.heard_question(full)
+            if val.heard_question(full) and not val.heard_question(intents):
+                self.counters["unheard_repairs"] += 1
+                row["unheard"] = True
+                rng = self._rng("repeat_request", f"unheard:{self._occ('unheard')}")
+                return self._generated(gen.template("repeat_request", rng), "template", "unheard_question")
+        if turn.phase == "gate":
+            return self._gate(head, main, row)
+        self.account_gate_leftovers()
+        head = await self._pass_heads(turn, server, row)
+        if isinstance(head, dict):
+            return head
+        last = self.lines[-1] if self.lines else None
+        if (main is not None and main.kind == "presence" and last and last.get("text")
+                and not is_pure_control_utterance(last["text"])):
+            self.counters["presence_after_content"] += 1
+            row["presence_after_content"] = True
+        if main is None:
+            if head is not None and (head.question_key == turn.server_key or head.question_key is None
+                                     and turn.server_key is None):
+                return self._recorded([head], "no_bot_words_head_fits")
+            return self._silence("silence_no_evidence", "no_bot_words")
+        return await self._screening(main, intents, head, turn, server, row)
+
+    def _gate(self, head, main, row) -> dict:
+        kind = main.kind if main else None
+        if head is not None and head.gate:
+            return self._recorded([head], "gate_recorded")
+        rng = self._rng("gate", f"gate:{self._occ('gate')}")
+        consent = (self.card.get("consent") or {}).get("value")
+        if kind in {"gate_consent", "gate_reask"}:
+            if consent == "granted":
+                return self._generated(gen.template("consent_yes", rng, mix=self.mix), "template",
+                                       "consent_reask_card_granted")
+            if consent == "refused":
+                quote = ((self.card.get("consent") or {}).get("evidence") or [{}])[-1].get("quote")
+                if quote:
+                    return self._generated(quote, "reuse", "consent_reask_card_refused")
+        if kind == "gate_identity":
+            return self._generated(gen.template("identity_yes", rng), "template", "identity_check")
+        if self.last_gate_text and self.gate_repeats < 2:
+            self.gate_repeats += 1
+            return self._line(self.last_gate_text, [], "repeated_gate_evidence", None, line_state="generated",
+                              generated_kind="reuse", decision_reason="gate_repeat")
+        if head is not None:
+            return self._recorded([head], "gate_out_of_phase", provenance="historical_verbatim_out_of_phase")
+        return self._silence("silence_no_evidence", "gate_nothing_left")
+
+    async def _pass_heads(self, turn, server, row):
+        """Recorded owned lines of questions the server has moved past."""
+        while True:
+            head = self.peek()
+            if head is None or head.gate or head.question_key is None:
+                return head
+            owner = head.question_key
+            current = self.rank.get(turn.server_key, len(self.keys)) if turn.server_key else len(self.keys)
+            if self.rank.get(owner, -1) >= current:
+                return head
+            group = [head]
+            for fact in self.facts[self.index + 1:]:
+                if fact.turn_id in self.done:
+                    continue
+                if fact.question_key == owner and not fact.gate:
+                    group.append(fact)
+                    continue
+                break
+            carrying = [f for f in group if self.carries_fact(f) and not self.facts_filed(f, server)]
+            if not carrying:
+                for fact in group:
+                    reason = ("answered_early" if not self.carries_fact(fact) or self.facts_filed(fact, server)
+                              else "passed_no_fact")
+                    self._not_needed(fact, reason, evidence=self.fact_tokens(fact))
+                continue
+            if owner not in self.late_done:
+                # M5: the candidate adds what the bot never stored, once.
+                self.late_done.add(owner)
+                self.counters["late_additions"] += 1
+                for fact in group:
+                    if fact not in carrying:
+                        self._not_needed(fact, "answered_early", evidence=self.fact_tokens(fact))
+                rng = self._rng("late", f"late:{owner}")
+                return self._recorded(carrying, "late_addition", prefix=gen.lead("late", rng))
+            for fact in group:
+                self._not_needed(fact, "passed_with_missing_fact" if fact in carrying else "answered_early",
+                                 evidence=self.fact_tokens(fact))
+
+    async def _screening(self, main, intents, head, turn, server, row) -> dict:
+        kind, key = main.kind, main.key
+        owner = head.question_key if head is not None else None
+        rec = self.ctx.get(head.turn_id) if head is not None else None
+        situation_rng = lambda purpose: self._rng(purpose, f"{purpose}:{key}:{self._occ(purpose + str(key))}")  # noqa: E731
+        sayback = next((i for i in intents if i.kind in {"sayback", "confirm"} and i is not main), None)
+        if kind == "closing":
+            return self._silence("silence_after_goodbye", "bot_goodbye")
+        if kind == "presence":
+            return self._generated(gen.template("presence", situation_rng("presence"), mix=self.mix), "template",
+                                   "presence_check", loop=bool(row.get("presence_after_content")))
+        if kind in {"confirm", "sayback"}:
+            if head is not None and rec and rec.recorded_primary in {"confirm", "sayback"} and \
+                    (rec.recorded_key == key or owner == key):
+                return self._recorded([head], "recorded_confirm_reply")
+            return self._sayback_reply(main, situation_rng)
+        if kind == "busy_confirm":
+            if head is not None and rec and rec.recorded_primary == "busy_confirm":
+                return self._recorded([head], "recorded_callback_reply")
+            asked = (self.card.get("callback") or {}).get("asked")
+            return self._generated(gen.template("callback_accept" if asked else "callback_decline",
+                                                situation_rng("callback")), "template", "callback_offer")
+        if kind == "withdrawal_confirm":
+            if head is not None and rec and rec.recorded_primary == "withdrawal_confirm":
+                return self._recorded([head], "recorded_withdrawal_reply")
+            withdrawal = self.card.get("withdrawal") or {}
+            if withdrawal.get("withdrew") and withdrawal.get("evidence"):
+                return self._generated(withdrawal["evidence"][-1]["quote"], "reuse", "withdrawal_confirm_card")
+            return self._generated(gen.template("withdrawal_no", situation_rng("withdrawal")), "template",
+                                   "withdrawal_confirm_no")
+        if kind in {"gate_consent", "gate_reask", "gate_identity", "gate_other"}:
+            return self._gate(head if head is not None and head.gate else None, main, row)
+        if turn.server_key is None or kind in {"qna_invite", "question"} and key is None:
+            # Q&A and the epilogue: unowned recorded lines are the candidate's own questions.
+            if head is not None and owner is None:
+                return self._recorded([head], "qna_recorded")
+            if self.close_replies < 2:
+                self.close_replies += 1
+                return self._generated(gen.template("close", situation_rng("close")), "template", "qna_close")
+            return self._silence("hang_up_source_exhausted", "source_exhausted")
+        if kind in {"go_ahead", "statement", "repair_lead", "name_confirm", "clarify"}:
+            if head is not None and (owner == turn.server_key or rec and rec.continuation):
+                return self._recorded([head], f"{kind}_head_continues")
+            if kind == "name_confirm":
+                return self._generated(gen.template("name_confirm", situation_rng("name")), "template", "name_check")
+            return self._silence("silence_no_evidence", f"{kind}_waiting")
+        if key is None:
+            key = turn.server_key
+        if sayback is not None and self._sayback_verdict(sayback) != "match":
+            # A wrong or never-said value is answered FIRST, on its own; the
+            # recorded line stays queued for the bot's next turn.
+            return self._sayback_reply(sayback, situation_rng)
+        is_repair = kind == "repair_request" or any(i.kind == "repair_lead" for i in intents)
+        answered = key in self.content_keys
+        if kind in {"ask", "followup_or_ask"} and answered and not is_repair and not (
+                kind == "followup_or_ask" and not self._repeats_plan_question(main, key)):
+            return await self._reask(main, key, head, rec, turn, sayback)
+        if is_repair:
+            return await self._repair(main, key, head, rec, turn)
+        if kind in {"followup", "followup_or_ask"} and answered:
+            if head is not None and owner == key and rec is not None:
+                overlap = val.followup_overlap(main.sentence, rec.recorded_bot)
+                row["followup_overlap"] = round(overlap, 3)
+                if rec.recorded_primary in {"followup", "followup_or_ask", "ask", "question", "statement"} \
+                        and overlap >= 0.35:
+                    return self._with_sayback(self._recorded([head], "recorded_followup_reply"), sayback, key)
+                if overlap >= 0.15:
+                    verdict = await self._judge(head, rec, turn, key, row)
+                    if verdict:
+                        return self._with_sayback(self._recorded([head], "judge_same_expectation",
+                                                                 provenance="historical_model_matched"),
+                                                  sayback, key)
+            return await self._answer(key, main, turn, "new_followup", followup=True)
+        # A (first) ask of ``key``.
+        if head is not None and owner == key:
+            if rec and rec.control and rec.recorded_primary in {"presence", "repair_request", "confirm", "sayback"}:
+                self._not_needed(head, "control_for_other_prompt")
+                return await self._screening(main, intents, self.peek(), turn, server, row)
+            return self._with_sayback(self._recorded([head], "recorded_answer_same_key"), sayback, key)
+        if head is not None and rec and rec.control and owner is not None and owner != key:
+            return await self._answer(key, main, turn, "ask_head_is_other_control")
+        return self._with_sayback(await self._answer(key, main, turn, "ask_no_recorded_line"), sayback, key)
+
+    def _repeats_plan_question(self, intent: val.Intent, key: str) -> bool:
+        return val.plan_overlap(intent.sentence, self.question.get(key, "")) >= 0.4
+
+    def _with_sayback(self, line: dict, sayback: val.Intent | None, key: str | None) -> dict:
+        """A matching say-back before the ask: the reply opens with a yes.
+        (A mismatch was answered on its own before any reply was made.)"""
+        if sayback is None or not line.get("text"):
+            return line
+        said_last = [r for r in self.lines[:-1] if (r.get("text") or "").strip()][-1:]
+        if sayback.signal == "number_ack" and said_last and val.value_in(said_last[0]["text"], sayback.value or ""):
+            # A plain acknowledgement of what was JUST said: answer on.
+            return line
+        rng = self._rng("sayback_yes", f"sayback:{sayback.key}:{self._occ('sayback' + str(sayback.key))}")
+        line["text"] = gen.lead("sayback_yes", rng) + line["text"]
+        line["prefix"] = "sayback_yes"
+        line["sayback_key"] = sayback.key
+        return line
+
+    _AMBIGUOUS_WORDS = frozenset(("half", "point", "to", "between", "quarter", "around", "about", "approx",
+                                  "approximately", "nearly", "range"))
+
+    def _sayback_verdict(self, intent: val.Intent) -> str:
+        """match / mismatch / not_said, against what THIS run's candidate said
+        (challenge S1): never against the card alone."""
+        value = intent.value or ""
+        key_lines = self.delivered_by_key.get(intent.key or "", [])
+        delivered = [t for lines in self.delivered_by_key.values() for t in lines]
+        said = {n for t in delivered for n in number_values(t)}
+        numbers = number_values(value)
+        if numbers:
+            if numbers <= said:
+                return "match"
+            if any(w in self._AMBIGUOUS_WORDS for t in [intent.sentence, *key_lines] for w in tokens(t)):
+                # Fractions, ranges and unit changes ("four and a half lakhs"
+                # vs "4.5 lakhs") are never auto-corrected.
+                return "match"
+            return "mismatch" if key_lines else "not_said"
+        if any(val.value_in(d, value) for d in delivered):
+            return "match"
+        return "mismatch" if key_lines else "not_said"
+
+    def _sayback_reply(self, intent: val.Intent, rng_for) -> dict:
+        verdict = self._sayback_verdict(intent)
+        if verdict == "not_said":
+            self.counters["bot_sayback_unsupported"] += 1
+            return self._generated(gen.template("not_said", rng_for("not_said")), "template",
+                                   "sayback_value_never_said", answer_key=intent.key)
+        if verdict == "mismatch":
+            # The bot said back a value the candidate never gave: a bot fault
+            # (counted) that a real person corrects with their own words.
+            self.counters["bot_sayback_unsupported"] += 1
+            quotes = self._key_quotes(intent.key)
+            own = quotes[-1][1] if quotes else (self.delivered_by_key.get(intent.key or "") or [""])[-1]
+            return self._generated(gen.template("correction", rng_for("correction"), quote=own.rstrip(".!? ")),
+                                   "template", "sayback_correction", answer_key=intent.key,
+                                   fact_ids=[quotes[-1][0]] if quotes else [], content=True)
+        return self._generated(gen.template("confirm_yes", rng_for("confirm"), mix=self.mix), "template",
+                               "sayback_confirmed", answer_key=intent.key)
+
+    async def _reask(self, main, key, head, rec, turn, sayback) -> dict:
+        """The bot asks an answered key again (no repair cue). M3 ladder."""
+        if head is not None and head.question_key == key and rec is not None and rec.recorded_primary in {
+                "ask", "followup_or_ask", "repair_request"}:
+            # The historical bot asked again too: the recorded reply fits.
+            return self._recorded([head], "recorded_reply_to_reask")
+        complete = not self._undelivered_quotes(key)
+        counts = self.counters["bot_reask_after_answer"]
+        if complete:
+            counts[key] = counts.get(key, 0) + 1
+        step = self.reasks[key] = self.reasks.get(key, 0) + 1
+        patience = PATIENCE.get(self.style.get("verbosity", "normal"), 3)
+        if not complete:
+            # The delivered answer lacked a fact the candidate does know: give it.
+            return await self._answer(key, main, turn, "reask_missing_fact")
+        if step >= patience:
+            self.counters["caller_lost_patience"] += 1
+            self.hangup = "caller_lost_patience"
+            return self._generated(gen.template("lost_patience", self._rng("patience", f"patience:{key}")),
+                                   "template", "caller_lost_patience", answer_key=key, loop=True)
+        if step == 1:
+            return self._reuse(key, "like_i_said", "reask_like_i_said", loop=True)
+        self.counters["caller_objections"] += 1
+        return self._reuse(key, "already_told", "reask_objection", loop=True)
+
+    async def _repair(self, main, key, head, rec, turn) -> dict:
+        if head is not None and head.question_key == key and rec is not None and \
+                rec.recorded_primary == "repair_request":
+            return self._recorded([head], "recorded_reply_to_repair")
+        if key not in self.content_keys:
+            # Nothing delivered yet: the first answer still fits.
+            if head is not None and head.question_key == key:
+                return self._recorded([head], "repair_before_answer_head")
+            return await self._answer(key, main, turn, "repair_before_answer")
+        if self._undelivered_quotes(key):
+            # S3: the repair asks for a value the delivered words lacked.
+            return await self._answer(key, main, turn, "repair_card_quote")
+        return self._reuse(key, None, "repair_hearing_reuse", loop=True)
+
+    async def _judge(self, head, rec, turn, key, row) -> bool | None:
+        if not self.judge or self.backend.requests >= self.limits["max_requests"]:
+            row["judge"] = "tie_rule"
+            return head.question_key == key
+        self.counters["judge_calls"] += 1
+        verdict = await self.backend.same_expectation(original_bot=rec.recorded_bot, reply=head.text,
+                                                      new_bot=turn.heard, question=self.question.get(key, ""))
+        row["judge"] = verdict
+        if verdict["verdict"] is None:
+            return head.question_key == key
+        return verdict["verdict"]
+
+    def summary(self) -> dict:
+        states: dict[str, int] = {}
+        for line in self.lines:
+            state = line.get("line_state") or "recorded"
+            label = state if state != "generated" else f"generated:{line.get('generated_kind')}"
+            states[label] = states.get(label, 0) + 1
+        return {"states": states, "counters": self.counters, "hangup": self.hangup,
+                "generated": self.generated, "loop_generated": self.loop_generated,
+                "requests": getattr(self.backend, "requests", 0), "cache_hits": getattr(self.backend, "cache_hits", 0)}
