@@ -132,6 +132,28 @@ key's row stays as written (rows are write-once); the transcript keeps the
 correction. A call that ends right after the say-back turn files no skip (the
 terminal flush carries no covered keys); the words stay in the transcript.
 
+S23 also credits a plain answer to the CURRENT question (lane J). The turn is
+read with S13's per-shape evaluators (`phone_question_slots.plain_answer`;
+the ten template shapes only, never q1 / q2 / q6 or a candidate-specific
+question). A full answer ("I stay in <area>.", "I handled <courses>, and yes
+...") is filed `asked_answered` even when its words share none with the
+question; said over a line cut before its question played, it is credited as
+`volunteered_with_evidence` instead of being carried to the previous answer
+and asked again; followed by a question of the candidate's own in a separate
+sentence, it is kept (the answer gate's mixed case). A question back, a
+decline, a bare yes / no, a repeat request, a part-answer or a location with
+only a generic "in <word>" keeps today's handling. Log line
+`phone_m036_plain_answer` (content-free: `related`, `volunteered`, `present`,
+`mixed`).
+
+`PHONE_REPAIR_BUDGET` (S20) also bounds a question back: a candidate who asks
+something instead of answering is answered and the owed question asked again
+under the answer gate's own budget (answer cap 2, combined per-key ceiling 3).
+It was uncapped (the location question was asked five and six times). Once
+spent, the turn takes the gate's bounded advance (recorded unanswered; the
+reply still answers the candidate's question). Log line `phone_answer_gate`
+`question_back_cap_advancing`.
+
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).
 
