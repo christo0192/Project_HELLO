@@ -1105,6 +1105,25 @@ describe('M037 S06 staged sessions: mode first, masked scorer input, the second 
       .toEqual([]);
   });
 
+  it('withholds the second score total, keeping its components, when the learner raised price before pricing', async () => {
+    // Synthetic: a learner row before the pricing stage that talks course money (an administration failure).
+    const pricingAt = (s.map.events as Array<{ kind: string; stage_id: string; turn_index: number }>)
+      .find((event) => event.kind === 'stage_entered' && event.stage_id === 'pricing')!.turn_index;
+    const early = stagedTurns.find((turn) => turn.speaker === 'bot' && turn.turn_index < pricingAt)!.turn_index;
+    const leaked = stagedTurns.map((turn) => (turn.turn_index === early
+      ? { ...turn, text: `${turn.text} The fee is 4000 dollars.` } : turn));
+    const { db } = setup(tablesWithInterview({ logRows: stagedLog(), turns: leaked }));
+    const infer = vi.fn(async (_prompt: string) => modelAnswer(leaked, allScores(3)));
+    await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    const row = db.tables.assessments![0]!;
+    expect(row.raw.r1.gate.failures).toContain('learner_price_before_pricing');
+    expect(row.raw.r1.staged_score).toMatchObject({
+      version: 'm037-v1', status: 'insufficient_evidence', overall: null, calibrated: false, affects_decision: false,
+      reason_codes: ['administration_failed'],
+      components: { discovery: { earned: 18.75 }, objection_fit: { earned: 40 } },
+    });
+  });
+
   it('a lost final post leaves the staged marker: the gate fails closed and the score is unavailable, never legacy', async () => {
     // The worker's final session_facts row never arrived; only the API's startup marker is there.
     const log = stagedLog().filter((row) => !(row.event_type === 'session_facts'

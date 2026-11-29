@@ -473,8 +473,9 @@ behavior is evidenced. (implemented in PR-2)
   `outstanding_holds` and `r1_committed` to rise by 10 per open link.
 - **Re-consent.** A candidate who consented to 2026-10-06.1 and has not started is asked to
   consent again (admission accepts only the greatest active release).
-- **Fly.** `R1_SESSION_MAX_RESIDENCY_SEC` is 2160 in `app/voice-livekit/fly.toml`; the worker
-  clamps it to at most 2160, so deploy the worker from this change, not just the env.
+- **Fly.** `R1_SESSION_MAX_RESIDENCY_SEC` was 2160 in `app/voice-livekit/fly.toml`; the worker
+  clamps a legacy session to at most 2160, so deploy the worker from this change, not just the env.
+  (Since M037 the file says 2460, the staged residency; a legacy session is still clamped to 2160.)
 - **Allocation.** `monthly_cap_minutes` is sessions x 65 from now on; re-save it for the same
   number of sessions (for example 1,100 -> 1,300 for 20 sessions).
 
@@ -489,6 +490,14 @@ participants x 2490 s), so it needs a larger admission hold and usage bound than
 | Admission hold (`r1_settings.admission_hold_minutes`) | 65 | 85 |
 | Usage-ledger bound (`r1_record_usage`, API clamp) | 2190 s | 2490 s |
 | Worker residency (`R1_SESSION_MAX_RESIDENCY_SEC`) | 2160 | 2460 |
+
+The residency now lives in `app/voice-livekit/fly.toml` as `"2460"` for both modes: a legacy worker
+clamps any value to 2160 (legacy is unchanged), and a staged worker refuses every start below 2460
+(`r1_staged_residency_short`, before anything is spoken). `scripts/validate-voice-worker-apps.mjs`
+fails CI if fly.toml carries less. The value was first set as a Fly secret at go-live; a secret of the
+same value is harmless, and it may be unset in a quiet window (`fly secrets unset
+R1_SESSION_MAX_RESIDENCY_SEC -a project-hello-voice`, which restarts the machines, so only with zero
+live R1 sessions).
 
 **0147 ships dark and may be applied at any time** (it re-prices nothing, so unlike 0128 it does not
 need a pause). It widens three CHECKs under their existing names (ledger rows up to 2490 s,
@@ -524,7 +533,8 @@ database owner (no API role may call it):
 
 **Rollback** is the same transaction the other way, under the same pause and quiet checks:
 `select screening_v2.r1_set_admission_hold(85, 65);` (-20 per outstanding hold and uncounted charge,
-in their own months). Turn the staged flags off and restore residency 2160 in the same quiet window.
+in their own months). Turn the staged switches off in the same quiet window (see "The staged switches
+and rollback order" below). Residency needs no change: fly.toml's 2460 is clamped to 2160 for legacy.
 Counted charges, history and the schema stay; nothing is deleted.
 
 ### Deploying 0148: the staged consent notice and readiness (M037 S09)
@@ -576,19 +586,79 @@ booking or touches a consent:
    0147 and `notice.version: 2026-12-02.1`; repeat is a no-op. Then
    `select screening_v2.r1_staged_readiness();` must say `ready: true`.
 5. Still paused: check `R1_MEET_PUBLIC_SLOT_MINUTES` is 45 to 60 on the API (under 45 the public
-   booking configuration turns `invalid` once the flag is on), set `R1_SESSION_MAX_RESIDENCY_SEC=2460`
-   and `R1_STAGED_ROLEPLAY=1` on the voice
-   worker and `R1_STAGED_ROLEPLAY_ENABLED=true` on the API, deploy, check both entry paths, unpause.
+   booking configuration turns `invalid` once the flag is on), check the voice worker runs with
+   residency 2460 (fly.toml since M037; a secret of the same value is fine), set the Fly secrets
+   `R1_STAGED_ROLEPLAY=1` on the voice worker and `R1_STAGED_ROLEPLAY_ENABLED=true` on the API, check
+   both entry paths, unpause.
 
 If M035's Meet notice (0145) is in force by then, step 4 answers `notice_refused` /
 `release_conflict`: `2026-12-02.1` was cut from 0129's text and would hide the Meet sentences. Ship
 one combined release (0145's text with "about 35 minutes", a later version) instead.
 
-**Rollback**, same pause and quiet checks: `select screening_v2.r1_set_staged_rollout('legacy');`
-(hold 85 -> 65 and `2026-10-16.1` back in force), then the flags off and residency 2160. Consents
-given to `2026-12-02.1` by pending candidates no longer admit: read `consent_on_staged_release` in
-`r1_staged_readiness()` before and after, and reconcile them the same way (browser re-consents;
-public re-consents; Ashby is booked again). The staged rows stay (immutable), inactive.
+**Rollback**, same pause and quiet checks, in the order of the next section: the database first
+(`select screening_v2.r1_set_staged_rollout('legacy');`: hold 85 -> 65 and `2026-10-16.1` back in
+force), then both mode switches off. Residency stays 2460 in fly.toml (clamped to 2160 for legacy).
+Consents given to `2026-12-02.1` by pending candidates no longer admit: read
+`consent_on_staged_release` in `r1_staged_readiness()` before and after, and reconcile them the same
+way (browser re-consents; public re-consents; Ashby is booked again). The staged rows stay
+(immutable), inactive.
+
+### The staged switches and rollback order (M037, live since 2026-11-29)
+
+Three settings make a session staged. The two mode switches are **Fly secrets only**, never fly.toml
+(`scripts/validate-voice-worker-apps.mjs` fails CI if either appears in an `[env]` table): the rollback
+is `fly secrets unset` with no deploy, and an `[env]` value would ship the mode with the next deploy and
+come back on after that unset.
+
+| Setting | App | Where | Staged | Legacy |
+|---|---|---|---|---|
+| `R1_STAGED_ROLEPLAY` | project-hello-voice | Fly secret | `1` | unset |
+| `R1_STAGED_ROLEPLAY_ENABLED` | project-hello-api | Fly secret | `true` | unset |
+| `R1_SESSION_MAX_RESIDENCY_SEC` | project-hello-voice | `fly.toml` `[env]` | 2460 | 2460 (clamped to 2160) |
+
+Database: hold 85 and notice `2026-12-02.1` (staged) or hold 65 and `2026-10-16.1` (legacy), always
+through `r1_set_staged_rollout`. Any mismatch fails closed, never a wrong-length interview: API on with
+the database legacy answers the worker context `503 r1_staged_not_ready` and the candidate page says
+paused; the two mode switches disagreeing fail the worker's mode check before anything is spoken.
+
+Rollback, in this order:
+
+1. Pause R1 admission (`r1_settings.paused = true`) and wait for the quiet checks of 0147 step 1 (no
+   live session or Meet call, recent attempts settled). `fly secrets unset` restarts the app's
+   machines, which would cut a live interview.
+2. `select screening_v2.r1_set_staged_rollout('legacy');` Expect `status: ok`. Doing the database
+   first is the fail-closed order: if a later step fails, the API still on refuses staged starts. The
+   other order (switches off, database still staged) would run 30-minute legacy interviews under the
+   35-minute notice and the 85-minute hold, silently.
+3. `fly secrets unset R1_STAGED_ROLEPLAY_ENABLED -a project-hello-api` and
+   `fly secrets unset R1_STAGED_ROLEPLAY -a project-hello-voice`. Do not touch residency.
+4. Check one legacy worker context (no `roleplay_mode` in the answer), then unpause.
+
+Re-activation is the cutover above (database `'staged'` first, then both secrets set, still paused).
+
+### When the voice deploy job times out (manual browser-voice deploy)
+
+The remote builder has twice pushed the `deploy-browser-voice` job past its 30-minute step timeout. The
+job then fails without rolling out, or its zero-live guard refuses a stale re-run. Recover by a manual
+dispatch of the same workflow from main, with no voice machine started by hand:
+
+`gh workflow run "Deploy (Fly)" --ref main -f service=browser-voice`
+
+Run it only with zero live R1 sessions (the job's own guard refuses otherwise), watch it to the
+post-deploy registration proof, and do not dispatch a second run while one is in progress.
+
+### Moving the staged content pin (the next content release)
+
+Every staged attempt is reviewed against the content pair it ran under. In the same change that moves
+`STAGED_CONTENT_SHA256` and `STAGED_CONTENT_VERSION` in `app/api/src/lib/r1/call-map.ts` (with the
+worker pin, the API fixture and the web fixture, as before), append the new pair to
+`R1_STAGED_CONTENT_HISTORY` and add a frozen copy of the regenerated API fixture as
+`app/api/src/__tests__/fixtures/r1-staged-call-map.v<N>.json`. Never edit or remove an older entry or
+its frozen fixture: they keep earlier attempts' call maps, red flags and second scores readable. A
+change to what a map means (schema, event meaning, a score reader) bumps `schema` or the reader version
+instead. The API and the voice worker deploy in parallel from one merge: keep R1 paused until both are
+live, so no call on the new pair is scored by an API that does not know it yet (that assessment would
+store `staged_map_invalid` for good).
 
 ### Deploying 0119
 

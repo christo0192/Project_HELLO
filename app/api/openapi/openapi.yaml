@@ -526,11 +526,13 @@ paths:
     post:
       tags: [r1]
       operationId: writeR1Usage
-      description: 'Worker bearer. A candidate, agent or manual_test row may report at most 2190 seconds (the ledger bound, 0128); a larger finite value, for example a residency-timeout exit measured after the closing line, is CLAMPED to 2190 and recorded, never refused. A negative or non-finite value, an unknown participant kind, a bad event key or a stale clock is 400 invalid_usage. A preflight row is capped at 15 seconds and is not clamped.'
+      description: 'Worker bearer. A candidate, agent or manual_test row may report at most 2190 seconds (the ledger bound, 0128), or 2490 seconds while the staged role-play is switched on (R1_STAGED_ROLEPLAY_ENABLED, with the database at hold 85, 0147); a larger finite value, for example a residency-timeout exit measured after the closing line, is CLAMPED to that bound and recorded, never refused. A negative or non-finite value, an unknown participant kind, a bad event key or a stale clock is 400 invalid_usage. A preflight row is capped at 15 seconds and is not clamped. The answer follows the ledger write (r1_record_usage): a write the database refuses is never 201.'
       responses:
         '201': { description: Append-only R1 usage entry }
         '200': { description: Identical replay of an event key already recorded. }
-        '400': { description: Invalid usage entry (invalid_usage). }
+        '400': { description: 'Invalid usage entry (invalid_usage), including a row the database bound refuses.' }
+        '409': { description: 'The session is no longer a live browser R1 session (r1_session); nothing was recorded.' }
+        '503': { description: 'The ledger write failed or gave no answer (service_unavailable); nothing is known to be recorded.' }
   /api/internal/r1/admin-log:
     post:
       tags: [r1]

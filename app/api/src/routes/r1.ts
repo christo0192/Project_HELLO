@@ -272,8 +272,8 @@ async function r1Session(req: Request, res: Response): Promise<any | null> { con
 r1InternalRouter.post('/context', workerAuth, async (req, res, next) => { try { const session = await r1Session(req, res); if (!session) return; const staged = r1StagedRoleplayEnabled(); if (staged && !(await readR1StagedReadiness(supabase)).ready) return res.status(503).json({ error: 'r1_staged_not_ready' }); const [{ data: candidate, error: candidateError }, { data: attempt, error: attemptError }, { data: settings, error: settingsError }] = await Promise.all([supabase.from('candidates').select('name').eq('id', session.candidate_id).single(), supabase.from('interview_round_attempts').select('round_id,attempt_number,persona_id,persona_version,persona_variant,content_sha').eq('session_id', session.id).single(), supabase.from('r1_settings').select('enabled,paused,advance_threshold,hold_threshold,livekit_target').eq('singleton', true).single()]); if (candidateError || attemptError || settingsError || !attempt || !settings) return res.status(503).json({ error: 'service_unavailable' }); const raw = typeof candidate?.name === 'string' ? candidate.name.trim().split(/\s+/)[0] : ''; const first_name = /^[A-Za-z '-]{1,24}$/.test(raw) ? raw : 'there'; res.json({ first_name, round_id: session.interview_round_id, attempt_id: session.id, attempt, settings, recording: await projectRecordingContext(supabase as never, session.interview_round_id), ...(staged ? { roleplay_mode: 'staged_v1' as const } : {}) }); } catch (e) { next(e); } });
 /**
  * The longest a non-preflight ledger row may report (the DB bound `chk_r1_usage_event_bounds`
- * and `r1_record_usage` both enforce it, 0128). A session is capped at 2160 s of residency (the
- * 20-minute role-play), but the worker measures a residency-timeout exit AFTER the closing line,
+ * and `r1_record_usage` both enforce it, 0128). A legacy session is capped at 2160 s of residency
+ * (the 20-minute role-play; staged: 2460 s, below), but the worker measures a residency-timeout exit AFTER the closing line,
  * the ended attribute and the transcript drain, so it can legitimately report a little more (about
  * 2190 s plus event-loop lag). Such a row is CLAMPED to the maximum, not refused: refusing it (400) lost the session's
  * agent-minutes ledger row. A negative or non-finite value is still refused.
@@ -287,7 +287,29 @@ const R1_USAGE_MAX_SECONDS = 2190;
 const R1_STAGED_USAGE_MAX_SECONDS = 2490;
 /** A preflight row is a 10 s reservation made by the API; it is never clamped. */
 const R1_USAGE_PREFLIGHT_MAX_SECONDS = 15;
-r1InternalRouter.post('/usage', workerAuth, async (req, res, next) => { try { const session = await r1Session(req, res); if (!session) return; const body = req.body ?? {}; const key = typeof body.event_key === 'string' ? body.event_key : ''; const preflight = body.participant_kind === 'preflight'; const max = preflight ? R1_USAGE_PREFLIGHT_MAX_SECONDS : r1StagedRoleplayEnabled() ? R1_STAGED_USAGE_MAX_SECONDS : R1_USAGE_MAX_SECONDS; const occurred = body.occurred_at ? new Date(body.occurred_at).getTime() : Date.now(); if (!['candidate','agent','preflight','manual_test'].includes(body.participant_kind) || !Number.isFinite(body.seconds) || body.seconds < 0 || (preflight && body.seconds > max) || !/^[A-Za-z0-9:_-]{1,128}$/.test(key) || !Number.isFinite(occurred) || Math.abs(Date.now() - occurred) > 120_000) return res.status(400).json({ error: 'invalid_usage' }); const seconds = Math.min(body.seconds, max); const { data, error } = await supabase.rpc('r1_record_usage', { p_session_id: session.id, p_round_id: session.interview_round_id, p_participant_kind: body.participant_kind, p_event: body.event === 'disconnect' ? 'disconnect' : 'connect', p_seconds: seconds, p_event_key: key }); if (error) return res.status(503).json({ error: 'service_unavailable' }); res.status(data?.duplicate ? 200 : 201).json({ ok: true, duplicate: !!data?.duplicate }); } catch (e) { next(e); } });
+/**
+ * The ledger write's business answer, checked like every other usage and settlement RPC here
+ * (`r1_record_usage`, 0147): `ok` is 201, or 200 for a replay of an event key already recorded; the
+ * session no longer live is 409 `r1_session`; a row the database bound refuses is 400 `invalid_usage`;
+ * anything else (no status) is 503. A refusal recorded nothing, so it is never answered 201.
+ *
+ * The bound pairing (2490 s here only while R1_STAGED_ROLEPLAY_ENABLED is on; 2490 s in the database
+ * only at hold 85) cannot change under a live call: the hold moves only through
+ * `r1_set_admission_hold`, which refuses while any R1 session is live or recently ended and unsettled,
+ * and the worker posts usage before its terminal write. The API flag unset during a live staged call
+ * only clamps that row to 2190 s (an undercount), never a refusal.
+ */
+function r1UsageAnswer(res: Response, data: unknown): Response {
+  const answer = (data ?? {}) as { status?: unknown; duplicate?: unknown };
+  if (answer.status === 'ok') {
+    const duplicate = answer.duplicate === true;
+    return res.status(duplicate ? 200 : 201).json({ ok: true, duplicate });
+  }
+  if (answer.status === 'session_invalid') return res.status(409).json({ error: 'r1_session' });
+  if (answer.status === 'invalid_usage') return res.status(400).json({ error: 'invalid_usage' });
+  return res.status(503).json({ error: 'service_unavailable' });
+}
+r1InternalRouter.post('/usage', workerAuth, async (req, res, next) => { try { const session = await r1Session(req, res); if (!session) return; const body = req.body ?? {}; const key = typeof body.event_key === 'string' ? body.event_key : ''; const preflight = body.participant_kind === 'preflight'; const max = preflight ? R1_USAGE_PREFLIGHT_MAX_SECONDS : r1StagedRoleplayEnabled() ? R1_STAGED_USAGE_MAX_SECONDS : R1_USAGE_MAX_SECONDS; const occurred = body.occurred_at ? new Date(body.occurred_at).getTime() : Date.now(); if (!['candidate','agent','preflight','manual_test'].includes(body.participant_kind) || !Number.isFinite(body.seconds) || body.seconds < 0 || (preflight && body.seconds > max) || !/^[A-Za-z0-9:_-]{1,128}$/.test(key) || !Number.isFinite(occurred) || Math.abs(Date.now() - occurred) > 120_000) return res.status(400).json({ error: 'invalid_usage' }); const seconds = Math.min(body.seconds, max); const { data, error } = await supabase.rpc('r1_record_usage', { p_session_id: session.id, p_round_id: session.interview_round_id, p_participant_kind: body.participant_kind, p_event: body.event === 'disconnect' ? 'disconnect' : 'connect', p_seconds: seconds, p_event_key: key }); if (error) return res.status(503).json({ error: 'service_unavailable' }); return r1UsageAnswer(res, data); } catch (e) { next(e); } });
 r1InternalRouter.post('/admin-log', workerAuth, async (req, res, next) => { try { const session = await r1Session(req, res); if (!session) return; const body = req.body ?? {}; if (!ADMIN_LOG_EVENTS.includes(body.event_type) || (body.turn_index !== undefined && body.turn_index !== null && (!Number.isInteger(body.turn_index) || body.turn_index < 0)) || (body.payload !== undefined && (typeof body.payload !== 'object' || Array.isArray(body.payload)))) return res.status(400).json({ error: 'invalid_admin_log' }); const { error } = await supabase.from('r1_admin_log').insert({ session_id: session.id, round_id: session.interview_round_id, event_type: body.event_type, turn_index: body.turn_index ?? null, family_id: typeof body.family_id === 'string' ? body.family_id.slice(0, 64) : null, payload: body.payload ?? {} }); if (error) throw error; res.status(201).json({ ok: true }); } catch (e) { next(e); } });
 
 /**

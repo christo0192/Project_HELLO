@@ -4,8 +4,72 @@
  * __tests__/fixtures/r1-staged-call-map.json. A map claims `complete` only when the worker
  * finalized it with every summary section; `complete` never means every objection resolved.
  */
+// The CURRENT staged content pair, the one today's worker pins. Keep these two lines exactly in this
+// form: the worker contract test (app/voice-livekit/tests/test_r1_staged_contract.py) reads their text.
 export const STAGED_CONTENT_SHA256 = '40b5c1fd3273b08b0db89171b7ceeead46769bb058cfbf6861e38447ed033e64';
 export const STAGED_CONTENT_VERSION = 'r1-content-v64+40b5c1fd3273';
+
+/** One staged content revision as the worker pins it in `session_facts.pins`. */
+export interface R1StagedContentPin {
+  readonly content_version: string;
+  readonly content_sha256: string;
+}
+/**
+ * APPEND-ONLY. Every staged content pair whose maps this API still parses, reviews and scores, oldest
+ * first; the current pair is always listed too. Without it, the next content release would turn every
+ * earlier staged attempt into "call map unavailable" on the HR review page (stages, hints and the red
+ * flags for HR gone) and its second score into `staged_map_invalid`.
+ *
+ * Add the new pair here in the same change that moves the two constants above (never edit or remove an
+ * entry), with a frozen copy of that revision's fixture, `__tests__/fixtures/r1-staged-call-map.v<N>.json`,
+ * which r1-staged-content-history.test.ts parses for ever. A pair is accepted only while its maps keep
+ * the same meaning: a change to the map schema, an event's meaning or a score reader bumps `schema` or
+ * the reader version instead of being admitted here.
+ */
+export const R1_STAGED_CONTENT_HISTORY: ReadonlyArray<R1StagedContentPin> = Object.freeze([
+  Object.freeze({ content_version: 'r1-content-v64+40b5c1fd3273',
+    content_sha256: '40b5c1fd3273b08b0db89171b7ceeead46769bb058cfbf6861e38447ed033e64' }),
+]);
+/**
+ * Superseded pre-live (dark) staged revisions that never ran for a candidate. They are never accepted:
+ * a row carrying one only proves the session ran staged, so it fails closed instead of reading as
+ * legacy. Kept apart from the accepted history on purpose: these entries are partial (a digest or a
+ * revision number only) and must never become acceptable by an edit to the list above.
+ */
+const R1_STAGED_CONTENT_SUPERSEDED = Object.freeze({
+  content_sha256: Object.freeze([
+    '2255c65deed0b9576d53736377b2ea34ff617f862bb3982bbfe9f7b00a06d44b',
+    '8c9a1025692c39fe34c6cc03c5fc69304a935b50f4112aea7419dff816cfcc58',
+  ]),
+  revisions: Object.freeze([56, 57, 58]),
+});
+/** Which staged pairs a parse accepts. Production uses `R1_STAGED_CONTENT`; tests inject a later current pair. */
+export interface R1StagedContentRegistry {
+  readonly current: R1StagedContentPin;
+  readonly history: ReadonlyArray<R1StagedContentPin>;
+}
+export const R1_STAGED_CONTENT: R1StagedContentRegistry = Object.freeze({
+  current: Object.freeze({ content_version: STAGED_CONTENT_VERSION, content_sha256: STAGED_CONTENT_SHA256 }),
+  history: R1_STAGED_CONTENT_HISTORY,
+});
+const revisionOf = (version: unknown): number | null => {
+  const m = typeof version === 'string' ? /^r1-content-v(\d+)\+/.exec(version) : null;
+  return m ? Number(m[1]) : null;
+};
+/** The accepted pair these pins name exactly (current or registered history), else null. */
+export function knownStagedPins(pins: unknown, registry: R1StagedContentRegistry = R1_STAGED_CONTENT): R1StagedContentPin | null {
+  if (!object(pins)) return null;
+  return [registry.current, ...registry.history].find(pair => pins.content_sha256 === pair.content_sha256
+    && pins.content_version === pair.content_version) ?? null;
+}
+/** Pins that identify a staged runtime (accepted or superseded), even when the mode field was lost. */
+function stagedPinsMarker(pins: unknown, registry: R1StagedContentRegistry): boolean {
+  if (!object(pins)) return false;
+  const accepted = [registry.current, ...registry.history];
+  return accepted.some(pair => pins.content_sha256 === pair.content_sha256 || pins.content_version === pair.content_version)
+    || R1_STAGED_CONTENT_SUPERSEDED.content_sha256.includes(pins.content_sha256 as string)
+    || R1_STAGED_CONTENT_SUPERSEDED.revisions.includes(revisionOf(pins.content_version) ?? -1);
+}
 export type R1RoleplayMode = 'legacy' | 'staged_v1';
 export const R1_STAGE_IDS = ['discovery', 'time', 'value', 'pricing', 'decision_close', 'finish'] as const;
 export type R1StageId = typeof R1_STAGE_IDS[number];
@@ -42,8 +106,12 @@ export type R1StagedOutcome = 'enrolled' | 'conditional_enrolment' | 'callback_o
 export type R1StagedConditionId = 'offer_confirmation' | 'payment_schedule' | 'study_plan'
   | 'decision_discussion' | 'details_confirmation';
 export type R1AnswerFit = 'tailored' | 'generic' | 'not_answered' | 'unknown';
-/** The deterministic worker reader version the API accepts for `score_evidence`. */
-export const R1_SCORE_READER_VERSION = 'm037-s06-r1';
+/**
+ * APPEND-ONLY. The deterministic worker reader versions the API accepts for `score_evidence`, oldest
+ * first. 'm037-s06-r2' tightens the pricing-feasibility and follow-through readers with the same fields
+ * and schema. A map scored by an older reader keeps its own evidence; an unknown version is unsupported.
+ */
+export const R1_SCORE_READER_VERSIONS: ReadonlyArray<string> = Object.freeze(['m037-s06-r1', 'm037-s06-r2']);
 export const R1_SCORE_EVIDENCE_KEYS = ['pricing_path', 'pricing_feasibility', 'follow_through', 'decision_constraint'] as const;
 export type R1ScoreEvidenceKey = typeof R1_SCORE_EVIDENCE_KEYS[number];
 
@@ -260,11 +328,12 @@ function completeSections(v: ObjectValue, entered: ReadonlySet<R1StageId>, open:
     && (v.moves as ObjectValue[]).every(move => move.family_id === String(move.move_id).slice(0, 2));
 }
 
-function parseMap(v: unknown): R1CallMap | null {
+/** `contentVersion`: the accepted pair of the row that carried this map; a map must name its own row's pair. */
+function parseMap(v: unknown, contentVersion: string): R1CallMap | null {
   if (!object(v)) return null;
   try { if (Buffer.byteLength(JSON.stringify(v), 'utf8') > 24 * 1024) return null; } catch { return null; }
   if (Object.keys(v).some(k => !BASE_KEYS.includes(k) && !own(SECTION_CHECKS, k))
-    || v.schema !== 1 || v.mode !== 'staged_v1' || v.content_version !== STAGED_CONTENT_VERSION
+    || v.schema !== 1 || v.mode !== 'staged_v1' || v.content_version !== contentVersion
     || typeof v.complete !== 'boolean' || typeof v.truncated !== 'boolean' || !Array.isArray(v.events) || v.events.length > 160) return null;
   if (!Object.entries(SECTION_CHECKS).every(([k, check]) => !own(v, k) || check(v[k]))) return null;
   let previous = 0;
@@ -304,19 +373,22 @@ function sameEvent(a: R1CallMapEvent, b: R1CallMapEvent): boolean {
   return keys.length === Object.keys(b).length && keys.every(k => own(b, k) && JSON.stringify(a[k]) === JSON.stringify(b[k]));
 }
 
-/** Invalid mode evidence is never silently reinterpreted as a legacy session. */
-export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string): R1ParsedCallMap {
+/**
+ * Invalid mode evidence is never silently reinterpreted as a legacy session. A staged row is accepted
+ * only under a registered content pair (`R1_STAGED_CONTENT_HISTORY`), every staged row of one attempt
+ * carries the same pair, and its map names that pair. `content` is a test seam; production passes none.
+ */
+export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string,
+  content: R1StagedContentRegistry = R1_STAGED_CONTENT): R1ParsedCallMap {
   // Inspect identity before filtering envelope rows: a lost mode field must not
   // turn a known staged runtime into legacy, nor hide conflicting later pins.
   let marked = rows.some(row => row.event_type === 'session_facts' && object(row.payload)
     && (own(row.payload, 'call_map') || (own(row.payload, 'roleplay_mode') && row.payload.roleplay_mode !== 'legacy')
-      || (object(row.payload.pins) && (row.payload.pins.content_sha256 === STAGED_CONTENT_SHA256
-        || row.payload.pins.content_sha256 === '2255c65deed0b9576d53736377b2ea34ff617f862bb3982bbfe9f7b00a06d44b'
-        || row.payload.pins.content_sha256 === '8c9a1025692c39fe34c6cc03c5fc69304a935b50f4112aea7419dff816cfcc58'
-        || (typeof row.payload.pins.content_version === 'string' && /^r1-content-v(?:56|57|58)\+/.test(row.payload.pins.content_version))))));
+      || stagedPinsMarker(row.payload.pins, content)));
   let invalid = false;
   let legacy = false;
   let map: R1CallMap | null = null;
+  let pair: R1StagedContentPin | null = null;
   for (const row of rows) {
     if (row.event_type !== 'session_facts' || !object(row.payload)) continue;
     const p = row.payload;
@@ -332,9 +404,12 @@ export function parseR1CallMap(rows: readonly R1ModeRow[], sessionId: string): R
     marked = true;
     if (row.session_id !== sessionId || p.roleplay_mode !== 'staged_v1') { invalid = true; continue; }
     if (p.origin === 'api_context' && !own(p, 'pins') && !own(p, 'call_map')) continue;
-    if (!object(p.pins) || p.pins.content_sha256 !== STAGED_CONTENT_SHA256
-      || p.pins.content_version !== STAGED_CONTENT_VERSION) { invalid = true; continue; }
-    const parsed = parseMap(p.call_map);
+    const known = knownStagedPins(p.pins, content);
+    // One attempt, one content pair: a later row on another (even registered) pair is invalid.
+    if (!known || (pair && (pair.content_version !== known.content_version
+      || pair.content_sha256 !== known.content_sha256))) { invalid = true; continue; }
+    pair = known;
+    const parsed = parseMap(p.call_map, known.content_version);
     if (!parsed) invalid = true;
     else if (!map) map = parsed;
     else {
@@ -369,9 +444,11 @@ export function r1SpokenOutcomeTurns(map: R1CallMap | null): number[] {
   return [...turns].sort((a, b) => a - b);
 }
 
-/** Startup seam for a future readiness-gated /context route. No production
- * caller until S09. Store reads/writes must be bound to the authenticated session.
- * Identical concurrent markers are harmless; sequential retries do not append.
+/** Startup seam for a readiness-gated /context route. It has NO production caller: S09 shipped the
+ * worker's acknowledged startup marker instead (written before anything is spoken), which already
+ * keeps a staged session from reading as legacy. Kept, tested, for a later /context wiring. Store
+ * reads/writes must be bound to the authenticated session. Identical concurrent markers are
+ * harmless; sequential retries do not append.
  */
 export interface R1ModeStore {
   read(): Promise<readonly R1ModeRow[]>;
