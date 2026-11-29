@@ -153,7 +153,11 @@ class TestReplayGlueMatchesAgent(unittest.TestCase):
 
     def test_vad_events_and_stt_finals_reach_the_capture(self):
         vad = self.src[self.src.index("def _on_phone_vad_event"):]
-        self.assertIn("gate_capture.on_vad_event(event, time.time())", vad[:700])
+        # Bounded by the hook's own body (the next nested def), not a fixed
+        # character window: the M036 S01/S02/S04/S18 dispatch lines above the
+        # capture call grow the prefix, and the call must still be THIS hook's.
+        vad_body = vad[:re.search(r"\n    (?:async )?def ", vad[1:]).start() + 1]
+        self.assertIn("gate_capture.on_vad_event(event, time.time())", vad_body)
         transcript = self.src[self.src.index("def _on_phone_transcript_activity"):]
         self.assertIn("gate_capture.on_final(", transcript[:1400])
         self.assertIn('bool(getattr(event, "is_final", False))', transcript[:1400])
