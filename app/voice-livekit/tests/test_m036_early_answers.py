@@ -53,9 +53,11 @@ class TestObjectives(unittest.TestCase):
         self.assertEqual(ea.objective_of(_q("x", h.Q8_OPEN)).kind, ea.NOTICE)
         q9 = ea.objective_of(_q("x", h.Q9))
         self.assertEqual((q9.kind, q9.city), (ea.LOCATION, "bangalore"))
-        self.assertEqual(q9.part_text("area"), "which part of the city")
-        self.assertEqual(q9.part_text("relocation"), "are you willing to relocate")
-        self.assertIn("how open are you to negotiating", ea.objective_of(_q("x", h.Q7)).part_text("stance"))
+        # Integration 4c: S13's ONE missing-part table (PART_LABEL), filled from the plan.
+        self.assertEqual(q9.part_text("area"), "which part of Bangalore they live in")
+        self.assertEqual(q9.part_text("relocation"), "whether they are willing to relocate to Bangalore")
+        self.assertEqual(ea.objective_of(_q("x", h.Q7)).part_text("stance"),
+                         "how open they are to negotiating that expected CTC")
 
     def test_unsupported_questions_are_asked_normally(self):
         for text in (h.Q1, h.Q2, h.Q3, h.Q4, h.Q5, h.Q6, h.Q10, "What is your notice period?",
@@ -212,7 +214,7 @@ class TestLedger(unittest.TestCase):
         self.observe("Currently I'm residing in Bangalore.", 0, 1)
         cov = self.ledger.coverage(self.q9)
         self.assertEqual((cov.status, cov.missing, cov.part_text), (ea.PARTIAL, "q9.area",
-                                                                    "which part of the city"))
+                                                                    "which part of Bangalore they live in"))
         self.observe("My current CTC is 4 LPA. I'm expecting a 30 percent hike.", 5, 2)
         cov = self.ledger.coverage(self.plan.questions[6])
         self.assertEqual((cov.status, cov.missing), (ea.PARTIAL, "q7.stance"))

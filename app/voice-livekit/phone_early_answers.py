@@ -156,7 +156,8 @@ class Objective:
     kind: str
     spec_id: str
     city: str | None
-    #: part id -> the plan question's own words for that part
+    #: part id -> S13's description of that part (`PART_LABEL`, filled from
+    #: the plan question): facts for the model, never spoken copy
     parts: tuple[tuple[str, str], ...] = ()
 
     def part_text(self, part: str) -> str:
@@ -183,18 +184,22 @@ def objective_of(question: Any) -> Objective | None:
     if kind is None:
         return None
     clean = phone_question_slots._normalise(spoken)
+    # The remaining part is described with S13's ONE missing-part table
+    # (`phone_question_slots.PART_LABEL`, placeholders from this plan question
+    # only): a description for the model, never a sentence the bot speaks.
     if kind == EXPECTED_CTC:
-        part = _Q7_PART_RE.search(clean)
-        if part is None:
+        stance = phone_question_slots.part_label(resolved, "q7.stance")
+        if _Q7_PART_RE.search(clean) is None or not stance:
             return None
-        return Objective(kind, spec.spec_id, None, (("stance", part.group("part").strip()),))
+        return Objective(kind, spec.spec_id, None, (("stance", stance),))
     if kind == LOCATION:
         parts = _Q9_PARTS_RE.search(clean)
         city = " ".join((match.groupdict().get("city") or "").casefold().split())
-        if parts is None or not city:
+        area = phone_question_slots.part_label(resolved, "q9.area")
+        relocation = phone_question_slots.part_label(resolved, "q9.relocation")
+        if parts is None or not city or not area or not relocation:
             return None
-        return Objective(kind, spec.spec_id, city, (
-            ("area", parts.group("area")), ("relocation", parts.group("relocation"))))
+        return Objective(kind, spec.spec_id, city, (("area", area), ("relocation", relocation)))
     return Objective(kind, spec.spec_id, None)
 
 

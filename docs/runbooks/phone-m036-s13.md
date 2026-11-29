@@ -120,7 +120,9 @@ the slot patterns stay linear on the event loop.
 `general_budget_unknown`, `general_objective_guard`,
 `general_hold_commit_skipped`, `general_connected_elapsed`,
 `general_episode_elapsed`, `general_session_remaining`,
-`general_time_unknown`, and an integer `turn_index`. No text, slot values,
+`general_time_unknown`, `general_early_partial_asked` (with S23 on: the bot has just
+asked that very part as S23's partial ask, so no second ask of it), and an
+integer `turn_index`. No text, slot values,
 names, numbers or keys are logged.
 
 ## Known limits

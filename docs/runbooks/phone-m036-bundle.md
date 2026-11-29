@@ -105,7 +105,9 @@ clear value for a LATER factual question (notice period, expected CTC,
 location) while answering an earlier one, the bot does not ask it again. The
 model acknowledges the value in passing, in its own words and with the
 candidate's own value, then asks the next unanswered question; a partly
-answered question is asked for its missing part only. Strict rules decide
+answered question is asked for its missing part only (the model is told that part
+with S13's one missing-part table, `PART_LABEL`; S13 then asks no follow-up
+for that same part, log `general_early_partial_asked`). Strict rules decide
 ("when unsure, ask"); current CTC and years of experience are not mapped. The
 skipped key is filed through 0086's own forward-skip row
 (`volunteered_with_evidence`, no migration, no API change); that row points at

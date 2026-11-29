@@ -11878,10 +11878,14 @@ async def _run_native_phone_screening(
         if early_fragments and early_answers.partial_answered(question, text):
             # The reply answered the one remaining part that was asked.
             return False
-        slot = phone_question_slots.select_missing_slot(
-            resolved, [*early_fragments, text], prompt or "",
-        )
+        slot_fragments = [*early_fragments, text]
+        slot = phone_question_slots.select_missing_slot(resolved, slot_fragments, prompt or "")
         if slot is None:
+            return False
+        if early_fragments and getattr(early_answers.partial_for(question), "missing", None) == slot:
+            # M036 S23: the bot has just asked this very part as the partial
+            # ask; one ask per part (never a second ask of the same part).
+            _general_followup_log("general_early_partial_asked")
             return False
         if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
             return False  # continuation / protected ownership outranks a probe
@@ -11897,7 +11901,10 @@ async def _run_native_phone_screening(
             if time_gate != "admissible":
                 reason = "general_" + time_gate
         ask = None if followup_model else phone_question_slots.followup_ask(resolved, slot)
-        facts = phone_question_slots.followup_facts(resolved, slot, [text]) if followup_model else None
+        facts = (
+            phone_question_slots.followup_facts(resolved, slot, slot_fragments)
+            if followup_model else None
+        )
         if reason is None and (
             facts is None if followup_model else (
                 ask is None
