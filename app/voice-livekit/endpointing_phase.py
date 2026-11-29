@@ -273,12 +273,17 @@ class PhoneEndpointingPhase:
 # pause_then_resume re-asked the notice question 12 times on lagged "30 days."
 # turns and never reached the goodbye.
 #
-# The floor: once a final said while the bot had a live speech (the only state
-# in which the SDK banks one) has gone uncommitted for HELD_CHECK_SEC, the
-# minimum endpointing delay is raised to FLOOR_SEC (never above the max), so the
-# next end-of-turn waits for that speech's own final. A final with no live bot
-# speech is never a bank (the candidate is still talking, or a cough gave no
-# final): it never raises the floor (review lane G, finding 8). That
+# The floor: once a final has gone uncommitted for HELD_CHECK_SEC while either
+# (a) a final since the last commit was said over a live bot speech (the only
+# state in which the SDK banks one), or (b) the candidate is still speaking (a
+# mid-utterance final: the tail's own final is still due; rig long_monologue,
+# "I scheduled shifts." final at 26.7 s was committed alone at the first pause
+# at 58.8 s, before the 59.2 s final, and the rest of the role answer was filed
+# under notice), the minimum endpointing delay is raised to FLOOR_SEC (never
+# above the max), so the next end-of-turn waits for that speech's own final. A
+# final with no bot speech and the candidate quiet is only an end-of-turn wait
+# (no later final is due): it never raises the floor (review lane G, finding
+# 8). That
 # final re-runs the SDK's end-of-turn on bank + final (it cancels the pending
 # task); the floor is dropped at that final (candidate not speaking) or at the
 # next commit, whichever is first. It never drops, edits, holds or commits words
@@ -469,8 +474,11 @@ class HeldBankFloor:
             self._timer = None
             if turns != self._turn_seq or self._raised is not None:
                 return  # committed meanwhile (nothing banked) or already up
-            if not self._bank_since_turn:
-                return  # no final over a live bot speech: nothing is banked
+            if not (self._bank_since_turn or self._flag(self._speaking)):
+                # No final over a live bot speech (no bank) and the candidate
+                # is quiet: the turn is only waiting on end-of-turn, and no
+                # later final is due. Nothing to wait for.
+                return
             if not self._flag(self._active):
                 return
             try:

@@ -82,17 +82,32 @@ class TestHeldBankFloor(unittest.TestCase):
         )
         return floor
 
-    def test_a_final_with_no_live_bot_speech_never_raises(self):
-        # Review finding 8: a mid-monologue final, or a final followed by a
-        # cough that gives none, is not a bank. The SDK banks only while the
-        # bot has a live speech; anything else keeps the ordinary minimum.
+    def test_a_final_with_no_bank_and_the_candidate_quiet_never_raises(self):
+        # Review finding 8: no final over a live bot speech (no bank) and the
+        # candidate quiet: the turn only waits on end-of-turn (an "incomplete"
+        # max wait); no later final is due, so the minimum stays.
         floor = self.make(bot=False)
-        self.speaking["value"] = True
         floor.on_final()
         self.loop.fire()
         self.assertFalse(floor.raised)
         self.assertEqual(self.applied, [])
         self.assertIsNone(floor.on_turn())
+
+    def test_long_monologue_mid_utterance_final_raises_without_a_bank(self):
+        # Review finding 4 (long_monologue, old arm): "I scheduled shifts."
+        # (final 26.73 s) was committed ALONE at the first pause (58.83 s),
+        # before the 59.22 s final, and the rest of the role answer was filed
+        # under notice. The candidate is still talking at the check, so the
+        # tail's own final is due: the floor holds the commit for it.
+        floor = self.make(bot=False)
+        self.speaking["value"] = True
+        floor.on_final()
+        self.loop.fire()
+        self.assertTrue(floor.raised)
+        self.speaking["value"] = False
+        floor.on_final()  # the tail's final after the pause
+        self.assertFalse(floor.raised)
+        self.assertEqual(self.applied, [1.5, 0.3])
 
     def test_a_bank_earlier_in_the_turn_still_raises_after_the_bot_stops(self):
         # "Yes, okay." over the line (a bank), then more speech after the
@@ -288,8 +303,8 @@ class TestFloorInstall(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(env.stop)
         floor = agent_mod._m036_install_bank_floor(
             session=session, agent=agent, enabled=True,
-            speaking=lambda: True, active=lambda: True)
-        session.emit_final("I scheduled shifts.")  # mid-monologue, bot silent
+            speaking=lambda: False, active=lambda: True)
+        session.emit_final("I scheduled shifts.")  # bot silent, candidate quiet
         await asyncio.sleep(endpointing_phase.HELD_CHECK_SEC + 0.2)
         self.assertFalse(floor.raised)
         self.assertEqual(session.mins, [])
