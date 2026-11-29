@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from tests import test_m036_delivered_qna_close as s15
-from tests.test_phone_gate import FakeEventClient
+from tests.test_phone_gate import FakeEventClient, _FakeSpeech
 import closing as closing_mod
 import phone
 
@@ -143,8 +143,70 @@ class TestTurnReinviteIsFixedCopy(s15._S15Case):
         hooks["speech_sequence"][0] = 2
         await agent._on_reply_delivered(True, 2)
         logs = self._invite_logs(hooks)
-        self.assertIn("reinvite_interrupted", logs)
         self.assertNotIn("reinvite_spoken", logs)
+        self.assertNotIn("reinvite_delivered", logs)
+
+    async def test_an_unheard_reinvite_keeps_the_one_reinvite_for_the_next_turn(self):
+        # Evidence (final smoke, ebe5f4b9 ON): the candidate was still answering
+        # q10 in pieces; the fixed re-invite of the first piece was cancelled
+        # before any audio (S04: the candidate resumed), S15 counted it as the
+        # re-invite, opened Q&A undelivered, and the invite was never heard.
+        agent, session, hooks, _ = await self._reinvite_turn()
+        hooks["speech_sequence"][0] = 2
+        await agent._on_reply_delivered(True, 2)
+        self.assertEqual(self._state_of(agent), "wind_down_pending")
+        self.assertIn("reinvite_unheard", self._invite_logs(hooks))
+        self.assertFalse(agent._s15_invite["reinvite_used"])
+        ctx, stopped = await self._turn_ctx(hooks, "And I have sold Java courses too.")
+        self.assertFalse(stopped)
+        self.assertEqual(agent._m036_fixed_reply, REINVITE)
+        self.assertEqual(phone._phone_newest_instruction_text(ctx), INSTRUCTION)
+        await self._deliver(agent, hooks, REINVITE, 3)
+        self.assertEqual(self._state_of(agent), "candidate_qna")
+        self.assertIs(agent._closing_state_machine.invite_delivered, True)
+        logs = self._invite_logs(hooks)
+        self.assertEqual(logs.count("reinvite_spoken"), 1)
+        self.assertEqual(logs.count("reinvite_delivered"), 1)
+
+    async def test_unheard_reinvites_are_bounded(self):
+        agent, session, hooks, _ = await self._reinvite_turn()
+        seq = 2
+        for _ in range(closing_mod.REINVITE_UNHEARD_MAX):
+            hooks["speech_sequence"][0] = seq
+            await agent._on_reply_delivered(True, seq)
+            self.assertEqual(self._state_of(agent), "wind_down_pending")
+            await self._turn_ctx(hooks, "And I have sold Java courses too.")
+            seq += 1
+        hooks["speech_sequence"][0] = seq
+        await agent._on_reply_delivered(True, seq)
+        logs = self._invite_logs(hooks)
+        self.assertEqual(logs.count("reinvite_unheard"), closing_mod.REINVITE_UNHEARD_MAX)
+        self.assertIn("reinvite_interrupted", logs)
+        self.assertEqual(self._state_of(agent), "candidate_qna")
+        self.assertIs(agent._closing_state_machine.invite_delivered, False)
+        self.assertNotIn("reinvite_spoken", logs)
+
+    async def test_a_say_reinvite_cut_before_any_audio_waits_for_the_turn(self):
+        with patch.object(closing_mod, "REINVITE_SETTLE_SEC", 0.01):
+            agent, session, _, hooks = await self._start(s15.ON)
+            recorded_say = session.say
+
+            def say(text, **kwargs):  # barge-in before its first frame
+                recorded_say(text, **kwargs)
+                return _FakeSpeech(interrupted=True)
+
+            session.say = say
+            await self._deliver(agent, hooks, "Great, thanks for sharing that.", 1)
+            for _ in range(100):
+                if "reinvite_scheduled" in self._invite_logs(hooks) and not agent._s15_tasks:
+                    break
+                await asyncio.sleep(0.01)
+        logs = self._invite_logs(hooks)
+        self.assertIn("reinvite_unheard", logs)
+        self.assertNotIn("reinvite_spoken", logs)
+        self.assertEqual(self._state_of(agent), "wind_down_pending")
+        ctx, _ = await self._turn_ctx(hooks, "Okay.")
+        self.assertEqual(agent._m036_fixed_reply, REINVITE)
 
     async def test_after_the_reinvite_the_bot_waits_for_the_answer(self):
         agent, session, hooks, _ = await self._reinvite_turn()

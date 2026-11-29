@@ -6979,6 +6979,8 @@ async def _run_native_phone_screening(
         # S06 x S15 (integration fix): a repeat request straight after the
         # delivered invite re-says it once, without spending a Q&A round.
         "qna_repeat_used": False,
+        # Lane A: re-invite attempts cut before any audio (bounded).
+        "unheard": 0,
     }
     # Every playout callback (seq, interrupted, text, fresh), newest last:
     # toolless commits after the invite may already have played.
@@ -10309,6 +10311,25 @@ async def _run_native_phone_screening(
             return False
         return bool(interrupted) or _closing_s15.qna_invite_shape(played)
 
+    def _s15_reinvite_unheard(origin: str) -> bool:
+        """A re-invite cut before any of its words played keeps the allowance.
+
+        True = the attempt was given back (still WIND_DOWN_PENDING; the next
+        candidate turn or the silence ladder re-invites). False = the bound
+        (`REINVITE_UNHEARD_MAX`) is spent and the caller resolves as before.
+        """
+        inv = s15_invite
+        if inv["unheard"] >= _closing_s15.REINVITE_UNHEARD_MAX:
+            return False
+        inv["unheard"] += 1
+        inv.update(
+            reinvite_used=False, reinvite_seq=None, reinvite_owner=None,
+            awaiting_turn=True,
+        )
+        inv["observed"].set()
+        _s15_note("reinvite_unheard", origin)
+        return True
+
     def _s15_rule_stop(text: str, key: Any) -> None:
         """A deterministic STOP decided this turn without the judge.
 
@@ -10422,6 +10443,8 @@ async def _run_native_phone_screening(
             # Logged as spoken only when its words actually played.
             if _s15_reinvite_heard(interrupted, text, fresh):
                 _s15_note("reinvite_spoken", "turn")
+            elif interrupted and _s15_reinvite_unheard("turn"):
+                return
             _s15_resolve("reinvite_" + outcome, delivered=False)
             return
         _s15_note("invite_" + outcome)
@@ -10533,6 +10556,7 @@ async def _run_native_phone_screening(
         inv["observed"].clear()
         _s15_note("reinvite_scheduled", origin)
         played = False
+        cut = False
         try:
             speech = session.say(
                 _closing_s15.PHONE_QNA_REINVITE_TEXT, allow_interruptions=True,
@@ -10545,21 +10569,21 @@ async def _run_native_phone_screening(
                         PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
                         PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
                     ))
-                played = (
-                    not bool(getattr(speech, "interrupted", False))
-                    and not close_event.is_set()
-                )
+                cut = bool(getattr(speech, "interrupted", False))
+                played = not cut and not close_event.is_set()
         except asyncio.CancelledError:
             raise
         except (Exception, asyncio.TimeoutError):  # noqa: BLE001
             played = False
         attempt = inv["reinvite_seq"]
         if played or any(
-            seq >= attempt and _s15_reinvite_heard(cut, text, fresh)
-            for seq, cut, text, fresh in s15_recent
+            seq >= attempt and _s15_reinvite_heard(was_cut, text, fresh)
+            for seq, was_cut, text, fresh in s15_recent
         ):
             # Logged as spoken only when its words actually played.
             _s15_note("reinvite_spoken", origin)
+        elif cut and not close_event.is_set() and _s15_reinvite_unheard(origin):
+            return
         _s15_resolve(
             "reinvite_delivered" if played else "reinvite_undelivered",
             delivered=played,

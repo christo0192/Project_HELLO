@@ -106,6 +106,13 @@ INVITE_CALLBACK_WAIT_SEC = 1.0
 #: newer handle) can claim it first, and any fresh candidate speech inside
 #: the grace hands the invite to their turn instead (never a talk-over).
 REINVITE_SETTLE_SEC = 1.5
+#: A re-invite attempt cut before ANY of its words played (the candidate was
+#: still talking: S04 cancels a pre-output reply when they resume, or a
+#: barge-in hit the fixed say before its first frame) was never heard, so it
+#: does not spend the ONE re-invite: the candidate's next turn (or the silence
+#: ladder) gets it. At most this many unheard attempts; each needs a new
+#: candidate turn or a silence, so it can never loop on its own.
+REINVITE_UNHEARD_MAX = 2
 #: Recovery phases where a screening re-ask prefix is never prepended.
 QNA_NO_REASK_PREFIX_PHASES = frozenset({"wind_down", "candidate_qna", "closing"})
 

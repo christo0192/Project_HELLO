@@ -99,7 +99,10 @@ Content-free categories only (no text, names or numbers):
   `invite_superseded_{question,decline,stop,callback}`, `reinvite_scheduled`
   (authored; `phase` = `turn` / `drifted` / `silence`), `reinvite_spoken`
   (only once its words actually played: played in full, or cut after part
-  of it played), `reinvite_delivered`,
+  of it played), `reinvite_unheard` (an attempt cut before any of its words
+  played, for example cancelled because the candidate resumed: the one
+  re-invite is kept for their next turn or the silence ladder, at most
+  `REINVITE_UNHEARD_MAX` = 2 times), `reinvite_delivered`,
   `reinvite_undelivered`, `reinvite_interrupted`, `reinvite_empty`,
   `invite_callback_wait_timeout`, `invite_silence_unresolved`,
   `invite_unresolved_turn`, `reinvite_yielded_to_candidate`,
