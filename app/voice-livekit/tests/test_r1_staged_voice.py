@@ -1131,7 +1131,11 @@ class S12cDoubleSpeak(unittest.TestCase):
                        "That plan assumes my evenings are free, and they aren't reliably. What then?",
                        'Interview weeks will break a fixed two-evening plan. What would it need?',
                        'My worry is whether a fixed plan can survive weeks when interviews pile up.',
-                       'I still need to know whether it truly fits my research schedule.'),
+                       'I still need to know whether it truly fits my research schedule.',
+                       "I'd need the weekly study hours before agreeing to that plan.",
+                       'I still need the weekly time it expects before I can judge that.'),
+        'F3-PUSH': ('Could you walk me through how the projects help me connect ML ideas?',
+                    'Would the review show me whether it fixes where I got rejected?'),
         'F4-PRIMARY': ('Before I go further I need to talk this through with my father, since big '
                        "decisions like this aren't mine alone.",
                        'Before I settle on a payment schedule, I need to talk it through with my '
@@ -1157,7 +1161,9 @@ class S12cDoubleSpeak(unittest.TestCase):
         'F2-PRIMARY': ('Is the project workload realistic for beginners?',
                        'Is it realistic to get a job afterwards?', 'How long does it take each week?',
                        'Is there a break in my schedule?', 'Will the plan survive a holiday?',
-                       'Does the course break for holidays?', 'Does it fit my background?'),
+                       'Does the course break for holidays?', 'Does it fit my background?',
+                       'How many hours a week are the live classes?'),
+        'F3-PUSH': ('Do the projects connect to GitHub?', 'Where did I get rejected?'),
         'F4-PRIMARY': ('My father works in finance.', 'I talked to my husband about the weather.',
                        'My partner likes the idea of data science.'),
         'F4-PUSH': ('Is there a timeline for the course?', 'My husband works in a bank.'),

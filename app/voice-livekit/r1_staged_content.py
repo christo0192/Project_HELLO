@@ -250,8 +250,8 @@ STAGED_VOICE_WORDS = {'lead': 12, 'reply': 35}
 STAGED_INDIRECT_ASK = (r"\b(?:(?:need|want|like|love) to (?:know|understand|see|hear)"
                        r"|(?:could|can|would) you (?:tell|walk|show) me|tell me|wonder(?:ing)?"
                        # S12c: "I still need the weekly hours to judge it."
-                       r"|i (?:still |would |'d )?need (?:the|a|some|your)\b[^.?!]{0,20}"
-                       r"\b(?:hours|figure|number|commitment|timeline|details|answer))\b")
+                       r"|i(?:'d| would)?(?: still)? need (?:the|a|some|your)\b[^.?!]{0,20}"
+                       r"\b(?:hours|figure|number|commitment|timeline|details|answer|time))\b")
 _ASKS = (r'\?', STAGED_INDIRECT_ASK)
 _WORRY = (r'\?', STAGED_INDIRECT_ASK, r"\b(?:not sure|unsure|worr(?:y|ied|ies)|concern(?:ed|s)?|doubt\w*|wonder\w*)\b")
 _FIRST_PERSON = r"\b(?:i|i'm|i'd|i've|i'll|me|my)\b"
@@ -310,7 +310,15 @@ STAGED_MOVE_MARKERS = {
          r"|survive)\b[^.?!]{0,25}\b(?:plan|routine|schedule|evenings?)\b",
          r"(?=[^.?!]*\b(?:my|i|interviews?|kids|research|supervision|crunch\w*|deadlines?)\b)"
          r"[^.?!]*\b(?:plan|routine|schedule)\b[^.?!]{0,15}\b(?:survive|hold up|hold)\b",
-         r"\bfits?\b[^.?!]{0,10}\bmy\s+(?:\w+\s+)?(?:schedule|week|weeks|evenings?|days)\b"),
+         r"\bfits?\b[^.?!]{0,10}\bmy\s+(?:\w+\s+)?(?:schedule|week|weeks|evenings?|days)\b",
+         # The weekly load asked so she can judge whether the plan fits her ("I'd need the
+         # weekly study hours before agreeing to that plan", "... before I can judge whether two
+         # evenings is enough"); a bare course question ("How long does it take each week?") is
+         # still no worry.
+         r"\b(?:weekly|each week|per week|a week|hours)\b[^.?!]{0,60}\b(?:before i (?:can )?"
+         r"(?:judge|tell|commit|agree|decide|say)|before agreeing|to judge|so i can judge"
+         r"|whether (?:it|that|this|they|two evenings)\b[^.?!]{0,20}\b(?:fits?|holds?|works?"
+         r"|enough|realistic))"),
         _WORRY),
     # Her personal test: what she does when she misses or loses study time, or how her own week
     # would divide; about her, not people in general.
@@ -371,7 +379,10 @@ STAGED_MOVE_MARKERS = {
          r'\b(?:differ|different|differently)\b[^.?!]{0,40}\b(?:videos?|before|already|last time'
          r'|watched)\b',
          r'\b(?:stop|keep)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:getting stuck|stuck|going)\b',
-         r'\bkeep (?:going|making progress)\b'),
+         r'\bkeep (?:going|making progress)\b',
+         # S12c: "connect ML ideas before an interview", "whether it fixes where I got rejected".
+         r'\bconnect\w*\b[^.?!]{0,10}\b(?:ml |the |those )?(?:ideas|topics|pieces|concepts)\b',
+         r"\b(?:where|why) i(?:'ve)? (?:got rejected|fell short|fallen short|failed)\b"),
         (_FIRST_PERSON,),
         _ASKS),
     # The price question: the fee, or how the total or the payments would work, asked by her.

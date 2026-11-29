@@ -9686,7 +9686,7 @@ _STAGED_ASK = re.compile(
     r"\?|\b(?:(?:need|want|like|love) to (?:know|understand|see|hear)"
     r"|(?:could|can|would) you (?:tell|walk|show) me|tell me|wonder(?:ing)?)\b"
     # S12c: "I still need the weekly hours" asks for them as well.
-    r"|\bi (?:still |would |'d )?need (?:the|a|some|your)\b[^.?!]{0,20}"
+    r"|\bi(?:'d| would)?(?: still)? need (?:the|a|some|your)\b[^.?!]{0,20}"
     r"\b(?:hours|figure|number|commitment|timeline|details|answer|time)\b",
     re.IGNORECASE)
 
