@@ -359,13 +359,15 @@ for (const key of ["R1_TTS_PROFILE", "R1_TTS_INTERVIEWER_VOICE", "R1_TTS_LEARNER
 // never [env]: the rollback is `fly secrets unset R1_STAGED_ROLEPLAY` with no deploy, and a fly.toml value
 // would ship the mode with the next deploy and come back on after that unset. Its API twin
 // (R1_STAGED_ROLEPLAY_ENABLED) is held to the same rule in app/api/fly.toml (section 5b below).
-ok(!hasEnvKey(browser, "R1_STAGED_ROLEPLAY"), "fly.toml must leave R1_STAGED_ROLEPLAY absent: the staged role-play is switched only by a Fly secret (a fly.toml value would ship it with a deploy and defeat the instant rollback)");
+// Exact-key check (envKeys), so a bare TOML value (`= 1`, `= '1'`) that Fly would still ship is refused too.
+ok(!envKeys(browser).includes("R1_STAGED_ROLEPLAY"), "fly.toml must leave R1_STAGED_ROLEPLAY absent: the staged role-play is switched only by a Fly secret (a fly.toml value would ship it with a deploy and defeat the instant rollback)");
 // The staged worker refuses to start (r1_staged_residency_short, before anything is spoken) below 2460 s;
 // legacy clamps any value to 2160, so a value of at least 2460 serves both modes. Absent is the code
-// default (2460 staged, 2160 legacy).
+// default (2460 staged, 2160 legacy). Present, it must be a double-quoted whole number.
 {
   const residency = envValue(browser, "R1_SESSION_MAX_RESIDENCY_SEC");
-  ok(residency === undefined || (/^\d+$/.test(residency) && Number(residency) >= 2460),
+  const present = envKeys(browser).includes("R1_SESSION_MAX_RESIDENCY_SEC");
+  ok(!present || (residency !== undefined && /^\d+$/.test(residency) && Number(residency) >= 2460),
     `fly.toml R1_SESSION_MAX_RESIDENCY_SEC must be a whole number of at least 2460 (got ${JSON.stringify(residency)}): a staged worker refuses every start below 2460 s, and legacy clamps it to 2160 anyway`);
   if (residency !== undefined) notes.push(`r1_session_max_residency_sec=${residency}`);
 }
@@ -577,7 +579,9 @@ const STAGED_SWITCH_REASONS = [
 ];
 const serverFlyConfig = apiFlyText;
 if (serverFlyConfig !== null) {
-  for (const [name, reason] of STAGED_SWITCH_REASONS) ok(!hasEnvKey(serverFlyConfig, name), `app/api/fly.toml ${reason}`);
+  // Exact keys: a bare TOML value (`= true`) is an [env] value too.
+  const serverEnvKeys = envKeys(serverFlyConfig);
+  for (const [name, reason] of STAGED_SWITCH_REASONS) ok(!serverEnvKeys.includes(name), `app/api/fly.toml ${reason}`);
 }
 
 // ── 6. Worker <-> API dispatch-name agreement (H-1) ──────────────────────

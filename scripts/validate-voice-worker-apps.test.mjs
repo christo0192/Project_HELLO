@@ -175,6 +175,10 @@ const NEG = [
   ["browser residency one second short of 2460", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "2459"\n'), GOOD_PHONE],
   ["browser residency not a whole number", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "2460.5"\n'), GOOD_PHONE],
   ["browser residency not a number", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "long"\n'), GOOD_PHONE],
+  // A bare TOML value (not a double-quoted string) is still an [env] value Fly ships: refused the same way.
+  ["browser sets R1_STAGED_ROLEPLAY as a bare number", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_STAGED_ROLEPLAY = 1\n'), GOOD_PHONE],
+  ["browser sets R1_STAGED_ROLEPLAY as a literal string", GOOD_BROWSER.replace("[env]\n", "[env]\n  R1_STAGED_ROLEPLAY = '1'\n"), GOOD_PHONE],
+  ["browser residency as a bare number at the legacy 2160", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = 2160\n'), GOOD_PHONE],
   ["browser sets R1_VIDEO_X264_PRESET in fly.toml", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_VIDEO_X264_PRESET = "veryfast"\n'), GOOD_PHONE],
   ["browser sets R1_VIDEO_X264_PRESET even at its default", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_VIDEO_X264_PRESET = "superfast"\n'), GOOD_PHONE],
   ["phone sets R1_VIDEO_X264_PRESET", GOOD_BROWSER, GOOD_PHONE.replace("[env]\n", '[env]\n  R1_VIDEO_X264_PRESET = "superfast"\n')],
@@ -485,7 +489,8 @@ for (const [label, browser, phone] of NEG) {
   ok(dup.code !== 0, "an API config declaring primary_region twice must FAIL");
   // M037: the API's staged switch is a Fly secret only (an [env] value would undo `fly secrets unset`).
   const API_FLY_ENV = (line) => API_FLY("sin").replace("[env]\n", `[env]\n  ${line}\n`);
-  for (const line of ['R1_STAGED_ROLEPLAY_ENABLED = "true"', 'R1_STAGED_ROLEPLAY_ENABLED = "false"', 'R1_STAGED_ROLEPLAY = "1"']) {
+  for (const line of ['R1_STAGED_ROLEPLAY_ENABLED = "true"', 'R1_STAGED_ROLEPLAY_ENABLED = "false"', 'R1_STAGED_ROLEPLAY = "1"',
+    'R1_STAGED_ROLEPLAY_ENABLED = true', 'R1_STAGED_ROLEPLAY = 1']) {
     const staged = drive(API_FLY_ENV(line));
     ok(staged.code !== 0 && /app\/api\/fly\.toml must (?:leave|not set) R1_STAGED_ROLEPLAY/.test(staged.out),
       `an API config setting ${line} must FAIL and say why, got:\n${staged.out}`);
