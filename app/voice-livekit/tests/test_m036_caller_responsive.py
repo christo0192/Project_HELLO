@@ -343,20 +343,20 @@ class TestCard(unittest.TestCase):
         self.assertEqual(sorted(d["rule"] for d in report["dropped"]), ["T4", "T8"])
 
     def test_ctc_ranges_and_cues_after_the_number_are_kept(self):
-        call = make_call([(PLAN[3][1], "Around 8.5 to 9 LPA I'm expecting.", False),
-                          (PLAN[2][1], "Right now I'm getting 6.75 fixed.", False),
-                          (PLAN[3][1], "Eight to nine.", False)])
+        call = make_call([(PLAN[3][1], "Maybe 11.5 to 12 LPA is what I'm expecting.", False),
+                          (PLAN[2][1], "At the moment I'm getting 9.25 fixed.", False),
+                          (PLAN[3][1], "Eleven to twelve.", False)])
         a, b, c = (f.turn_id for f in call.facts)
         card = {"facts": [
-            {"id": "F1", "slot": "expected_ctc", "value": "8.5 to 9 LPA",
-             "evidence": [{"turn": a, "quote": "Around 8.5 to 9 LPA I'm expecting"}]},
-            {"id": "F2", "slot": "current_ctc", "value": "6.75 fixed",
-             "evidence": [{"turn": b, "quote": "Right now I'm getting 6.75 fixed"}]},
-            {"id": "F3", "slot": "other", "value": "Eight to nine", "evidence": [{"turn": c, "quote": "Eight to nine"}]}]}
+            {"id": "F1", "slot": "expected_ctc", "value": "11.5 to 12 LPA",
+             "evidence": [{"turn": a, "quote": "Maybe 11.5 to 12 LPA is what I'm expecting"}]},
+            {"id": "F2", "slot": "current_ctc", "value": "9.25 fixed",
+             "evidence": [{"turn": b, "quote": "At the moment I'm getting 9.25 fixed"}]},
+            {"id": "F3", "slot": "other", "value": "Eleven to twelve", "evidence": [{"turn": c, "quote": "Eleven to twelve"}]}]}
         out, report = persona.verify_card(card, call)
         self.assertEqual([f["id"] for f in out["facts"]], ["F1", "F2", "F3"], report)
-        swapped = {"facts": [{"id": "F4", "slot": "current_ctc", "value": "8.5 to 9 LPA",
-                              "evidence": [{"turn": a, "quote": "Around 8.5 to 9 LPA I'm expecting"}]}]}
+        swapped = {"facts": [{"id": "F4", "slot": "current_ctc", "value": "11.5 to 12 LPA",
+                              "evidence": [{"turn": a, "quote": "Maybe 11.5 to 12 LPA is what I'm expecting"}]}]}
         self.assertEqual(persona.verify_card(swapped, call)[1]["dropped"][0]["rule"], "T8")
 
     def test_history_must_be_earlier_than_the_value(self):
