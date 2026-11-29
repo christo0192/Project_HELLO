@@ -22,6 +22,10 @@ import asyncio
 import os
 import unittest
 
+# Imported at module level (not inside a test) so the bare-python run, where
+# these tests skip, still fails loudly if a name moves (review M1).
+import phone_speech_admission as psa
+
 _REQUIRED = os.environ.get("PHONE_SPEECH_ADMISSION_SDK_REQUIRED") == "1"
 
 
@@ -65,8 +69,7 @@ class TestSpeechHandleLease(unittest.IsolatedAsyncioTestCase):
         return _SDK["speech_handle"].SpeechHandle.create(allow_interruptions=allow)
 
     def admission(self):
-        import phone_recovery  # noqa: PLC0415
-        return phone_recovery, phone_speech_admission.SpeechAdmission(
+        return psa, psa.SpeechAdmission(
             clock=_Clock(asyncio.get_running_loop()), log=lambda *a, **k: None)
 
     async def test_done_is_a_real_boolean_that_holds_and_releases_the_lease(self):
