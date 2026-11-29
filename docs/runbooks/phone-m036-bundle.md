@@ -111,7 +111,14 @@ skipped key is filed through 0086's own forward-skip row
 (`volunteered_with_evidence`, no migration, no API change); that row points at
 the source boundary's turn range while the words came earlier, which is
 harmless because turn ranges are never read (the scorer reads answers from
-the transcript). Log line `phone_m036_early_answer` (content-free:
+the transcript; the S01/S22 carried-answer credit reads `turn_count` and the
+`cv1` marker of primary rows only and skips every `:coverage:` row). S23 writes
+no provenance marker of its own: words carried next to a skip are named by
+S22's `cv1` marker on the next boundary (owner = the answer they continue,
+never the skipped key), pinned end to end by
+`tests/test_m036_early_answers_integration.py` and the API's
+`phone-early-answer-credit.test.ts`, which read the same worker rows
+(`tests/fixtures/m036_s23_progress_rows.json`). Log line `phone_m036_early_answer` (content-free:
 `skip_full`, `skip_partial`, `skip_deferred`, `inherited_vetoed`,
 `sayback_played`, `sayback_unheard`, `sayback_mismatch`, `corrected_after_skip`,
 `contested`, `sayback_disputed`, `sayback_dispute_followup`,

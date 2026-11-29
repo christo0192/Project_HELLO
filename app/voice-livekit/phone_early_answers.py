@@ -33,7 +33,8 @@ Rules this module never breaks:
 
 The skipped key's row points at the source boundary's turn range, while the
 words came from an earlier exchange: harmless, because turn ranges are never
-read (the scorer reads every answer from the transcript itself). No carried
+read (the scorer reads every answer from the transcript itself, and the
+carried-answer credit skips every ``:coverage:`` row). No carried
 provenance marker (the S22 ``cv1`` encoder) is written for a skip: that marker
 credits LOWER-index owners and would wrongly credit the source question.
 """
