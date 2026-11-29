@@ -230,7 +230,7 @@ class TestAnswerOverACutLine(_Flow):
     answer that question fully. Today they are carried to the previous answer
     and the question is asked again."""
 
-    def cut_call(self, profile, answer, cut_after=8):
+    def cut_call(self, profile, answer, cut_after=8, heard_before=False):
         """``cut_after``: the candidate turn whose reply line is cut; the
         next turn is ``answer``, then the plain answers continue."""
         lines = [PLAIN[q] for q in h.PLAN[:cut_after + 1]] + [answer] + [
@@ -258,6 +258,12 @@ class TestAnswerOverACutLine(_Flow):
                         hooks["assistant_delivery_complete"].clear()
                         agent._prior_turn_interrupted_snapshot()["value"] = True
                         agent._spoken_source_parts = [asked]
+                        if heard_before:
+                            # The key was asked and heard earlier: the cut line
+                            # is a later re-ask, so the inherited interrupted
+                            # path (not the S01 guard) owns the next turn.
+                            getattr(agent, "_guard_delivered_keys", set()).add(
+                                h.plan_state().questions[cut_after + 1].key)
                     else:
                         self.deliver(hooks, asked)
                 await asyncio.sleep(1.0)
@@ -293,6 +299,32 @@ class TestAnswerOverACutLine(_Flow):
         self.assertEqual([c["disposition"] for c in q6], ["volunteered_with_evidence"])
         child_off = self.cut_call(S23_OFF, "So now I'm planning to Yes It's 4 LPA", cut_after=4)
         self.assertIn(h.Q6, child_off["trace"][5]["delivered"], "the inherited re-ask, kept OFF")
+
+    def test_words_that_equally_answer_the_previous_question_stay_with_it(self):
+        # "4 LPA" over the cut expected-CTC line may restate the current CTC
+        # just given: ambiguous, so the inherited carry and re-ask stand.
+        on = self.cut_call(h.ON, "It is 4 LPA, and I am open to negotiation.", cut_after=5)
+        self.assertIn(h.Q7, on["trace"][6]["delivered"], "asked again, never credited")
+        self.assertNotIn("volunteered_with_evidence",
+                         [c["disposition"] for c in on["commits"] if c["key"] == "q7"])
+
+    def test_a_short_full_answer_on_the_inherited_interrupted_path(self):
+        # Under five words and no figure: the inherited rule never credited it.
+        short = "Data science courses, yes."
+        self.assertEqual(slots.plain_answer(h.Q10, short), slots.PLAIN_FULL)
+        on = self.cut_call(h.ON, short, heard_before=True)
+        self.assertNotIn(h.Q10, on["trace"][-1]["delivered"], "credited, not asked again")
+        child_off = self.cut_call(S23_OFF, short, heard_before=True)
+        self.assertIn(h.Q10, child_off["trace"][-1]["delivered"], "the inherited re-ask, kept OFF")
+
+    def test_words_that_also_answer_the_previous_question_are_not_credited(self):
+        both = "I stay in Koramangala and sold data science courses, yes."
+        self.assertEqual(slots.plain_answer(h.Q9, both), slots.PLAIN_FULL)
+        self.assertEqual(slots.plain_answer(h.Q10, both), slots.PLAIN_FULL)
+        for heard_before in (False, True):
+            with self.subTest(heard_before=heard_before):
+                on = self.cut_call(h.ON, both, heard_before=heard_before)
+                self.assertIn(h.Q10, on["trace"][-1]["delivered"], "ambiguous: asked again")
 
     def test_a_non_answer_over_a_cut_line_is_still_asked(self):
         on = self.cut_call(h.ON, "Yes Yeah yeah")

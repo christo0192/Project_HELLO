@@ -139,12 +139,15 @@ question). A full answer ("I stay in <area>.", "I handled <courses>, and yes
 ...") is filed `asked_answered` even when its words share none with the
 question; said over a line cut before its question played, it is credited as
 `volunteered_with_evidence` instead of being carried to the previous answer
-and asked again; followed by a question of the candidate's own in a separate
-sentence, it is kept (the answer gate's mixed case). A question back, a
+and asked again (the S01 guard, the inherited post-cut router and the
+interrupted re-ask all read it; words that would equally answer the previous
+question, such as "8 LPA" after the pay question, stay with that answer);
+followed by a question of the candidate's own in a separate sentence, it is
+kept (the answer gate's mixed case). A question back, a
 decline, a bare yes / no, a repeat request, a part-answer or a location with
 only a generic "in <word>" keeps today's handling. Log line
 `phone_m036_plain_answer` (content-free: `related`, `volunteered`, `present`,
-`mixed`).
+`router`, `mixed`).
 
 `PHONE_REPAIR_BUDGET` (S20) also bounds a question back: a candidate who asks
 something instead of answering is answered and the owed question asked again

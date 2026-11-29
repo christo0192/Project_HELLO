@@ -12587,6 +12587,7 @@ async def _run_native_phone_screening(
         guard_force_advance = False
         guard_skip_without_words = False
         plain_evidence = False  # M036 S23 (lane J): a credited plain answer
+        plain_owner_key: str | None = None  # M036 S23 (lane J): unheard-line owner
         # S01: a cut identity/conflict instruction line belongs to that
         # machinery (owed re-author), never to a planned key's credit guard.
         guard_instruction_line = interrupted_credit_guard and any(
@@ -13722,14 +13723,22 @@ async def _run_native_phone_screening(
             if target is not None:
                 # Even a reached question can arrive before the preceding CAS.
                 # Determine its owed key first, before evaluating its answer.
-                if (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and not (
+                owed_after_origin = (
+                    _owed_question_after(target) if early_answers is not None else None
+                )
+                if (
+                    (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and s06_kind is None
+                    and owed_after_origin is not None
+                    and _m036_plain_answer(owed_after_origin, text) == phone_question_slots.PLAIN_FULL
+                    # Words that would equally answer the origin's own question
+                    # ("8 LPA" after the pay question) stay with the origin.
+                    and _m036_plain_answer(target.get("question"), text) is None
+                ):
                     # M036 S23 (lane J): words that fully answer the question
                     # owed after the origin are that question's answer: never
                     # also merged into (or carried as) the origin's words.
-                    s06_kind is None
-                    and _m036_plain_answer(_owed_question_after(target), text)
-                    == phone_question_slots.PLAIN_FULL
-                ):
+                    plain_owner_key = owed_after_origin.key
+                if (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and plain_owner_key is None:
                     merged = _merge_into_previous_exchange(target, text)
                     if merged in {"merged_uncommitted", "merged_after_commit"}:
                         _uncount_continuation_fragment()
@@ -13755,6 +13764,7 @@ async def _run_native_phone_screening(
             volunteered = not heard and phone.phone_answer_covers_objective(question.objective_text, text)
             if (
                 not heard and not volunteered and s06_kind is None
+                and (plain_owner_key == question.key or target is None)
                 and _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
             ):
                 # M036 S23 (lane J): the words over a line cut before its
@@ -13903,7 +13913,31 @@ async def _run_native_phone_screening(
                 )
             elif question is None or held_index is None or cursor > held_index:
                 unsettled_reached_answer.update(key=None, text="")
-        if not guard_owns and router_on and cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED}:
+        router_plain_answer = False
+        if (
+            not guard_owns and router_on and early_answers is not None and s06_kind is None
+            and (cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED} or overlap)
+        ):
+            # M036 S23 (lane J): words over a cut line that fully answer the
+            # question owed after the previous answer (and not that previous
+            # question) are its answer: never carried back and asked again.
+            # Only once that previous answer has landed, so the cursor names
+            # the owed question; otherwise the inherited router decides.
+            router_target = _advance_reply_target()
+            router_owed = _owed_question_after(router_target) if router_target is not None else None
+            if (
+                router_owed is not None
+                and _m036_plain_answer(router_owed, text) == phone_question_slots.PLAIN_FULL
+                and _m036_plain_answer(router_target.get("question"), text) is None
+                and await _await_exchange_commit(router_target)
+                and getattr(state.question_at(cursor), "key", None) == router_owed.key
+            ):
+                router_plain_answer = True
+                question = state.question_at(cursor)
+                _m036_plain_answer_log("router")
+        if router_plain_answer:
+            pass
+        elif not guard_owns and router_on and cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED}:
             if await _route_continuation(turn_ctx, text):
                 return
             # Round 2: with the continuation cap spent, speech that began
@@ -14322,11 +14356,17 @@ async def _run_native_phone_screening(
                     early_answers is not None and not answer_present and s06_kind is None
                     and general_followup["key"] is None
                     and _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+                    # Words that would equally answer the question before it
+                    # may continue that answer: the inherited re-ask stands.
+                    and _m036_plain_answer(
+                        state.question_at(cursor - 1) if cursor > 0 else None, text,
+                    ) is None
                 ):
                     # M036 S23 (lane J): a full plain answer to the owed
                     # question is credited, never met with "you have not
                     # answered it yet" and the same question again.
                     answer_present = True
+                    plain_evidence = True
                     _m036_plain_answer_log("present")
                 interrupted_seen = interrupted_reask_counts.get(question.key, 0)
                 fix3_verdict = (
@@ -14644,6 +14684,8 @@ async def _run_native_phone_screening(
                 # M036 S23: the line asked only the part still missing; the
                 # known part was given earlier (never asked twice).
                 and not (early_partial_delivered and _log_early_partial_valve())
+                # M036 S23 (lane J): the turn's own words fully answer it.
+                and not plain_evidence
                 # Baseline-fix 2a (session 4355b045, 2026-09-08): a MANDATORY
                 # question (compensation / notice-period — the only classes this
                 # delivery-drift branch fires on) that already exhausted its
