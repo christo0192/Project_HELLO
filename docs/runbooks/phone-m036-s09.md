@@ -70,25 +70,42 @@ deferral.
   (`PhoneScreeningAgent._m036_warm_output`, pure code in `phone_warm_facts.py`),
   applied to the text stream before any other phone guard reads it, so audio
   and transcript agree:
-  - Name cap: the record first name and any name the candidate gave ("my
-    name is X", "this is X") may be used in at most
-    `PHONE_WARM_NAME_MAX_USES` (2) generated replies after the greeting, with
-    at least `PHONE_WARM_NAME_MIN_GAP_LINES` (3) replies between uses; any
-    other use is removed with its comma ("No worries, X." -> "No worries.").
-    Logged `error_type=phone_warm_output`, `error_category=name_use_capped`.
+  - Name cap: the record first name and any name the candidate gave for
+    themself ("my name is X", "myself X"; or "this is X", "I'm X", "call me
+    X" with a capitalised X that ends the phrase; never "company name is",
+    never a common word) may be used in at most `PHONE_WARM_NAME_MAX_USES`
+    (2) generated replies after the greeting, with at least
+    `PHONE_WARM_NAME_MIN_GAP_LINES` (3) replies between uses. Only a vocative
+    is removed (the name set off by a comma, a dash or the sentence end, after
+    a sentence start, a comma or a greeting/thanks word: "No worries, X." ->
+    "No worries."). A name used as a word of the sentence ("should I call you
+    X or Y?", "years at Wipro", "what will be") is never cut. The identity
+    check (`name_confirm`), the clarification policy and every protected
+    phase are never edited. Logged `error_type=phone_warm_output`,
+    `error_category=name_use_capped`.
   - Unsupported acknowledgement: on an ordinary screening reply to an answer
-    (not a turn where the candidate asked something), an acknowledgement
-    clause that names notice, leave, pay, location, commute or a date AND adds
-    at least two content words the candidate (or the question) never said is
-    dropped; a reply whose whole opening was dropped starts with "Thanks for
-    explaining that." Any sentence with a question cue, or about the role, the
-    company or the résumé, is never changed. Logged `ack_unsupported_dropped`.
-    Measured on the 1,356 real-call bot lines that answer an answer: 102
-    changed (mostly commute and pay verdicts the block above forbids), 0
-    question sentences changed.
+    (not a turn where the candidate asked something), whole sentences only.
+    A sentence is flagged when a clause names notice, leave, pay, location,
+    commute or a date AND adds at least two content words the candidate (or
+    the question) never said, or when it moves a number the candidate said
+    onto another unit ("8.5" said as the CTC spoken back as "eight and a half
+    years"). A flagged sentence with nothing spoken yet is dropped (or, when
+    it opened the reply, replaced by a neutral line that rotates through
+    `PHONE_WARM_NEUTRAL_ACKS`); one whose true opening was already spoken is
+    closed there ("Tin Factory, got it."). The last sentence of a reply is
+    never changed, and neither is any sentence with a question cue, an
+    imperative ("please", "kindly", "next", "let's talk"), two content words
+    shared with the authorized question, or a subject that is the role, the
+    company or the résumé. Logged `ack_unsupported_dropped`. Measured on the
+    1,356 real-call bot lines that answer an answer: 100 changed, 0 last
+    sentences changed, 0 question sentences lost, 0 new broken joins.
+  - The wrapper keeps provider chunk objects (id and usage survive) and
+    closes the provider stream when a downstream guard abandons the reply.
   - The prompt block adds two rules (no added reading of notice/leave/pay/
-    location/dates; the name rarely, never in two replies in a row), and the
-    first rider swap keeps the base "react to the exact thing" anchor.
+    location/dates, and when unsure repeat back the plain fact in the
+    candidate's words rather than a stock thanks; the name rarely, never in
+    two replies in a row), and the first rider swap keeps the base "react to
+    the exact thing" anchor.
 
 ## Behaviour with PHONE_DATED_ROLE_FACTS on
 

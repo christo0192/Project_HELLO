@@ -78,7 +78,14 @@ line phrase ("Okay sorry, could you repeat it?").
   repeats the question the candidate heard (`late_repeat_hold`): the
   acknowledgement is never committed as the answer
   (`repeat_hold_commit_skipped`) and the cursor stays. Any other final
-  releases the commit unchanged. No reply waits on this hold.
+  releases the commit, and the turn hook first waits (bounded by the
+  inherited overlap commit wait) for that commit to land before it reads the
+  cursor, so the final's words are filed exactly where the baseline files
+  them (logged `late_repeat_release_settled` / `late_repeat_release_unsettled`
+  with `duration_sec`). That wait is the only reply delay this adds: one
+  commit round trip, only on a non-repeat final that arrives while a hold is
+  active. The decision whether the final is the late repeat is made at the
+  top of the hook, before any cursor read.
 
 ## Single clarification arbiter
 
