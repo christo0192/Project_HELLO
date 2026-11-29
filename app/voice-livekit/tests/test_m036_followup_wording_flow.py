@@ -33,7 +33,8 @@ FIXED = golden.FIXED
 Q = s13.Q
 NEXT_Q = s13.NEXT_Q
 PAIR = golden._PAIR
-RIDER = phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
+RIDER = agent_mod._phone_followup_rider(
+    phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER))
 
 
 def model_instruction(missing, covered):

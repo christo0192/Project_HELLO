@@ -3325,14 +3325,34 @@ PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
     "The candidate has answered part of the current question. "
     "They have already covered {covered}. "
     "They have not yet said {missing}. "
-    "Continue the conversation naturally, in your own words: start with a brief, "
-    "specific acknowledgement of what they just told you, in words, without "
-    "repeating their numbers or dates, then ask ONE short follow-up question about "
-    "only that missing part, and wait for their answer. Do not judge, praise or "
-    "grade their answer, do not guess any number, do not ask again about what they "
-    "already covered, do not ask a second question, and do not move on to another "
-    "topic."
+    "Continue the conversation naturally, in your own words: start with a short, "
+    "plain acknowledgement that names what they talked about, then ask ONE short "
+    "follow-up question about only that missing part, and wait for their answer. "
+    "The acknowledgement never repeats their number, date or amount, never comments "
+    "on how much or how many it was, and gives no opinion of it (nothing like a lot, "
+    "busy, solid, fair, good, great, big, impressive, high or low). Never say any "
+    "number, figure, amount or date, in digits or in words. Do not ask again about what they already covered, do not ask a second "
+    "question, and do not move on to another topic."
 )
+#: The per-turn style rider's opening rule pulls toward restating the
+#: candidate's figure ("the exact thing they said"); on a model follow-up it
+#: is swapped for a plain acknowledgement (base and S09 forms).
+_PHONE_FOLLOWUP_RIDER_SWAPS = (
+    ("Open by reacting to the exact thing they said, never a verdict or Noted, then",
+     "Open with a short, plain acknowledgement of what they talked about, never its number "
+     "and never a verdict, then"),
+    ("Open by reacting to the exact thing the candidate just said, then",
+     "Open with a short, plain acknowledgement of what they talked about, never its number "
+     "and never a verdict, then"),
+)
+
+
+def _phone_followup_rider(rider: str) -> str:
+    """The style rider for a model-worded follow-up (S13 model only)."""
+    for old, new in _PHONE_FOLLOWUP_RIDER_SWAPS:
+        if rider.count(old) == 1:
+            return rider.replace(old, new, 1)
+    return rider
 PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL = (
     "Acknowledge briefly, ask one short question about only the missing part, "
     "and wait. Do not advance, do not close, and do not repeat a part already answered."
@@ -11035,7 +11055,9 @@ async def _run_native_phone_screening(
         if turn_ctx is not None:
             text = _model_followup_text(template)
             if rider:
-                text += phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
+                text += _phone_followup_rider(
+                    phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER),
+                )
             add_turn_instruction(turn_ctx, text)
 
     def _model_followup_line_ready(speech: Any) -> None:

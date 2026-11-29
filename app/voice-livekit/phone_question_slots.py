@@ -873,6 +873,8 @@ FOLLOWUP_CHECKS: dict[str, PartCheck] = {
     "q3.talk_time": PartCheck(_rx(
         r"\btalk[\s-]*time\b"
         r"|\bhow\s+(?:much\s+time|many\s+(?:hours|minutes))\b"
+        r"|\bhow\s+much\s+of\s+(?:that|the|your)\s+(?:time|day)\b" + _G
+        + r"\b(?:talk\w*|speak\w*|on\s+(?:the\s+)?(?:phone|calls?))"
         r"|\bhow\s+long\b" + _G + r"\b(?:phone|calls?|talking|speaking|per\s+day|a\s+day|each\s+day|daily)\b"
         r"|\b(?:hours?|minutes?)\b" + _G + r"\b(?:on\s+(?:the\s+)?(?:phone|calls?)|talking|speaking)\b"
         r"|\b(?:talking|speaking|call)\s+(?:time|duration|hours)\b"),

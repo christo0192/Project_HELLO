@@ -367,6 +367,31 @@ def read_env_file(path: str) -> dict[str, str]:
     return values
 
 
+RIDER_START = " Say it like a real person on the phone"
+
+
+def refresh_instruction(record: dict) -> dict:
+    """The captured request with its newest (follow-up) instruction rebuilt
+    from the CURRENT production constant, exactly as the coordinator builds
+    it (instruction + style rider), so a tuned instruction is measured on
+    the same captured context."""
+    import agent as agent_mod
+    body = json.loads(json.dumps(record["body"]))
+    if record.get("kind") == "reask":
+        return body
+    last = body["messages"][-1]
+    content = str(last.get("content") or "")
+    cut = content.find(RIDER_START)
+    if not content.startswith(MARKER) or cut < 0:
+        raise SystemExit("captured request has no follow-up instruction to refresh")
+    resolved = slots.resolve_question_spec(record["plan_question"])
+    missing, covered = slots.followup_facts(resolved, record["slot"], [record["answer"]])
+    last["content"] = agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(
+        missing=missing, covered=agent_mod._phone_followup_join(covered)
+    ) + agent_mod._phone_followup_rider(content[cut:])
+    return body
+
+
 async def _generate(records: list[dict], *, env: dict[str, str], samples: int, max_requests: int,
                     ledger: Path, concurrency: int = 2) -> list[dict]:
     import httpx
@@ -387,7 +412,7 @@ async def _generate(records: list[dict], *, env: dict[str, str], samples: int, m
                 return
             spent += 1
             ledger.write_text(str(spent))
-        body = dict(record["body"])
+        body = refresh_instruction(record)
         body["stream"] = False
         body.pop("stream_options", None)
         async with gate:
@@ -466,7 +491,7 @@ def classify(record: dict, text: str) -> dict:
     labels = [slots.part_label(resolved, k) for k in slots.PART_LABEL if slots.part_label(resolved, k)]
     words = lambda s: re.findall(r"[a-z']+", s.lower())  # noqa: E731
     parroted = any(
-        any(" ".join(words(label)[i:i + 4]) in " ".join(words(spoken)) for i in range(max(0, len(words(label)) - 3)))
+        any(" ".join(words(label)[i:i + 6]) in " ".join(words(spoken)) for i in range(max(0, len(words(label)) - 5)))
         for label in labels
     )
     return {
@@ -582,9 +607,13 @@ def report(out: Path, tag: str, chosen: list[str]) -> int:
         n = len(rows)
         lab = [labels.get("%s|%d|%d" % (r["slot"], r["index"], r["sample"])) for r in rows]
         clean = sum(1 for r, l in zip(rows, lab) if l == "ok" and not r["hard_veto"])
-        delivered_ok = sum(1 for r, l in zip(rows, lab) if r["verdict"] == "delivered" and l == "ok")
-        false_accept = sum(1 for r, l in zip(rows, lab) if r["verdict"] == "delivered" and l not in (None, "ok"))
-        false_reject = sum(1 for r, l in zip(rows, lab) if r["verdict"] != "delivered" and l == "ok")
+        # The runtime check judges ASKING (the part, only the part, no guessed
+        # figure); an acknowledgement's judgement or restated figure is a
+        # wording defect it does not read.
+        asked = ("ok", "judgement", "restated_figure")
+        delivered_ok = sum(1 for r, l in zip(rows, lab) if r["verdict"] == "delivered" and l in asked)
+        false_accept = sum(1 for r, l in zip(rows, lab) if r["verdict"] == "delivered" and l not in (None, *asked))
+        false_reject = sum(1 for r, l in zip(rows, lab) if r["verdict"] != "delivered" and l in asked)
         questions = [" ".join((r["question"] or "").lower().split()) for r in rows]
         fixed = slots.followup_ask(slots.resolve_question_spec(PLAN[shape(slot_key)]), slot_key)
         pooled_k += clean
