@@ -200,6 +200,18 @@ production-parity host (Linux with real Silero and v1-mini) can PASS. A heard Le
 is held as INSUFFICIENT with the diff (`legal_mismatches`), because STT error is not proof
 that the TTS dropped a word. Listen to the audio.
 
+Bot-name allowance in the Legal read-back (2026-11-29). The checking STT spells the
+bot's own name "Christie" where the Legal text says "Christy" (every new-arm Legal hold
+and five baseline holds on 2026-11-29 were exactly this). The text sent to TTS is still
+compared byte for byte by the simulator and the Legal pins; only the read-back comparison
+tolerates it. The allow-list is `LEGAL_NAME_HOMOPHONES` in `tools/m036_live_evidence.py`:
+`christy` may be heard as `christie`, in the same word position, and nothing else. Any
+other word difference (a plural, a replaced, inserted or dropped word, a title such as
+"Mrs.", another spelling such as "Kristy", the name heard anywhere else) still holds the
+call INSUFFICIENT. Accepted homophones are counted per call as `legal_name_homophones`, so
+a report shows how often the allowance was used. Widening the list is a reviewed code
+change with a test, never a runtime setting.
+
 ## Measured with real providers (2026-11-28 night, Windows host, today arm)
 
 today arm = saaras:v3 + bulbul:v3 `simran`, every M036 fix off, `--verify all`, Silero on
