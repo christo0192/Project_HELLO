@@ -331,6 +331,57 @@ class TestRecoveryAndRepeat(_Case):
             self.assertNotIn(text, reask["fallback"] or "")
 
 
+class TestSplitFinalKeepsTheModelsLine(_Case):
+    """MF1: a split final that keeps the held line (the continuation still
+    misses the part) re-arms the turn; it must not wipe the model's passed
+    line, or a later yield / tail / stall would re-ask the answered part."""
+
+    FIRST = "I used to handle around 120 calls daily."
+    LINE = "Got it, mostly calls. And how much talk time did you average on those calls?"
+    CLAUSE = "And how much talk time did you average on those calls?"
+    MORE = "Most of them were inbound calls from parents."
+
+    def _split(self, passed):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            try:
+                hooks["assistant_delivery_complete"].set()
+                await self.turn(hooks, self.FIRST)
+                if passed:
+                    agent._on_model_followup_line(self.LINE)  # the guarded node passed it
+                hooks["reply_started"].set()
+                hooks["speech_first_audio"].clear()
+                hooks["assistant_delivery_complete"].clear()
+                hooks["reply_handle"][0] = s13._FakeSpeech()
+                await self.turn(hooks, self.MORE)
+                await asyncio.sleep(.05)
+                return (dict(agent._endpointing_reply_snapshot),
+                        agent._general_followup.get("model_line"),
+                        agent._m036_model_followup, s13._categories(hooks))
+            finally:
+                await self.close(hooks)
+        self.QUESTIONS = PAIR("q3")
+        return self.run_virtual(scenario, MODEL)
+
+    def test_a_kept_line_that_passed_keeps_the_models_question_for_recovery(self):
+        snapshot, model_line, armed, cats = self._split(passed=True)
+        self.assertIn("general_fragment_kept", cats)
+        self.assertEqual(snapshot["fallback_without_prefix"], self.CLAUSE)
+        self.assertTrue(snapshot["fallback"].endswith(self.CLAUSE), snapshot["fallback"])
+        self.assertNotIn(Q["q3"], snapshot["fallback"])
+        self.assertEqual(model_line, self.LINE)
+        self.assertIs(armed, False, "a passed generation is never re-armed")
+        for text in FIXED_TEXTS:
+            self.assertNotIn(text, snapshot["fallback"])
+
+    def test_a_kept_line_that_has_not_passed_stays_armed_on_the_ordinary_snapshot(self):
+        snapshot, model_line, armed, cats = self._split(passed=False)
+        self.assertIn("general_fragment_kept", cats)
+        self.assertIsNone(model_line)
+        self.assertIs(armed, True, "the in-flight generation still reports its line")
+        self.assertTrue(snapshot["fallback"].endswith(Q["q3"]), snapshot["fallback"])
+
+
 class TestDeliveryGateValve(_Case):
     def test_a_declined_amount_after_a_model_follow_up_is_not_re_asked(self):
         result = self.go(PAIR("q7"), ["Negotiable.", "I'd rather not say."],

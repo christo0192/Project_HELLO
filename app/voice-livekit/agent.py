@@ -11044,6 +11044,7 @@ async def _run_native_phone_screening(
     def _author_model_followup(
         turn_ctx: Any, question: Any, *, policy: str = "clarification",
         template: str = PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION, rider: bool = True,
+        keep_line: bool = False,
     ) -> None:
         """M036 S13 (model): facts for the model, never a sentence to say.
 
@@ -11051,7 +11052,12 @@ async def _run_native_phone_screening(
         a rejected or stalled generation recovers as every model-worded turn
         does (never with a fixed follow-up line); once the model's line passes
         its checks `_model_followup_line_ready` replays its own question
-        instead. The S09 stream guards run on this one generation."""
+        instead. The S09 stream guards run on this one generation.
+
+        ``keep_line`` (the split-final re-arm of the SAME held line): a line
+        that already passed keeps its own question in the recovery snapshot
+        and its generation is not armed again (it is over)."""
+        kept = general_followup.get("model_line") if keep_line else None
         setattr(agent, "_turn_policy", policy)
         held = " ".join(
             f.strip() for f in (general_followup.get("fragments") or []) if f and f.strip()
@@ -11060,9 +11066,12 @@ async def _run_native_phone_screening(
         authorize_generated_reply(
             question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL,
         )
-        model_followup_armed[0] = True
-        setattr(agent, "_m036_model_followup", True)
-        general_followup["model_line"] = None
+        if isinstance(kept, str) and kept.strip():
+            _model_followup_line_ready(kept)
+        else:
+            model_followup_armed[0] = True
+            setattr(agent, "_m036_model_followup", True)
+            general_followup["model_line"] = None
         if turn_ctx is not None:
             text = _model_followup_text(template)
             if rider:
@@ -11146,10 +11155,12 @@ async def _run_native_phone_screening(
         _general_followup_log("general_followup_delivery_valve")
         return True
 
-    def _author_general_followup(turn_ctx: Any, question: Any) -> None:
+    def _author_general_followup(
+        turn_ctx: Any, question: Any, *, keep_line: bool = False,
+    ) -> None:
         """M036 S13: the short thanks plus ONLY the one missing part."""
         if general_followup.get("wording") == "model":
-            _author_model_followup(turn_ctx, question)
+            _author_model_followup(turn_ctx, question, keep_line=keep_line)
             return
         line = general_followup["line"]
         setattr(agent, "_turn_policy", "clarification")
@@ -11224,7 +11235,7 @@ async def _run_native_phone_screening(
             general_followup["fragments"] = fragments
             general_followup["response"] = None
             _uncount_continuation_fragment()
-            _author_general_followup(None, question)
+            _author_general_followup(None, question, keep_line=True)
             _general_followup_log("general_fragment_kept")
             try:
                 await on_reply_expected(rearm_only=True)
