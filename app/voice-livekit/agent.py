@@ -15942,6 +15942,12 @@ async def _run_phone_session(
     gate_pending: list[tuple[str, str, int | None, int | str]] = []
     gate_evidence_keys: set[str] = set()
     item_seq: list[int] = [0]
+    # M036 S16 (PHONE_NATURAL_RECONNECT, lane D): one tag per leg, read once so
+    # every write of this leg uses the same id space. None = inherited ids.
+    item_leg_tag: str | None = (
+        phone.phone_item_leg_tag(attempt_id, epoch)
+        if phone.phone_natural_reconnect_enabled() else None
+    )
     persist_session_id = phone.session_id_from_room_name(room_name)
     persist_tasks: set[asyncio.Task] = set()
     # M013 S01 T08b: the post-consent gate flush runs alongside the first
@@ -15976,6 +15982,9 @@ async def _run_phone_session(
         commit = getattr(events, "commit_item_turn", None)
         if not callable(commit) or not persist_session_id:
             return
+        # M036 S16 (lane D): leg-scoped ids, so a reconnect leg's rows are not
+        # dropped as duplicates of leg 1's. No tag (switch off): unchanged.
+        source_item_id = phone.phone_leg_scoped_item_id(source_item_id, item_leg_tag)
         try:
             # 0105: the gate flag travels as a keyword ONLY when set, so a
             # client that predates it (every existing test double) still

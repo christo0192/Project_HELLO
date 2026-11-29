@@ -91,6 +91,56 @@ class TestFlagsAndWiring(unittest.TestCase):
                 self.assertNotIn("PHONE_OPENING_SEAM", text)
 
 
+class TestLegScopedItemIds(unittest.IsolatedAsyncioTestCase):
+    """Lane D (S16): every leg of one session restarted its per-item ids at
+    `phone-item-1` / `phone-gate-item-1`. The server dedups transcript rows on
+    (session, source_item_id), so a reconnect leg's rows that reused a leg-1 id
+    were silently dropped as duplicates (S12 `late_old_leg_events` and
+    `reconnect_during_correction`: `conflicting_duplicate_item`). With S16 ON
+    the ids carry a tag of the leg (attempt + dispatch epoch); OFF they are the
+    inherited ids byte for byte."""
+
+    BASE_ID = r"^phone-(gate-)?item-\d+$"
+
+    def setUp(self):
+        self._harness = fixtures.TestPhoneSessionFlow()
+        self._harness.setUp()
+        for cleanup in getattr(self._harness, "_cleanups", []):
+            self.addCleanup(cleanup[0], *cleanup[1], **cleanup[2])
+
+    async def _leg_ids(self, profile, epoch):
+        client = fixtures.FakeEventClient()
+        with patch.dict(os.environ, profile), patch.object(fixtures, "_EPOCH", epoch):
+            result, client, *_ = await self._harness._run_session(
+                answers=("Yes, that's fine.",), client=client)
+        self.assertTrue(result.assessment_allowed)
+        ids = [t["source_item_id"] for t in client.item_turns]
+        self.assertTrue(ids, "the leg persisted no item")
+        self.assertEqual(len(ids), len(set(ids)))
+        return ids
+
+    async def test_on_two_legs_of_one_session_never_share_an_item_id(self):
+        first = await self._leg_ids(ON, 3)
+        second = await self._leg_ids(ON, 4)
+        self.assertEqual(set(first) & set(second), set())
+        for ident in first + second:
+            self.assertRegex(ident, r"^[A-Za-z0-9_.:-]{1,200}$")  # the API's id contract
+            self.assertRegex(ident, r"^phone-(gate-)?item-L[0-9a-f]{12}-\d+$")
+        # Stable within a leg: the same leg always yields the same ids, so a
+        # redelivered item still converges on its original row.
+        self.assertEqual(first, await self._leg_ids(ON, 3))
+
+    async def test_baseline_profiles_keep_the_inherited_ids(self):
+        for profile in BASELINE_PROFILES:
+            with self.subTest(profile=profile):
+                first = await self._leg_ids(profile, 3)
+                second = await self._leg_ids(profile, 4)
+                for ident in first + second:
+                    self.assertRegex(ident, self.BASE_ID)
+                # The inherited collision, documented: OFF is unchanged.
+                self.assertTrue(set(first) & set(second))
+
+
 class TestPureRules(unittest.TestCase):
     def test_only_an_applied_resume_is_a_resumed_leg(self):
         self.assertTrue(phone.phone_leg_consent_resumed(_resumed_result()))

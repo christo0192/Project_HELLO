@@ -11622,6 +11622,29 @@ def phone_opening_seam_enabled() -> bool:
     return master_on and child_on
 
 
+def phone_item_leg_tag(attempt_id: Any, epoch: Any) -> str:
+    """S16 (lane D): a short, stable tag of ONE call leg (attempt + epoch).
+
+    Every leg of a session used to restart its per-item transcript ids at
+    `phone-item-1`, and the server dedups rows on (session, source_item_id),
+    so a reconnect leg's rows were dropped as duplicates of leg 1's. The tag
+    is content-free (a digest, never the raw ids) and the same for every write
+    of the leg, so a redelivered item still converges on its original row.
+    """
+    digest = hashlib.sha256(f"{attempt_id}:{epoch}".encode("utf-8")).hexdigest()
+    return "L" + digest[:12]
+
+
+def phone_leg_scoped_item_id(source_item_id: str, leg_tag: str | None) -> str:
+    """`phone-item-7` -> `phone-item-<tag>-7` (gate ids alike); no tag: unchanged."""
+    if not leg_tag:
+        return source_item_id
+    head, sep, seq = source_item_id.rpartition("-")
+    if not sep:
+        return f"{source_item_id}-{leg_tag}"
+    return f"{head}-{leg_tag}-{seq}"
+
+
 #: The ONE continuity line of a resumed leg. Ordinary copy, not Legal copy:
 #: it asserts no consent, asks nothing and names no recording. Registered in
 #: `gate_copy_texts()`, so it is never a screening turn or a boundary.
