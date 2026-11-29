@@ -341,7 +341,10 @@ class StageDirector:
             if (test and self.response_after(moves[-1][0]) and tailored
                     and self.opportunities >= DEPTH_LIMITS[self.family_id][0]):
                 self._exit_pending = 'semantic'
-            elif self.depth_exhausted:
+            elif self.depth_exhausted and self._owed() is None:
+                # A spent deep path never skips an owed surface or test (an off-topic
+                # candidate spent pricing on chat and hints and never heard the counter): the
+                # owed move is said first, with a turn to answer it, then the stage closes.
                 self._exit_pending = 'budget'
             elif (self._followup_turn is not None and turn > self._followup_turn
                   and self.opportunities >= DEPTH_LIMITS[self.family_id][0]
