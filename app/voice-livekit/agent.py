@@ -16947,24 +16947,6 @@ async def _run_native_phone_screening(
         "preloop_q1_respoken": (phone_speech_admission.DELIVERY, "s16_respeak"),
     }
 
-    async def _m036_await_lease() -> None:
-        """M036 S21 (review A5): wait for another ADMITTED line to stop, at
-        most until its own playout-stall bound (the bundle's existing W12
-        bound), so the re-said question never queues behind a stale line and
-        is never retired."""
-        lease = m036_admission.busy() if m036_admission is not None else None
-        if lease is None:
-            return
-        future = m036_admission.playout_future(lease)
-        if future is None:
-            return
-        try:
-            await future
-        finally:
-            if not future.done():
-                future.cancel()
-            await asyncio.gather(future, return_exceptions=True)
-
     # ── M009 C4: the pre-loop lines are GUARDED ─────────────────────────────
     # The role opening and Q1 are spoken before the try/finally below, which
     # owns the silence task, the watchdog and the disconnect branch. A hangup
@@ -16988,15 +16970,12 @@ async def _run_native_phone_screening(
             return False
         # M036 S21: the revocation confirmation is a legal line (always
         # admitted, unchanged); the S16 re-say of a cut first question is never
-        # refused and first lets another admitted line finish (review A5).
+        # refused (review A5) and never waits: the SDK queues it behind any
+        # line still playing, so no turn reply can jump ahead of it (review N3).
         m036_route = (
             _M036_PRELOOP_ROUTES.get(category) if m036_admission is not None else None
         )
         if m036_route is not None:
-            if m036_route[1] == "s16_respeak":
-                await _m036_await_lease()
-                if close_event.is_set():
-                    return False
             _m036_admitted(*m036_route)
         try:
             speech = None

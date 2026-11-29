@@ -195,7 +195,7 @@ class Episode:
         "cause", "handle_id", "fired_mono", "quiet_anchor", "quiet_mono",
         "said_mono", "first_output_mono", "exit", "inferred", "fresh_speech",
         "fallback_said", "drain_task", "cancelled", "anchor_seen", "held_mono",
-        "observed",
+        "observed", "admission_drain",
     )
 
     def __init__(self, token: int, generation: int, exchange: int, revision: int,
@@ -223,6 +223,9 @@ class Episode:
         self.held_mono: float | None = None
         #: M036 S21: other admitted lines this episode waited for (never cut).
         self.observed: set[int] = set()
+        #: M036 S21: the drain this episode observes for ANOTHER admitted line
+        #: (never its own cancelled handle). It never blocks a forced release.
+        self.admission_drain: asyncio.Future | None = None
 
 
 class RecoveryController:
@@ -377,6 +380,7 @@ class RecoveryController:
         elif drain is not None and not drain.cancelled():
             drain.exception()  # retrieved: never an unhandled-task warning
         episode.drain_task = None
+        episode.admission_drain = None
         if self.active is episode:
             self.active = None
 
@@ -413,10 +417,13 @@ class RecoveryController:
                 return None
             if self.turns_in_flight > 0:
                 continue  # a new turn is being processed: hold (bounded) in the wait
-            if self.admission is not None and self._admission_hold(
+            if verdict != "forced" and self.admission is not None and self._admission_hold(
                 episode, current=current_handle(),
             ):
-                continue  # M036 S21: another admitted line still plays: observe it
+                # M036 S21: another admitted line still plays: observe it. A
+                # forced release (missing evidence / speech cap) is never held:
+                # the SDK queues the fallback behind that line (review N5).
+                continue
             handle = current_handle()
             if handle is None or id(handle) in episode.cancelled or id(handle) in episode.observed:
                 break
@@ -479,6 +486,7 @@ class RecoveryController:
             if future is None:
                 return False  # nothing observable: never a silent hold
             episode.drain_task = future
+            episode.admission_drain = future
         episode.observed.add(id(holder.handle))
         self.count("admission_hold")
         self._emit("admission_lease_held", episode=episode, reason=holder.family)
@@ -553,6 +561,7 @@ class RecoveryController:
                     return None
                 self._emit("drain_completed_late", episode=episode, duration=now - fired)
                 episode.drain_task = None
+                episode.admission_drain = None
                 drain = None
             if self.turns_in_flight > 0:
                 # A new candidate turn is being processed: its own arm decides
@@ -595,7 +604,7 @@ class RecoveryController:
                     self.count("missing_observation")
                     self._emit("missing_inference_detected", level="warn", episode=episode)
                 if now - missing_since >= MISSING_EVIDENCE_EXIT_SEC:
-                    if drain is None:
+                    if drain is None or self._stop_admission_drain(episode, drain):
                         return self._forced_release(episode, "missing_evidence", now)
                     self._finish(episode, "missing_evidence")
                     return None
@@ -613,7 +622,7 @@ class RecoveryController:
                     self.count("deferred_speaking")
                     self._emit("deferred_candidate_speaking", episode=episode)
                 if now - fired >= SPEECH_WAIT_CAP_SEC:
-                    if drain is None:
+                    if drain is None or self._stop_admission_drain(episode, drain):
                         return self._forced_release(episode, "speech_cap", now)
                     self._finish(episode, "speech_cap")
                     return None
@@ -645,10 +654,31 @@ class RecoveryController:
                     episode.quiet_mono is not None
                     and now - episode.quiet_mono >= HARD_EXIT_SEC
                 ):
+                    if self._stop_admission_drain(episode, drain):
+                        # M036 S21 (review N4/N5): the wait for ANOTHER admitted
+                        # line ends at S02's own hard-exit bound with the owed
+                        # fallback (the SDK queues it behind that line, which is
+                        # never cut), never a silent exit. No new deadline.
+                        return self._forced_release(episode, "admission_bound", now)
                     self.count("exit_10s")
                     self._finish(episode, "drain_unconfirmed")
                     return None
             await self._poll(speech_ended, drain)
+
+    def _stop_admission_drain(self, episode: Episode, drain: Any) -> bool:
+        """M036 S21 (review N5): True when ``drain`` only observes ANOTHER
+        admitted line (never this episode's own cancelled handle). That
+        observation stops so the forced fallback is spoken on time (the SDK
+        queues it behind the playing line); the lease itself is untouched.
+        Always False with S21 off (no admission drain ever exists)."""
+        if drain is None or drain is not episode.admission_drain:
+            return False
+        episode.drain_task = None
+        episode.admission_drain = None
+        if not drain.done():
+            drain.cancel()
+        self.count("admission_hold_forced")
+        return True
 
     def _forced_release(self, episode: Episode, reason: str, now: float) -> str:
         """Missing evidence / the speech cap: speak the ONE interruptible
@@ -925,14 +955,17 @@ async def _await_admission(
     while controller.admission is not None and controller._admission_hold(
         episode, exempt=(own,),
     ):
-        if await controller._await_quiet(
+        verdict = await controller._await_quiet(
             episode, is_current=is_current, speech_state=speech_state,
             speech_ended=speech_ended,
-        ) is None:
+        )
+        if verdict is None:
             return False
         if not is_current():
             controller._finish(episode, "superseded")
             return False
+        if verdict == "forced":
+            return True  # review N5: a forced release is never held
     return True
 
 

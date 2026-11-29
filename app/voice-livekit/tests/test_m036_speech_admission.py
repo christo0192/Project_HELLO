@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.test_m036_recovery import _M036_BASE, _RecoveryCase, _Stall
+from tests.test_m036_recovery import _M036_BASE, _RecoveryCase, _Stall, _WordsPump
 from tests.test_phone_gate import _FakeSpeech
 
 import agent as agent_mod
@@ -358,6 +358,96 @@ class TestSourcePins(unittest.TestCase):
         self.assertTrue(phone_speech_admission.NEVER_REFUSED <= expected)
 
 
+    #: ``session.say`` sites in the call loop that are deliberately NOT routed.
+    #: ``native_say`` is dead code (never called; pinned below).
+    UNROUTED_SAY_SITES = frozenset({"native_say"})
+
+    def test_every_call_loop_say_is_admitted_synchronously_then_bound(self):
+        """Review N2: an AST walk, not a regex. Every ``session.say`` inside
+        ``_run_native_phone_screening`` is preceded in its own function by an
+        ``_m036_admitted`` call with no await in between (admit, then speak in
+        the same synchronous run) and followed by ``_m036_bind``; or the site
+        is on the explicit not-routed list. A new say site fails here."""
+        tree = ast.parse((_VL / "agent.py").read_text(encoding="utf-8"))
+        run = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)
+                   and n.name == "_run_native_phone_screening")
+
+        def own(fn):
+            out = []
+
+            def walk(node):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                        continue
+                    out.append(child)
+                    walk(child)
+            walk(fn)
+            return out
+
+        def calls(nodes, name):
+            return [n.lineno for n in nodes if isinstance(n, ast.Call)
+                    and getattr(n.func, "id", None) == name]
+
+        functions = [run] + [n for n in ast.walk(run) if n is not run
+                             and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        seen = set()
+        for fn in functions:
+            nodes = own(fn)
+            says = [n.lineno for n in nodes if isinstance(n, ast.Call)
+                    and getattr(n.func, "attr", None) == "say"
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == "session"]
+            if not says:
+                continue
+            seen.add(fn.name)
+            if fn.name in self.UNROUTED_SAY_SITES:
+                continue
+            admits, binds = calls(nodes, "_m036_admitted"), calls(nodes, "_m036_bind")
+            awaits = [n.lineno for n in nodes if isinstance(n, ast.Await)]
+            for line in says:
+                with self.subTest(site=fn.name, line=line):
+                    before = [a for a in admits if a < line]
+                    self.assertTrue(before, "admitted before it speaks")
+                    self.assertFalse([w for w in awaits if max(before) < w < line],
+                                     "no await between admit and say")
+                    self.assertTrue([b for b in binds if b > line], "the spoken handle is bound")
+        self.assertLessEqual(self.UNROUTED_SAY_SITES, seen, "the not-routed list names real sites")
+        dead = [n for n in ast.walk(run) if isinstance(n, ast.Call)
+                and getattr(n.func, "id", None) == "native_say"]
+        self.assertEqual(dead, [], "native_say stays unused")
+
+    def test_the_s16_respeak_never_waits_before_it_speaks(self):
+        """Review N3: the re-said first question is admitted at once (never
+        refused) and queued by the SDK behind any playing line; no wait of its
+        own outside S02 (a wait could also let a turn reply jump ahead)."""
+        source = (_VL / "agent.py").read_text(encoding="utf-8")
+        self.assertFalse("_m036_await_lease" in source, "no separate lease wait")
+        tree = ast.parse(source)
+        node = next(n for n in ast.walk(tree)
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "_speak_preloop")
+        says = [n.lineno for n in ast.walk(node) if isinstance(n, ast.Call)
+                and getattr(n.func, "attr", None) == "say"]
+        awaits = [n.lineno for n in ast.walk(node) if isinstance(n, ast.Await)]
+        self.assertTrue(says)
+        self.assertFalse([at for at in awaits if at < min(says)],
+                         "no await before the pre-loop line is spoken")
+
+    def test_the_real_sdk_module_resolves_every_name_it_uses(self):
+        """Review M1: that module skips on bare python, so a moved name only
+        failed on the real-SDK CI step. Its admission module is imported at
+        module level and every attribute it reads must exist."""
+        tree = ast.parse((_VL / "tests" / "test_m036_speech_admission_sdk.py").read_text(encoding="utf-8"))
+        imports = [n for n in tree.body if isinstance(n, ast.Import)
+                   for alias in n.names if alias.name == "phone_speech_admission"]
+        self.assertTrue(imports, "imported at module level")
+        alias = next(a.asname or a.name for n in tree.body if isinstance(n, ast.Import)
+                     for a in n.names if a.name == "phone_speech_admission")
+        used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name) and n.value.id == alias}
+        self.assertTrue(used)
+        self.assertEqual(sorted(a for a in used if not hasattr(phone_speech_admission, a)), [])
+        self.assertNotIn("phone_recovery", {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
+
+
 # -- the real coordinator (virtual clock) --------------------------------------
 
 class _AdmissionCase(_RecoveryCase):
@@ -438,11 +528,12 @@ class TestS02NeverCutsALegalLine(_AdmissionCase):
         self.assertGreaterEqual(on["counters"].get("admission_spared", 0), 1)
         self.assertFalse(on["active"])
 
-    def test_a_wedged_legal_line_is_bounded_then_the_ladder_resumes(self):
-        """A legal line that never finishes is not cut by S02 either: the
-        episode ends at its own 10 s named exit and the ladder resumes once the
-        lease passes the line's own playout-stall bound (the bound the line's
-        own site already enforces). Documented cost: no owed fallback."""
+    def test_a_wedged_legal_line_is_never_cut_and_the_owed_fallback_still_speaks(self):
+        """A legal line that never finishes is not cut by S02 either. The
+        episode waits for it only up to S02's own hard-exit bound, then speaks
+        the owed fallback (queued by the SDK behind the legal line), never a
+        silent exit (review N4; replaces the stage's first "no owed fallback"
+        cost). The ladder then keeps today's spacing from that fallback."""
         async def body(ctx):
             legal = _Playing()
             adm = ctx.agent._m036_speech_admission
@@ -458,16 +549,17 @@ class TestS02NeverCutsALegalLine(_AdmissionCase):
         legal, decisions = on["result"]
         self.assertEqual(legal.interrupt_calls, [])
         self.assertEqual(off["result"][0].interrupt_calls, [True], "today: cut at 4 s")
-        self.assertEqual(on["exits"], ["drain_unconfirmed"])
+        self.assertEqual(on["exits"], ["fallback_spoken"])
         self.assertFalse(on["active"])
-        bound = phone_recovery.playout_stall_bound(phone.PHONE_WITHDRAWAL_CONFIRM_TEXT)
+        self.assertEqual(on["fallbacks"], 1)
+        self.assertEqual(on["says"][0][1], off["says"][0][1], "same model-free fallback text")
+        self.assertLessEqual(on["says"][0][0], off["says"][0][0] + phone_recovery.HARD_EXIT_SEC
+                             + phone_recovery.POLL_SEC + 0.01)
+        self.assertEqual(on["counters"].get("forced_admission_bound"), 1)
         prompts = [at for at, text in on["says"] if text == phone.PHONE_SILENCE_PROMPT_TEXT]
         self.assertTrue(prompts, "liveness: the ladder resumes")
-        self.assertGreaterEqual(prompts[0], bound - 0.01)
-        self.assertLessEqual(prompts[0], bound + 1.0)
-        self.assertEqual([d for d in decisions if not d[1]],
-                         [("silence_prompt", False, "lease_busy")] * 2)
-
+        self.assertEqual([d for d in decisions if not d[1]], [])
+        self.assertEqual(decisions[0], ("s02_fallback", True, "admitted_over_busy"))
 
 class TestLadderAdmission(_AdmissionCase):
     def run_case(self, profile, *, lease_for):
@@ -504,6 +596,64 @@ class TestLadderAdmission(_AdmissionCase):
         off = self.run_case(_S21_OFF, lease_for=0.0)
         self.assertEqual(on["says"], off["says"])
         self.assertEqual(on["exits"], off["exits"])
+
+
+class TestHoldNeverSilencesTheFallback(_AdmissionCase):
+    """Review N5 / N4: waiting for another admitted line must never turn the
+    owed S02 fallback into a silent exit. A forced release (missing
+    evidence / speech cap) is never held, and a hold ends at S02's own hard
+    exit bound with the fallback spoken (the SDK queues it behind the line,
+    which is never cut). No new deadline: only S02's existing bounds."""
+
+    def run_case(self, profile, *, finish_at, words=False):
+        async def body(ctx):
+            adm = ctx.agent._m036_speech_admission
+            line = _Line()
+            if adm is not None:
+                adm.bind(line, phone_speech_admission.DELIVERY, "s15_reinvite", "x" * 200)
+            asyncio.get_running_loop().call_later(finish_at, line.finish)
+            if words:
+                phone_recovery.note_vad_event(
+                    ctx.speaking, "inference_done",
+                    types.SimpleNamespace(speaking=True, silence_duration=0.0),
+                    agent_mod._monotonic(),
+                )
+                ctx.pumps.append(_WordsPump(ctx.speaking, speaking=True))
+            ctx.hooks["agent_listening"].set()
+            await asyncio.sleep(40)
+            return line
+        return self.run_profile(profile, body, speaking={"value": True})
+
+    def test_missing_evidence_forces_the_fallback_on_time(self):
+        on = self.run_case(_S21_ON, finish_at=30.0, words=True)
+        off = self.run_case(_S21_OFF, finish_at=30.0, words=True)
+        self.assertEqual(off["exits"], ["fallback_spoken"])
+        self.assertTrue(on["says"], "never a silent missing-evidence exit")
+        self.assertEqual(on["says"][0], off["says"][0], "same moment, same model-free text")
+        self.assertEqual(on["exits"], off["exits"])
+        self.assertEqual(on["result"].interrupt_calls, [], "the older admitted line is never cut")
+        self.assertEqual(on["counters"].get("forced_missing_evidence"), 1)
+
+    def test_a_hold_ends_at_the_hard_exit_with_the_fallback_spoken(self):
+        on = self.run_case(_S21_ON, finish_at=30.0)
+        off = self.run_case(_S21_OFF, finish_at=30.0)
+        self.assertEqual(off["exits"], ["fallback_spoken"])
+        self.assertTrue(on["says"], "never a silent drain_unconfirmed exit")
+        self.assertEqual(on["says"][0][1], off["says"][0][1])
+        self.assertGreater(on["says"][0][0], off["says"][0][0], "it did wait for the line")
+        self.assertLessEqual(on["says"][0][0], off["says"][0][0] + phone_recovery.HARD_EXIT_SEC)
+        self.assertEqual(on["exits"], ["fallback_spoken"])
+        self.assertEqual(on["counters"].get("forced_admission_bound"), 1)
+        self.assertNotIn("exit_10s", on["counters"])
+        self.assertEqual(on["result"].interrupt_calls, [])
+
+    def test_a_line_that_ends_first_is_simply_waited_for(self):
+        on = self.run_case(_S21_ON, finish_at=12.0)
+        off = self.run_case(_S21_OFF, finish_at=12.0)
+        self.assertEqual(on["says"][0][1], off["says"][0][1])
+        self.assertAlmostEqual(on["says"][0][0], 12.0, delta=phone_recovery.POLL_SEC + 0.01)
+        self.assertNotIn("forced_admission_bound", on["counters"])
+        self.assertEqual(on["exits"], ["fallback_spoken"])
 
 
 if __name__ == "__main__":

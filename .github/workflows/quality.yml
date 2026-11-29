@@ -355,7 +355,7 @@ jobs:
           cat /tmp/speech-yield-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/speech-yield-contract.log; then echo "::error::speech yield SDK contract tests skipped"; exit 1; fi
 
-      # M036 S21 speech admission (phone_recovery.SpeechAdmission): the real
+      # M036 S21 speech admission (phone_speech_admission.SpeechAdmission): the real
       # SpeechHandle facts its one output lease rests on (done() is a boolean
       # that stays False until the SDK marks the line done, the interruption
       # failsafe ends it, and the lease observer never cancels or completes the
