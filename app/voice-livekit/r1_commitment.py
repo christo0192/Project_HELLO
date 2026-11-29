@@ -1637,22 +1637,36 @@ _FIRM_YES = re.compile(
     r"\b(?:i['\u2019]?ll|i will|i['\u2019]?m going to|i am going to|let me)\s+(?:just\s+)?"
     r"(?:enrol\w*|enroll\w*|sign\w*|join\w*|pay\w*|go ahead|commit\w*|start\w*|book\w*"
     r"|take (?:it|the course|that|this)(?!\s+(?:to|up with|over|back|through)\b))\b"
-    r"|\b(?:sign me up|let['\u2019]?s do it|count me in|i['\u2019]?m in\b|send (?:me )?(?:the |a )?"
-    r"(?:enrol\w* |payment )?link|yes,? i['\u2019]?d like)", re.I)
+    r"|\b(?:sign me up|let['\u2019]?s do it|count me in|i['\u2019]?m in(?=\s*(?:[.!,;]|$))"
+    r"|send (?:me )?(?:the |a )?(?:enrol\w* |payment )?link|yes,? i['\u2019]?d like)"
+    # S12c review: a done deal ("I'm enrolling today", "I've enrolled") or "send it" (the link).
+    r"|\bi(?:['\u2019]?m|['\u2019]?ve| am| have)\s+(?:just\s+|already\s+)?(?:enrol\w*|enroll\w*"
+    r"|signing up|signed up|registering|registered)\b"
+    r"|\bsend (?:it|that|them|me)\b", re.I)
 # "I can't wait to start" and "I don't want to wait" are eagerness, never a held-back decision.
 _EAGER = re.compile(r"\b(?:can(?:no|['\u2019])?t|don['\u2019]?t want to) wait\b", re.I)
+# S12c review: a double negative is a yes ("I wouldn't hesitate to enrol", "There's no reason not
+# to sign up", "I'm not against joining", "I couldn't be more ready", "Nothing is stopping me").
+_NOT_HELD_BACK = re.compile(
+    r"(?:\b(?:not|no|never|nothing)\b|n['\u2019]t\b)[^.?!]{0,25}?\b(?:hesitat\w*|mind|against"
+    r"|oppos\w*|reason|delay\w*|object\w*|stopp\w*|stops?|more ready|readier"
+    r"|hold(?:ing)? (?:me|back))\b", re.I)
 _CONDITIONAL_YES = re.compile(
     r"\b(?:enrol\w*|enroll\w*|sign\w* up|join\w*|go ahead|move forward|commit\w*)\b[^.?!]{0,40}"
-    r"\b(?:if|once|provided|as long as|so long as|assuming)\b", re.I)
+    r"\b(?:if|once|provided|as long as|so long as|assuming|after|when|as soon as)\b", re.I)
 
 
 def staged_deferral(sentence: str) -> bool:
     """S12c: ``sentence`` (one generated staged learner sentence) defers the decision and makes
     no commitment, so the staged commitment cap does not read it as a yes."""
     text = fold(sentence)
-    if _FIRM_YES.search(text) or _EAGER.search(text):
+    if _FIRM_YES.search(text) or _EAGER.search(text) or _NOT_HELD_BACK.search(text):
         return False
-    if _DEFER_NEGATED.search(text):
-        return True
+    conditional = _CONDITIONAL_YES.search(text)
+    negated = _DEFER_NEGATED.search(text)
+    if negated:
+        # S12c review: a negation inside a condition ("I'd sign up if I don't have to pay
+        # upfront") is a conditional yes; "I won't commit if ..." stays a held-back decision.
+        return not (conditional and conditional.start() < negated.start())
     return bool(_DEFER_TO_DECIDER.search(text) or _DEFER_BUT.search(text)
-                or _DEFER_BEFORE.search(text)) and not _CONDITIONAL_YES.search(text)
+                or _DEFER_BEFORE.search(text)) and not conditional

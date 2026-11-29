@@ -2607,7 +2607,11 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         ):
             hits.append(_hit(INVENTED_FACT, "format_or_schedule_claim", sentence))
         elif _is_product_statement(sentence, allowed, durations) and not (
-                ctx.staged_voice and _STAGED_NOT_HEARD.search(sentence)):
+                ctx.staged_voice and _STAGED_NOT_HEARD.search(sentence)
+                # S12c review: only the clause that says what she was not told is excused; a
+                # product claim beside it ("..., but the mentors are from Google") is not.
+                and not _is_product_statement(_STAGED_NOT_HEARD.sub(' ', sentence), allowed,
+                                              durations)):
             if durations is not None and not _is_product_statement(
                 sentence, allowed, durations | durations_said(sentence)
             ):
@@ -2765,7 +2769,12 @@ _STAGED_ENROL = re.compile(
     r"|go ahead|sign)\b|\bwhere do i sign\b|\bcall me\b|\bi'?ll take (?:it|the course|that)\b"
     r"|\b(?:book|schedule|set up|arrange|fix) (?:a|the|that|our|this) (?:call|meeting|chat|slot)\b"
     # S12b review: "Book me in.", "Put me down for it.", "Sign me on."
-    r"|\bbook me (?:in|on|onto)\b|\bput me (?:down|in) for\b",
+    r"|\bbook me (?:in|on|onto)\b|\bput me (?:down|in) for\b"
+    # S12c review: a yes as a soft or conditional plan ("I'd go ahead after I talk to him",
+    # "I wouldn't mind starting next week", "Why don't we just go ahead").
+    r"|\b(?:i'?d|i would) (?:happily |gladly )?go ahead\b"
+    r"|\b(?:wouldn'?t|would not|don'?t|do not) mind (?:starting|joining|signing|enrol\w*"
+    r"|enroll\w*|going ahead)\b|\bwhy don'?t (?:we|i) (?:just )?(?:go ahead|start|join)\b",
     re.I,
 )
 # S12b review: "Okay, I'm ready to start." is a yes in her own words; "I'm not sure I'm ready to
@@ -2927,13 +2936,17 @@ def _shares_run(text: str, control: str, size: int, content: int = 0, exempt: st
 # S12c: "how much would the programme demand each week" and "how much ground each week covers"
 # ask about her time; with a money word anywhere in the sentence it is still money talk.
 _STAGED_TIME_FRAME = re.compile(
-    r"\b(?:(?:each|per|a|every) (?:week|day|evening|weekend)|weekly|daily|hours?)\b"
-    r"|\b(?:demand|expect|require)\w*\b",
+    r"\b(?:(?:each|per|a|every) (?:week|day|evening|weekend)|weekly|daily|hours?|weekdays?"
+    r"|of me|from me)\b",
     re.I,
 )
+# S12c review: the time reading needs the course's demand on her ("demand", "expect", "require",
+# "ask", "take"); "How much per week?" or "How much would that come to per week?" is money.
+_STAGED_TIME_DEMAND = re.compile(r"\b(?:demand|expect|requir|ask|tak)\w*\b", re.I)
 _STAGED_MONEY_WORD = re.compile(
-    r"\$|\b(?:fees?|cost\w*|pric\w*|pay\w*|dollars?|rupees?|money|budget\w*|afford\w*|emi"
-    r"|instal\w*|discount\w*|amount|spend\w*|expens\w*|charg\w*|lakhs?|thousand|month\w*)\b",
+    r"\$|\d|\b(?:fees?|cost\w*|pric\w*|pay\w*|dollars?|rupees?|money|budget\w*|afford\w*|emi"
+    r"|instal\w*|discount\w*|amount|spend\w*|expens\w*|charg\w*|lakhs?|thousand|month\w*|wallet"
+    r"|pocket|hundred|financ\w*|loans?|salary|savings|worth|bills?|come to|run to|add up)\b",
     re.I,
 )
 
@@ -2942,6 +2955,7 @@ def _staged_time_how_much(match: re.Match, sentence: str) -> bool:
     """S12c: this money-reader hit is a "how much" that asks about her time, not money."""
     return (match.group(0).lower().startswith('how much')
             and bool(_STAGED_TIME_FRAME.search(sentence))
+            and bool(_STAGED_TIME_DEMAND.search(sentence))
             and not _STAGED_MONEY_WORD.search(sentence))
 
 

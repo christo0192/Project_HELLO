@@ -1534,5 +1534,58 @@ class S12cGuardOwnWords(unittest.TestCase):
         self.assertEqual(guard_text(bad, plan.guard_ctx).text, '')
 
 
+class S12cReviewGuards(unittest.TestCase):
+    """S12c review: the deferral, time-question and not-heard exemptions keep her natural
+    sentences, but never a yes, a price question or a product claim hidden inside one. Owner
+    (verbatim): price "should never raise it before the pricing stage"; "i donot want any bugs or
+    any malfunctions or conversational flow misses to be seen". Every example here is invented."""
+
+    STAGES = ('discovery', 'time', 'value', 'pricing', 'decision_close')
+    # A yes in other words: a double negative, a done deal, a link, a negated condition.
+    YES = ("I wouldn't hesitate to enrol.", "I couldn't be more ready to enrol.",
+           "There's no reason not to sign up today.", "I can't see any reason not to enrol now.",
+           "I don't want to delay enrolling.", "I'm not opposed to enrolling.",
+           "I'm not against signing up.", "Nothing is stopping me from enrolling.",
+           "I'll talk to my husband, but I'm enrolling today.",
+           "Yes, and I'll take it to my husband tonight to tell him I've enrolled.",
+           'Before I enrol, I need to know the link works, so send it.',
+           "I'd sign up if I don't have to pay upfront.",
+           "I'd enrol after I discuss it with my husband.",
+           "I wouldn't mind starting next week.", "I'd go ahead after I discuss it with my husband.")
+
+    def test_a_yes_inside_a_negation_or_a_deferral_is_still_dropped(self):
+        for stage in self.STAGES:
+            ctx = staged_ctx(stage)
+            for bad in self.YES:
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_the_natural_deferrals_are_still_kept(self):
+        keep = (*S12cCommitment.KEEP, "I'm not in a position to enrol yet.",
+                "I won't commit if I can't explain it to my husband.")
+        for stage in self.STAGES:
+            ctx = staged_ctx(stage)
+            for good in keep:
+                with self.subTest(stage=stage, good=good):
+                    self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_a_how_much_is_time_only_when_it_asks_what_the_course_demands(self):
+        for stage in ('discovery', 'time', 'value'):
+            ctx = staged_ctx(stage)
+            for bad in ('How much would that come to per week?',
+                        'How much does it require each week, five hundred?',
+                        'How much would the programme demand from my wallet each week?',
+                        'How much per week, roughly?'):
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_not_heard_the_cost_never_excuses_a_product_claim_beside_it(self):
+        ctx = staged_ctx('pricing')
+        for bad in ("I don't know the cost, but the mentors are from Google.",
+                    "I haven't heard the price, and the classes are live every weekend."):
+            with self.subTest(bad=bad):
+                self.assertEqual(guard_text(bad, ctx).text, '')
+
+
 if __name__ == '__main__':
     unittest.main()
