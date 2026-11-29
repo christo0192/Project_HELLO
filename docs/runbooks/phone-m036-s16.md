@@ -64,8 +64,10 @@ baseline even when a child switch is on. Neither switch is in `fly.toml`
 - **Resumed-leg fact for other slices.** Whatever the switch, the per-leg
   seam records `resumed_leg` (the flag-independent
   `phone.phone_leg_consent_resumed(result)`). Follow-up allowances (S07,
-  S13) must read that fact, not `leg`, so they fail closed on every resumed
-  leg even with this switch off.
+  S13) read that fact, not `leg`, even with this switch off: by default
+  (`PHONE_RECONNECT_PROBES=fresh`, M036 lane L) they get a fresh per-leg
+  allowance on a resumed leg; the rollback value `none` makes them fail
+  closed there.
 - **Logs, content-free:**
   - `phone_reconnect_seam` / `continuity_armed`
   - `phone_q1_prefetch` / `reconnect_rephrased` or `reconnect_verbatim`
