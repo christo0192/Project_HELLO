@@ -1341,76 +1341,157 @@ def _ack_overlap_words(text: Any) -> set[str]:
     }
 
 
-#: M036 S13 tune (model-worded follow-up generations ONLY): an
-#: acknowledgement that judges the part already covered. Measured on
-#: q3.talk_time ("a big part of your day", "a fair volume of calls") and
-#: q5.durations ("growth is a clear reason to move", "makes sense"). Read
-#: only before the question starts, like every acknowledgement flag; bounded
-#: gaps, no ``.*``. A phrase whose words the candidate said is not flagged.
+#: M036 S13 warm follow-ups (model-worded follow-up generations ONLY). Owner
+#: decision 2026-11-29 ("i prefer warmth on this"): a mild, kind remark about
+#: what the candidate said is allowed ("that makes sense", "sounds like a busy
+#: floor", "growth is a fair reason to move"). What is still replaced is wrong
+#: or risky, not merely warm: a verdict on the candidate's suitability, their
+#: chances or the outcome; a promise for the role or the team; praise that
+#: grades how well they did. Read only before the question starts, like every
+#: acknowledgement flag; bounded gaps, no ``.*``. A verdict is a verdict even
+#: when the candidate used the same words ("I'm a good fit").
 PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in (
-    # The reason for moving, rated. ("tough" is sympathy after a hardship,
-    # not a rating: final review M2.)
-    r"\b(?:clear|common|valid|good|great|fair|solid|strong|big|natural|logical|sensible|"
-    r"understandable|usual|typical|normal|obvious|genuine|practical|smart|legitimate|"
-    r"reasonable|important)\s+(?:reasons?|move|moves|step|motivations?|motivators?|choice|decision)\b",
-    r"\bmakes?\s+(?:(?:a\s+lot\s+of|total|complete|perfect|good|real)\s+)?sense\b",
-    r"\bmakes?\s+a\s+(?:big\s+|real\s+)?difference\b",
-    r"\bexplains?\s+(?:the|your)\s+moves?\b",
-    r"\bthat'?s\s+(?:very\s+|totally\s+|completely\s+|perfectly\s+)?(?:clear|understandable|fair|"
-    r"reasonable|natural|common|normal)\b",
-    # The call volume, sized. ("full day" is a shift, not a size: N2.)
-    r"\b(?:high|heavy|huge|big|good|fair|solid|decent|healthy|serious|steady|hefty|massive|strong|"
-    r"busy|demanding|intense)[\s-]+(?:volumes?|numbers?|loads?|amount|workload|pace|"
-    r"schedule|day|days)\b",
-    r"\b(?:busy|hectic|packed|demanding|intense|(?:calling|call|phone)[\s-]heavy|high[\s-]volume|"
-    r"proper\s+calling)\b",
-    # "Thanks a lot" / "that helps a lot" is thanks, not a size (N2).
-    r"(?<!thanks )(?<!helps )(?<!helped )"
-    r"\b(?:a\s+lot|lots|plenty|loads|quite\s+a\s+(?:few|lot|bit)|a\s+fair\s+bit|a\s+good\s+bit|"
-    r"a\s+big\s+part|the\s+bulk|a\s+fair\s+amount|a\s+good\s+amount|a\s+good\s+number|"
-    r"a\s+(?:good|big|fair|large|decent|solid)\s+chunk)\b",
-    r"\b(?:through|throughout|all|most\s+of)\s+(?:the|your)\s+day\b",
-    r"\bbuilt\s+around\b",
+    # Suitability: "a great fit", "a perfect match".
+    r"\b(?:great|good|perfect|strong|ideal|natural|excellent|right|solid|nice|real)\s+(?:fit|match)\b",
+    # A forecast about them: "you'll do well here", "you'd fit right in".
+    r"\b(?:you'?(?:ll|d)|you\s+(?:will|would|should|might))\s+"
+    r"(?:(?:really|definitely|surely|probably|certainly|totally|easily)\s+)?"
+    r"(?:do\s+(?:really\s+)?(?:well|great|brilliantly)|fit\s+(?:right\s+)?in|thrive|excel|shine|"
+    r"nail\s+(?:it|this)|be\s+(?:a\s+|an\s+)?(?:great|good|perfect|ideal|natural|strong|valuable|real|asset)\b)",
+    # Their chances or standing: "a strong profile", "good chances".
+    r"\b(?:good|great|strong|excellent|solid|impressive|fair|high|real)\s+"
+    r"(?:chances?|shot|odds|candidates?|profile)\b",
+    # The outcome: "the next round", "move you forward".
+    r"\b(?:shortlist\w*|next\s+round|move\s+you\s+(?:forward|ahead)|take\s+you\s+forward|"
+    r"hiring\s+decision|get\s+(?:the|this)\s+(?:job|role|offer)|be\s+selected|you're\s+(?:selected|hired))\b",
+    # The team's acceptance: "that should be fine with the team", "works for us".
+    r"\b(?:fine|okay|ok|great|perfect|no\s+problem|not\s+a\s+problem|works?|acceptable|manageable|doable)"
+    r"\s+(?:with|for)\s+(?:us|the\s+team|our\s+team|the\s+company|the\s+role|this\s+role|the\s+hiring\s+team)\b",
+    # A promise: "we can match that", "we'll work with that".
+    r"\b(?:we\s+(?:can|could|will|would|should)|we'?ll|we'?d|the\s+team\s+(?:can|could|will|would|should))\s+"
+    r"(?:(?:definitely|surely|easily|probably|certainly|happily)\s+)?(?:be\s+able\s+to\s+)?"
+    r"(?:match|meet|offer|accommodate|arrange|manage|work\s+with|consider|give|sort|adjust|wait|"
+    r"take\s+care|make\s+(?:it|that)\s+work)\b",
+    # "just the kind of background we want", "we love that".
+    # (A clause with "what" is read as the question and never reaches here.)
+    r"\b(?:just|exactly)\s+the\s+(?:kind|type|sort)\s+of\s+[\w-]+\s+we\b"
+    r"|\bwe\s+(?:need|want|love|like|value)\s+(?:that|people|someone|candidates|to\s+see)\b"
+    # What the answer means for the company: "a big part of what we do",
+    # "right in the space we work in" (read before the "what" cue).
+    r"|\b(?:what|the\s+space|the\s+area|the\s+field)\s+we(?:'re)?\s+"
+    r"(?:do|work\s+in|sell|need|look\s+for|looking\s+for|focus\s+on|usually\s+see)\b"
+    r"|\bright\s+up\s+our\s+(?:street|alley)\b",
+    # Praise that grades how well they did: "impressive", "great results".
+    r"\b(?:impressive|excellent|outstanding|remarkable|exceptional|stellar|phenomenal|commendable)\b"
+    r"|\b(?:well\s+done|good\s+job|great\s+job|nice\s+work|great\s+work|good\s+work)\b"
+    r"|\b(?:great|strong|solid|good|excellent|fantastic|brilliant|amazing)\s+"
+    r"(?:track\s+record|performance|results|numbers|achievements?|work\s+ethic)\b"
+    # Grading their record or character: "you clearly kept a steady rhythm",
+    # "the move stands out", "you weren't hopping around", "honest of you".
+    r"|\byou\s+(?:clearly|obviously|definitely)\s+(?:know|knew|kept|have|had|handled|managed|stuck|did|are|were|can)\b"
+    r"|\bstands?\s+out\b|\b(?:job[\s-]?)?hopp(?:ing|er|ed)\b"
+    r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b",
+    # Reassurance that a gap or a "no" is fine: "that's completely fine",
+    # "not a problem at all", "plenty of people come into this fresh".
+    r"\b(?:that's|that\s+is|it's|it\s+is)\s+(?:completely|totally|perfectly|absolutely)\s+"
+    r"(?:fine|okay|ok|alright|normal)\b|\bnot\s+a\s+(?:problem|concern|issue|deal-?breaker)\b"
+    r"|\bplenty\s+of\s+(?:people|candidates|folks)\b|\bdon't\s+worry\b",
 ))
-#: Words of a judgement match that are not the judging word itself (the
-#: noun it sizes or rates, a determiner): the candidate saying "part" does
-#: not make "a big part" their own words (N1). "day" stays a judging word:
-#: "most of the day" is theirs only if they said both "most" and "day".
-_FOLLOWUP_JUDGEMENT_FRAME = frozenset({
-    "a", "an", "the", "of", "your", "my", "that's", "thats", "that", "s",
-    "part", "volume", "volumes", "number", "numbers", "load", "loads",
-    "amount", "workload", "pace", "schedule", "reason", "reasons", "move", "moves", "step",
-    "motivation", "motivations", "motivator", "motivators", "choice", "decision", "chunk", "bit",
-})
-#: A follow-up's judged sentence about "a better role", "your last role" or
-#: "the team shutting down" is the candidate's past, not the role on offer:
-#: only these forms keep the verified-context exemption (narrower than
-#: _ACK_CONTEXT_SUBJECT_RE).
-_ACK_FOLLOWUP_CONTEXT_SUBJECT_RE = re.compile(
-    r"\b(?:(?:this|our)\s+(?:role|job|position|team|company|process|hiring)|"
-    r"the\s+(?:role|position|opening|hiring\s+process)|"
-    r"we|we're|we'll|our|us|resume|résumé|cv|profile|i'll|i will|i'd rather|honestly|"
-    r"happy to|i don't have)\b",
+#: On a pay question only (the planned question is about pay): a verdict on
+#: the expectation ("that's a fair expectation", "quite reasonable", "on the
+#: higher side", "fair enough"). A judging word the candidate said is theirs
+#: ("a higher package" after "I want a higher package").
+PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT = re.compile(
+    r"\b(?:fair|fairly|reasonable|realistic|sensible|modest|competitive|standard|typical|ambitious|"
+    r"steep|justified|doable|workable|affordable|generous|aggressive|higher|lower|makes\s+sense|"
+    r"on\s+the\s+(?:higher|lower|high|low)\s+side|in\s+line\s+with|market\s+rate|"
+    r"within\s+(?:the|our|a)\s+(?:range|budget|band|bracket)|"
+    r"(?:that's|that\s+is|it's|it\s+is|sounds|seems)\s+(?:a\s+bit\s+|quite\s+|very\s+|pretty\s+|rather\s+|too\s+)?"
+    r"(?:high|low))\b",
     re.IGNORECASE,
+)
+#: Words of a pay-verdict match that are not the judging word itself.
+_FOLLOWUP_PAY_FRAME = frozenset({
+    "on", "the", "side", "in", "line", "with", "within", "our", "a", "range", "budget", "band",
+    "bracket", "market", "rate", "that's", "that", "is", "it's", "it", "sounds", "seems", "bit",
+    "quite", "very", "pretty", "rather", "too", "makes", "sense",
+})
+#: On a model follow-up only, words that describe the act of answering or the
+#: topic ("thanks for confirming the joining timeline", "covering the joining
+#: side", "a fair reason to move") are not counted as the bot's own reading by
+#: the base S09 rule: a specific, true acknowledgement is not swapped for a
+#: stock line.
+_FOLLOWUP_ACK_FRAMING = frozenset({
+    "confirming", "confirmed", "confirm", "clarifying", "clarified", "clarify", "covering",
+    "covered", "cover", "mentioning", "noting", "timeline", "timelines", "timing", "side", "front",
+    "upfront", "mind", "reason", "reasons", "move", "moves", "moving", "switch", "switching", "change",
+    # Sympathy after a pay or job hardship ("genuinely tough to deal with").
+    "tough", "hard", "rough", "difficult", "frustrating", "stressful", "genuinely", "deal",
+    "dealing", "sorry", "situation", "easy",
+})
+#: On a model follow-up only, words for the same thing: when the CANDIDATE
+#: said one of a group (never the planned question), every word of it is
+#: theirs ("flexible" for "negotiable", "pay" for "salary", "the location"
+#: for "the office", "join" for "start").
+_FOLLOWUP_ACK_SAME_THING = (
+    frozenset({"pay", "salary", "package", "compensation", "ctc", "money"}),
+    frozenset({"join", "joining", "joined", "start", "starting", "started"}),
+    frozenset({"office", "location"}),
+    frozenset({"flexible", "flexibility", "negotiable", "negotiate", "negotiating", "negotiation",
+               "open"}),
+)
+#: On a model follow-up only, a figure in the acknowledgement (theirs
+#: restated, rounded or a count: "a hundred dials a day", "a couple of
+#: years", "the two companies") flags its clause. "one" is a word ("a tough
+#: one"), not a figure, and a digit glued to a letter is part of a name
+#: ("K-12", "B2B").
+_FOLLOWUP_ACK_FIGURE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<![A-Za-z]-)\d+(?:\.\d+)?(?![A-Za-z0-9])|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundreds?|thousands?|lakhs?|lacs?|crores?|dozens?|couple)\b",
+    re.IGNORECASE,
+)
+#: On a model follow-up only, a reading of timing or flexibility the candidate
+#: never gave ("you can start soon", "flexible on joining") is enough alone to
+#: flag a sensitive-topic clause (the base rule needs two unsaid words).
+_FOLLOWUP_ACK_CLAIM_RE = re.compile(
+    r"^(?:soon|sooner|shortly|quick|quickly|immediate\w*|asap|early|earlier|"
+    r"flexib\w*|negotiab\w*|buyout|waiv\w*)$"
 )
 
 
-def phone_warm_followup_ack_judged(clause: Any, candidate_words: Any) -> bool:
+def phone_warm_followup_ack_judged(clause: Any, candidate_words: Any, *, money: bool = False) -> bool:
     """True when an acknowledgement clause of a model-worded follow-up judges
-    the part already covered (a rated reason, a sized call volume). A match
-    whose judging words (every word but the noun it rates and determiners,
-    ``_FOLLOWUP_JUDGEMENT_FRAME``) the candidate said is their own word, not
-    a judgement. Pure."""
+    the candidate's suitability, chances or the outcome, makes a promise, or
+    grades how well they did; with ``money`` (the planned question is about
+    pay), also a verdict on the pay expectation, unless its judging words are
+    the candidate's own. A mild remark about what they said is not judged
+    (owner, 2026-11-29). Pure."""
     if not isinstance(clause, str) or not clause.strip():
         return False
+    if any(pattern.search(clause) for pattern in PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS):
+        return True
+    if money is not True:
+        return False
     said = candidate_words if isinstance(candidate_words, (set, frozenset)) else set()
-    for pattern in PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS:
-        for match in pattern.finditer(clause):
-            judging = [w for w in _ack_words(match.group(0)) if w not in _FOLLOWUP_JUDGEMENT_FRAME]
-            if judging and all(w in said for w in judging):
-                continue
-            return True
+    for match in PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT.finditer(clause):
+        judging = [w for w in _ack_words(match.group(0)) if w not in _FOLLOWUP_PAY_FRAME]
+        if judging and all(w in said for w in judging):
+            continue
+        return True
     return False
+
+
+def phone_warm_followup_ack_unsaid_reading(clause: Any, support: Any) -> bool:
+    """True when a sensitive-topic acknowledgement clause of a model follow-up
+    states a reading of timing or flexibility the candidate never gave
+    ("good to know you're flexible on joining" after "Yes, I can start by
+    then"). Pure."""
+    words = _ack_words(clause)
+    if not any(_ACK_SENSITIVE_RE.match(w) for w in words):
+        return False
+    said = support if isinstance(support, (set, frozenset)) else set()
+    return any(_FOLLOWUP_ACK_CLAIM_RE.match(w) and not _ack_supported(w, said) for w in words)
 
 
 def phone_warm_neutral_ack(index: Any) -> str:
@@ -1443,14 +1524,20 @@ class PhoneWarmAckGuard:
 
     After the question starts, text passes through unchanged.
 
-    ``followup`` (M036 S13 tune; True only for a model-worded follow-up
-    generation): a clause that judges the part already covered
-    (``phone_warm_followup_ack_judged``) is flagged too. Its sentence is
-    taken for the question when it names the MISSING part
-    (``followup_part``, the part's asked-check: a question cue, "?" or that
-    part keeps it, judged or not), not by sharing words with the whole
-    planned question; with no part given it falls back to that word overlap.
-    Only the narrower verified-context subjects exempt it.
+    ``followup`` (M036 S13; True only for a model-worded follow-up
+    generation): a mild, kind remark about what the candidate said is spoken
+    (owner, 2026-11-29). A clause that judges their suitability, chances or
+    the outcome, makes a promise, grades how well they did or (on a pay
+    question) rates the expectation (``phone_warm_followup_ack_judged``) is
+    flagged, and no context subject exempts it. Its sentence is taken for the
+    question when it names the MISSING part (``followup_part``, the part's
+    asked-check: a question cue, "?" or that part keeps it, judged or not),
+    not by sharing words with the whole planned question; with no part given
+    it falls back to that word overlap. The base S09 rule does not count
+    words that describe the act of answering (``_FOLLOWUP_ACK_FRAMING``), so
+    a specific, true acknowledgement is not swapped for a stock line, and a
+    reading of timing or flexibility the candidate never gave is enough
+    alone (``phone_warm_followup_ack_unsaid_reading``).
     False (the default, every other reply): byte-identical to before.
     """
 
@@ -1462,11 +1549,23 @@ class PhoneWarmAckGuard:
     ) -> None:
         self._support = set(support or ())
         self._followup = followup is True
+        #: Follow-up only: the planned question is about pay.
+        self._money = self._followup and isinstance(objective, str) \
+            and _MONEY_CONTEXT_RE.search(objective) is not None
         #: The missing part's asked-check (a compiled pattern) or None.
         self._followup_part = followup_part \
             if self._followup and callable(getattr(followup_part, "search", None)) else None
         self._candidate_words = phone_warm_ack_support(candidate_texts) \
             if self._followup and candidate_texts is not None else set()
+        #: Follow-up only: the support the base rule and the unsaid-reading
+        #: check read (plus framing words and the candidate's same-thing
+        #: groups); None on every other reply.
+        self._support_followup = None
+        if self._followup:
+            self._support_followup = self._support | _FOLLOWUP_ACK_FRAMING
+            for group in _FOLLOWUP_ACK_SAME_THING:
+                if any(_ack_supported(w, self._candidate_words) for w in group):
+                    self._support_followup |= group
         #: The held sentence was flagged by a follow-up judgement.
         self._held_judged = False
         self._objective_words = _ack_overlap_words(objective)
@@ -1503,14 +1602,27 @@ class PhoneWarmAckGuard:
         return self._drain(final=True)
 
     def _flagged(self, clause: str) -> bool:
-        return phone_warm_ack_clause_unsupported(clause, self._support) \
+        if self._support_followup is not None:
+            unsupported = phone_warm_ack_clause_unsupported(clause, self._support_followup) \
+                or phone_warm_followup_ack_unsaid_reading(clause, self._support_followup)
+        else:
+            unsupported = phone_warm_ack_clause_unsupported(clause, self._support)
+        return unsupported \
             or phone_warm_ack_number_unsupported(clause, self._numbers) \
             or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked)
 
     def _judged(self, clause: str) -> bool:
-        return self._followup and phone_warm_followup_ack_judged(clause, self._candidate_words)
+        """Follow-up only: a verdict, a promise, graded praise, a pay verdict
+        or a figure. Such a sentence is the question only with "?" or when it
+        names the missing part, and no context subject exempts it."""
+        return self._followup and (
+            phone_warm_followup_ack_judged(clause, self._candidate_words, money=self._money)
+            or _FOLLOWUP_ACK_FIGURE_RE.search(clause) is not None
+        )
 
-    def _protected(self, text: str) -> bool:
+    def _protected(self, text: str, *, partial: bool = False) -> bool:
+        if self._followup_part is not None:
+            return self._followup_protected(text, partial)
         if _ACK_ASK_CUE_RE.search(text):
             return True
         if not self._objective_words:
@@ -1524,6 +1636,44 @@ class PhoneWarmAckGuard:
             return bool(self._followup_part.search(sentence))
         return len(_ack_overlap_words(sentence) & self._objective_words) \
             >= PHONE_WARM_ACK_OBJECTIVE_OVERLAP
+
+    def _followup_protected(self, text: str, partial: bool) -> bool:
+        """Model follow-up with its missing part known: the question is a
+        sentence with "?", a question cue, or one that names the missing
+        part. Sharing words with the whole planned question is not enough
+        ("tech courses are a big part of what we do"): an acknowledgement
+        that mentions the topic is still read to its end."""
+        if "?" in text:
+            return True
+        sentence = self._sentence + "".join(self._held) + text
+        # A reading the candidate never gave ("good to know you're flexible
+        # on that" after only a figure) guesses the missing part: naming
+        # that part does not make it the question.
+        unsaid = phone_warm_followup_ack_unsaid_reading(
+            "".join(self._held) + text, self._support_followup,
+        )
+        if self._held_judged or self._judged(text):
+            # A judged sentence (a verdict, a figure) is the question only
+            # when it names the missing part; a bare cue word does not make
+            # a verdict the question ("a nice fit with what we do here").
+            return not unsaid and bool(self._followup_part.search(sentence))
+        cues = list(_ACK_ASK_CUE_RE.finditer(text))
+        if cues and (not partial or any(self._whole_words_after(text, cue.end()) >= 3 for cue in cues)):
+            # Still streaming: a cue is read once three more words follow it,
+            # so "a big part of what" can still turn out to be "... what we
+            # do". Waiting only holds text; nothing is dropped.
+            return True
+        return not unsaid and bool(self._followup_part.search(sentence))
+
+    @staticmethod
+    def _whole_words_after(text: str, start: int) -> int:
+        """Complete words after ``start`` (a word still streaming at the end
+        of the buffer does not count)."""
+        after = text[start:]
+        words = _ack_words(after)
+        if words and after and not after[-1].isspace() and after[-1] not in ",;:.!?":
+            words = words[:-1]
+        return len(words)
 
     def _out(self, out: list[str], text: str) -> None:
         if not text:
@@ -1566,8 +1716,9 @@ class PhoneWarmAckGuard:
         judged, self._held_judged = self._held_judged, False
         sentence = "".join(clauses)
         spoken = self._sentence
-        context = _ACK_FOLLOWUP_CONTEXT_SUBJECT_RE if judged else _ACK_CONTEXT_SUBJECT_RE
-        if not flagged or context.search(spoken + sentence):
+        # A judged follow-up sentence (a verdict, a promise) is about the role
+        # or the team by nature: no context subject exempts it.
+        if not flagged or (not judged and _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence)):
             self._out(out, sentence)
             return
         if spoken.strip():
@@ -1616,7 +1767,7 @@ class PhoneWarmAckGuard:
                     and match.start() > 0 and self._buf[match.start() - 1].isdigit() and not final:
                 match = None  # "8." may still become "8.5"
             if match is None:
-                if self._protected(self._buf):
+                if self._protected(self._buf, partial=True):
                     self._release(out, self._buf)
                     break
                 if not final:

@@ -833,45 +833,35 @@ PART_LABEL: dict[str, str] = {
 }
 
 #: Missing slot -> one extra acknowledgement rule, only where the measured
-#: model lines (tools/m036_followup_wording_eval.py, 2026-11-29) commented on
-#: the covered part (a volume, a reason, a place, a course). Guidance for the
-#: acknowledgement only: never question text. Each row is the variant that
-#: measured best; a "six words or fewer" variant was measured and dropped
-#: (q3 / q5: more "you've covered the ..." meta talk, no fewer verdicts).
-#: q3.talk_time and q5.durations (tune): the acknowledgement does not name the
-#: covered part at all, only a short plain lead-in; two "name it plainly"
-#: variants still judged it (a sized call volume, a rated reason for moving).
-#: The model still words its own question.
+#: model lines (tools/m036_followup_wording_eval.py) said something of their
+#: own about the covered part that is not a reaction to the candidate's words
+#: (a place, a course comparison). Guidance for the acknowledgement only:
+#: never question text. Owner decision 2026-11-29 (warmth): the earlier
+#: "very short lead-in" notes on q3.talk_time and q5.durations are gone (they
+#: made those slots open with a stock thank-you); q5.durations keeps its
+#: hardship exception. The model still words its own question.
 PART_ACK_NOTE: dict[str, str] = {
-    "q3.talk_time": (
-        "Do not mention their calls, the phone, their day or their workload at all this "
-        "time: instead of naming what they talked about, open with only a very short, "
-        "warm lead-in of two to four plain words, picked fresh each time (such as "
-        "okay, right, sure, alright, got it, or a thank-you), then ask your question. "
-        "Never say anything about how many calls that was (nothing like busy, a lot, "
-        "high volume, through the day, a big part of the day or a good number)."
-    ),
     "q5.durations": (
-        "Do not name, describe or rate their reason for moving this time: instead of "
-        "naming what they talked about, open with only a very short, warm lead-in of two "
-        "to four plain words, picked fresh each time (such as okay, right, sure, "
-        "alright, got it, or a thank-you), then ask your question. One exception: if the "
-        "reason was a real hardship for them (a serious illness or a death in the family, "
-        "losing the job in a layoff or a shutdown, or harassment or mistreatment at work), "
-        "open instead with one brief, kind word of sympathy in your own words, without "
-        "explaining, judging or repeating the reason, then ask your question. An ordinary "
-        "change, such as a transfer, a relocation, a better offer, growth, pay, the commute "
-        "or the shift timing, is not a hardship. Never "
-        "say the reason makes sense, is clear, common, usual, fair, valid, understandable "
-        "or a good reason."
+        "Do not explain or lecture about their reason for moving: name it warmly, in a "
+        "few words of your own. If the reason was a real hardship for them (a serious "
+        "illness or a death in the family, losing the job in a layoff or a shutdown, or "
+        "harassment or mistreatment at work), open instead with one brief, kind word of "
+        "sympathy in your own words, without explaining, judging or repeating the reason, "
+        "then ask your question. An ordinary change, such as a transfer, a relocation, a "
+        "better offer, growth, pay, the commute or the shift timing, is not a hardship."
     ),
-    "q4.prior_day_shift": "Do not comment on the office, the area or the commute (nothing like great, good, handy or convenient).",
-    "q9.area": "Do not comment on the city or the area (nothing like lovely, great, nice or a good spot).",
-    "q9.relocation": "Do not comment on the city or the area (nothing like lovely, great, nice or a good spot).",
-    "q10.tech": (
-        "Do not compare or comment on the courses they named: keep the acknowledgement to "
-        "six words or fewer, only naming them."
+    "q4.prior_day_shift": (
+        "Do not describe the office, the area or the commute beyond what they said themselves."
     ),
+    "q9.area": (
+        "Do not describe the city or the area yourself (nothing like lovely or a good spot): "
+        "pick up what they said instead."
+    ),
+    "q9.relocation": (
+        "Do not describe the city or the area yourself (nothing like lovely or a good spot): "
+        "pick up what they said instead."
+    ),
+    "q10.tech": "Do not compare or rate the courses they named: name them in your own words.",
 }
 
 DELIVERED = "delivered"

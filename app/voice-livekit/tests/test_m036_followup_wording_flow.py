@@ -111,7 +111,10 @@ class TestAuthoring(_Case):
         missing = "about how much talk time they averaged per day"
         covered = ["roughly how many calls they handled per day"]
         self.assertIn(model_instruction(missing, covered, "q3.talk_time") + RIDER, held["instructions"])
-        self.assertIn(slots.PART_ACK_NOTE["q3.talk_time"], held["instructions"])
+        # Owner (warmth): q3.talk_time has no note; the instruction itself asks
+        # for a specific acknowledgement.
+        self.assertNotIn("q3.talk_time", slots.PART_ACK_NOTE)
+        self.assertIn("specific", held["instructions"])
         self.assertNotEqual(RIDER, phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER),
                             "the follow-up rider swaps the restate-their-words opening")
         for text in FIXED_TEXTS:
@@ -226,8 +229,12 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
         for env in (warm.OFF, warm.MASTER_OFF):
             self.assertEqual(await self._run_with(env, True), self.REPLY)
 
-    JUDGED = ("Right, so the calling volume was a big part of your day. "
+    #: Warm follow-ups: a mild remark is spoken; a verdict on the candidate
+    #: is still replaced on a model follow-up.
+    JUDGED = ("Right, you'd be a great fit for the team. "
               "Are you living in Bangalore?")
+    MILD = ("Right, so the calling volume was a big part of your day. "
+            "Are you living in Bangalore?")
 
     async def _run_reply(self, reply, env, model_followup, policy, part=None):
         saved = warm.TestFixCLlmNodeWiring.REPLY
@@ -262,7 +269,13 @@ class TestM1GuardsOnTheModelFollowup(unittest.IsolatedAsyncioTestCase):
             with self.subTest(env=sorted(env.items())[:2]):
                 self.assertEqual(await self._run_reply(self.JUDGED, env, True, "clarification"), self.JUDGED)
 
-    CUELESS = ("Got it, that's a lot. And your talk time on those calls through the day. "
+    async def test_a_mild_remark_is_spoken_on_a_model_follow_up(self):
+        """Owner (warmth): the mild remark the earlier tune replaced is now
+        spoken as the model said it, on a follow-up and everywhere else."""
+        self.assertEqual(await self._run_reply(self.MILD, warm.WARM_ONLY, True, "clarification"), self.MILD)
+        self.assertEqual(await self._run_reply(self.MILD, warm.WARM_ONLY, False, "substantive"), self.MILD)
+
+    CUELESS = ("Got it, you'd do well here. And your talk time on those calls through the day. "
                "Just a rough figure works.")
 
     async def test_a_cueless_question_naming_the_missing_part_survives_the_guarded_node(self):

@@ -3321,29 +3321,46 @@ PHONE_GENERAL_FOLLOWUP_CONTROL = (
 #: numbers). The model words the one follow-up; code never authors,
 #: substitutes or appends question text. The descriptions stay OUT of the
 #: control text (its 6-word instruction-echo veto would reject natural asks).
+#: Owner decision 2026-11-29 ("i prefer warmth on this"): the acknowledgement
+#: is warm and specific to what the candidate just said, varied from call to
+#: call; a light, kind reaction is welcome. The hard limits stay: no figure,
+#: nothing they did not say, no verdict on their suitability, chances or the
+#: outcome, no promise, no verdict on a pay expectation, one question.
 PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
     "The candidate has answered part of the current question. "
     "They have already covered {covered}. "
     "They have not yet said {missing}. "
-    "Continue the conversation naturally, in your own words: start with a short, "
-    "plain acknowledgement that names what they talked about, then ask ONE short "
-    "follow-up question about only that missing part, and wait for their answer. "
-    "The acknowledgement never repeats their number, date or amount, never comments "
-    "on how much or how many it was, and gives no opinion of it (nothing like a lot, "
-    "busy, solid, fair, good, great, big, impressive, high or low). Never say any "
-    "number, figure, amount or date, in digits or in words. Do not ask again about what they already covered, do not ask a second "
-    "question, and do not move on to another topic."
+    "Continue the conversation naturally, in your own words, like someone who was "
+    "really listening: open with a short, warm acknowledgement that picks up the "
+    "specific detail they just gave (the kind of work, the place, the course, the "
+    "reason, the shift or the target they mentioned), worded fresh for this moment, "
+    "then ask ONE short follow-up question about only that missing part, and wait for "
+    "their answer. Do not open with a generic thank-you or a stock filler that would "
+    "fit any answer (such as thanks for sharing, good to know, that's helpful to know, "
+    "or that's a solid one), and vary how you begin. A light, kind reaction to what they "
+    "said is welcome. The acknowledgement never repeats, rounds or guesses their number, "
+    "date or amount (not even a count such as a couple of years), never adds anything "
+    "they did not say, never guesses at the part they have not said yet, never compares "
+    "them with anyone, never praises or grades them or their work history (how strong, "
+    "stable, experienced or capable they are), never judges how suitable they are, their chances or the "
+    "outcome, never reassures them that a gap or a no is fine, never says what their "
+    "answer means for the role, never promises anything, and never calls a pay "
+    "expectation fair, high or low. Never say any "
+    "number, figure, amount or date, in digits or in words. Do not ask again about what "
+    "they already covered, do not ask a second question, and do not move on to another "
+    "topic."
 )
 #: The per-turn style rider's opening rule pulls toward restating the
 #: candidate's figure ("the exact thing they said"); on a model follow-up it
-#: is swapped for a plain acknowledgement (base and S09 forms).
+#: is swapped for a warm, specific reaction that never says their number
+#: (base and S09 forms).
 _PHONE_FOLLOWUP_RIDER_SWAPS = (
     ("Open by reacting to the exact thing they said, never a verdict or Noted, then",
-     "Open with a short, plain acknowledgement of what they talked about, never its number "
-     "and never a verdict, then"),
+     "Open with a warm, specific reaction to what they just said, in fresh words and "
+     "never their number, then"),
     ("Open by reacting to the exact thing the candidate just said, then",
-     "Open with a short, plain acknowledgement of what they talked about, never its number "
-     "and never a verdict, then"),
+     "Open with a warm, specific reaction to what they just said, in fresh words and "
+     "never their number, then"),
 )
 
 

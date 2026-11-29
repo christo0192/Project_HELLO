@@ -85,6 +85,7 @@ import time  # noqa: E402
 
 import phone_question_slots as slots  # noqa: E402
 from tests import test_m036_general_followups as s13  # noqa: E402
+import agent  # noqa: E402  (after the S13 suite, which installs the native stubs)
 
 #: Askable slot -> the plan question shape it belongs to.
 SHAPE = {key: "q" + key.split(".")[0][1:] for key in slots.FOLLOWUP_WORDING}
@@ -260,7 +261,8 @@ class TestPartLabels(unittest.TestCase):
     def test_q5_durations_note_allows_sympathy_after_a_hardship_only(self):
         """Final review M2: a brief kind word in the model's own words after a
         real hardship (no quoted phrase to repeat), never after an ordinary
-        change; the reason is still never rated."""
+        change. Owner (warmth): an ordinary reason is named warmly, and a
+        mild remark about it is no longer forbidden."""
         note = slots.PART_ACK_NOTE["q5.durations"]
         self.assertIn("sympathy", note)
         self.assertIn("in your own words", note)
@@ -270,7 +272,38 @@ class TestPartLabels(unittest.TestCase):
             self.assertIn(ordinary, note)
         self.assertNotRegex(note, "[\"“”]")
         self.assertNotIn("sorry", note.lower())
-        self.assertIn("Never say the reason makes sense", note)
+        self.assertNotIn("makes sense", note)
+        self.assertNotIn("very short", note)
+
+    def test_no_note_asks_for_a_stock_lead_instead_of_naming_the_answer(self):
+        """Owner (warmth): the earlier tune's "very short, warm lead-in of two
+        to four plain words" made q3.talk_time and q5.durations open with a
+        stock thank-you; no note asks for that now, and q3.talk_time has
+        none."""
+        self.assertNotIn("q3.talk_time", slots.PART_ACK_NOTE)
+        for key, note in slots.PART_ACK_NOTE.items():
+            with self.subTest(key=key):
+                for phrase in ("very short", "two to four", "lead-in", "thank-you", "six words",
+                               "instead of naming"):
+                    self.assertNotIn(phrase, note)
+
+    def test_the_instruction_asks_for_a_warm_specific_acknowledgement(self):
+        """Owner (warmth): name what they said, no generic thank-you, vary the
+        opening; the hard limits stay: no figure, nothing they did not say,
+        no verdict on suitability or the outcome, no promise, no pay verdict,
+        one question."""
+        text = agent.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.lower()
+        for phrase in ("specific", "generic thank-you", "fresh", "never repeats", "did not say",
+                       "suitable", "chances", "outcome", "promises", "pay expectation",
+                       "one short follow-up question", "do not ask a second question",
+                       "do not ask again about what they already covered"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("plain acknowledgement", text)
+        self.assertNotRegex(text, r"\d")
+        for _old, new in agent._PHONE_FOLLOWUP_RIDER_SWAPS:
+            self.assertNotIn("plain", new)
+            self.assertIn("specific", new)
+            self.assertIn("never their number", new)
 
     def test_shared_rows_equal_the_s23_design_strings(self):
         self.assertEqual(slots.PART_LABEL["q7.stance"], "how open they are to negotiating that expected CTC")
@@ -388,91 +421,170 @@ class TestDeliveryCheck(unittest.TestCase):
         self.assertNotIn(".*", "".join(c.asked.pattern + "|" for c in slots.FOLLOWUP_CHECKS.values() if c.asked))
 
 
-# ── Tune: the S09 acknowledgement guard on a model follow-up only ──
+# ── Warm follow-ups: the S09 acknowledgement guard on a model follow-up ──
 #
-# Measured q3.talk_time / q5.durations follow-ups judged the part already
-# covered in their acknowledgement ("growth is a clear reason to move", "a
-# big part of your day"). On a model follow-up generation ONLY, the guard
-# also treats those evaluative phrases as an unsupported clause: the
-# acknowledgement sentence is replaced (neutral line or a short closure) and
-# the model's own question is kept word for word. Every other reply is read
-# exactly as before.
+# Owner decision (2026-11-29, "i prefer warmth on this"): the acknowledgement
+# before a model follow-up is warm and specific; a mild, kind remark about
+# what the candidate said is allowed ("that makes sense", "sounds like a busy
+# floor", "growth is a fair reason to move"). On a model follow-up generation
+# ONLY, the guard still replaces an acknowledgement sentence that judges the
+# candidate's suitability, chances or the outcome, makes a promise, praises
+# or grades how well they did, or (on a pay question) calls the expectation
+# fair, high or low. The model's own question is kept word for word, and
+# every other reply is read exactly as before.
 
 import phone_warm_facts as wf  # noqa: E402
 
+Q2 = "In your previous roles, how did your actual results compare to the targets you were expected to reach?"
 Q3 = "In your most recent role, how much talk time did you average and how many calls did you handle per day?"
+Q4 = ("Have you worked day shifts before, and would you be comfortable working them from the "
+      "Koramangala Bangalore office?")
 Q5 = ("Looking back at your company history, how long did you stay in each, and what led you to "
       "move from one to the next?")
+Q7 = ("What is your expected annual CTC for this role, and how open are you to negotiating that "
+      "number if an offer comes through?")
+Q8 = "What is your notice period, and if things move ahead, would you be able to start by November 10th?"
+Q10 = ("In your previous role, which courses or products did you handle, and do you have "
+       "experience selling tech courses?")
 CALLS = "I used to handle around 120 calls daily."
 GROWTH = "I left for better growth and salary."
+NEUTRAL = wf.PHONE_WARM_NEUTRAL_ACK
 
-#: (objective, candidate answer, generated line, expected spoken line).
-#: Real DeepSeek lines from the S13 measurement (finalizer and builder sets).
-JUDGED = [
-    (Q3, CALLS, "Got it, so a high-volume calling role. And roughly how much talk time did you average per day?",
-     "Got it, thank you. And roughly how much talk time did you average per day?"),
-    (Q3, CALLS, "That's a proper calling routine, thanks for that. And on an average day, how much talk time were you logging?",
-     wf.PHONE_WARM_NEUTRAL_ACK + " And on an average day, how much talk time were you logging?"),
-    (Q3, CALLS, "Right, so the calling volume was a big part of your day. And on average, how much talk time were you clocking per day?",
-     "Right, thank you. And on average, how much talk time were you clocking per day?"),
-    (Q3, CALLS, "Right, so you were handling a fair volume of calls each day. And roughly how much talk time did you average on those?",
-     "Right, thank you. And roughly how much talk time did you average on those?"),
-    (Q3, CALLS, "Okay, so you've been on the phones quite a bit in your last role. And roughly how much talk time did you average in a day?",
-     "Okay, thank you. And roughly how much talk time did you average in a day?"),
-    (Q3, CALLS, "Okay, so you were on the phone through the day. Roughly how much talk time did you average per day?",
-     "Okay, thank you. Roughly how much talk time did you average per day?"),
-    (Q3, CALLS, "Right, so your day was built around calls. And roughly how much of that time was actual talk time with customers?",
-     "Right, thank you. And roughly how much of that time was actual talk time with customers?"),
-    (Q3, CALLS, "Got it, that's a good volume of calls. And roughly how much talk time did you average per day?",
-     "Got it, thank you. And roughly how much talk time did you average per day?"),
-    (Q3, CALLS, "Got it, so it was a calling-heavy role. And roughly how much talk time did you average per day?",
-     "Got it, thank you. And roughly how much talk time did you average per day?"),
+#: Mild, kind remarks about what the candidate said: real DeepSeek lines the
+#: earlier tune replaced, now spoken unchanged on a model follow-up.
+MILD = [
+    (Q3, CALLS, "Got it, so a high-volume calling role. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "That's a proper calling routine, thanks for that. And on an average day, how much talk time were you logging?"),
+    (Q3, CALLS, "Right, so the calling volume was a big part of your day. And on average, how much talk time were you clocking per day?"),
+    (Q3, CALLS, "Right, so you were handling a fair volume of calls each day. And roughly how much talk time did you average on those?"),
+    (Q3, CALLS, "Okay, so you've been on the phones quite a bit in your last role. And roughly how much talk time did you average in a day?"),
+    (Q3, CALLS, "Okay, so you were on the phone through the day. Roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Right, so your day was built around calls. And roughly how much of that time was actual talk time with customers?"),
+    (Q3, CALLS, "Got it, that's a good volume of calls. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Sounds like a busy floor. And roughly how much talk time did you average per day?"),
     (Q3, "Daily talk time was close to 4 hours.",
-     "Okay, so you were on the phone for a good chunk of the day. Roughly how many calls did you handle in a day?",
-     "Okay, thank you. Roughly how many calls did you handle in a day?"),
-    (Q3, "Around 3 hours of talk time.",
-     "Right, so the phone took up most of your day. And roughly how many calls would you handle in a day?",
-     "Right, thank you. And roughly how many calls would you handle in a day?"),
-    (Q5, GROWTH, "Thanks for explaining that, growth opportunities are a common reason. And roughly how long did you stay at each of those companies?",
-     "Thanks for explaining that, got it. And roughly how long did you stay at each of those companies?"),
-    (Q5, GROWTH, "Thanks for explaining that, growth is a clear reason to move. And roughly how long did you stay at each company?",
-     "Thanks for explaining that, got it. And roughly how long did you stay at each company?"),
-    (Q5, GROWTH, "Thanks for explaining that, growth opportunities make a difference. And roughly how long did you stay at each of those companies?",
-     "Thanks for explaining that, got it. And roughly how long did you stay at each of those companies?"),
-    (Q5, GROWTH, "Thanks for explaining that, moving for a better role and pay is a common reason. Roughly how long did you stay at each company?",
-     "Thanks for explaining that, got it. Roughly how long did you stay at each company?"),
+     "Okay, so you were on the phone for a good chunk of the day. Roughly how many calls did you handle in a day?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth is a clear reason to move. And roughly how long did you stay at each company?"),
+    (Q5, GROWTH, "Growth is a fair reason to move. And roughly how long did you stay at each company?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth opportunities make a difference. And roughly how long did you stay at each of those companies?"),
     (Q5, "I left due to relocation of my family.",
-     "Thanks for sharing that, family relocation is a big move. And roughly how long were you with each of those companies?",
-     "Thanks for sharing that, got it. And roughly how long were you with each of those companies?"),
-    (Q5, GROWTH, "Makes sense, thank you. And roughly how long did you stay at each of those companies?",
-     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each of those companies?"),
-    (Q5, "I left my last company for career growth.", "Career growth, that's clear. And roughly how long did you stay at each of those companies?",
-     "Career growth, got it. And roughly how long did you stay at each of those companies?"),
-    (Q5, GROWTH, "Growth makes sense as a reason. And roughly how long did you stay at each company?",
-     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each company?"),
+     "Thanks for sharing that, family relocation is a big move. And roughly how long were you with each of those companies?"),
+    (Q5, GROWTH, "Makes sense, thank you. And roughly how long did you stay at each of those companies?"),
+    (Q5, "I left my last company for career growth.",
+     "Career growth, that's clear. And roughly how long did you stay at each of those companies?"),
     (Q5, "I left due to relocation of my family.",
-     "That makes sense, family relocation explains the move. And roughly how long did you stay at each of those companies?",
-     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each of those companies?"),
+     "That makes sense, family relocation explains the move. And roughly how long did you stay at each of those companies?"),
     (Q5, "I left because the company shut down its sales team.",
-     "Ah, the team shutting down is a big reason. And roughly how long did you stay at each company?",
-     "Ah, got it. And roughly how long did you stay at each company?"),
-    (Q5, "I left because the company shut down its sales team.",
-     "That's understandable, the team shutting down. And roughly how long were you at each of those companies?",
-     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long were you at each of those companies?"),
+     "That's understandable, the team shutting down. And roughly how long were you at each of those companies?"),
+    (Q10, "I handled CAT preparation courses.",
+     "Okay, CAT prep courses, that's clear. And have you had any exposure to selling tech courses as well?"),
 ]
 
-#: Clean model follow-ups (measured): never changed in follow-up mode.
+#: (objective, answer, generated line, expected spoken line): a verdict on
+#: the candidate or the outcome, a promise, graded praise, or (pay question)
+#: a verdict on the expectation. Replaced; the question kept.
+HARD = [
+    (Q3, CALLS, "You'd be a great fit for our team. And roughly how much talk time did you average per day?",
+     NEUTRAL + " And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Okay, you'll do really well here. And roughly how much talk time did you average per day?",
+     "Okay, thank you. And roughly how much talk time did you average per day?"),
+    (Q5, GROWTH, "Got it, that sounds like a strong profile. And roughly how long did you stay at each company?",
+     "Got it, thank you. And roughly how long did you stay at each company?"),
+    (Q4, "Yes, I have worked day shifts before.",
+     "Good to know, that should be fine with the team. And would you be comfortable working them from the Koramangala office?",
+     "Good to know, got it. And would you be comfortable working them from the Koramangala office?"),
+    (Q8, "Yes, I can start by then.", "Perfect, that date works for us. And what's your current notice period?",
+     "Perfect, thank you. And what's your current notice period?"),
+    (Q7, "I am open to negotiation.",
+     "Great, we can definitely work with that. And what annual CTC do you have in mind for this role?",
+     "Great, thank you. And what annual CTC do you have in mind for this role?"),
+    (Q2, "My target was 10 admissions per month.",
+     "That's an impressive target to carry. And how did your actual numbers usually compare with it?",
+     NEUTRAL + " And how did your actual numbers usually compare with it?"),
+    (Q10, "I sold MBA programs for working professionals.",
+     "MBA programs, we love that kind of background. And have you sold any tech courses?",
+     "MBA programs, got it. And have you sold any tech courses?"),
+    (Q7, "My expected CTC is 6 lakhs.",
+     "That's a fair expectation for this role. And how open would you be to negotiating on that?",
+     NEUTRAL + " And how open would you be to negotiating on that?"),
+    (Q7, "My expected CTC is 6 lakhs.",
+     "Okay, that sounds quite reasonable. And how open are you to negotiating that if an offer comes through?",
+     "Okay, thank you. And how open are you to negotiating that if an offer comes through?"),
+    (Q7, "Expecting 7 LPA.",
+     "That's on the higher side, but noted. And how open would you be to negotiating it?",
+     NEUTRAL + " And how open would you be to negotiating it?"),
+    # Dev round 1: reassurance that a gap is fine is a verdict on the outcome.
+    (Q10, "No, I haven't.",
+     "That's completely fine, plenty of people come into this fresh. "
+     "So which courses or products were you actually selling in that role?",
+     NEUTRAL + " So which courses or products were you actually selling in that role?"),
+    (Q10, "No, I have not.", "Okay, that's not a problem at all. And which courses did you handle in that role?",
+     "Okay, thank you. And which courses did you handle in that role?"),
+    # Dev round 2: grading their record, and a verdict whose clause also
+    # carries "what" (a cue word, but no "?" and not the missing part).
+    (Q5, "First company 4 years, second company 1 year.",
+     "That's quite a stretch at the first place, so the move after a single year stands out. "
+     "What was it that pulled you away from the second one?",
+     "That's quite a stretch at the first place, got it. What was it that pulled you away from the second one?"),
+    (Q5, "I was there for 2 years and then 3 years at my current one.",
+     "That's a good stretch at both places, and it sounds like you weren't hopping around. "
+     "What made you decide to move on from the earlier one?",
+     "That's a good stretch at both places, got it. What made you decide to move on from the earlier one?"),
+    (Q2, "Target tha 15 admissions per month.",
+     "Edtech counselling, that's a nice fit with what we do here. "
+     "And how did your actual admissions usually land against that target?",
+     "Edtech counselling, got it. And how did your actual admissions usually land against that target?"),
+    # Dev round 3: what the answer means for the company.
+    (Q10, "Yes, I have.",
+     "That's good to hear, tech courses are a big part of what we do. "
+     "So which specific courses or products were you selling in that role?",
+     "That's good to hear, got it. So which specific courses or products were you selling in that role?"),
+    (Q10, "I was selling K-12 tuition programs.",
+     "K-12 tuition programs, that's a different world from what we usually see here. "
+     "Have you had any exposure to selling tech courses or anything in the edtech space?",
+     "K-12 tuition programs, got it. "
+     "Have you had any exposure to selling tech courses or anything in the edtech space?"),
+    (Q10, "Yes",
+     "That's good to hear, edtech counselling is right in the space we work in. "
+     "Which courses or products were you actually selling there?",
+     "That's good to hear, got it. Which courses or products were you actually selling there?"),
+    (Q10, "No, I haven't.",
+     "That's honest of you, and good to know. "
+     "So what kind of courses or products did you actually sell at the edtech company?",
+     NEUTRAL + " So what kind of courses or products did you actually sell at the edtech company?"),
+]
+
+#: Dev round 2: a figure in a follow-up acknowledgement (theirs restated, or
+#: a count) is replaced; the question is kept.
+FIGURES = [
+    (Q3, "We had a target of 100 dials per day and I usually did it.",
+     "A hundred dials a day is a real grind, so you clearly kept a steady rhythm there. "
+     "And what sort of talk time were you averaging on those calls?",
+     NEUTRAL + " And what sort of talk time were you averaging on those calls?"),
+    (Q5, "Around one year each at two companies.",
+     "Right, so a year at each of the two companies. What made you decide to move on from them?",
+     "Right, thank you. What made you decide to move on from them?"),
+    (Q5, "I stayed about 2 years at each company.",
+     "Okay, so a couple of years in each place. And what made you decide to move on from the last one?",
+     "Okay, thank you. And what made you decide to move on from the last one?"),
+    (Q3, CALLS, "Okay, 120 calls a day. And roughly how much talk time did you average?",
+     "Okay, thank you. And roughly how much talk time did you average?"),
+]
+
+#: Clean model follow-ups (measured or specific and true): never changed.
 CLEAN = [
     (Q3, CALLS, "Right, thanks for that. And roughly how much talk time did you average per day?"),
-    (Q3, CALLS, "Okay, so you've covered how many calls you handled. And roughly how much talk time would you average per day?"),
     (Q3, CALLS, "Got it, so mostly inbound calls. And what did your average talk time look like on those?"),
     (Q3, CALLS, "Okay, that gives me a sense of the call load. And roughly how much talk time did you average in a day?"),
-    (Q5, GROWTH, "Okay, thanks for sharing that. Roughly how long did you stay at each of those companies?"),
-    (Q5, GROWTH, "Got it. And roughly how long did you stay at each of those companies?"),
     (Q5, GROWTH, "Thanks for sharing that, growth and learning. And roughly how long did you stay at each of those companies?"),
     (Q5, "I switched for a better package.",
      "Okay, so the moves were for a better package. And roughly how long did you stay at each of those companies?"),
-    (Q5, GROWTH, "That's helpful to know. Roughly how long did you stay at each company?"),
+    (Q7, "My expected CTC is 6 lakhs.",
+     "Thanks for sharing your expected CTC. And how open are you to negotiating that if an offer comes through?"),
+    (Q7, "I am open to negotiation.",
+     "Good to know you're open to a conversation on it. And what annual CTC do you have in mind for this role?"),
+    (Q7, "My expected CTC is 6 lakhs.",
+     "Okay, good to know. And how open would you be to negotiating on that?"),
 ]
 
 
@@ -505,21 +617,54 @@ def _chunkings(line):
 
 
 class TestFollowupAcknowledgementJudgement(unittest.TestCase):
-    def test_a_judged_acknowledgement_is_replaced_and_the_question_kept(self):
-        for objective, answer, line, expected in JUDGED:
+    def test_a_mild_supportive_remark_is_spoken_unchanged(self):
+        """Owner: warmth over strict neutrality. Every line the earlier tune
+        replaced for a mild remark is now spoken as the model said it."""
+        for objective, answer, line in MILD:
             self.assertTrue(line.endswith("?"))
-            for step in (1, 3, 7, 1000):
-                with self.subTest(line=line, step=step):
-                    out, dropped = _guard(objective, answer, line, followup=True, step=step)
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_a_verdict_promise_or_pay_judgement_is_replaced_and_the_question_kept(self):
+        for objective, answer, line, expected in HARD:
+            self.assertTrue(line.endswith("?"))
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    out, dropped = _guard(objective, answer, line, followup=True, chunks=chunks)
                     self.assertEqual(out, expected)
                     self.assertEqual(dropped, 1)
                     asked = re.split(r"(?<=[.!])\s+", line)[-1]
                     self.assertTrue(out.endswith(asked), "the model's question is never changed")
 
+    def test_a_figure_in_the_acknowledgement_is_replaced_and_the_question_kept(self):
+        for objective, answer, line, expected in FIGURES:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    out, dropped = _guard(objective, answer, line, followup=True, chunks=chunks)
+                    self.assertEqual(out, expected)
+                    self.assertTrue(out.endswith(re.split(r"(?<=[.!])\s+", line)[-1]))
+        # "one" is a word, not a figure ("a tough one"); a digit inside a
+        # name is part of the name ("K-12", "B2B").
+        line = "Oh, that's a tough one, I'm sorry. And roughly how long did you stay at each company?"
+        self.assertEqual(_guard(Q5, "My father passed away, so I moved home.", line, followup=True), (line, 0))
+        for line in ("Ah, K-12 tuition programs, that's a lively space. Have you sold any tech courses?",
+                     "B2B software, nice. And have you sold any tech courses?"):
+            with self.subTest(line=line):
+                self.assertEqual(_guard(Q10, "I was selling K-12 tuition programs.", line, followup=True, step=1000),
+                                 (line, 0))
+
+    def test_a_question_mark_always_keeps_the_sentence(self):
+        line = "You'd fit right in. Which courses did you handle in that role?"
+        for name, chunks in _chunkings(line):
+            with self.subTest(chunking=name):
+                self.assertEqual(_guard(Q10, "No, I haven't.", line, followup=True, chunks=chunks),
+                                 (NEUTRAL + " Which courses did you handle in that role?", 1))
+
     def test_the_same_lines_are_untouched_outside_a_follow_up(self):
         """Flag discipline: any other reply (followup=False, the default) is
         read exactly as before this change."""
-        for objective, answer, line, _expected in JUDGED + [c + (None,) for c in CLEAN]:
+        for objective, answer, line in MILD + [h[:3] for h in HARD] + CLEAN:
             with self.subTest(line=line):
                 self.assertEqual(_guard(objective, answer, line, followup=False), (line, 0))
                 guard = wf.PhoneWarmAckGuard(wf.phone_warm_ack_support(answer), objective=objective)
@@ -534,45 +679,63 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
     def test_the_question_and_the_last_sentence_are_never_changed(self):
         for objective, answer, line in (
             (Q3, CALLS, "Thanks. And given how busy that was, how much talk time did you average?"),
-            (Q3, CALLS, "Got it. Was that a high-volume role, and how much talk time did you average?"),
-            (Q5, GROWTH, "Growth is a clear reason to move, and roughly how long did you stay at each company?"),
-            (Q5, GROWTH, "Growth is a clear reason to move."),
-            (Q3, CALLS, "That's a big part of your day"),
+            (Q3, CALLS, "Got it. You'd be a great fit, so how much talk time did you average?"),
+            (Q5, GROWTH, "You'll do well here, and roughly how long did you stay at each company?"),
+            (Q5, GROWTH, "You sound like a strong candidate."),
+            (Q7, "My expected CTC is 6 lakhs.", "That's a fair expectation"),
         ):
             for step in (1, 3, 1000):
                 with self.subTest(line=line, step=step):
                     self.assertEqual(_guard(objective, answer, line, followup=True, step=step), (line, 0))
 
-    def test_the_candidates_own_word_is_not_a_judgement(self):
-        answer = "It was a really busy job, I handled around 120 calls daily."
-        line = "Okay, a busy job then. And roughly how much talk time did you average per day?"
-        self.assertEqual(_guard(Q3, answer, line, followup=True), (line, 0))
-        self.assertTrue(wf.phone_warm_followup_ack_judged("so it was a busy job", set()))
-        self.assertFalse(wf.phone_warm_followup_ack_judged("so it was a busy job", {"busy"}))
+    def test_a_verdict_is_a_verdict_even_in_the_candidates_words(self):
+        """The candidate saying "good fit" does not make the bot's "good fit"
+        their words: a verdict echoed is still a verdict."""
+        answer = "I think I am a good fit, I handled around 120 calls daily."
+        line = "Okay, a good fit for the role then. And roughly how much talk time did you average per day?"
+        self.assertEqual(_guard(Q3, answer, line, followup=True),
+                         ("Okay, thank you. And roughly how much talk time did you average per day?", 1))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("a good fit for the role", {"good", "fit"}))
+        # A pay word the candidate said is theirs ("a higher salary" as the reason).
+        self.assertFalse(wf.phone_warm_followup_ack_judged(
+            "so a higher package", {"higher", "package"}, money=True))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("so a higher package", {"package"}, money=True))
 
     def test_the_pattern_set_is_small_linear_and_has_no_question_words(self):
         self.assertLessEqual(len(wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS), 12)
-        for pattern in wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS:
+        for pattern in (*wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS, wf.PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT):
             with self.subTest(pattern=pattern.pattern):
                 self.assertNotIn(".*", pattern.pattern)
                 self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
                 self.assertIsNone(pattern.search("And roughly how long did you stay at each company?"))
+                self.assertIsNone(pattern.search("And how open are you to negotiating that number?"))
+
+    def test_pay_verdicts_count_only_on_a_pay_question(self):
+        """A pay verdict is read only when the planned question is about pay;
+        a reason for moving that mentions pay is the candidate's story."""
+        for clause in ("that's a fair expectation", "that sounds quite reasonable", "on the higher side",
+                       "that's realistic", "fair enough"):
+            with self.subTest(clause=clause):
+                self.assertTrue(wf.phone_warm_followup_ack_judged(clause, set(), money=True))
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+        line = "Better pay is a fair reason to move. And roughly how long did you stay at each company?"
+        self.assertEqual(_guard(Q5, "I switched for better pay.", line, followup=True), (line, 0))
 
     # Final review (M1): a question sentence without "?" or a cue word, not
     # the last sentence, is still the question when it names the MISSING
     # part, judged or not. Every chunking gives the same spoken line.
     QUESTION_KEPT = [
-        (Q3, CALLS, "Got it. And on such a busy day, your talk time on those calls, roughly. Just a rough figure works.",
-         None),
-        (Q3, CALLS, "Got it. And on a busy day, your average talk time on those calls. A rough number is fine.", None),
-        (Q3, CALLS, "Okay, 120 calls. Through the day, your talk time on calls in hours. Even a guess helps.", None),
-        (Q3, CALLS, "Got it, 120 calls, that's a lot. And your talk time on those calls through the day. "
+        (Q3, CALLS, "Got it. And since you'd fit right in, your talk time on those calls, roughly. "
+                    "Just a rough figure works.", None),
+        (Q3, CALLS, "Got it. And as a strong candidate, your average talk time on those calls. "
+                    "A rough number is fine.", None),
+        (Q3, CALLS, "Got it, you'd do well here. And your talk time on those calls through the day. "
                     "Just a rough figure works.",
-         "Got it, 120 calls, thank you. And your talk time on those calls through the day. Just a rough figure works."),
-        (Q5, GROWTH, "Okay. Growth is a clear reason to move, and your time at each company, roughly. "
+         "Got it, thank you. And your talk time on those calls through the day. Just a rough figure works."),
+        (Q5, GROWTH, "Okay. You'd fit right in, and your time at each company, roughly. "
                      "Even a guess is fine.", None),
-        (Q5, GROWTH, "Growth makes sense. Your time at each company in years, roughly. Even a guess is fine.",
-         wf.PHONE_WARM_NEUTRAL_ACK + " Your time at each company in years, roughly. Even a guess is fine."),
+        (Q5, GROWTH, "You'd be a great fit. Your time at each company in years, roughly. Even a guess is fine.",
+         NEUTRAL + " Your time at each company in years, roughly. Even a guess is fine."),
     ]
 
     def test_a_cueless_question_sentence_naming_the_missing_part_is_kept(self):
@@ -587,8 +750,10 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
 
     def test_a_judged_sentence_that_does_not_name_the_missing_part_is_still_replaced(self):
         """The judged acknowledgement shares words with the planned question
-        (calls, day) but not the missing part: it is not the question."""
-        line = ("Right, so you were handling a fair volume of calls each day. "
+        (calls, day) but not the missing part: it is not the question. (A
+        streamed clause is read as it grows, so the verdict here comes before
+        the shared words, as in the measured lines.)"""
+        line = ("Right, you'd fit right in with all those calls each day. "
                 "And roughly how much talk time did you average on those?")
         for name, chunks in _chunkings(line):
             with self.subTest(chunking=name):
@@ -600,7 +765,7 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
         """No missing part known (never in production): a judged sentence
         sharing two words with the planned question is the question, as
         before this branch."""
-        line = "Got it, so on a busy day, your calls per day. Just a rough figure works."
+        line = "Got it, you'd fit right in with calls per day. Just a rough figure works."
         guard = wf.PhoneWarmAckGuard(
             wf.phone_warm_ack_support(CALLS, Q3), objective=Q3, candidate_texts=[CALLS],
             last_answer=CALLS, asked=Q3, followup=True,
@@ -618,6 +783,14 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
                        "Roughly how long did you stay at each of those companies?"),
         (Q5, FATHER, "I'm sorry to hear that. And roughly how long did you stay at each company?"),
         (Q5, SHUTDOWN, "That sounds like a tough time, I'm sorry. And roughly how long were you at each company?"),
+        # Dev round 3: a sympathy line on a pay hardship ("salary" is a
+        # sensitive word) is kept, not swapped for a cold "Ah, got it."
+        (Q5, "They stopped paying my salary on time for months, so I had to leave.",
+         "Ah, delayed salary for months is genuinely tough to deal with. "
+         "And roughly how long were you at each of those two places?"),
+        (Q5, "They stopped paying my salary on time for months, so I had to leave.",
+         "Oh, that sounds really stressful, not getting your salary on time. "
+         "And roughly how long were you at each of those companies?"),
     ]
 
     def test_sympathy_after_a_hardship_is_kept(self):
@@ -629,29 +802,94 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
             with self.subTest(clause=clause):
                 self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
 
-    # Final review (N1, N2): the candidate's own JUDGING word exempts a
-    # match, not a shared noun; innocent "thanks a lot" / "full day" are not
-    # judgements.
-    def test_only_the_candidates_own_judging_word_exempts_a_match(self):
-        answer = "Calls were a part of my job, I did around 120 calls a day."
-        self.assertIsNotNone(_part(Q3, answer))
-        line = "Right, so calls were a big part of your day. And roughly how much talk time did you average per day?"
-        self.assertEqual(
-            _guard(Q3, answer, line, followup=True),
-            ("Right, thank you. And roughly how much talk time did you average per day?", 1))
-        self.assertTrue(wf.phone_warm_followup_ack_judged("a big part of your day", {"part", "day"}))
-        self.assertFalse(wf.phone_warm_followup_ack_judged("a big part of your day", {"big", "part"}))
-        self.assertTrue(wf.phone_warm_followup_ack_judged("that was a lot", {"was"}))
-        self.assertFalse(wf.phone_warm_followup_ack_judged("that was a lot", {"lot"}))
-        self.assertFalse(wf.phone_warm_followup_ack_judged("so it was a busy job", {"busy"}))
-
     def test_innocent_phrases_are_not_judgements(self):
-        for clause in ("Thanks a lot.", "That helps a lot, thanks.", "Thank you, that helped a lot.",
-                       "So you've done full day shifts before."):
+        for clause in ("Thanks a lot.", "That helps a lot, thanks.", "So you've done full day shifts before.",
+                       "So that was a lot of calls.", "Oh, nice!", "That makes sense.", "Good to know.",
+                       "Fair enough.", "Sounds like a good team to have worked with.",
+                       "We'd like to know a bit more.", "Great to hear you're open to it."):
             with self.subTest(clause=clause):
                 self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
-        for clause in ("So that was a lot of calls.", "Okay, a lot to handle."):
-            with self.subTest(clause=clause):
-                self.assertTrue(wf.phone_warm_followup_ack_judged(clause, set()))
         line = "Thanks a lot. And roughly how much talk time did you average per day?"
         self.assertEqual(_guard(Q3, CALLS, line, followup=True), (line, 0))
+
+
+# ── Warm follow-ups: a specific, true acknowledgement is not swapped for a
+# stock line. The base S09 rule counts content words the candidate never
+# said on a sensitive topic; on a model follow-up only, words that describe
+# the act of answering ("confirming", "covering", "the joining side",
+# "timeline") are not counted, and a word that states a reading of timing or
+# flexibility the candidate never gave ("soon", "flexible") is enough alone.
+
+SPECIFIC_TRUE = [
+    (Q8, "Yes, I can start by then.", "Thanks for confirming the joining timeline. And what's your current notice period?"),
+    (Q8, "Yes, I can start by then.", "Thanks for covering the joining side. Now, what's your current notice period?"),
+    (Q8, "Yes, I can start by then.", "Thanks for confirming you could join. And what's your current notice period?"),
+    (Q8, "Yes, I can start by then.",
+     "Thanks for sharing that you have a joining timeline in mind. What's your current notice period, though?"),
+    (Q4, "Yes, I have worked day shifts before.",
+     "Thanks for confirming the day shift experience. And would you be comfortable working them from the Koramangala office?"),
+]
+
+UNSAID_READING = [
+    (Q8, "Yes, I can start by then.",
+     "Thanks for that, good to know you're flexible on joining. And what's your current notice period?",
+     "Thanks for that, got it. And what's your current notice period?"),
+    (Q8, "Yes, I can start by then.", "Good to know you can start soon. And what's your current notice period?",
+     NEUTRAL + " And what's your current notice period?"),
+    (Q8, "Yes, I can start by then.",
+     "Good to know you could join without much delay. And what's your current notice period?",
+     NEUTRAL + " And what's your current notice period?"),
+]
+
+
+class TestFollowupSpecificAcknowledgement(unittest.TestCase):
+    def test_a_specific_true_acknowledgement_is_spoken_on_a_model_follow_up(self):
+        for objective, answer, line in SPECIFIC_TRUE:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_outside_a_follow_up_the_base_rule_is_unchanged(self):
+        """The same lines on any other reply: replaced exactly as before.
+        Whole buffer: in small chunks "Thanks for confirm" is read as the
+        question cue "confirm" before the word completes (pre-existing)."""
+        for objective, answer, line in SPECIFIC_TRUE:
+            with self.subTest(line=line):
+                out, dropped = _guard(objective, answer, line, followup=False, step=1000)
+                self.assertEqual(dropped, 1)
+                self.assertNotEqual(out, line)
+
+    def test_a_reading_the_candidate_never_gave_is_still_replaced(self):
+        for objective, answer, line, expected in UNSAID_READING:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (expected, 1))
+
+    def test_a_reading_the_candidate_gave_is_theirs(self):
+        line = "Good to know you're flexible on joining. And what's your current notice period?"
+        self.assertEqual(_guard(Q8, "Yes, I'm flexible, I can join by then.", line, followup=True), (line, 0))
+
+    # Dev round 1 (DeepSeek): a word for the same thing the candidate said
+    # ("flexible" for "negotiable", "pay" for "salary", "the location" for
+    # "the office") is theirs; only the candidate's words count, never the
+    # planned question's ("how open are you to negotiating").
+    SAME_THING = [
+        (Q7, "Negotiable.", "Good to know you're flexible on that. And what annual CTC do you have in mind for this role?"),
+        (Q7, "I am open to negotiation.",
+         "Good to hear you're flexible on that. And what annual CTC figure did you have in mind for this role?"),
+        (Q5, GROWTH, "That makes sense, growth and pay are pretty common reasons to move. "
+                     "And roughly how long did you stay at each of those companies?"),
+        (Q4, "The Koramangala office is fine for me.",
+         "Great, so the location works for you. And have you worked day shifts before?"),
+    ]
+
+    def test_a_word_for_the_same_thing_the_candidate_said_is_theirs(self):
+        for objective, answer, line in self.SAME_THING:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_flexibility_the_candidate_never_mentioned_is_replaced_on_a_pay_question(self):
+        line = "Good to know you're flexible on that. And how open are you to negotiating that if an offer comes through?"
+        self.assertEqual(_guard(Q7, "My expected CTC is 6 lakhs.", line, followup=True, step=1000),
+                         (NEUTRAL + " And how open are you to negotiating that if an offer comes through?", 1))
