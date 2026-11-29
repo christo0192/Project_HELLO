@@ -16582,6 +16582,21 @@ def is_company_review_question(text: Any) -> bool:
     return isinstance(text, str) and bool(_COMPANY_REVIEW_QUESTION_RE.search(text))
 
 
+#: M036 S03 (lane G): Saaras v4 spells the closed-mouth backchannel "Mm-hmm." /
+#: "Mhm." where v3 wrote "Hmm hmm" (rig 2026-11-29, constant_backchannels: the
+#: same caller audio). The filler classifiers know only the v3 spelling, so on
+#: v4 a bare "Mm-hmm." became a substantive answer and was credited to the
+#: notice question. With S03 on, the v4 spellings read as the v3 token.
+_V4_BACKCHANNEL_RE = re.compile(r"\b(?:m+[- ]?h+m+|m+h+m+|mhm+)\b", re.IGNORECASE)
+
+
+def phone_v4_backchannel_spelling(clean: str) -> str:
+    """``clean`` with Saaras v4 backchannel spellings as the v3 token (S03 on)."""
+    if not phone_saaras_v4_enabled():
+        return clean
+    return _V4_BACKCHANNEL_RE.sub("hmm", clean)
+
+
 def candidate_turn_route(text: Any) -> str | None:
     """Classify only the local conversational turns that must not advance.
 
@@ -16596,6 +16611,7 @@ def candidate_turn_route(text: Any) -> str | None:
     clean = " ".join(text.strip().split())
     if not clean or is_explicit_end_call_request(clean):
         return None
+    clean = phone_v4_backchannel_spelling(clean)  # M036 S03 (lane G)
     if _HESITATION_ONLY_RE.fullmatch(clean):
         return "hesitation"
     if _ROLE_CLARIFICATION_RE.search(clean):
@@ -17287,6 +17303,7 @@ def phone_turn_substance(text: Any) -> str:
         # An empty final is not an answer; treat as hesitation so the bot waits
         # rather than replying to nothing.
         return PHONE_SUBSTANCE_HESITATION
+    clean = phone_v4_backchannel_spelling(clean)  # M036 S03 (lane G)
     # Explicit thinking statement → encourage, never suppress. Checked before the
     # substantive-short allowlist so a leading "okay" filler cannot mask it.
     if _THINKING_STATEMENT_RE.fullmatch(clean):
@@ -18549,6 +18566,26 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             min_chars = phone_tts_flush_min_chars()
             first_frame_seen = False
             frame_generation = self._reply_generation
+            # M036 S10 (lane G): an over-long silent run inside a v4 reply is
+            # not played (see `phone_tts.SilenceRunTrimmer`). Off: None.
+            trimmer = None
+            if phone_bulbul_v4_enabled():
+                from phone_tts import SilenceRunTrimmer
+                trimmer = SilenceRunTrimmer()
+
+            def _m036_trim(frame: Any) -> bool:
+                """True when ``frame`` is dropped as over-long silence."""
+                if trimmer is None:
+                    return False
+                runs = trimmer.runs_trimmed
+                if trimmer.keep(frame):
+                    return False
+                if trimmer.runs_trimmed != runs:
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="silence_run_trimmed",
+                    )
+                return True
 
             def _generation_current() -> bool:
                 return (
@@ -18595,6 +18632,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if inspect.isawaitable(result):
                     result = await result
                 async for frame in result:
+                    if _m036_trim(frame):
+                        continue
                     if not await _note_first_frame():
                         return
                     yield frame
@@ -18618,6 +18657,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if inspect.isawaitable(result):
                     result = await result
                 async for frame in result:
+                    if _m036_trim(frame):
+                        continue
                     if not await _note_first_frame():
                         return
                     yield frame
