@@ -638,6 +638,153 @@ class TestEvidenceAudit(unittest.TestCase):
         self.assertEqual(result["wrong_owner_turn_ids"], [])
 
 
+class TestCarriedContinuationAudit(unittest.TestCase):
+    """Lane H (115-call replay): S01 stores the second half of a split answer
+    as a carried candidate turn on the NEXT question's boundary (agent.py
+    ``_m036_carried_turns``: bot line, carried turns, then the answer; the
+    carried turn has no start time). The worker labels every carry with the
+    ``phone_interrupted_recovery:continuation_carried`` log. The audit counted
+    each such carry as ``wrong_owner`` (79 of 104 wrong-owner rows in the ON
+    arm, e.g. 0cec7397 q1 -> q2). A labelled carry onto the next boundary is
+    the intended S01 filing; every other copy stays a failure."""
+
+    def setUp(self):
+        self.call = synthetic_call(gate=False)
+        self.trace = [{"kind": "candidate", "provenance": "historical_verbatim", "source_turn_ids": [f.turn_id],
+                       "server_key": f.question_key, "phase": "screening", "text": f.text} for f in self.call.facts]
+        self.trace.append({"kind": "assistant", "text": "Thanks, goodbye."})
+        self.items = [{"speaker": "candidate", "text": f.text} for f in self.call.facts]
+        self.bot1 = {"speaker": "bot", "text": "Describe your recent role.", "turn_started_at_ms": 1}
+        self.bot2 = {"speaker": "bot", "text": "What is your notice period?", "turn_started_at_ms": 3}
+        self.answer5 = {"speaker": "candidate", "text": self.call.facts[0].text, "turn_started_at_ms": 2}
+        self.carried6 = {"speaker": "candidate", "text": self.call.facts[1].text, "turn_started_at_ms": None}
+        self.answer8 = {"speaker": "candidate", "text": self.call.facts[2].text, "turn_started_at_ms": 4}
+
+    def audit(self, boundaries, carry_labels):
+        ledger = {"items": self.items, "boundaries": boundaries, "cursor": len(boundaries), "violations": [],
+                  "gate_turn_count": 1}
+        return audit_mod.audit_call(self.call, trace=self.trace, ledger=ledger, script_accounted=[], lines=[],
+                                    tts_requests=[], segments=[{"outcome": "played"}],
+                                    goodbye_shape=lambda text: "goodbye" in text.lower(),
+                                    carry_labels=carry_labels)
+
+    def carried_shape(self):
+        return [{"question_key": "recent_role", "turns": [self.bot1, self.answer5]},
+                {"question_key": "notice", "turns": [self.bot2, self.carried6, self.answer8]}]
+
+    def test_a_labelled_carry_on_the_next_boundary_is_the_s01_filing_not_wrong_owner(self):
+        result = self.audit(self.carried_shape(), carry_labels=1)
+        self.assertEqual(result["wrong_owner_turn_ids"], [])
+        self.assertEqual(result["carried_continuation_turn_ids"], [6])
+        self.assertTrue(result["evidence_complete"], result)
+
+    def test_the_same_shape_without_the_workers_carry_label_still_fails(self):
+        for labels in (None, 0):
+            with self.subTest(labels=labels):
+                result = self.audit(self.carried_shape(), carry_labels=labels)
+                self.assertEqual(result["wrong_owner_turn_ids"], [6])
+                self.assertEqual(result["carried_continuation_turn_ids"], [])
+
+    def test_more_carried_turns_than_labels_recognises_none(self):
+        extra = {"speaker": "candidate", "text": "Thirty days.", "turn_started_at_ms": None}
+        shape = [{"question_key": "recent_role", "turns": [self.bot1, self.answer5]},
+                 {"question_key": "notice", "turns": [self.bot2, self.carried6, extra, self.answer8]}]
+        result = self.audit(shape, carry_labels=1)
+        self.assertEqual(result["wrong_owner_turn_ids"], [6])
+
+    def test_a_timestamped_turn_in_the_middle_is_an_answer_not_a_carry(self):
+        stamped = dict(self.carried6, turn_started_at_ms=5)
+        shape = [{"question_key": "recent_role", "turns": [self.bot1, self.answer5]},
+                 {"question_key": "notice", "turns": [self.bot2, stamped, self.answer8]}]
+        self.assertEqual(self.audit(shape, carry_labels=1)["wrong_owner_turn_ids"], [6])
+
+    def test_the_words_filed_as_another_questions_answer_still_fail(self):
+        as_answer = dict(self.carried6, turn_started_at_ms=4)
+        shape = [{"question_key": "recent_role", "turns": [self.bot1, self.answer5]},
+                 {"question_key": "notice", "turns": [self.bot2, self.carried6, self.answer8]},
+                 {"question_key": "extra", "turns": [self.bot2, as_answer]}]
+        self.assertEqual(self.audit(shape, carry_labels=1)["wrong_owner_turn_ids"], [6])
+
+    def test_a_carry_with_no_owner_boundary_before_it_still_fails(self):
+        shape = [{"question_key": "notice", "turns": [self.bot2, self.carried6, self.answer8]}]
+        result = self.audit(shape, carry_labels=1)
+        self.assertEqual(result["wrong_owner_turn_ids"], [6])
+
+    def test_a_carry_that_skips_a_boundary_still_fails(self):
+        shape = [{"question_key": "recent_role", "turns": [self.bot1, self.answer5]},
+                 {"question_key": "other", "turns": [self.bot2, {**self.answer8, "text": "Something else."}]},
+                 {"question_key": "notice", "turns": [self.bot2, self.carried6, self.answer8]}]
+        self.assertEqual(self.audit(shape, carry_labels=1)["wrong_owner_turn_ids"], [6])
+
+    def test_a_presence_check_that_also_opens_another_answer_is_not_wrong_owner(self):
+        """897cb21a / 5777c056 / 211de4ca ON: the candidate's bare "Hello"
+        (S06 presence check, never an answer) matched the start of a later
+        answer ("Hello I used to handle..."), so the audit called it
+        wrong_owner. A control utterance carries no answer evidence."""
+        call = sim.SourceCall("c", "a" * 64, (sim.Question("k1", "Q1?"), sim.Question("k2", "Q2?")), (
+            sim.SourceFact("k1", "Hello", 1), sim.SourceFact("k1", "I sold courses for five years.", 2),
+            sim.SourceFact("k2", "Hmm Hello", 3), sim.SourceFact("k2", "Can you please come again?", 4),
+            sim.SourceFact("k2", "Thirty days.", 5)))
+        trace = [{"kind": "candidate", "provenance": "historical_verbatim", "source_turn_ids": [f.turn_id],
+                  "server_key": f.question_key, "phase": "screening", "text": f.text} for f in call.facts]
+        items = [{"speaker": "candidate", "text": f.text} for f in call.facts]
+        boundaries = [{"question_key": "k1", "turns": [{"speaker": "bot", "text": "Q1?"},
+                                                       {"speaker": "candidate", "text": "I sold courses for five years."}]},
+                      {"question_key": "k2", "turns": [{"speaker": "bot", "text": "Q2?"},
+                                                       {"speaker": "candidate", "text": "Hello. Thirty days."}]}]
+        result = _audit(call, boundaries=boundaries, items=items, trace_rows=trace)
+        self.assertEqual(result["wrong_owner_turn_ids"], [])
+        self.assertEqual(result["lost_turn_ids"], [])
+        statuses = {r["source_turn_id"]: r["status"] for r in result["per_fact"]}
+        self.assertEqual(statuses[1], "control_utterance_persisted")
+        self.assertEqual(statuses[3], "control_utterance_persisted")
+        self.assertEqual(statuses[4], "control_utterance_persisted")
+
+    def test_an_answer_on_the_wrong_question_is_still_wrong_owner_when_it_starts_with_hello(self):
+        call = sim.SourceCall("c", "a" * 64, (sim.Question("k1", "Q1?"), sim.Question("k2", "Q2?")), (
+            sim.SourceFact("k1", "Hello, I sold courses for five years.", 1), sim.SourceFact("k2", "Thirty days.", 2)))
+        trace = [{"kind": "candidate", "provenance": "historical_verbatim", "source_turn_ids": [f.turn_id],
+                  "server_key": f.question_key, "phase": "screening", "text": f.text} for f in call.facts]
+        items = [{"speaker": "candidate", "text": f.text} for f in call.facts]
+        boundaries = [{"question_key": "k1", "turns": [{"speaker": "bot", "text": "Q1?"},
+                                                       {"speaker": "candidate", "text": "Thirty days."}]},
+                      {"question_key": "k2", "turns": [{"speaker": "bot", "text": "Q2?"},
+                                                       {"speaker": "candidate",
+                                                        "text": "Hello, I sold courses for five years."}]}]
+        result = _audit(call, boundaries=boundaries, items=items, trace_rows=trace)
+        self.assertEqual(result["wrong_owner_turn_ids"], [1, 2])
+
+    def test_an_answer_on_the_boundary_that_covered_its_question_is_filed_correctly(self):
+        """f576aaa5 ON: the pay follow-up answer also gave the notice period;
+        production covered q8 with q7's boundary (covered_question_keys) and
+        skipped it. The audit only looked at question_key and said wrong_owner."""
+        call = sim.SourceCall("c", "a" * 64, (sim.Question("k1", "Q1?"), sim.Question("k2", "Q2?"),
+                                              sim.Question("k3", "Q3?")), (
+            sim.SourceFact("k1", "Eleven lakh.", 1), sim.SourceFact("k2", "Negotiable, and seven days notice.", 2),
+            sim.SourceFact("k3", "Bangalore.", 3)))
+        trace = [{"kind": "candidate", "provenance": "historical_verbatim", "source_turn_ids": [f.turn_id],
+                  "server_key": "k1" if f.turn_id < 3 else "k3", "phase": "screening", "text": f.text}
+                 for f in call.facts]
+        items = [{"speaker": "candidate", "text": f.text} for f in call.facts]
+        boundaries = [{"question_key": "k1", "covered_question_keys": ["k2"],
+                       "turns": [{"speaker": "bot", "text": "Q1?"},
+                                 {"speaker": "candidate", "text": "Eleven lakh. Negotiable, and seven days notice."}]},
+                      {"question_key": "k3", "turns": [{"speaker": "bot", "text": "Q3?"},
+                                                       {"speaker": "candidate", "text": "Bangalore."}]}]
+        result = _audit(call, boundaries=boundaries, items=items, trace_rows=trace)
+        self.assertEqual(result["wrong_owner_turn_ids"], [])
+        uncovered = [dict(b, covered_question_keys=[]) for b in boundaries]
+        self.assertEqual(_audit(call, boundaries=uncovered, items=items, trace_rows=trace)["wrong_owner_turn_ids"],
+                         [2])
+
+    def test_the_session_passes_the_workers_carry_label_count_to_the_audit(self):
+        import inspect
+        from tools import m036_simulator_session as session_mod
+        source = inspect.getsource(session_mod.assemble_result)
+        self.assertIn("carry_labels=", source)
+        self.assertIn("phone_interrupted_recovery:continuation_carried", source)
+
+
 class TestAuditClassification(unittest.TestCase):
     def setUp(self):
         self.call = sim.SourceCall("c", "a" * 64, (sim.Question("k1", "Q1?"), sim.Question("k2", "Q2?")), (
