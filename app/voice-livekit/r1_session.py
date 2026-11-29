@@ -9890,14 +9890,21 @@ class R1Interview:
             # plan (or gives it back when it is abandoned, ``_retry_abandoned``).
             return
         reply.recorded = True
+        # M037 finding 6: a staged delivery happens when its audio was heard, at this playback
+        # acknowledgement, not when it was planned (the reply's generation, filler and playback
+        # lie between); R pauses in an aside, so the paused R is kept. Legacy keeps the plan clock.
+        delivered_r = self.machine.roleplay_elapsed if self._staged_roleplay else reply.r_sec
         try:
             if self._staged_roleplay and index is not None:
                 # S06: the transcript row of this learner line, for the call map's references.
                 self.engine.note_learner_row(reply.plan.turn, index)
+            if self._staged_roleplay:
+                # The map's S clock counts the paused asides seen so far.
+                self.engine.director.note_session_clock(delivered_r, self.machine.session_clock)
             self.engine.record_spoken(
                 reply.plan,
                 text,
-                r_sec=reply.r_sec,
+                r_sec=delivered_r,
                 interrupted=interrupted,
                 # A line R1 cut itself (a hung reply's filler) is not answered as a barge-in.
                 by_candidate=not slot.cut_by_r1,
@@ -9924,6 +9931,16 @@ class R1Interview:
                 turn_index=reply.candidate_index,
                 duration_sec=int(delivery.delivered_sec),
             )
+            if self._staged_roleplay:
+                # The planning clock stays a diagnostic beside it (the allowlisted log keys
+                # carry one measurement per line): R when the reply was planned.
+                _log.info(
+                    "unknown_event",
+                    error_type="r1_fidelity_move_planned",
+                    error_category=move_id,
+                    turn_index=reply.candidate_index,
+                    duration_sec=int(reply.r_sec),
+                )
 
     def _on_false_interruption(self, event: Any) -> None:
         """The SDK resumed (or could not resume) a line the candidate's voice had paused."""

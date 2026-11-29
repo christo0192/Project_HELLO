@@ -151,6 +151,49 @@ def _staged_words(text):
     return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
 
 
+# M037 finding 4 (e): a question whose subject is the product (or what other learners do) and
+# that never refers to her is not a probe of her situation, even when it names a topic word
+# ("Does the course teach Python skills?"). A personal reference keeps it a probe ("Does the
+# course fit your evenings?"); concise personal questions without "you" ("Time to study each
+# week?") have no product subject and stay probes.
+_STAGED_PRODUCT_NOUN = (r"(?:course|program(?:me)?|classes|class|batch(?:es)?|sessions?"
+                        r"|curriculum|modules?|bootcamp|syllabus|mentors?|platform|certificate)")
+_STAGED_PRODUCT_QUESTION = re.compile(
+    r"\b(?:do|does|did|are|is|was|will|would|can|could|has|have)\s+"
+    r"(?:the|this|that|our|these|those)"
+    r"\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN + r"\b"
+    r"|\b(?:the|this|that|our)\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN
+    + r"\s+(?:teach\w*|cover\w*|offer\w*|includ\w*|provid\w*|ha(?:ve|s)|run\w*|come with"
+    r"|take place|happen\w*|is held|are held)\b"
+    r"|\b(?:learners|students|people|most people|others|other learners|our learners)\s+"
+    r"(?:usually\s+|normally\s+|generally\s+|often\s+)?(?:choose|pick|join|take|like|prefer"
+    r"|find|say|enrol\w*|sign up)\b", re.I)
+# Courtesy and filler that name "you" without asking about her ("Thank you.", "you know").
+_STAGED_COURTESY = re.compile(r"\bthank you\b|\byou know\b", re.I)
+
+
+def _staged_about_product(text):
+    """Review of finding 4 (e): every question in the turn asks about the product, and none of
+    them refers to her. The turn's questions are read, not the whole turn: a pitch statement
+    before a concise question about her ("Our course has weekend classes. Time to study each
+    week?") is still a probe, and a polite "Thank you." before a product question is not a
+    reference to her."""
+    sentences = [s for s in re.split(r'(?<=[.?!])\s+', text.strip()) if s]
+    questions = [s for s in sentences if _staged_question(s)] or [text]
+    return all(_STAGED_PRODUCT_QUESTION.search(q)
+               and not _STAGED_PERSONAL.search(_STAGED_COURTESY.sub(' ', q)) for q in questions)
+
+
+# M037 finding 4 (d): an explicit withdrawal of the plan already offered (narrow on purpose: an
+# honest repair, "we won't do weekends, let's do two evenings", is a new plan, not a withdrawal).
+# Summary only: the learner's behaviour never reads it.
+_STAGED_WITHDRAWAL = re.compile(
+    r"\b(?:forget|scrap|drop|ignore|scratch|cancel|never ?mind)\s+(?:about\s+)?"
+    r"(?:that|the|my|this|our|what i said about the)\s+(?:plan|idea|schedule|suggestion|option"
+    r"|offer|arrangement)\b"
+    r"|\blet['\u2019]?s not (?:schedule|plan|book|arrange|fix|set up|do) (?:anything|that|it|this"
+    r"|any \w+)\b"
+    r"|\bscratch that\b|\b(?:i|we) take (?:that|it) back\b", re.I)
 # D1: a negator directly before an action term ("no recordings", "without a plan").
 _STAGED_NEGATED_TERM = re.compile(
     r"\b(?:no|not|never|without|zero)\s+(?:[a-z'\u2019-]+\s+){0,2}$", re.I)
@@ -460,7 +503,9 @@ class StagedFactTracker:
                          r'|renewal|urgency|why now)\b'),
         }
         question = _staged_question(text)
-        if question and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
+        about_product = _staged_about_product(text)
+        if (question and not about_product
+                and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I)):
             for fact in self.eligible(stage_id):
                 if re.search(patterns[fact], text, re.I):
                     self._asked_now.append(fact)
@@ -488,8 +533,11 @@ class StagedFactTracker:
         if fact:
             fit = self.classify_answer(text, fact)
             self._note_fit(turn, fact, fit)
-            self._append_answer(dict(turn=turn, fact_id=fact, fit=fit, source='rule',
-                                           behavior_applied=fit == 'tailored'))
+            entry = dict(turn=turn, fact_id=fact, fit=fit, source='rule',
+                         behavior_applied=fit == 'tailored')
+            if fit != 'tailored' and _STAGED_WITHDRAWAL.search(text):
+                entry['retracts'] = True  # finding 4 (d): the call map's final position
+            self._append_answer(entry)
 
     def _settle_pending(self, turn, *, invites):
         """S12c: a fact asked on an earlier turn and not told yet (the second of two facts one

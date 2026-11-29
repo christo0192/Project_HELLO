@@ -1267,6 +1267,73 @@ _WEAK = _compile(
 )
 
 
+# Peer review (staged reading only): her usual free time ("I'm free on weekends mostly", "I'm
+# usually available in the evenings"), with no call, no named day and no clock time, is when she
+# could study, never a callback she proposes.
+_STAGED_FREE_HABIT = re.compile(
+    r"\b(?:i'?m|i am)\s+(?:\w+\s+)?(?:free|available)\b[^.?!]{0,25}"
+    r"\b(?:on |in the |at |most |during (?:the )?)?"
+    r"(?:weekends|weekdays|evenings|mornings|afternoons|nights)\b",
+    re.IGNORECASE,
+)
+_STAGED_SPECIFIC_TIME = re.compile(
+    r"\b(?:" + _DAY + r"|this|next|today|later)\b|" + _CLOCK
+    + r"|\b(?:at|around|after|before) (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten"
+    r"|eleven|twelve|noon)\b",
+    re.IGNORECASE,
+)
+
+
+_STAGED_REACH_ME = re.compile(
+    r"\b(?:reach|contact|ring|phone|text|message|email|e-mail|ping|call|find) me\b", re.IGNORECASE)
+
+
+def _staged_study_availability(lowered: str) -> bool:
+    """The only MEDIUM reading of ``lowered`` is her usual free time for study."""
+    if not _STAGED_FREE_HABIT.search(lowered) or _CALL_TALK.search(lowered):
+        return False
+    if '?' in lowered or _STAGED_REACH_ME.search(lowered):
+        # Lane review: "I'm free on weekends, so maybe then?" or "..., you could reach me then"
+        # offers the advisor a time to get back to her: that stays a callback.
+        return False
+    if _STAGED_SPECIFIC_TIME.search(lowered):
+        return False
+    return not any(p.search(lowered) for p in _MEDIUM if p is not _MEDIUM[6])
+
+
+# Integration listening: a topic set or put aside ("Let's set the fee aside for now.").
+_STAGED_TOPIC_ASIDE = re.compile(
+    r"\b(?:set|put|leave|park)\s+(?:the|that|this|my|our)\s+(?:[\w'-]+\s+){0,2}"
+    r"(?:aside|to one side)\b", re.IGNORECASE)
+
+
+# Integration review: what is set aside is a topic, never something held for her ("my seat").
+_STAGED_ASIDE_HELD = re.compile(r"\b(?:seat|spot|place|slot|time|call|date|day)\b")
+# Integration review: a step beside the topic set aside ("and book it", "send me the link", "I'm
+# in", "yes") keeps the sentence a commitment.
+_STAGED_ASIDE_STEP = re.compile(
+    r"\b(?:link|enrol\w*|enroll\w*|sign\w*|register\w*|join\w*|start\w*|begin\w*"
+    r"|go(?:ing)? ahead|proceed\w*|move forward|do it|do this|i'?m in|count me|seat|spot|place"
+    r"|slot|book\w*|lock\w*|schedul\w*|pencil\w*|deposit|deal|yes|yeah|set up|line up)\b")
+_STAGED_ASIDE_JOIN = re.compile(r"^[\s,;:-]*(?:(?:and|then|so)\b\s*)?")
+
+
+def _staged_sets_topic_aside(lowered: str) -> bool:
+    """The only MEDIUM reading of ``lowered`` is a topic set aside: no call, day or time, and
+    nothing beside it that is a step of its own ("Let's set that aside and book it.")."""
+    match = _STAGED_TOPIC_ASIDE.search(lowered)
+    if match is None or _STAGED_ASIDE_HELD.search(match.group()):
+        return False
+    rest = lowered[:match.start()] + _STAGED_ASIDE_JOIN.sub('', lowered[match.end():], count=1)
+    return (not _CALL_TALK.search(lowered)
+            and not _STAGED_SPECIFIC_TIME.search(lowered) and not _STAGED_REACH_ME.search(lowered)
+            and not re.search(r"\b(?:call|chat|meeting|session|tomorrow|tonight|today|monday"
+                              r"|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)\b",
+                              lowered)
+            and not _STAGED_ASIDE_STEP.search(rest)
+            and classify_learner_commitment(rest) < Level.MEDIUM)
+
+
 def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
     """The highest commitment level expressed in learner ``text``.
 
@@ -1285,6 +1352,14 @@ def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
         if any(p.search(s) for p in _STAGED_STRONG for s in sentences):
             return Level.STRONG
         level = classify_learner_commitment(text)
+        if level == Level.MEDIUM and _staged_study_availability(lowered):
+            # Peer review: "I'm free on weekends mostly" tells when she could study; it
+            # proposes no call, day or time to talk, so it is no callback.
+            level = Level.NONE
+        if level == Level.MEDIUM and _staged_sets_topic_aside(lowered):
+            # Integration listening: "Let's set the fee aside for now." parks a topic; it
+            # proposes no call, day or time.
+            level = Level.NONE
         if any(p.search(s) for p in _STAGED_WEAK for s in sentences):
             return max(Level.WEAK, level)
         return level
