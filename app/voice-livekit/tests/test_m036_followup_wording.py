@@ -830,6 +830,17 @@ SPECIFIC_TRUE = [
      "Thanks for confirming the day shift experience. And would you be comfortable working them from the Koramangala office?"),
 ]
 
+#: Specific, true acknowledgements that use the planned question's own words
+#: (recorded DeepSeek lines): kept on a model follow-up and everywhere else.
+SPECIFIC_TOPIC = [
+    (Q4, "Yes, all my jobs were day shifts.",
+     "Good to know your earlier roles were day shifts. "
+     "And would you be comfortable working day shifts from the Koramangala Bangalore office?"),
+    (Q4, "Yes, I have worked day shifts before.",
+     "Okay, so day shifts are something you've done before. "
+     "And would you be comfortable working those from the Koramangala Bangalore office?"),
+]
+
 UNSAID_READING = [
     (Q8, "Yes, I can start by then.",
      "Thanks for that, good to know you're flexible on joining. And what's your current notice period?",
@@ -848,6 +859,13 @@ class TestFollowupSpecificAcknowledgement(unittest.TestCase):
             for name, chunks in _chunkings(line):
                 with self.subTest(line=line, chunking=name):
                     self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_a_specific_acknowledgement_in_the_questions_words_is_kept(self):
+        for objective, answer, line in SPECIFIC_TOPIC:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+                    self.assertEqual(_guard(objective, answer, line, followup=False, chunks=chunks), (line, 0))
 
     def test_outside_a_follow_up_the_base_rule_is_unchanged(self):
         """The same lines on any other reply: replaced exactly as before.

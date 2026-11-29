@@ -1458,6 +1458,13 @@ _FOLLOWUP_ACK_CLAIM_RE = re.compile(
     r"^(?:soon|sooner|shortly|quick|quickly|immediate\w*|asap|early|earlier|"
     r"flexib\w*|negotiab\w*|buyout|waiv\w*)$"
 )
+#: A timing claim word ("soon", "earlier") counts only in a clause about
+#: joining, notice or availability ("your earlier roles" is not one).
+_FOLLOWUP_ACK_TIMING_CLAIM_RE = re.compile(r"^(?:soon|sooner|shortly|quick|quickly|asap|early|earlier)$")
+_FOLLOWUP_ACK_TIMING_TOPIC_RE = re.compile(
+    r"^(?:notice|join|joins|joined|joining|start|starts|started|starting|availab\w*|dates?|"
+    r"serving|serve|immediate\w*)$"
+)
 
 
 def phone_warm_followup_ack_judged(clause: Any, candidate_words: Any, *, money: bool = False) -> bool:
@@ -1491,7 +1498,12 @@ def phone_warm_followup_ack_unsaid_reading(clause: Any, support: Any) -> bool:
     if not any(_ACK_SENSITIVE_RE.match(w) for w in words):
         return False
     said = support if isinstance(support, (set, frozenset)) else set()
-    return any(_FOLLOWUP_ACK_CLAIM_RE.match(w) and not _ack_supported(w, said) for w in words)
+    timing_topic = any(_FOLLOWUP_ACK_TIMING_TOPIC_RE.match(w) for w in words)
+    return any(
+        _FOLLOWUP_ACK_CLAIM_RE.match(w) and not _ack_supported(w, said)
+        and (timing_topic or not _FOLLOWUP_ACK_TIMING_CLAIM_RE.match(w))
+        for w in words
+    )
 
 
 def phone_warm_neutral_ack(index: Any) -> str:
@@ -1663,7 +1675,17 @@ class PhoneWarmAckGuard:
             # so "a big part of what" can still turn out to be "... what we
             # do". Waiting only holds text; nothing is dropped.
             return True
-        return not unsaid and bool(self._followup_part.search(sentence))
+        if unsaid:
+            return False
+        if not partial and self._objective_words and len(
+            _ack_overlap_words(sentence) & self._objective_words
+        ) >= PHONE_WARM_ACK_OBJECTIVE_OVERLAP:
+            # A whole clause that is neither a verdict nor a figure and uses
+            # the planned question's own words ("your earlier roles were day
+            # shifts") is spoken as before; a clause still streaming waits,
+            # so a verdict later in it is still read.
+            return True
+        return bool(self._followup_part.search(sentence))
 
     @staticmethod
     def _whole_words_after(text: str, start: int) -> int:
