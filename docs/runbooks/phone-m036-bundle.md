@@ -57,10 +57,21 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
 | voice | `PHONE_TURN_INSTRUCTION_ORDER` | S19 | - | - |
 | voice | `PHONE_SUSTAINED_SPEECH_YIELD` | S18 (lane B) | S01, S02 (inert otherwise; the false-yield recovery is an S02 `speech_yield` episode) | - |
+| voice | `PHONE_ANSWER_ASSEMBLY` | S22 (structural stage 3: answer seal + carried-word provenance only; the assembly window was not built, so answer ownership is still an open go-live item) | S01 (inert otherwise; it seals S01's boundary payload and names the owner of S01's carried turns) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
 | both | voice `PHONE_DATED_ROLE_FACTS` == API `PHONE_SCORE_STT_AWARE` (effective) | pair | - | `s09_s05_pair` |
+
+S22 notes for operators: the first time a commit reads a question's answer, that
+exact payload is frozen for the rest of the call leg. After an ambiguous commit
+failure the retry re-sends that first payload, so a newer answer to the same
+question in the same leg stays in the transcript only (the server's duplicate
+read-back would keep the first payload anyway). Words said after the final
+question's commit stay transcript-only. Carried words name their owner in the
+row's `source_event_id` (`q:<key>:cv1:<own index>:<owners>`); when the marker
+cannot be built (more than 4 owners, a key over about 100 characters) the row
+keeps `q:<key>` and the log says `assembly_provenance_unfit`.
 
 Child configuration values (owner-pinned; the tool refuses any other value):
 `PHONE_BULBUL_V4_VOICE=simran_en_conversation` (model `bulbul:v4-flash`),
@@ -98,8 +109,8 @@ child that depends on it.
 
 | Turn off | Also turns off |
 |---|---|
-| S01 `PHONE_INTERRUPTED_CREDIT_GUARD` | S04 |
-| S02 `PHONE_WATCHDOG_SPEECH_PAUSE` | S04, S14, S15 |
+| S01 `PHONE_INTERRUPTED_CREDIT_GUARD` | S04, S18, S22 |
+| S02 `PHONE_WATCHDOG_SPEECH_PAUSE` | S04, S14, S15, S18 |
 | S06 `PHONE_REPEAT_PRESENCE_REPAIR` | S07, S13 |
 | voice or API `PHONE_DATED_ROLE_FACTS`, or API `PHONE_SCORE_STT_AWARE` | the whole pair: voice `PHONE_DATED_ROLE_FACTS`, API `PHONE_DATED_ROLE_FACTS` and `PHONE_SCORE_STT_AWARE` |
 | any other single child | nothing else |
@@ -128,8 +139,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `6489-ec13-059d-3028` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `f7a8-a5d1-b9de-a579` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `26ce-393a-e399-623b` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `28e8-851a-19ed-ee96` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -252,8 +263,8 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=6489-ec13-059d-3028`,
-     `option_count=18` (one per voice child in the "Child flags" table above;
+     Every machine must show `bundle_on`, `schema=26ce-393a-e399-623b`,
+     `option_count=19` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
@@ -292,7 +303,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=f7a8-a5d1-b9de-a579` (phone worker) and
+4. Verify `bundle_off` with `schema=28e8-851a-19ed-ee96` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.

@@ -30,6 +30,7 @@ import noise_suppression
 import persistence
 import phone
 import phone_canary
+import phone_answer_assembly  # M036 S22
 import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
 import phone_recovery
@@ -4318,6 +4319,10 @@ def _m036_effective_children() -> dict[str, bool]:
                 credit_guard=credit_guard, recovery=recovery,
             ) is None
         ),
+        "PHONE_ANSWER_ASSEMBLY": bool(
+            phone_answer_assembly.answer_assembly_enabled()
+            and phone_answer_assembly.inert_reason(credit_guard=credit_guard) is None
+        ),
     }
 
 
@@ -7885,6 +7890,15 @@ async def _run_native_phone_screening(
     # source_event_id) the next boundary that commits. Read only when the
     # credit guard is on.
     m036_carried: dict[str, Any] = {"pending": [], "bound": {}}
+    # M036 S22 (PHONE_ANSWER_ASSEMBLY): one sealed commit payload per question
+    # key in this leg, and the plan index each carried turn continues. None
+    # (never constructed) unless master AND child are on and S01 is effective.
+    m036_assembly = (
+        phone_answer_assembly.AnswerSeals()
+        if phone_answer_assembly.answer_assembly_enabled()
+        and phone_answer_assembly.inert_reason(credit_guard=interrupted_credit_guard) is None
+        else None
+    )
     # M036 S02 (bundle fix): reply handles whose playout bound is running.
     m036_playout_guarded: set[int] = set()
     # Bundle fixes' own leg tasks (playout guards, S16 re-spoken question),
@@ -9767,7 +9781,11 @@ async def _run_native_phone_screening(
         if isinstance(expected, int) and folded not in str(
             target.get("candidate") or "",
         ).casefold():
-            _m036_carry_words(text, after_index=expected)
+            if m036_assembly is not None:
+                # M036 S22: the words continue `target`'s answer.
+                _m036_carry_words(text, after_index=expected, owner_index=expected)
+            else:
+                _m036_carry_words(text, after_index=expected)
 
     def _m036_carry_unowned_words(
         text: str, question: Any, origin: dict[str, Any] | None = None,
@@ -9797,9 +9815,15 @@ async def _run_native_phone_screening(
             or _short_reply_has_content(fragment)
         ):
             return  # same filler rule as the merge: a greeting is no evidence
-        _m036_carry_words(fragment, after_index=index - 1)
+        if m036_assembly is not None:
+            # M036 S22: the re-asked key's own evidence (never an earlier row's).
+            _m036_carry_words(fragment, after_index=index - 1, owner_index=index)
+        else:
+            _m036_carry_words(fragment, after_index=index - 1)
 
-    def _m036_carry_words(text: str, *, after_index: int) -> None:
+    def _m036_carry_words(
+        text: str, *, after_index: int, owner_index: int | None = None,
+    ) -> None:
         """S01 (integration fix): words that continue an answer whose boundary
         is already durable, said over a next question the guard refuses to
         credit, are kept as evidence: the next boundary that commits carries
@@ -9825,7 +9849,10 @@ async def _run_native_phone_screening(
                 error_category="continuation_carry_capped",
             )
             return
-        m036_carried["pending"].append({"text": fragment, "after_index": after_index})
+        entry: dict[str, Any] = {"text": fragment, "after_index": after_index}
+        if owner_index is not None:
+            entry["owner_index"] = owner_index  # M036 S22 only
+        m036_carried["pending"].append(entry)
         _log.info(
             "unknown_event", error_type="phone_interrupted_recovery",
             error_category="continuation_carried",
@@ -9853,6 +9880,11 @@ async def _run_native_phone_screening(
             for entry in pending_turns
         ]
         m036_carried["bound"][source] = bound
+        if m036_assembly is not None:
+            # M036 S22: which answers the bound turns continue (provenance).
+            m036_carried.setdefault("owners", {})[source] = [
+                entry.get("owner_index") for entry in pending_turns
+            ]
         pending_turns.clear()
         return bound
 
@@ -11069,10 +11101,38 @@ async def _run_native_phone_screening(
                 params = {}
             if "disposition" in params:
                 commit_kwargs["disposition"] = disposition
+        flush_source = boundary["source_event_id"]
+        flush_covered: list[str] = []
+        flush_index = cursor
+        if m036_assembly is not None:
+            # M036 S22 (review Y6): one wire id and one payload per key per
+            # leg across every commit site. An applied key is never sent
+            # again; a sealed one is re-sent byte for byte.
+            seal = m036_assembly.sealed(question.key)
+            if seal is not None and m036_assembly.committed(question.key):
+                m036_assembly.note_already_committed()
+                _general_followup_log("general_terminal_flush_skipped")
+                return
+            if seal is None:
+                seal = m036_assembly.seal(
+                    question.key, exchange_id=boundary.get("exchange_id"),
+                    revision=boundary.get("revision"), expected_index=cursor,
+                    source_event_id=flush_source, turns=turns, covered=[],
+                    disposition=commit_kwargs.get("disposition"),
+                )
+            else:
+                m036_assembly.note_reused()
+            flush_source = seal.source_event_id
+            turns = seal.turns_payload()
+            flush_covered = list(seal.covered)
+            flush_index = seal.expected_index  # review N4: the rule on_advance uses
+            commit_kwargs.pop("disposition", None)
+            if seal.disposition is not None:
+                commit_kwargs["disposition"] = seal.disposition
         try:
             outcome = await asyncio.wait_for(
                 events.commit_boundary(
-                    session_id, question.key, cursor, boundary["source_event_id"], turns, [],
+                    session_id, question.key, flush_index, flush_source, turns, flush_covered,
                     **commit_kwargs,
                 ),
                 timeout=PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
@@ -11083,6 +11143,8 @@ async def _run_native_phone_screening(
         if not getattr(outcome, "ok", False):
             _general_followup_log("general_terminal_flush_failed")
             return
+        if m036_assembly is not None:
+            m036_assembly.mark_committed(question.key)
         if question.key not in completed:
             completed.append(question.key)
         if isinstance(getattr(outcome, "cursor", None), int):
@@ -13380,11 +13442,40 @@ async def _run_native_phone_screening(
         ):
             prior = str(active_exchange.get("candidate") or "").strip()
             fragment = str(text or "").strip()
-            if fragment and fragment.casefold() not in prior.casefold():
-                active_exchange["candidate"] = (prior + " " + fragment).strip()[:8000]
-                active_exchange["revision"] = int(active_exchange.get("revision") or 1) + 1
-            merged_candidate = str(active_exchange.get("candidate") or "").strip()
-            if interrupted_credit_guard:
+            # M036 S22 (review Y5): the in-flight commit has already read (and
+            # sealed) this answer, so appending here would reach no boundary.
+            # The words are carried, naming this answer as their owner; the
+            # sealed answer itself is never changed.
+            # Only while that read commit is in flight or applied (review S3b):
+            # once every attempt has failed, the key is still current and the
+            # inherited merge and re-ask below are the right answer.
+            m036_split_question = active_exchange.get("question")
+            m036_split_sealed = bool(
+                m036_assembly is not None
+                and active_exchange.get("exchange_id") is not None
+                and active_exchange.get("m036_commit_read_exchange")
+                == active_exchange.get("exchange_id")
+                and isinstance(m036_split_question, phone.PhonePlanQuestion)
+                and m036_assembly.holds(m036_split_question.key)
+            )
+            m036_split_carry = ""
+            if m036_split_sealed:
+                merged_candidate = prior
+                if fragment and fragment.casefold() not in prior.casefold():
+                    merged_candidate = (prior + " " + fragment).strip()[:8000]
+                    # Carried below, once the turn is known not to be
+                    # rerouted to a clarification (review N3).
+                    m036_split_carry = fragment
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category="assembly_sealed_split_carried",
+                )
+            else:
+                if fragment and fragment.casefold() not in prior.casefold():
+                    active_exchange["candidate"] = (prior + " " + fragment).strip()[:8000]
+                    active_exchange["revision"] = int(active_exchange.get("revision") or 1) + 1
+                merged_candidate = str(active_exchange.get("candidate") or "").strip()
+            if interrupted_credit_guard and not m036_split_sealed:
                 _refresh_interrupted_boundary(active_exchange)
             conflict = phone.phone_deterministic_resume_conflict(
                 merged_candidate, _compact_phone_resume_evidence(state.resume_facts),
@@ -13492,6 +13583,9 @@ async def _run_native_phone_screening(
             _uncount_continuation_fragment()
             if conflict_rerouted:
                 return
+            if m036_split_carry:
+                # M036 S22: the sealed answer's continuation, owner named.
+                _m036_carry_continuation(active_exchange, m036_split_carry)
             if (
                 # M036 S07 (fix integration 2, F1): the merged text gets the
                 # decision one final with the same words gets (same order as
@@ -13528,6 +13622,10 @@ async def _run_native_phone_screening(
                 turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
                 and phone.phone_answer_gate_enabled()
                 and not conflict_reply_pending["value"]
+                # M036 S22: a sealed answer is already past the commit's
+                # fences and will advance; re-asking it here would credit the
+                # candidate's next words to the question after it.
+                and not m036_split_sealed
             ):
                 merged_question = active_exchange.get("question")
                 if isinstance(merged_question, phone.PhonePlanQuestion):
@@ -14823,12 +14921,25 @@ async def _run_native_phone_screening(
                 # to the next one instead. Keyed by exchange id so a stale mark
                 # can never apply to a later exchange.
                 boundary["m036_commit_read_exchange"] = boundary.get("exchange_id")
+            m036_seal = (
+                m036_assembly.sealed(question.key) if m036_assembly is not None else None
+            )
+            if m036_seal is not None and m036_assembly.committed(question.key):
+                # M036 S22: this key's sealed commit was applied in this leg.
+                # A later snapshot sends nothing: one cursor advance per answer.
+                m036_assembly.note_already_committed()
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category="assembly_already_committed",
+                )
+                return last_advance["text"] or "Advance already applied."
             # S01: continuation words of an already-durable answer, carried to
             # the next boundary (after its bot line; the RPC requires a bot
             # first turn and a candidate last turn).
-            carried_turns = _m036_carried_turns(boundary, expected_index)
-            if carried_turns:
-                turns[1:1] = [dict(turn) for turn in carried_turns]
+            if m036_seal is None:
+                carried_turns = _m036_carried_turns(boundary, expected_index)
+                if carried_turns:
+                    turns[1:1] = [dict(turn) for turn in carried_turns]
         # Finding B (Codex review §4): the truthful per-key outcome is
         # computed HERE, at commit, from the boundary's own signals, and rides
         # the durable write. A legacy/in-memory client without the parameter
@@ -14845,18 +14956,84 @@ async def _run_native_phone_screening(
                 commit_params = {}
             if "disposition" in commit_params:
                 commit_kwargs["disposition"] = boundary_disposition
-        outcome = await events.commit_boundary(
-            session_id, question.key, expected_index,
-            boundary["source_event_id"], turns,
-            list(boundary.get("covered_following_keys") or []),
-            **commit_kwargs,
-        )
+        if m036_assembly is not None:
+            # M036 S22: the first read of this key's answer freezes the exact
+            # payload; every later attempt in this leg sends those bytes under
+            # that id (never changed content under a reused id). Carried turns
+            # name the answers they continue in the id (explicit provenance).
+            m036_seal = m036_assembly.sealed(question.key)
+            if m036_seal is None:
+                base_id = boundary["source_event_id"]
+                owners = (
+                    (m036_carried.get("owners") or {}).get(base_id)
+                    if len(turns) > 2 else None
+                )
+                m036_seal = m036_assembly.seal(
+                    question.key, exchange_id=boundary.get("exchange_id"),
+                    revision=boundary.get("revision"), expected_index=expected_index,
+                    source_event_id=phone_answer_assembly.provenance_source_event_id(
+                        base_id, expected_index, owners or [],
+                    ),
+                    turns=turns, covered=list(boundary.get("covered_following_keys") or []),
+                    disposition=commit_kwargs.get("disposition"),
+                )
+                if m036_seal.source_event_id != base_id:
+                    m036_seal_category = "assembly_sealed_with_provenance"
+                elif phone_answer_assembly.provenance_unfit(
+                    base_id, owners or [], m036_seal.source_event_id,
+                ):
+                    # Review N2: words were carried but the marker did not fit;
+                    # the API keeps its shape inference for this row.
+                    m036_seal_category = "assembly_provenance_unfit"
+                else:
+                    m036_seal_category = "assembly_sealed"
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category=m036_seal_category,
+                    option_count=len(turns),
+                )
+            else:
+                m036_assembly.note_reused()
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category="assembly_seal_reused",
+                )
+            turns = m036_seal.turns_payload()
+            expected_index = m036_seal.expected_index
+            commit_kwargs.pop("disposition", None)
+            if m036_seal.disposition is not None:
+                commit_kwargs["disposition"] = m036_seal.disposition
+            m036_assembly.begin_attempt(question.key)
+            try:
+                outcome = await events.commit_boundary(
+                    session_id, question.key, expected_index,
+                    m036_seal.source_event_id, turns, list(m036_seal.covered),
+                    **commit_kwargs,
+                )
+            finally:
+                m036_assembly.end_attempt(question.key)
+            m036_covered: list[str] | None = list(m036_seal.covered)
+        else:
+            m036_covered = None
+            outcome = await events.commit_boundary(
+                session_id, question.key, expected_index,
+                boundary["source_event_id"], turns,
+                list(boundary.get("covered_following_keys") or []),
+                **commit_kwargs,
+            )
         if outcome.ok and outcome.cursor == cursor and expected_index < cursor:
             # A later snapshot of the same keyed boundary finished after the
             # first one. The server idempotently returned the already-applied
             # cursor; never turn harmless async reordering into a call halt.
+            if m036_assembly is not None:
+                m036_assembly.mark_committed(question.key)
             return last_advance["text"] or "Advance already applied."
-        covered_count = len(boundary.get("covered_following_keys") or [])
+        if m036_covered is not None:
+            # M036 S22: the keys the sealed request actually covered.
+            boundary_covered = m036_covered
+        else:
+            boundary_covered = list(boundary.get("covered_following_keys") or [])
+        covered_count = len(boundary_covered)
         expected_cursor = expected_index + 1 + covered_count
         if (
             not outcome.ok
@@ -14868,10 +15045,12 @@ async def _run_native_phone_screening(
             return "The screening cannot safely continue. Do not ask another question."
         if question.key not in completed:
             completed.append(question.key)
-        for covered_key in list(boundary.get("covered_following_keys") or []):
+        for covered_key in boundary_covered:
             if covered_key not in completed:
                 completed.append(covered_key)
         cursor = outcome.cursor
+        if m036_assembly is not None:
+            m036_assembly.mark_committed(question.key)
         # M013 S01 T07: the first accepted answer closes the revocation window.
         if window is not None and window.open:
             window.close("answered")
@@ -16547,6 +16726,7 @@ async def _run_native_phone_screening(
     setattr(agent, "_general_followup", general_followup)
     setattr(agent, "_probe_clock", probe_clock)
     setattr(agent, "_commit_tasks", commit_tasks)
+    setattr(agent, "_m036_answer_seals", m036_assembly)  # M036 S22 (None when off)
     setattr(agent, "_ask_drift_reask_counts", ask_drift_reask_counts)
     setattr(agent, "_screening_anchor", screening_anchor)
     setattr(agent, "_qna_carry", qna_carry)

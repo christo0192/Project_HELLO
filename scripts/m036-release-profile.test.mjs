@@ -17,8 +17,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '6489-ec13-059d-3028';
-const VOICE_ALL_OFF = 'f7a8-a5d1-b9de-a579';
+const VOICE_ALL_ON = '26ce-393a-e399-623b';
+const VOICE_ALL_OFF = '28e8-851a-19ed-ee96';
 const API_ALL_ON = 'e796-9c22-f19e-b8df';
 const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
 
@@ -66,7 +66,7 @@ check('master OFF overrides every child ON in both apps', () => {
 check('every supported surgical-OFF state is valid, closed over dependents and the cross-app pair', () => {
   const expected = {
     PHONE_INTERRUPTED_CREDIT_GUARD: ['PHONE_INTERRUPTED_CREDIT_GUARD', 'PHONE_STALE_REPLY_CANCEL',
-      'PHONE_SUSTAINED_SPEECH_YIELD'],
+      'PHONE_SUSTAINED_SPEECH_YIELD', 'PHONE_ANSWER_ASSEMBLY'],
     PHONE_WATCHDOG_SPEECH_PAUSE: ['PHONE_WATCHDOG_SPEECH_PAUSE', 'PHONE_STALE_REPLY_CANCEL',
       'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD'],
     PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS'],
@@ -191,6 +191,7 @@ check('validate accepts only tested states: all-on, all-off or ONE tabled surgic
   for (const name of ['PHONE_SAARAS_V4', 'PHONE_STT_FINAL_METRICS', 'PHONE_BULBUL_V4', 'PHONE_CARRIER_CALLBACK_GUARD',
     'PHONE_INTERRUPTED_CREDIT_GUARD', 'PHONE_STALE_REPLY_CANCEL', 'PHONE_REPEAT_PRESENCE_REPAIR',
     'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS', 'PHONE_SUSTAINED_SPEECH_YIELD',
+    'PHONE_ANSWER_ASSEMBLY',
   ]) multi = multi.replace(`${name}=on`, `${name}=off`);
   const untested = 'untested_state: not all-on, all-off or one tabled surgical-OFF state';
   assert.ok(validatePair(multi, allOnApi, { contract }).errors.includes(untested));

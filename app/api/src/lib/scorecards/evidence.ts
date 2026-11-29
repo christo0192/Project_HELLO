@@ -108,22 +108,60 @@ export interface CarriedCreditProgressRow {
  *
  * Only `asked_unanswered` owners are returned: a declined, undelivered or
  * bounded row keeps its label. Pure; rows in any order; malformed rows ignored.
+ *
+ * M036 S22 (voice PHONE_ANSWER_ASSEMBLY): a worker with S22 on writes WHICH
+ * answers the carried turns continue into the row's source event id,
+ * `q:<key>:cv1:<own index>:<owner indexes, dot-separated>` (no migration: the
+ * only free-form column the worker writes). A marked row credits exactly the
+ * owners it names (lower plan index, primary, `asked_unanswered`), never the
+ * shape inference; its own index among the owners credits nothing. A marker
+ * that fails its self-check (key or own index differ, bad shape) credits
+ * nothing. Unmarked rows (S22-off workers) keep the shape inference above.
+ * `PHONE_SCORER_POLICY_VERSION` (phone-bundle.ts) is deliberately not bumped:
+ * only S22-on workers write marked rows, so every existing row scores exactly
+ * as before; a bump would relabel every phone score, S22 or not.
  */
+const CARRIED_PROVENANCE_MARK = ':cv1:';
+const CARRIED_PROVENANCE = /^q:(.+):cv1:(\d{1,4}):(\d{1,4}(?:\.\d{1,4}){0,3})$/;
+
+/**
+ * The owner plan indexes a marked row names; [] when its marker fails the
+ * self-check: its own index must be the row's `question_index` (the scorer's
+ * read selects no `question_key`; when a row does carry one, it must match too).
+ */
+function carriedProvenanceOwners(row: CarriedCreditProgressRow): number[] {
+  const match = typeof row.source_event_id === 'string' ? CARRIED_PROVENANCE.exec(row.source_event_id) : null;
+  if (!match || Number(match[2]) !== row.question_index ||
+    (typeof row.question_key === 'string' && match[1] !== row.question_key)) return [];
+  return match[3].split('.').map(Number);
+}
+
 export function carriedAnswerOwners<T extends CarriedCreditProgressRow>(rows: readonly T[]): T[] {
   const primary = rows
     .filter((row): row is T => !!row && typeof row === 'object' && Number.isSafeInteger(row.question_index) &&
       !(typeof row.source_event_id === 'string' && row.source_event_id.includes(':coverage:')))
     .sort((a, b) => (a.question_index as number) - (b.question_index as number));
-  const owners: T[] = [];
+  const marked = (row: T) => typeof row.source_event_id === 'string' &&
+    row.source_event_id.includes(CARRIED_PROVENANCE_MARK);
+  const credited = new Set<T>();
   for (let i = 1; i < primary.length; i += 1) {
     const next = primary[i];
     const owner = primary[i - 1];
+    if (marked(next)) continue;
     if (typeof next.turn_count === 'number' && Number.isSafeInteger(next.turn_count) &&
       next.turn_count > BOUNDARY_BASE_TURNS && owner.disposition === 'asked_unanswered') {
-      owners.push(owner);
+      credited.add(owner);
     }
   }
-  return owners;
+  for (const row of primary) {
+    if (!marked(row)) continue;
+    for (const index of carriedProvenanceOwners(row)) {
+      if (index >= (row.question_index as number)) continue;
+      const owner = primary.find((candidate) => candidate.question_index === index);
+      if (owner && owner.disposition === 'asked_unanswered') credited.add(owner);
+    }
+  }
+  return primary.filter((row) => credited.has(row));
 }
 
 /** The disconnect token (0071/0113 finalize) that means "our side died". */

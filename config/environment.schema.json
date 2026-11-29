@@ -261,6 +261,7 @@
         "PHONE_DELIVERED_QNA_CLOSE": { "requiredInProduction": false, "secret": false },
         "PHONE_TURN_INSTRUCTION_ORDER": { "requiredInProduction": false, "secret": false },
         "PHONE_SUSTAINED_SPEECH_YIELD": { "requiredInProduction": false, "secret": false },
+        "PHONE_ANSWER_ASSEMBLY": { "requiredInProduction": false, "secret": false },
         "PHONE_SPEECH_YIELD_SEC": { "requiredInProduction": false, "secret": false },
         "PHONE_SPEECH_YIELD_MAX_FALSE": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
