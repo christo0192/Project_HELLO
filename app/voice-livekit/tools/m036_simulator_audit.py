@@ -20,6 +20,8 @@ import difflib
 import re
 from typing import Any, Callable
 
+import phone_answer_assembly  # M036 S22: carried-turn provenance (pure)
+
 HISTORICAL = ("historical_verbatim", "historical_verbatim_out_of_phase", "historical_forced_chronological",
               "historical_model_matched")
 #: Delivered candidate lines whose words are the candidate's own evidence.
@@ -309,10 +311,26 @@ def audit_call(call: Any, *, trace: list[dict], ledger: dict, script_accounted: 
 
     def carried_continuation(text: str, expected: set) -> bool:
         """Every boundary copy of ``text`` is a labelled carried turn, on the
-        boundary committed right after the expected question's own one."""
-        if not carries_labelled or len(expected) != 1:
+        boundary committed right after the expected question's own one.
+
+        M036 S22: a boundary whose source event id carries the provenance
+        marker names the answers its carried turns continue. Such a copy is
+        judged by that owner (the expected question's plan index), never by
+        position or label."""
+        if len(expected) != 1:
             return False
         (key,) = expected
+        marked = []
+        for b in boundaries:
+            turns = b.get("turns", [])
+            for j, t in enumerate(turns):
+                if t.get("speaker") == "candidate" and _contains(t.get("text", ""), text):
+                    marked.append((carried_turn(turns, j), phone_answer_assembly.parse_provenance(
+                        b.get("source_event_id"), b.get("question_key"), b.get("expected_index"))))
+        if marked and all(owners is not None for _, owners in marked):
+            return key in rank and all(carried and rank[key] in owners for carried, owners in marked)
+        if not carries_labelled:
+            return False
         own = [i for i, b in enumerate(boundaries) if b.get("question_key") == key]
         hits = []
         for i, b in enumerate(boundaries):

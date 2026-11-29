@@ -43,6 +43,7 @@ import agent as agent_mod
 import closing
 import observability
 import phone
+import phone_answer_assembly
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_speech_yield
@@ -57,8 +58,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "6489-ec13-059d-3028"
-FINGERPRINT_ALL_OFF = "f7a8-a5d1-b9de-a579"
+FINGERPRINT_ALL_ON = "26ce-393a-e399-623b"
+FINGERPRINT_ALL_OFF = "28e8-851a-19ed-ee96"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -82,6 +83,7 @@ READERS = {
     "PHONE_DELIVERED_QNA_CLOSE": closing.delivered_qna_close_enabled,
     "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled,
     "PHONE_SUSTAINED_SPEECH_YIELD": phone_speech_yield.sustained_speech_yield_enabled,
+    "PHONE_ANSWER_ASSEMBLY": phone_answer_assembly.answer_assembly_enabled,
 }
 
 
@@ -253,7 +255,8 @@ class TestDependencyRules(unittest.TestCase):
 
     def test_every_supported_surgical_off_state(self):
         expected_closures = {
-            "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL", "PHONE_SUSTAINED_SPEECH_YIELD"},
+            "PHONE_INTERRUPTED_CREDIT_GUARD": {"PHONE_STALE_REPLY_CANCEL", "PHONE_SUSTAINED_SPEECH_YIELD",
+                                               "PHONE_ANSWER_ASSEMBLY"},
             "PHONE_WATCHDOG_SPEECH_PAUSE": {"PHONE_STALE_REPLY_CANCEL", "PHONE_STREAMED_TAIL_RECOVERY",
                                             "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
@@ -271,7 +274,7 @@ class TestDependencyRules(unittest.TestCase):
 
     def test_every_broken_rule_is_reported_by_id(self):
         broken = {
-            "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01", "s18_requires_s01"),
+            "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01", "s18_requires_s01", "s22_requires_s01"),
             "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
                                             "s18_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
