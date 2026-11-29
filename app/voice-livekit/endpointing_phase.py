@@ -273,14 +273,24 @@ class PhoneEndpointingPhase:
 # pause_then_resume re-asked the notice question 12 times on lagged "30 days."
 # turns and never reached the goodbye.
 #
-# The floor: once a final has gone uncommitted for HELD_CHECK_SEC (the SDK
-# banked it), the minimum endpointing delay is raised to FLOOR_SEC (never above
-# the max), so the next end-of-turn waits for that speech's own final. That
+# The floor: once a final said while the bot had a live speech (the only state
+# in which the SDK banks one) has gone uncommitted for HELD_CHECK_SEC, the
+# minimum endpointing delay is raised to FLOOR_SEC (never above the max), so the
+# next end-of-turn waits for that speech's own final. A final with no live bot
+# speech is never a bank (the candidate is still talking, or a cough gave no
+# final): it never raises the floor (review lane G, finding 8). That
 # final re-runs the SDK's end-of-turn on bank + final (it cancels the pending
 # task); the floor is dropped at that final (candidate not speaking) or at the
 # next commit, whichever is first. It never drops, edits, holds or commits words
 # itself and it never delays a turn with no bank. The bank is not cleared: see
 # `phone.py` "THE REFUSED-BARGE-IN BANK" for why dropping it is wrong.
+#
+# The commit that carries a held bank keeps the BANK's speech-start anchor, so
+# it reads as speech said before the latest line even when the newest words
+# came after it (rig drop_reconnect: "30 days. 30 days." re-asked twice). The
+# floor therefore also notes the newest local speech onset, and ``on_turn``
+# returns it for a turn that carried a held bank: the coordinator decides the
+# overlap from it (agent.py ``overlap_bank_floor_newest_speech``).
 
 HELD_CHECK_SEC = 0.6
 HELD_FLOOR_SEC = 1.5
@@ -294,8 +304,9 @@ class HeldBankFloor:
     session would use without the floor (the per-question class wraps
     ``apply_base`` so its value is kept and re-applied when the floor drops).
     ``max_delay`` bounds the floor. ``active`` is the screening-phase predicate.
-    ``speaking`` is the local VAD latch. ``call_later(delay, fn)`` schedules the
-    held check (the loop's own ``call_later``). Never raises.
+    ``speaking`` is the local VAD latch. ``bot_speaking`` is True while the bot
+    has a live speech (the SDK's bank condition). ``call_later(delay, fn)``
+    schedules the held check (the loop's own ``call_later``). Never raises.
     """
 
     def __init__(
@@ -307,6 +318,7 @@ class HeldBankFloor:
         active: Callable[[], bool],
         speaking: Callable[[], bool],
         call_later: Callable[[float, Callable[[], Any]], Any],
+        bot_speaking: Callable[[], bool],
         log: Optional[Callable[..., Any]] = None,
         floor_sec: float = HELD_FLOOR_SEC,
         check_sec: float = HELD_CHECK_SEC,
@@ -316,6 +328,7 @@ class HeldBankFloor:
         self._max_delay = max_delay
         self._active = active
         self._speaking = speaking
+        self._bot_speaking = bot_speaking
         self._call_later = call_later
         self._log = log
         self._floor_sec = float(floor_sec)
@@ -325,6 +338,12 @@ class HeldBankFloor:
         self._final_seq = 0
         self._turn_seq = 0
         self._timer: Any = None
+        # A final said over a live bot speech since the last commit (a bank
+        # candidate), the floor raised since the last commit, and the newest
+        # local speech onset (wall ms).
+        self._bank_since_turn = False
+        self._held_since_turn = False
+        self._newest_onset_ms: Optional[int] = None
         self.counts: dict[str, int] = {}
 
     # -- helpers ----------------------------------------------------------
@@ -375,10 +394,23 @@ class HeldBankFloor:
         self._apply(self._base)
 
     # -- events -----------------------------------------------------------
+    def note_speech_start(self, onset_ms: Any) -> None:
+        """The local VAD reported the candidate started speaking (wall ms)."""
+        try:
+            if isinstance(onset_ms, bool):
+                return
+            value = int(onset_ms)
+            if value > 0:
+                self._newest_onset_ms = value
+        except Exception:  # noqa: BLE001
+            pass
+
     def on_final(self) -> None:
         """A non-empty STT final arrived (before the SDK appends it)."""
         try:
             self._final_seq += 1
+            if self._flag(self._bot_speaking):
+                self._bank_since_turn = True  # the SDK may bank this one
             if self._raised is not None and not self._flag(self._speaking):
                 # The banked speech's own final: the SDK re-runs end-of-turn
                 # on bank + final right after this hook, at the normal minimum.
@@ -394,10 +426,20 @@ class HeldBankFloor:
         except Exception:  # noqa: BLE001
             pass
 
-    def on_turn(self) -> None:
-        """The SDK committed a candidate turn (the bank, if any, went with it)."""
+    def on_turn(self) -> Optional[int]:
+        """The SDK committed a candidate turn (the bank, if any, went with it).
+
+        Returns the newest local speech onset (wall ms) when this turn carried
+        a bank the floor held, else None. That commit keeps the bank's older
+        speech-start anchor; the onset says when the newest words began.
+        """
+        held_onset: Optional[int] = None
         try:
             self._turn_seq += 1
+            if self._held_since_turn:
+                held_onset = self._newest_onset_ms
+            self._held_since_turn = False
+            self._bank_since_turn = False
             if self._timer is not None:
                 try:
                     self._timer.cancel()
@@ -408,6 +450,7 @@ class HeldBankFloor:
                 self._drop("dropped_on_turn")
         except Exception:  # noqa: BLE001
             pass
+        return held_onset
 
     def close(self) -> None:
         """Leg end: no timer survives and a raised floor is dropped."""
@@ -426,6 +469,8 @@ class HeldBankFloor:
             self._timer = None
             if turns != self._turn_seq or self._raised is not None:
                 return  # committed meanwhile (nothing banked) or already up
+            if not self._bank_since_turn:
+                return  # no final over a live bot speech: nothing is banked
             if not self._flag(self._active):
                 return
             try:
@@ -437,6 +482,7 @@ class HeldBankFloor:
                 return
             self._apply(value)
             self._raised = value
+            self._held_since_turn = True
             self._emit("raised", duration_sec=round(value, 3))
         except Exception:  # noqa: BLE001
             self._emit("apply_failed")
