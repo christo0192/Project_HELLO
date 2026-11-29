@@ -11610,6 +11610,23 @@ async def _run_native_phone_screening(
         # S01: capture BEFORE awaits/clears. A late delivery callback cannot
         # promote the cut line into heard proof for this candidate exchange.
         prior_delivery_complete = assistant_delivery_complete.is_set()
+        if (
+            # M036 S01 (fix integration 2, split-final skip): the reply that
+            # follows the active exchange has already started playing (so this
+            # final is no pre-audio fragment of that exchange) and was not cut,
+            # but the exchange's commit is still in flight. Let it land before
+            # the plan is read below, as it does with ordinary timing. Reading
+            # the OLD cursor here paired the answered key with the NEXT index
+            # once the commit landed mid-turn: k2 was committed twice and the
+            # CTC question never asked. Bounded by `_await_exchange_commit`.
+            interrupted_credit_guard and prior_speech_first_audio
+            and not prior_interrupted and m036_superseded is None
+            and s06_late_claim is None
+            and isinstance(active_exchange, dict)
+            and active_exchange.get("expected_index") == cursor
+            and any(not task.done() for task in commit_tasks)
+        ):
+            await _await_exchange_commit(active_exchange)
         guard_cut_kind: str | None = None
         if interrupted_credit_guard and (
             prior_interrupted or (

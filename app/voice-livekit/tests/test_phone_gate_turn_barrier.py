@@ -830,7 +830,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
         # Bundle review B (nit): the S01 guard's own reads are pinned too, so a
         # NEW suppression written as `interrupted_credit_guard and ... and not
         # prior_interrupted` cannot hide among the "gated" reads.
-        self.assertEqual(gated, 2, "exactly the two M036 S01 credit-guard reads")
+        # Fix integration 2: the third S01 read lets an in-flight commit land
+        # before the plan is read (split-final skip); it waits, never
+        # suppresses a turn, and only for a line that was NOT cut.
+        self.assertEqual(gated, 3, "exactly the three M036 S01 credit-guard reads")
         # And the sibling coalesce guard still reads the raw signals.
         self.assertIn('not prior_turn_interrupted["value"]', src)
 

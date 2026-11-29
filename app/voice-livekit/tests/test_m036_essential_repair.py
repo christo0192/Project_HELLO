@@ -1112,5 +1112,91 @@ class TestCorrectionHoldFinalReview(_S07Coordinator):
         self.assertIn("thirty days", " ".join(text for _, text in k2[0][3]))
 
 
+class TestSplitFinalCommitLandsFirst(_S07Coordinator):
+    """Fix integration 2 (S01): a split final never skips a mandatory question.
+
+    Lane D's repro: "Sorry, correction:" is taken as the notice answer and its
+    advance reply is authored; "five years, not six." arrives before that
+    reply's first audio and is coalesced; the reply then plays and the
+    candidate answers the notice question again in the same event-loop tick,
+    while the notice commit is still in flight. The turn read the plan at the
+    OLD cursor (notice), the commit then landed, and the new exchange paired
+    the notice key with the CTC index: k2 was committed twice and the CTC
+    question was never asked (keys k1, k2, k2). With S01 on, the in-flight
+    commit of the exchange whose reply already played lands BEFORE the turn
+    reads the plan, exactly as it does with ordinary timing.
+    """
+
+    QUESTIONS = (("k1", OFFICE_Q), ("k2", NOTICE_Q), ("k3", CURRENT_Q))
+    FIRST = PREVIOUS_ROLE_ANSWER
+    NOTICE_ANSWER = "My notice period is thirty days."
+    CTC_ANSWER = "My current fixed CTC is ten lakhs per annum."
+    S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
+    ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on"}
+    MASTER_OFF_ALL = {**ALL_ON, "PHONE_M036_BUNDLE": "off"}
+    #: The coalesced split (lane D's repro): the reply after it re-asks notice.
+    SPLIT = ("Sorry, correction:", "five years, not six.")
+    #: A split whose second final is taken as the notice answer: the reply
+    #: after it asks CTC and the candidate gives notice again. (The broad
+    #: answer gate then credits that notice sentence to CTC with ordinary
+    #: timing too; S07 abstains on number words by design. Not a split-timing
+    #: defect, so only the structural invariant is pinned for it here.)
+    SPLIT_ANSWERED = ("Sorry, give me a moment, I", "was thinking about my role.")
+    SPLITS = (SPLIT, SPLIT_ANSWERED)
+
+    def _scenario(self, first, fragment, *, answer_ctc=True):
+        turns = [self.FIRST, first, self.NOTICE_ANSWER] + ([self.CTC_ANSWER] if answer_ctc else [])
+        return lambda clock: self.run_turns(clock, turns, fragment=(1, fragment))  # noqa: E731
+
+    def test_every_boundary_pairs_its_own_key_and_index(self):
+        for first, fragment in self.SPLITS:
+            scenario = self._scenario(first, fragment, answer_ctc=False)
+            for label, profile in (("S01+S06+S07", self.S01_ON), ("all children", self.ALL_ON)):
+                with self.subTest(split=first, profile=label):
+                    on = self.run_virtual(scenario, profile)
+                    plan = [key for key, _ in self.QUESTIONS]
+                    pairs = [(row[0], row[1]) for row in on["boundaries"]]
+                    self.assertEqual(pairs, [(plan[i], i) for i in range(len(pairs))])
+                    self.assertEqual(len(set(on["keys"])), len(on["keys"]), on["keys"])
+                    self.assertIn(CURRENT_Q, [t["objective"] for t in on["trace"]])
+
+    def test_no_key_is_committed_twice_and_ctc_is_asked_and_committed(self):
+        for first, fragment in (self.SPLIT,):
+            scenario = self._scenario(first, fragment)
+            for label, profile in (("S01+S06+S07", self.S01_ON), ("all children", self.ALL_ON)):
+                with self.subTest(split=first, profile=label):
+                    on = self.run_virtual(scenario, profile)
+                    self.assertEqual(on["keys"], ["k1", "k2", "k3"], on["outcomes"])
+                    self.assertEqual(
+                        [(row[0], row[1]) for row in on["boundaries"]],
+                        [("k1", 0), ("k2", 1), ("k3", 2)],
+                        "every boundary pairs a key with its own plan index",
+                    )
+                    asked = [t["objective"] for t in on["trace"][:3]]
+                    self.assertIn(CURRENT_Q, asked, "the CTC question is asked before its answer")
+                    ctc = on["boundaries"][2][3]
+                    self.assertEqual(ctc[-1], ("candidate", self.CTC_ANSWER))
+
+    def test_the_owed_ctc_question_is_never_skipped_for_the_closing(self):
+        """The original three-turn repro: the call must not close with CTC owed."""
+        for first, fragment in (self.SPLIT,):
+            scenario = self._scenario(first, fragment, answer_ctc=False)
+            for label, profile in (("S01+S06+S07", self.S01_ON), ("all children", self.ALL_ON)):
+                with self.subTest(split=first, profile=label):
+                    on = self.run_virtual(scenario, profile)
+                    self.assertEqual(on["keys"], ["k1", "k2"])
+                    self.assertEqual(on["trace"][-1]["objective"], CURRENT_Q)
+                    self.assertNotEqual(on["phase"], "closing")
+
+    def test_master_off_with_every_child_on_keeps_the_baseline(self):
+        for first, fragment in self.SPLITS:
+            scenario = self._scenario(first, fragment)
+            with self.subTest(split=first):
+                self.assertEqual(
+                    self._comparable(self.run_virtual(scenario, self.MASTER_OFF_ALL)),
+                    self._comparable(self.run_virtual(scenario, OFF)),
+                )
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
