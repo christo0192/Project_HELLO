@@ -399,9 +399,11 @@ describe('the API review projection, as sent', () => {
     const map = read('enrolled')!;
     expect(map.state).toBe('complete');
     expect(map.skipped).toBe(0);
+    // S12b: she tells the time and value facts she was asked for inside discovery, so its exit
+    // waits for the next candidate turn (turn 51, role-play second 160) instead of cutting her off.
     expect(map.stages.map((stage) => [stage.id, stage.reached, stage.fromSec, stage.toSec, stage.exitWords])).toEqual([
-      ['discovery', true, 0, 100, 'Ended on what was said'],
-      ['time', true, 100, 280, 'Ended on what was said'],
+      ['discovery', true, 0, 160, 'Ended on what was said'],
+      ['time', true, 160, 280, 'Ended on what was said'],
       ['value', true, 280, 370, 'Ended on what was said'],
       ['pricing', true, 370, 610, 'Ended on what was said'],
       ['decision_close', true, 610, 730, 'Ended on what was said'],
