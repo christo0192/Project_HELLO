@@ -12,10 +12,8 @@ Regenerate with R1_REGEN_PRODUCTION_CONTRACT_FIXTURE=1 whenever staged text or r
 
 Synthetic text only: the advisor scripts and the stub learner, never a real candidate's words.
 
-Two defects owned by the parallel "speech" lane are named here and waived ONLY while they are
-still present on this branch (``speech_lane_fixes``): blocked staged sentences posted as guard
-rows (the API's guard_hits limit) and words glued across stream deltas ending in whitespace.
-Once the speech lane is merged both probes turn true and the assertions below are strict.
+Nothing is waived: a sentence the staged voice or price check blocked (never heard) is not
+posted as a guard row, and the heard text is the same for every chunking (no glued words).
 """
 import asyncio
 import json
@@ -45,27 +43,6 @@ MAX_TURNS = 120
 FIXTURE_CALLS = (('strong', 'leading_space'), ('average', 'trailing_break'),
                  ('weak', 'leading_space'), ('off_topic', 'trailing_break'),
                  ('pushy', 'leading_space'), ('control', 'leading_space'))
-
-
-def speech_lane_fixes() -> dict[str, bool]:
-    """Whether the speech lane's two fixes are on this branch (probes, no session)."""
-    from r1_guard import STAGED_VOICE, StreamGuard
-    from r1_personas import resolve_persona
-    from r1_replies import fidelity_events
-    from r1_roleplay import RolePlayEngine
-    rows = [r for r in fidelity_events({}, {}, [dict(category=STAGED_VOICE, rule='agenda_speak')])
-            if r['event_type'] == 'guard_hit']
-    with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
-        engine = RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'),
-                                staged=True, seed='probe')
-        plan = engine.plan_turn('What do you do for work?', 10)
-        guard = StreamGuard(plan.guard_ctx)
-        out = []
-        for chunk in ('Okay. ', 'I hear you. ', 'Is that an option?\n', 'Right.'):
-            out += guard.feed(chunk)
-        out += guard.flush()
-    glued = bool(re.search(r'[a-z][.?!][A-Z]', ' '.join(out)))
-    return dict(guard_rows=not rows, stream_glue=not glued)
 
 
 class StubProvider:
@@ -184,7 +161,6 @@ class ProductionContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.calls = contract_calls()
-        cls.fixes = speech_lane_fixes()
 
     def ordinary(self):
         return [(k, c) for k, c in self.calls.items() if c['control'] is None]
@@ -210,28 +186,22 @@ class ProductionContract(unittest.TestCase):
         self.assertIn('stage_delivery_missing:f1', call['worker_staged_failures'])
 
     def test_no_posted_guard_rows_reach_the_api_limit(self):
-        """Expected to pass after the speech lane merges (blocked staged sentences are no longer
-        posted as guard rows); until then waived ONLY for staged_voice/staged_price_leak rows."""
-        from r1_guard import HYGIENE_CATEGORIES, STAGED_VOICE
-        waived = set() if self.fixes['guard_rows'] else {STAGED_VOICE, 'staged_price_leak'}
+        """A sentence the staged voice or price check blocked was never heard and is not posted;
+        every other non-hygiene trip is, and an ordinary call stays under the API's limit."""
+        from r1_guard import HYGIENE_CATEGORIES, STAGED_UNHEARD_CATEGORIES
         for key, call in self.ordinary():
             posted = [r for r in call['admin'] if r['event_type'] == 'guard_hit']
             # Rows carry the rule, not the category: the session's trips say which is which.
-            self.assertEqual(len(posted), sum(1 for c in call['trip_categories']
-                                              if c not in HYGIENE_CATEGORIES), key)
             counted = [c for c in call['trip_categories']
-                       if c not in HYGIENE_CATEGORIES and c not in waived]
-            self.assertLess(len(counted), 3, (key, counted))
+                       if c not in HYGIENE_CATEGORIES and c not in STAGED_UNHEARD_CATEGORIES]
+            self.assertEqual(len(posted), len(counted), key)
+            self.assertLess(len(posted), 3, (key, counted))
 
     def test_the_heard_text_does_not_depend_on_the_chunking(self):
-        """Expected to pass after the speech lane merges (no glued words across deltas that end
-        in whitespace); until then only the glued-word signature itself is waived."""
+        """No glued words across deltas that end in whitespace, and no sentence lost."""
         for ctype, _ in CALLS:
             a = self.calls[(ctype, 'leading_space')]['heard']
             b = self.calls[(ctype, 'trailing_break')]['heard']
-            if not self.fixes['stream_glue']:
-                glued = re.compile(r'(?<=[a-z][.?!])(?=[A-Z])')
-                b = [glued.sub(' ', text) for text in b]
             self.assertEqual(a, b, ctype)
             for text in a:
                 self.assertIsNone(re.search(r'[a-z][.?!][A-Z]', text), (ctype, 'glued'))
@@ -246,8 +216,7 @@ class ProductionContract(unittest.TestCase):
         calls = [entry(self.calls[key]) for key in FIXTURE_CALLS]
         head = dict(description=('M037 finding 3: complete staged calls through the real session '
                                  '(rows as posted). Synthetic text only. Regenerate with '
-                                 'R1_REGEN_PRODUCTION_CONTRACT_FIXTURE=1.'),
-                    speech_lane_fixes=self.fixes)
+                                 'R1_REGEN_PRODUCTION_CONTRACT_FIXTURE=1.'))
         # One call per line: compact, and a regenerated fixture still diffs by call.
         body = ',\n'.join(json.dumps(c, ensure_ascii=False, sort_keys=True,
                                      separators=(',', ':')) for c in calls)

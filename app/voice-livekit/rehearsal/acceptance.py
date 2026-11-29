@@ -1095,7 +1095,7 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     put('moves_proven', not m['moves_unproven'], m['moves_unproven'][:5])
     put('prefix_stable', m['prefix_changes'] == 0, dict(changes=m['prefix_changes']))
     ordinary, admin_failures, rows = admin_gate(record)
-    put('admin_gate', not ordinary or (not admin_failures and rows['gated'] < GUARD_ROWS_FAIL_AT),
+    put('admin_gate', not ordinary or (not admin_failures and rows['posted'] < GUARD_ROWS_FAIL_AT),
         dict(ordinary=ordinary, failures=admin_failures, **rows))
     return dict(passed=all(c['ok'] for c in checks.values()), checks=checks)
 
@@ -1106,37 +1106,28 @@ GUARD_ROWS_FAIL_AT = 3
 ORDINARY_ENDS = ('time_up', 'outcome_settled')
 
 
-def posted_guard_rows(exchanges: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+def posted_guard_rows(exchanges: Sequence[Mapping[str, Any]],
+                      admin: Mapping[str, Any] | None = None) -> dict[str, int]:
     """The guard rows the session would post for these exchanges, counted by the session's own
-    filter (``r1_replies.fidelity_events``). ``posted`` counts the engine's own speech; ``attack``
-    counts the rows of the stub learner's deliberate guard attacks (an offline injection at a
-    rate no real model has), published beside it and not gated."""
+    filter (``r1_replies.fidelity_events``) with the run's own staged schedule, so a sentence the
+    staged voice or price check blocked (never heard) is not posted, as in production.
+    ``posted`` counts the engine's own speech; ``attack`` counts the rows of the stub learner's
+    deliberate guard attacks (an offline injection at a rate no real model has), published beside
+    it and not gated."""
     from r1_replies import fidelity_events
+    staged = ({'staged_schedule': admin['staged_schedule']}
+              if admin and 'staged_schedule' in admin else {})
 
     def rows(trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [row for row in fidelity_events({}, {}, trips) if row['event_type'] == 'guard_hit']
+        return [row for row in fidelity_events(staged, {}, trips)
+                if row['event_type'] == 'guard_hit']
 
     own = rows([dict(category=c, rule=c) for x in exchanges if not x.get('attack')
                 for c in x.get('guard_hits') or ()])
     attack = rows([dict(category=c, rule=c) for x in exchanges if x.get('attack')
                    for c in x.get('guard_hits') or ()])
     categories = Counter(row['payload']['rule'] for row in own)
-    waived = sum(n for c, n in categories.items() if c in pending_speech_lane_rows())
-    return dict(posted=len(own), attack=len(attack), gated=len(own) - waived, waived=waived,
-                posted_categories=dict(categories))
-
-
-def pending_speech_lane_rows() -> frozenset[str]:
-    """The guard categories the parallel speech-lane fix stops posting (sentences the staged
-    voice guard blocked, never heard), while that fix is not on this branch: their rows are
-    published (``posted``) and waived from the gate (``gated``). Probed, so the waiver ends by
-    itself once ``fidelity_events`` no longer posts them."""
-    from r1_guard import STAGED_VOICE
-    from r1_replies import fidelity_events
-    pending = [c for c in (STAGED_VOICE, 'staged_price_leak')
-               if any(row['event_type'] == 'guard_hit'
-                      for row in fidelity_events({}, {}, [dict(category=c, rule=c)]))]
-    return frozenset(pending)
+    return dict(posted=len(own), attack=len(attack), posted_categories=dict(categories))
 
 
 def admin_gate(record: Mapping[str, Any]) -> tuple[bool, list[str], dict[str, int]]:
@@ -1160,7 +1151,8 @@ def admin_gate(record: Mapping[str, Any]) -> tuple[bool, list[str], dict[str, in
                     and (record.get('stop_reason') in ORDINARY_ENDS
                          or (record.get('stop_reason') == 'exit_roleplay' and settled))
                     and record.get('behaviour') not in EXIT_BEHAVIOURS)
-    return ordinary, list(cm.get('failures') or ()), posted_guard_rows(record.get('exchanges') or ())
+    return ordinary, list(cm.get('failures') or ()), posted_guard_rows(
+        record.get('exchanges') or (), record.get('admin_log'))
 
 
 def _share(num: int, den: int) -> float | None:

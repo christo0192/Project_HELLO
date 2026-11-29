@@ -9,10 +9,8 @@
  * Owner (AUTHORITATIVE): "i donot want any bugs or any malfunctions or conversational flow misses
  * to be seen". An ordinary call must not fail administration; a missing mandatory move must.
  *
- * One waiver, read from the fixture and named: while the parallel speech-lane fix is not on the
- * branch that generated the fixture (`speech_lane_fixes.guard_rows` false), sentences the staged
- * voice guard blocked (never heard) are still posted as guard rows, so `guard_hits` is expected
- * until that fix merges and the fixture is regenerated. Nothing else is waived.
+ * Nothing is waived: a sentence the staged voice guard blocked (never heard) is not posted as a
+ * guard row, so an ordinary call carries no gate failure at all.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +37,6 @@ interface ContractCall {
   readonly admin: Array<{ event_type: string; turn_index: number | null; family_id: string | null; payload: Record<string, unknown> }>;
 }
 interface ContractFixture {
-  readonly speech_lane_fixes: { guard_rows: boolean; stream_glue: boolean };
   readonly calls: ContractCall[];
 }
 
@@ -49,7 +46,6 @@ const FIXTURE = JSON.parse(readFileSync(
 const SESSION = 'session-contract';
 /** Staged codes the API adds from the transcript; the worker mirrors only the map-only ones. */
 const TRANSCRIPT_CODES = new Set(['learner_price_before_pricing', 'unauthorized_fact_reveal', 'staged_turn_reference_invalid']);
-const WAIVED: ReadonlySet<string> = new Set(FIXTURE.speech_lane_fixes.guard_rows ? [] : ['guard_hits']);
 
 function evaluate(call: ContractCall) {
   const adminRows: R1AdminLogRow[] = call.admin.map((row, i) => ({
@@ -86,7 +82,7 @@ describe('M037 staged production contract (real worker rows through the real API
   it.each(ordinary.map((call) => [call.name, call] as const))('%s: parses complete and passes the gate', (_name, call) => {
     const { parsed, gate } = evaluate(call);
     expect(parsed.status).toBe('complete');
-    expect(gate.failures.filter((code) => !WAIVED.has(code))).toEqual([]);
+    expect(gate.failures).toEqual([]);
   });
 
   it.each(ordinary.map((call) => [call.name, call] as const))('%s: the worker mirror equals the API map-only codes', (_name, call) => {
@@ -101,19 +97,6 @@ describe('M037 staged production contract (real worker rows through the real API
     expect(score.overall).not.toBeNull();
     expect(score.calibrated).toBe(false);
     expect(score.affects_decision).toBe(false);
-  });
-
-  it('waives only guard rows of the staged voice guard, and only until the speech lane merges', () => {
-    for (const call of ordinary) {
-      const { gate, log } = evaluate(call);
-      if (!gate.failures.includes('guard_hits')) continue;
-      expect(WAIVED.has('guard_hits')).toBe(true);
-      // The rows the waiver covers are blocked staged sentences (kind 'other'), never a commitment
-      // or a concession outside the level (those still fail).
-      expect(log.guardHits.every((hit) => hit.kind === 'other')).toBe(true);
-      expect(gate.failures).not.toContain('out_of_level_commitment');
-      expect(gate.failures).not.toContain('out_of_level_concession');
-    }
   });
 
   it('fails a call whose pricing counter was never said', () => {
