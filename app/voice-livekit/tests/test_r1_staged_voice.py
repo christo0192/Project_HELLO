@@ -1212,6 +1212,14 @@ class S12cDoubleSpeak(unittest.TestCase):
             with self.subTest(loose=loose):
                 self.assertFalse(markers_match((second,), loose))
 
+    def test_her_test_asked_in_her_own_words_gets_no_second_copy(self):
+        from r1_roleplay import _staged_restates
+        said = ('Say a week gets taken by supervision, what would I do about the study slots I '
+                'missed? I want to know how catch-up works.')
+        self.assertTrue(_staged_restates(
+            'What would I do in a week when supervision takes over the study slots?', said))
+        self.assertFalse(_staged_restates('My funding ends in eight months.', said))
+
     def test_a_fact_sentence_she_left_out_is_still_told(self):
         e = engine('p2_recent_grad')
         hear(e, e.plan_turn(WORK, 10))

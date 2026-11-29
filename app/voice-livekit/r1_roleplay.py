@@ -9679,7 +9679,9 @@ _ANY_TEXT = ((r'[\s\S]',),)
 # "only", "also"), on top of the D3 tail list, and the endings folded so "decisions" is
 # "decision" and "weekly" is "week".
 _RESTATE_STOP = frozenset({'each', 'every', 'only', 'also', 'even', 'then', 'than', 'such',
-                           'thing', 'things', 'something', 'anything', 'right', 'sure', 'okay'})
+                           'thing', 'things', 'something', 'anything', 'right', 'sure', 'okay',
+                           'when', 'over', 'into', 'does', 'make', 'were', 'will', 'here',
+                           'some', 'very', 'well'})
 _RESTATE_SUFFIXES = ('ings', 'ing', 'ies', 'ied', 'es', 'ed', 'ly', 's')
 # The same test the staged move markers use for an indirect question.
 _STAGED_ASK = re.compile(
