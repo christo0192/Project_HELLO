@@ -6565,13 +6565,17 @@ def _build_provider_session(
     if phone_mode:
         # M036 S10: OFF (master or child) forwards these exact legacy kwargs;
         # ON is one atomic v4 profile. In-band TTS faults go to S02 recovery.
-        from phone_tts import build_phone_tts, profile_logger
+        from phone_tts import build_phone_tts, profile_logger, v4_pace_setting
+        v4_enabled = phone.phone_bulbul_v4_enabled()
         session_tts = build_phone_tts(
-            sarvam, enabled=phone.phone_bulbul_v4_enabled(),
+            sarvam, enabled=v4_enabled,
             model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
             speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
             pace=phone.phone_tts_pace(), temperature=1.0,
             diagnostic=profile_logger(_log),
+            # Lane D: the v4 profile's own pace (PHONE_BULBUL_V4_PACE); read
+            # only when the v4 profile is effective. OFF: not passed at all.
+            **({"v4_pace": v4_pace_setting()} if v4_enabled else {}),
         )
     else:
         session_tts = sarvam.TTS(

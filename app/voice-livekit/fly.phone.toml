@@ -71,6 +71,7 @@ kill_timeout = 300
   PHONE_SAARAS_V4 = "off"
   PHONE_BULBUL_V4 = "off"
   PHONE_BULBUL_V4_VOICE = "simran_en_conversation"
+  PHONE_BULBUL_V4_PACE = "1.2"
   PHONE_STT_FINAL_METRICS = "off"
   PHONE_CARRIER_CALLBACK_GUARD = "off"
   PHONE_INTERRUPTED_CREDIT_GUARD = "off"

@@ -28,6 +28,7 @@
       ],
       "config": {
         "PHONE_BULBUL_V4_VOICE": "simran_en_conversation",
+        "PHONE_BULBUL_V4_PACE": "1.2",
         "PHONE_ROLE_FACTS_PROFILE": "UNKNOWN",
         "PHONE_ROLE_JOINING_DATE": "UNKNOWN",
         "PHONE_ROLE_PAY_CEILING": "UNKNOWN"

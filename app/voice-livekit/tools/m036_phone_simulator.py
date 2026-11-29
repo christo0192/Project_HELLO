@@ -92,7 +92,8 @@ M036_CHILD_FLAGS = (
 )
 #: Bounded non-switch configuration a target profile may set explicitly.
 BOUNDED_CONFIG = frozenset({"PHONE_QNA_MAX_ROUNDS", "PHONE_ROLE_PAY_CEILING", "PHONE_ROLE_JOINING_DATE",
-                            "PHONE_BULBUL_V4_VOICE", "PHONE_ROLE_FACTS_PROFILE"})
+                            "PHONE_BULBUL_V4_VOICE", "PHONE_BULBUL_V4_PACE",
+                            "PHONE_ROLE_FACTS_PROFILE"})
 #: Default arms. ``master-off-children-on`` is always run: master OFF must
 #: override every child, and deterministic mode enforces it byte for byte.
 DEFAULT_VARIANTS = ("off", "on", "master-off-children-on")
