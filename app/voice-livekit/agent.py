@@ -3347,6 +3347,15 @@ _PHONE_FOLLOWUP_RIDER_SWAPS = (
 )
 
 
+def _phone_followup_instruction(missing: str, covered: Any, slot_key: Any) -> str:
+    """The model follow-up instruction for one held slot (S13 model only)."""
+    text = PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(
+        missing=missing, covered=_phone_followup_join(covered),
+    )
+    note = phone_question_slots.PART_ACK_NOTE.get(slot_key) if isinstance(slot_key, str) else None
+    return text + " " + note if note else text
+
+
 def _phone_followup_rider(rider: str) -> str:
     """The style rider for a model-worded follow-up (S13 model only)."""
     for old, new in _PHONE_FOLLOWUP_RIDER_SWAPS:
@@ -11028,6 +11037,8 @@ async def _run_native_phone_screening(
     def _model_followup_text(template: str) -> str:
         facts = general_followup.get("facts")
         missing, covered = facts if isinstance(facts, tuple) else ("", ())
+        if template is PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION:
+            return _phone_followup_instruction(missing, covered, general_followup.get("slot"))
         return template.format(missing=missing, covered=_phone_followup_join(covered))
 
     def _author_model_followup(

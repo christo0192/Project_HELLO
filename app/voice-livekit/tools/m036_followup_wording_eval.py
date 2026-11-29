@@ -386,8 +386,8 @@ def refresh_instruction(record: dict) -> dict:
         raise SystemExit("captured request has no follow-up instruction to refresh")
     resolved = slots.resolve_question_spec(record["plan_question"])
     missing, covered = slots.followup_facts(resolved, record["slot"], [record["answer"]])
-    last["content"] = agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(
-        missing=missing, covered=agent_mod._phone_followup_join(covered)
+    last["content"] = agent_mod._phone_followup_instruction(
+        missing, covered, record["slot"],
     ) + agent_mod._phone_followup_rider(content[cut:])
     return body
 

@@ -832,6 +832,16 @@ PART_LABEL: dict[str, str] = {
     "q10.tech": "whether they have any experience selling tech courses",
 }
 
+#: Missing slot -> one extra acknowledgement rule, only where the measured
+#: model lines (tools/m036_followup_wording_eval.py, 2026-11-29) commented on
+#: the covered part (a volume, a reason, a place). Guidance for the
+#: acknowledgement only: never question text.
+PART_ACK_NOTE: dict[str, str] = {
+    "q3.talk_time": "Do not describe how many calls that was (nothing like busy, a lot, high volume or a good number).",
+    "q5.durations": "Do not rate their reasons for moving (nothing like fair, common, understandable or a good reason).",
+    "q4.prior_day_shift": "Do not comment on the office, the area or the commute (nothing like great, good, handy or convenient).",
+}
+
 DELIVERED = "delivered"
 #: Structural drift: the line did not ask (only) the missing part.
 DRIFT_REASONS = ("no_question", "two_questions", "other_part", "next_topic", "guessed_figure")
@@ -865,6 +875,7 @@ FOLLOWUP_CHECKS: dict[str, PartCheck] = {
         + _G + r"\b" + _TARGET + r"\b"
         r"|\bagainst\s+(?:the|that|those|your|these|it)\b"
         r"|\bhow\s+(?:did\s+you\s+(?:do|fare|go)|close\s+did\s+you\s+get|did\s+it\s+go|did\s+that\s+go)\b"
+        r"|\bhow\s+close\b" + _G + r"\b(?:hit\w*|meet\w*|reach\w*|target)"
         r"|\bactually\s+(?:hit|reach|do|did|get|got|make|made|close|closed|achiev\w*|deliver\w*)\b"),
         None),
     "q2.target_basis": PartCheck(None, _rx(
@@ -916,6 +927,7 @@ FOLLOWUP_CHECKS: dict[str, PartCheck] = {
     "q5.reasons": PartCheck(_rx(
         r"\bwhy\b" + _G + r"\b(?:leave|left|leaving|move|moved|moving|switch\w*|change\w*|quit|go|went|exit\w*)\b"
         r"|\bwhat\s+(?:led|made|prompted|caused|drove|pushed|triggered|motivated)\b"
+        r"|\bwhat\b[^?.!]{0,25}\b(?:led|made|prompted|caused|drove|pushed)\s+you\b"
         r"|\breasons?\s+(?:for|behind|you)\b|\bwhat\s+(?:was|were)\s+(?:the\s+)?(?:reasons?|behind)\b"
         r"|\bmade\s+you\s+(?:move|leave|switch|change|decide)\b"
         r"|\bwhat\s+(?:got|had)\s+you\s+(?:to\s+)?(?:move|moving|leave|leaving|switch\w*)\b"),
@@ -984,7 +996,7 @@ _TAG_RE = re.compile(
 #: wh-word, or an auxiliary opening the sentence), so "Okay, and how much...?"
 #: stays one question.
 _SECOND_ASK_RE = re.compile(
-    r",?\s+(?:and|or|also|plus)\s+(?:what|how|which|where|when|why|do|did|does|are|were|would|could|"
+    r",?\s+(?:and|also|plus)\s+(?:what|how|which|where|when|why|do|did|does|are|were|would|could|"
     r"have|has|is|was|will|can)\b", re.I)
 _FIRST_ASK_RE = re.compile(
     r"\b(?:what|how|which|where|when|why|whom?)\b"

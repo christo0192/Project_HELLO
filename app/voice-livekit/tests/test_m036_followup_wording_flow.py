@@ -37,9 +37,11 @@ RIDER = agent_mod._phone_followup_rider(
     phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER))
 
 
-def model_instruction(missing, covered):
+def model_instruction(missing, covered, slot_key):
     joined = covered[0] if len(covered) == 1 else ", ".join(covered[:-1]) + " and " + covered[-1]
-    return agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(covered=joined, missing=missing)
+    text = agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(covered=joined, missing=missing)
+    note = slots.PART_ACK_NOTE.get(slot_key)
+    return text + " " + note if note else text
 
 
 def fixed_texts():
@@ -108,7 +110,10 @@ class TestAuthoring(_Case):
         held = result["trace"][0]
         missing = "about how much talk time they averaged per day"
         covered = ["roughly how many calls they handled per day"]
-        self.assertIn(model_instruction(missing, covered) + RIDER, held["instructions"])
+        self.assertIn(model_instruction(missing, covered, "q3.talk_time") + RIDER, held["instructions"])
+        self.assertIn(slots.PART_ACK_NOTE["q3.talk_time"], held["instructions"])
+        self.assertNotEqual(RIDER, phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER),
+                            "the follow-up rider swaps the restate-their-words opening")
         for text in FIXED_TEXTS:
             self.assertNotIn(text, held["instructions"])
         # The ordinary snapshot: opener + the planned question (D5 recovery).

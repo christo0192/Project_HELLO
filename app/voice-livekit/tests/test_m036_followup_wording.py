@@ -98,6 +98,7 @@ BANK = [
     ("q2.actual_result", "Thanks. And were you usually able to hit those targets?", "delivered"),
     ("q2.actual_result", "Understood. How did your results compare?", "delivered"),
     ("q2.actual_result", "And did you usually make your numbers?", "delivered"),
+    ("q2.actual_result", "Right. How close did you actually come to hitting it, month on month?", "delivered"),
     ("q2.actual_result", "Were you mostly on target or below it?", "delivered"),
     ("q2.actual_result", "That's a clear target. Were you able to meet it most months?", "delivered"),
     ("q2.actual_result", "Okay. What was your monthly target exactly?", "other_part"),
@@ -137,6 +138,9 @@ BANK = [
     ("q5.reasons", "Thanks. And how long were you at the first company?", "other_part"),
     ("q5.reasons", "Why do you want to join us?", "unconfirmed"),
     ("q5.reasons", "Right. And what was the reason behind each move?", "delivered"),
+    ("q5.reasons", "Thanks for that. What was it that led you to move on from each one?", "delivered"),
+    ("q10.tech", "Okay. Have you ever sold tech courses, or is that something new for you?", "delivered"),
+    ("q9.relocation", "Are you open to relocating to Bangalore, or would you prefer to stay put?", "delivered"),
     ("q7.amount", "Good to know you're flexible. And what figure do you have in mind for this role?", "delivered"),
     ("q7.amount", "Okay. What are you expecting for this role?", "delivered"),
     ("q7.amount", "Okay. And how flexible is that?", "other_part"),
@@ -223,6 +227,16 @@ class TestPartLabels(unittest.TestCase):
                 self.assertNotRegex(label.lower(), r"\b(?:great|perfect|excellent|good|solid|noted|impressive)\b")
                 self.assertNotIn(label, slots.FOLLOWUP_WORDING.values())
                 self.assertLessEqual(set(re.findall(r"\{(\w+)\}", label)), {"place", "city"})
+
+    def test_acknowledgement_notes_are_guidance_never_question_text(self):
+        self.assertLessEqual(set(slots.PART_ACK_NOTE), set(slots.FOLLOWUP_WORDING))
+        for key, note in slots.PART_ACK_NOTE.items():
+            with self.subTest(key=key):
+                self.assertTrue(note.startswith("Do not "))
+                self.assertNotIn("?", note)
+                self.assertNotRegex(note, r"\d")
+                self.assertNotRegex(note.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
+                self.assertNotIn(slots.FOLLOWUP_WORDING[key], note)
 
     def test_shared_rows_equal_the_s23_design_strings(self):
         self.assertEqual(slots.PART_LABEL["q7.stance"], "how open they are to negotiating that expected CTC")
