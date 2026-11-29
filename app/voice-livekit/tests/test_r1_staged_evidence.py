@@ -301,5 +301,43 @@ class SummaryStandsOnFinalPosition(unittest.TestCase):
         self.assertEqual(_summary(out, 'F3')['fit'], 'tailored')
 
 
+PRODUCT_QUESTIONS = ('Does the course teach Python skills?',
+                     'Are the live classes in the evenings or on weekends?',
+                     'Why do learners usually choose this program?',
+                     'Does the program cover ML basics?')
+PERSONAL_QUESTIONS = ('What have you tried before?', 'Tried learning before?',
+                      'Time to study each week?', 'Why data science now?',
+                      'Does the course fit your evenings?', 'How are your evenings with the kids?')
+
+
+class ProbesAreAboutHer(unittest.TestCase):
+    """Finding 4 (e): a question about the product that merely contains a topic word is not a
+    probe: she does not tell her hidden fact and the map earns no discovery credit for it."""
+
+    def engine(self):
+        from r1_personas import resolve_persona
+        from r1_roleplay import RolePlayEngine
+        return RolePlayEngine(resolve_persona('p1_career_switcher', variant='v1'),
+                              staged=True, seed='probe')
+
+    def test_a_product_question_is_not_a_probe_and_reveals_nothing(self):
+        with staged_flag():
+            for text in PRODUCT_QUESTIONS:
+                e = self.engine()
+                plan = e.plan_turn(text, 10)
+                probed = [f for f, r in e.staged_facts.records.items()
+                          if r['first_probe_turn'] is not None]
+                self.assertEqual(probed, [], text)
+                self.assertFalse((plan.line_id or '').startswith('ST-FACT-'), (text, plan.line_id))
+
+    def test_a_question_about_her_still_probes_concise_or_not(self):
+        from r1_tracker import StagedFactTracker
+        with staged_flag():
+            for text in PERSONAL_QUESTIONS:
+                t = StagedFactTracker(self.engine().persona)
+                t.observe_candidate(text, turn=1, stage_id='discovery')
+                self.assertTrue(any(r['first_probe_turn'] == 1 for r in t.records.values()), text)
+
+
 if __name__ == '__main__':
     unittest.main()

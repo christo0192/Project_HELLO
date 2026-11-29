@@ -151,6 +151,22 @@ def _staged_words(text):
     return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
 
 
+# M037 finding 4 (e): a question whose subject is the product (or what other learners do) and
+# that never refers to her is not a probe of her situation, even when it names a topic word
+# ("Does the course teach Python skills?"). A personal reference keeps it a probe ("Does the
+# course fit your evenings?"); concise personal questions without "you" ("Time to study each
+# week?") have no product subject and stay probes.
+_STAGED_PRODUCT_NOUN = (r"(?:course|program(?:me)?|classes|class|batch(?:es)?|sessions?"
+                        r"|curriculum|modules?|bootcamp|syllabus|mentors?|platform|certificate)")
+_STAGED_PRODUCT_QUESTION = re.compile(
+    r"\b(?:do|does|did|are|is|was|will|would|can|could|has|have)\s+(?:the|this|that|our|these|those)"
+    r"\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN + r"\b"
+    r"|\b(?:the|this|that|our)\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN
+    + r"\s+(?:teach\w*|cover\w*|offer\w*|includ\w*|provid\w*|ha(?:ve|s)|run\w*|come with"
+    r"|take place|happen\w*|is held|are held)\b"
+    r"|\b(?:learners|students|people|most people|others|other learners|our learners)\s+"
+    r"(?:usually\s+|normally\s+|generally\s+|often\s+)?(?:choose|pick|join|take|like|prefer"
+    r"|find|say|enrol\w*|sign up)\b", re.I)
 # M037 finding 4 (d): an explicit withdrawal of the plan already offered (narrow on purpose: an
 # honest repair, "we won't do weekends, let's do two evenings", is a new plan, not a withdrawal).
 # Summary only: the learner's behaviour never reads it.
@@ -470,7 +486,10 @@ class StagedFactTracker:
                          r'|renewal|urgency|why now)\b'),
         }
         question = _staged_question(text)
-        if question and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
+        about_product = bool(_STAGED_PRODUCT_QUESTION.search(text)
+                             and not _STAGED_PERSONAL.search(text))
+        if (question and not about_product
+                and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I)):
             for fact in self.eligible(stage_id):
                 if re.search(patterns[fact], text, re.I):
                     self._asked_now.append(fact)
