@@ -7,7 +7,7 @@ LINES/PLAN collections or the exact-text audio-cache key algorithm.
 from dataclasses import asdict, dataclass
 from r1_stages import STAGED_TIMING, STAGES, CALL_MAP_SCHEMA, CALL_MAP_EVENT_KINDS, DEPTH_LIMITS
 
-STAGED_CONTENT_REVISION = 62
+STAGED_CONTENT_REVISION = 63
 LEGACY_BASE_SHA256 = '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc'
 
 # Separate collections: never append to the legacy LINES or scheduler PLAN.
@@ -204,9 +204,21 @@ STAGED_REMINDER = (
     "enrol. Answer in one or two short spoken sentences, at most {words} words."
 )
 # S12b: per-turn extras of the reminder (worker-written; her own recent lines are hers).
-STAGED_VOICE_AVOID = "You have just said: {lines} Do not say that again; say something new. "
-STAGED_VOICE_FEE_ASKED = ("You have already asked him the fee twice. Do not ask about it or "
-                          "complain about it again; react to what he says instead. ")
+STAGED_VOICE_AVOID = ("You have just said: {lines} Do not say that again; say something new, and "
+                      "do not start your reply the same way. ")
+STAGED_VOICE_FEE_ASKED = ("You have already asked him the fee twice and he has not named any "
+                          "figure. Do not ask about it or complain about it again, and never say "
+                          "he gave you a figure; react to what he says instead. ")
+# S12b review: a word or two from him ("Okay.", "Enrol?") tells her nothing: she never thanks
+# him for an answer or reacts as if he explained, named or agreed anything (the live one-word
+# calls heard "Alright, so that's the figure." after he only said "Okay.").
+STAGED_VOICE_NOTHING_SAID = ("He only said a word or two and told you nothing new. Do not thank "
+                             "him for an answer or react as if he had explained, named or agreed "
+                             "anything. ")
+# S12b review: once she has told him about her work, she never describes it again unasked (the
+# live calls heard her background three to five times in one call).
+STAGED_VOICE_WORK_TOLD = ("You have already told him about your work; do not describe it again "
+                          "unless he asks about it. ")
 STAGED_VOICE_NOTHING_TOLD = "only your public background."
 STAGED_VOICE_WORDS = {'lead': 12, 'reply': 35}
 # Markers that prove an objection move or a follow-up was raised in her own words: every group
@@ -231,7 +243,15 @@ STAGED_MOVE_MARKERS = {
          r"\b(?:not sure|unsure|worr\w*|doubt\w*|wonder\w*|don'?t know)\b[^.?!]{0,30}"
          r"\b(?:i|i'?d|i'?ll)\b[^.?!]{0,25}\b(?:time|fit|manage|keep up|cope)\b",
          r"\b(?:don'?t|do not|doesn'?t|does not|won'?t|wouldn'?t)\b[^.?!]{0,10}\b(?:have|leave|get)\b"
-         r"[^.?!]{0,10}\b(?:much |enough |any |a lot of )?(?:time|room|spare time|free time)\b"),
+         r"[^.?!]{0,10}\b(?:much |enough |any |a lot of )?(?:time|room|spare time|free time)\b",
+         # S12b review: her worry in the words a live reply used ("Could study actually shift
+         # around my reporting deadlines?", "whether it fits around research and supervision",
+         # "keep that up with work and interviews"); "fit with my background" is no time worry.
+         r"\b(?:fits?|fitting|keep (?:it|that|this) up|keep up|shift\w*|flex\w*|work)\b[^.?!]{0,30}"
+         r"\b(?:around|alongside|with|into)\b[^.?!]{0,25}\b(?:schedule|week|weeks|deadlines?"
+         r"|research(?! (?:interests?|skills?|background|knowledge|experience))|supervision|kids"
+         r"|family|evenings?|crunch\w*|interviews?|reporting|work|job|commitments"
+         r"|responsibilities)\b"),
         _WORRY),
     # Her personal test: what she does when she misses or loses study time, or how her own week
     # would divide; about her, not people in general.
@@ -261,8 +281,13 @@ STAGED_MOVE_MARKERS = {
          r'\b(?:beyond|past|more than)\b[^.?!]{0,40}\b(?:i already (?:use|know)|sql|python|excel)\b',
          r'\b(?:apply|applying|use|using|translate)\b[^.?!]{0,30}\b(?:what i (?:study|learn|know)'
          r'|my (?:research|skills|knowledge))\b',
+         # S12b review: "I freeze translating research into an industry case".
+         r'\btranslat\w*\b[^.?!]{0,20}\b(?:my |the )?(?:research|skills|knowledge|statistics)\b'
+         r'[^.?!]{0,30}\b(?:industry|interviews?|cases?|applications?)\b',
          r'\b(?:help|make)\b[^.?!]{0,10}\bme\b[^.?!]{0,20}\b(?:progress|keep going|stick with)\b'),
-        (r'\b(?:different|differently|help|work for me|progress|beyond|apply|use)\b',),
+        # S12b review: "what would make me keep going this time", "how does that actually work".
+        (r'\b(?:different|differently|help|work for me|progress|beyond|apply|use|keep going'
+         r'|stick with|actually work)\b',),
         _WORRY),
     # Her personal test: what she would do when stuck again, or how she would practise and
     # progress beyond what she already has.
@@ -658,6 +683,8 @@ def staged_manifest() -> dict:
         'fee_known': STAGED_FEE_KNOWN,
         'voice_avoid': STAGED_VOICE_AVOID,
         'voice_fee_asked': STAGED_VOICE_FEE_ASKED,
+        'voice_nothing_said': STAGED_VOICE_NOTHING_SAID,
+        'voice_work_told': STAGED_VOICE_WORK_TOLD,
         'pricing_openers': STAGED_PRICING_OPENERS,
         'outcome_lines': STAGED_OUTCOME_LINES,
         'condition_lines': STAGED_CONDITION_LINES,

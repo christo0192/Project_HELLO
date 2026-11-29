@@ -1883,6 +1883,8 @@ class RolePlayEngine:
             # an authored line is never heard twice in a call when another wording is left.
             self._staged_heard_all: set[str] = set()
             self._staged_advisor_recent: list[str] = []
+            # S12b review: his last turn told her nothing ("Okay.", "Enrol?").
+            self._staged_said_nothing = False
             self._staged_voice_log: list[list] = []
             self._staged_voicing_counts: dict[str, int] = {}
             self._staged_learner_last = ''
@@ -3860,6 +3862,7 @@ class RolePlayEngine:
             self._longest_turn_sec = max(self._longest_turn_sec, candidate_seconds)
         if text.strip():
             self._staged_advisor_recent = (self._staged_advisor_recent + [text])[-3:]
+        self._staged_said_nothing = not substantive or word_count(text) <= 2
         ask = detect_ask(text)
         if ask is not None and ask.kind is AskKind.ENROL and not enrol_ask_voiced(text):
             # S05 review: the voiced-ask protection (D5-HF-UNEARNED1) holds in staged calls
@@ -4129,7 +4132,7 @@ class RolePlayEngine:
         words = STAGED_VOICE_WORDS['lead' if kind == KIND_STAGED_LEAD else 'reply']
         reminder, control, prose = self._staged_reminder(brief, known + told, words=words,
                                                          quoted=spoken,
-                                                         extra=self._staged_extras())
+                                                         extra=self._staged_extras(line_id))
         fallbacks = ((spoken,) if kind != KIND_STAGED_FREE
                      else self._staged_fallbacks(line_id, spoken))
         recent = tuple(sentence for line in self._staged_recent_sentences for sentence in line)
@@ -4254,17 +4257,31 @@ class RolePlayEngine:
         control = ' | '.join(normalize(part) for part in prose.split('|'))
         return reminder, control, ' '.join(prose.replace('|', ' ').split())
 
+    def _staged_tells_background(self, text: str) -> bool:
+        """S12b review: ``text`` says a sentence of her public background in substance (two of
+        its content words, as a told fact is proven)."""
+        from r1_scheduler import markers_match
+        from r1_staged_content import staged_background, staged_text_markers
+        return any(markers_match(staged_text_markers(sentence), text)
+                   for sentence in split_sentences(staged_background(self.persona)))
+
     def _staged_fee_asked_out(self) -> bool:
         """S12b: she has asked the fee twice and no figure was named: she never asks again."""
         return self._price_dodges >= MAX_PRICE_DODGES and not self._price_named()
 
-    def _staged_extras(self) -> tuple[str, tuple[str, ...]]:
+    def _staged_extras(self, line_id: str | None = None) -> tuple[str, tuple[str, ...]]:
         """S12b: the per-turn extras of the reminder and the lines of hers they quote: her last
         line (so the model does not say it again; worker-held learner text, never the
         advisor's), and in pricing, once she has asked the fee twice unanswered, not to ask or
-        complain about it again."""
-        from r1_staged_content import STAGED_VOICE_AVOID, STAGED_VOICE_FEE_ASKED
+        complain about it again. S12b review: when he said only a word or two, not to react as
+        if he told her anything; once her work was told, not to describe it again unasked."""
+        from r1_staged_content import (STAGED_VOICE_AVOID, STAGED_VOICE_FEE_ASKED,
+                                       STAGED_VOICE_NOTHING_SAID, STAGED_VOICE_WORK_TOLD)
         parts = []
+        if self._staged_said_nothing and self.director.stage_id != 'finish':
+            parts.append(STAGED_VOICE_NOTHING_SAID)  # her goodbye after the outcome is kept
+        if 'domain' in self.director.discovery_spoken and line_id != 'ST-DOMAIN':
+            parts.append(STAGED_VOICE_WORK_TOLD)
         lines = tuple(self._staged_recent_text[-2:])
         if lines:
             words = ' '.join(lines).split()
@@ -8673,6 +8690,11 @@ class RolePlayEngine:
                     self._staged_heard_all.update(
                         normalize(sentence) for sentence in split_sentences(spoken_text))
             base_id = base_line_id(plan.line_id)
+            if (base_id == 'ST-INVITE' and self.director.stage_id == 'discovery'
+                    and spoken_text.strip() and self._staged_tells_background(spoken_text)):
+                # S12b review: her invitation already told him about her work in her own words,
+                # so her background is spoken: it is never volunteered again as ST-DOMAIN.
+                self.director.discovery_spoken.add('domain')
             clock = self._staged_turn_clock.get(plan.turn)
             if clock is not None and spoken_text.strip():
                 clock[2] = self.director.stage_id  # the stage this reply's events belong to

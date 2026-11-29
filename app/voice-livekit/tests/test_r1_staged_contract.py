@@ -155,11 +155,11 @@ class DarkContracts(unittest.TestCase):
         legacy = r1_content.content_identity(False)
         staged = r1_content.content_identity(True)
         self.assertEqual(legacy.revision, 55)
-        self.assertEqual(staged.revision, 62)
+        self.assertEqual(staged.revision, 63)
         self.assertNotEqual(legacy.sha256, staged.sha256)
         self.assertEqual(staged.sha256, hashlib.sha256(canonical(staged_manifest()).encode()).hexdigest())
         # S05 adds the enrolment outcome, condition, confirmation and rescue lines; legacy keeps v55.
-        self.assertEqual(staged.sha256, 'bac65538f8f205eee5e5949e038f7559c7fc4cf71ce75c52a12927278b3d9b72')
+        self.assertEqual(staged.sha256, '689cc84a3ffa7d50721343dd1249d52d89c2cabc799e813d3b52e899660233d5')
         with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
             self.assertEqual(r1_content.content_identity(False), legacy)
             self.assertEqual(r1_content.CONTENT_SHA256, legacy.sha256)

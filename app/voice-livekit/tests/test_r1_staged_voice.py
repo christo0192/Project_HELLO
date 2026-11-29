@@ -954,5 +954,152 @@ class S12bChecks(unittest.TestCase):
                          (5, 2, 1, 1))
 
 
+class S12bReviewGuards(unittest.TestCase):
+    """S12b review: wordings that slipped through the staged voice rules, and ordinary sentences
+    the rules must keep. Owner (verbatim): "i donot want any bugs or any malfunctions or
+    conversational flow misses to be seen"; price "should never raise it before the pricing
+    stage". Every example here is invented."""
+
+    def contexts(self):
+        from dataclasses import replace
+        e, plan = exit_plan()
+        return {stage: replace(plan.guard_ctx, stage_id=stage)
+                for stage in ('discovery', 'time', 'value', 'pricing', 'decision_close')}
+
+    def test_the_agenda_in_other_words_is_dropped(self):
+        for stage, ctx in self.contexts().items():
+            for bad in ('What else should we cover?', "Let's continue.", 'Shall we carry on?',
+                        "Let's talk about something else.", 'Okay, moving on.',
+                        'That covers it for me.'):
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_ordinary_sentences_near_the_agenda_words_are_kept(self):
+        ctx = self.contexts()['time']
+        for good in ('I want to move on from contract work eventually.',
+                     'What happens next for me?', 'Is the next one in January?'):
+            with self.subTest(good=good):
+                self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_a_yes_in_her_own_words_is_dropped_in_every_stage(self):
+        for stage, ctx in self.contexts().items():
+            for bad in ('Book me in.', "Okay, I'm ready to start.", 'Put me down for it.',
+                        "Great, I'm happy to go ahead."):
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_her_readiness_worry_is_not_a_yes(self):
+        ctx = self.contexts()['decision_close']
+        for good in ("I'm not sure I'm ready to start yet.",
+                     "I don't think I'm ready to start yet."):
+            with self.subTest(good=good):
+                self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_the_design_words_for_what_she_keeps_back_are_a_leak(self):
+        ctx = self.contexts()['time']
+        self.assertEqual(guard_text('That is my hidden fact.', ctx).text, '')
+
+    def test_the_total_in_other_words_is_price_talk_before_pricing(self):
+        contexts = self.contexts()
+        for bad in ('What does it run to?', 'What would the whole thing come to?'):
+            for stage in ('discovery', 'time', 'value'):
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, contexts[stage]).text, '')
+            self.assertEqual(guard_text(bad, contexts['pricing']).text, bad)
+        self.assertEqual(guard_text('How long does it run?', contexts['time']).text,
+                         'How long does it run?')
+
+    def test_a_piece_of_her_authored_line_is_no_authorised_sentence(self):
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('Who else is part of this decision for you, and what would help?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-decision')
+        self.assertIn('I want to move forward', plan.guard_ctx.staged_authorized_text)
+        # A clause cut out of her authored sentence is read under every rule (here: a yes).
+        self.assertEqual(guard_text('I want to move forward.', plan.guard_ctx).text, '')
+        first = e.staged_facts.facts['decision'].full_text.split('. ')[0] + '.'
+        self.assertEqual(guard_text(first, plan.guard_ctx).text, first)
+
+
+class S12bReviewVoice(unittest.TestCase):
+    """S12b review, found by listening to live calls: she never reacts to "Okay." as if he told
+    her something, never tells her work three times, and her natural wordings of a worry prove
+    it (so the authored line is not said again after it). Every example here is invented."""
+
+    def test_a_word_or_two_from_him_is_never_reacted_to_as_an_answer(self):
+        from r1_staged_content import STAGED_VOICE_NOTHING_SAID
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10), 'I work in pharma operations, mostly batch records.')
+        plan = e.plan_turn('Okay.', 40)
+        self.assertIn(STAGED_VOICE_NOTHING_SAID, plan.reminder)
+        hear(e, plan, 'Happy to share more about my week if that helps.', 40)
+        plan = e.plan_turn('Tell me about your evenings and how your week looks.', 70)
+        self.assertNotIn(STAGED_VOICE_NOTHING_SAID, plan.reminder)
+
+    def test_her_background_told_in_an_invitation_is_never_volunteered_again(self):
+        from r1_staged_content import STAGED_VOICE_WORK_TOLD
+        e = engine()
+        plan = e.plan_turn('Our programme has lots of great features.', 10)
+        self.assertEqual(plan.line_id, 'ST-INVITE')
+        self.assertNotIn(STAGED_VOICE_WORK_TOLD, plan.reminder)
+        hear(e, plan, "Sure. I work in pharma operations, mostly batch records and deviation "
+                      "paperwork. Happy to share more.", 10)
+        r, lines = 40, []
+        for _ in range(8):
+            plan = e.plan_turn('Our programme has lots of great features.', r)
+            lines.append(plan.line_id)
+            if plan.reminder:
+                self.assertIn(STAGED_VOICE_WORK_TOLD, plan.reminder)
+            hear(e, plan, '', r)
+            r += 30
+        self.assertNotIn('ST-DOMAIN', lines)
+
+    def test_her_natural_wordings_of_the_time_and_value_worries_prove_them(self):
+        from r1_scheduler import markers_match
+        f2, f3 = STAGED_MOVE_MARKERS['F2-PRIMARY'], STAGED_MOVE_MARKERS['F3-PRIMARY']
+        for said in ('Could the study actually shift around my reporting deadlines?',
+                     "I'm wondering whether it fits around unpredictable research and supervision.",
+                     'Can I really keep that up with work and interviews filling my evenings?'):
+            with self.subTest(said=said):
+                self.assertTrue(markers_match(f2, said))
+        for loose in ('Would it fit with my research interests?', 'Does that fit with my background?',
+                      'How many weeks is it?', 'That plan works for me.'):
+            with self.subTest(loose=loose):
+                self.assertFalse(markers_match(f2, loose))
+        for said in ('I can find lessons online already, so what would make me keep going this time?',
+                     'I freeze translating research into an industry case. How does that actually work?'):
+            with self.subTest(said=said):
+                self.assertTrue(markers_match(f3, said))
+        for loose in ('What does the course cover?', 'How long are the industry case projects?'):
+            with self.subTest(loose=loose):
+                self.assertFalse(markers_match(f3, loose))
+
+    def test_a_worry_said_in_her_words_gets_no_authored_restatement(self):
+        e = engine('p3_data_analyst')
+        plan = owed_move_plan(e)
+        speech = hear(e, plan, 'That helps, but could study actually shift around my reporting '
+                               'deadlines?')
+        self.assertEqual(speech.tail_text, '')
+        self.assertTrue(e.scheduler.is_delivered('F2-PRIMARY'))
+
+
+class S12bReviewReaders(unittest.TestCase):
+    """S12b review: she answers the question the advisor asked, and the call map logs only the
+    facts he really asked about. Every example here is invented."""
+
+    def test_the_last_time_you_tried_is_the_value_question_not_a_time_question(self):
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('What happened the last time you tried to learn this?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-value')
+        self.assertIsNone(e.staged_facts.records['time']['first_probe_turn'])
+
+    def test_a_real_time_question_is_still_read_as_one(self):
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('How much time do you have in a normal week?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-time')
+
+
 if __name__ == '__main__':
     unittest.main()

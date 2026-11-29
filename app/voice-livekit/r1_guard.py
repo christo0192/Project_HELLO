@@ -2712,7 +2712,9 @@ _STAGED_LABEL = re.compile(
     r"|^\s*(?:learner|prospect|student|advisor|assistant|user|system|me)\s*:"
     r"|\b(?:as (?:the|a) (?:learner|prospect)|the learner|(?:in|of|out of) character|my (?:notes?"
     r"|card|persona|character|script))\b"
-    r"|\b(?:discovery|pricing|objections?) (?:part|phase|section|step|bit)\b",
+    r"|\b(?:discovery|pricing|objections?) (?:part|phase|section|step|bit)\b"
+    # S12b review: the design's own words for what she keeps back ("That is my hidden fact.").
+    r"|\bhidden (?:facts?|needs?|details?|reasons?)\b",
     re.I,
 )
 _STAGED_ENROL = re.compile(
@@ -2728,7 +2730,21 @@ _STAGED_ENROL = re.compile(
     r"|program\w*|batch|cohort|next batch))\b"
     r"|\bi(?:'?m| am) in\s*(?:[.!,]|$)|\b(?:i'?ll|i will|i'?d like to|i want to) (?:take it|join"
     r"|go ahead|sign)\b|\bwhere do i sign\b|\bcall me\b|\bi'?ll take (?:it|the course|that)\b"
-    r"|\b(?:book|schedule|set up|arrange|fix) (?:a|the|that|our|this) (?:call|meeting|chat|slot)\b",
+    r"|\b(?:book|schedule|set up|arrange|fix) (?:a|the|that|our|this) (?:call|meeting|chat|slot)\b"
+    # S12b review: "Book me in.", "Put me down for it.", "Sign me on."
+    r"|\bbook me (?:in|on|onto)\b|\bput me (?:down|in) for\b",
+    re.I,
+)
+# S12b review: "Okay, I'm ready to start." is a yes in her own words; "I'm not sure I'm ready to
+# start" (her readiness worry) is not, so a negation or condition before it lets it pass.
+_STAGED_READY = re.compile(
+    r"\b(?:i'?m|i am|we'?re|we are) (?:\w+ )?(?:ready|all set|happy|keen|good) to (?:start|begin"
+    r"|join|go|commit|get started|pay|go ahead)\b",
+    re.I,
+)
+_STAGED_READY_NEGATED = re.compile(
+    r"\b(?:not|never|unsure|whether|if|before|until|unless|once|when|would|could|might|may)\b"
+    r"|n't\b",
     re.I,
 )
 
@@ -2741,7 +2757,15 @@ _STAGED_AGENDA = re.compile(
     r"|\b(?:another|other|different) (?:point|topic|item|area)\b"
     r"|\b(?:let'?s|can we|could we|shall we|should we|we can|we could|happy to|okay to|fine to)"
     r" (?:now )?(?:move on|go on|move to|turn to|look at (?:the |another )?(?:next|other))\b"
-    r"|\bmov(?:e|ing) on (?:to (?:the|another)|for now)\b",
+    r"|\bmov(?:e|ing) on (?:to (?:the|another)|for now)\b"
+    # S12b review: the agenda in other words ("What else should we cover?", "Let's continue.",
+    # "Let's talk about something else.", "Okay, moving on.", "That covers that for me.").
+    r"|\bwhat else (?:should|shall|can|could|do|would) we"
+    r" (?:cover|discuss|talk about|go over|look at)"
+    r"|\b(?:let'?s|shall we|should we|can we|could we) (?:just )?(?:continue|carry on|keep going"
+    r"|move along|go to the next one|talk about something else)\b"
+    r"|\b(?:okay|ok|so|right|alright|good)[,.]?\s+(?:let'?s\s+)?mov(?:e|ing) (?:on|along)\b"
+    r"|\bthat covers (?:that|it|everything|this point)\b",
     re.I,
 )
 _LEAD_STOP = frozenset(
@@ -2770,6 +2794,9 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     if _STAGED_AGENDA.search(sentence):
         hits.append(_hit(STAGED_VOICE, "agenda_speak", sentence))
     if _STAGED_ENROL.search(sentence):
+        hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
+    ready = _STAGED_READY.search(sentence)
+    if ready and not _STAGED_READY_NEGATED.search(sentence[:ready.end()]):
         hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
     if ctx.staged_lead and (is_question_like(sentence)
                             or word_count(sentence) > STAGED_LEAD_WORD_CAP):
@@ -2823,7 +2850,10 @@ _STAGED_MONEY = re.compile(
     r"|\b(?:usd|inr|rs)\b|\bcost(?:ly|lier|ing)?\b|\bpric(?:ey|y|ier|ed)\b|\boverpriced\b"
     r"|(?<!in )\bcharg(?:e|es|ed|ing)\b|\bsponsor\w*|\bfinancial\w*"
     r"|\bmonthly (?:plans?|fees?|costs?|options?)\b|\b(?:offers?|deals?) (?:running|on now"
-    r"|right now|available|going on)\b",
+    r"|right now|available|going on)\b"
+    # S12b review: the total in other words ("What does it run to?", "What would that come to?").
+    r"|\bwhat (?:does|would|will|did) (?:it|that|this|the (?:course|programme|program|whole thing))"
+    r" (?:all )?(?:come|run|work out|add up) to\b",
     re.I,
 )
 
@@ -2888,6 +2918,12 @@ def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
     # H-topic (time and funding both H3) never authorizes another fact.
     authorized = (ctx.stage_id is not None and ctx.staged_authorized_text
                   and normalize(sentence) in normalize(ctx.staged_authorized_text))
+    if authorized and ctx.staged_voice:
+        # S12b review: a generated sentence is her authored line only when it IS one of its
+        # sentences; a piece of one ("I want to move forward." out of "I want to move forward,
+        # but I talk big decisions through with my husband ...") skips no rule.
+        authorized = normalize(sentence) in {
+            normalize(part) for part in split_sentences(ctx.staged_authorized_text)}
     if ctx.is_learner and ctx.staged_voice and not authorized:
         staged_hits += _staged_voice_hits(sentence, ctx)
     hits = staged_hits + [

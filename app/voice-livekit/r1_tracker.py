@@ -438,7 +438,12 @@ class StagedFactTracker:
             return
         self._substantive += 1
         patterns = {
-            'time': (r'\b(?:time|schedule|hours|study|availability|evenings?|weekends?|family'
+            # S12b review: "the last time you tried" or "at the same time" asks nothing about
+            # her time ("What happened the last time you tried to learn this?" is the value
+            # question; read as time, she answered the wrong fact and the map logged a probe).
+            'time': (r'\b(?:(?<!\blast )(?<!\bfirst )(?<!\bsame )(?<!\bnext )(?<!\bthis )'
+                     r'(?<!\bthat )(?<!\bone )(?<!\blong )(?<!\bevery )(?<!\bany )time'
+                     r'|schedule|hours|study|availability|evenings?|weekends?|family'
                      r'|kids|children|supervision)\b'),
             'value': (r'\b(?:tried|learning|learned|course before|courses before|stuck|skills?'
                       r'|python|ml|basics|held you back|interview rounds?)\b'),
