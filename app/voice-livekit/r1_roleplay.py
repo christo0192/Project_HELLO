@@ -9850,8 +9850,18 @@ def _staged_negator(token: str) -> bool:
     return token in _STAGED_NEGATORS or token.endswith("n't")
 
 
+# Integration listening: a clause boundary ends a negator's reach ("after three weeks; no
+# structure" negates the structure, not the weeks).
+_STAGED_CLAUSE_MARK = '|'
+_STAGED_CLAUSE_BREAK = re.compile("[.;:!?,]|\\s-+\\s|[\\u2013\\u2014]")
+# A negator that only ever qualifies the word after it ("no structure", "nothing new"): straight
+# after another word it negates the next one, never that word.
+_STAGED_DETERMINER_NEGATORS = frozenset({'no', 'none', 'nothing', 'neither', 'nor'})
+
+
 def _staged_tokens(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", fold(text).lower())
+    marked = _STAGED_CLAUSE_BREAK.sub(f' {_STAGED_CLAUSE_MARK} ', fold(text).lower())
+    return re.findall(r"[a-z0-9']+|\|", marked)
 
 
 def _staged_stem_of(token: str) -> str | None:
@@ -9864,10 +9874,16 @@ def _staged_stem_of(token: str) -> str | None:
 def _staged_negated(tokens: list[str], i: int, before: int) -> bool:
     """The word at ``i`` is negated: a negator in the ``before`` words ahead of it, or straight
     after it ("supervision isn't a problem", "catching up is not ...")."""
-    if any(_staged_negator(t) for t in tokens[max(0, i - before):i]):
+    ahead = tokens[max(0, i - before):i]
+    if _STAGED_CLAUSE_MARK in ahead:  # only the words of its own clause
+        ahead = ahead[len(ahead) - ahead[::-1].index(_STAGED_CLAUSE_MARK):]
+    if any(_staged_negator(t) for t in ahead):
         return True
     after = tokens[i + 1:i + 3]
-    return bool(after) and (_staged_negator(after[0]) or (
+    if _STAGED_CLAUSE_MARK in after:
+        after = after[:after.index(_STAGED_CLAUSE_MARK)]
+    return bool(after) and ((_staged_negator(after[0])
+                             and after[0] not in _STAGED_DETERMINER_NEGATORS) or (
         after[0] in _STAGED_COPULA and len(after) > 1 and _staged_negator(after[1])))
 
 

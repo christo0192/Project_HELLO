@@ -2031,8 +2031,11 @@ class PeerGuardRows(unittest.TestCase):
                 if e['event_type'] == 'guard_hit']
 
     def test_staged_unheard_categories_are_not_posted(self):
+        # Integration listening: a hidden fact she volunteers early is dropped (or replaced by
+        # her surface line) before it is spoken, so on a staged call it is no row either (live,
+        # three such attempts on hint turns sent an otherwise clean call to human review).
         rows = self.rows(engine().admin_log(final=True))
-        self.assertEqual([r['payload']['rule'] for r in rows], ['time'])
+        self.assertEqual([r['payload']['rule'] for r in rows], [])
 
     def test_flag_off_rows_are_unchanged(self):
         legacy = RolePlayEngine(resolve_persona(PERSONA, variant='v1'), staged=False, seed='s12')
@@ -2052,6 +2055,24 @@ class PeerGuardRows(unittest.TestCase):
         self.assertEqual(e.admin_log(final=True)['staged_voicing']['blocked'],
                          {'staged_price_leak:pre_pricing_money': 1,
                           'staged_voice:agenda_speak': 1})
+
+
+class IntegrationVolunteeredNeedRows(unittest.TestCase):
+    """Integration listening: on a staged call a hidden fact the model volunteers before it is
+    hers to tell is never heard (the guard drops it); it is counted by rule in the admin log,
+    not posted as a guard row toward the API's three-row limit."""
+
+    def test_a_volunteered_hidden_fact_is_counted_not_heard(self):
+        from r1_guard import StreamGuard
+        e = engine()
+        plan = e.plan_turn('Our programme has lots of great features.', 10)
+        guard = StreamGuard(plan.guard_ctx)
+        heard = guard.feed('Sounds good. With two kids, evenings and weekends are my only study '
+                           'time. ') + guard.flush()
+        self.assertEqual(heard, ['Sounds good.'])
+        e.record_guard(guard.result)
+        self.assertEqual(e.admin_log(final=True)['staged_voicing']['blocked'],
+                         {'volunteered_need:time': 2})
 
 
 class PeerStreamGuard(unittest.TestCase):
@@ -2187,3 +2208,48 @@ class ReviewLaneFollowUps(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class IntegrationLiveNegationScope(unittest.TestCase):
+    """Integration listening (live model replies): a negator belongs to its own clause. "after
+    three weeks; no structure" does not negate "weeks", and "No, I need a plan" does not negate
+    "need", so an agreeing told fact is credited and never followed by its authored sentence
+    again (a restating tail). Real contradictions still are not credited."""
+
+    def test_a_negator_does_not_reach_across_punctuation(self):
+        from r1_roleplay import _staged_consistent
+        authored = 'I quit a Python course after three weeks because I had no structure.'
+        for heard in ('I dropped a Python course after three weeks; no structure, so it fizzled.',
+                      'After three weeks, no structure, I quit that Python course.',
+                      'I gave up a Python course after three weeks - no structure at all.'):
+            with self.subTest(heard=heard[:40]):
+                self.assertTrue(_staged_consistent(authored, heard))
+        self.assertTrue(_staged_consistent('I need a plan I can explain to him.',
+                                           'No, honestly, I need a plan I can explain to him.'))
+        # A negation inside the same clause still contradicts.
+        for heard in ('I never quit a Python course after three weeks.',
+                      "I didn't quit the Python course after three weeks.",
+                      'The three weeks were not the problem with my Python course.'):
+            with self.subTest(heard=heard[:40]):
+                self.assertFalse(_staged_consistent(authored, heard))
+        self.assertFalse(_staged_consistent('I need a plan I can explain to him.',
+                                            "I don't need a plan to explain to him."))
+
+    def test_an_agreeing_told_fact_gets_no_authored_restatement(self):
+        e = engine(PERSONA, variant='v2', seed='s3')
+        r = 10
+        for advisor in (S.GENERIC, 'How do your evenings and the rest of your week work at the '
+                        'moment?', S.GENERIC, 'What happened the last time you tried to learn '
+                        'this?'):
+            plan = e.plan_turn(advisor, r)
+            if plan.line_id == 'ST-FACT-value':
+                break
+            hear(e, plan, r=r)
+            r += 30
+        self.assertEqual(plan.line_id, 'ST-FACT-value')
+        reply = ("I dropped a Python course after three weeks; no structure, so it fizzled. And I "
+                 "wonder if I'm too old to start coding, so I need to know how I'd keep going "
+                 "this time.")
+        speech = hear(e, plan, reply, r=r)
+        self.assertEqual(speech.tail_text, '')
+        self.assertEqual(speech.text, reply)

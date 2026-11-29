@@ -2748,8 +2748,11 @@ STAGED_PRICE_LEAK = 'staged_price_leak'
 # Peer review: the staged voice and staged price checks drop a generated sentence before it is
 # spoken, so the candidate never hears it: their hits are counted by rule in the admin log
 # (``staged_voicing['blocked']``) and never posted as guard rows (the API fails a session at
-# three rows). Both categories exist only with the staged flag on.
-STAGED_UNHEARD_CATEGORIES = frozenset({STAGED_VOICE, STAGED_PRICE_LEAK})
+# three rows). Both categories exist only with the staged flag on. Integration listening: so is a
+# hidden fact she volunteers before it is hers to tell (``volunteered_need``: dropped, or
+# replaced by her surface line); both readers of this set act only on a staged call, so the
+# legacy rows are unchanged.
+STAGED_UNHEARD_CATEGORIES = frozenset({STAGED_VOICE, STAGED_PRICE_LEAK, VOLUNTEERED_NEED})
 _STAGED_LABEL = re.compile(
     r"\bST-[A-Z]|[\[\]{}<>]|\w_\w|\bhint\s*(?:\d|one|two|three|strength)\b|\bstrength\s*\d"
     r"|\b(?:discovery|pricing|decision|objection|finish)\s+stage\b|\bstage\s+(?:\d|one|two|three"
