@@ -334,6 +334,28 @@ class TestCard(unittest.TestCase):
         self.assertEqual(len(persona.verify_card({"facts": [good]}, call)[0]["facts"]), 1)
         self.assertEqual(persona.verify_card({"facts": [bad]}, call)[1]["dropped"][0]["rule"], "T9")
 
+    def test_a_bare_yes_carries_a_flag_only_after_a_bot_question_on_it(self):
+        call = make_call([(PLAN[1][1] + " Could you join earlier if needed?", "Thirty days. Yes.", False),
+                          (PLAN[2][1], "Yes.", False)])
+        a, b = (f.turn_id for f in call.facts)
+        ok = {"id": "F1", "slot": "notice_period", "value": "Thirty days", "flags": {"early_join": True},
+              "evidence": [{"turn": a, "quote": "Thirty days. Yes."}]}
+        bad = {"id": "F2", "slot": "current_ctc", "value": "Yes", "flags": {"negotiable": True},
+               "evidence": [{"turn": b, "quote": "Yes"}]}
+        out, report = persona.verify_card({"facts": [ok, bad]}, call)
+        self.assertEqual([f["id"] for f in out["facts"]], ["F1"])
+        self.assertEqual(report["dropped"], [{"id": "F2", "rule": "T5"}])
+
+    def test_untraceable_paraphrase_is_discarded_and_the_quote_kept(self):
+        t = turn_of(self.call, "inside sales")
+        card = {"answers": {"q1": {"points": [{"id": "A1", "text": "Led a huge enterprise team at Acme",
+                                               "evidence": [{"turn": t, "quote": "inside sales for three years"}]}]}}}
+        out, report = persona.verify_card(card, self.call)
+        point = out["answers"]["q1"]["points"][0]
+        self.assertNotIn("text", point)
+        self.assertTrue(point["text_dropped"])
+        self.assertEqual(report["facts_dropped"], 0)
+
     def test_style_counts_match_hand_counts(self):
         style = persona.measure_style(self.call)
         self.assertEqual(style["split_rate"]["num"], 1)
