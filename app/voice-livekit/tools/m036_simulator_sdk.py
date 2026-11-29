@@ -193,6 +193,10 @@ class TtsLedger:
         self.fail_next = 0
         self.stall_next = 0
         self.empty_next = 0
+        #: Optional one-shot hold: the FIRST text matching ``match`` waits
+        #: (bounded by ``max_sec``) until ``release()`` is true before any
+        #: audio exists, so a reply can be cut before its first frame.
+        self.hold_first: dict | None = None
 
 
 def memory_tts(ledger: TtsLedger):
@@ -219,6 +223,18 @@ def memory_tts(ledger: TtsLedger):
                 row["outcome"] = "empty"
                 output_emitter.flush()
                 return
+            hold = ledger.hold_first
+            if hold is not None and not hold.get("used") and hold["match"](text):
+                hold["used"] = True
+                row["outcome"] = "held"
+                engage = hold.get("on_engage")
+                if callable(engage):
+                    engage()
+                deadline = time.monotonic() + float(hold.get("max_sec", 10.0))
+                while not hold["release"]() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.005)
+                row["released_at"] = time.monotonic()
+                row["outcome"] = "synthesized_after_hold"
             seconds = speech_seconds(text)
             samples = max(1, int(SAMPLE_RATE * seconds))
             output_emitter.push(b"\x00\x00" * samples)

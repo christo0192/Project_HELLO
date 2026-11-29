@@ -813,7 +813,9 @@ class TestS06RepeatOverAnUndeliveredInvite(_S15Case):
                 self.assertNotIn(ANSWER_MARK, out)
                 logs = self._invite_logs(hooks)
                 self.assertNotIn("invite_superseded_question", logs)
-                self.assertIn("reinvite_spoken", logs)
+                # Lane A: authored (scheduled) here; "spoken" needs its playout.
+                self.assertIn("reinvite_scheduled", logs)
+                self.assertNotIn("reinvite_spoken", logs)
                 self.assertEqual(self._state_of(agent), "wind_down_pending")
                 await self._stop(hooks)
 

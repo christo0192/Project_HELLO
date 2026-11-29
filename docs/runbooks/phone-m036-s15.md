@@ -33,6 +33,8 @@ after the invite already played are matched from the recent callbacks.
 | Drifted (another line played, not ending on a question) or empty/rejected generation | After the 1.5 s quiet grace and the first-audio watchdog (a newer fallback handle wins), the fixed re-invite is said once. Any fresh candidate speech inside the grace (speaking, or a speech end) cancels it: their turn or the silence ladder owns the invite. |
 | Silence over an undelivered invite | The silence loop says the re-invite once, then the usual Q&A nudge and close. |
 | Re-invite also fails | Q&A opens with `invite_delivered=False`; there is never a second re-invite. |
+| Q&A opened but no attempt's question was ever heard (every attempt cut before "any questions" played) | The candidate's FIRST non-question reply in Q&A (a remark the judge reads as OTHER, or a bare "Yeah") gets the fixed invite once, as fixed copy: "Thank you for sharing that. " + the re-invite (a remark) or the re-invite alone (a bare yes), instead of a plain acknowledgement or "Sure, go ahead." Not when the candidate already engaged (an early question, decline or callback took over the invite, or a Q&A round was answered), and never twice (lane A final, `qna_invite_carried`). |
+| A presence-only turn in Q&A ("Hello?", "Hello Hmm", "Are you there?") | Never read as "nothing more to ask" and never a close: fixed copy once, "Yes, I'm here. Is there anything else you'd like to ask me?" after an answered question, or "Yes, I'm here. " + the re-invite before any (lane A final, `qna_presence_answered`). A second one takes the ordinary routing. |
 
 A candidate final that beats the invite's callback waits at most 1.0 s for it.
 
@@ -96,12 +98,25 @@ Content-free categories only (no text, names or numbers):
 
 - `phone_qna_invite`: `invite_authorized`, `invite_delivered`,
   `invite_interrupted`, `invite_drifted`, `invite_empty`,
-  `invite_superseded_{question,decline,stop,callback}`, `reinvite_spoken`
-  (`phase` = `turn` / `drifted` / `silence`), `reinvite_delivered`,
+  `invite_superseded_{question,decline,stop,callback}`, `reinvite_scheduled`
+  (authored; `phase` = `turn` / `drifted` / `silence`), `reinvite_spoken`
+  (only once its words actually played: played in full, or cut after part
+  of it played), `reinvite_unheard` (an attempt cut before any of its words
+  played, for example cancelled because the candidate resumed: the one
+  re-invite is kept for their next turn or the silence ladder, at most
+  `REINVITE_UNHEARD_MAX` = 2 times), `reinvite_delivered`,
   `reinvite_undelivered`, `reinvite_interrupted`, `reinvite_empty`,
   `invite_callback_wait_timeout`, `invite_silence_unresolved`,
   `invite_unresolved_turn`, `reinvite_yielded_to_candidate`,
-  `reinvite_yielded_to_recovery` (bundle wiring, below).
+  `reinvite_yielded_to_recovery` (bundle wiring, below), `qna_invite_carried`
+  (the first Q&A reply carried the invite nobody heard; at most once),
+  `qna_presence_answered` (a Q&A presence check answered; at most once).
+  The drifted-invite grace counts candidate speech from the failed invite's
+  playout callback (not from when its settle task first ran).
+  `reinvite_unheard` is never logged for an invite that was already resolved.
+- `phone_llm_node`: `fixed_reply_streamed` (the turn re-invite, and the
+  S06 x S15 repeat of the invite, are fixed copy: the agent streams the
+  line verbatim for that reply with no model call; lane A, 2026-11-29).
 - `phone_qna_close`: `deterministic_stop`, `deterministic_decline`,
   `elliptical_question`, `repeat_question_rider`.
 - `phone_terminal_reply`: `goodbye_handle_wait_failed`,
@@ -139,3 +154,13 @@ judge faults, goodbye proof, OFF equivalence, review regressions, the ON
 battery of the pinned Q&A rules), plus `tests.test_closing`,
 `tests.test_codex_p0b_closing_vad`, `tests.test_phone_teardown`,
 `tests.test_phone_teardown_edges`, `tests.test_phone_preloop_close`.
+
+Lane A (fixed copy, truthful logs, unheard attempts, the carried invite):
+`tests.test_m036_s15_fixed_reinvite` (bare), plus two real-SDK modules that
+CI runs in a required step where a skip fails:
+`tests.test_m036_s15_fixed_reinvite_sdk` (`M036_FIXED_REPLY_SDK_REQUIRED=1`)
+and `tests.test_m036_s15_unheard_invite_sdk`
+(`M036_UNHEARD_INVITE_SDK_REQUIRED=1`): the smoke2 ebe5f4b9 sequence replayed
+deterministically on the production session (invite cut by a mid-answer
+piece, the fixed re-invite cut before its first frame by the next piece, then
+heard once, decline, goodbye), with a negative control and the OFF baseline.

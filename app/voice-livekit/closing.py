@@ -93,6 +93,15 @@ PHONE_QNA_REINVITE_TEXT = (
     "Before we wrap up, do you have any questions for me about the role, "
     "team, company, or process?"
 )
+#: Lane A: Q&A opened although the candidate never heard the invite (every
+#: attempt was cut before its question played). Their FIRST non-question
+#: reply then gets this fixed copy once, so they are actually asked.
+PHONE_QNA_ACK_INVITE_TEXT = "Thank you for sharing that. " + PHONE_QNA_REINVITE_TEXT
+#: Lane A final: a presence-only turn in Q&A ("Hello? Hmm") is the candidate
+#: checking the line, never "nothing more to ask": answer it and keep the
+#: floor open, once (after an answered question / before any).
+PHONE_QNA_PRESENCE_TEXT = "Yes, I'm here. Is there anything else you'd like to ask me?"
+PHONE_QNA_PRESENCE_INVITE_TEXT = "Yes, I'm here. " + PHONE_QNA_REINVITE_TEXT
 #: A repeated Q&A recovery deferral is never re-spoken byte-identically and
 #: never gets a screening re-ask prefix ("Sorry, one more time - ...").
 PHONE_QNA_REPEAT_DEFERRAL_TEXT = (
@@ -106,6 +115,13 @@ INVITE_CALLBACK_WAIT_SEC = 1.0
 #: newer handle) can claim it first, and any fresh candidate speech inside
 #: the grace hands the invite to their turn instead (never a talk-over).
 REINVITE_SETTLE_SEC = 1.5
+#: A re-invite attempt cut before ANY of its words played (the candidate was
+#: still talking: S04 cancels a pre-output reply when they resume, or a
+#: barge-in hit the fixed say before its first frame) was never heard, so it
+#: does not spend the ONE re-invite: the candidate's next turn (or the silence
+#: ladder) gets it. At most this many unheard attempts; each needs a new
+#: candidate turn or a silence, so it can never loop on its own.
+REINVITE_UNHEARD_MAX = 2
 #: Recovery phases where a screening re-ask prefix is never prepended.
 QNA_NO_REASK_PREFIX_PHASES = frozenset({"wind_down", "candidate_qna", "closing"})
 

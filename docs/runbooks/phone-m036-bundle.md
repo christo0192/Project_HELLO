@@ -55,6 +55,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_NATURAL_RECONNECT` | S16 | - | - |
 | voice | `PHONE_OPENING_SEAM` | S16 | - | - |
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
+| voice | `PHONE_TURN_INSTRUCTION_ORDER` | S19 | - | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
@@ -126,8 +127,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `14d5-d82b-700e-d07b` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `92db-ce04-c0f8-c3e3` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `f8bc-0817-abf5-1c2f` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `c640-2aac-a7fc-7c0f` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -250,8 +251,10 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=14d5-d82b-700e-d07b`,
-     `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
+     Every machine must show `bundle_on`, `schema=f8bc-0817-abf5-1c2f`,
+     `option_count=17` (one per voice child in the "Child flags" table above;
+     `tests.test_m036_bundle` pins this number to the code), and no
+     `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
      show `bundle_on`, `schema=e796-9c22-f19e-b8df`.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its
@@ -288,7 +291,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=92db-ce04-c0f8-c3e3` (phone worker) and
+4. Verify `bundle_off` with `schema=c640-2aac-a7fc-7c0f` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.

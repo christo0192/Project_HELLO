@@ -24,7 +24,8 @@
         { "name": "PHONE_DATED_ROLE_FACTS", "slice": "S09", "requires": [], "profileRequires": [] },
         { "name": "PHONE_NATURAL_RECONNECT", "slice": "S16", "requires": [], "profileRequires": [] },
         { "name": "PHONE_OPENING_SEAM", "slice": "S16", "requires": [], "profileRequires": [] },
-        { "name": "PHONE_DELIVERED_QNA_CLOSE", "slice": "S15", "requires": [], "profileRequires": ["PHONE_WATCHDOG_SPEECH_PAUSE"] }
+        { "name": "PHONE_DELIVERED_QNA_CLOSE", "slice": "S15", "requires": [], "profileRequires": ["PHONE_WATCHDOG_SPEECH_PAUSE"] },
+        { "name": "PHONE_TURN_INSTRUCTION_ORDER", "slice": "S19", "requires": [], "profileRequires": [] }
       ],
       "config": {
         "PHONE_BULBUL_V4_VOICE": "simran_en_conversation",

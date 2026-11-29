@@ -88,7 +88,7 @@ M036_CHILD_FLAGS = (
     "PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_CARRIER_CALLBACK_GUARD", "PHONE_DATED_ROLE_FACTS",
     "PHONE_WARM_FACTUAL_REPLIES", "PHONE_BULBUL_V4", "PHONE_GENERAL_FOLLOWUPS",
     "PHONE_STREAMED_TAIL_RECOVERY", "PHONE_DELIVERED_QNA_CLOSE", "PHONE_NATURAL_RECONNECT",
-    "PHONE_OPENING_SEAM",
+    "PHONE_OPENING_SEAM", "PHONE_TURN_INSTRUCTION_ORDER",
 )
 #: Bounded non-switch configuration a target profile may set explicitly.
 BOUNDED_CONFIG = frozenset({"PHONE_QNA_MAX_ROUNDS", "PHONE_ROLE_PAY_CEILING", "PHONE_ROLE_JOINING_DATE",
@@ -937,6 +937,10 @@ def baseline_units(baseline: dict, units: list[dict]) -> dict[str, Path]:
         if (row.get("run_id"), row.get("variant"), row.get("seed"), row.get("source_id"), row.get("mode")) != (
                 unit["run_id"], "off", unit["seed"], unit["source_id"], unit["mode"]):
             raise CorpusError("baseline result does not match its unit")
+        if row.get("cap_exhausted"):
+            # The journal refused some of its requests, so it ran on fallbacks
+            # and is never evidence: run it fresh here under the shared cap.
+            continue
         found[unit["run_id"]] = path
     return found
 

@@ -53,6 +53,7 @@ class TestReinviteYieldsToRecoveryOwner(s15._S15Case):
         self.assertEqual(session.spoken, [], "no re-invite over the recovery owner")
         self.assertIn("reinvite_yielded_to_recovery", self._invite_logs(hooks))
         self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        self.assertNotIn("reinvite_scheduled", self._invite_logs(hooks))
         self.assertEqual(self._state_of(agent), "wind_down_pending")
         self.assertFalse(agent._s15_invite["reinvite_used"], "allowance kept")
         self.assertEqual(agent._s15_tasks, set())
@@ -62,6 +63,10 @@ class TestReinviteYieldsToRecoveryOwner(s15._S15Case):
         self.assertIsNone(controller.active)
         out, _ = await self._turn(hooks, "Sure.")
         self.assertIn(s15.REINVITE.lower(), out)
+        self.assertEqual(self._invite_logs(hooks).count("reinvite_scheduled"), 1)
+        # Lane A: authored is not spoken; it is logged once its words played.
+        self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        await self._deliver(agent, hooks, s15.REINVITE, 2)
         self.assertEqual(self._invite_logs(hooks).count("reinvite_spoken"), 1)
 
     async def test_without_an_episode_the_reinvite_still_speaks(self):
@@ -110,6 +115,7 @@ class TestSettleWaitsForTheSharedSlot(s15._S15Case):
         self.assertEqual(self._state_of(agent), "candidate_qna")
         self.assertIs(agent._closing_state_machine.invite_delivered, True)
         self.assertNotIn("reinvite_spoken", self._invite_logs(hooks))
+        self.assertNotIn("reinvite_scheduled", self._invite_logs(hooks))
         self.assertEqual(agent._s15_tasks, set())
 
     async def test_s15_alone_keeps_its_reviewed_single_wait(self):

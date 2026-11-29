@@ -56,8 +56,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "14d5-d82b-700e-d07b"
-FINGERPRINT_ALL_OFF = "92db-ce04-c0f8-c3e3"
+FINGERPRINT_ALL_ON = "f8bc-0817-abf5-1c2f"
+FINGERPRINT_ALL_OFF = "c640-2aac-a7fc-7c0f"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -79,6 +79,7 @@ READERS = {
     "PHONE_NATURAL_RECONNECT": phone.phone_natural_reconnect_enabled,
     "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled,
     "PHONE_DELIVERED_QNA_CLOSE": closing.delivered_qna_close_enabled,
+    "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled,
 }
 
 
@@ -170,6 +171,19 @@ class TestContract(unittest.TestCase):
         self.assertNotEqual(bundle.fingerprint({**ALL_ON, "PHONE_BULBUL_V4_VOICE": "  "}),
                             FINGERPRINT_ALL_ON)
         self.assertRegex(FINGERPRINT_ALL_ON, r"^[0-9a-f]{4}(?:-[0-9a-f]{4}){3}$")
+
+    def test_the_go_live_runbook_names_what_a_healthy_worker_prints(self):
+        """Review (lane A): the go-live check said `option_count=16` after a
+        17th child was added; a healthy machine would then read as a partial
+        failure (halt/rollback). Pin its count and fingerprints to the code."""
+        runbook = (ROOT / "docs/runbooks/phone-m036-bundle.md").read_text(encoding="utf-8")
+        counts = re.findall(r"`option_count=(\d+)`", runbook)
+        self.assertTrue(counts)
+        self.assertEqual({int(c) for c in counts}, {len(CHILDREN)})
+        self.assertIn(f"`schema={FINGERPRINT_ALL_ON}`", runbook)
+        self.assertIn(f"`schema={FINGERPRINT_ALL_OFF}`", runbook)
+        rows = re.findall(r"^\| voice \| `(PHONE_[A-Z0-9_]+)` \|", runbook, re.M)
+        self.assertEqual([r for r in rows if r in CHILDREN], list(CHILDREN))
 
 
 class TestMasterOverridesEveryChild(unittest.TestCase):

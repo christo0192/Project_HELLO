@@ -279,6 +279,25 @@ jobs:
           grep -v '^{"timestamp' /tmp/m036-sim.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-sim.log; then echo "::error::M036 simulator SDK tests skipped"; exit 1; fi
 
+      # M036 S15 fixed re-invite (lane A): `llm_node` streams fixed copy as a
+      # plain `str` chunk through the SDK's own perform_llm_inference and reads
+      # the newest instruction via ChatMessage.text_content. Checked against the
+      # REAL pinned SDK in the same venv. The unheard-invite replay runs the
+      # production session (S12 simulator) through a re-invite cut before its
+      # first frame. Two processes: the fixed-reply module imports the
+      # test_phone_gate helpers, whose plugin stubs must not reach the
+      # session replay. A skip is a failure.
+      - name: S15 fixed-reply and unheard-invite real-SDK tests (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          M036_FIXED_REPLY_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_s15_fixed_reinvite_sdk -v > /tmp/m036-fixed-reply.log 2>&1 || { cat /tmp/m036-fixed-reply.log; exit 1; }
+          cat /tmp/m036-fixed-reply.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-fixed-reply.log; then echo "::error::S15 fixed-reply SDK contract tests skipped"; exit 1; fi
+          M036_UNHEARD_INVITE_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_s15_unheard_invite_sdk -v > /tmp/m036-unheard-invite.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-unheard-invite.log; exit 1; }
+          grep -v '^{"timestamp' /tmp/m036-unheard-invite.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-unheard-invite.log; then echo "::error::S15 unheard-invite SDK replay skipped"; exit 1; fi
+
       # M036 S03 uses private copies of pinned Sarvam functions. Exercise the
       # actual stream URL path without a provider; required coverage cannot skip.
       - name: Saaras v4 phone real-SDK contract (livekit-agents 1.6.4)

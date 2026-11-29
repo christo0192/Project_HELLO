@@ -4735,6 +4735,17 @@ PHONE_CONTEXT_MAX_ITEMS = _bounded_int_env(os.getenv("PHONE_CONTEXT_MAX_ITEMS"),
 PHONE_CONTEXT_RECENT_ITEMS = _bounded_int_env(os.getenv("PHONE_CONTEXT_RECENT_ITEMS"), 20, 8, 4000)
 
 
+def phone_turn_instruction_order_enabled() -> bool:
+    """M036 lane A switch: both literal flags trimmed and ``on``.
+
+    PHONE_TURN_INSTRUCTION_ORDER keeps the bounded context in its original
+    order (see `bounded_phone_chat_context`). Off, or master off: the
+    baseline layout, byte for byte."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_TURN_INSTRUCTION_ORDER") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     """Return a bounded copy without mutating durable LiveKit history.
 
@@ -4757,6 +4768,24 @@ def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     recent = items[-PHONE_CONTEXT_RECENT_ITEMS:]
     retained: list[Any] = []
     seen: set[int] = set()
+    if phone_turn_instruction_order_enabled():
+        # M036 lane A: the SAME retained items, in their ORIGINAL order. The
+        # baseline emitted `stable` first, so the current turn's instruction
+        # (always among the newest authority items) landed right under the
+        # system prompt, ~20 items above the latest candidate line, and the
+        # model ignored it. Here the layout is the short-call layout minus
+        # the old conversation items: the system prompt stays the byte-stable
+        # head, older authority items stay older, and this turn's
+        # instruction keeps its place next to the latest candidate line.
+        keep = {id(item) for item in [*stable, *recent]}
+        for item in items:
+            marker = id(item)
+            if marker in keep and marker not in seen:
+                seen.add(marker)
+                retained.append(item)
+        bounded = copy_ctx()
+        bounded.items = retained
+        return bounded
     for item in [*stable, *recent]:
         marker = id(item)
         if marker not in seen:
@@ -4765,6 +4794,34 @@ def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     bounded = copy_ctx()
     bounded.items = retained
     return bounded
+
+
+def _phone_item_text(item: Any) -> str:
+    """The text of one chat item (SDK ChatMessage or a plain dict)."""
+    if isinstance(item, dict):
+        content = item.get("content")
+    else:
+        text = getattr(item, "text_content", None)
+        if isinstance(text, str):
+            return text
+        content = getattr(item, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        return "\n".join(part for part in content if isinstance(part, str))
+    return ""
+
+
+def _phone_newest_instruction_text(chat_ctx: Any) -> str:
+    """Text of the newest system/developer item of a reply context, or ""."""
+    items = getattr(chat_ctx, "items", None)
+    if not isinstance(items, list):
+        return ""
+    for item in reversed(items):
+        role = item.get("role") if isinstance(item, dict) else getattr(item, "role", "")
+        if str(role).lower() in {"system", "developer"}:
+            return _phone_item_text(item).rstrip()
+    return ""
 
 
 def _phone_turn_ctx_bindable(turn_ctx: Any) -> bool:
@@ -17717,6 +17774,20 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # happens; count surfaced on session close if cheap.
             self._developer_role_mapped = False
             self._developer_role_mapped_count = 0
+            # M036 S15 (lane A): fixed copy armed by the coordinator for the
+            # reply of THIS turn (see `arm_m036_fixed_reply`). None = inert.
+            self._m036_fixed_reply: str | None = None
+
+        def arm_m036_fixed_reply(self, text: Any) -> None:
+            """M036 S15: the next reply of this turn is ``text``, verbatim.
+
+            Only the S15 coordinator arms it (the fixed re-invite), so with
+            S15 off nothing changes. `llm_node` consumes it once and speaks
+            it with NO model call, but only when the reply's own context ends
+            with the instruction that quotes the line (proof the generation
+            belongs to the turn that armed it); otherwise it is dropped.
+            """
+            self._m036_fixed_reply = text if isinstance(text, str) and text.strip() else None
 
         def authorize_generation(
             self, objective_text: str | None, *, allow_closing: bool = False,
@@ -18029,6 +18100,21 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 )
                 return
 
+            fixed_reply = self._m036_fixed_reply
+            if fixed_reply is not None:
+                # M036 S15 (lane A): consumed by the first generation after
+                # the arm, whatever it is, so it can never leak to a later turn.
+                self._m036_fixed_reply = None
+                if (
+                    not self._gate_opening
+                    and _phone_newest_instruction_text(chat_ctx).endswith(fixed_reply)
+                ):
+                    _log.info(
+                        "unknown_event", error_type="phone_llm_node",
+                        error_category="fixed_reply_streamed",
+                    )
+                    yield fixed_reply
+                    return
             generation_ctx = bounded_phone_chat_context(chat_ctx)
             # F-B: the phone OpenAI-compat lane (DeepSeek/Sarvam etc.) rejects the
             # `developer` role with a non-retryable 400. Rewrite it to `system`

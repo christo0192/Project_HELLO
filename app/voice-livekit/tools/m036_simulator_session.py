@@ -535,6 +535,28 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         tts_ledger.fail_next = 1
     if failure == "empty_tts":
         tts_ledger.empty_next = 1
+    if failure == "reinvite_cut_before_audio":
+        # Lane A (smoke2 ebe5f4b9 ON): the fixed re-invite of a mid-answer
+        # piece was cancelled before its first frame because the candidate
+        # went on talking. Hold its first synthesis until the candidate's next
+        # piece starts, so that cut happens on every run, not by timing luck:
+        # while it is held the candidate says their next line at once, and the
+        # held audio is released only after that line ended (if nothing has
+        # cancelled the reply by then).
+        held_cut: dict = {"events": None, "answered": False}
+
+        def _engage() -> None:
+            held_cut["events"] = len(channels[-1].events)
+
+        tts_ledger.hold_first = {
+            "match": lambda text: "Before we wrap up" in (text or ""),
+            "release": lambda: (held_cut["events"] is not None
+                                and len(channels[-1].events) > held_cut["events"]),
+            "on_engage": _engage,
+            "max_sec": 10.0,
+        }
+    else:
+        held_cut = None
     plan = {"source": "m036_simulator", "question_count": len(call.questions),
             "questions": [{"key": q.key, "text": q.text, "mandatory": q.mandatory, "hint": None}
                           for q in call.questions]}
@@ -592,6 +614,14 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         upstream = fake.transport()
     endpoints = {phone._phone_interviewer_chat_url(), phone.phone_judge_url()}
     call_id = hashlib.sha256(f"{call.source_sha256}:{variant}:{seed}:{failure}:{persona}".encode()).hexdigest()[:24]
+    if journal is not None:
+        # A re-run of an interrupted unit (killed parent, reboot) gets a fresh
+        # request-id namespace: reusing the earlier attempt's ids made every
+        # early request a duplicate_request_id refusal (cap_exhausted). The
+        # earlier attempt's requests stay charged against the run cap.
+        prior = journal.attempts(call_id)
+        if prior:
+            call_id = f"{call_id}-a{prior + 1}"
     meter = prov.metered_transport(journal, call_id, endpoints, transport=upstream)
     http = httpx.AsyncClient(transport=meter, timeout=30)
     judge_transport = provider_resilience.HttpxTransport(
@@ -751,6 +781,11 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         while time.monotonic() < deadline:
             if task.done():
                 return False
+            if held_cut is not None and held_cut["events"] is not None and not held_cut["answered"]:
+                # failure="reinvite_cut_before_audio": the candidate goes on
+                # talking while the bot's held reply has no audio yet.
+                held_cut["answered"] = True
+                return "held"
             if (barge and phase() == "screening" and bot_speaking() and speaking_starts() > starts
                     and next_answer_barges()):
                 script.account_gate_leftovers()
@@ -818,7 +853,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 # Otherwise reply once the bot has spoken and gone quiet (or
                 # after a bounded wait when the bot is waiting for us).
                 waited = await wait_bot_turn(seen, 60.0, barge=True)
-                pace = "barge_in" if waited == "barge" else "after_bot_turn" if waited else "wait_timeout"
+                pace = ("barge_in" if waited == "barge" else "during_held_reply" if waited == "held"
+                        else "after_bot_turn" if waited else "wait_timeout")
             if task.done():
                 return
             seen = bot_lines()
