@@ -9859,9 +9859,25 @@ _STAGED_CLAUSE_BREAK = re.compile("[.;:!?,]|\\s-+\\s|[\\u2013\\u2014]")
 _STAGED_DETERMINER_NEGATORS = frozenset({'no', 'none', 'nothing', 'neither', 'nor'})
 
 
+# The auxiliaries a negator may follow ("has not helped", "is not a problem"). A contraction is
+# read as its two words, so "hasn't helped" and "has not helped" have one polarity.
+_STAGED_AUX = _STAGED_COPULA | frozenset({'has', 'have', 'had', 'do', 'does', 'did', 'can',
+                                          'could', 'should', 'may', 'might', 'must', 'shall'})
+_STAGED_CONTRACTED = {'won': 'will', 'ca': 'can', 'sha': 'shall'}
+# "not just knowing them" adds to the knowing; it denies nothing.
+_STAGED_NOT_ADDITIVE = frozenset({'just', 'only', 'merely', 'simply'})
+
+
 def _staged_tokens(text: str) -> list[str]:
     marked = _STAGED_CLAUSE_BREAK.sub(f' {_STAGED_CLAUSE_MARK} ', fold(text).lower())
-    return re.findall(r"[a-z0-9']+|\|", marked)
+    tokens: list[str] = []
+    for token in re.findall(r"[a-z0-9']+|\|", marked):
+        if token.endswith("n't") and len(token) > 3:
+            base = token[:-3]
+            tokens += [_STAGED_CONTRACTED.get(base, base), 'not']
+        else:
+            tokens.append(token)
+    return tokens
 
 
 def _staged_stem_of(token: str) -> str | None:
@@ -9874,17 +9890,25 @@ def _staged_stem_of(token: str) -> str | None:
 def _staged_negated(tokens: list[str], i: int, before: int) -> bool:
     """The word at ``i`` is negated: a negator in the ``before`` words ahead of it, or straight
     after it ("supervision isn't a problem", "catching up is not ...")."""
-    ahead = tokens[max(0, i - before):i]
-    if _STAGED_CLAUSE_MARK in ahead:  # only the words of its own clause
-        ahead = ahead[len(ahead) - ahead[::-1].index(_STAGED_CLAUSE_MARK):]
-    if any(_staged_negator(t) for t in ahead):
+    start = max(0, i - before)
+    for k in range(i - 1, start - 1, -1):  # only the words of its own clause
+        if tokens[k] == _STAGED_CLAUSE_MARK:
+            break
+        if _staged_negator(tokens[k]) and not (
+                k + 1 < len(tokens) and tokens[k + 1] in _STAGED_NOT_ADDITIVE):
+            return True
+
+    def denies(k: int) -> bool:
+        # A negator ending its clause negates an elided verb ("since self-study hasn't."), not
+        # the word before it.
+        return (k < len(tokens) and _staged_negator(tokens[k])
+                and k + 1 < len(tokens) and tokens[k + 1] != _STAGED_CLAUSE_MARK
+                and tokens[k + 1] not in _STAGED_NOT_ADDITIVE)
+
+    nxt = tokens[i + 1] if i + 1 < len(tokens) else ''
+    if denies(i + 1) and nxt not in _STAGED_DETERMINER_NEGATORS:
         return True
-    after = tokens[i + 1:i + 3]
-    if _STAGED_CLAUSE_MARK in after:
-        after = after[:after.index(_STAGED_CLAUSE_MARK)]
-    return bool(after) and ((_staged_negator(after[0])
-                             and after[0] not in _STAGED_DETERMINER_NEGATORS) or (
-        after[0] in _STAGED_COPULA and len(after) > 1 and _staged_negator(after[1])))
+    return nxt in _STAGED_AUX and denies(i + 2)
 
 
 def _staged_consistent(authored: str, heard: str) -> bool:

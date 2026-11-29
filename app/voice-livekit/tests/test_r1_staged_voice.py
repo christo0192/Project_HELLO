@@ -2253,3 +2253,27 @@ class IntegrationLiveNegationScope(unittest.TestCase):
         speech = hear(e, plan, reply, r=r)
         self.assertEqual(speech.tail_text, '')
         self.assertEqual(speech.text, reply)
+
+    def test_contractions_not_just_and_an_elided_negation_are_read_alike(self):
+        """Live listening: "hasn't helped" and "has not helped" are the same polarity; "not just
+        knowing them" adds to the knowing; "since self-study hasn't." negates an elided verb, not
+        the study. Each was judged a contradiction and her authored sentence said again."""
+        from r1_roleplay import _staged_consistent
+        authored = ('I need applied ML practice, because knowing individual topics has not '
+                    'helped me put them together.')
+        for heard in ("Knowing separate topics hasn't helped me put them together, so I need "
+                      "applied practice.",
+                      'I need applied practice putting the topics together, not just knowing '
+                      'them one by one.'):
+            with self.subTest(heard=heard[:40]):
+                self.assertTrue(_staged_consistent(authored, heard))
+        ask = 'How would this learning approach help me apply what I study in an ML interview?'
+        self.assertTrue(_staged_consistent(
+            ask, 'My real question is how this approach would help me apply what I study in an '
+                 "ML interview, since self-study hasn't."))
+        # Still contradictions: the help denied, or the worry.
+        self.assertFalse(_staged_consistent(
+            ask, "This learning approach wouldn't help me apply anything in an ML interview."))
+        self.assertFalse(_staged_consistent(
+            'I worry about repeating basics instead of advanced work.',
+            "I don't worry about repeating basics."))
