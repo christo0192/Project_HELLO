@@ -81,6 +81,8 @@ CHILDREN: tuple[Child, ...] = (
     # M036 lane A: per-turn instruction keeps its place in a bounded context.
     Child("PHONE_TURN_INSTRUCTION_ORDER", "S19"),
     Child("PHONE_SUSTAINED_SPEECH_YIELD", "S18", requires=(S01, S02)),
+    # M036 S23: early-answer mapping; its say-back rides S09's ack guard.
+    Child("PHONE_EARLY_ANSWER_MAPPING", "S23", requires=("PHONE_WARM_FACTUAL_REPLIES",)),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 

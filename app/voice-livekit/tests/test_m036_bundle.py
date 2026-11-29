@@ -43,6 +43,7 @@ import agent as agent_mod
 import closing
 import observability
 import phone
+import phone_early_answers
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_speech_yield
@@ -57,8 +58,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "6489-ec13-059d-3028"
-FINGERPRINT_ALL_OFF = "f7a8-a5d1-b9de-a579"
+FINGERPRINT_ALL_ON = "2ccf-29cf-9d7b-0ec1"
+FINGERPRINT_ALL_OFF = "4a9b-8c15-324f-1596"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -82,6 +83,7 @@ READERS = {
     "PHONE_DELIVERED_QNA_CLOSE": closing.delivered_qna_close_enabled,
     "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled,
     "PHONE_SUSTAINED_SPEECH_YIELD": phone_speech_yield.sustained_speech_yield_enabled,
+    "PHONE_EARLY_ANSWER_MAPPING": phone_early_answers.early_answer_mapping_enabled,
 }
 
 
@@ -257,6 +259,7 @@ class TestDependencyRules(unittest.TestCase):
             "PHONE_WATCHDOG_SPEECH_PAUSE": {"PHONE_STALE_REPLY_CANCEL", "PHONE_STREAMED_TAIL_RECOVERY",
                                             "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD"},
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
+            "PHONE_WARM_FACTUAL_REPLIES": {"PHONE_EARLY_ANSWER_MAPPING"},
         }
         for name in CHILDREN:
             closure = bundle.supported_surgical_off(name)
@@ -275,6 +278,7 @@ class TestDependencyRules(unittest.TestCase):
             "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
                                             "s18_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
+            "PHONE_WARM_FACTUAL_REPLIES": ("s23_requires_s09",),
         }
         for prerequisite, rules in broken.items():
             with self.subTest(prerequisite_off=prerequisite):

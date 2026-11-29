@@ -57,6 +57,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_DELIVERED_QNA_CLOSE` | S15 | - (yields to S02's episode when S02 is on) | S02 |
 | voice | `PHONE_TURN_INSTRUCTION_ORDER` | S19 | - | - |
 | voice | `PHONE_SUSTAINED_SPEECH_YIELD` | S18 (lane B) | S01, S02 (inert otherwise; the false-yield recovery is an S02 `speech_yield` episode) | - |
+| voice | `PHONE_EARLY_ANSWER_MAPPING` | S23 | S09 `PHONE_WARM_FACTUAL_REPLIES` (inert otherwise; the say-back of an earlier answer is checked by S09's acknowledgement guard) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
@@ -86,6 +87,23 @@ rescore. The SQL readers of dispositions (the 0090 funnel answered count, the
 0114 repair) are unchanged and still undercount such calls. Rig call 00ace925:
 6/10 today, 8/10 with the child on.
 
+`PHONE_EARLY_ANSWER_MAPPING` (voice, S23): when the candidate already stated a
+clear value for a LATER factual question (notice period, expected CTC,
+location) while answering an earlier one, the bot does not ask it again. The
+model acknowledges the value in passing, in its own words and with the
+candidate's own value, then asks the next unanswered question; a partly
+answered question is asked for its missing part only. Strict rules decide
+("when unsure, ask"); current CTC and years of experience are not mapped. The
+skipped key is filed through 0086's own forward-skip row
+(`volunteered_with_evidence`, no migration, no API change); that row points at
+the source boundary's turn range while the words came earlier, which is
+harmless because turn ranges are never read (the scorer reads answers from
+the transcript). Log line `phone_m036_early_answer` (content-free:
+`skip_full`, `skip_partial`, `skip_deferred`, `inherited_vetoed`,
+`sayback_played`, `sayback_unheard`, `sayback_mismatch`, `corrected_after_skip`).
+A call that ends right after the say-back turn files no skip (the terminal
+flush carries no covered keys); the words stay in the transcript.
+
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).
 
@@ -101,6 +119,7 @@ child that depends on it.
 | S01 `PHONE_INTERRUPTED_CREDIT_GUARD` | S04 |
 | S02 `PHONE_WATCHDOG_SPEECH_PAUSE` | S04, S14, S15 |
 | S06 `PHONE_REPEAT_PRESENCE_REPAIR` | S07, S13 |
+| S09 `PHONE_WARM_FACTUAL_REPLIES` | S23 |
 | voice or API `PHONE_DATED_ROLE_FACTS`, or API `PHONE_SCORE_STT_AWARE` | the whole pair: voice `PHONE_DATED_ROLE_FACTS`, API `PHONE_DATED_ROLE_FACTS` and `PHONE_SCORE_STT_AWARE` |
 | any other single child | nothing else |
 
@@ -128,8 +147,8 @@ Expected fingerprints for the two complete profiles:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `6489-ec13-059d-3028` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `f7a8-a5d1-b9de-a579` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON (`all-on`) | `2ccf-29cf-9d7b-0ec1` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `4a9b-8c15-324f-1596` | `c2fa-d0f5-fafc-cdb6` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -252,8 +271,8 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=6489-ec13-059d-3028`,
-     `option_count=18` (one per voice child in the "Child flags" table above;
+     Every machine must show `bundle_on`, `schema=2ccf-29cf-9d7b-0ec1`,
+     `option_count=19` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
@@ -292,7 +311,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=f7a8-a5d1-b9de-a579` (phone worker) and
+4. Verify `bundle_off` with `schema=4a9b-8c15-324f-1596` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
