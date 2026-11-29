@@ -1,5 +1,13 @@
 # M036 S09: warm factual replies and dated role facts (phone, dark)
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 Phone worker only. The browser (WebRTC) and R1 prompts are unchanged. Consent,
 recording, opt-out, appeal and jurisdiction copy is unchanged.
 
@@ -92,6 +100,12 @@ deferral.
   recruiter hint on a rewritten question is dropped. The stored `text` and
   key are unchanged, and the rewrite never depends on the clock.
 
+S13 interaction: S13 follow-ups still evaluate a rewritten dated q8 with
+the stored dated spec, so a bare "yes" to the open question gets one
+notice-period follow-up (never the date); see the S13 runbook, Known limits.
+The scorer half of this switch lives in the API: production turns it on only
+through `docs/runbooks/phone-m036-bundle.md` (both apps, cross-app pair).
+
 ## Not covered here
 
 - API scoring. S05 owns `phone-policy.ts`, which is not on this branch's base,
@@ -124,7 +138,7 @@ unset the secret only after that deploy. A secret shadows `[env]`.
 
 ```powershell
 Set-Location app\voice-livekit
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_warm_facts tests.test_prompting tests.test_phone_disclosure_pinned tests.test_codex_a_tts_first_fragment -v
+python -m unittest tests.test_m036_warm_facts tests.test_prompting tests.test_phone_disclosure_pinned tests.test_codex_a_tts_first_fragment -v
 ```
 
 OFF and master-OFF/children-ON are pinned to the sha256 of the parent commit's

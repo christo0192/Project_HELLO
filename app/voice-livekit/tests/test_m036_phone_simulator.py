@@ -792,7 +792,11 @@ class TestProfiles(unittest.TestCase):
                  "PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_TURN_MODE"}
         # Also with an empty production baseline, so the parent's value could
         # only be stopped by the isolation itself, not masked by fly's "off".
-        with patch.object(sim, "_schema_voice_names", return_value=names),                 patch.object(sim, "production_baseline_env", return_value={}), patch.dict(os.environ, parent):
+        with (
+            patch.object(sim, "_schema_voice_names", return_value=names),
+            patch.object(sim, "production_baseline_env", return_value={}),
+            patch.dict(os.environ, parent),
+        ):
             off = sim.profile_environment("off")
             pinned = sim.profile_environment("on", {
                 "off": {}, "on": {"PHONE_M036_BUNDLE": "on", "PHONE_GENERAL_FOLLOWUPS": "off",

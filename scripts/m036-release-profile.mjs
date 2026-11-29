@@ -18,7 +18,7 @@
 // Exit codes: 0 ok, 1 refused (fail closed), 2 usage.
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -107,7 +107,9 @@ export function fingerprint(values, { app, contract }) {
   const lines = [flag(contract.master), ...config.children.map((c) => flag(c.name))];
   if (app === 'voice') {
     for (const [name, fallback] of Object.entries(config.config ?? {})) {
-      lines.push(`${name}=${(values.get(name) ?? '').trim() || fallback}`);
+      // Default only when UNSET: a set-but-empty value is recorded as empty
+      // (the worker treats it as an invalid profile), matching the worker.
+      lines.push(`${name}=${values.has(name) ? String(values.get(name)).trim() : fallback}`);
     }
   } else {
     lines.push(`SCORER_POLICY=${contract.scorerPolicyVersion}`);
@@ -189,29 +191,69 @@ export function validatePair(voiceText, apiText, { contract, expect = 'supported
   }
   const all = (result, value) => result.master === value
     && Object.values(result.requested).every((v) => v === value);
+  if (expect === 'supported' && !errors.length) {
+    // Only the tested states: all-on, all-off, or exactly one tabled
+    // surgical-OFF state (both apps). A hand-edited multi-child-off profile
+    // breaks no rule but was never tested, so it is refused here.
+    const matches = (target) => {
+      const profiles = targetProfiles(target, contract);
+      return ['voice', 'api'].every((app) => {
+        const parsed = app === 'voice' ? voiceParsed : apiParsed;
+        return [...profiles[app]].every(([name, value]) => parsed.values.get(name) === value);
+      });
+    };
+    const children = [...appContract(contract, 'voice').children, ...appContract(contract, 'api').children];
+    const targets = ['all-on', 'all-off', ...children.map((c) => `surgical-off:${c.name}`)];
+    const supported = targets.find((target) => matches(target));
+    if (!supported) errors.push('untested_state: not all-on, all-off or one tabled surgical-OFF state');
+  }
   if (expect === 'all-on' && !(all(voice, true) && all(api, true))) errors.push('expected the complete bundle ON in both apps');
   if (expect === 'all-off' && !(all(voice, false) && all(api, false))) errors.push('expected the bundle OFF in both apps');
   if (!['supported', 'all-on', 'all-off'].includes(expect)) throw new UsageError('expect must be supported, all-on or all-off');
   return { ok: errors.length === 0, errors, voice, api };
 }
 
+/** Windows PowerShell 5.1 `Out-File -Encoding utf8` writes a UTF-8 BOM. */
+const stripBom = (text) => String(text ?? '').replace(/^﻿/, '');
+
+/** Today's IST calendar date (YYYY-MM-DD) at `nowMs`. */
+export function istDate(nowMs) {
+  return new Date(nowMs + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/** A gate input older than this (seconds, by file mtime) is stale. */
+export const GATE_MAX_INPUT_AGE_SEC = 600;
+
 /** The live-call gate before any change: fails closed on anything but a fresh,
- * authenticated health body with zero live calls and a raised halt, every
- * machine of both voice apps stopped, and assessments attested idle. */
-export function gateCheck({ healthText, phoneMachinesText, voiceMachinesText, assessmentsIdle }) {
+ * authenticated health body with zero live calls and an operator_pause halt
+ * whose control row is present, today's IST date, every machine of both voice
+ * apps stopped, every input saved within the last 10 minutes, and assessments
+ * attested idle. */
+export function gateCheck({ healthText, phoneMachinesText, voiceMachinesText, assessmentsIdle,
+  nowMs = Date.now(), inputAgesSec = null }) {
   const errors = [];
   let health;
-  try { health = JSON.parse(healthText); } catch { errors.push('health: not a JSON health body (missing or 401 fails closed)'); }
+  try { health = JSON.parse(stripBom(healthText)); } catch { errors.push('health: not a JSON health body (missing or 401 fails closed)'); }
   if (health) {
     if (health.ok !== true) errors.push('health: ok is not true');
     const c = health.concurrency;
     if (!c || c.live !== 0) errors.push('health: concurrency.live is not exactly 0');
     if (!c || c.live_with_unexpired_lease !== 0) errors.push('health: concurrency.live_with_unexpired_lease is not exactly 0');
     if (!health.admission || health.admission.halted !== true) errors.push('health: admissions are not halted');
+    if (!health.admission || health.admission.control_present !== true) errors.push('health: admission control row not present (an unreadable halt is not a halt)');
+    if (!health.admission || health.admission.halt_reason !== 'operator_pause') errors.push('health: halt_reason is not operator_pause');
+    if (!health.window || health.window.ist_date !== istDate(nowMs)) errors.push("health: window.ist_date is not today's IST date (stale health body)");
+  }
+  if (inputAgesSec) {
+    for (const [label, age] of Object.entries(inputAgesSec)) {
+      if (!(typeof age === 'number' && age >= 0 && age <= GATE_MAX_INPUT_AGE_SEC)) {
+        errors.push(`${label}: saved more than ${GATE_MAX_INPUT_AGE_SEC / 60} minutes ago (re-read it now)`);
+      }
+    }
   }
   for (const [label, text] of [['project-hello-phone-voice', phoneMachinesText], ['project-hello-voice', voiceMachinesText]]) {
     let machines;
-    try { machines = JSON.parse(text); } catch { errors.push(`${label}: not a machines JSON list`); continue; }
+    try { machines = JSON.parse(stripBom(text)); } catch { errors.push(`${label}: not a machines JSON list`); continue; }
     if (!Array.isArray(machines) || machines.length === 0) { errors.push(`${label}: no machines listed`); continue; }
     const running = machines.filter((m) => !m || m.state !== 'stopped').length;
     if (running) errors.push(`${label}: ${running} machine(s) not stopped`);
@@ -350,8 +392,11 @@ export function main(argv, { stdout = process.stdout, root = ROOT } = {}) {
     case 'gate': {
       need('health', 'phone-machines', 'voice-machines');
       const readOrEmpty = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
+      const ageOf = (file) => { try { return (Date.now() - statSync(file).mtimeMs) / 1000; } catch { return null; } };
       const r = gateCheck({ healthText: readOrEmpty(opts.health), phoneMachinesText: readOrEmpty(opts['phone-machines']),
-        voiceMachinesText: readOrEmpty(opts['voice-machines']), assessmentsIdle: opts['assessments-idle'] });
+        voiceMachinesText: readOrEmpty(opts['voice-machines']), assessmentsIdle: opts['assessments-idle'],
+        inputAgesSec: { health: ageOf(opts.health), 'phone-machines': ageOf(opts['phone-machines']),
+          'voice-machines': ageOf(opts['voice-machines']) } });
       print(r);
       return r.ok ? 0 : 1;
     }

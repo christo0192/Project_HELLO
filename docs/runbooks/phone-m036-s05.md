@@ -1,5 +1,13 @@
 # M036 S05: future phone scoring policy
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice changes the inputs to future initial phone assessments: the v2
 metric and integrity prompts gain the policy, and the ON-only prior-assessment
 lookup runs for every initial phone assessment, including roles on the legacy
@@ -9,12 +17,13 @@ complete M036 bundle; this slice must not be activated independently.
 
 ## Switches and scope
 
-Both API switches default to `off` in `app/api/.env.example`:
+The API switches default to `off` in `app/api/.env.example`:
 
 | Switch | Effective behavior |
 | --- | --- |
 | `PHONE_M036_BUNDLE` | Master gate. `on` permits opted-in child behavior. |
 | `PHONE_SCORE_STT_AWARE` | With the master ON, appends the same STT evidence policy, resolved role facts and delivery provenance to the v2 metric and supplementary integrity prompts for initial phone scoring. |
+| `PHONE_DATED_ROLE_FACTS` (API mirror, S11) | Required by the scorer since S11: with the master and `PHONE_SCORE_STT_AWARE` ON but this mirror OFF, the scorer stays on the legacy policy (start-up line `s05_requires_s09`). It must equal the voice app's `PHONE_DATED_ROLE_FACTS` (cross-app pair `s09_s05_pair`); the release tool sets all three. |
 
 Only a trimmed case-insensitive `on` enables either switch. Missing, empty,
 `off`, `false`, `true`, numeric and malformed values are OFF. Master OFF wins

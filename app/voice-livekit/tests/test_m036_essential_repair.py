@@ -23,15 +23,20 @@ from tests.test_m036_repeat_presence import _S06Coordinator
 from tests.test_phone_gate import _FakeSpeech, _default_state, _make_native_coordinator
 from tests import test_phone_overlap_merge as overlap_tests
 import agent as agent_mod
+import phone_m036_bundle
 import phone
 
 FLAG = "PHONE_ESSENTIAL_ANSWER_REPAIR"
 S06 = "PHONE_REPEAT_PRESENCE_REPAIR"
-ON = {"PHONE_M036_BUNDLE": "on", S06: "on", FLAG: "on"}
-OFF = {"PHONE_M036_BUNDLE": "off", S06: "off", FLAG: "off"}
-MASTER_OFF = {"PHONE_M036_BUNDLE": "off", S06: "on", FLAG: "on"}
-PREREQ_OFF = {"PHONE_M036_BUNDLE": "on", S06: "off", FLAG: "on"}
-CHILD_OFF = {"PHONE_M036_BUNDLE": "on", S06: "on", FLAG: "off"}
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment
+#: (an all-children-ON run then still compares like with like).
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", S06: "on", FLAG: "on"}
+OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", S06: "off", FLAG: "off"}
+MASTER_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", S06: "on", FLAG: "on"}
+PREREQ_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", S06: "off", FLAG: "on"}
+CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", S06: "on", FLAG: "off"}
 
 NOTICE_Q = "What is your notice period?"
 CURRENT_Q = "What is your current fixed annual CTC?"

@@ -23,6 +23,7 @@ from tests import test_m036_essential_repair as s07
 from tests import test_phone_overlap_merge as overlap_tests
 from tests.test_phone_gate import _FakeSpeech, _default_state, _make_native_coordinator
 import agent as agent_mod
+import phone_m036_bundle
 import phone
 import phone_question_slots as slots
 
@@ -30,11 +31,15 @@ FLAG = "PHONE_GENERAL_FOLLOWUPS"
 S06 = "PHONE_REPEAT_PRESENCE_REPAIR"
 S07 = "PHONE_ESSENTIAL_ANSWER_REPAIR"
 MASTER = "PHONE_M036_BUNDLE"
-ON = {MASTER: "on", S06: "on", S07: "on", FLAG: "on"}
-OFF = {MASTER: "off", S06: "off", S07: "off", FLAG: "off"}
-MASTER_OFF = {MASTER: "off", S06: "on", S07: "on", FLAG: "on"}
-PREREQ_OFF = {MASTER: "on", S06: "off", S07: "off", FLAG: "on"}
-CHILD_OFF = {MASTER: "on", S06: "on", S07: "on", FLAG: "off"}
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment
+#: (an all-children-ON run then still compares like with like).
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+ON = {**_M036_BASE, MASTER: "on", S06: "on", S07: "on", FLAG: "on"}
+OFF = {**_M036_BASE, MASTER: "off", S06: "off", S07: "off", FLAG: "off"}
+MASTER_OFF = {**_M036_BASE, MASTER: "off", S06: "on", S07: "on", FLAG: "on"}
+PREREQ_OFF = {**_M036_BASE, MASTER: "on", S06: "off", S07: "off", FLAG: "on"}
+CHILD_OFF = {**_M036_BASE, MASTER: "on", S06: "on", S07: "on", FLAG: "off"}
 
 Q = {
     "q1": "To start, could you tell me a little about yourself and walk me through your most recent role?",

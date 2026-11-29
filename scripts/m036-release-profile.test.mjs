@@ -133,11 +133,29 @@ check('malformed, duplicate, unknown, test-only and owner-pinned values fail clo
 });
 
 check('the live-call gate fails closed on anything but a fresh zero-live halted health and stopped machines', () => {
-  const health = (patch = {}) => JSON.stringify({ ok: true, enabled: true, admission: { halted: true, halt_reason: 'operator_pause' },
-    concurrency: { live: 0, live_with_unexpired_lease: 0 }, ...patch });
+  // 2026-11-29 06:00 IST.
+  const nowMs = Date.parse('2026-11-29T00:30:00Z');
+  const admission = { control_present: true, halted: true, halt_reason: 'operator_pause' };
+  const health = (patch = {}) => JSON.stringify({ ok: true, enabled: true, admission,
+    window: { ist_date: '2026-11-29' }, concurrency: { live: 0, live_with_unexpired_lease: 0 }, ...patch });
   const stopped = JSON.stringify([{ id: 'm1', state: 'stopped' }, { id: 'm2', state: 'stopped' }]);
-  const good = { healthText: health(), phoneMachinesText: stopped, voiceMachinesText: stopped, assessmentsIdle: 'yes' };
+  const good = { healthText: health(), phoneMachinesText: stopped, voiceMachinesText: stopped, assessmentsIdle: 'yes',
+    nowMs, inputAgesSec: { health: 5, 'phone-machines': 5, 'voice-machines': 5 } };
   assert.deepEqual(gateCheck(good).errors, []);
+  // Windows PowerShell 5.1 `Out-File -Encoding utf8` writes a BOM: still valid.
+  const bom = '﻿';
+  assert.deepEqual(gateCheck({ ...good, healthText: bom + health(), phoneMachinesText: bom + stopped,
+    voiceMachinesText: bom + stopped }).errors, []);
+  const stale = [
+    [{ healthText: health({ window: { ist_date: '2026-11-28' } }) }, "health: window.ist_date is not today's IST date (stale health body)"],
+    [{ healthText: health({ window: undefined }) }, "health: window.ist_date is not today's IST date (stale health body)"],
+    [{ healthText: health({ admission: { ...admission, control_present: false } }) },
+      'health: admission control row not present (an unreadable halt is not a halt)'],
+    [{ healthText: health({ admission: { ...admission, halt_reason: 'budget_exhausted' } }) }, 'health: halt_reason is not operator_pause'],
+    [{ inputAgesSec: { health: 3600, 'phone-machines': 5, 'voice-machines': 5 } }, 'health: saved more than 10 minutes ago (re-read it now)'],
+    [{ inputAgesSec: { health: 5, 'phone-machines': null, 'voice-machines': 5 } }, 'phone-machines: saved more than 10 minutes ago (re-read it now)'],
+  ];
+  for (const [patch, error] of stale) assert.ok(gateCheck({ ...good, ...patch }).errors.includes(error), error);
   const cases = [
     [{ healthText: '' }, 'health: not a JSON health body (missing or 401 fails closed)'],
     [{ healthText: '{"error":"unauthorized"}' }, 'health: ok is not true'],
@@ -151,6 +169,27 @@ check('the live-call gate fails closed on anything but a fresh zero-live halted 
     [{ assessmentsIdle: undefined }, 'assessments: queued and in-flight assessment jobs not attested idle (--assessments-idle yes)'],
   ];
   for (const [patch, error] of cases) assert.ok(gateCheck({ ...good, ...patch }).errors.includes(error), error);
+});
+
+check('validate accepts only tested states: all-on, all-off or ONE tabled surgical-OFF state', () => {
+  const allOnVoice = profile('all-on', 'voice');
+  const allOnApi = profile('all-on', 'api');
+  // Bundle review S11: both of these break no dependency rule, yet were never tested.
+  let multi = allOnVoice;
+  for (const name of ['PHONE_SAARAS_V4', 'PHONE_STT_FINAL_METRICS', 'PHONE_BULBUL_V4', 'PHONE_CARRIER_CALLBACK_GUARD',
+    'PHONE_INTERRUPTED_CREDIT_GUARD', 'PHONE_STALE_REPLY_CANCEL', 'PHONE_REPEAT_PRESENCE_REPAIR',
+    'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS']) multi = multi.replace(`${name}=on`, `${name}=off`);
+  const untested = 'untested_state: not all-on, all-off or one tabled surgical-OFF state';
+  assert.ok(validatePair(multi, allOnApi, { contract }).errors.includes(untested));
+  let masterOnly = allOnVoice;
+  for (const name of voiceChildren) masterOnly = masterOnly.replace(`${name}=on`, `${name}=off`);
+  let apiMasterOnly = allOnApi;
+  for (const c of contract.apps.api.children) apiMasterOnly = apiMasterOnly.replace(`${c.name}=on`, `${c.name}=off`);
+  assert.ok(validatePair(masterOnly, apiMasterOnly, { contract }).errors.includes(untested));
+  // Every generated target still validates.
+  for (const target of ['all-on', 'all-off', ...voiceChildren.map((n) => `surgical-off:${n}`)]) {
+    assert.deepEqual(validatePair(profile(target, 'voice'), profile(target, 'api'), { contract }).errors, [], target);
+  }
 });
 
 check('Fly commands stage both apps then deploy each once, with complete profiles', () => {

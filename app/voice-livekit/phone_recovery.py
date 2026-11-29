@@ -146,7 +146,8 @@ def _words_stale(state: dict, now: float, since: float | None) -> bool:
 
 
 def assess_quiet(state: dict, now: float,
-                 since: float | None = None) -> tuple[str, float | None]:
+                 since: float | None = None, *,
+                 finals_only_stt: bool = False) -> tuple[str, float | None]:
     """Classify the candidate's speech state from the shared dict.
 
     Returns ``(verdict, anchor)``: ``speaking``; ``missing_evidence`` (speaking
@@ -155,6 +156,13 @@ def assess_quiet(state: dict, now: float,
     VAD end); ``no_words`` (speaking latch set but no transcribed words for
     ``NO_WORDS_SEC``: noise or a stuck latch; only when ``since`` is given); or
     ``quiet`` (latch clear). ``anchor`` is the trustworthy speech-end time.
+
+    ``finals_only_stt`` (bundle fix, reviewer B minor): with S03's Saaras v4
+    server segmentation a real answer may carry no final until the speaker
+    stops, so "no words for 6 s" is not proof of noise while a FRESH local
+    inference heartbeat still hears speech: that case stays ``speaking`` (the
+    episode's own hard bound then ends it silently, never a fallback spoken
+    over a talking candidate).
     """
     ended = state.get("ended_mono")
     ended = float(ended) if isinstance(ended, (int, float)) else None
@@ -167,6 +175,8 @@ def assess_quiet(state: dict, now: float,
         return ("no_words" if no_words else "speaking"), None
     if now - float(seen) > INFERENCE_STALE_SEC:
         return ("no_words" if no_words else "missing_evidence"), None
+    if no_words and finals_only_stt and state.get("inference_speaking") is True:
+        no_words = False
     silence = state.get("inference_silence")
     if (
         state.get("inference_speaking") is False
@@ -226,6 +236,9 @@ class RecoveryController:
         self.cancels: dict[int, int] = {}
         self.counters: dict[str, int] = {}
         self.exits: list[str] = []
+        #: S03 Saaras v4 server segmentation is live (finals only on stop);
+        #: set by the coordinator. See ``assess_quiet``.
+        self.finals_only_stt = False
         #: Candidate turn hooks currently running (see ``track_turn``).
         self.turns_in_flight = 0
 
@@ -507,7 +520,9 @@ class RecoveryController:
                 or speech_state.get("started_mono") != started_at_fire
             ):
                 episode.fresh_speech = True
-            verdict, anchor = assess_quiet(speech_state, now, fired)
+            verdict, anchor = assess_quiet(
+                speech_state, now, fired, finals_only_stt=self.finals_only_stt,
+            )
             anchor = _tail_anchor(episode, verdict, anchor)  # M036 S14
             if anchor is not None and (
                 episode.anchor_seen is None
@@ -851,3 +866,22 @@ def report_tail_output(controller: RecoveryController, episode: Episode) -> None
     gap = episode.first_output_mono - anchor
     controller._emit("tail_recovery_output_gap", episode=episode, duration=gap)
     controller.count("tail_gap_over_7s" if gap > HEALTHY_TARGET_SEC else "tail_success")
+
+
+# ── bundle integration: bounded playout once output has started ───────────
+#: Bundle review B (major): S02 bounds "no first TTS frame" only. Once a frame
+#: exists nothing bounded a playout that then wedges (Bulbul v4's in-band
+#: frame-before-output stall, delegated here by S10), and the gate / pre-loop
+#: lines had no watchdog at all. With S02 ON, every such line's playout is
+#: bounded by a base allowance plus a slow reading-rate allowance for its
+#: text, capped; past it the exact handle is force-stopped and the caller
+#: takes its named exit. Generous on purpose: a healthy line never meets it.
+PLAYOUT_STALL_BASE_SEC = 8.0
+PLAYOUT_STALL_CHARS_PER_SEC = 8.0
+PLAYOUT_STALL_MAX_SEC = 60.0
+
+
+def playout_stall_bound(text: Any) -> float:
+    """Seconds a started line may take to finish playing before it is a stall."""
+    chars = len(text) if isinstance(text, str) else 0
+    return min(PLAYOUT_STALL_MAX_SEC, PLAYOUT_STALL_BASE_SEC + chars / PLAYOUT_STALL_CHARS_PER_SEC)

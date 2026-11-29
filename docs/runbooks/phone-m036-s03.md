@@ -1,5 +1,13 @@
 # M036 S03: atomic Saaras v4 and streamed STT rehearsal
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice ships dark. Local unit and SDK contracts do not establish streamed
 accuracy or authorize activation. Qualify and release the complete M036 bundle
 together; do not activate this slice separately.
@@ -166,9 +174,9 @@ commands passed from `app/voice-livekit` (small groups, no full discovery):
 
 | Interpreter / command | Result |
 | --- | --- |
-| `C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_saaras_v4 tests.test_m036_phone_stt_wiring -v` | 28 passed |
-| `C:\tmp\m017-py\Scripts\python.exe ..\..\tmp\run_unittest.py tests.test_r1_stt_ab -q` | 33 passed, zero skips |
-| `C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_phone_disclosure_pinned tests.test_phone_gate_turn_barrier -v` | 101 passed |
+| `python -m unittest tests.test_m036_saaras_v4 tests.test_m036_phone_stt_wiring -v` | 28 passed |
+| `python ..\..\tmp\run_unittest.py tests.test_r1_stt_ab -q` | 33 passed, zero skips |
+| `python -m unittest tests.test_phone_disclosure_pinned tests.test_phone_gate_turn_barrier -v` | 101 passed |
 | `PHONE_SAARAS_V4_SDK_REQUIRED=1`, then `C:\tmp\r1v\Scripts\python.exe -m unittest tests.test_m036_saaras_v4_sdk -v` | 8 passed, zero skips |
 
 The rehearsal command uses the existing ignored local runner described above

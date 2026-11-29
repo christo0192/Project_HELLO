@@ -22,15 +22,20 @@ from tests.test_m036_timing_bank import _FIRST, _Q2, _VirtualCoordinatorTest
 from tests.test_phone_gate import _FakeSpeech
 
 import agent as agent_mod
+import phone_m036_bundle
 import observability
 import phone
 import phone_recovery
 
 
-_OFF = {"PHONE_M036_BUNDLE": "off", "PHONE_WATCHDOG_SPEECH_PAUSE": "off"}
-_MASTER_OFF_CHILD_ON = {"PHONE_M036_BUNDLE": "off", "PHONE_WATCHDOG_SPEECH_PAUSE": "on"}
-_CHILD_OFF = {"PHONE_M036_BUNDLE": "on", "PHONE_WATCHDOG_SPEECH_PAUSE": "off"}
-_ON = {"PHONE_M036_BUNDLE": "on", "PHONE_WATCHDOG_SPEECH_PAUSE": "on"}
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment
+#: (an all-children-ON run then still compares like with like).
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_WATCHDOG_SPEECH_PAUSE": "off"}
+_MASTER_OFF_CHILD_ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_WATCHDOG_SPEECH_PAUSE": "on"}
+_CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", "PHONE_WATCHDOG_SPEECH_PAUSE": "off"}
+_ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", "PHONE_WATCHDOG_SPEECH_PAUSE": "on"}
 _DARK = (_OFF, _MASTER_OFF_CHILD_ON, _CHILD_OFF)
 
 _VL = Path(__file__).resolve().parents[1]
@@ -282,6 +287,22 @@ class TestAssessQuiet(unittest.TestCase):
         lost = dict(noisy, inference_speaking=False, inference_silence=2.0)
         self.assertEqual(q(lost, 20.0, 10.0), ("quiet_inferred", 19.9 - 2.0))
         self.assertEqual(q({"value": False, "ended_mono": 3.0}, 20.0, 10.0), ("quiet", 3.0))
+
+    def test_finals_only_stt_never_calls_a_live_talker_noise(self):
+        # Bundle review B (minor, S02 x S03): Saaras v4 server segmentation can
+        # deliver no final until the speaker stops. While a FRESH heartbeat
+        # still hears speech, "6 s without words" is not noise.
+        q = phone_recovery.assess_quiet
+        talking = {"value": True, "inference_mono": 19.9, "inference_speaking": True,
+                   "inference_silence": 0.0}
+        self.assertEqual(q(talking, 20.0, 10.0), ("no_words", None))  # inherited
+        self.assertEqual(q(talking, 20.0, 10.0, finals_only_stt=True), ("speaking", None))
+        # The other verdicts are unchanged with finals-only STT.
+        self.assertEqual(q(dict(talking, inference_mono=10.0), 20.0, 10.0, finals_only_stt=True),
+                         ("no_words", None), "stale heartbeat: nothing proves speech")
+        self.assertEqual(q({"value": True}, 20.0, 14.0, finals_only_stt=True), ("no_words", None))
+        lost = dict(talking, inference_speaking=False, inference_silence=2.0)
+        self.assertEqual(q(lost, 20.0, 10.0, finals_only_stt=True), ("quiet_inferred", 19.9 - 2.0))
 
     def test_transcript_stamp_is_content_free_and_never_raises(self):
         state = {"value": True}
@@ -964,6 +985,30 @@ class TestRecoveryOn(_RecoveryCase):
         # After the named exit the ordinary ladder owns inactivity again.
         self.assertEqual(on["exits"], ["drain_unconfirmed"])
         self.assertIn(phone.PHONE_SILENCE_PROMPT_TEXT, end)
+
+    def test_a_silent_exit_hands_inactivity_back_within_the_quiet_grace(self):
+        # Bundle reviews A/B (minor): after a SILENT named exit the ladder must
+        # not restart a full 10 s window on top of the episode's own bound.
+        class Stall(_FakeSpeech):
+            async def wait_for_playout(self):
+                await asyncio.Event().wait()
+
+        async def body(ctx):
+            ctx.hooks["agent_listening"].set()
+            await asyncio.sleep(40)
+            return [(at, t) for at, t in ctx.says]
+        on = self.run_profile(_ON, body, handle=Stall())
+        self.assertEqual(on["exits"], ["drain_unconfirmed"])
+        prompts = [at for at, text in on["says"] if text == phone.PHONE_SILENCE_PROMPT_TEXT]
+        self.assertTrue(prompts, on["says"])
+        # Fired at the 4 s first-audio deadline, bounded by HARD_EXIT_SEC; then
+        # at most one quiet-grace poll and one quiet-grace window (+ slack),
+        # never a further full CANDIDATE_SILENCE_PROMPT_SEC.
+        bound = (agent_mod.PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + phone_recovery.HARD_EXIT_SEC
+                 + 2 * phone_recovery.QUIET_GRACE_SEC + 1.0)
+        self.assertLess(prompts[0], bound)
+        self.assertLess(bound, agent_mod.PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC
+                        + phone_recovery.HARD_EXIT_SEC + agent_mod.CANDIDATE_SILENCE_PROMPT_SEC)
 
 
 # -- logger allowlist --------------------------------------------------------

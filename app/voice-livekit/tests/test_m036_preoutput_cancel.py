@@ -35,6 +35,7 @@ from tests.test_m036_timing_bank import _FIRST, _Q2, _VirtualCoordinatorTest
 from tests.test_phone_gate import _FakeSpeech
 
 import agent as agent_mod
+import phone_m036_bundle
 import observability
 import phone
 import phone_recovery
@@ -47,8 +48,13 @@ _NAMES = ("PHONE_M036_BUNDLE", "PHONE_INTERRUPTED_CREDIT_GUARD",
           "PHONE_WATCHDOG_SPEECH_PAUSE", "PHONE_STALE_REPLY_CANCEL")
 
 
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment.
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+
+
 def _profile(master, s01, s02, s04):
-    return dict(zip(_NAMES, ("on" if v else "off" for v in (master, s01, s02, s04))))
+    return {**_M036_BASE, **dict(zip(_NAMES, ("on" if v else "off" for v in (master, s01, s02, s04))))}
 
 
 OFF = _profile(False, False, False, False)

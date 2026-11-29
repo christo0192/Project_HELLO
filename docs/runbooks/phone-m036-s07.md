@@ -1,5 +1,13 @@
 # M036 S07: essential-answer repair (pay, notice)
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice is dark by default. It is effective only when all three literal
 switches are `on`: `PHONE_M036_BUNDLE`, `PHONE_ESSENTIAL_ANSWER_REPAIR` and
 its prerequisite `PHONE_REPEAT_PRESENCE_REPAIR` (S06 owns the arbiter and the
@@ -137,5 +145,5 @@ this slice at runtime.
 
 ```powershell
 Set-Location app\voice-livekit
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_essential_repair tests.test_m036_repair_budget_races tests.test_codex_b_durable_outcomes tests.test_codex_d_mixed_intent tests.test_phone_overlap_merge -v
+python -m unittest tests.test_m036_essential_repair tests.test_m036_repair_budget_races tests.test_codex_b_durable_outcomes tests.test_codex_d_mixed_intent tests.test_phone_overlap_merge -v
 ```

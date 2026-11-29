@@ -508,6 +508,45 @@ class TestRejoinTurns(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._drops("reconnect_rejoin_ack"), 1)
         self.assertIsNone(agent._advance_reply.get("exchange"))
 
+    async def test_on_late_ack_that_cut_the_question_gets_it_spoken_again_once(self):
+        # Bundle review B (major): on 1.6.4 the SDK interrupts the playing
+        # question BEFORE the turn hook runs. A swallowed late ack must not
+        # leave half a question and dead air: the exact cut handle is spoken
+        # once more, the ack itself is still never an answer.
+        agent, session, state, _client, _task = await self._start(ON)
+        await self._wait(lambda: session.playing.is_set())
+        started = agent_mod.time.time() - 0.5  # VAD start before the question
+        session.release.set()
+        await self._wait(lambda: agent._native_preloop_done.is_set())
+        seam = agent._m036_reconnect_seam
+        q1_text = _reconnect_rephrase(state.question_at(0).spoken_text)
+        self.assertEqual(seam.get("q1_text"), q1_text)
+        seam["q1_speech"].interrupted = True  # current_speech.interrupt()
+        self.assertEqual(
+            await self._turn(agent, "Yes, I can hear you.", started_s=started), "stopped")
+        await self._wait(lambda: session.spoken.count(q1_text) == 2)
+        self.assertEqual(session.spoken, [CONTINUITY, q1_text, q1_text])
+        self.assertIsNone(agent._advance_reply.get("exchange"))
+        # Once per leg: a second cut ack does not re-speak again.
+        seam["q1_speech"].interrupted = True
+        self.assertEqual(
+            await self._turn(agent, "Yes.", started_s=started), "stopped")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(session.spoken.count(q1_text), 2)
+
+    async def test_on_late_ack_with_the_question_intact_speaks_nothing_more(self):
+        agent, session, state, _client, _task = await self._start(ON)
+        await self._wait(lambda: session.playing.is_set())
+        started = agent_mod.time.time() - 0.5
+        session.release.set()
+        await self._wait(lambda: agent._native_preloop_done.is_set())
+        self.assertEqual(
+            await self._turn(agent, "Yes, I can hear you.", started_s=started), "stopped")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(len(session.spoken), 2)
+
     async def test_on_can_you_hear_me_then_yes_then_the_answer_binds_once(self):
         agent, session, state, _client, _task = await self._start(ON)
         await self._wait(lambda: session.playing.is_set())

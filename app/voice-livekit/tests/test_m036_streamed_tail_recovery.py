@@ -908,5 +908,31 @@ class TestWiring(unittest.TestCase):
             self.assertNotIn("PhoneStreamedTailGate", body, path.name)
 
 
+
+class TestTailFallbackBookkeeping(unittest.TestCase):
+    """Bundle review A (minor): the tail fallback keeps the same delivery
+    bookkeeping as the S02 first-audio fallback, BEFORE it speaks."""
+
+    def _source(self):
+        tree = ast.parse(Path(agent_mod.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_m036_tail_recover":
+                return ast.get_source_segment(Path(agent_mod.__file__).read_text(encoding="utf-8"), node)
+        self.fail("_m036_tail_recover not found")
+
+    def test_release_qna_identity_and_terminal_bookkeeping_precede_the_say(self):
+        body = self._source()
+        say = body.index("session.say(spoken_fallback")
+        for needle in (
+            "m036_stale.release_for_fallback(generation)",
+            'qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)',
+            'name_confirm_delivery["sequence"] = speech_sequence[0] + 1',
+            'pending_terminal_speech_seq["value"] = speech_sequence[0] + 1',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, body)
+                self.assertLess(body.index(needle), say)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

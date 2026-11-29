@@ -1,5 +1,13 @@
 # M036 S15: delivered Q&A invite and bounded goodbye
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice is dark by default. It requires both `PHONE_M036_BUNDLE=on` and
 `PHONE_DELIVERED_QNA_CLOSE=on`. Values are trimmed and case-insensitive;
 unset, empty, `false`, invalid values and `off` disable the child. The master

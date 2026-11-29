@@ -1,5 +1,13 @@
 # M036 S01: interrupted-question credit
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice is dark by default. It requires both `PHONE_M036_BUNDLE=on` and
 `PHONE_INTERRUPTED_CREDIT_GUARD=on`. Values are trimmed and case-insensitive;
 unset, empty, `false`, invalid values and `off` disable the child. The master
@@ -122,10 +130,10 @@ deterministic coordinator tests, not production-model or audio simulations.
 Run from `app/voice-livekit`, in small groups:
 
 ```powershell
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_interrupted_credit -v
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_phone_overlap_merge tests.test_event_replay_harness -v
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_codex_b_durable_outcomes tests.test_codex_d_mixed_intent -v
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_timing_bank -v
+python -m unittest tests.test_m036_interrupted_credit -v
+python -m unittest tests.test_phone_overlap_merge tests.test_event_replay_harness -v
+python -m unittest tests.test_codex_b_durable_outcomes tests.test_codex_d_mixed_intent -v
+python -m unittest tests.test_m036_timing_bank -v
 ```
 
 Linux Python 3.12 with the pinned Agents/plugins 1.6.4 remains the SDK

@@ -18,12 +18,16 @@ from tests.test_m036_timing_bank import _VirtualCoordinatorTest
 from tests.test_phone_gate import _FakeSpeech
 from tests import test_phone_overlap_merge as overlap_tests
 import agent as agent_mod
+import phone_m036_bundle
 import phone
 
-ON = {"PHONE_M036_BUNDLE": "on", "PHONE_INTERRUPTED_CREDIT_GUARD": "on"}
-OFF = {"PHONE_M036_BUNDLE": "off", "PHONE_INTERRUPTED_CREDIT_GUARD": "off"}
-MASTER_OFF = {"PHONE_M036_BUNDLE": "off", "PHONE_INTERRUPTED_CREDIT_GUARD": "on"}
-CHILD_OFF = {"PHONE_M036_BUNDLE": "on", "PHONE_INTERRUPTED_CREDIT_GUARD": "off"}
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment.
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", "PHONE_INTERRUPTED_CREDIT_GUARD": "on"}
+OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_INTERRUPTED_CREDIT_GUARD": "off"}
+MASTER_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_INTERRUPTED_CREDIT_GUARD": "on"}
+CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", "PHONE_INTERRUPTED_CREDIT_GUARD": "off"}
 FIRST = "I have worked in operations for six years."
 CONTINUATION = "I also handled monthly reconciliation reports for two years."
 AUTHORED = "Thanks for sharing. What is your notice period?"
@@ -292,11 +296,12 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
         self.assert_held(self.run_case(target=False, router=False))
 
     def test_no_target_cap_exhaustion_skips_without_words(self):
-        # No origin to keep the words: the never-heard key's skipped row still
-        # never carries them (they stay in the transcript only).
+        # No advance-reply origin: the retained (already durable) exchange is
+        # the origin. The never-heard key's ANSWER still never carries the
+        # words; they ride its row once as a carried turn (M036 integration).
         result = self.run_case(target=False, router=False, cap=True)
         self.assert_skipped_bounded(result)
-        self.assert_skip_row_has_no_words(result)
+        self.assert_skip_row_has_no_words(result, carried=True)
 
     def test_cancelled_handle_keeps_origin(self):
         result = self.run_case(cancelled=True, committed=False)
@@ -336,13 +341,21 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
         self.assertTrue(result["pending"]["bounded_skip"])
         self.assertIsNone(result["terminal"].get("reason"))
 
-    def assert_skip_row_has_no_words(self, result):
-        # The continuation words belong to the origin exchange only; the
-        # skipped key's row never carries them (no wrong-key attachment).
+    def assert_skip_row_has_no_words(self, result, *, carried):
+        # The continuation words belong to the origin exchange; the skipped
+        # key's ANSWER never carries them (no wrong-key attachment). M036
+        # integration fix (bundle reviews A/B/S11 blocker): when the origin
+        # was already durable they are no longer lost from every boundary,
+        # but ride the next boundary as ONE separate carried turn after its
+        # bot line, never merged into its answer slot (the last turn).
         skipped = result["boundaries"][-1]
         self.assertEqual(skipped[0], "k2")
-        self.assertEqual(skipped[3][1], ("candidate", agent_mod.PHONE_UNHEARD_SKIP_CANDIDATE_TEXT))
-        self.assertNotIn(CONTINUATION, skipped[3][1][1])
+        self.assertEqual(skipped[3][0][0], "bot")
+        self.assertEqual(skipped[3][-1], ("candidate", agent_mod.PHONE_UNHEARD_SKIP_CANDIDATE_TEXT))
+        self.assertNotIn(CONTINUATION, skipped[3][-1][1])
+        self.assertEqual(
+            list(skipped[3][1:-1]), [("candidate", CONTINUATION)] if carried else [],
+        )
 
     def test_exhausted_continuation_cap_advances_as_skipped_bounded(self):
         result = self.run_case(cap=True)
@@ -350,13 +363,13 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
         self.assertEqual(result["interrupt_reasks"], {"k2": 1})
         self.assertEqual(result["continuations"], {"k2": 2})
         self.assertEqual(result["decision"].owner_key, "k1")
-        self.assert_skip_row_has_no_words(result)
+        self.assert_skip_row_has_no_words(result, carried=True)
 
     def test_exhausted_cap_uncommitted_origin_keeps_words_with_origin(self):
         result = self.run_case(cap=True, committed=False)
         self.assert_skipped_bounded(result)
         self.assertIn(CONTINUATION, result["boundaries"][0][3][1][1])
-        self.assert_skip_row_has_no_words(result)
+        self.assert_skip_row_has_no_words(result, carried=False)
 
     def test_second_cut_on_unheard_mandatory_key_is_asked_again(self):
         # One continuation ask already spent: a second cut of the still
@@ -500,10 +513,19 @@ class TestCoordinatorMatrix(_VirtualCoordinatorTest):
         self.assertEqual(result["interrupt_reasks"], {})
         self.assertEqual(result["continuations"], {"k2": 1})
         self.assertEqual(result["decision"].owner_key, "k1")
-        self.assertEqual(result["boundaries"][1][3][1][1], answer)
-        self.assertNotIn(CONTINUATION, result["boundaries"][1][3][1][1])
+        # The targets row's answer (its last turn) is the reply to the re-ask.
+        self.assertEqual(result["boundaries"][1][3][-1], ("candidate", answer))
+        self.assertNotIn(CONTINUATION, result["boundaries"][1][3][-1][1])
         if not committed:
             self.assertIn(CONTINUATION, result["boundaries"][0][3][1][1])
+            self.assertEqual(len(result["boundaries"][1][3]), 2)
+        else:
+            # M036 integration fix: the introduction was already durable, so
+            # the continuation rides the targets row once as a carried turn
+            # (evidence kept), never inside its answer.
+            self.assertEqual(
+                list(result["boundaries"][1][3][1:-1]), [("candidate", CONTINUATION)],
+            )
         self.assertEqual(result["outcomes"][-1], "asked_answered")
         self.assertIsNone(result["terminal"].get("reason"))
 

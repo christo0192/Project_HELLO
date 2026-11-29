@@ -1,5 +1,13 @@
 # M036 S13: general follow-up questions (slot arbiter)
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice is dark by default. It is effective only when all three literal
 switches are `on`: `PHONE_M036_BUNDLE`, `PHONE_GENERAL_FOLLOWUPS` and its
 prerequisite `PHONE_REPEAT_PRESENCE_REPAIR` (S06 owns the arbiter and the
@@ -122,6 +130,16 @@ names, numbers or keys are logged.
 * If an inherited path other than the ones above moves the cursor while words
   are held, the held words stay in the transcript but not in the next key's
   boundary (`general_held_dropped`).
+* With S09's `PHONE_DATED_ROLE_FACTS` on, a dated q8 is SPOKEN as the open
+  "when would you realistically be able to join?" but S13 still evaluates
+  it with the stored dated spec (`q8.notice_dated`): a bare "yes" is read
+  as availability and only the notice period is followed up. Kept on
+  purpose (bundle review A, minor): mapping the spoken form to
+  `q8.notice_open` makes a bare "yes" UNCERTAIN, S13 then asks nothing and
+  the call moves on with no notice period at all (measured in
+  `tests.test_m036_clarification_wording_matrix`). The notice follow-up's
+  answer also answers when the candidate can join, and the date is never
+  spoken.
 * Slot evidence is lexical and conservative by design; ambiguity abstains.
   Release evidence (precision, recovery, paired timing, blind warmth rating)
   comes from the bundle battery, not from this slice's unit tests.
@@ -135,5 +153,5 @@ this slice at runtime.
 
 ```powershell
 Set-Location app\voice-livekit
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_general_followups tests.test_m036_question_slots tests.test_m036_repair_budget_races tests.test_m036_phone_simulator tests.test_codex_d_mixed_intent tests.test_phone_overlap_merge -v
+python -m unittest tests.test_m036_general_followups tests.test_m036_question_slots tests.test_m036_repair_budget_races tests.test_m036_phone_simulator tests.test_codex_d_mixed_intent tests.test_phone_overlap_merge -v
 ```

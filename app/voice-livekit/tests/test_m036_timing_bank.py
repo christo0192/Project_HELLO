@@ -21,6 +21,7 @@ from tests import gate_replay as gr
 from tests.test_phone_gate import _FakeSpeech, _default_state, _make_native_coordinator
 
 import agent as agent_mod
+import phone_m036_bundle
 import gate_judge
 import phone
 import provider_resilience
@@ -31,10 +32,13 @@ _Q1 = "Tell me about your recent role."
 _Q2 = "What is your notice period?"
 _FIRST = "I have worked in operations for six years."
 _CORRECTION = "Correction, seven years including my first role."
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment.
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
 _PROFILES = (
-    {"PHONE_M036_BUNDLE": "off", "PHONE_M036_SIMULATION": "off"},
-    {"PHONE_M036_BUNDLE": "off", "PHONE_M036_SIMULATION": "on"},
-    {"PHONE_M036_BUNDLE": "on", "PHONE_M036_SIMULATION": "on"},
+    {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_M036_SIMULATION": "off"},
+    {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_M036_SIMULATION": "on"},
+    {**_M036_BASE, "PHONE_M036_BUNDLE": "on", "PHONE_M036_SIMULATION": "on"},
 )
 
 

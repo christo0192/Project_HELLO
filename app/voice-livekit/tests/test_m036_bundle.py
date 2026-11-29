@@ -30,7 +30,7 @@ import os
 import re
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 # The suite modules install the SDK stubs before agent is imported.
 from tests import test_m036_clarification_wording_matrix as cm
@@ -162,6 +162,13 @@ class TestContract(unittest.TestCase):
         self.assertEqual(bundle.fingerprint({**ALL_ON, MASTER: " ON "}), FINGERPRINT_ALL_ON)
         self.assertNotEqual(bundle.fingerprint({**ALL_ON, "PHONE_BULBUL_V4_VOICE": "roopa"}),
                             FINGERPRINT_ALL_ON, "configuration values are part of it")
+        # Bundle review S11 (nit): a set-but-EMPTY voice makes phone_tts fall
+        # back to v3 (release_blocked_invalid_profile), so it must never print
+        # the expected all-on fingerprint; unset still means the default.
+        self.assertNotEqual(bundle.fingerprint({**ALL_ON, "PHONE_BULBUL_V4_VOICE": ""}),
+                            FINGERPRINT_ALL_ON)
+        self.assertNotEqual(bundle.fingerprint({**ALL_ON, "PHONE_BULBUL_V4_VOICE": "  "}),
+                            FINGERPRINT_ALL_ON)
         self.assertRegex(FINGERPRINT_ALL_ON, r"^[0-9a-f]{4}(?:-[0-9a-f]{4}){3}$")
 
 
@@ -301,6 +308,18 @@ class TestStartupDiagnostic(unittest.TestCase):
         self.assertEqual([l.get("rejection_reason") for l in lines[1:]],
                          ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02"])
         self.assertNotIn("PHONE_", json.dumps(lines))
+
+    def test_a_failing_check_is_logged_and_never_stops_the_worker(self):
+        log = MagicMock()
+        with patch.object(agent_mod, "_log", log), patch.object(
+            agent_mod.phone_m036_bundle, "startup_report", side_effect=KeyError("x"),
+        ):
+            self.assertIsNone(agent_mod._log_m036_bundle_profile())
+        self.assertEqual(
+            [c.kwargs.get("error_category") for c in log.error.call_args_list],
+            ["profile_check_failed"],
+        )
+        log.info.assert_not_called()
 
     def test_the_phone_worker_options_run_the_check_once(self):
         tree = ast.parse((VOICE / "agent.py").read_text(encoding="utf-8"))

@@ -19,13 +19,18 @@ from tests.test_m036_timing_bank import _VirtualCoordinatorTest
 from tests.test_phone_gate import _FakeSpeech
 from tests import test_phone_overlap_merge as overlap_tests
 import agent as agent_mod
+import phone_m036_bundle
 import phone
 
 FLAG = "PHONE_REPEAT_PRESENCE_REPAIR"
-ON = {"PHONE_M036_BUNDLE": "on", FLAG: "on"}
-OFF = {"PHONE_M036_BUNDLE": "off", FLAG: "off"}
-MASTER_OFF = {"PHONE_M036_BUNDLE": "off", FLAG: "on"}
-CHILD_OFF = {"PHONE_M036_BUNDLE": "on", FLAG: "off"}
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment
+#: (an all-children-ON run then still compares like with like).
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "on"}
+OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "off"}
+MASTER_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "on"}
+CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "off"}
 ANSWER = "I have worked in operations for six years."
 LONG_REPEAT = (
     "In my last role I handled about ninety inbound calls a day and whenever a "

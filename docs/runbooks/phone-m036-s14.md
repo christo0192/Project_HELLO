@@ -1,5 +1,13 @@
 # Phone M036 S14: streamed-tail recovery (no half-spoken tail clause)
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 Flag: `PHONE_STREAMED_TAIL_RECOVERY` (voice worker, phone app only). Effective only
 when `PHONE_M036_BUNDLE` is also `on`; master OFF always wins. Both default OFF and
 `fly.phone.toml` pins the child `"off"`. The spoken recovery additionally needs S02's

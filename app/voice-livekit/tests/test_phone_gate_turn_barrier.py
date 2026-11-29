@@ -810,6 +810,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             f"a latch read sits outside a recognised condition:\n{code}",
         )
         self.assertEqual(probe_proofs, 2, "M036 S07's and S13's delivery proofs read the latch once each")
+        # Bundle review B (nit): the S01 guard's own reads are pinned too, so a
+        # NEW suppression written as `interrupted_credit_guard and ... and not
+        # prior_interrupted` cannot hide among the "gated" reads.
+        self.assertEqual(gated, 2, "exactly the two M036 S01 credit-guard reads")
         # And the sibling coalesce guard still reads the raw signals.
         self.assertIn('not prior_turn_interrupted["value"]', src)
 

@@ -1,5 +1,13 @@
 # M036 S08: carrier callback veto
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice ships dark. Local tests replay synthetic, RCA-shaped text with
 recorded judge answers on a virtual clock; they do not measure how the
 production judge model reads a real carrier message and do not authorize

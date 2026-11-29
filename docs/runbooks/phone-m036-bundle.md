@@ -114,6 +114,18 @@ Expected fingerprints for the two complete profiles:
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
+### Activation is BOTH apps, always
+
+The voice child `PHONE_DATED_ROLE_FACTS` (S09) rewrites the dated joining
+question; its scorer half lives in the API (`PHONE_M036_BUNDLE`,
+`PHONE_SCORE_STT_AWARE` and the mirror `PHONE_DATED_ROLE_FACTS` in
+`project-hello-api`). A voice-only "all children on" list (for example the
+rig's `bundle-children.env`) is a TEST profile, never a release profile:
+production is switched only through section 4, which generates, validates
+(`cross-app: s09_s05_pair`) and applies the complete profile of both apps.
+One process cannot see the other app, so this pairing is enforced by the
+release tool and this runbook, not at runtime.
+
 ## 2. Profile files for the test rigs
 
 Generated outside the repository (non-secret `PHONE_X=on` lines only):
@@ -140,16 +152,27 @@ node scripts/m036-release-profile.mjs generate --app api   --target all-on --out
 
 ## 3. Pre-checks: the live-call gate (before EVERY change, merge or deploy)
 
-All four must hold; anything missing fails closed.
+All four must hold; anything missing fails closed. Every input must be saved
+within the last 10 minutes (file time): re-read it, never reuse an old file.
 
 ```powershell
 $gate = "C:\tmp\m036\gate"   # outside the repository
 New-Item -ItemType Directory -Force $gate | Out-Null
 # 1. Fresh AUTHENTICATED health from an admin session, saved as JSON
 #    (GET /api/phone/health). A 401, an error page or a missing file fails.
-#    Required: ok=true, admission.halted=true (operator_pause raised),
+#    Required: ok=true, admission.control_present=true, admission.halted=true
+#    with admission.halt_reason=operator_pause, window.ist_date = today (IST),
 #    concurrency.live == 0 and concurrency.live_with_unexpired_lease == 0.
-# 2. Both voice apps, every machine stopped:
+#    Save it without a BOM, e.g. [IO.File]::WriteAllText("$gate\health.json", $healthJson)
+#    (the tool also strips the BOM that Windows PowerShell 5.1
+#    `Out-File -Encoding utf8` writes).
+# 2. Both voice apps, EVERY machine stopped. The phone worker has no
+#    [[services]], so its machines run continuously and never auto-stop:
+#    stop each one explicitly first (both apps), then save the lists.
+fly machines list -a project-hello-phone-voice
+fly machine stop <id> -a project-hello-phone-voice   # repeat for every machine
+fly machines list -a project-hello-voice
+fly machine stop <id> -a project-hello-voice         # repeat for every machine
 fly machines list -a project-hello-phone-voice --json | Out-File -Encoding utf8 "$gate\phone-machines.json"
 fly machines list -a project-hello-voice --json       | Out-File -Encoding utf8 "$gate\voice-machines.json"
 # 3. Assessments: every queued and in-flight assessment job finished (check the
@@ -165,10 +188,13 @@ for each deployment to finish and re-run the gate before the next step.
 
 ## 4. Release transaction (complete bundle, both apps)
 
-Precondition: the release gate in section 7 is complete (every row measured,
-none regressed, zero critical failures), the bundle code is merged and
-deployed dark, and the dark posture was verified (`bundle_off` with the
-`all-off` fingerprints in both apps).
+Precondition: every PRE-ENABLE row of the section 7 gate (evidence SIM, RIG,
+SCORE, STT, TTS, CI) is `MEASURED` on the release tree, none regressed, zero
+critical failures; the bundle code is merged and deployed dark, and the dark
+posture was verified (`bundle_off` with the `all-off` fingerprints in both
+apps). OWNER rows cannot be measured before the profile is on: they are
+`PENDING-OWNER` here and are measured at step 5, under `operator_pause`, before
+the halt is ever lifted.
 
 1. Keep `operator_pause` raised (`POST /api/phone/halt` if it is not). Run the
    section 3 gate. Exit 0 or stop.
@@ -199,24 +225,34 @@ deployed dark, and the dark posture was verified (`bundle_off` with the
 4. Verify, without reading any secret value:
    - `fly secrets list -a project-hello-phone-voice` and `-a project-hello-api`
      show every bundle name (digests only) and no stray M036 name.
-   - Start one phone machine (`fly machine start <id> -a project-hello-phone-voice`)
-     and read its start-up line:
-     `fly logs -a project-hello-phone-voice --no-tail | Select-String phone_m036_bundle_profile`
-     must show `bundle_on`, `schema=6d7e-7b53-4aed-edb6`, `option_count=16`, no
-     `dependency_violation`. The API line must show `bundle_on`,
-     `schema=6551-89e0-9d44-c4c3`.
+   - `fly machines list -a project-hello-phone-voice --json` again: every
+     machine must be on the NEW release (the same image / version for all);
+     any machine on an older release is a partial deploy (step 6).
+   - Start EVERY phone machine (`fly machine start <id> -a project-hello-phone-voice`,
+     one per machine) and read EACH machine's own start-up line, the first one
+     after that machine's latest boot (an older line from an earlier boot does
+     not count):
+     `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
+     Every machine must show `bundle_on`, `schema=6d7e-7b53-4aed-edb6`,
+     `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
+     One machine short of that is a partial failure (step 6). The API line must
+     show `bundle_on`, `schema=6551-89e0-9d44-c4c3`.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its
      `phone_tts_profile` line `selected_v4` with `simran_en_conversation`; any
      `release_blocked_*` row is a release failure.
 5. Only now run the owner's fifteen-scenario production battery, still under
    `operator_pause` and through the owner test gate
    (`docs/runbooks/phone-owner-test-gate.md`). Wait for each call AND its
-   assessment to finish before the next configuration change. Ordinary
-   admissions stay halted until the owner accepts the battery.
-6. Partial failure at any step (a command failed, a fingerprint differs, a
-   `dependency_violation`, an `unsupported_profile`, a `release_blocked` row):
-   keep the halt raised and restore BOTH apps to the baseline (section 5,
-   steps 3-5). Never leave one app on the new profile.
+   assessment to finish before the next configuration change. Each OWNER row
+   of section 7 moves from `PENDING-OWNER` to `MEASURED` (or `INSUFFICIENT`)
+   here. Ordinary admissions stay halted until every OWNER row is `MEASURED`
+   and the owner accepts the battery; only then lift `operator_pause`.
+6. Partial failure at any step (a command failed, a machine on an older
+   release, a fingerprint differs, a `dependency_violation`, an
+   `unsupported_profile`, a `release_blocked` row): the halt STAYS raised;
+   restore BOTH apps to the baseline (section 5, steps 3-4 only, never step 5
+   here) and re-verify `bundle_off` on every machine. Never leave one app on
+   the new profile.
 
 ## 5. Rollback
 
@@ -285,6 +321,13 @@ judge warmth). General telemetry stays content-free; listening uses the
 existing authorized access paths.
 
 ## 7. Release gate checklist (every RCA item -> the measurement that proves it)
+
+Every row carries an explicit state: `MEASURED` (numerator, denominator and
+pass rule shown), `PENDING-OWNER` (needs the owner battery, section 4 step 5)
+or `INSUFFICIENT` (missing or zero denominator). Rows whose evidence is SIM,
+RIG, SCORE, STT, TTS or CI are PRE-ENABLE rows: all `MEASURED` before section 4
+step 1. OWNER evidence is POST-ENABLE: measured under `operator_pause` before
+the halt is lifted. A row is never treated as passed while `PENDING-OWNER`.
 
 The release is authorized only when EVERY row below is measured on the exact
 integrated release tree, OFF vs ON, with a numerator and denominator, and no

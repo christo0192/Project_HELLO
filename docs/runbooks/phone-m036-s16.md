@@ -1,5 +1,13 @@
 # Phone M036 S16: natural reconnect and the opening seam
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 Two phone-only switches. Both default to off and are pinned `"off"` in
 `app/voice-livekit/fly.phone.toml`. Each one works only when the
 `PHONE_M036_BUNDLE` master is also on. If the master is off, both stay at

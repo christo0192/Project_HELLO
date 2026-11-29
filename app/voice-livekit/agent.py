@@ -1508,6 +1508,61 @@ def _participant_gone_from(exc: RuntimeError, *, category: str) -> Exception:
     return phone.PhoneParticipantGone()
 
 
+class PhoneOutputStalled(Exception):
+    """M036 (bundle fix, S02 on): a gate line's playout stalled past its bound.
+
+    Raised by the gate's injected ``say``; the gate's own exception handling
+    turns it into the named ``GATE_FAILED`` outcome (cleanup owns the durable
+    terminal), never an unbounded wait for audio that will not play.
+    """
+
+
+async def _m036_bounded_playout(speech: Any, text: Any, *, site: str) -> bool:
+    """Await ``speech``'s playout, bounded when S02 is on (bundle fix).
+
+    OFF (S02 or the master off): exactly the inherited unbounded await.
+    ON: bounded by ``phone_recovery.playout_stall_bound(text)``. True: the
+    playout finished (played or interrupted) inside the bound. False: it
+    stalled; the exact handle was force-stopped (best effort) and a
+    content-free ``output_stalled`` line was logged. Exceptions from the
+    playout itself propagate unchanged (the callers translate them).
+    """
+    wait = getattr(speech, "wait_for_playout", None)
+    if not callable(wait):
+        return True
+    value = wait()
+    if not inspect.isawaitable(value):
+        return True
+    if not phone_recovery.watchdog_speech_pause_enabled():
+        await value
+        return True
+    bound = phone_recovery.playout_stall_bound(text)
+    if isinstance(value, asyncio.Future):
+        value = asyncio.shield(value)  # never cancel the handle's own future
+    try:
+        await asyncio.wait_for(value, timeout=bound)
+        return True
+    except asyncio.TimeoutError:
+        pass
+    _log.warn(
+        "unknown_event", error_type=phone_recovery.LOG_TYPE,
+        error_category="output_stalled", phase=site,
+        duration_sec=round(bound, 3),
+    )
+    interrupt = getattr(speech, "interrupt", None)
+    if callable(interrupt):
+        try:
+            interrupt(force=True)
+        except TypeError:
+            try:
+                interrupt()
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+    return False
+
+
 def _queued_turn(item: Any) -> tuple[str, int | None]:
     """Unpack a `user_turns` entry as (text, speech_start_ms).
 
@@ -2843,6 +2898,10 @@ CUT_UNKNOWN = "unknown"                    # no authored/played text to compare
 #: After this many the router falls back to the bounded interrupted branch, so
 #: a candidate who keeps talking over the bot can never hold a key forever.
 PHONE_CONTINUATION_ASK_CAP = 2
+# M036 S01 (integration fix): at most this many continuation fragments of an
+# already-durable answer are carried into the next boundary (2 + this <= 12,
+# the boundary RPC's turn cap).
+PHONE_CARRIED_TURNS_CAP = 4
 
 #: Longest the overlap router waits for the previous answer's in-flight commit
 #: to move the cursor (it learns the owed question from the cursor).
@@ -3961,7 +4020,7 @@ def _m036_effective_children() -> dict[str, bool]:
     }
 
 
-def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport":
+def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport | None":
     """M036 S11: one content-free start-up line for the phone bundle profile.
 
     Flag names never leave the worker: the line carries the status, the
@@ -3970,8 +4029,19 @@ def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport":
     expected value for a profile file). A broken dependency adds one
     error line per rule id; nothing changes behaviour here (each child keeps
     its own in-code prerequisites), so the operator release transaction must
-    see ``bundle_on`` / ``bundle_off`` before lifting the halt."""
-    report = phone_m036_bundle.startup_report(_m036_effective_children())
+    see ``bundle_on`` / ``bundle_off`` before lifting the halt.
+
+    Never fatal (bundle review S11 nit): a failure of the check itself logs
+    a content-free ``profile_check_failed`` (not ``bundle_on``, so the
+    operator transaction stops) and the worker still starts."""
+    try:
+        report = phone_m036_bundle.startup_report(_m036_effective_children())
+    except Exception:  # noqa: BLE001 - a diagnostic never stops the worker
+        _log.error(
+            "unknown_event", error_type="phone_m036_bundle_profile",
+            error_category="profile_check_failed",
+        )
+        return None
     log_method = _log.error if report.status == "unsupported_profile" else _log.info
     log_method(
         "unknown_event",
@@ -6890,6 +6960,11 @@ async def _run_native_phone_screening(
         enabled=phone_recovery.watchdog_speech_pause_enabled(), clock=_monotonic,
         log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
     )
+    # Bundle fix (S02 x S03): finals-only server segmentation changes what
+    # "no words yet" proves; read only by the S02 controller when it is on.
+    m036_recovery.finals_only_stt = bool(
+        m036_recovery.enabled and phone.phone_saaras_v4_enabled()
+    )
     generation_empty = asyncio.Event()
     generation_empty_reason: list[str | None] = [None]
     closing = ClosingStateMachine()
@@ -6900,6 +6975,9 @@ async def _run_native_phone_screening(
         "bound": False, "seq": None, "reinvite_used": False,
         "reinvite_seq": None, "resolved": None, "awaiting_turn": False,
         "observed": asyncio.Event(), "task": None,
+        # S06 x S15 (integration fix): a repeat request straight after the
+        # delivered invite re-says it once, without spending a Q&A round.
+        "qna_repeat_used": False,
     }
     # Every playout callback (seq, interrupted, text, fresh), newest last:
     # toolless commits after the invite may already have played.
@@ -7375,6 +7453,16 @@ async def _run_native_phone_screening(
     # bounded wait. Held (uncommitted) for its key and joined to the reply to
     # the check-back line, so the words reach that key's single boundary.
     unsettled_reached_answer: dict[str, Any] = {"key": None, "text": ""}
+    # M036 S01 (integration fix): continuation words of an answer whose
+    # boundary was already durable, waiting for (pending) or bound to (by
+    # source_event_id) the next boundary that commits. Read only when the
+    # credit guard is on.
+    m036_carried: dict[str, Any] = {"pending": [], "bound": {}}
+    # M036 S02 (bundle fix): reply handles whose playout bound is running.
+    m036_playout_guarded: set[int] = set()
+    # Bundle fixes' own leg tasks (playout guards, S16 re-spoken question),
+    # cancelled at teardown; kept apart from S15's task set.
+    m036_leg_tasks: set[asyncio.Task] = set()
     # M036 S04 (PHONE_STALE_REPLY_CANCEL): exact-handle cancellation of a stale
     # reply before any output. None (never installed) unless master AND child
     # are on and S01, S02 and the continuation router are all active.
@@ -7398,6 +7486,76 @@ async def _run_native_phone_screening(
             and generation == expected_reply_generation[0]
         ):
             await on_reply_expected(rearm_only=True, m036_deadline_sec=deadline)
+
+    def _m036_guard_reply_playout(handle: Any) -> None:
+        """M036 S02 (bundle fix): once a generated reply has released its first
+        frame, its playout is bounded too (S02 alone bounded only the first
+        frame). The bound follows the authored text as it streams (re-read
+        every second), so a long healthy answer is never cut; a playout that
+        outlives it is force-stopped on its exact handle and logged
+        ``output_stalled``; the interrupted line's own callbacks and the
+        silence ladder then take over, as for any cut line.
+        """
+        wait = getattr(handle, "wait_for_playout", None)
+        if handle is None or not callable(wait) or id(handle) in m036_playout_guarded:
+            return
+        m036_playout_guarded.add(id(handle))
+
+        def authored() -> Any:
+            try:
+                source = getattr(agent, "spoken_source_text", None)
+                return source() if callable(source) else None
+            except Exception:  # noqa: BLE001
+                return None
+
+        async def guard() -> None:
+            try:
+                value = wait()
+                if not inspect.isawaitable(value):
+                    return
+                waiter = asyncio.ensure_future(
+                    asyncio.shield(value) if isinstance(value, asyncio.Future) else value,
+                )
+            except Exception:  # noqa: BLE001
+                return
+            started = _monotonic()
+            try:
+                while not waiter.done():
+                    remaining = (
+                        started + phone_recovery.playout_stall_bound(authored()) - _monotonic()
+                    )
+                    if remaining <= 0:
+                        break
+                    await asyncio.wait({waiter}, timeout=min(1.0, remaining))
+                if waiter.done():
+                    return
+                if (
+                    bool(getattr(handle, "interrupted", False))
+                    or getattr(m036_recovery, "active", None) is not None
+                ):
+                    # One owner of the output: a stop already asked for (S14's
+                    # tail drain, S04, a barge-in) or a live recovery episode
+                    # owns this line and its own bounded exit; never a second
+                    # stop of the same handle.
+                    return
+                _log.warn(
+                    "unknown_event", error_type=phone_recovery.LOG_TYPE,
+                    error_category="output_stalled", phase="screening_reply",
+                    duration_sec=round(_monotonic() - started, 3),
+                )
+                try:
+                    handle.interrupt(force=True)
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
+            finally:
+                if not waiter.done():
+                    waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+                m036_playout_guarded.discard(id(handle))
+
+        task = asyncio.create_task(guard())
+        m036_leg_tasks.add(task)  # cancelled with the leg at teardown
+        task.add_done_callback(m036_leg_tasks.discard)
 
     def _m036_stale_blocked() -> str | None:
         """M036 S04: why the in-flight reply is a protected line (or None)."""
@@ -7636,8 +7794,17 @@ async def _run_native_phone_screening(
         # ladder, so the prompt, second nudge and goodbye still run in turn.
         stale_latch: dict[str, Any] = {"active": False, "ended": None}
 
+        # M036 S02 (bundle fix, reviews A/B minor): the silence ladder was
+        # held for a recovery episode; once that episode ends with a SILENT
+        # named exit (cap, refused or unconfirmed drain, unresolved turn...)
+        # the next silence window is the short quiet grace, never a fresh
+        # full window on top of the episode's own bound.
+        recovery_hold: dict[str, Any] = {"exits": None}
+
         def _silence_blocked_by_speech(step: str) -> bool:
             if m036_recovery.blocks_silence():  # M036 S02: recovery owns output
+                if recovery_hold["exits"] is None:
+                    recovery_hold["exits"] = len(m036_recovery.exits)
                 return True
             speaking = bool(candidate_speaking.get("value"))
             ended = candidate_speaking.get("ended_mono")
@@ -7713,8 +7880,25 @@ async def _run_native_phone_screening(
             # the moment we act on it (below) so it cannot double-prompt against
             # the timer, and `_run_phone_session`'s handler re-sets it only on a
             # fresh away transition.
+            silence_window = CANDIDATE_SILENCE_PROMPT_SEC
+            hold_mark = recovery_hold["exits"]
+            if hold_mark is not None:
+                if m036_recovery.active is not None:
+                    # Still recovering: re-check at the quiet-grace cadence.
+                    silence_window = min(silence_window, phone_recovery.QUIET_GRACE_SEC)
+                else:
+                    recovery_hold["exits"] = None
+                    newer = m036_recovery.exits[hold_mark:]
+                    if newer and newer[-1] not in {
+                        "first_audio", "superseded", "cancelled", "fallback_spoken",
+                    }:
+                        silence_window = min(silence_window, phone_recovery.QUIET_GRACE_SEC)
+                        _log.info(
+                            "unknown_event", error_type="phone_silence",
+                            error_category="recovery_silent_exit_window",
+                        )
             outcome = await wait_for_activity(
-                CANDIDATE_SILENCE_PROMPT_SEC, honor_away=True,
+                silence_window, honor_away=True,
             )
             if outcome not in {"timeout", "away"}:
                 if outcome == "closed" and not finished.is_set():
@@ -8981,9 +9165,80 @@ async def _run_native_phone_screening(
         candidate text is extended (the commit reads it at commit time).
         ``merged_after_commit``: the exchange is already durable; the words
         survive as the transcript row the SDK writes when this hook returns
-        normally. ``not_merged_filler``: a bare filler/greeting is not added
-        to an answer. Same dedupe and cap as the split-final coalescer.
+        normally (and, with the S01 credit guard on, as a carried candidate
+        turn of the next boundary that commits). ``not_merged_filler``: a bare
+        filler/greeting is not added to an answer. Same dedupe and cap as the
+        split-final coalescer.
         """
+        merged = _merge_into_previous_exchange_text(target, text)
+        if merged == "merged_after_commit" and interrupted_credit_guard:
+            _m036_carry_continuation(target, text)
+        return merged
+
+    def _m036_carry_continuation(target: dict[str, Any], text: str) -> None:
+        """S01 (integration fix): words that continue an answer whose boundary
+        is already durable, said over a next question the guard refuses to
+        credit, are kept as evidence: the next boundary that commits carries
+        them as an extra candidate turn right after its bot line. They never
+        change that boundary's own answer text, credit or disposition (those
+        come from the reply to the re-asked question); the per-item transcript
+        row is written as before. Bounded: at most PHONE_CARRIED_TURNS_CAP
+        carried turns, deduplicated.
+        """
+        fragment = " ".join(str(text or "").split())[:8000]
+        expected = target.get("expected_index")
+        if not fragment or not isinstance(expected, int):
+            return
+        if exchange_state["id"] in conflict_consumed_exchange_ids:
+            # More of a consumed conflict clarification: that machinery owns
+            # the words and its fence keeps them off the next key (S04 pin).
+            return
+        folded = fragment.casefold()
+        if folded in str(target.get("candidate") or "").casefold() or any(
+            folded in entry["text"].casefold() for entry in m036_carried["pending"]
+        ):
+            return
+        if len(m036_carried["pending"]) >= PHONE_CARRIED_TURNS_CAP:
+            _log.warn(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="continuation_carry_capped",
+            )
+            return
+        m036_carried["pending"].append({"text": fragment, "after_index": expected})
+        _log.info(
+            "unknown_event", error_type="phone_interrupted_recovery",
+            error_category="continuation_carried",
+        )
+
+    def _m036_carried_turns(boundary: dict[str, Any], expected_index: int) -> list[dict[str, Any]]:
+        """The carried continuation turns bound to ``boundary`` (S01).
+
+        Bound once, to the first boundary that will advance the cursor past
+        the answer the words continued; every retry or later snapshot of that
+        same boundary (same ``source_event_id``) gets the identical turns, so
+        the idempotent CAS never sees a conflicting duplicate.
+        """
+        source = boundary.get("source_event_id")
+        if source in m036_carried["bound"]:
+            return m036_carried["bound"][source]
+        pending_turns = m036_carried["pending"]
+        if (
+            not pending_turns or expected_index != cursor
+            or any(entry["after_index"] >= expected_index for entry in pending_turns)
+        ):
+            return []
+        bound = [
+            {"speaker": "candidate", "text": entry["text"], "turn_started_at_ms": None}
+            for entry in pending_turns
+        ]
+        m036_carried["bound"][source] = bound
+        pending_turns.clear()
+        return bound
+
+    def _merge_into_previous_exchange_text(
+        target: dict[str, Any], text: str,
+    ) -> str:
+        """The merge itself (unchanged inherited semantics)."""
         fragment = str(text or "").strip()
         if repeat_presence_repair and phone.phone_repeat_presence_kind(fragment) is not None:
             # M036 S06: a repeat / presence control is never part of an answer.
@@ -10323,7 +10578,14 @@ async def _run_native_phone_screening(
                 _s15_note("invite_callback_wait_timeout")
         if closing.state is not ClosingState.WIND_DOWN_PENDING:
             return False
-        kind = _s15_turn_kind(text, route)
+        # M036 S06 x S15 (integration fix): "Sorry, can you repeat that?" /
+        # "Hello? Are you there?" over an undelivered invite asks for the
+        # invite itself, never a Q&A question (the S06 arbiter's own reading
+        # wins over S15's question-word match): it takes the one re-invite.
+        repeat_kind = (
+            phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
+        )
+        kind = None if repeat_kind is not None else _s15_turn_kind(text, route)
         if kind is not None:
             # An early genuine question, a decline or a callback is kept and
             # answered by the Q&A routing; the invite stays undelivered.
@@ -10541,6 +10803,7 @@ async def _run_native_phone_screening(
         # M036 S16: a bare "yes" to the rejoin line is never a screening answer.
         if phone.phone_reconnect_rejoin_ack_turn(reconnect_seam, text, _turn_anchor_ms(message)):
             _uncount_continuation_fragment()
+            _m036_reconnect_respeak_cut_q1()
             _stop_turn("reconnect_rejoin_ack")
         # Per-turn speech evidence. A second STT final can arrive while the
         # first fragment's reply is being created; retain that signal so the
@@ -11004,6 +11267,21 @@ async def _run_native_phone_screening(
                 ))
                 return
 
+            if (
+                s15_on and repeat_presence_repair
+                and qna_rounds["value"] == 0 and not qna_answer_delivery["delivered"]
+                and not s15_invite["qna_repeat_used"]
+                and phone.phone_repeat_presence_kind(text) is not None
+            ):
+                # M036 S06 x S15 (integration fix): "Sorry, can you repeat
+                # that?" right after the invite asks for the invite again, not
+                # for an answer: re-say it once; no Q&A round is spent.
+                s15_invite["qna_repeat_used"] = True
+                _s15_note("qna_invite_repeated", "turn")
+                _speak_withdrawal_line(
+                    turn_ctx, _closing_s15.PHONE_QNA_REINVITE_TEXT, phase="candidate_qna",
+                )
+                return
             # Invite once on entry. Acknowledgement after an answer closes;
             # unfinished thoughts get space, never another invitation.
             #
@@ -12796,7 +13074,9 @@ async def _run_native_phone_screening(
                 if guard_skip_without_words:
                     # The words were not an answer to this never-heard key:
                     # they stay with the origin exchange (when there is one)
-                    # and in the transcript; the skipped row never carries them.
+                    # and in the transcript; the skipped row's answer never
+                    # carries them (an already-durable origin's continuation
+                    # rides this row only as a separate carried turn).
                     pending["candidate"] = PHONE_UNHEARD_SKIP_CANDIDATE_TEXT
         elif interrupted_credit_guard:
             pending.pop("interrupted_credit_decision", None)
@@ -13064,6 +13344,13 @@ async def _run_native_phone_screening(
             {"speaker": "bot", "text": prompt, "turn_started_at_ms": latest_assistant_anchor[0]},
             {"speaker": "candidate", "text": candidate, "turn_started_at_ms": _turn_anchor_ms(message) if message is not None else None},
         ]
+        if interrupted_credit_guard:
+            # S01: continuation words of an already-durable answer, carried to
+            # the next boundary (after its bot line; the RPC requires a bot
+            # first turn and a candidate last turn).
+            carried_turns = _m036_carried_turns(boundary, expected_index)
+            if carried_turns:
+                turns[1:1] = [dict(turn) for turn in carried_turns]
         # Finding B (Codex review §4): the truthful per-key outcome is
         # computed HERE, at commit, from the boundary's own signals, and rides
         # the durable write. A legacy/in-memory client without the parameter
@@ -13706,6 +13993,8 @@ async def _run_native_phone_screening(
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if audio_wait in done and speech_first_audio.is_set():
+                    if m036_recovery.enabled:  # bundle fix: bound the playout too
+                        _m036_guard_reply_playout(reply_handle[0])
                     return
                 # Past the audio-success early return, the watchdog has FIRED:
                 # either the generation completed empty or no first audio/speech
@@ -14077,6 +14366,23 @@ async def _run_native_phone_screening(
             last_fallback_text["text"] = fallback
             # The prefix's first frame cannot vouch for the recovery's output.
             speech_first_audio.clear()
+            # Bundle review A (minor): the same delivery bookkeeping as the
+            # S02 first-audio fallback, so a tail recovered in these phases
+            # leaves no stale state behind.
+            if pending_terminal_reason.get("value") is not None:
+                pending_terminal_speech_seq["value"] = speech_sequence[0] + 1
+            if (
+                live.get("phase") == "name_confirm"
+                and name_confirm_delivery.get("key") is not None
+                and name_confirm_delivery.get("action_id") is not None
+            ):
+                name_confirm_delivery["sequence"] = speech_sequence[0] + 1
+                owed_name_confirm["value"] = False
+                owed_name_confirm["mismatch"] = None
+            if live.get("phase") == "candidate_qna":
+                qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
+            if m036_stale is not None:  # M036 S04: recovery owns this output
+                m036_stale.release_for_fallback(generation)
             try:
                 speech = session.say(spoken_fallback, allow_interruptions=True)
                 if not await m036_recovery.after_say(episode, speech, speech_first_audio):
@@ -14598,11 +14904,15 @@ async def _run_native_phone_screening(
                     )
             if speech is None:
                 speech = session.say(text, allow_interruptions=True)
-            wait = getattr(speech, "wait_for_playout", None)
-            if callable(wait):
-                value = wait()
-                if inspect.isawaitable(value):
-                    await value
+            if reconnect_seam["leg"] and category == "preloop_q1":
+                # M036 S16: the owed question's exact handle (see
+                # _m036_reconnect_respeak_cut_q1).
+                reconnect_seam["q1_speech"] = speech
+                reconnect_seam["q1_text"] = text
+            # M036 (bundle fix): bounded only when S02 is on; a stalled line
+            # was not heard (the caller's disconnect path, owed a reconnect).
+            if not await _m036_bounded_playout(speech, text, site=category):
+                return False
         except RuntimeError as exc:
             _participant_gone_from(exc, category=category)  # re-raises non-marker
             return False
@@ -14675,6 +14985,35 @@ async def _run_native_phone_screening(
         if reconnect_seam["leg"]:
             reconnect_seam["rejoin_open"] = False
             reconnect_seam["q1_started_ms"] = int(round(time.time() * 1000))
+
+    def _m036_reconnect_respeak_cut_q1() -> None:
+        """M036 S16 x SDK (integration fix): a rejoin acknowledgement that
+        began before the owed question but committed after it started is
+        still swallowed, but on livekit-agents 1.6.4 the SDK has already
+        interrupted the playing question before the turn hook ran
+        (``_user_turn_completed_task``). When that exact question handle was
+        cut, it is spoken once more (same text, interruptible), so the
+        candidate is never left with half a question and dead air until the
+        silence ladder. Once per leg; never after close.
+        """
+        speech = reconnect_seam.get("q1_speech")
+        text = reconnect_seam.get("q1_text")
+        if (
+            not reconnect_seam["leg"] or reconnect_seam["rejoin_open"]
+            or speech is None or not bool(getattr(speech, "interrupted", False))
+            or reconnect_seam.get("q1_respoken")
+            or not isinstance(text, str) or not text.strip()
+            or close_event.is_set() or finished.is_set()
+        ):
+            return
+        reconnect_seam["q1_respoken"] = True
+        _log.warn(
+            "unknown_event", error_type="phone_reconnect_seam",
+            error_category="q1_cut_respoken",
+        )
+        task = asyncio.create_task(_speak_preloop(text, "preloop_q1_respoken"))
+        m036_leg_tasks.add(task)  # cancelled with the leg at teardown
+        task.add_done_callback(m036_leg_tasks.discard)
 
     def _m036_reconnect_preloop_done() -> None:
         reconnect_seam["rejoin_open"] = False
@@ -14869,6 +15208,10 @@ async def _run_native_phone_screening(
             await asyncio.gather(watchdog, return_exceptions=True)
         if m036_stale is not None:  # M036 S04: nothing outlives the leg
             await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
+        if m036_leg_tasks:  # M036 bundle fixes: nothing outlives the leg.
+            for m036_task in list(m036_leg_tasks):
+                m036_task.cancel()
+            await asyncio.gather(*m036_leg_tasks, return_exceptions=True)
         if s15_tasks:  # M036 S15: no re-invite task outlives the leg.
             for s15_task in list(s15_tasks):
                 s15_task.cancel()
@@ -16512,7 +16855,9 @@ async def _run_phone_session(
         wait_for_playout = getattr(speech, "wait_for_playout", None)
         if callable(wait_for_playout):
             try:
-                await wait_for_playout()
+                # M036 (bundle fix): bounded only when S02 is on; OFF this is
+                # the inherited `await wait_for_playout()`.
+                played = await _m036_bounded_playout(speech, text, site="gate")
             except RuntimeError as exc:
                 # The leg can drop DURING playout just as easily as between
                 # awaits — more easily, in fact, since a model-authored
@@ -16521,6 +16866,8 @@ async def _run_phone_session(
                 # this window reproduces the crash the guard exists to remove.
                 raise _participant_gone_from(
                     exc, category="participant_gone_during_playout") from exc
+            if not played:
+                raise PhoneOutputStalled()
         # Both disclosure variants, or the metric silently loses every sample
         # the moment the conversational flow is enabled (that flow speaks
         # `PHONE_DISCLOSURE_CONTINUATION_TEXT` and never the other one).

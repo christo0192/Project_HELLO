@@ -29,14 +29,19 @@ from tests.test_phone_gate import (
 from tests import test_phone_gate as gate_tests
 from tests import test_phone_overlap_merge as overlap_tests
 import agent as agent_mod
+import phone_m036_bundle
 import closing as closing_mod
 import phone
 
 FLAG = "PHONE_DELIVERED_QNA_CLOSE"
-ON = {"PHONE_M036_BUNDLE": "on", FLAG: "on"}
-OFF = {"PHONE_M036_BUNDLE": "off", FLAG: "off"}
-MASTER_OFF = {"PHONE_M036_BUNDLE": "off", FLAG: "on"}
-CHILD_OFF = {"PHONE_M036_BUNDLE": "on", FLAG: "off"}
+#: Bundle review A (minor): every M036 child pinned OFF unless the arm says
+#: otherwise, so an arm never inherits children from the ambient environment
+#: (an all-children-ON run then still compares like with like).
+_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "on"}
+OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "off"}
+MASTER_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "on"}
+CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", FLAG: "off"}
 INVITE = "Thank you. Do you have any questions about the role, team, company, or process?"
 LAST_QUESTION = "First question?"
 GOODBYE = (
@@ -776,6 +781,63 @@ class TestOffEquivalence(_S15Case):
         self.assertEqual(await self._trace(MASTER_OFF), baseline)
         self.assertEqual(await self._trace(CHILD_OFF), baseline)
         self.assertEqual(baseline[3], [])
+
+
+class TestS06RepeatOverAnUndeliveredInvite(_S15Case):
+    """Bundle review B (major): with S06 on, a repeat / presence request over
+    an interrupted invite asks for the invite, not a Q&A answer. It takes the
+    one fixed re-invite and spends no Q&A round."""
+
+    TEXTS = ("Sorry, can you repeat that?", "Hello? Are you there?",
+             "Sorry, what was the question?")
+
+    async def _case(self, env, text):
+        agent, session, _, hooks = await self._start(env)
+        await self._deliver(agent, hooks, "Thank you. Do you", 1, interrupted=True)
+        self.assertEqual(self._state_of(agent), "wind_down_pending")
+        out, stopped = await self._turn(hooks, text)
+        return agent, hooks, out, stopped
+
+    async def test_repeat_or_presence_request_gets_the_reinvite(self):
+        env = {**ON, "PHONE_REPEAT_PRESENCE_REPAIR": "on"}
+        for text in self.TEXTS:
+            with self.subTest(text=text):
+                agent, hooks, out, stopped = await self._case(env, text)
+                self.assertFalse(stopped)
+                self.assertIn(REINVITE.lower(), out)
+                self.assertNotIn(ANSWER_MARK, out)
+                logs = self._invite_logs(hooks)
+                self.assertNotIn("invite_superseded_question", logs)
+                self.assertIn("reinvite_spoken", logs)
+                self.assertEqual(self._state_of(agent), "wind_down_pending")
+                await self._stop(hooks)
+
+    async def test_repeat_right_after_a_delivered_invite_resays_it_once(self):
+        env = {**ON, "PHONE_REPEAT_PRESENCE_REPAIR": "on"}
+        agent, session, _, hooks = await self._start(env)
+        await self._deliver(agent, hooks, INVITE, 1)
+        self.assertEqual(self._state_of(agent), "candidate_qna")
+        rounds = agent._qna_rounds["value"] if hasattr(agent, "_qna_rounds") else None
+        out, stopped = await self._turn(hooks, "Sorry, can you repeat that?")
+        self.assertFalse(stopped)
+        self.assertIn(REINVITE.lower(), out)
+        self.assertNotIn(ANSWER_MARK, out)
+        self.assertIn("qna_invite_repeated", self._invite_logs(hooks))
+        if rounds is not None:
+            self.assertEqual(agent._qna_rounds["value"], rounds)
+        # Once only: a second repeat request takes the ordinary Q&A path.
+        await self._deliver(agent, hooks, REINVITE, 2)
+        out2, _ = await self._turn(hooks, "Sorry, can you repeat that?")
+        self.assertNotIn(REINVITE.lower(), out2)
+        self.assertEqual(self._invite_logs(hooks).count("qna_invite_repeated"), 1)
+        await self._stop(hooks)
+
+    async def test_s06_off_keeps_the_reviewed_s15_reading(self):
+        # S15 alone (its reviewed profile): "what was the question?" carries a
+        # question word and is kept as an early question, exactly as before.
+        agent, hooks, out, stopped = await self._case(ON, "Sorry, what was the question?")
+        self.assertIn("invite_superseded_question", self._invite_logs(hooks))
+        await self._stop(hooks)
 
 
 class TestReviewFixes(_S15Case):

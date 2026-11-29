@@ -154,16 +154,19 @@ def fingerprint(env: Mapping[str, str] | None = None) -> str:
     """A short non-secret fingerprint of the configured bundle profile.
 
     Canonical text = sorted ``NAME=value`` lines: master and children as
-    normalized ``on`` / ``off``, configuration values trimmed (default when
-    unset or empty). The release tool computes the same value from a profile
+    normalized ``on`` / ``off``, configuration values trimmed (default only
+    when UNSET: a set-but-empty value is recorded as empty, because the
+    readers treat it as an invalid profile, e.g. phone_tts falls back to v3,
+    so it must never print the expected fingerprint). The release tool
+    computes the same value from a profile
     file, so the operator can match a running worker to the profile applied.
     Grouped hex (``xxxx-xxxx-xxxx-xxxx``) so the logger keeps it."""
     source = _env(env)
     lines = [f"{MASTER}={'on' if switch_on(source.get(MASTER)) else 'off'}"]
     lines += [f"{name}={'on' if switch_on(source.get(name)) else 'off'}" for name in CHILD_NAMES]
     for name, default in CONFIG_DEFAULTS:
-        value = (source.get(name) or "").strip()
-        lines.append(f"{name}={value or default}")
+        raw = source.get(name)
+        lines.append(f"{name}={default if raw is None else str(raw).strip()}")
     digest = hashlib.sha256(("\n".join(sorted(lines)) + "\n").encode("utf-8")).hexdigest()[:16]
     return "-".join(digest[index:index + 4] for index in range(0, 16, 4))
 

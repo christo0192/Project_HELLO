@@ -1,5 +1,13 @@
 # M036 S10: atomic Bulbul v4 phone voice
 
+> **Bundle release (M036 S11).** This slice ships inside the M036 bundle,
+> behind the master `PHONE_M036_BUNDLE`. Release, rollback and any
+> surgical OFF follow `docs/runbooks/phone-m036-bundle.md` ONLY: complete
+> profiles for BOTH apps (phone worker and API), generated and validated by
+> `scripts/m036-release-profile.mjs`, behind the live-call gate. Any
+> single-flag `fly secrets set` / restart command below is historical
+> slice-review context; never run it against production.
+
 This slice ships dark. Local unit and SDK contracts use synthetic in-memory
 HTTP/WebSocket audio only; they do not establish audibility, pronunciation,
 first-audio latency or provider health and do not authorize activation.
@@ -68,7 +76,7 @@ names the intended voice.
 From `app/voice-livekit`:
 
 ```text
-C:\tmp\m017-py\Scripts\python.exe -m unittest tests.test_m036_bulbul_v4 tests.test_phone_gate tests.test_phone_disclosure_pinned tests.test_codex_a_tts_first_fragment -v
+python -m unittest tests.test_m036_bulbul_v4 tests.test_phone_gate tests.test_phone_disclosure_pinned tests.test_codex_a_tts_first_fragment -v
 PHONE_BULBUL_V4_SDK_REQUIRED=1 <venv with livekit-agents 1.6.4> -m unittest tests.test_m036_bulbul_v4_sdk -v
 ```
 
