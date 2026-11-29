@@ -782,6 +782,22 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             for kw in call.keywords if kw.arg == "delivered"
             for node in ast.walk(kw.value)
         }
+        # M036 S06 (fix-C): the late repeat request is claimed only when the
+        # candidate cannot have heard the question; a request that began after
+        # the line started needs that line to have been CUT. When it was not,
+        # `_s06_late_repeat_eligible` returns None and the baseline path runs:
+        # a "do not claim" read, never a suppression. Pinned to exactly one.
+        s06_late_proofs = sum(
+            1
+            for fn in ast.walk(tree)
+            if isinstance(fn, ast.FunctionDef) and fn.name == "_s06_late_repeat_eligible"
+            for node in ast.walk(fn)
+            if isinstance(node, ast.If) and isinstance(node.test, ast.UnaryOp)
+            and isinstance(node.test.op, ast.Not) and isinstance(node.test.operand, ast.Name)
+            and node.test.operand.id == "prior_interrupted"
+            and len(node.body) == 1 and isinstance(node.body[0], ast.Return)
+            and isinstance(node.body[0].value, ast.Constant) and node.body[0].value.value is None
+        )
         gated, ungated, probe_proofs = 0, 0, 0
         for node in ast.walk(tree):
             if not isinstance(node, ast.BoolOp) or not isinstance(node.op, ast.And):
@@ -806,9 +822,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             f"a patience suppression still swallows an interrupted turn:\n{code}",
         )
         self.assertEqual(
-            code.count("not prior_interrupted"), ungated + gated + probe_proofs,
+            code.count("not prior_interrupted"), ungated + gated + probe_proofs + s06_late_proofs,
             f"a latch read sits outside a recognised condition:\n{code}",
         )
+        self.assertEqual(s06_late_proofs, 1, "M036 S06's late-repeat claim reads the latch once")
         self.assertEqual(probe_proofs, 2, "M036 S07's and S13's delivery proofs read the latch once each")
         # Bundle review B (nit): the S01 guard's own reads are pinned too, so a
         # NEW suppression written as `interrupted_credit_guard and ... and not
