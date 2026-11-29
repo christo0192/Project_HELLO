@@ -93,7 +93,7 @@ REASONS = frozenset({
     "non_interruptible", "already_stopped", "exchange_cap", "interrupt_refused",
     "gate", "protected_phase", "closing", "qna", "callback", "withdrawal",
     "end_requested", "candidate_speaking", "turn_arrived", "bot_speaking",
-    "no_commit", "commit_failed",
+    "no_commit", "commit_failed", "backchannel",
 })
 #: Phases where a held short final is never committed (the call is ending, the
 #: candidate withdrew, or the gate owns its own turns).
@@ -225,6 +225,8 @@ class SpeechYield:
         #: A non-empty final that arrived while the bot was speaking and no
         #: candidate turn has been committed since (the SDK may be holding it).
         self.held_mono: float | None = None
+        #: The held finals' words (kept in memory only, never logged).
+        self.held_text = ""
         self._tasks: set[asyncio.Future] = set()
 
     # ── bookkeeping ────────────────────────────────────────────────────────
@@ -315,13 +317,21 @@ class SpeechYield:
         except Exception:  # noqa: BLE001
             speaking = False
         if speaking:
+            if self.held_mono is None:
+                self.held_text = ""
             self.held_mono = now
+            self.held_text = (self.held_text + " " + text.strip()).strip()[:400]
+        elif self.segment is not None or self._candidate_speaking():
+            # A final while the candidate is still talking after the line:
+            # the SDK's own end of turn owns it.
+            self.held_mono = None
 
     def on_turn(self) -> None:
         """A candidate turn hook started: anything held has been committed."""
         if self.retired:
             return
         self.held_mono = None
+        self.held_text = ""
 
     # ── the yield decision ─────────────────────────────────────────────────
     def _recheck(self) -> tuple[str | None, Any]:
@@ -454,8 +464,13 @@ class SpeechYield:
         reason = None
         if not self._flags_on():
             reason = "flag_off"
-        elif self._candidate_speaking():
+        elif self._candidate_speaking() or self.segment is not None:
             reason = "candidate_speaking"
+        elif backchannel_only(self.held_text):
+            # "Okay", "mm-hmm", "yes" over a line is an acknowledgement, not an
+            # answer: it stays with the SDK and joins the candidate's next
+            # words, exactly as today.
+            reason = "backchannel"
         elif self._bot_speaking():
             reason = "bot_speaking"
         else:

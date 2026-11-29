@@ -374,6 +374,35 @@ class TestHeldShortInput(unittest.TestCase):
         # A held answer to a Q&A or name-confirm line is still answered.
         self.assertEqual(len(self._held(blocked="qna")[1]), 1)
 
+    def test_backchannel_only_held_final_stays_with_the_sdk(self):
+        # Rig 2026-11-29 constant_backchannels: "Yes, okay." over Q1 must not
+        # become the answer; it joins the candidate's next words as today.
+        async def scenario(text):
+            rig = _Rig()
+            rig.owner.on_transcript(text, is_final=True, now=rig.now)
+            rig.bot = False
+            rig.owner.on_line_done(interrupted=False, now=rig.now)
+            await asyncio.sleep(sy.HELD_RELEASE_SEC + 0.2)
+            return rig.commits, rig.owner.counters
+        for text in ("Yes, okay.", "Mm-hmm.", "Okay okay."):
+            with self.subTest(text=text):
+                commits, counters = asyncio.run(scenario(text))
+                self.assertEqual(commits, [])
+                self.assertEqual(counters.get("held_refused_backchannel"), 1)
+        self.assertEqual(len(asyncio.run(scenario("Yes, certainly."))[0]), 1)
+
+    def test_candidate_resuming_before_release_keeps_the_sdk_turn(self):
+        async def scenario():
+            rig = _Rig()
+            rig.owner.on_transcript("Yes, certainly.", is_final=True, now=rig.now)
+            rig.bot = False
+            rig.owner.on_line_done(interrupted=False, now=rig.now)
+            await asyncio.sleep(0.5)
+            rig.owner.on_vad("start_of_speech", types.SimpleNamespace(speech_duration=0.05), rig.now)
+            await asyncio.sleep(sy.HELD_RELEASE_SEC)
+            return rig.commits
+        self.assertEqual(asyncio.run(scenario()), [])
+
     def test_flag_off_releases_nothing(self):
         self.assertEqual(self._held(flags=False)[1], [])
 
