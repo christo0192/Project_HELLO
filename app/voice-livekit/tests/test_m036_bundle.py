@@ -312,6 +312,18 @@ class TestStartupDiagnostic(unittest.TestCase):
                          ["s04_requires_s02", "s14_requires_s02", "s15_requires_s02", "s18_requires_s02"])
         self.assertNotIn("PHONE_", json.dumps(lines))
 
+    def test_the_runbook_go_live_check_names_the_real_counts(self):
+        # Finalize review B3: the runbook's step-5 numbers are what an
+        # operator compares the start-up line with; a stale count reads a
+        # correct deploy as a partial failure. They come from the real line.
+        report, lines = self.emit(ALL_ON)
+        runbook = (ROOT / "docs" / "runbooks" / "phone-m036-bundle.md").read_text(encoding="utf-8")
+        self.assertEqual(report.effective_count, len(CHILDREN))
+        self.assertIn(f"`option_count={lines[0]['option_count']}`", runbook)
+        self.assertIn(f"`schema={lines[0]['schema']}`", runbook)
+        self.assertEqual(re.findall(r"`option_count=(\d+)`", runbook),
+                         [str(lines[0]["option_count"])])
+
     def test_a_failing_check_is_logged_and_never_stops_the_worker(self):
         log = MagicMock()
         with patch.object(agent_mod, "_log", log), patch.object(

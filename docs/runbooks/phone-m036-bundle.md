@@ -235,7 +235,7 @@ the halt is ever lifted.
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
      Every machine must show `bundle_on`, `schema=4da5-d21e-9d82-043e`,
-     `option_count=16`, and no `dependency_violation` / `unsupported_profile`.
+     `option_count=17`, and no `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
      show `bundle_on`, `schema=6551-89e0-9d44-c4c3`.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its
