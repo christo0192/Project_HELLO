@@ -269,23 +269,31 @@ def slot_word_key(sentence: str, slot_keys: dict[str, str] | None) -> str | None
     return slot_keys[winners[0]] if len(winners) == 1 else None
 
 
+#: A sentence this close to its plan question repeats it (a re-ask unless a
+#: named facet is still unanswered); a narrower one may ask a missing part.
+REPEATS_PLAN = 0.6
+
+
 def asked_facets(sentence: str, question: str, *, slot: str | None = None) -> set[str]:
-    """Facets the sentence asks for beyond its plan question, plus a
-    ``words:`` facet for content words that are in no plan wording, no slot
-    word of its key and no generic re-ask word."""
-    out = {name for name, rx in FACETS.items() if rx.search(sentence) and not rx.search(question or "")}
-    novel = content_words(sentence) - content_words(question or "") - GENERIC_ASK - (
-        SLOT_WORDS.get(slot or "", frozenset()))
-    novel -= {w for rx in FACETS.values() for w in novel if rx.search(w)}
-    if novel:
-        out.add("words:" + " ".join(sorted(novel)))
+    """What the sentence asks for: the named facets it mentions (negotiable,
+    early joining, pay split, reason, detail), even when the plan question
+    mentions them too (a two-part plan question answered by half has a
+    missing part), and, for a sentence narrower than its plan question, one
+    ``w:`` facet per distinctive content word (no slot or generic re-ask
+    word). A facet the delivered answer already covers is no missing part."""
+    out = {name for name, rx in FACETS.items() if rx.search(sentence)}
+    if plan_overlap(sentence, question or "") < REPEATS_PLAN:
+        words = content_words(sentence) - GENERIC_ASK - SLOT_WORDS.get(slot or "", frozenset())
+        words -= {w for rx in FACETS.values() for w in words if rx.search(w)}
+        out |= {"w:" + w for w in words}
     return out
 
 
 def facet_satisfied(facet: str, delivered: str) -> bool:
-    if facet.startswith("words:"):
+    if facet.startswith("w:"):
+        word = facet[2:]
         have = content_words(delivered)
-        return set(facet[len("words:"):].split()) <= have
+        return word in have or any(len(word) > 4 and h[:5] == word[:5] for h in have)
     rx = SATISFIED.get(facet)
     return bool(rx and rx.search(delivered or ""))
 

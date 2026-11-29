@@ -130,6 +130,35 @@ class TestReaskInNewWords(unittest.TestCase):
         ask(script, bot, "Could you join earlier than that if needed?", objective=PLAN[1][1])
         self.assertEqual(script.counters["bot_reask_after_answer"], {"q2": 1})
 
+    def test_a_missing_part_of_a_compound_plan_question_is_a_followup(self):
+        # Provider ON finding: the plan question has two parts; the candidate
+        # answered one; the bot asks for the other. That is no re-ask.
+        plan = [("q1", "Tell me about your recent role."),
+                ("q2", "What is your expected annual CTC, and how open are you to negotiating it?"),
+                ("q3", "Are you living in Pune now, or would you be relocating?"),
+                ("q4", "Which courses did you sell, and have you sold tech courses before?")]
+        call = T.make_call([(CONSENT, "Yes.", True), (plan[0][1], "I sell online courses to adults.", False),
+                            (plan[1][1], "I am expecting six lakhs.", False),
+                            (plan[2][1], "I live in Nashik with my family.", False),
+                            (plan[3][1], "Mostly language courses for students.", False)], plan=plan)
+        script = resp.ResponsiveCandidateScript(call, card=persona.deterministic_card(call), seed=17)
+        bot = T.FakeBot(call)
+        bot.hear(run(script.respond(bot.say(CONSENT))))
+        bot.started = True
+        bot.commit([bot.hear(run(script.respond(bot.say(plan[0][1]), bot.server())))["text"]])
+        for key, question, followup in (("q2", plan[1][1], "Thanks. And how open would you be to negotiating that "
+                                                           "expected CTC?"),
+                                        ("q3", plan[2][1], "Thanks. Would you be willing to move to Pune?"),
+                                        ("q4", plan[3][1], "And do you have any experience selling tech courses?")):
+            bot.hear(run(script.respond(bot.say(question), bot.server())))
+            bot.hear(run(script.respond(bot.say(followup), bot.server())))
+            self.assertEqual(script.counters["bot_reask_after_answer"], {}, (key, script.journal[-1]))
+            bot.commit(["x"])
+        # The same follow-up a second time is a re-ask.
+        bot.cursor = 3
+        run(script.respond(bot.say("And do you have any experience selling tech courses?"), bot.server()))
+        self.assertEqual(script.counters["bot_reask_after_answer"], {"q4": 1})
+
     def test_n1_the_bots_plan_never_excuses_a_plan_worded_reask(self):
         call, card, script, bot = start()
         answer_q1(script, bot)
