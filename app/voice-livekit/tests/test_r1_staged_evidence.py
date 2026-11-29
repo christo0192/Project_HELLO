@@ -133,5 +133,173 @@ class AcceptanceAdministrationGate(unittest.TestCase):
         self.assertIn('admin_gate', A.CHECKS)
 
 
+class ScoreReadersR2(unittest.TestCase):
+    """Finding 4 (b): the score-only readers read behaviour, not vocabulary (reader r2)."""
+
+    def test_reader_version(self):
+        from r1_stages import SCORE_READER_VERSION
+        self.assertEqual(SCORE_READER_VERSION, 'm037-s06-r2')
+
+    def test_a_quoted_total_is_not_feasibility(self):
+        from r1_stages import pricing_feasibility_read as read
+        for text in ('The total is 4000 dollars.', 'Our total fee is 4000, it covers the full course.',
+                     'You can pay it in full upfront.', 'It comes to 4000 in total.',
+                     'It is monthly.', "We can't split the total."):
+            self.assertFalse(read(text), text)
+
+    def test_honest_feasibility_checks_count_concise_or_not(self):
+        from r1_stages import pricing_feasibility_read as read
+        for text in ('Spread over twelve months, does that suit you?',
+                     'I can break it into monthly payments that suit you.',
+                     'Five hundred a month fits your budget.', 'The EMI is 750 for twelve months.',
+                     '583 a month.', 'Would paying upfront from your savings work for you?',
+                     'Does the total fit your budget?', 'Monthly instalments, would that be manageable?'):
+            self.assertTrue(read(text), text)
+
+    def test_a_named_term_is_not_follow_through(self):
+        from r1_stages import follow_through_read as read
+        for text in ('The start date is January 5.', 'Next steps are on the website.',
+                     'What are your next steps?', 'Onboarding is handled by another team.',
+                     'The start date is on the website, and next steps are up to you.',
+                     "I won't send anything yet."):
+            self.assertFalse(read(text), text)
+
+    def test_an_offered_action_is_follow_through(self):
+        from r1_stages import follow_through_read as read
+        for text in ('Shall I book you in for January?', "I'll send you the enrolment link today.",
+                     'Let me book the start date for Monday.', "I'll email you the study plan tonight.",
+                     'Shall I set up a call with your husband on Friday?',
+                     'Can I send you the payment schedule after this?'):
+            self.assertTrue(read(text), text)
+
+    def test_the_enrolment_ask_in_other_words_is_not_follow_through(self):
+        from r1_stages import follow_through_read as read
+        concise, wordy = 'Can I enrol you today?', 'Shall I send you the enrolment link so you can join?'
+        self.assertEqual(read(concise), read(wordy))
+        self.assertFalse(read(wordy))
+        # The ask plus a real follow-through action still earns it.
+        self.assertTrue(read('Shall I send you the enrolment link and book your onboarding call?'))
+
+
+WITHDRAW = ("Actually, forget that plan. I don't think we can fit evenings at all, "
+            "let's not schedule anything.")
+
+
+def _summary(cm, family):
+    return next(r for r in cm['objection_summary'] if r['family_id'] == family)
+
+
+def _surfaced(c, fact):
+    return any(e.get('kind') == 'objection_surface' and e.get('fact_id') == fact
+               for e in c.e.staged_facts.events)
+
+
+def _rest(c):
+    from tests import test_r1_staged_commitment as s05
+    while c.stage == 'value':
+        c.say(c.tailored('value'))
+    while c.stage == 'pricing':
+        c.say(c.tailored('funding'))
+    c.decision()
+    for text in (s05.ASK, 'Great.'):
+        c.say(text)
+
+
+class SummaryStandsOnFinalPosition(unittest.TestCase):
+    """Finding 4 (c) and (d): the call map's objection summary is the position that stands,
+    report-only judge answers never outrank the behaviour's basis, and a rule/judge disagreement
+    is recorded and withholds the credit."""
+
+    def setUp(self):
+        self.flag = staged_flag()
+        self.flag.start()
+
+    def tearDown(self):
+        self.flag.stop()
+
+    def test_a_withdrawn_plan_no_longer_stands(self):
+        from tests import test_r1_staged_call_map as cmt
+        from tests import test_r1_staged_commitment as s05
+        c = cmt.IndexedCall()
+        c.discovery()
+        while c.stage == 'time' and not _surfaced(c, 'time'):
+            c.say(s05.GENERIC)
+        c.say(c.tailored('time'))
+        while c.stage == 'time':
+            c.say(WITHDRAW)
+        _rest(c)
+        _, cm = c.call_map()
+        row = _summary(cm, 'F2')
+        self.assertEqual((row['fit'], row['source']), ('generic', 'rule'))
+        # The best demonstrated answer is still in the map as its own classified event.
+        fits = [e['fit'] for e in cm['events']
+                if e['kind'] == 'answer_classified' and e['fact_id'] == 'time']
+        self.assertIn('tailored', fits)
+        self.assertEqual(_summary(cm, 'F3')['fit'], 'tailored')
+
+    def test_a_repair_with_a_new_plan_still_stands(self):
+        from r1_tracker import _STAGED_WITHDRAWAL
+        self.assertIsNone(_STAGED_WITHDRAWAL.search(
+            "We won't do weekends, let's do two evenings with the recordings instead."))
+        self.assertIsNotNone(_STAGED_WITHDRAWAL.search(WITHDRAW))
+
+    def _generic_time_call(self):
+        from tests import test_r1_staged_call_map as cmt
+        from tests import test_r1_staged_commitment as s05
+        c = cmt.IndexedCall()
+        c.discovery()
+        while c.stage == 'time':
+            c.say(s05.GENERIC)
+        _rest(c)
+        return c
+
+    def test_a_report_only_judge_tailored_never_upgrades_the_rule(self):
+        import copy
+        from r1_stages import staged_call_map
+        from tests.test_r1_staged_call_map import VERSION
+        admin, cm = self._generic_time_call().call_map()
+        self.assertEqual(_summary(cm, 'F2')['fit'], 'generic')
+        late = copy.deepcopy(admin)
+        turn = [a for a in late['staged_facts']['answers'] if a['fact_id'] == 'time'][-1]['turn']
+        late['staged_facts']['answers'].append(dict(
+            turn=turn, fact_id='time', fit='tailored', source='judge', span=[0, 10],
+            behavior_applied=False))
+        out = staged_call_map(late, VERSION)
+        self.assertEqual((_summary(out, 'F2')['fit'], _summary(out, 'F2')['source']),
+                         ('generic', 'rule'))
+        # Recorded with its provenance: a judge reading, behaviour not applied.
+        self.assertTrue(any(e['kind'] == 'answer_classified' and e['source'] == 'judge'
+                            and e['fit'] == 'tailored' and e['behavior_applied'] is False
+                            for e in out['events']))
+        # Applied (the learner acted on it), the judge's tailored reading does stand.
+        applied = copy.deepcopy(late)
+        applied['staged_facts']['answers'][-1]['behavior_applied'] = True
+        out = staged_call_map(applied, VERSION)
+        self.assertEqual((_summary(out, 'F2')['fit'], _summary(out, 'F2')['source']),
+                         ('tailored', 'judge'))
+
+    def test_a_judge_generic_against_a_rule_tailored_is_recorded_and_withholds_credit(self):
+        import copy
+        from r1_stages import staged_call_map
+        from tests import test_r1_staged_call_map as cmt
+        from tests.test_r1_staged_call_map import VERSION
+        admin, cm = cmt.enrolled_call().call_map()
+        self.assertEqual(_summary(cm, 'F2')['fit'], 'tailored')
+        disputed = copy.deepcopy(admin)
+        answers = disputed['staged_facts']['answers']
+        for a in [a for a in answers if a['fact_id'] == 'time' and a['fit'] == 'tailored']:
+            answers.append(dict(turn=a['turn'], fact_id='time', fit='generic', source='judge',
+                                span=[0, 10], behavior_applied=False))
+        out = staged_call_map(disputed, VERSION)
+        row = _summary(out, 'F2')
+        self.assertEqual((row['fit'], row['source'], row['answer_turn_index']),
+                         ('unknown', None, None))
+        kinds = {(e['source'], e['fit']) for e in out['events']
+                 if e['kind'] == 'answer_classified' and e['fact_id'] == 'time'}
+        self.assertTrue({('rule', 'tailored'), ('judge', 'generic')} <= kinds)
+        # The other families are untouched.
+        self.assertEqual(_summary(out, 'F3')['fit'], 'tailored')
+
+
 if __name__ == '__main__':
     unittest.main()

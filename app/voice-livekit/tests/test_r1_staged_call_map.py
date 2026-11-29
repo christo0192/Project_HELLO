@@ -236,7 +236,11 @@ class Serializer(unittest.TestCase):
         for turn, *_ in admin['staged_trace']['turns']:
             for fact in ('time', 'value', 'funding', 'decision'):
                 for source in ('rule', 'judge'):
-                    answers.append(dict(turn=turn, fact_id=fact, fit='generic', source=source,
+                    # Reader r2: a judge reading that disagrees with a rule tailored reading of
+                    # the same turn withholds that credit, so the judge's noise here is
+                    # report-only positives, which never decide a summary or a score credit.
+                    answers.append(dict(turn=turn, fact_id=fact, source=source,
+                                        fit='generic' if source == 'rule' else 'tailored',
                                         behavior_applied=False, span=[0, 4]))
         m = staged_call_map(admin, VERSION)
         _valid_shape(self, m)

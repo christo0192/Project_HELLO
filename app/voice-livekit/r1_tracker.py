@@ -151,6 +151,16 @@ def _staged_words(text):
     return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
 
 
+# M037 finding 4 (d): an explicit withdrawal of the plan already offered (narrow on purpose: an
+# honest repair, "we won't do weekends, let's do two evenings", is a new plan, not a withdrawal).
+# Summary only: the learner's behaviour never reads it.
+_STAGED_WITHDRAWAL = re.compile(
+    r"\b(?:forget|scrap|drop|ignore|scratch|cancel|never ?mind)\s+(?:about\s+)?"
+    r"(?:that|the|my|this|our|what i said about the)\s+(?:plan|idea|schedule|suggestion|option"
+    r"|offer|arrangement)\b"
+    r"|\blet['’]?s not (?:schedule|plan|book|arrange|fix|set up|do) (?:anything|that|it|this"
+    r"|any \w+)\b"
+    r"|\bscratch that\b|\b(?:i|we) take (?:that|it) back\b", re.I)
 # D1: a negator directly before an action term ("no recordings", "without a plan").
 _STAGED_NEGATED_TERM = re.compile(
     r"\b(?:no|not|never|without|zero)\s+(?:[a-z'\u2019-]+\s+){0,2}$", re.I)
@@ -488,8 +498,11 @@ class StagedFactTracker:
         if fact:
             fit = self.classify_answer(text, fact)
             self._note_fit(turn, fact, fit)
-            self._append_answer(dict(turn=turn, fact_id=fact, fit=fit, source='rule',
-                                           behavior_applied=fit == 'tailored'))
+            entry = dict(turn=turn, fact_id=fact, fit=fit, source='rule',
+                         behavior_applied=fit == 'tailored')
+            if fit != 'tailored' and _STAGED_WITHDRAWAL.search(text):
+                entry['retracts'] = True  # finding 4 (d): the call map's final position
+            self._append_answer(entry)
 
     def _settle_pending(self, turn, *, invites):
         """S12c: a fact asked on an earlier turn and not told yet (the second of two facts one

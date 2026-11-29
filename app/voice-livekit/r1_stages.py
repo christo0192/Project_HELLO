@@ -105,33 +105,64 @@ def price_talk(text: str) -> bool:
 
 
 # S06 deterministic score readers (versioned; the API checks the version it accepts).
-SCORE_READER_VERSION = 'm037-s06-r1'
+# r2 (M037 finding 4b): feasibility needs a real affordability check or a monthly figure, never a
+# quoted total; follow-through needs an offered action, never a named term; honest concise forms
+# count, and an enrolment ask in other words ("Shall I send you the enrolment link?") is the ask,
+# not follow-through, so a concise ask never scores below a wordy one.
+SCORE_READER_VERSION = 'm037-s06-r2'
 _NEGATED_PLAN = re.compile(
     r"\b(?:won['\u2019]?t|will not|can['\u2019]?t|cannot|not going to|no need to|don['\u2019]?t)\s+"
     r"(?:\w+\s+){0,2}(?:send|share|e-?mail|set up|schedule|book|call|enrol\w*|register|start"
     r"|follow up|pay|split|spread)\b", re.I)
-_FEASIBILITY_TERM = re.compile(
-    r"\b(?:per month|a month|monthly|each month|every month|emi|instal+ments?|no-cost|total"
-    r"|upfront|up-front|in full|one payment|savings?)\b", re.I)
+# A monthly path: a monthly amount, EMI or instalments, or the total spread or split over time.
+_MONTHLY_TERM = re.compile(
+    r"\b(?:per month|a month|monthly|each month|every month|emi|instal+ments?|no-cost"
+    r"|spread\w*|split\w*|break\w* (?:it |that |the \w+ )?(?:down|into|up)"
+    r"|over (?:\w+ )?(?:\d+|six|nine|twelve|eighteen|twenty-four) months)\b", re.I)
+# A lump sum: the total, paying upfront or in full, her savings.
+_LUMP_TERM = re.compile(
+    r"\b(?:total|upfront|up-front|in full|one payment|one-time|lump sum|savings?)\b", re.I)
+# Checking it fits HER: affordability or fit words, never a bare figure.
 _FEASIBILITY_CHECK = re.compile(
-    r"\d|\b(?:fits?|manage\w*|afford\w*|work(?:s)? for|within|break\w*(?: it)? down|spread\w*"
-    r"|split\w*|comes? to|works? out|cover\w*|budget)\b", re.I)
-_FOLLOW_THROUGH = re.compile(
-    r"\b(?:i['\u2019]ll|i will|let me|we['\u2019]ll|we will|we can|i can)\s+(?:\w+\s+){0,3}"
-    r"(?:send|share|e-?mail|set up|schedule|book|block|call|enrol\w*|register|start"
-    r"|follow up|confirm)\b"
-    r"|\b(?:next steps?|start date|enrol+ment link|sign-?up link|onboarding)\b", re.I)
+    r"\b(?:fits?|suits?|manag\w*|afford\w*|work(?:s|ing)? (?:out )?for|within|budget\w*"
+    r"|comfortable|doable|realistic|reasonable for|easier|help(?:s)? (?:you|your|with))\b", re.I)
+_FIGURE = re.compile(r"\d|\b(?:hundred|thousand)\b", re.I)
+# Follow-through: an action he will take. A statement offers it; a question offers it only when
+# its object is not the enrolment itself ("Can I enrol you?", "Shall I send the enrolment link?"
+# are the enrolment ask, which the score credits once, separately).
+_FOLLOW_VERBS = (r"send|share|e-?mail|text|whatsapp|set up|schedule|book|block|reserve"
+                 r"|arrange|call|follow up|confirm")
+_FOLLOW_ACTION = '(?:' + _FOLLOW_VERBS + ')'
+_FOLLOW_STATEMENT = re.compile(
+    r"\b(?:i['\u2019]ll|i will|let me|we['\u2019]ll|we will|we can|i can|i['\u2019]m going to"
+    r"|we['\u2019]re going to)\s+(?:\w+\s+){0,3}(?:" + _FOLLOW_VERBS
+    + r"|enrol\w*|register|start)\b", re.I)
+_FOLLOW_OFFER = re.compile(
+    r"\b(?:shall|should|can|could|may) (?:i|we)\s+(?:\w+\s+){0,3}" + _FOLLOW_ACTION + r"\b", re.I)
+_ENROL_OBJECT = re.compile(
+    r"\b" + _FOLLOW_ACTION + r"\s+(?:\w+\s+){0,2}(?:the |an |your )?"
+    r"(?:enrol\w*|sign-?up|registration|payment|joining) (?:link|form)\b", re.I)
 
 
 def pricing_feasibility_read(text: str) -> bool:
-    """Monthly/total feasibility (EMI) or upfront terms checked or explained, not negated."""
-    return bool(_FEASIBILITY_TERM.search(text) and _FEASIBILITY_CHECK.search(text)
-                and not _NEGATED_PLAN.search(text))
+    """Feasibility explained or checked for her (r2): a monthly path with a figure or a fit check,
+    or a lump sum with a fit check; a quoted total alone is not feasibility. Not negated."""
+    if _NEGATED_PLAN.search(text):
+        return False
+    check = bool(_FEASIBILITY_CHECK.search(text))
+    if _MONTHLY_TERM.search(text):
+        return check or bool(_FIGURE.search(text))
+    return bool(_LUMP_TERM.search(text) and check)
 
 
 def follow_through_read(text: str) -> bool:
-    """A concrete follow-through action offered by the candidate, not negated."""
-    return bool(_FOLLOW_THROUGH.search(text) and not _NEGATED_PLAN.search(text))
+    """A concrete follow-through action offered by the candidate (r2), not negated; a bare term
+    ("next steps", "start date") or the enrolment ask in other words is not one."""
+    if _NEGATED_PLAN.search(text):
+        return False
+    if _FOLLOW_STATEMENT.search(text):
+        return True
+    return bool(_FOLLOW_OFFER.search(_ENROL_OBJECT.sub(' ', text)))
 
 
 @dataclass(frozen=True)
@@ -617,7 +648,14 @@ def staged_call_map(admin, content_version: str) -> dict:
     if ask_turn is not None:
         add(ask_turn, 1, True, 'enrol_asked', cand_stage(ask_turn), r_of(ask_turn), cand(ask_turn))
 
-    # ---- answer classifications (diagnostic, optional, kept in source-turn order)
+    # ---- answer classifications (diagnostic, optional, kept in source-turn order). A rule
+    # reading and a judge reading of the same turn that disagree are both kept (required), so
+    # the disagreement the summary withholds credit for is never dropped from the map.
+    by_fact: dict[str, list] = {}
+    for answer in facts.get('answers') or ():
+        by_fact.setdefault(answer.get('fact_id'), []).append(answer)
+    disputed_turns = {(turn, fact) for fact, rows in by_fact.items()
+                      for turn in _tailored_standing(rows)[1]}
     kept_answers: set[tuple] = set()
     for answer in facts.get('answers') or ():
         turn, fact, fit = answer.get('turn'), answer.get('fact_id'), answer.get('fit')
@@ -629,8 +667,8 @@ def staged_call_map(admin, content_version: str) -> dict:
             continue
         kept_answers.add(identity)
         span = _span(answer.get('span'))
-        add(turn, 1, False, 'answer_classified', cand_stage(turn), r_of(turn), cand(turn),
-            family_id=_FAMILY_OF[fact], fact_id=fact, fit=fit,
+        add(turn, 1, (turn, fact) in disputed_turns, 'answer_classified', cand_stage(turn),
+            r_of(turn), cand(turn), family_id=_FAMILY_OF[fact], fact_id=fact, fit=fit,
             source='judge' if answer.get('source') == 'judge' else 'rule',
             behavior_applied=bool(answer.get('behavior_applied')),
             **({'evidence_span': span} if span else {}))
@@ -705,16 +743,7 @@ def staged_call_map(admin, content_version: str) -> dict:
         mine = [a for a in answers if a.get('fact_id') == fact and surface is not None
                 and isinstance(a.get('turn'), int) and a['turn'] > surface]
         resolved = fact in resolutions
-        chosen = None
-        if resolved:
-            chosen = dict(fit='tailored', source='rule', turn=resolutions[fact].get('answer_turn'))
-        else:
-            for fit in ('tailored', 'generic', 'not_answered'):
-                hit = next((a for a in mine if a.get('fit') == fit), None)
-                if hit is not None:
-                    chosen = dict(fit=fit, source='judge' if hit.get('source') == 'judge' else 'rule',
-                                  turn=hit.get('turn'))
-                    break
+        chosen = _standing(mine, resolutions.get(fact))
         if surface is None:
             chosen = None  # no audible surface: nothing could be answered yet
         exit_event = stage_exits.get(stage)
@@ -767,23 +796,31 @@ def staged_call_map(admin, content_version: str) -> dict:
                     reader_version=SCORE_READER_VERSION)
 
     def tailored(fact):
-        hits = [a for a in answers if a.get('fact_id') == fact and a.get('fit') == 'tailored']
-        turns = [a.get('turn') for a in hits]
-        if fact in resolutions:
-            turns.insert(0, resolutions[fact].get('answer_turn'))
-        source = 'judge' if hits and all(a.get('source') == 'judge' for a in hits) and \
-            fact not in resolutions else 'rule'
-        return list(dict.fromkeys(t for t in turns if t is not None)), source
+        """The standing tailored evidence for ``fact``: readings the learner's behaviour rested
+        on, not disputed by a judge reading of the same turn, not withdrawn later. ``disputed``
+        is True when only disputed readings remain (the evidence is then unknown, not absent)."""
+        mine = [a for a in answers if a.get('fact_id') == fact]
+        hits, disputed, retracted_at = _tailored_standing(mine)
+        resolution = resolutions.get(fact)
+        if resolution is not None and resolution.get('answer_turn') is not None:
+            turn = resolution.get('answer_turn')
+            if turn not in disputed and not (retracted_at is not None and turn < retracted_at):
+                # The resolution's answer first, as before r2.
+                hits.insert(0, dict(turn=turn, source=_reading_source(mine, turn)))
+        turns = list(dict.fromkeys(a.get('turn') for a in hits if a.get('turn') is not None))
+        source = 'judge' if hits and all(a.get('source') == 'judge' for a in hits) else 'rule'
+        return turns, source, bool(disputed) and not turns
 
     pricing_fair = 'F1-ANCHOR' in responses
     decision_fair = 'F4-PUSH' in responses
-    path_turns, path_source = tailored('funding')
-    decision_turns, decision_source = tailored('decision')
+    path_turns, path_source, path_disputed = tailored('funding')
+    decision_turns, decision_source, decision_disputed = tailored('decision')
     score_evidence = {
-        'pricing_path': evidence(path_turns, fair=pricing_fair, source=path_source),
+        'pricing_path': evidence(path_turns, fair=pricing_fair and not path_disputed,
+                                 source=path_source),
         'pricing_feasibility': evidence(reads.get('pricing_feasibility') or [], fair=pricing_fair),
         'follow_through': evidence(reads.get('follow_through') or [], fair=decision_fair),
-        'decision_constraint': evidence(decision_turns, fair=decision_fair,
+        'decision_constraint': evidence(decision_turns, fair=decision_fair and not decision_disputed,
                                         source=decision_source),
     }
 
@@ -856,6 +893,80 @@ def staged_call_map(admin, content_version: str) -> dict:
     if call_map['truncated'] and _json_bytes(call_map) > CALL_MAP_MAX_BYTES:
         call_map['events'] = []  # never post an oversize map; truncated says why
     return call_map
+
+
+def _behaviour_basis(answer) -> bool:
+    """A reading the learner's behaviour rested on: every rule reading, and a judge reading only
+    when it was applied. A report-only judge answer (late, overflow, never applied) is kept as
+    evidence with its provenance but never decides a summary or a score credit."""
+    return answer.get('source') != 'judge' or bool(answer.get('behavior_applied'))
+
+
+def _tailored_standing(answers) -> tuple[list, set, int | None]:
+    """The tailored readings of one fact that stand, in turn order.
+
+    Returns ``(standing, disputed, retracted_at)``: ``disputed`` holds the turns whose rule
+    reading said tailored while the judge's reading of the same turn said generic or not
+    answered (neither outranks the other: the credit is unknown); ``retracted_at`` is the turn
+    of an explicit withdrawal that left no tailored answer standing after it.
+    """
+    rows = [a for a in answers if isinstance(a.get('turn'), int)]
+    judge_negative = {a['turn'] for a in rows if a.get('source') == 'judge'
+                      and a.get('fit') in ('generic', 'not_answered')}
+    tailored = sorted((a for a in rows if a.get('fit') == 'tailored' and _behaviour_basis(a)),
+                      key=lambda a: a['turn'])
+    disputed = {a['turn'] for a in tailored
+                if a.get('source') != 'judge' and a['turn'] in judge_negative}
+    standing = [a for a in tailored if a['turn'] not in disputed]
+    withdrawals = [a['turn'] for a in rows if a.get('retracts') and a.get('fit') != 'tailored'
+                   and _behaviour_basis(a)]
+    retracted_at = None
+    if withdrawals:
+        last = max(withdrawals)
+        withdrawn = [a for a in tailored if a['turn'] < last]
+        standing = [a for a in standing if a['turn'] > last]
+        if withdrawn and not standing:
+            retracted_at = last
+    return standing, disputed, retracted_at
+
+
+def _reading_source(answers, turn) -> str:
+    """'judge' when only an applied judge reading made ``turn`` tailored, else 'rule'."""
+    rule = any(a.get('turn') == turn and a.get('fit') == 'tailored' and a.get('source') != 'judge'
+               for a in answers)
+    judge = any(a.get('turn') == turn and a.get('fit') == 'tailored' and a.get('source') == 'judge'
+                and a.get('behavior_applied') for a in answers)
+    return 'judge' if judge and not rule else 'rule'
+
+
+def _standing(mine, resolution) -> dict | None:
+    """The objection summary's answer: the position that stands at the end of the call.
+
+    A tailored answer stands unless it was withdrawn later (then the withdrawal, generic, is the
+    final position) or the judge disputed every tailored reading (unknown). A resolution names
+    its answer turn and takes its source from that turn's evidence. Report-only judge answers
+    never decide it.
+    """
+    standing, disputed, retracted_at = _tailored_standing(mine)
+    if resolution is not None:
+        turn = resolution.get('answer_turn')
+        if (turn is not None and turn not in disputed
+                and (retracted_at is None or turn > retracted_at)):
+            return dict(fit='tailored', source=_reading_source(mine, turn), turn=turn)
+    if standing:
+        hit = standing[0]
+        return dict(fit='tailored', source='judge' if hit.get('source') == 'judge' else 'rule',
+                    turn=hit['turn'])
+    if retracted_at is not None:
+        return dict(fit='generic', source='rule', turn=retracted_at)
+    if disputed:
+        return dict(fit='unknown', source=None, turn=None)
+    for fit in ('generic', 'not_answered'):
+        hit = next((a for a in mine if a.get('fit') == fit and _behaviour_basis(a)), None)
+        if hit is not None:
+            return dict(fit=fit, source='judge' if hit.get('source') == 'judge' else 'rule',
+                        turn=hit.get('turn'))
+    return None
 
 
 def _repair_intervals(events: list, bump) -> None:
