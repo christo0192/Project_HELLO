@@ -1473,5 +1473,74 @@ class TestNumberWordsAndProjection(unittest.TestCase):
         self.assertGreaterEqual(projection["per_session_cap"], 50)
 
 
+class TestScoringCaseExport(unittest.TestCase):
+    """M036 lane E: the scoring hand-off must give the fresh scorer what
+    production scores: the per-item ledger with its REAL gate marks (production
+    reads ``is_gate = false`` only) and the boundary ledger (production's
+    ``phone_session_progress`` question_key / question_index / disposition)."""
+
+    @staticmethod
+    def _result(variant):
+        # Shape of the sim ON smoke (ebe5f4b9): the split half rides the next
+        # question's boundary as a carried turn (no anchor) while its per-item
+        # row sits in time order after an interrupted next-question line.
+        items = [
+            {"speaker": "bot", "text": "This call is recorded. Is it okay to continue?", "is_gate": True},
+            {"speaker": "candidate", "text": "Yes, go ahead.", "is_gate": True},
+            {"speaker": "bot", "text": "How many calls did you handle per day?", "is_gate": False},
+            {"speaker": "candidate", "text": "Talk time is 3.5 hours.", "is_gate": False},
+            {"speaker": "bot", "text": "[interrupted question] Have you worked day shifts be", "is_gate": False},
+            {"speaker": "candidate", "text": "And almost 150 to 200 connected calls.", "is_gate": False},
+            {"speaker": "bot", "text": "Have you worked day shifts before?", "is_gate": False},
+            {"speaker": "candidate", "text": "Yes, day shifts.", "is_gate": False},
+        ]
+        boundaries = [
+            {"question_key": "q3", "expected_index": 0, "disposition": "asked_answered",
+             "turns": [{"speaker": "bot", "text": "How many calls?", "turn_started_at_ms": 1},
+                       {"speaker": "candidate", "text": "Talk time is 3.5 hours.", "turn_started_at_ms": 2}]},
+            {"question_key": "q4", "expected_index": 1, "disposition": None,
+             "turns": [{"speaker": "bot", "text": "Have you worked day shifts before?", "turn_started_at_ms": 3},
+                       {"speaker": "candidate", "text": "And almost 150 to 200 connected calls.",
+                        "turn_started_at_ms": None},
+                       {"speaker": "candidate", "text": "Yes, day shifts.", "turn_started_at_ms": 4}]},
+        ]
+        return {"source_id": "00000000-0000-4000-8000-000000000001", "seed": 17, "variant": variant,
+                "scenario": None, "audit": {"ok": True}, "cap_exhausted": False,
+                "api": {"items": items, "boundaries": boundaries}}
+
+    def test_export_keeps_gate_marks_and_the_boundary_ledger(self):
+        from tools import m036_simulator_eval as ev
+
+        @dataclasses.dataclass
+        class Q:
+            key: str
+            text: str
+            mandatory: bool
+
+        @dataclasses.dataclass
+        class Call:
+            source_id: str
+            questions: list
+            scoring_context: dict
+
+        call = Call("00000000-0000-4000-8000-000000000001",
+                    [Q("q3", "How many calls?", False), Q("q4", "Day shifts?", True)],
+                    {"source_id": "00000000-0000-4000-8000-000000000001", "call_timestamp_ist": "2026-10-28 09:03",
+                     "question_plan": [], "candidate_profile": {"skills": ["NEVER_EXPORTED"]}})
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "evaluation" / "scoring-cases"
+            count = ev.export_scoring_cases([self._result("off"), self._result("on")], {call.source_id: call},
+                                            directory)
+            on = json.loads((directory / f"{call.source_id}-on-17.json").read_text(encoding="utf-8"))
+        self.assertEqual(count, 2)
+        self.assertEqual([t["gate"] for t in on["turns"]], [True, True, False, False, False, False, False, False])
+        self.assertEqual([t["text"] for t in on["turns"]][5], "And almost 150 to 200 connected calls.")
+        self.assertEqual(on["progress"], [
+            {"question_key": "q3", "question_index": 0, "disposition": "asked_answered"},
+            {"question_key": "q4", "question_index": 1, "disposition": None}])
+        self.assertNotIn("candidate_profile", on["scoring_context"])
+        self.assertNotIn("NEVER_EXPORTED", json.dumps(on))
+
+
 if __name__ == "__main__":
     unittest.main()

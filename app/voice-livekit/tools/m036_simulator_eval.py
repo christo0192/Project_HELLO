@@ -42,6 +42,28 @@ def scrub(text: str) -> str:
     return text
 
 
+def scored_transcript(result: dict) -> list[dict]:
+    """The per-item ledger with its gate marks, as production's scorer reads it.
+
+    Production scores ``transcript_turns`` with ``is_gate = false`` only; the
+    pre-consent identity/consent exchange is never model input. The mark is
+    the item's own ``is_gate`` (0105), never assumed.
+    """
+    rows = []
+    for item in (result.get("api") or {}).get("items", []):
+        text = (item.get("text") or "").strip()
+        if text and item.get("speaker") in {"bot", "candidate"}:
+            rows.append({"speaker": item["speaker"], "text": scrub(text), "gate": item.get("is_gate") is True})
+    return rows
+
+
+def boundary_ledger(result: dict) -> list[dict]:
+    """The applied question boundaries, in production's progress-row shape."""
+    return [{"question_key": b.get("question_key"), "question_index": b.get("expected_index"),
+             "disposition": b.get("disposition")}
+            for b in (result.get("api") or {}).get("boundaries", [])]
+
+
 def delivered_transcript(result: dict) -> list[dict]:
     """The persisted transcript the arm produced (server ledger, both legs)."""
     rows = []
@@ -182,15 +204,14 @@ def export_scoring_cases(results: list[dict], calls_by_id: dict, directory: Path
     for off, on in _paired_rows(results):
         call = calls_by_id[off["source_id"]]
         for result in (off, on):
-            turns = [{"i": i, "speaker": t["speaker"], "text": t["text"], "gate": False}
-                     for i, t in enumerate(delivered_transcript(result))]
+            turns = [{"i": i, **t} for i, t in enumerate(scored_transcript(result))]
             case = {"session_id": f"{call.source_id}-{result['variant']}-{result['seed']}",
                     "origin": "simulated", "arm": result["variant"], "seed": result["seed"],
                     "source_id": call.source_id, "plan": {"question_count": len(call.questions),
                                                           "questions": [{"key": q.key, "text": q.text,
                                                                          "mandatory": q.mandatory}
                                                                         for q in call.questions]},
-                    "turns": turns, "progress": None,
+                    "turns": turns, "progress": boundary_ledger(result),
                     "scoring_context": {k: v for k, v in call.scoring_context.items()
                                         if k in {"source_id", "call_timestamp_ist", "question_plan"}}}
             (directory / f"{case['session_id']}.json").write_text(json.dumps(case, ensure_ascii=False),
