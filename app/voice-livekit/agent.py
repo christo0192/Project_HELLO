@@ -13722,7 +13722,14 @@ async def _run_native_phone_screening(
             if target is not None:
                 # Even a reached question can arrive before the preceding CAS.
                 # Determine its owed key first, before evaluating its answer.
-                if guard_cut_kind != CUT_QUESTION_REACHED or overlap:
+                if (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and not (
+                    # M036 S23 (lane J): words that fully answer the question
+                    # owed after the origin are that question's answer: never
+                    # also merged into (or carried as) the origin's words.
+                    s06_kind is None
+                    and _m036_plain_answer(_owed_question_after(target), text)
+                    == phone_question_slots.PLAIN_FULL
+                ):
                     merged = _merge_into_previous_exchange(target, text)
                     if merged in {"merged_uncommitted", "merged_after_commit"}:
                         _uncount_continuation_fragment()

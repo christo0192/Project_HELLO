@@ -249,7 +249,9 @@ class TestAnswerOverACutLine(_Flow):
                 result.update(
                     trace=trace,
                     commits=[{"key": row["question_key"], "disposition": row["disposition"],
-                              "covered": row["covered_question_keys"]} for row in client.boundaries],
+                              "covered": row["covered_question_keys"],
+                              "words": [t["text"] for t in row["turns"] if t["speaker"] == "candidate"]}
+                             for row in client.boundaries],
                 )
                 return result
             finally:
@@ -262,6 +264,10 @@ class TestAnswerOverACutLine(_Flow):
         self.assertNotIn(h.Q10, last, "the products question is not asked again")
         q10 = [c for c in on["commits"] if c["key"] == "q10"]
         self.assertEqual([c["disposition"] for c in q10], ["volunteered_with_evidence"])
+        # The words are q10's answer once: never also the location answer's.
+        self.assertEqual(q10[0]["words"], [PLAIN[h.Q10]])
+        q9 = [c for c in on["commits"] if c["key"] == "q9"]
+        self.assertNotIn(PLAIN[h.Q10], " ".join(q9[0]["words"]))
 
     def test_a_non_answer_over_a_cut_line_is_still_asked(self):
         on = self.cut_call(h.ON, "Yes Yeah yeah")
