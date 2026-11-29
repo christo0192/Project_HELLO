@@ -93,7 +93,7 @@ export function R1NoticeConsent({
                   setChecked((previous) => ({ ...previous, [type]: value }));
                 }}
               />
-              <span>{consentLabel(type, labels.get(type))}</span>
+              <span>{consentLabel(type, labels.get(type), template.version)}</span>
             </label>
           ))}
         </div>

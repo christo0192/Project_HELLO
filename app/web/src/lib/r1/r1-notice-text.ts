@@ -81,15 +81,38 @@ export const R1_CONSENT_FALLBACK_LABELS: Readonly<Record<string, string>> = Obje
   ai_interview:
     'I agree to take part in an interview led by an AI interviewer, including a sales role-play.',
   video_audio_recording:
-    'I agree to my voice, and my camera video on the interview web page, being recorded, '
-    + 'as this notice describes.',
+    'I agree to my camera video and voice being recorded, as this notice describes.',
   ai_evaluation: 'I agree to an AI evaluation of my interview, as this notice describes.',
   data_processing:
     "I agree to the providers listed in this notice, including DeepSeek in the People's "
     + 'Republic of China, processing my data.',
 });
 
-export function consentLabel(type: string, templateLabel: string | undefined): string {
+/**
+ * The R1 notice releases that describe the Google Meet interview (migration 0149, M035 S10, a LEGAL
+ * DRAFT shipped inactive): 2026-12-03.1 (about 30 minutes) and 2026-12-03.2 (about 35 minutes).
+ * The one place on the web for these versions; they mirror app/api/src/lib/r1/consent-releases.ts.
+ */
+export const R1_MEET_NOTICE_RELEASES: readonly string[] = Object.freeze(['2026-12-03.1', '2026-12-03.2']);
+
+/**
+ * Under a Meet-aware release only: a Google Meet records only the voice, so the fallback must not
+ * agree to camera video for every channel (the API's own Meet label says the same).
+ */
+export const R1_MEET_CONSENT_FALLBACK_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  ...R1_CONSENT_FALLBACK_LABELS,
+  video_audio_recording:
+    'I agree to my voice, and my camera video on the interview web page, being recorded, '
+    + 'as this notice describes.',
+});
+
+/** The label for `type`: the server's when it sent one, else the fallback of the notice's release. */
+export function consentLabel(type: string, templateLabel: string | undefined, version: string): string {
   if (templateLabel) return templateLabel;
-  return R1_CONSENT_FALLBACK_LABELS[type] ?? `I agree to ${type.replace(/_/g, ' ')}.`;
+  const fallback = R1_MEET_NOTICE_RELEASES.includes(version)
+    ? R1_MEET_CONSENT_FALLBACK_LABELS
+    : R1_CONSENT_FALLBACK_LABELS;
+  return Object.prototype.hasOwnProperty.call(fallback, type)
+    ? fallback[type]
+    : `I agree to ${type.replace(/_/g, ' ')}.`;
 }

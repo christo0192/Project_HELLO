@@ -157,8 +157,7 @@ const R1_CONSENT_ITEMS = [
   },
   {
     type: 'video_audio_recording',
-    label:
-      'I agree to my voice, and my camera video on the interview web page, being recorded for review by the hiring team.',
+    label: 'I agree to my camera video and voice being recorded for review by the hiring team.',
   },
   {
     type: 'ai_evaluation',

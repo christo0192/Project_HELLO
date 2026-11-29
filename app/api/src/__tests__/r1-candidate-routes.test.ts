@@ -51,6 +51,7 @@ import {
   WITHDRAW_RETRY_AFTER_SEC,
 } from '../routes/r1-candidate.js';
 import { R1_READY_LIMIT, createReadyLimiter } from '../lib/r1/ready-limiter.js';
+import { R1_STAGED_MEET_CONSENT_RELEASE } from '../lib/r1/consent-releases.js';
 import {
   CANDIDATE,
   LINK,
@@ -393,6 +394,20 @@ describe('POST /api/r1/consent-template', () => {
     expect(staff.consent_items.find((item: any) => item.type === 'ai_evaluation').label)
       .toMatch(/not used to make any decision/);
     expect(JSON.stringify(staff.consent_items)).not.toMatch(/application status/);
+  });
+
+  it('M035 S10: labels the recording per release, the Meet wording only under a Meet-aware notice', async () => {
+    const recording = (body: any): string =>
+      body.consent_items.find((item: { type: string }) => item.type === 'video_audio_recording').label;
+    for (const row of h.tables.interview_round_consent_templates!) row.required_consents = PRCT_KEYS;
+    expect(recording((await post('/consent-template', { token: LINK })).body))
+      .toBe('I agree to my camera video and voice being recorded for review by the hiring team.');
+    for (const row of h.tables.interview_round_consent_templates!) row.version = R1_STAGED_MEET_CONSENT_RELEASE;
+    const meet = (await post('/consent-template', { token: LINK })).body;
+    expect(meet.version).toBe(R1_STAGED_MEET_CONSENT_RELEASE);
+    expect(recording(meet)).toBe(
+      'I agree to my voice, and my camera video on the interview web page, being recorded for review by the hiring team.',
+    );
   });
 
   it('omits consent_items when a required key has no wording', async () => {

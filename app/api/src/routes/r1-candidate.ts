@@ -830,7 +830,7 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
       const { id: _id, ...publicFields } = found.value;
       // The wording each agreement carries at the point of consent, per audience.
       // Omitted (the page then uses its own fallback) when any required key has none.
-      const items = r1ConsentItems(publicFields.locale, publicFields.required_consents);
+      const items = r1ConsentItems(publicFields.locale, publicFields.required_consents, publicFields.version);
       res.json(items ? { ...publicFields, consent_items: items } : publicFields);
     },
   ));

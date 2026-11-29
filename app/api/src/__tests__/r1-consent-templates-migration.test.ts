@@ -80,8 +80,8 @@ const ROWS: Row[] = rowsOf(MIGRATION);
 
 /**
  * 0129 re-releases both notices for the 20-minute role-play ("about 30 minutes"). 0123's rows stay
- * (immutable). 0129's were the greatest active release until 0145 (NEWEST_ROWS below) superseded
- * them; a new release is pinned against NEWEST_ROWS, never against these.
+ * (immutable) but 0129's are the greatest active release, the one admission and the SQL assertions
+ * prove.
  */
 const CURRENT_FILE = '0129_r1_consent_thirty_minutes.sql';
 const CURRENT = lf(readFileSync(path.join(SUPABASE, 'migrations', CURRENT_FILE), 'utf8'));
@@ -93,22 +93,6 @@ const DURATION_AFTER = 'speaks with you by voice for about 30 minutes.';
 function currentRow(locale: string): Row {
   const found = CURRENT_ROWS.find((r) => r.locale === locale);
   if (!found) throw new Error(`0129 has no ${locale} row`);
-  return found;
-}
-
-/**
- * 0145 (M035 S10) re-releases both notices for the Google Meet interview with Lexy. Its rows are
- * now the greatest active release, the one the SQL assertions prove; its own text is pinned in
- * r1-meet-consent-notice-migration.test.ts.
- */
-const NEWEST_FILE = '0145_r1_meet_consent_notice.sql';
-const NEWEST_ROWS: Row[] = rowsOf(
-  lf(readFileSync(path.join(SUPABASE, 'migrations', NEWEST_FILE), 'utf8')),
-);
-
-function newestRow(locale: string): Row {
-  const found = NEWEST_ROWS.find((r) => r.locale === locale);
-  if (!found) throw new Error(`0145 has no ${locale} row`);
   return found;
 }
 
@@ -511,26 +495,13 @@ describe('P3 verification block: drift in production fails the migration', () =>
   });
 
   it('is repeated in the SQL assertions, which compare the stored bodies to the digests', () => {
-    // The SQL assertions prove the NEWEST release (0145, the Google Meet notices). 0129's bodies
-    // (0123's with one sentence changed, see '0129 re-release' below) are its superseded release
-    // there, and 0123's the first release.
+    // The SQL assertions prove the CURRENT release (0129), whose bodies are 0123's with one
+    // sentence changed (see '0129 re-release' below).
     expect(sqlConstant(/\bcandidate_md5 constant text := '([0-9a-f]{32})'/)).toBe(
-      md5(newestRow(CANDIDATE_LOCALE).body),
-    );
-    expect(sqlConstant(/\bstaff_md5 constant text := '([0-9a-f]{32})'/)).toBe(
-      md5(newestRow(STAFF_LOCALE).body),
-    );
-    expect(sqlConstant(/\bsuperseded_md5_candidate constant text := '([0-9a-f]{32})'/)).toBe(
       md5(currentRow(CANDIDATE_LOCALE).body),
     );
-    expect(sqlConstant(/\bsuperseded_md5_staff constant text := '([0-9a-f]{32})'/)).toBe(
+    expect(sqlConstant(/\bstaff_md5 constant text := '([0-9a-f]{32})'/)).toBe(
       md5(currentRow(STAFF_LOCALE).body),
-    );
-    expect(sqlConstant(/\bfirst_md5_candidate_body constant text := '([0-9a-f]{32})'/)).toBe(
-      md5(row(CANDIDATE_LOCALE).body),
-    );
-    expect(sqlConstant(/\bfirst_md5_staff_body constant text := '([0-9a-f]{32})'/)).toBe(
-      md5(row(STAFF_LOCALE).body),
     );
     expect(ASSERT_SQL).toContain('the shipped bodies are the signed-off text (md5 digests)');
   });
@@ -550,7 +521,7 @@ describe('P3 consent items: every key has its own label at the point of consent'
     expect(Object.keys(R1_CONSENT_ITEMS).sort()).toEqual([CANDIDATE_LOCALE, STAFF_LOCALE].sort());
     for (const r of ROWS) {
       expect(R1_CONSENT_ITEMS[r.locale].map((item) => item.type)).toEqual(r.requiredConsents);
-      expect(r1ConsentItems(r.locale, r.requiredConsents)).toEqual(R1_CONSENT_ITEMS[r.locale]);
+      expect(r1ConsentItems(r.locale, r.requiredConsents, r.version)).toEqual(R1_CONSENT_ITEMS[r.locale]);
     }
   });
 
@@ -575,12 +546,11 @@ describe('P3 consent items: every key has its own label at the point of consent'
   it('says what each recording and evaluation label means for that audience', () => {
     const labelOf = (locale: string, type: string): string =>
       R1_CONSENT_ITEMS[locale].find((item) => item.type === type)?.label ?? '';
-    // 0145 (Google Meet): the voice everywhere, the camera video only on the interview web page.
     expect(labelOf(CANDIDATE_LOCALE, 'video_audio_recording')).toMatch(
-      /my voice, and my camera video on the interview web page, being recorded[\s\S]*hiring team/,
+      /camera video and voice[\s\S]*hiring team/,
     );
     expect(labelOf(STAFF_LOCALE, 'video_audio_recording')).toMatch(
-      /my voice, and my camera video on the interview web page, being recorded[\s\S]*project team/,
+      /camera video and voice[\s\S]*project team/,
     );
     expect(labelOf(CANDIDATE_LOCALE, 'ai_evaluation')).toMatch(/may update my application status/);
     expect(labelOf(STAFF_LOCALE, 'ai_evaluation')).not.toMatch(/application status/);
@@ -596,20 +566,20 @@ describe('P3 consent items: every key has its own label at the point of consent'
   });
 
   it('refuses to present an unknown locale, an unknown key, or a prototype name', () => {
-    expect(r1ConsentItems('hi-IN', KEYS)).toBeNull();
-    expect(r1ConsentItems('constructor', KEYS)).toBeNull();
-    expect(r1ConsentItems('__proto__', KEYS)).toBeNull();
-    expect(r1ConsentItems(CANDIDATE_LOCALE, [...KEYS, 'recording'])).toBeNull();
-    expect(r1ConsentItems(CANDIDATE_LOCALE, ['recording'])).toBeNull();
+    expect(r1ConsentItems('hi-IN', KEYS, ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems('constructor', KEYS, ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems('__proto__', KEYS, ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems(CANDIDATE_LOCALE, [...KEYS, 'recording'], ROWS[0].version)).toBeNull();
+    expect(r1ConsentItems(CANDIDATE_LOCALE, ['recording'], ROWS[0].version)).toBeNull();
   });
 
   it('returns copies in the requested order and supports a required subset', () => {
-    const picked = r1ConsentItems(CANDIDATE_LOCALE, ['data_processing', 'ai_interview']);
+    const picked = r1ConsentItems(CANDIDATE_LOCALE, ['data_processing', 'ai_interview'], ROWS[0].version);
     expect(picked?.map((item) => item.type)).toEqual(['data_processing', 'ai_interview']);
     expect(picked).not.toBeNull();
     (picked as R1ConsentItem[])[0].label = 'changed';
     expect(R1_CONSENT_ITEMS[CANDIDATE_LOCALE][3].label).not.toBe('changed');
-    expect(r1ConsentItems(CANDIDATE_LOCALE, [])).toEqual([]);
+    expect(r1ConsentItems(CANDIDATE_LOCALE, [], ROWS[0].version)).toEqual([]);
   });
 
   it('names the file that holds the labels in the migration, and the labels are frozen', () => {
@@ -663,9 +633,7 @@ describe('0123 versus the SQL assertions', () => {
   const release = sqlConstant(/release constant text := '([^']+)'/);
 
   it('proves the shipped release, locales and keys', () => {
-    expect(release).toBe(NEWEST_ROWS[0].version);
-    expect(sqlConstant(/\bsuperseded constant text := '([^']+)'/)).toBe(CURRENT_ROWS[0].version);
-    expect(sqlConstant(/\bfirst_release constant text := '([^']+)'/)).toBe(ROWS[0].version);
+    expect(release).toBe(CURRENT_ROWS[0].version);
     expect(sqlConstant(/candidate_locale constant text := '([^']+)'/)).toBe(CANDIDATE_LOCALE);
     expect(sqlConstant(/staff_locale constant text := '([^']+)'/)).toBe(STAFF_LOCALE);
     const contract = JSON.parse(

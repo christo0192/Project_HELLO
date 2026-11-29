@@ -136,4 +136,11 @@ log 'Running R1 0148 staged consent assertions...'
 docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/r1_staged_consent_assert.sql"
 
-log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, 0147 staged capacity, and 0148 staged consent'
+# 0149 (M035 S10): the two Meet-aware notices, shipped inactive; every step of the square (length x
+# Meet wording), the Meet switch, M037's rollout keeping the Meet wording, and readiness under either
+# staged notice. One rolled-back transaction, so 2026-10-16.1 stays the notice in force afterwards.
+log 'Running R1 0149 Meet consent notice assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/r1_meet_consent_assert.sql"
+
+log 'PASS: full-chain assertions, first-of-month capacity race, terminal transition races, 0120 primitives, 0126 incomplete attempts, 0147 staged capacity, 0148 staged consent, and 0149 Meet consent notices'

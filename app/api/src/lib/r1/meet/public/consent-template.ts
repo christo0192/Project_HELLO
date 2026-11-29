@@ -23,7 +23,7 @@ export async function loadR1PublicUsableTemplate(db: typeof supabase): Promise<C
 
 /** The template id is private; labels come from the existing, audience-specific copy. */
 export function r1PublicConsentTemplate(template: ConsentTemplate) {
-  const items = r1ConsentItems(template.locale, template.required_consents);
+  const items = r1ConsentItems(template.locale, template.required_consents, template.version);
   return Object.freeze({ version: template.version, locale: 'en-IN' as const, title: template.title, body_md: template.body_md,
     required_consents: Object.freeze([...template.required_consents]),
     ...(items ? { consent_items: Object.freeze(items.map((item) => Object.freeze({ type: item.type, label: item.label }))) } : {}),
