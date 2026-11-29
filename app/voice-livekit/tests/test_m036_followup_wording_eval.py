@@ -1,0 +1,69 @@
+"""The S13 follow-up wording measurement tool (offline parts only)."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tests import test_phone_gate  # noqa: F401  (installs the SDK stubs agent.py needs)
+import phone_question_slots as slots
+from tools import m036_followup_wording_eval as tool
+
+
+class TestBanks(unittest.TestCase):
+    def test_every_partial_answer_selects_exactly_its_slot(self):
+        self.assertEqual(set(tool.BANK), set(slots.FOLLOWUP_WORDING))
+        for slot_key, answers in tool.BANK.items():
+            self.assertGreaterEqual(len(answers), 10, slot_key)
+            for answer in answers:
+                with self.subTest(slot=slot_key, answer=answer):
+                    self.assertEqual(tool.bank_selects(slot_key, answer), slot_key)
+
+    def test_contexts_vary_persona_and_position(self):
+        plans = [tool.context_plan("q7.stance", index) for index in range(10)]
+        self.assertEqual({persona for _q, _a, persona in plans}, {"p1", "p2", "p3"})
+        self.assertEqual({len(questions) for questions, _a, _p in plans}, {3, 4})
+        for questions, answers, _persona in plans:
+            self.assertEqual(questions[-1][0], "next")
+            self.assertEqual(answers[-1][0], "q7")
+
+
+class TestClassifier(unittest.TestCase):
+    RECORD = {"slot": "q3.talk_time", "index": 0, "answer": "I used to handle around 120 calls daily.",
+              "plan_question": tool.PLAN["q3"], "next_question": tool.PLAN["q4"]}
+
+    def classify(self, line):
+        with patch.dict(os.environ, {"PHONE_M036_BUNDLE": "on", "PHONE_WARM_FACTUAL_REPLIES": "on"}):
+            return tool.classify(self.RECORD, line)
+
+    def test_flags(self):
+        clean = self.classify("That sounds like a full day on the phone. And how much talk time did you average?")
+        self.assertEqual((clean["verdict"], clean["hard_veto"], clean["restated_figure"], clean["judgement"]),
+                         ("delivered", None, False, False))
+        figure = self.classify("120 calls is impressive! How much talk time did you average?")
+        self.assertTrue(figure["restated_figure"])
+        self.assertTrue(figure["judgement"])
+        self.assertEqual(self.classify("Thanks for sharing that.")["hard_veto"], "question_mark_count")
+
+    def test_report_reads_blind_labels_and_wilson(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = [dict(slot="q3.talk_time", index=0, sample=i, verdict="delivered" if i < 2 else "unconfirmed",
+                         hard_veto=None, ack_changed=False, restated_figure=False, guessed_figure=False,
+                         judgement=False, parroted_label=False, question="How much talk time?",
+                         question_words=4, spoken="Okay. How much talk time?") for i in range(3)]
+            (out / "cls-t.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+            (out / "labels-t.json").write_text(json.dumps(
+                {"q3.talk_time|0|0": "ok", "q3.talk_time|0|1": "other_part", "q3.talk_time|0|2": "ok"}), encoding="utf-8")
+            self.assertEqual(tool.report(out, "t", ["q3.talk_time"]), 0)
+            table = json.loads((out / "report-t.json").read_text(encoding="utf-8"))["slots"]["q3.talk_time"]
+            self.assertEqual(table["clean"], 2)
+            self.assertEqual(table["runtime_vs_labels"], {"delivered_and_ok": 1, "false_accept": 1, "false_reject": 1})
+        self.assertAlmostEqual(tool.wilson_low(30, 30), 0.886, places=3)
+
+
+if __name__ == "__main__":
+    unittest.main()
