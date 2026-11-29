@@ -2920,6 +2920,59 @@ def _staged_other_person(sentence: str, persona: RenderedPersona | None) -> bool
                for m in _STAGED_DECIDER.finditer(sentence))
 
 
+# Integration listening: an amount called too much for her ("a lot", "a stretch", "heavy").
+_STAGED_TOO_MUCH = re.compile(
+    r"\b(?:a lot|too (?:much|high|steep|expensive)|(?:a |real )+stretch\b|stretch(?:es)? (?:me|us)"
+    r"|strain(?:s|ed)?"
+    r"|heavy|hard to (?:absorb|afford|swallow)|more than (?:i|we)(?:'d| would)? "
+    r"(?:expected|budgeted|can|could)|(?:can't|cannot|couldn't) afford|out of (?:my |our )?reach"
+    r"|beyond (?:my|our) (?:budget|means))\b", re.I)
+# What a lump sum or the total is called: too much for her by her own facts, so never her range.
+_STAGED_LUMP = re.compile(
+    r"\b(?:lump|at once|up ?front|in one go|one[- ]time|total|full (?:amount|fee|price)"
+    r"|all of it|whole (?:fee|amount|thing)|thousand)\b", re.I)
+# A sentence about the figure the advisor just named ("That's a stretch", "That schedule ...").
+_STAGED_THAT_FIGURE = re.compile(
+    r"^\W*(?:that|this|it)\b(?:'s|\s+(?:monthly\s+)?(?:figure|amount|schedule|payment|number"
+    r"|range|sum|plan)\b)", re.I)
+# "That's a lot to weigh" is about the decision, not the figure.
+_STAGED_A_LOT_TO_THINK = re.compile(
+    r"\b(?:take in|hear|a lot (?:for (?:me|us) )?to (?:settle|weigh|think|process|digest|decide"
+    r"|consider|commit|discuss|cover|go through))\b", re.I)
+_STAGED_TOO_MUCH_NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bhardly)\s+(?:\w+\s+){0,2}$", re.I)
+
+
+def _staged_budget_range(ctx: GuardContext) -> tuple[int, int] | None:
+    """Her own monthly range (``(500, 700)``) from her funding fact, or None (no such range)."""
+    from r1_staged_content import staged_figures
+    fact = next((f for f in ctx.staged_facts if f.id == 'funding'), None)
+    figures = sorted(f for f in staged_figures(getattr(fact, 'full_text', '') or '') if f >= 100)
+    if len(figures) < 2 or not re.search(r"\bmonth", getattr(fact, 'full_text', ''), re.I):
+        return None
+    return figures[0], figures[-1]
+
+
+def _staged_budget_contradiction(sentence: str, ctx: GuardContext) -> bool:
+    """Integration listening: ``sentence`` calls an amount inside her own monthly range too much
+    ("Five hundred a month is a lot for me", or "That's a stretch" right after the advisor named
+    such an amount), while her own facts say that range is what she could manage. A lump sum, the
+    total or an amount above her range is hers to call too much."""
+    from r1_staged_content import staged_figures
+    budget = _staged_budget_range(ctx)
+    match = _STAGED_TOO_MUCH.search(sentence)
+    if (budget is None or match is None or _STAGED_LUMP.search(sentence)
+            or _STAGED_TOO_MUCH_NEGATED.search(sentence[:match.start()])):
+        return False
+    low, high = budget
+    figures = {f for f in staged_figures(sentence) if f >= 100}
+    if figures:
+        return all(low <= f <= high for f in figures)
+    if not _STAGED_THAT_FIGURE.search(sentence) or _STAGED_A_LOT_TO_THINK.search(sentence):
+        return False
+    named = {f for f in staged_figures(ctx.staged_advisor) if f >= 100}
+    return bool(named) and all(low <= f <= high for f in named)
+
+
 def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     """The staged voice rules for one generated sentence (see ``GuardContext.staged_voice``)."""
     hits: list[Hit] = []
@@ -2947,6 +3000,8 @@ def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         # Lane review: she decides with one person ("my father"); "my mother" in her own words
         # contradicts her and would prove her decision test about the wrong person.
         hits.append(_hit(STAGED_VOICE, "other_person", sentence))
+    if _staged_budget_contradiction(sentence, ctx):
+        hits.append(_hit(STAGED_VOICE, "budget_contradiction", sentence))
     if ctx.staged_lead and ctx.staged_next and _lead_overlaps(sentence, ctx.staged_next):
         hits.append(_hit(STAGED_VOICE, "lead_overlap", sentence))
     key = normalize(sentence)

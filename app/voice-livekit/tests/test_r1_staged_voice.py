@@ -2277,3 +2277,61 @@ class IntegrationLiveNegationScope(unittest.TestCase):
         self.assertFalse(_staged_consistent(
             'I worry about repeating basics instead of advanced work.',
             "I don't worry about repeating basics."))
+
+
+class IntegrationBudgetConsistency(unittest.TestCase):
+    """Integration listening (live, five of sixteen runs): when the advisor names a monthly figure
+    inside her own range before she has told it, her generated lead called it "a lot", "a
+    stretch" or "heavy", and a turn later she said that very range is what she could manage. A
+    sentence that calls an amount inside her own monthly range too much is dropped (never
+    heard; counted, not posted); her authored hint still follows. Every sentence is invented."""
+
+    def ctx(self, persona='p2_recent_grad', advisor="let's agree a monthly plan of about five "
+                                                    "hundred dollars", known=()):
+        from dataclasses import replace
+        plan = stage_plan('pricing', persona)[1]
+        return replace(plan.guard_ctx, staged_advisor=normalize(advisor),
+                       staged_known_facts=tuple(plan.guard_ctx.staged_known_facts) + known)
+
+    def test_her_own_range_called_too_much_is_dropped(self):
+        ctx = self.ctx()
+        for text in ('Five hundred a month is a lot for me to take on.',
+                     'Adding five hundred on top would strain me.',
+                     'Five to seven hundred a month is too much for us.',
+                     'That schedule feels heavy for me.',
+                     'That monthly figure is more than I expected.',
+                     "That's a stretch for me right now.",
+                     'Seven hundred a month would be beyond my budget.'):
+            with self.subTest(text=text):
+                self.assertFalse(kept(text, ctx))
+                self.assertIn('budget_contradiction',
+                              {h.rule for h in guard_text(text, ctx).hits})
+
+    def test_harmless_and_consistent_money_sentences_are_kept(self):
+        # Her funding fact told: the rule holds after it too, and her own range is hers to say.
+        ctx = self.ctx(known=('funding',))
+        for text in ('Five hundred a month is a real consideration.',
+                     'Seven thousand dollars is a lot to pay at once.',
+                     'Paying it all upfront would be a stretch for me.',
+                     'Five hundred a month is not too much for me.',
+                     "That's a lot to take in, but it helps.",
+                     # Corpus measurement: the decision, not the figure; a figure she can reach.
+                     "That's a lot to weigh in one evening.",
+                     "That's a lot for us to think about.",
+                     'That figure is about what I could stretch to.',
+                     'A large new commitment is difficult for me right now.',
+                     'Around five hundred to seven hundred dollars a month is what I could '
+                     'manage.'):
+            with self.subTest(text=text):
+                self.assertTrue(kept(text, ctx), text)
+        # A figure-free "that's a stretch" is hers to say when the advisor named more than her
+        # range, or no figure at all.
+        for advisor in ('a monthly plan of about twelve hundred dollars',
+                        'our programme has lots of great features'):
+            with self.subTest(advisor=advisor):
+                self.assertTrue(kept("That's a stretch for me right now.",
+                                     self.ctx(advisor=advisor, known=('funding',))))
+
+    def test_a_persona_without_a_monthly_range_is_untouched(self):
+        ctx = self.ctx(persona='p3_data_analyst', known=('funding',))
+        self.assertTrue(kept('Five hundred a month is a lot for me to take on.', ctx))
