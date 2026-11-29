@@ -869,6 +869,51 @@ class TestFixCNameCap(unittest.TestCase):
         self.assertEqual([i + 1 for i, ok in enumerate(allowed) if ok], [1, 4])
         self.assertEqual(wf.PHONE_WARM_NAME_MAX_USES, 2)
 
+    # Final review finding 2: only a vocative (the name said TO the
+    # candidate, set off by a comma, a dash or the sentence end) is removed.
+    # A name used as a word of the sentence is never cut.
+
+    def test_words_inside_a_sentence_are_never_cut(self):
+        for names, text in (
+            ({"rahul", "rohit"}, "Just to check, should I call you Rahul or Rohit?"),
+            ({"rahul"}, "Is Rahul your preferred name?"),
+            ({"wipro"}, "Six years at Wipro, that's solid. What is your notice period?"),
+            ({"will"}, "Thanks. What will be your expected CTC? Will you be able to join soon?"),
+            ({"mark"}, "Got it. What mark did you get in the assessment?"),
+            ({"tech"}, "Two years in tech sales, got it. What is your notice period?"),
+        ):
+            for step in (1, 3, 1000):
+                with self.subTest(text=text, step=step):
+                    f = wf.PhoneWarmNameFilter(names, allow_one=False)
+                    self.assertEqual(_stream(f, text, step), text)
+                    self.assertEqual(f.stripped, 0)
+
+    def test_vocatives_are_still_capped(self):
+        for text, expected in (
+            ("Thanks Rahul. Rahul, what is your notice period?",
+             "Thanks. What is your notice period?"),
+            ("Got it, Rahul — and what is your notice period?",
+             "Got it — and what is your notice period?"),
+            ("Okay Rahul, what is your notice period?", "Okay, what is your notice period?"),
+        ):
+            for step in (1, 2, 1000):
+                with self.subTest(text=text, step=step):
+                    f = wf.PhoneWarmNameFilter({"rahul"}, allow_one=False)
+                    self.assertEqual(_stream(f, text, step), expected)
+
+    def test_self_names_come_only_from_a_self_introduction(self):
+        for text in (
+            "My company name is Wipro.", "My current company name is Tech Mahindra",
+            "my manager's name is Suresh", "the project name is Phoenix",
+            "You can call me directly", "Please call me today", "call me tomorrow evening",
+            "This is Regarding the job", "I am Working in sales",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(wf.phone_candidate_self_names([text]), set())
+        self.assertEqual(wf.phone_candidate_self_names(["myself Priya from Pune"]), {"priya"})
+        self.assertEqual(wf.phone_candidate_self_names(["Hi, my name is Rohit actually"]), {"rohit"})
+        self.assertEqual(wf.phone_candidate_self_names(["You can call me Raj."]), {"raj"})
+
 
 class TestFixCAckGuard(unittest.TestCase):
     """Fix-C (defect 6ii, sim ebe5f4b9 ON): "the pending leaves give you a
@@ -891,12 +936,15 @@ class TestFixCAckGuard(unittest.TestCase):
                 self.assertEqual(dropped, 1)
 
     def test_commute_and_date_verdicts_are_dropped(self):
+        # Final review finding 3: the old expectations here were broken joins
+        # ("Ah, Pune — Which courses..."). The true, already-spoken part now
+        # closes as a whole sentence instead.
         out, _ = self.guard("Ah, Pune — that's a fair bit away from the office. "
                             "Which courses did you sell?", "I'm living in Pune.")
-        self.assertEqual(out, "Ah, Pune — Which courses did you sell?")
+        self.assertEqual(out, "Ah, Pune — got it. Which courses did you sell?")
         out, _ = self.guard("Fifteen days is nice and quick, so the November start should "
                             "be doable. Are you living in Bangalore?", "I need 15 days.")
-        self.assertEqual(out, "Fifteen days is nice and quick, Are you living in Bangalore?")
+        self.assertEqual(out, "Fifteen days is nice and quick, got it. Are you living in Bangalore?")
 
     def test_pay_comparison_the_candidate_never_made_is_dropped(self):
         # Sim d7b4b9f8 ON: only "8.5" had been heard of the expected CTC; the
@@ -904,11 +952,11 @@ class TestFixCAckGuard(unittest.TestCase):
         out, dropped = self.guard(
             "Okay, so you're looking at something in the same range as now. "
             "And what's your notice period?", "8.5 CTC", "8.5 Yeah, very nice. Okay, so well")
-        self.assertEqual((out, dropped), ("Okay, And what's your notice period?", 1))
+        self.assertEqual((out, dropped), ("Okay, thank you. And what's your notice period?", 1))
         # Sim 385114ef ON: "10th of November, yes." became "mid-November".
         out, _ = self.guard("Got it, so you're looking at mid-November. Are you based in Bangalore?",
                             "10th of November, yes.", "What would your notice period look like?")
-        self.assertEqual(out, "Got it, Are you based in Bangalore?")
+        self.assertEqual(out, "Got it, thank you. Are you based in Bangalore?")
         # "range" meaning variety is not a pay claim.
         reply = "That's a solid range of courses. Have you sold tech courses?"
         self.assertEqual(self.guard(reply, "CAT, CLAT and CA courses."), (reply, 0))
@@ -936,6 +984,98 @@ class TestFixCAckGuard(unittest.TestCase):
         ):
             with self.subTest(reply=reply):
                 self.assertEqual(self.guard(reply, "Yes.")[0], reply)
+
+    # Final review finding 3: whole sentences only, the question is never
+    # lost, the last sentence is never touched, no dangling lead words.
+
+    def gguard(self, text, said, objective="", step=3, neutral=None):
+        kwargs = {"objective": objective, "candidate_texts": list(said)}
+        if neutral is not None:
+            kwargs["neutral"] = neutral
+        g = wf.PhoneWarmAckGuard(wf.phone_warm_ack_support(*said, objective), **kwargs)
+        return _stream(g, text, step), g.dropped
+
+    def test_a_question_without_a_question_mark_is_never_dropped(self):
+        for said, objective, reply, expected in (
+            (["My notice period is 60 days."], "What is your expected CTC?",
+             "Got it, sixty days. Next, please share your expected CTC.", None),
+            (["I can join from 10th of November."], "What is your current location?",
+             "So you're looking at mid-November. Now, your current location please.",
+             wf.PHONE_WARM_NEUTRAL_ACK + " Now, your current location please."),
+            (["I live in Whitefield."], "What are your current and expected CTC?",
+             "Whitefield, got it. Kindly confirm your current salary and notice period.", None),
+            (["I live in Whitefield."], "What are your current and expected CTC?",
+             "Whitefield, got it. Your current CTC and your expected CTC, roughly.", None),
+            (["Five years in operations at Teleperformance."], "What is your notice period?",
+             "Five years in operations, that's solid experience. Now let's talk about your notice period.",
+             None),
+        ):
+            for step in (1, 3, 1000):
+                with self.subTest(reply=reply, step=step):
+                    out, _ = self.gguard(reply, said, objective, step=step)
+                    self.assertEqual(out, expected or reply)
+
+    def test_the_last_sentence_is_never_touched(self):
+        reply = "Sixty days, and the pending leaves give you a little room there."
+        out, dropped = self.gguard(reply, [self.ANSWER], "What is your notice period?")
+        self.assertEqual((out, dropped), (reply, 0))
+        reply = "Okay, so you're looking at something in the same range as now."
+        self.assertEqual(self.gguard(reply, ["8.5 CTC"])[0], reply)
+
+    def test_replies_keep_whole_sentences(self):
+        cases = (
+            (["I stay near Tin Factory."], "What is your notice period?",
+             "Tin Factory, so the commute should be manageable. What is your notice period?",
+             "Tin Factory, got it. What is your notice period?"),
+            (["I live in Bangalore North."], "What is your notice period?",
+             "Bangalore North, got it — that's a doable commute. What is your notice period?",
+             "Bangalore North, got it — thank you. What is your notice period?"),
+            (["Right now I am in Kolar."], "What is your notice period?",
+             "Kolar now, that's good flexibility for the office. What is your notice period?",
+             "Kolar now, got it. What is your notice period?"),
+            ([self.ANSWER], self.LOCATION_Q,
+             "Right. Makes sense that the pending leaves give you a little room there. "
+             + self.LOCATION_Q,
+             "Right. " + self.LOCATION_Q),
+        )
+        for said, objective, reply, expected in cases:
+            for step in (1, 2, 5, 1000):
+                with self.subTest(reply=reply, step=step):
+                    out, dropped = self.gguard(reply, said, objective, step=step)
+                    self.assertEqual(out, expected)
+                    self.assertEqual(dropped, 1)
+                    self.assertNotRegex(out, r"[,—–-]\s+[A-Z]")
+                    self.assertNotRegex(out, r"\b(?:Next|Now|but|so|and),?\s*$")
+
+    def test_neutral_acknowledgement_wording_is_supplied_by_the_caller(self):
+        reply = "Makes sense that the pending leaves give you a little room there. " + self.LOCATION_Q
+        out, _ = self.gguard(reply, [self.ANSWER], self.LOCATION_Q, neutral="Okay, thank you.")
+        self.assertEqual(out, "Okay, thank you. " + self.LOCATION_Q)
+        self.assertGreaterEqual(len(set(wf.PHONE_WARM_NEUTRAL_ACKS)), 3)
+        self.assertEqual(wf.PHONE_WARM_NEUTRAL_ACKS[0], wf.PHONE_WARM_NEUTRAL_ACK)
+
+    def test_a_number_the_candidate_never_tied_to_that_unit_is_dropped(self):
+        # Sim d7b4b9f8 ON: "8.5" was the CTC; the bot said "eight and a half
+        # years at Miles".
+        said = ["I worked at Miles for 3 years.", "My CTC is 8.5."]
+        out, dropped = self.gguard(
+            "Eight and a half years at Miles is a solid run. What is your notice period?",
+            said, "What is your notice period?")
+        self.assertEqual((out, dropped),
+                         (wf.PHONE_WARM_NEUTRAL_ACK + " What is your notice period?", 1))
+        for reply, said in (
+            ("Three years at Miles, that's a good stretch. What is your notice period?",
+             ["I worked at Miles for three years."]),
+            ("Fifteen days, got it. Are you in Bangalore?", ["I need 15 days."]),
+            ("One and a half years in sales, nice. Are you in Bangalore?",
+             ["I have 18 months in sales."]),
+            ("Eight point five lakhs, thanks. And your expected salary?",
+             ["I am at 8.5 lakhs right now."]),
+            ("Thirty days, thanks for being clear about that. Are you in Bangalore?",
+             ["My notice period is 30 days."]),
+        ):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.gguard(reply, said, "Are you in Bangalore?"), (reply, 0))
 
     def test_turn_that_asks_something_is_not_guarded(self):
         self.assertFalse(wf.phone_warm_ack_guard_applies("Is this a work from home role?"))
@@ -997,6 +1137,120 @@ class TestFixCLlmNodeWiring(unittest.IsolatedAsyncioTestCase):
         # unsupported inference is dropped; the question is untouched.
         self.assertEqual(out, "No worries at all, Ravi. Are you living in Bangalore?")
         self.assertEqual(self.categories, ["ack_unsupported_dropped"])
+
+    # Final review findings 2, 3 and 6.
+
+    async def _run_lines(self, env, replies, *, phase="screening", policy="substantive",
+                         objective="Are you living in Bangalore?"):
+        from dataclasses import dataclass
+
+        @dataclass
+        class Settings:
+            tool_choice: str = "auto"
+        outs = []
+        saved = TestFixCLlmNodeWiring.REPLY
+        try:
+            with _env(env), patch.object(phone, "phone_generative_objective_guard_enabled",
+                                         return_value=False), \
+                    patch.object(phone, "_log", MagicMock()):
+                agent = self._agent()
+                for reply in replies:
+                    TestFixCLlmNodeWiring.REPLY = reply
+                    agent._turn_policy = policy
+                    agent.authorize_generation(objective, phase=phase)
+                    agent._generation_candidate_text = TestFixCAckGuard.ANSWER
+                    chunks = [c async for c in agent.llm_node(None, [], Settings())]
+                    outs.append("".join(c if isinstance(c, str) else "" for c in chunks))
+        finally:
+            TestFixCLlmNodeWiring.REPLY = saved
+        return outs
+
+    async def test_identity_and_clarification_lines_are_never_edited(self):
+        line = "Thanks, Ravi. Just to check, should I call you Ravi or Ravindra?"
+        for phase, policy in (("name_confirm", "clarification"), ("screening", "clarification")):
+            with self.subTest(phase=phase, policy=policy):
+                outs = await self._run_lines(WARM_ONLY, [line] * 4, phase=phase, policy=policy,
+                                             objective="Confirm the candidate's name.")
+                self.assertEqual(outs, [line] * 4)
+
+    async def test_neutral_lines_rotate_across_replies(self):
+        reply = ("Makes sense that the pending leaves give you a little room there. "
+                 "Are you living in Bangalore?")
+        outs = await self._run_lines(WARM_ONLY, [reply, reply, reply])
+        leads = [out.split(". ")[0] + "." for out in outs]
+        self.assertEqual(leads, list(wf.PHONE_WARM_NEUTRAL_ACKS[:3]))
+        for out in outs:
+            self.assertTrue(out.endswith(" Are you living in Bangalore?"))
+
+
+class TestFixCWarmStreamPlumbing(unittest.IsolatedAsyncioTestCase):
+    """Final review 6: the wrapper closes its source and keeps usage."""
+
+    def _agent(self, source):
+        class BaseAgent:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+
+        agent = phone.phone_agent_class(BaseAgent)(
+            "instructions", client=MagicMock(), attempt_id="a", say=MagicMock(),
+            native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS,
+        )
+        agent.authorize_screening()
+        agent._turn_policy = "substantive"
+        agent.authorize_generation("Are you living in Bangalore?", phase="screening")
+        agent._generation_candidate_text = TestFixCAckGuard.ANSWER
+        agent._m036_record_first_name = "Ravi"
+        return agent
+
+    async def test_closing_the_wrapper_closes_the_provider_stream(self):
+        closed = []
+
+        async def provider():
+            try:
+                for part in ("No worries, Ravi. ", "Are you ", "living in Bangalore?"):
+                    yield part
+            finally:
+                closed.append(True)
+        with _env(WARM_ONLY):
+            agent = self._agent(None)
+            wrapped = agent._m036_warm_output(provider(), None)
+            first = await wrapped.__anext__()
+            self.assertTrue(first)
+            await wrapped.aclose()
+        self.assertEqual(closed, [True])
+
+    async def test_a_chunk_with_usage_keeps_it(self):
+        from dataclasses import dataclass, replace
+
+        @dataclass(frozen=True)
+        class Delta:  # the SDK ChoiceDelta surface the wrapper relies on
+            content: str
+            role: str = "assistant"
+            tool_calls: tuple = ()
+
+            def model_copy(self, update):
+                return replace(self, **update)
+
+        @dataclass(frozen=True)
+        class Chunk:  # the SDK ChatChunk surface the wrapper relies on
+            id: str
+            delta: Delta
+            usage: object = None
+
+            def model_copy(self, update):
+                return replace(self, **update)
+        usage = object()
+
+        async def provider():
+            yield Chunk("c1", Delta("No worries, Ravi. "))
+            yield Chunk("c1", Delta("Are you living in Bangalore?"), usage)
+        with _env(WARM_ONLY):
+            agent = self._agent(None)
+            out = [c async for c in agent._m036_warm_output(provider(), None)]
+        self.assertIn(usage, [getattr(c, "usage", None) for c in out])
+        self.assertTrue(all(c.id == "c1" for c in out if not isinstance(c, str)))
+        text ="".join(c if isinstance(c, str) else c.delta.content for c in out)
+        self.assertEqual(text, "No worries, Ravi. Are you living in Bangalore?")
 
 
 if __name__ == "__main__":

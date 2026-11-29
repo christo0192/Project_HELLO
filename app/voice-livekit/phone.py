@@ -17684,8 +17684,13 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     ledger = {"line": 0, "uses": 0, "last_use_line": None}
                     self._m036_name_ledger = ledger
                 ledger["line"] = int(ledger.get("line") or 0) + 1
+                # Final review 2: the identity check, the clarification lines
+                # and every protected phase are never edited.
                 name_filter = phone_warm_facts.PhoneWarmNameFilter(
-                    names, allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
+                    names if phone_warm_facts.phone_warm_name_filter_applies(
+                        self._generation_phase, self._turn_policy,
+                    ) else (),
+                    allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
                 )
                 ack_guard = None
                 if (
@@ -17700,7 +17705,12 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         phone_warm_facts.phone_warm_ack_support(
                             user_texts, self._generation_candidate_text,
                             last_assistant, self._generation_objective,
-                        )
+                        ),
+                        objective=self._generation_objective,
+                        candidate_texts=[*user_texts, self._generation_candidate_text],
+                        neutral=phone_warm_facts.phone_warm_neutral_ack(
+                            ledger.get("neutral"),
+                        ),
                     )
             except Exception:  # noqa: BLE001 - a guard must never break a reply
                 return result
@@ -17738,17 +17748,46 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         out += ack_guard.flush()
                 return out
 
-            async for chunk in source:
-                text = _text(chunk)
-                if not text:
-                    yield chunk
-                    continue
-                out = _apply(text)
-                if out:
-                    yield out
-            tail = _apply("", final=True)
-            if tail:
-                yield tail
+            def _with_content(chunk: Any, out: str) -> Any:
+                """The provider chunk with its text replaced (keeps id/usage)."""
+                try:
+                    delta = chunk.delta.model_copy(update={"content": out})
+                    return chunk.model_copy(update={"delta": delta})
+                except Exception:  # noqa: BLE001 - plain text is still valid
+                    return None
+
+            try:
+                async for chunk in source:
+                    text = _text(chunk)
+                    if not text:
+                        yield chunk
+                        continue
+                    out = _apply(text)
+                    if isinstance(chunk, str):
+                        if out:
+                            yield out
+                        continue
+                    if out or getattr(chunk, "usage", None) is not None:
+                        # Final review 6: a chunk that also carries usage keeps it.
+                        replaced = _with_content(chunk, out)
+                        if replaced is not None:
+                            yield replaced
+                        elif out:
+                            yield out
+                tail = _apply("", final=True)
+                if tail:
+                    yield tail
+            finally:
+                # Final review 6: closing this wrapper (a downstream guard
+                # abandoning the reply) closes the provider stream at once.
+                close = getattr(source, "aclose", None)
+                if callable(close):
+                    try:
+                        await close()
+                    except Exception:  # noqa: BLE001 - best effort on teardown
+                        pass
+            if ack_guard is not None and ack_guard.used_neutral:
+                ledger["neutral"] = int(ledger.get("neutral") or 0) + 1
             if name_filter.stripped:
                 _log.info(
                     "unknown_event", error_type="phone_warm_output",
