@@ -11781,8 +11781,10 @@ async def _run_native_phone_screening(
                 error_category="overlap_anchor_disproved",
             )
         elif (
+            # The stamp is set only by an UNCUT delivery and must be at or
+            # after this line's first audio: the latest line played in full.
             interrupted_credit_guard and overlap and question is not None
-            and prior_delivery_complete and not prior_interrupted
+            and prior_delivery_complete
             and question.key in guard_delivered_keys
             and isinstance(m036_delivered_wall_ms["value"], int)
             and isinstance(latest_assistant_anchor[0], int)
@@ -16464,9 +16466,9 @@ async def _run_phone_session(
         raw_type = getattr(event, "type", None)
         event_type = getattr(raw_type, "value", raw_type)
         phone_recovery.note_vad_event(candidate_speaking, event_type, event, _monotonic())  # M036 S02
+        phone_stale_cancel.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 S04
         if m036_vad_marks_on:  # M036 S01: dark unless master + child are on
             _m036_note_vad_mark(candidate_speaking, event_type, event, time.time())
-        phone_stale_cancel.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 S04
         try:
             gate_capture.on_vad_event(event, time.time())
         except Exception:  # noqa: BLE001 — the gate record never breaks the VAD hook
