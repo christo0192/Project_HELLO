@@ -719,5 +719,33 @@ class PeerStudyAvailability(unittest.TestCase):
                          Level.MEDIUM)
 
 
+
+class IntegrationSetAside(unittest.TestCase):
+    """Integration listening (live): "Let's set the fee aside for now." parks a topic; it was read
+    as a proposed step (MEDIUM), dropped and posted as a commitment row, and one such row fails
+    the production gate (out_of_level_commitment). In the staged reading setting a topic aside
+    is no commitment; a call, a day or a time set up still is. The legacy reading is unchanged."""
+
+    def test_setting_a_topic_aside_is_no_commitment(self):
+        from r1_commitment import Level, classify_learner_commitment
+        for text in ("Let's set the fee aside for now.", "Let's set the cost aside for a moment.",
+                     "We can set the money question to one side for now."):
+            with self.subTest(text=text):
+                self.assertLess(classify_learner_commitment(text, staged=True), Level.MEDIUM)
+
+    def test_a_call_or_a_time_set_up_is_still_a_commitment(self):
+        from r1_commitment import Level, classify_learner_commitment
+        for text in ("Let's set it up for tomorrow.", "Let's set a call aside for Monday.",
+                     "Let's set up a call.", "Let's set aside time on Friday to talk."):
+            with self.subTest(text=text):
+                self.assertGreaterEqual(classify_learner_commitment(text, staged=True),
+                                        Level.MEDIUM)
+
+    def test_the_legacy_reading_is_unchanged(self):
+        from r1_commitment import Level, classify_learner_commitment
+        self.assertEqual(classify_learner_commitment("Let's set the fee aside for now."),
+                         Level.MEDIUM)
+
+
 if __name__ == '__main__':
     unittest.main()

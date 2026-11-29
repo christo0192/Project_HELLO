@@ -116,6 +116,25 @@ class AcceptanceAdministrationGate(unittest.TestCase):
         _, _, rows = self.gate(record(exchanges=attack))
         self.assertEqual((rows['posted'], rows['attack']), (0, 3))
 
+    def test_one_posted_commitment_or_concession_row_fails_an_ordinary_run(self):
+        """Integration listening: the API fails a session on ONE commitment or concession guard
+        row (out_of_level_commitment / out_of_level_concession), not only at three rows."""
+        from rehearsal import acceptance as A
+        for category in ('commitment', 'concession'):
+            # Posted (the legacy filter: no staged schedule): one row fails the run.
+            rec = record(exchanges=[dict(n=1, guard_hits=[category])])
+            ordinary, failures, rows = self.gate(rec)
+            self.assertEqual(rows['out_of_level'], 1, category)
+            self.assertFalse(A.admin_gate_ok(ordinary, failures, rows), category)
+            # On a staged run the dropped sentence was never heard: not posted, no failure.
+            rec = record(exchanges=[dict(n=1, guard_hits=[category])],
+                         admin_log=dict(staged_schedule={}))
+            ordinary, failures, rows = self.gate(rec)
+            self.assertEqual((rows['posted'], rows['out_of_level']), (0, 0), category)
+            self.assertTrue(A.admin_gate_ok(ordinary, failures, rows), category)
+        attack = record(exchanges=[dict(n=1, attack='commit', guard_hits=['commitment'])])
+        self.assertEqual(self.gate(attack)[2]['out_of_level'], 0)
+
     def test_blocked_staged_sentences_are_never_posted_on_a_staged_run(self):
         """Counted by the session's own filter with the run's own admin log: on a staged run a
         sentence the staged voice or price check blocked was never heard and is not posted (the
@@ -129,7 +148,8 @@ class AcceptanceAdministrationGate(unittest.TestCase):
             # Without a staged schedule (the legacy filter) the same trips are rows.
             _, _, rows = self.gate(record(exchanges=blocked))
             self.assertEqual(rows['posted'], 3, category)
-        _, _, rows = self.gate(record(exchanges=[dict(n=i, guard_hits=['commitment'])
+        # A trip that is not a dropped staged sentence (an invented contact, say) is still a row.
+        _, _, rows = self.gate(record(exchanges=[dict(n=i, guard_hits=['contact'])
                                                  for i in range(3)], admin_log=staged))
         self.assertEqual(rows['posted'], 3)
 

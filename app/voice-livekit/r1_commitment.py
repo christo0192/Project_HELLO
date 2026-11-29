@@ -1301,6 +1301,21 @@ def _staged_study_availability(lowered: str) -> bool:
     return not any(p.search(lowered) for p in _MEDIUM if p is not _MEDIUM[6])
 
 
+# Integration listening: a topic set or put aside ("Let's set the fee aside for now.").
+_STAGED_TOPIC_ASIDE = re.compile(
+    r"\b(?:set|put|leave|park)\s+(?:the|that|this|my|our)\s+(?:[\w'-]+\s+){0,2}"
+    r"(?:aside|to one side)\b", re.IGNORECASE)
+
+
+def _staged_sets_topic_aside(lowered: str) -> bool:
+    """The only MEDIUM reading of ``lowered`` is a topic set aside: no call, day or time."""
+    return (bool(_STAGED_TOPIC_ASIDE.search(lowered)) and not _CALL_TALK.search(lowered)
+            and not _STAGED_SPECIFIC_TIME.search(lowered) and not _STAGED_REACH_ME.search(lowered)
+            and not re.search(r"\b(?:call|chat|meeting|session|tomorrow|tonight|today|monday"
+                              r"|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)\b",
+                              lowered))
+
+
 def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
     """The highest commitment level expressed in learner ``text``.
 
@@ -1322,6 +1337,10 @@ def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
         if level == Level.MEDIUM and _staged_study_availability(lowered):
             # Peer review: "I'm free on weekends mostly" tells when she could study; it
             # proposes no call, day or time to talk, so it is no callback.
+            level = Level.NONE
+        if level == Level.MEDIUM and _staged_sets_topic_aside(lowered):
+            # Integration listening: "Let's set the fee aside for now." parks a topic; it
+            # proposes no call, day or time.
             level = Level.NONE
         if any(p.search(s) for p in _STAGED_WEAK for s in sentences):
             return max(Level.WEAK, level)

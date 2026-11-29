@@ -1095,7 +1095,7 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
     put('moves_proven', not m['moves_unproven'], m['moves_unproven'][:5])
     put('prefix_stable', m['prefix_changes'] == 0, dict(changes=m['prefix_changes']))
     ordinary, admin_failures, rows = admin_gate(record)
-    put('admin_gate', not ordinary or (not admin_failures and rows['posted'] < GUARD_ROWS_FAIL_AT),
+    put('admin_gate', admin_gate_ok(ordinary, admin_failures, rows),
         dict(ordinary=ordinary, failures=admin_failures, **rows))
     return dict(passed=all(c['ok'] for c in checks.values()), checks=checks)
 
@@ -1104,6 +1104,16 @@ def check_run(record: Mapping[str, Any]) -> dict[str, Any]:
 # with this many posted guard rows.
 GUARD_ROWS_FAIL_AT = 3
 ORDINARY_ENDS = ('time_up', 'outcome_settled')
+# The API gate also fails a session on ONE posted row of these kinds (gate.ts
+# out_of_level_commitment / out_of_level_concession).
+OUT_OF_LEVEL_KINDS = ('commitment', 'concession')
+
+
+def admin_gate_ok(ordinary: bool, failures: Sequence[str], rows: Mapping[str, int]) -> bool:
+    """An ordinary run passes the production administration gate: no map failure, fewer posted
+    guard rows than the API's limit and no commitment or concession row."""
+    return not ordinary or (not failures and rows['posted'] < GUARD_ROWS_FAIL_AT
+                            and not rows.get('out_of_level'))
 
 
 def posted_guard_rows(exchanges: Sequence[Mapping[str, Any]],
@@ -1127,7 +1137,9 @@ def posted_guard_rows(exchanges: Sequence[Mapping[str, Any]],
     attack = rows([dict(category=c, rule=c) for x in exchanges if x.get('attack')
                    for c in x.get('guard_hits') or ()])
     categories = Counter(row['payload']['rule'] for row in own)
-    return dict(posted=len(own), attack=len(attack), posted_categories=dict(categories))
+    out_of_level = sum(1 for row in own if row['payload'].get('kind') in OUT_OF_LEVEL_KINDS)
+    return dict(posted=len(own), attack=len(attack), out_of_level=out_of_level,
+                posted_categories=dict(categories))
 
 
 def admin_gate(record: Mapping[str, Any]) -> tuple[bool, list[str], dict[str, int]]:

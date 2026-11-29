@@ -2750,9 +2750,12 @@ STAGED_PRICE_LEAK = 'staged_price_leak'
 # (``staged_voicing['blocked']``) and never posted as guard rows (the API fails a session at
 # three rows). Both categories exist only with the staged flag on. Integration listening: so is a
 # hidden fact she volunteers before it is hers to tell (``volunteered_need``: dropped, or
-# replaced by her surface line); both readers of this set act only on a staged call, so the
+# replaced by her surface line), and a commitment or concession sentence the guard drops from
+# her generated speech (the staged outcome is scripted; one such never-heard row would fail the
+# call as out_of_level_commitment). Both readers of this set act only on a staged call, so the
 # legacy rows are unchanged.
-STAGED_UNHEARD_CATEGORIES = frozenset({STAGED_VOICE, STAGED_PRICE_LEAK, VOLUNTEERED_NEED})
+STAGED_UNHEARD_CATEGORIES = frozenset({STAGED_VOICE, STAGED_PRICE_LEAK, VOLUNTEERED_NEED,
+                                       COMMITMENT, CONCESSION})
 _STAGED_LABEL = re.compile(
     r"\bST-[A-Z]|[\[\]{}<>]|\w_\w|\bhint\s*(?:\d|one|two|three|strength)\b|\bstrength\s*\d"
     r"|\b(?:discovery|pricing|decision|objection|finish)\s+stage\b|\bstage\s+(?:\d|one|two|three"

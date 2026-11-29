@@ -2075,6 +2075,42 @@ class IntegrationVolunteeredNeedRows(unittest.TestCase):
                          {'volunteered_need:time': 2})
 
 
+class IntegrationOutOfLevelRows(unittest.TestCase):
+    """Integration listening: a commitment or concession sentence the guard drops from her
+    generated staged speech was never heard, yet ONE such row fails the production gate
+    (out_of_level_commitment); live, "Let's set the fee aside for now." did that to a clean call.
+    On a staged call they are counted by rule, not posted. Flag off: posted as before."""
+
+    trips = [dict(turn_index=7, phase='roleplay', category='commitment', rule='level_strong',
+                  digest='c1'),
+             dict(turn_index=8, phase='roleplay', category='concession', rule='concession',
+                  digest='c2')]
+
+    def rows(self, admin):
+        from r1_replies import fidelity_events
+        return [e['payload']['kind'] for e in fidelity_events(admin, {'content_version': 'x'},
+                                                              self.trips)
+                if e['event_type'] == 'guard_hit']
+
+    def test_staged_blocked_commitments_are_not_posted(self):
+        self.assertEqual(self.rows(engine().admin_log(final=True)), [])
+
+    def test_flag_off_rows_are_unchanged(self):
+        legacy = RolePlayEngine(resolve_persona(PERSONA, variant='v1'), staged=False, seed='s12')
+        self.assertEqual(self.rows(legacy.admin_log(final=True)), ['commitment', 'concession'])
+
+    def test_a_blocked_commitment_is_counted_not_heard(self):
+        from r1_guard import StreamGuard
+        e = engine()
+        plan = e.plan_turn('Our programme has lots of great features.', 10)
+        guard = StreamGuard(plan.guard_ctx)
+        heard = guard.feed('Sounds good. Thursday at six works for me. ') + guard.flush()
+        self.assertEqual(heard, ['Sounds good.'])
+        e.record_guard(guard.result)
+        blocked = e.admin_log(final=True)['staged_voicing']['blocked']
+        self.assertTrue(any(key.startswith('commitment:') for key in blocked), blocked)
+
+
 class PeerStreamGuard(unittest.TestCase):
     """Chunked text keeps its spaces on the staged path: no "Iwork", and a real sentence after a
     blocked one is never dropped with it. Flag off: the same output as before."""
