@@ -126,6 +126,15 @@ class PhoneEndpointingPhase:
         self._min_class = SHORT
         self._applied_min: Optional[float] = None
         self._pending: Optional[tuple[Any, Callable[[float], Any]]] = None
+        self._floor: Any = None
+
+    def set_floor(self, floor: Any) -> None:
+        """M036 S01 (lane G): route applied minimums through ``floor``
+        (a ``HeldBankFloor``), so a raised floor is never undercut; None
+        restores the direct setter."""
+        self._floor = floor
+        if floor is not None and self._applied_min is not None:
+            floor.seed_base(self._applied_min)
 
     def _is_active(self) -> bool:
         try:
@@ -237,12 +246,16 @@ class PhoneEndpointingPhase:
                 else float(self._short_min())
             )
             if value != previous:
-                apply_min(value)
+                if self._floor is not None:  # M036 S01 (lane G)
+                    self._floor.apply_base(value)
+                else:
+                    apply_min(value)
             self._min_class = wanted
             self._applied_min = value
             self._emit(wanted, duration_sec=round(value, 3), phase=_safe_phase(phase))
         except Exception:  # noqa: BLE001 — logged, never into the SDK handler
             self._emit("apply_failed", phase=_safe_phase(phase))
+
 
 # ── M036 S01 (lane G): the held-bank endpointing floor ─────────────────────
 #
@@ -348,6 +361,10 @@ class HeldBankFloor:
         return self._raised is not None
 
     # -- the per-question class goes through here ---------------------------
+    def seed_base(self, value: float) -> None:
+        """The minimum already in force when the floor is installed."""
+        self._base = float(value)
+
     def apply_base(self, value: float) -> None:
         """The per-question minimum: kept, and applied unless the floor is up."""
         self._base = float(value)
@@ -393,12 +410,15 @@ class HeldBankFloor:
             pass
 
     def close(self) -> None:
+        """Leg end: no timer survives and a raised floor is dropped."""
         if self._timer is not None:
             try:
                 self._timer.cancel()
             except Exception:  # noqa: BLE001
                 pass
             self._timer = None
+        if self._raised is not None:
+            self._drop("dropped_on_close")
 
     # -- internals ----------------------------------------------------------
     def _check(self, seq: int, turns: int) -> None:

@@ -2850,6 +2850,66 @@ def _turn_started_after(item: Any, anchor_ms: int | None) -> bool:
     return started >= anchor_ms
 
 
+def _m036_install_bank_floor(
+    *, session: Any, agent: Any, enabled: bool,
+    speaking: "Callable[[], bool]", active: "Callable[[], bool]",
+) -> Any:
+    """M036 S01 (lane G): the held-bank endpointing floor for one leg, or None.
+
+    Installed only with S01 on, on the fixed-local endpointing lane, and on a
+    session with the supported ``update_options`` seam. The per-question
+    minimum (``agent._endpointing_phase``) applies through it, so its value is
+    kept and restored when the floor drops. It hears every STT final through
+    its own ``user_input_transcribed`` handler (removed by ``close``).
+    """
+    if not (
+        enabled
+        and phone.phone_turn_detection() == phone.PHONE_TURN_DETECTION_LOCAL
+        and not phone.phone_dynamic_endpointing_enabled()
+        and callable(getattr(session, "update_options", None))
+        and callable(getattr(session, "on", None))
+    ):
+        return None
+
+    def apply_min(value: float) -> None:
+        session.update_options(endpointing_opts={"min_delay": float(value)})
+
+    floor = endpointing_phase.HeldBankFloor(
+        apply_min=apply_min,
+        base_min=phone.phone_static_endpointing_min_delay,
+        max_delay=phone.phone_static_endpointing_max_delay,
+        active=active, speaking=speaking,
+        call_later=lambda delay, fn: asyncio.get_running_loop().call_later(delay, fn),
+        log=_log.info,
+    )
+    phase = getattr(agent, "_endpointing_phase", None)
+    if hasattr(phase, "set_floor"):
+        phase.set_floor(floor)
+
+    def on_final(event: Any) -> None:
+        if bool(getattr(event, "is_final", False)) and str(
+            getattr(event, "transcript", "") or "",
+        ).strip():
+            floor.on_final()
+
+    session.on("user_input_transcribed", on_final)
+    close = floor.close
+
+    def close_and_detach() -> None:
+        close()
+        off = getattr(session, "off", None)
+        if callable(off):
+            try:
+                off("user_input_transcribed", on_final)
+            except Exception:  # noqa: BLE001 - teardown only
+                pass
+        if hasattr(phase, "set_floor"):
+            phase.set_floor(None)
+
+    floor.close = close_and_detach  # type: ignore[method-assign]
+    return floor
+
+
 def _native_turn_predates_question(message: Any, question_anchor_ms: int | None) -> bool:
     """True only when both real anchors prove the final belongs before this ask."""
     started_ms = _turn_anchor_ms(message)
@@ -7453,6 +7513,14 @@ async def _run_native_phone_screening(
     # cannot loop on its own", but a lagged turn is "overlapping" every time).
     m036_overlap_capped: dict[str, int] = {}
     interrupted_credit_guard = phone.phone_interrupted_credit_guard_enabled()
+    # M036 S01 (lane G): while a final the SDK refused is banked, the next
+    # end-of-turn waits for that speech's own final (`endpointing_phase.
+    # HeldBankFloor`). Fixed-local endpointing only; None with S01 off.
+    m036_bank_floor = _m036_install_bank_floor(
+        session=session, agent=agent, enabled=interrupted_credit_guard,
+        speaking=lambda: bool((candidate_speaking or {}).get("value")),
+        active=lambda: not finished.is_set(),
+    )
     credit_decision: list[Any] = [None]
     # S01: keys whose ask is known to have reached the candidate (a fully
     # played line while the key was owed, or a cut line that reached the
@@ -10807,9 +10875,8 @@ async def _run_native_phone_screening(
         # re-pursuit as stale (kills B1 on any fragmented answer, common on
         # phone). See `_uncount_continuation_fragment`.
         native_turn_seq[0] += 1
-        _m036_floor = getattr(agent, "_m036_bank_floor", None)  # M036 S01 (lane G)
-        if _m036_floor is not None:
-            _m036_floor.on_turn()
+        if m036_bank_floor is not None:  # M036 S01 (lane G): the bank went with it
+            m036_bank_floor.on_turn()
         callback_mono = _monotonic()
         callback_wall = time.time()
         if endpoint_delay_eou is not None:
@@ -15273,6 +15340,8 @@ async def _run_native_phone_screening(
             await asyncio.gather(watchdog, return_exceptions=True)
         if m036_stale is not None:  # M036 S04: nothing outlives the leg
             await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
+        if m036_bank_floor is not None:  # M036 S01 (lane G): timer and handler
+            m036_bank_floor.close()
         if m036_leg_tasks:  # M036 bundle fixes: nothing outlives the leg.
             for m036_task in list(m036_leg_tasks):
                 m036_task.cancel()
@@ -16290,25 +16359,6 @@ async def _run_phone_session(
         and not phone.phone_dynamic_endpointing_enabled()
         else None
     )
-    # M036 S01 (lane G): while a refused final is banked by the SDK, the next
-    # end-of-turn waits for that speech's own final (see
-    # `endpointing_phase.HeldBankFloor`). Fixed-local endpointing only, S01 on
-    # (master and child). Off: None, and the setter below is the same object.
-    m036_bank_floor = (
-        endpointing_phase.HeldBankFloor(
-            apply_min=_phase_min_apply,
-            base_min=phone.phone_static_endpointing_min_delay,
-            max_delay=phone.phone_static_endpointing_max_delay,
-            active=lambda: bool(assessment_persist_active[0]),
-            speaking=lambda: bool(candidate_speaking.get("value")),
-            call_later=lambda delay, fn: asyncio.get_running_loop().call_later(delay, fn),
-            log=_log.info,
-        )
-        if _phase_min_apply is not None and phone.phone_interrupted_credit_guard_enabled()
-        else None
-    )
-    if m036_bank_floor is not None:
-        _phase_min_apply = m036_bank_floor.apply_base
     endpointing_phase_state = endpointing_phase.PhoneEndpointingPhase(
         active=lambda: bool(assessment_persist_active[0]),
         open_min_sec=phone.phone_open_answer_min_delay,
@@ -16625,8 +16675,6 @@ async def _run_phone_session(
             phone_stale_cancel.dispatch_transcript(_m036_stale_agent(), event)  # M036 S04
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
-                if m036_bank_floor is not None:  # M036 S01 (lane G)
-                    m036_bank_floor.on_final()
                 final_wall = time.time()
                 latency_state["final_transcript_wall"] = final_wall
                 _log.info(
@@ -17051,11 +17099,6 @@ async def _run_phone_session(
         setattr(agent, "_m036_role_facts", m036_role_facts)
     except Exception:  # noqa: BLE001
         pass
-    if m036_bank_floor is not None:  # M036 S01 (lane G): the turn hook drops it
-        try:
-            setattr(agent, "_m036_bank_floor", m036_bank_floor)
-        except (AttributeError, TypeError):
-            pass
     try:
         setattr(agent, "_endpointing_phase", endpointing_phase_state)
     except (AttributeError, TypeError):

@@ -157,16 +157,70 @@ class TestHeldBankFloor(unittest.TestCase):
         self.assertIn("apply_failed", floor.counts)
 
 
-class TestFloorIsWiredOnlyUnderS01(unittest.TestCase):
-    """The session builder installs the floor only with S01 (master + child)."""
+class _FakeSession:
+    def __init__(self):
+        self.mins = []
+        self.handlers = {}
 
-    def test_source_gates_the_floor_on_the_s01_reader(self):
-        source = (overlap._WORKER / "agent.py").read_text(encoding="utf-8")
-        block = source[source.index("m036_bank_floor = ("):]
-        block = block[:block.index("endpointing_phase_state = endpointing_phase.PhoneEndpointingPhase(")]
-        self.assertIn("phone.phone_interrupted_credit_guard_enabled()", block)
-        self.assertIn("if _phase_min_apply is not None", block)
-        self.assertIn("_phase_min_apply = m036_bank_floor.apply_base", block)
+    def update_options(self, *, endpointing_opts):
+        self.mins.append(endpointing_opts["min_delay"])
+
+    def on(self, name, fn):
+        self.handlers.setdefault(name, []).append(fn)
+
+    def off(self, name, fn):
+        self.handlers[name].remove(fn)
+
+    def emit_final(self, text):
+        for fn in list(self.handlers.get("user_input_transcribed", [])):
+            fn(types.SimpleNamespace(is_final=True, transcript=text))
+
+
+class TestFloorInstall(unittest.IsolatedAsyncioTestCase):
+    """The coordinator installs the floor only with S01 on, on fixed-local
+    endpointing; the per-question class then applies through it."""
+
+    def phase(self, applied):
+        return endpointing_phase.PhoneEndpointingPhase(
+            active=lambda: True, open_min_sec=lambda: 0.8, short_min_sec=lambda: 0.3,
+            apply_min=applied.append)
+
+    async def test_off_installs_nothing(self):
+        session = _FakeSession()
+        agent = types.SimpleNamespace(_endpointing_phase=self.phase([]))
+        floor = agent_mod._m036_install_bank_floor(
+            session=session, agent=agent, enabled=False,
+            speaking=lambda: False, active=lambda: True)
+        self.assertIsNone(floor)
+        self.assertEqual(session.handlers, {})
+        self.assertIsNone(agent._endpointing_phase._floor)
+
+    async def test_on_hears_finals_and_keeps_the_question_minimum(self):
+        session = _FakeSession()
+        direct = []
+        agent = types.SimpleNamespace(_endpointing_phase=self.phase(direct))
+        # The deployed bounds (fly.phone.toml): static 0.3 / 2.0, open 0.8.
+        deployed = {"PHONE_TURN_DETECTION": "local", "PHONE_STATIC_ENDPOINTING_MIN_DELAY_SEC": "0.3",
+                    "PHONE_STATIC_ENDPOINTING_MAX_DELAY_SEC": "2.0"}
+        env = patch.dict(os.environ, deployed)
+        env.start()
+        self.addCleanup(env.stop)
+        floor = agent_mod._m036_install_bank_floor(
+            session=session, agent=agent, enabled=True,
+            speaking=lambda: False, active=lambda: True)
+        self.assertIsNotNone(floor)
+        # An open question plays: its 0.8 s minimum goes through the floor.
+        agent._endpointing_phase.note_spoken_question(
+            phase="screening", objective="Tell me about your role.")
+        self.assertEqual((direct, session.mins), ([], [0.8]))
+        session.emit_final("Yes, okay.")  # banked: no commit follows
+        await asyncio.sleep(endpointing_phase.HELD_CHECK_SEC + 0.2)
+        self.assertEqual(session.mins, [0.8, 1.5])
+        session.emit_final("I managed operations for five years.")
+        self.assertEqual(session.mins, [0.8, 1.5, 0.8])
+        floor.close()
+        self.assertEqual(session.handlers["user_input_transcribed"], [])
+        self.assertIsNone(agent._endpointing_phase._floor)
 
     def test_reader_is_off_without_master_or_child(self):
         for env in ({}, {"PHONE_INTERRUPTED_CREDIT_GUARD": "on"}, S01_OFF):
