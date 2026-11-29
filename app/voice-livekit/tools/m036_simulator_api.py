@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import copy
+import functools
 from typing import Any, Callable
 
 #: The dispatch leg whose session issued the current API call (set by
@@ -439,6 +440,11 @@ class LegClient:
             return target
         api, leg, client = self._api, self._leg, self
 
+        # functools.wraps keeps the real signature visible: the production
+        # worker sends `disposition` only when inspect.signature() of
+        # commit_boundary lists it (agent.py), so a bare (*args, **kwargs)
+        # wrapper silently dropped every simulated disposition.
+        @functools.wraps(target)
         async def call(*args, **kwargs):
             if client.hold is not None and not client.hold.is_set() and name != "aclose":
                 client.held_calls += 1
