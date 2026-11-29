@@ -505,7 +505,9 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                    failure: str = "none", persona: str = "source", max_wall_sec: float = 1800.0,
                    think_sec: tuple[float, float] = (0.4, 1.2), callback_oracle: dict | None = None,
                    drop_after_lines: int | None = None, judge_delay: float = 0.0,
-                   late_old_leg: bool = False) -> dict:
+                   late_old_leg: bool = False, caller: str = "recorded", caller_card: dict | None = None,
+                   caller_backend_factory: Callable | None = None, caller_limits: dict | None = None,
+                   caller_judge: bool = True) -> dict:
     """One full phone conversation. ``upstream`` None = deterministic fake.
 
     ``drop_after_lines`` drops the line after that many candidate lines and
@@ -629,7 +631,30 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     await judge_transport._client.aclose()
     judge_transport._client = httpx.AsyncClient(transport=meter)
     candidate_model = candidate_model_factory(http) if candidate_model_factory else None
-    script = CandidateScript(call, model=candidate_model, rng=rng)
+    responsive = caller == "responsive"
+    caller_http = None
+    if responsive:
+        # M036 responsive caller (test-only, ``--caller responsive``): the
+        # recorded candidate answers the bot that is actually there. Its model
+        # requests use their OWN journal bucket ("caller:<call>"), so they
+        # never spend the bot's per-call cap; the run cap is shared and
+        # reserved by the parent.
+        from tools import m036_caller_responsive as caller_mod
+        from tools import m036_caller_validity as caller_validity
+        if not isinstance(caller_card, dict):
+            raise SessionHarnessError("responsive caller needs a verified facts card")
+        caller_backend = None
+        if caller_backend_factory is not None:
+            caller_meter = prov.metered_transport(journal, "caller:" + call_id, endpoints, transport=upstream)
+            caller_http = httpx.AsyncClient(transport=caller_meter, timeout=30)
+            caller_backend = caller_backend_factory(caller_http)
+        script = caller_mod.ResponsiveCandidateScript(call, card=caller_card, seed=seed, backend=caller_backend,
+                                                      limits=caller_limits, judge=caller_judge,
+                                                      table=caller_validity.fixed_copy_table(phone))
+        script.meter = caller_meter if caller_backend_factory is not None else None
+    else:
+        script = CandidateScript(call, model=candidate_model, rng=rng)
+    marks = {"segments": 0, "tts": 0, "snapshot": {}}
 
     RealSession = agent_mod.AgentSession
 
@@ -671,6 +696,16 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             self.on("agent_state_changed", lambda ev: trace.append(
                 {"kind": "agent_state", "at": stamp(), "new": str(ev.new_state)}))
             self.on("conversation_item_added", self._m036_item)
+            if responsive:
+                self.on("agent_state_changed", self._m036_snapshot)
+
+        def _m036_snapshot(self, ev):
+            # The bot's reply snapshot captured when its audio STARTS (fresh on
+            # every reply path, unlike _generation_objective; challenge 20a).
+            if str(ev.new_state) == "speaking":
+                agent = getattr(self, "_m036_agent", None)
+                snap = dict(getattr(agent, "_endpointing_reply_snapshot", {}) or {})
+                marks["snapshot"] = {"objective": snap.get("objective"), "phase": snap.get("phase")}
 
         def _m036_item(self, ev):
             item = ev.item
@@ -730,6 +765,61 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 heard.append(row["text"])
         return " ".join(reversed(heard))
 
+    def heard_turn(pace: str):
+        """Responsive caller only: what the candidate HEARD since they last
+        spoke (challenge M2). The forwarded text is cut by the audio that
+        really played: a stalled or failed segment or TTS piece is silence,
+        an interrupted segment keeps the share of words that played."""
+        rows: list[dict] = []
+        for row in reversed(trace):
+            if row["kind"] == "candidate":
+                break
+            if row["kind"] == "bot_line" and row["text"]:
+                rows.append(row)
+        rows.reverse()
+        segments = out_ledger.segments[marks["segments"]:]
+        failed = [r.get("text") or "" for r in tts_ledger.requests[marks["tts"]:]
+                  if r.get("outcome") in {"error", "stalled", "empty"}]
+        used: set[int] = set()
+        heard, lost = [], False
+        for index, row in enumerate(rows):
+            text = row["text"]
+            for piece in failed:
+                piece = " ".join(piece.split())
+                if piece and piece in text:
+                    text, lost = text.replace(piece, " "), True
+            segment = None
+            if len(segments) == len(rows):
+                segment = segments[index]
+            elif segments:
+                at = t0 + row["at"]
+                best = min((i for i in range(len(segments)) if i not in used),
+                           key=lambda i: abs(segments[i]["started"] - at), default=None)
+                if best is not None:
+                    used.add(best)
+                    segment = segments[best]
+            if segment is not None:
+                outcome = segment.get("outcome")
+                duration = float(segment.get("duration") or 0.0)
+                if outcome == "stalled" or (segment.get("cleared") and not segment.get("position")):
+                    text, lost = "", True
+                elif outcome == "interrupted" and duration > 0:
+                    words = text.split()
+                    keep = int(len(words) * min(1.0, float(segment.get("position") or 0.0) / duration))
+                    if keep < len(words):
+                        text, lost = " ".join(words[:keep]), True
+            heard.append(" ".join(text.split()))
+        snapshot = marks["snapshot"]
+        return caller_validity.BotTurn(
+            heard=" ".join(h for h in heard if h), full=" ".join(r["text"] for r in rows), phase=phase(),
+            server_key=current_key(), keys=tuple(api.keys), plan_text=tuple((q.key, q.text) for q in call.questions),
+            snapshot_objective=snapshot.get("objective"), snapshot_phase=snapshot.get("phase"), pace=pace,
+            lost_audio=lost)
+
+    def server_view():
+        from tools.m036_caller_audit import server_view as view
+        return view(api.ledger())
+
     def bot_lines() -> int:
         return sum(r["kind"] == "bot_line" for r in trace)
 
@@ -746,6 +836,9 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         the bot, AND it fits the question the bot is on. Facts of questions the
         bot has already passed are accounted first (smoke: a stale barge flag
         of a passed q1 fragment made a q3 answer talk over the q2 question)."""
+        if responsive:
+            # Text-free at speaking start: the server key only (design rule 3).
+            return phase() == "screening" and script.barge_ok(current_key())
         if phase() == "screening":
             script.account_gate_leftovers()
             script.account_passed_questions(current_key(), api.keys)
@@ -830,7 +923,10 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                 script.account_passed_questions(current_key(), api.keys)
             upcoming = script.peek()
             last_was_history = bool(script.lines and script.lines[-1]["provenance"].startswith("historical"))
-            if (spoken_lines and last_was_history and upcoming is not None and upcoming.follows_candidate
+            if responsive and spoken_lines and script.has_pending():
+                pace = "split_continuation"
+                await asyncio.sleep(rng.uniform(0.25, 0.9) / speed)
+            elif (spoken_lines and last_was_history and upcoming is not None and upcoming.follows_candidate
                     and not (upcoming.gate and phase() == "screening")):
                 # Historical split final: the candidate kept talking with no
                 # bot line in between. Replay it back-to-back, not after a reply.
@@ -876,6 +972,13 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                         "callback": "I'm busy right now, can you call me back tomorrow at 5 pm?",
                         "withdrawal": "Please stop calling me. I want to withdraw."}[persona]
                 line = script._line(text, [], "labelled_persona_control", None)
+            elif responsive:
+                line = await script.respond(heard_turn(pace), server_view())
+                if line.get("defer"):
+                    await wait_bot_turn(max(0, seen - 1), 60.0)
+                    seen = bot_lines()
+                    pace = "deferred_after_bot_turn"
+                    line = await script.respond(heard_turn(pace), server_view())
             else:
                 # A barge-in or a split continuation is the candidate still
                 # saying THEIR words, not a reply to the bot's new line: the
@@ -893,6 +996,10 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
                                                   bot_line=last_bot_line())
             if line["provenance"] in {"hang_up_source_exhausted"}:
                 hangup_reason = "source_exhausted"
+                hang_up()
+                return
+            if responsive and line["provenance"].startswith("hang_up_"):
+                hangup_reason = line["provenance"][len("hang_up_"):]
                 hang_up()
                 return
             if not line["text"].strip():
@@ -915,6 +1022,14 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             timing = await channels[-1].speak(line["text"])
             row["final_at"] = round(timing["final_at"] - t0, 3)
             spoken_lines += 1
+            if responsive:
+                marks["segments"], marks["tts"] = len(out_ledger.segments), len(tts_ledger.requests)
+                if script.hangup:
+                    # An annoyed hang-up or a cap: the line was said, now leave.
+                    await asyncio.sleep(0.3 / speed)
+                    hangup_reason = script.hangup
+                    hang_up()
+                    return
             barge_marker[0] = speaking_starts()
             if drop_after_lines is not None and spoken_lines == drop_after_lines and legs["current"] == 1:
                 if late_old_leg:
@@ -1063,6 +1178,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             if leaked:
                 await asyncio.gather(*leaked, return_exceptions=True)
             await http.aclose()
+            if caller_http is not None:
+                await caller_http.aclose()
             await judge_transport._client.aclose()
             old = captured.pop("old_llm_http", None)
             if old is not None:
@@ -1087,6 +1204,27 @@ def assemble_result(call, *, variant, seed, failure, persona, api, trace, script
                        carry_labels=(log_counts or {}).get("phone_interrupted_recovery:continuation_carried", 0))
     speaker_requests = [o for o in meter.observations if o["purpose"] == "speaker" and o.get("status") != "cap_refused"]
     cap_refused = list(getattr(meter, "cap_refused", []))
+    extra = {}
+    if getattr(script, "responsive", False):
+        # Responsive caller only: the default result keys are unchanged.
+        from tools import m036_caller_audit as caller_audit
+        from tools.m036_caller_persona import card_digest
+        summary = script.summary()
+        caller_meter = getattr(script, "meter", None)
+        caller_requests = list(getattr(caller_meter, "observations", []) or [])
+        summary["caller_cap_refused"] = len(getattr(caller_meter, "cap_refused", []) or [])
+        responsive_audit = caller_audit.audit_responsive(
+            call, trace=trace, ledger=ledger, lines=script.lines, accounted=script.accounted, journal=script.journal,
+            summary=summary, card=script.card, table=script.table,
+            carry_labels=(log_counts or {}).get("phone_interrupted_recovery:continuation_carried", 0))
+        extra = {"caller": {"mode": "responsive", "card_sha256": card_digest(script.card),
+                            "card_trust": (script.card.get("verification") or {}).get("trust"),
+                            "seed": seed, "limits": script.limits, "journal": script.journal, **summary,
+                            "caller_provider_requests": [{k: v for k, v in o.items() if k not in {"finished_at"}}
+                                                         for o in caller_requests],
+                            "caller_cap_refused": len(getattr(caller_meter, "cap_refused", []) or []),
+                            "symptoms": caller_audit.symptoms(call, {"trace": trace, "audit": audit}, script.table)},
+                 "responsive_audit": responsive_audit}
     return {
         "schema": 2, "source_id": call.source_id, "source_sha256": call.source_sha256,
         "variant": variant, "seed": seed, "failure_injection": failure, "persona": persona,
@@ -1113,4 +1251,5 @@ def assemble_result(call, *, variant, seed, failure, persona, api, trace, script
         "full_session": bool(outcome == "completed" and audit["evidence_complete"] and audit["goodbye_delivered"]
                              and not error and not leaked and not cap_refused),
         "substitutions": list(SUBSTITUTIONS), "limitations": list(call.limitations),
+        **extra,
     }
