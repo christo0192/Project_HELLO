@@ -154,7 +154,8 @@ async def converse(call, card, defect=None, *, seed=17, backend=None):
             spoken = "You mentioned your notice is ninety days. " + question
         line = bot.hear(await script.respond(bot.say(spoken, objective=objective), bot.server()))
         answers = [line.get("text")]
-        while script.peek() is not None and script.peek().follows_candidate and line.get("line_state") == "recorded":
+        while script.has_pending() or (script.peek() is not None and script.peek().follows_candidate
+                                       and line.get("line_state") == "recorded"):
             line = bot.hear(await script.respond(bot.cont(), bot.server()))
             answers.append(line.get("text"))
         if defect == "reask_new_words" and key == "q2":
@@ -476,7 +477,7 @@ class TestResponsiveFlows(unittest.TestCase):
         self.assertTrue(line["text"].startswith("Yes"))
         self.assertIn("Four lakhs", line["text"])
         reasons = [r["reason"] for r in script.accounted]
-        self.assertIn("not_needed:answered_early", reasons)
+        self.assertTrue({"not_needed:answered_early", "not_needed:already_stored"} & set(reasons), reasons)
 
     def test_presence_and_repeat_are_answered_and_the_head_stays(self):
         script = resp.ResponsiveCandidateScript(self.call, card=self.card, seed=17)
@@ -495,9 +496,12 @@ class TestResponsiveFlows(unittest.TestCase):
         bot.hear(run(script.respond(bot.say(CONSENT))))
         bot.started = True
         bot.cursor = 1
-        bot.hear(run(script.respond(bot.say(PLAN[0][1]), bot.server())))  # passed q1 -> late addition
-        line = bot.hear(run(script.respond(bot.say(PLAN[1][1]), bot.server())))
+        late = bot.hear(run(script.respond(bot.say(PLAN[1][1]), bot.server())))  # passed q1: said late, first
+        self.assertEqual(late["decision_reason"], "late_addition")
+        self.assertTrue(script.has_pending())
+        line = bot.hear(run(script.respond(bot.cont(), bot.server())))  # then the q2 answer, back to back
         self.assertIn("Thirty days", line["text"])
+        self.assertFalse(script.has_pending())
         line = run(script.respond(bot.say("And roughly how soon could you join, if needed?",
                                           objective=PLAN[1][1]), bot.server()))
         self.assertEqual(line["line_state"], "generated")

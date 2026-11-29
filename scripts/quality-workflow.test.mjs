@@ -83,7 +83,9 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.ok(compile.includes('app/voice-livekit/phone_question_slots.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_warm_facts.py'));
   assert.ok(compile.includes('app/voice-livekit/phone_m036_bundle.py'));
-  for (const tool of ['m036_live_audio', 'm036_live_evidence', 'm036_live_providers', 'm036_live_rig', 'm036_live_scenarios']) {
+  for (const tool of ['m036_live_audio', 'm036_live_evidence', 'm036_live_providers', 'm036_live_rig', 'm036_live_scenarios',
+                      'm036_caller_validity', 'm036_caller_persona', 'm036_caller_generate', 'm036_caller_responsive',
+                      'm036_caller_audit', 'm036_caller_cards', 'm036_caller_rig']) {
     assert.ok(compile.includes(`app/voice-livekit/tools/${tool}.py`));
   }
   for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk', 'test_m036_bulbul_v4_sdk', 'test_m036_stale_reply_sdk', 'test_m036_tail_sdk_contract', 'test_m036_speech_yield_sdk', 'test_m036_live_rig_sdk', 'test_m036_s15_fixed_reinvite_sdk', 'test_m036_s15_unheard_invite_sdk']) {
@@ -103,6 +105,10 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.match(graph['voice-worker'], /PHONE_SPEECH_YIELD_SDK_REQUIRED=1 .*tests\.test_m036_speech_yield_sdk/);
   assert.match(graph['voice-worker'], /grep -Eq .*speech-yield-contract\.log/);
   assert.match(graph['voice-worker'], /M036_LIVE_RIG_SDK_REQUIRED=1 .*tests\.test_m036_live_rig_sdk/);
+  assert.match(graph['voice-worker'], /for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do/);
+  assert.match(graph['voice-worker'], /M036_CALLER_SDK_REQUIRED=1 .*tests\.\$module/);
+  assert.match(graph['voice-worker'], /grep -Eq .*m036-caller\.log/);
+  assert.ok(!graph['voice-r1'].includes('test_m036_caller_sim_sdk'));
   assert.match(graph['voice-worker'], /grep -Eq .*live-rig-sdk\.log/);
   assert.match(graph['voice-worker'], /M036_FIXED_REPLY_SDK_REQUIRED=1 .*tests\.test_m036_s15_fixed_reinvite_sdk/);
   assert.match(graph['voice-worker'], /grep -Eq .*m036-fixed-reply\.log/);

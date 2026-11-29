@@ -34,7 +34,7 @@ FAILURE_CODES = ("generated_lost", "generated_wrong_owner", "generated_unpersist
                  "bot_reask_after_answer", "bot_sayback_unsupported", "bot_text_objective_mismatch",
                  "unheard_question_answered", "presence_after_content", "caller_exhausted_by_bot_loop",
                  "caller_lost_patience", "answer_needed_redelivery", "passed_with_missing_fact")
-INVALID_CAUSES = ("caller_generation_cap", "caller_guard_escape", "card_low_trust")
+INVALID_CAUSES = ("caller_generation_cap", "caller_guard_escape", "card_low_trust", "caller_cap_refused")
 _LEADS = ("like i said", "as i said", "i already told you", "i've already answered that", "yes that's right",
           "yes correct", "oh and about the earlier question", "also on that earlier point")
 
@@ -120,14 +120,19 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
                          unpersisted=synth["not_persisted_turn_ids"], per_line=per_line)
 
     # ── 1b. late additions (M5): a passed recorded line the candidate added
-    # later must end up stored on ITS question, or the skip lost a fact ──
+    # later. When its question has NO stored candidate answer at all (the bot
+    # skipped it) and the fact is not stored there either, the skip lost a
+    # fact. A question that has an answer and gets a late extra filed on the
+    # next key stays today's accepted late_correction_other_key. ──
     missing = []
     for row in rows:
         if row.get("decision_reason") != "late_addition":
             continue
         for turn_id in row.get("source_turn_ids", []):
             fact = facts.get(turn_id)
-            if fact is not None and helper.carries_fact(fact) and not helper.facts_filed(fact, view):
+            if fact is None or not helper.carries_fact(fact) or helper.facts_filed(fact, view):
+                continue
+            if not view.text_for(fact.question_key).strip():
                 missing.append(turn_id)
 
     # ── 2. not-needed rows, re-justified on the FINAL ledger ──
@@ -198,6 +203,8 @@ def audit_responsive(call: Any, *, trace: list[dict], ledger: dict, lines: list[
         invalid.append("caller_generation_cap")
     if escapes:
         invalid.append("caller_guard_escape")
+    if summary.get("caller_cap_refused"):
+        invalid.append("caller_cap_refused")
     if (card.get("verification") or {}).get("trust") == "low":
         invalid.append("card_low_trust")
     tier = "invalid" if invalid else "high" if share <= 0.10 else "medium" if share <= 0.25 else "low"

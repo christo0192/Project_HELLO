@@ -358,14 +358,32 @@ class ResponsiveCandidateScript:
         if turn.phase == "gate":
             return self._gate(head, main, row)
         self.account_gate_leftovers()
-        head = await self._pass_heads(turn, server, row)
-        if isinstance(head, dict):
-            return head
         last = self.lines[-1] if self.lines else None
         if (main is not None and main.kind == "presence" and last and last.get("text")
                 and not is_pure_control_utterance(last["text"])):
             self.counters["presence_after_content"] += 1
             row["presence_after_content"] = True
+        head, late = self._pass_heads(turn, server, row)
+        addition = None
+        if late:
+            # M5: what the candidate still had to say on a question the bot
+            # moved past is said FIRST ("Oh, and about the earlier question,
+            # ..."), registered before the reply is chosen (no double say),
+            # and the reply to THIS turn follows back to back (never late).
+            rng = self._rng("late", f"late:{late[0].question_key}")
+            addition = self._recorded(late, "late_addition", prefix=gen.lead("late", rng))
+        line = await self._screening_reply(main, intents, head, turn, server, row)
+        if addition is None:
+            return line
+        if line.get("text") and not str(line.get("provenance", "")).startswith("hang_up_"):
+            if self.lines and self.lines[-1] is line:
+                self.lines.pop()
+            self.pending.append(line)
+        elif str(line.get("provenance", "")).startswith("hang_up_"):
+            self.hangup = self.hangup or line["provenance"][len("hang_up_"):]
+        return addition
+
+    async def _screening_reply(self, main, intents, head, turn, server, row) -> dict:
         if main is None:
             if head is not None and (head.question_key == turn.server_key or head.question_key is None
                                      and turn.server_key is None):
@@ -397,43 +415,47 @@ class ResponsiveCandidateScript:
             return self._recorded([head], "gate_out_of_phase", provenance="historical_verbatim_out_of_phase")
         return self._silence("silence_no_evidence", "gate_nothing_left")
 
-    async def _pass_heads(self, turn, server, row):
-        """Recorded owned lines of questions the server has moved past."""
+    def _pass_heads(self, turn, server, row):
+        """(head, late facts): recorded owned lines of questions the server
+        has moved past. A pure control line is not needed; a line whose own
+        words are already stored, or whose facts a covering boundary stored
+        (S23), is not needed; every other one is said late (M5), never
+        dropped, so the OFF arm keeps its recorded lines (challenge M8)."""
+        late: list = []
         while True:
             head = self.peek()
             if head is None or head.gate or head.question_key is None:
-                return head
+                break
             owner = head.question_key
             current = self.rank.get(turn.server_key, len(self.keys)) if turn.server_key else len(self.keys)
             if self.rank.get(owner, -1) >= current:
-                return head
-            group = [head]
-            for fact in self.facts[self.index + 1:]:
-                if fact.turn_id in self.done:
-                    continue
-                if fact.question_key == owner and not fact.gate:
-                    group.append(fact)
-                    continue
                 break
-            carrying = [f for f in group if self.carries_fact(f) and not self.facts_filed(f, server)]
-            if not carrying:
-                for fact in group:
-                    reason = ("answered_early" if not self.carries_fact(fact) or self.facts_filed(fact, server)
-                              else "passed_no_fact")
-                    self._not_needed(fact, reason, evidence=self.fact_tokens(fact))
-                continue
-            if owner not in self.late_done:
-                # M5: the candidate adds what the bot never stored, once.
-                self.late_done.add(owner)
-                self.counters["late_additions"] += 1
-                for fact in group:
-                    if fact not in carrying:
-                        self._not_needed(fact, "answered_early", evidence=self.fact_tokens(fact))
-                rng = self._rng("late", f"late:{owner}")
-                return self._recorded(carrying, "late_addition", prefix=gen.lead("late", rng))
-            for fact in group:
-                self._not_needed(fact, "passed_with_missing_fact" if fact in carrying else "answered_early",
-                                 evidence=self.fact_tokens(fact))
+            if not head.text.strip() or is_pure_control_utterance(head.text):
+                self._not_needed(head, "passed_control", evidence=self.fact_tokens(head))
+            elif self._said_already(head, server):
+                self._not_needed(head, "already_stored", evidence=self.fact_tokens(head))
+            elif server.has_boundary(owner) and any(owner in cov for _, cov in server.covered) \
+                    and self.facts_filed(head, server):
+                self._not_needed(head, "answered_early", evidence=self.fact_tokens(head))
+            else:
+                late.append(head)
+                self.done.add(head.turn_id)
+        if late:
+            self.counters["late_additions"] += 1
+            self.late_done.add(late[0].question_key)
+        return self.peek(), late
+
+    def _said_already(self, fact, server: val.ServerView) -> bool:
+        """The line's own words, or every fact it carries, are already in
+        the stored candidate text of ITS OWN question (or one covering it)."""
+        stored = server.text_for(fact.question_key)
+        if not stored:
+            return False
+        want, have = tokens(fact.text), tokens(stored)
+        if want and any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1)):
+            return True
+        carried = self.fact_tokens(fact)
+        return bool(carried["numbers"] or carried["quotes"]) and self.facts_filed(fact, server)
 
     async def _screening(self, main, intents, head, turn, server, row) -> dict:
         kind, key = main.kind, main.key

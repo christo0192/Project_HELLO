@@ -551,9 +551,14 @@ class RealProviders:
     """
 
     def __init__(self, values, arm, out, *, environment=None, fakes=None, cache_dir=None, verify="all",
-                 eou_bound="min"):
+                 eou_bound="min", caller="scripted", caller_limits=None, caller_seed=17):
         if verify not in {"all", "fixed", "none"}:
             raise ValueError("verify must be all, fixed or none")
+        if caller not in {"scripted", "responsive"}:
+            raise ValueError("caller must be scripted or responsive")
+        # M036 responsive caller (test-only): the default scripted caller is
+        # unchanged; "responsive" answers what the bot was HEARD to say.
+        self.caller, self.caller_limits, self.caller_seed = caller, dict(caller_limits or {}), caller_seed
         if eou_bound not in EOU_BOUNDS:
             raise ValueError("eou_bound must be min or max")
         self.verify_mode = verify
@@ -827,6 +832,27 @@ class RealProviders:
         latency_state = {}
         # The phone Agent, once built (production's `_m036_stale_agent()`).
         current_agent = [None]
+        responsive = None
+        if self.caller == "responsive":
+            from tools import m036_caller_rig as caller_rig
+            hearing = caller_rig.RigHearing()
+            responsive = {"hearing": hearing, "speech": [None], "snapshot": {}}
+
+            def tap(text):
+                speech = hearing.start(timeline.now())
+                responsive["speech"][0] = speech
+
+                async def tapped():
+                    async for chunk in text:
+                        hearing.add_text(speech, chunk if isinstance(chunk, str) else "")
+                        yield chunk
+                return tapped()
+
+            def audio(frame):
+                speech = responsive["speech"][0]
+                if speech is not None:
+                    hearing.add_audio(speech, frame.samples_per_channel / frame.sample_rate, timeline.now())
+            responsive.update(tap=tap, audio=audio)
 
         vad_marks_on = phone.phone_interrupted_credit_guard_enabled()
 
@@ -902,6 +928,8 @@ class RealProviders:
 
             async def tts_node(agent_self, text, model_settings):
                 first = True
+                if responsive is not None:
+                    text = responsive["tap"](text)
                 result = super().tts_node(text, model_settings)
                 if inspect.isawaitable(result):
                     result = await result
@@ -909,6 +937,8 @@ class RealProviders:
                     if first:
                         add("tts_first_frame")
                         first = False
+                    if responsive is not None:
+                        responsive["audio"](frame)
                     yield frame
 
         # Production's per-call judge windows (`_run_phone_session`): the
@@ -986,6 +1016,10 @@ class RealProviders:
             else:
                 signals["agent_listening"].clear()
             signals["agent_activity_changed"].set()
+            if event.new_state == "speaking" and responsive is not None:
+                # The reply snapshot at bot audio start (fresh on every reply path).
+                snap = getattr(bot, "_endpointing_reply_snapshot", None) or {}
+                responsive["snapshot"] = {"objective": snap.get("objective"), "phase": snap.get("phase")}
             if event.new_state == "speaking" and endpointing is not None:
                 snapshot = getattr(bot, "_endpointing_reply_snapshot", None) or {}
                 try:
@@ -1106,10 +1140,10 @@ class RealProviders:
                 output_audio.last_end is None or timeline.now() - output_audio.last_end >= debounce), 120.)
 
         async def speak(pcm, behaviour, text, *, turn, key, control, source_turn=None, bot_start=None,
-                        role="answer"):
+                        role="answer", **caller_fields):
             trace.append({"kind": "caller_oracle", "turn": turn, "question_key": key, "text": text,
                           "source_turn": source_turn, "control": control, "role": role,
-                          "backchannel": behaviour.backchannel})
+                          "backchannel": behaviour.backchannel, **caller_fields})
             if behaviour.reconnect:
                 timeline.add("transport_dropout", turn=turn)
             if self.fakes is not None:
@@ -1178,7 +1212,14 @@ class RealProviders:
                 tasks.append(coordinator)
                 consumed, last_text = set(), {}
                 since = timeline.now()
-                for turn in range(len(scenario.lines) * 2 + len(scenario.questions) * 3 + 8):
+                if responsive is not None:
+                    await self._responsive_turns(
+                        responsive, scenario=scenario, timeline=timeline, client=client, bot=bot, phone=phone,
+                        output_audio=output_audio, prepared=prepared, caller=caller, speak=speak,
+                        wait_until=wait_until, finished=finished, bot_quiet=bot_quiet, reply_wait=reply_wait,
+                        current=current, signals=signals, trace=trace)
+                for turn in (range(len(scenario.lines) * 2 + len(scenario.questions) * 3 + 8)
+                             if responsive is None else ()):
                     if finished():
                         break
                     seen = await wait_until(lambda: finished() or any(t >= since for t in output_audio.starts),
@@ -1295,7 +1336,17 @@ class RealProviders:
         breakdown = repeat_breakdown(trace, timeline.events,
                                      verified if self.verify_mode == "all" else [], planned,
                                      checks.get("repeated_questions"))
-        return {"events": timeline.events, "ended_at": ended, "checks": checks,
+        caller_block = {}
+        if responsive is not None and responsive.get("script") is not None:
+            # Responsive caller only: the default raw keys are unchanged.
+            script = responsive["script"]
+            from tools.m036_caller_persona import card_digest
+            lags = [r["ready_lag_sec"] for r in script.journal if r.get("ready_lag_sec") is not None]
+            caller_block = {"caller": {"mode": "responsive", "card_sha256": card_digest(script.card),
+                                       "journal": script.journal, **script.summary(),
+                                       "ready_lag_sec": {"n": len(lags), "max": max(lags) if lags else None,
+                                                         "late_over_1_5": sum(x > 1.5 for x in lags)}}}
+        return {"events": timeline.events, "ended_at": ended, "checks": checks, **caller_block,
                 "repeat_breakdown": breakdown,
                 "ownership_trace": trace, "boundaries": client.boundaries, "api_events": client.events,
                 "api_calls": list(client.calls), "api_violations": client.violations, "verified_bot_audio": verified,
@@ -1308,6 +1359,135 @@ class RealProviders:
                 "usage": run_usage(ended, output_audio.captured_seconds, cache.synthesized_seconds,
                                    verified, billed=self.fakes is None),
                 "limitations": [*scenario.limitations, *RUN_LIMITATIONS, *sorted(set(self.notes))]}
+
+    async def _responsive_turns(self, responsive, *, scenario, timeline, client, bot, phone, output_audio, prepared,
+                                caller, speak, wait_until, finished, bot_quiet, reply_wait, current, signals, trace):
+        """The responsive caller's turn loop (``--caller responsive`` only).
+
+        Each bot turn: recorded barge lines start at the recorded offset from
+        text-free signals (server key); everything else waits for the bot to
+        go quiet, then the caller decides from the HEARD text. A recorded line
+        plays its prepared clip; a generated one is synthesized now with the
+        caller voice (cached by text), and the ready lag is journalled."""
+        from tools import m036_caller_audit as caller_audit
+        from tools import m036_caller_responsive as caller_mod
+        from tools import m036_caller_rig as caller_rig
+        from tools import m036_caller_validity as caller_validity
+        card = caller_rig.invented_card(scenario)
+        call = caller_rig.rig_call(scenario)
+        limits = {"max_generated": 12, "max_requests": 0, **self.caller_limits}
+        script = caller_mod.ResponsiveCandidateScript(call, card=card, seed=self.caller_seed, limits=limits,
+                                                      table=caller_validity.fixed_copy_table(phone))
+        responsive["script"] = script
+        hearing = responsive["hearing"]
+        index_of = {(line.source_turn or i + 1): i for i, line in enumerate(scenario.lines)}
+        keys = tuple(q["key"] for q in scenario.questions)
+        plan_text = tuple((q["key"], q["text"]) for q in scenario.questions)
+        since = heard_mark = timeline.now()
+        bound = len(scenario.lines) * 2 + len(scenario.questions) * 3 + 8 + int(limits["max_generated"])
+
+        def bot_turn(pace):
+            key = keys[client.cursor] if client.cursor < len(keys) else None
+            playing = None
+            if output_audio.active and output_audio.started is not None:
+                playing = {"start": output_audio.started, "seconds": output_audio.played}
+            view = hearing.heard_since(heard_mark, output_audio.segments, rate=RATE, playing=playing)
+            snap = responsive["snapshot"]
+            return caller_validity.BotTurn(heard=view["heard"], full=view["full"], phase="screening", server_key=key,
+                                           keys=keys, plan_text=plan_text, snapshot_objective=snap.get("objective"),
+                                           snapshot_phase=snap.get("phase"), pace=pace, lost_audio=view["lost"])
+
+        def server():
+            return caller_audit.server_view({"boundaries": [
+                {"question_key": b.get("question_key"), "covered_question_keys": b.get("covered_question_keys"),
+                 "turns": b.get("turns") or [{"speaker": "candidate", "text": b.get("answer_text", "")}]}
+                for b in client.boundaries]})
+
+        async def say_line(line, *, turn, bot_start, pace):
+            decided = timeline.now()
+            ids = [i for i in line.get("source_turn_ids") or [] if i in index_of]
+            source = scenario.lines[index_of[ids[0]]] if ids else None
+            if line.get("line_state") == "recorded" and source is not None:
+                behaviour = source.behaviour
+                if pace != "barge_in" and behaviour.barge_offset is not None:
+                    behaviour = fallback_behaviour(scenario)  # a deferred barge waits for the bot
+                if len(ids) == 1 and not line.get("prefix"):
+                    pcm = prepared[index_of[ids[0]]]
+                else:
+                    pcm = await caller.prepare(line["text"], behaviour)
+                role, control = source.role, False
+            else:
+                behaviour = fallback_behaviour(scenario)
+                pcm = await caller.prepare(line["text"], behaviour)
+                fact = line.get("generated_kind") in {"card_quote", "model", "reuse"} or bool(line.get("card_fact_ids"))
+                role = "answer" if fact and line.get("answer_key") else (
+                    "request" if line.get("decision_reason") == "unheard_question" else "non_answer")
+                control = False if role == "answer" else "generated_template"
+            lag = round(timeline.now() - decided, 3)
+            script.journal[-1]["ready_lag_sec"] = lag
+            current["turn"] = turn
+            await speak(pcm, behaviour, line["text"], turn=turn, key=line.get("answer_key") or (
+                keys[client.cursor] if client.cursor < len(keys) else None), control=control,
+                        source_turn=ids[0] if ids else None, bot_start=bot_start, role=role,
+                        line_state=line.get("line_state"), generated_kind=line.get("generated_kind"),
+                        answer_key=line.get("answer_key"), card_fact_ids=line.get("card_fact_ids") or [],
+                        decision_reason=line.get("decision_reason"))
+            return behaviour
+
+        for turn in range(bound):
+            if finished() or script.hangup:
+                break
+            seen = await wait_until(lambda: finished() or any(t >= since for t in output_audio.starts), reply_wait)
+            if finished():
+                break
+            if not seen:
+                timeline.add("bot_silent", turn=turn)
+                break
+            bot_start = next(t for t in output_audio.starts if t >= since)
+            await asyncio.sleep(0)
+            key = keys[client.cursor] if client.cursor < len(keys) else None
+            head = script.peek()
+            pace = "after_bot_turn"
+            barge = (head is not None and script.barge_ok(key)
+                     and scenario.lines[index_of.get(head.turn_id, 0)].behaviour.barge_offset is not None)
+            if barge:
+                pace = "barge_in"
+            else:
+                if not await bot_quiet():
+                    timeline.add("bot_never_quiet", turn=turn)
+                    break
+                if finished():
+                    break
+            line = await script.respond(bot_turn(pace), server())
+            if line.get("defer"):
+                await bot_quiet()
+                line = await script.respond(bot_turn("deferred_after_bot_turn"), server())
+            if str(line.get("provenance", "")).startswith("hang_up_"):
+                if line.get("text"):
+                    await say_line(line, turn=turn, bot_start=bot_start, pace=pace)
+                timeline.add("caller_hang_up", reason=line["provenance"][len("hang_up_"):])
+                signals["close_event"].set()
+                break
+            if not (line.get("text") or "").strip():
+                since = timeline.now()
+                continue
+            behaviour = await say_line(line, turn=turn, bot_start=bot_start, pace=pace)
+            since = reply_after(timeline.now() + (behaviour.pause if behaviour.barge_offset is None else 0.),
+                                bot_start)
+            heard_mark = timeline.now()
+            # Split finals: the candidate's own next fragment, back to back.
+            while (script.has_pending() or (script.peek() is not None and script.peek().follows_candidate
+                                            and line.get("line_state") == "recorded")) and not finished():
+                line = await script.respond(bot_turn("split_continuation"), server())
+                if not (line.get("text") or "").strip() or line.get("defer"):
+                    break
+                if output_audio.active:
+                    await bot_quiet()
+                behaviour = await say_line(line, turn=turn, bot_start=output_audio.started, pace="split_continuation")
+                since = reply_after(timeline.now(), output_audio.started)
+                heard_mark = timeline.now()
+        if script.hangup:
+            signals["close_event"].set()
 
     async def self_check(self):
         """ONE TTS stream, ONE STT recognition, ONE interviewer LLM request."""

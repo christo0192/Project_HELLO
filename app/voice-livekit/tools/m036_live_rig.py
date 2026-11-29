@@ -190,6 +190,10 @@ def parser():
                         help="re-transcribe played bot audio: all lines, fixed Legal lines only, or none")
     result.add_argument("--cache-dir", help="caller clip cache shared across arms (default <out>/caller-cache)")
     result.add_argument("--profile-env", help="non-secret PHONE_* overrides, e.g. every bundle child=on")
+    result.add_argument("--caller", choices=("scripted", "responsive"), default="scripted",
+                        help="scripted (default, unchanged) or the M036 responsive caller (answers what was heard; "
+                             "generated lines are synthesized with the caller voice on the fly)")
+    result.add_argument("--caller-max-generated", type=int, default=12)
     result.add_argument("--today", help="baseline output directory for compare")
     result.add_argument("--new", help="new output directory for compare")
     return result
@@ -211,6 +215,13 @@ async def execute(args):
     if not args.self_check:
         selected = scenarios.balanced_sample(scenarios.load(args.scenarios), args.sample)
         budget = evidence.estimate(selected, verify=args.verify)
+        if args.caller == "responsive":
+            # Responsive caller only: up to 0.5 caller-TTS minutes per scenario
+            # for generated lines (no cross-arm cache hits assumed).
+            extra = round(0.5 * len(selected), 2)
+            budget = {**budget, "audio_minutes": round(budget["audio_minutes"] + extra, 2),
+                      "responsive_caller": {"caller_tts_minutes_reserved": extra,
+                                            "max_generated": args.caller_max_generated}}
         print(json.dumps({"scenarios": len(selected), **budget}, indent=2))
         evidence.save_json(out / "preflight.json", budget)
         over = (budget["reserved_wall_minutes"] > args.max_minutes
@@ -238,6 +249,8 @@ async def execute(args):
         {k: v for k, v in runtime_profile.items() if v not in secrets}, sort_keys=True).encode()).hexdigest()
     # The EOU bracket changes turn timing, so its results never mix with the default's.
     bound = "" if args.eou_bound == "min" else "eou-bound:" + args.eou_bound
+    if getattr(args, "caller", "scripted") == "responsive":
+        bound += "caller:responsive:" + str(args.caller_max_generated)
     fingerprint = hashlib.sha256((fingerprint + profile_digest + source_fingerprint() + bound).encode()).hexdigest()
     if ignored:
         # Key NAMES only: the deployed profile pins these, the env file cannot move them.
@@ -271,7 +284,8 @@ async def execute(args):
 
             def factory(scenario):
                 provider = RealProviders(values, args.arm, out, environment=runtime_profile,
-                                         verify=args.verify, eou_bound=args.eou_bound, cache_dir=evidence.safe_output(args.cache_dir) if args.cache_dir else None)
+                                         verify=args.verify, eou_bound=args.eou_bound, cache_dir=evidence.safe_output(args.cache_dir) if args.cache_dir else None,
+                                         caller=args.caller, caller_limits={"max_generated": args.caller_max_generated})
                 provider.initialize()
                 return provider
 

@@ -203,6 +203,9 @@ CLOSING = re.compile(r"\b(?:thanks?(?: you)?(?: so much)? for your time|the team
 QUESTION_START = re.compile(r"^(?:and |so |also |now |okay,? |great,? |sure,? |got it,? |thanks,? |alright,? )*"
                             r"(?:what|how|which|where|when|why|who|could|can|would|will|do|did|does|are|is|have|has|"
                             r"tell me|walk me|share|describe|may i|were|was)\b", re.I)
+#: The bot confirming the ROLE or the call ("just to confirm, this is about
+#: the X role") is not a say-back of anything the candidate said.
+ROLE_CONFIRM = re.compile(r"\b(?:this is about|the [\w\s-]{0,40}\brole at|this call is|calling about)\b", re.I)
 UNIT_CUE = re.compile(r"\b(?:days?|weeks?|months?|years?|lakhs?|lacs?|lpa|ctc|notice|salary|package|k)\b", re.I)
 NEGOTIABLE_CUE = re.compile(r"\b(?:negotiab\w*|flexib\w*|open to|discuss\w*|buyout|buy out|earlier|early|"
                             r"sooner|reduce\w*)\b", re.I)
@@ -245,13 +248,17 @@ def sayback_value(sentence: str, delivered: list[str], plan_text: Iterable) -> s
     nums = number_values(sentence)
     plan_words = set().union(*(content_words(q) for _, q in plan_text)) if plan_text else set()
     if nums:
-        # Keep the sentence's own number words: "thirty days", "four lakhs".
         return " ".join(sorted(nums))
+    # A word value only counts when the candidate really said that run in
+    # this call ("you mentioned Koramangala"); otherwise it is not a
+    # say-back of the candidate at all (a role confirmation, a reaction).
     words = [w for w in tokens(sentence) if len(w) > 2 and w not in _STOP and w not in plan_words]
-    run = " ".join(words[-4:])
-    if len(words) >= 2 and any(value_in(d, " ".join(words[-2:])) for d in delivered):
-        return run
-    return run if len(words) >= 2 else None
+    for width in (3, 2):
+        for i in range(len(words) - width + 1):
+            run = " ".join(words[i:i + width])
+            if any(value_in(d, run) for d in delivered):
+                return run
+    return None
 
 
 def classify(turn: BotTurn, table: dict[str, str], *, delivered_by_key: dict[str, list[str]] | None = None,
@@ -309,8 +316,10 @@ def classify(turn: BotTurn, table: dict[str, str], *, delivered_by_key: dict[str
             intents.append(Intent("busy_confirm", signal="text_cue", sentence=sentence))
             continue
         key, score = best_plan_key(sentence, plan_text, prefer=turn.server_key)
-        lead = bool(CONFIRM.search(sentence) or SAYBACK.search(sentence))
-        if lead and (number_values(sentence) or not question or CONFIRM.search(sentence)):
+        about_candidate = bool({"you", "your", "you're", "you've"} & set(tokens(sentence)))
+        lead = bool(SAYBACK.search(sentence) or (CONFIRM.search(sentence) and (
+            number_values(sentence) or about_candidate)))
+        if lead and not ROLE_CONFIRM.search(sentence):
             skey = _delivered_key(sentence, delivered_by_key) or _slot_key_for(sentence, slot_keys) or key \
                 or turn.server_key
             value = sayback_value(sentence, delivered, plan_text)
