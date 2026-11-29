@@ -8,12 +8,13 @@
 //
 //   node scripts/m036-release-profile.mjs table
 //   node scripts/m036-release-profile.mjs check-repo
-//   node scripts/m036-release-profile.mjs generate --app voice|api --target all-on|all-off|surgical-off:<NAME> [--out FILE]
+//   node scripts/m036-release-profile.mjs generate --app voice|api --target all-on|all-off|surgical-off:<NAME>|rollback:<VALUE NAME> [--out FILE]
 //   node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile FILE
 //   node scripts/m036-release-profile.mjs validate --voice FILE --api FILE [--expect all-on|all-off|supported]
 //   node scripts/m036-release-profile.mjs gate --health FILE --phone-machines FILE --voice-machines FILE --assessments-idle yes
 //   node scripts/m036-release-profile.mjs commands --target all-on|all-off|surgical-off:<NAME>
 //   node scripts/m036-release-profile.mjs sim-profiles --out FILE   (S12 simulator --profiles arms)
+//   node scripts/m036-release-profile.mjs sim-rollback-profiles --out FILE   (config-value rollback arms)
 //
 // Exit codes: 0 ok, 1 refused (fail closed), 2 usage.
 
@@ -40,11 +41,15 @@ function appContract(contract, app) {
 class UsageError extends Error {}
 
 /** Strict parse of a KEY=VALUE profile. Unknown names, duplicates, non on/off
- * switches, test-only switches and changed owner-pinned values are errors. */
+ * switches, test-only switches and changed owner-pinned values are errors. A
+ * configuration value may also carry its one tabled rollback value
+ * (`configRollback`, M036 S13); `validatePair` accepts that value only in its
+ * own `rollback:<NAME>` state. */
 export function parseProfile(text, { app, contract }) {
   const config = appContract(contract, app);
   const switches = new Set([contract.master, ...config.children.map((c) => c.name)]);
   const settings = new Map(Object.entries(config.config ?? {}));
+  const rollback = config.configRollback ?? {};
   const values = new Map();
   const errors = [];
   for (const [index, raw] of text.replace(/^﻿/, '').split(/\r?\n/).entries()) {
@@ -63,7 +68,9 @@ export function parseProfile(text, { app, contract }) {
       if (!/^(?:on|off)$/i.test(value)) errors.push(`${name}: must be on or off`);
       values.set(name, value.toLowerCase());
     } else if (settings.has(name)) {
-      if (value !== settings.get(name)) errors.push(`${name}: owner-pinned value changed`);
+      if (value !== settings.get(name) && !(Object.hasOwn(rollback, name) && value === rollback[name])) {
+        errors.push(`${name}: owner-pinned value changed`);
+      }
       values.set(name, value);
     } else {
       errors.push(`${name}: not a ${app} bundle variable`);
@@ -138,7 +145,9 @@ export function surgicalClosure(name, { app, contract }) {
 }
 
 /** Target profiles for BOTH apps. A surgical target names one child of either
- * app; the cross-app pair closes over both apps. */
+ * app; the cross-app pair closes over both apps. A `rollback:<NAME>` target is
+ * the complete bundle (all-on) with one configuration value set to its tabled
+ * rollback value (M036 S13: PHONE_FOLLOWUP_WORDING=fixed). */
 export function targetProfiles(target, contract) {
   const voice = appContract(contract, 'voice').children.map((c) => c.name);
   const api = appContract(contract, 'api').children.map((c) => c.name);
@@ -146,8 +155,16 @@ export function targetProfiles(target, contract) {
     ...names.map((n) => [n, master && !offSet.has(n) ? 'on' : 'off'])]);
   if (target === 'all-on') return { voice: build(voice, new Set(), true), api: build(api, new Set(), true) };
   if (target === 'all-off') return { voice: build(voice, new Set(), false), api: build(api, new Set(), false) };
+  const rollback = /^rollback:([A-Z][A-Z0-9_]*)$/.exec(target ?? '');
+  if (rollback) {
+    const value = appContract(contract, 'voice').configRollback?.[rollback[1]];
+    if (value === undefined) throw new UsageError(`${rollback[1]} has no rollback value`);
+    const profiles = { voice: build(voice, new Set(), true), api: build(api, new Set(), true) };
+    profiles.voice.set(rollback[1], value);
+    return profiles;
+  }
   const match = /^surgical-off:([A-Z][A-Z0-9_]*)$/.exec(target ?? '');
-  if (!match) throw new UsageError('target must be all-on, all-off or surgical-off:<NAME>');
+  if (!match) throw new UsageError('target must be all-on, all-off, surgical-off:<NAME> or rollback:<NAME>');
   const name = match[1];
   const offVoice = new Set(voice.includes(name) ? surgicalClosure(name, { app: 'voice', contract }) : []);
   const offApi = new Set(api.includes(name) ? surgicalClosure(name, { app: 'api', contract }) : []);
@@ -195,15 +212,22 @@ export function validatePair(voiceText, apiText, { contract, expect = 'supported
     // Only the tested states: all-on, all-off, or exactly one tabled
     // surgical-OFF state (both apps). A hand-edited multi-child-off profile
     // breaks no rule but was never tested, so it is refused here.
+    // M036 S13: a configuration value at its rollback value belongs to its
+    // own `rollback:<NAME>` state only (every other state needs the pinned
+    // value or leaves it unset).
+    const rollbackValues = appContract(contract, 'voice').configRollback ?? {};
     const matches = (target) => {
       const profiles = targetProfiles(target, contract);
-      return ['voice', 'api'].every((app) => {
+      const configOk = Object.entries(rollbackValues).every(([name, value]) =>
+        (profiles.voice.get(name) === value) === (voiceParsed.values.get(name) === value));
+      return configOk && ['voice', 'api'].every((app) => {
         const parsed = app === 'voice' ? voiceParsed : apiParsed;
         return [...profiles[app]].every(([name, value]) => parsed.values.get(name) === value);
       });
     };
     const children = [...appContract(contract, 'voice').children, ...appContract(contract, 'api').children];
-    const targets = ['all-on', 'all-off', ...children.map((c) => `surgical-off:${c.name}`)];
+    const targets = ['all-on', 'all-off', ...children.map((c) => `surgical-off:${c.name}`),
+      ...Object.keys(rollbackValues).map((name) => `rollback:${name}`)];
     const supported = targets.find((target) => matches(target));
     if (!supported) errors.push('untested_state: not all-on, all-off or one tabled surgical-OFF state');
   }
@@ -294,6 +318,30 @@ export function simulatorProfiles(contract) {
   return arms;
 }
 
+/** Config-value rollback arms (voice only): the complete bundle with one
+ * configuration value at its rollback value. Kept apart from
+ * `simulatorProfiles`, whose arms are on/off switches only. */
+export function simulatorRollbackProfiles(contract) {
+  const arms = {};
+  for (const name of Object.keys(appContract(contract, 'voice').configRollback ?? {})) {
+    arms[`rollback-${name.toLowerCase().replace(/_/g, '-')}`] =
+      Object.fromEntries(targetProfiles(`rollback:${name}`, contract).voice);
+  }
+  return arms;
+}
+
+/** Every `configRollback` name must be one of the app's configuration values. */
+export function configRollbackErrors(contract) {
+  const errors = [];
+  for (const app of ['voice', 'api']) {
+    const config = appContract(contract, app);
+    for (const name of Object.keys(config.configRollback ?? {})) {
+      if (!Object.hasOwn(config.config ?? {}, name)) errors.push(`${app}: configRollback ${name} is not a config value`);
+    }
+  }
+  return errors;
+}
+
 /** Repository self-check: the contract matches the schema, examples and manifests. */
 export function checkRepo(root = ROOT) {
   const contract = loadContract(root);
@@ -323,6 +371,7 @@ export function checkRepo(root = ROOT) {
   for (const name of [contract.master, ...contract.apps.voice.children.map((c) => c.name)]) {
     if (browser.includes(name)) errors.push(`browser manifest app/voice-livekit/fly.toml names ${name}`);
   }
+  errors.push(...configRollbackErrors(contract));
   const voiceSchema = schema.components['voice-livekit'].variables;
   for (const child of contract.apps.api.children) {
     if (!contract.apps.voice.children.some((c) => c.name === child.name) && voiceSchema[child.name]) {
@@ -409,7 +458,15 @@ export function main(argv, { stdout = process.stdout, root = ROOT } = {}) {
       print({ written: path.resolve(opts.out), arms: Object.keys(arms).length });
       return 0;
     }
-    default: throw new UsageError('command must be table, check-repo, generate, fingerprint, validate, gate, commands or sim-profiles');
+    case 'sim-rollback-profiles': {
+      need('out');
+      const arms = simulatorRollbackProfiles(contract);
+      mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true });
+      writeFileSync(opts.out, `${JSON.stringify(arms, null, 2)}\n`, 'utf8');
+      print({ written: path.resolve(opts.out), arms: Object.keys(arms).length });
+      return 0;
+    }
+    default: throw new UsageError('command must be table, check-repo, generate, fingerprint, validate, gate, commands, sim-profiles or sim-rollback-profiles');
   }
 }
 

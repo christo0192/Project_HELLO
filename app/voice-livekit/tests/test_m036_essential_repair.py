@@ -31,7 +31,10 @@ S06 = "PHONE_REPEAT_PRESENCE_REPAIR"
 #: Bundle review A (minor): every M036 child pinned OFF unless the arm says
 #: otherwise, so an arm never inherits children from the ambient environment
 #: (an all-children-ON run then still compares like with like).
-_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+#: M036 S13: these suites pin the fixed follow-up wording (the rollback value);
+#: model-worded follow-ups are covered by tests.test_m036_followup_wording_flow.
+_M036_BASE = {**{name: "off" for name in phone_m036_bundle.CHILD_NAMES},
+              "PHONE_FOLLOWUP_WORDING": "fixed"}
 ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", S06: "on", FLAG: "on"}
 OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", S06: "off", FLAG: "off"}
 MASTER_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", S06: "on", FLAG: "on"}
@@ -1150,7 +1153,8 @@ class TestSplitFinalCommitLandsFirst(_S07Coordinator):
     NOTICE_ANSWER = "My notice period is thirty days."
     CTC_ANSWER = "My current fixed CTC is ten lakhs per annum."
     S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
-    ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on"}
+    ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
+              "PHONE_FOLLOWUP_WORDING": "fixed"}
     MASTER_OFF_ALL = {**ALL_ON, "PHONE_M036_BUNDLE": "off"}
     #: The coalesced split (lane D's repro): the reply after it re-asks notice.
     SPLIT = ("Sorry, correction:", "five years, not six.")
@@ -1233,7 +1237,8 @@ class TestFixIntegration2SplitAndCredit(_S07Coordinator):
     NOTICE_ANSWER = "My notice period is thirty days."
     CTC_ANSWER = "My current fixed CTC is ten lakhs per annum."
     S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
-    ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on"}
+    ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
+              "PHONE_FOLLOWUP_WORDING": "fixed"}
     MASTER_OFF_ALL = {**ALL_ON, "PHONE_M036_BUNDLE": "off"}
     CORRECTION_LINE = (phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
                        + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)

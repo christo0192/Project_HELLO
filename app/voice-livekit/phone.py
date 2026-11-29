@@ -17740,6 +17740,34 @@ def phone_general_followups_enabled() -> bool:
     return master_on and child_on and prerequisite_on
 
 
+#: M036 S13 child configuration value `PHONE_FOLLOWUP_WORDING` (read only when
+#: S13 is effective). "model" (default): the code tells the model which part
+#: is missing and the model words the follow-up. "fixed": the rollback, the
+#: previous fixed follow-up lines byte for byte.
+PHONE_FOLLOWUP_WORDING_MODEL = "model"
+PHONE_FOLLOWUP_WORDING_FIXED = "fixed"
+
+
+def _phone_followup_wording_raw() -> str | None:
+    raw = os.getenv("PHONE_FOLLOWUP_WORDING")
+    return None if raw is None else raw.strip()
+
+
+def phone_followup_wording() -> str:
+    """Exact match (the bundle fingerprint hashes the stripped value): only
+    ``fixed`` selects the rollback; unset, ``model`` or anything else runs
+    ``model``."""
+    raw = _phone_followup_wording_raw()
+    return PHONE_FOLLOWUP_WORDING_FIXED if raw == PHONE_FOLLOWUP_WORDING_FIXED \
+        else PHONE_FOLLOWUP_WORDING_MODEL
+
+
+def phone_followup_wording_invalid() -> bool:
+    """True when the value is set but is neither ``model`` nor ``fixed``."""
+    raw = _phone_followup_wording_raw()
+    return raw is not None and raw not in (PHONE_FOLLOWUP_WORDING_MODEL, PHONE_FOLLOWUP_WORDING_FIXED)
+
+
 # ── The patience gate (X10, live call 23, 2026-08-29) ─────────────────
 #
 # PHONE_TURN_DETECTION=stt delivers a final transcript on EVERY pause. On call
@@ -18242,6 +18270,24 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
         def set_turn_policy(self, policy: str) -> None:
             self._turn_policy = policy if policy in {"pre_consent", "opening", "substantive", "clarification", "callback", "closing"} else "substantive"
 
+        def _m036_model_followup_ready(self, speech: Any) -> None:
+            """M036 S13 (model wording only): hand a model-worded follow-up
+            that passed its checks to the coordinator, so a later yield, tail
+            or stall recovery replays the model's own question. Never called
+            for any other generation; never breaks the node."""
+            if getattr(self, "_m036_model_followup", False) is not True:
+                return
+            hook = getattr(self, "_on_model_followup_line", None)
+            if not callable(hook):
+                return
+            try:
+                hook(speech)
+            except Exception:  # noqa: BLE001 - reporting never breaks the node
+                _log.warn(
+                    "unknown_event", error_type="phone_general_followup",
+                    error_category="model_followup_hook_failed",
+                )
+
         def _m036_audit_reply_claims(self, speech: Any) -> None:
             """M036 S09: LOG-ONLY unsupported-claim audit of a generated reply.
 
@@ -18300,9 +18346,14 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 ledger["line"] = int(ledger.get("line") or 0) + 1
                 # Final review 2: the identity check, the clarification lines
                 # and every protected phase are never edited.
+                # M036 S13 (model wording): ONE model-worded follow-up
+                # generation gets the name cap and the ack guard although its
+                # policy is a clarification (fixed follow-ups are fixed copy).
+                model_followup = getattr(self, "_m036_model_followup", False) is True
                 name_filter = phone_warm_facts.PhoneWarmNameFilter(
                     names if phone_warm_facts.phone_warm_name_filter_applies(
-                        self._generation_phase, self._turn_policy,
+                        self._generation_phase,
+                        "substantive" if model_followup else self._turn_policy,
                     ) else (),
                     allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
                 )
@@ -18311,10 +18362,15 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # reply (also on the Q&A invite that follows a last-key skip).
                 sayback = getattr(self, "_m036_early_sayback", None)
                 if (
-                    self._turn_policy == "substantive"
-                    and (
-                        self._generation_phase == "screening"
-                        or (sayback is not None and self._generation_phase == "wind_down")
+                    (
+                        (
+                            self._turn_policy == "substantive"
+                            and (
+                                self._generation_phase == "screening"
+                                or (sayback is not None and self._generation_phase == "wind_down")
+                            )
+                        )
+                        or (model_followup and self._generation_phase == "screening")
                     )
                     and not self._generation_allow_closing
                     and phone_warm_facts.phone_warm_ack_guard_applies(
@@ -18333,6 +18389,12 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         ),
                         last_answer=self._generation_candidate_text,
                         asked=last_assistant,
+                        # M036 S13 tune: the follow-up judgement patterns
+                        # read a model follow-up's acknowledgement only; a
+                        # sentence naming the missing part is the question.
+                        followup=model_followup,
+                        followup_part=getattr(self, "_m036_model_followup_part", None)
+                        if model_followup else None,
                         **({"extra_check": _m036_sayback_check(sayback)} if sayback is not None else {}),
                     )
                 elif (
@@ -19137,6 +19199,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             error_category="streamed_reply_advisory",
                         )
                     self._m036_audit_reply_claims(speech)  # M036 S09, log-only
+                    if advisory_reason is None:
+                        self._m036_model_followup_ready(speech)  # M036 S13 (model only)
                     return
 
             async def _collect(stream: Any) -> tuple[list[Any], str]:
@@ -19201,6 +19265,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 enforce_objective=(self._generation_phase == "screening"),
             )
             if rejection_reason is None:
+                self._m036_model_followup_ready(speech)  # M036 S13 (model only), before audio
                 for chunk in held:
                     yield chunk
                 self._m036_audit_reply_claims(speech)  # M036 S09, log-only, after speech

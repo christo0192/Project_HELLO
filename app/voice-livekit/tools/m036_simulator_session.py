@@ -499,6 +499,27 @@ def _persistence_spy(name: str, calls: list[str]):
     return spy
 
 
+def _model_followup_stand_in(agent: Any) -> str | None:
+    """TEST-ONLY STAND-IN (flow only, never evidence of model wording).
+
+    With PHONE_FOLLOWUP_WORDING=model the snapshot of a held S13 follow-up is
+    the ordinary one (the planned question), because the real model words
+    the follow-up. A deterministic fake has no model, so on that one
+    generation it speaks the fixed sentence for the held part, as a model
+    that asked the missing part would. Model wording is measured by
+    tools/m036_followup_wording_eval.py with the real model."""
+    import phone_question_slots  # noqa: PLC0415
+    held = getattr(agent, "_general_followup", None)
+    if not (isinstance(held, dict) and held.get("wording") == "model" and held.get("key")
+            and getattr(agent, "_m036_model_followup", False) is True):
+        return None
+    staged = held.get("staged") if isinstance(held.get("staged"), dict) else {}
+    question = getattr(staged.get("question"), "text", None)
+    resolved = phone_question_slots.resolve_question_spec(question)
+    ask = phone_question_slots.followup_ask(resolved, held.get("slot")) if resolved else None
+    return ask[0] if ask else None
+
+
 # ── the run ──────────────────────────────────────────────────────────────
 async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, journal: Any = None,
                    speed: float = 1.0, candidate_model_factory: Callable | None = None,
@@ -593,6 +614,9 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
         text = snapshot.get("fallback_without_prefix") or snapshot.get("fallback")
         if not text:
             text = getattr(agent, "_generation_objective", None) or "Thank you."
+        stand_in = _model_followup_stand_in(agent)
+        if stand_in:
+            text = stand_in
         if failure == "empty_generation" and api.started and not captured.get("empty_done"):
             captured["empty_done"] = True
             return ""

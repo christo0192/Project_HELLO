@@ -35,7 +35,10 @@ _VL = Path(__file__).resolve().parents[1]
 _REPO = _VL.parents[1]
 FLAG = "PHONE_SUSTAINED_SPEECH_YIELD"
 
-_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+#: M036 S13: these suites pin the fixed follow-up wording (the rollback value);
+#: model-worded follow-ups are covered by tests.test_m036_followup_wording_flow.
+_BASE = {**{name: "off" for name in phone_m036_bundle.CHILD_NAMES},
+         "PHONE_FOLLOWUP_WORDING": "fixed"}
 
 
 def _profile(master, s01, s02, s18):

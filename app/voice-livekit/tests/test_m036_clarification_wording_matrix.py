@@ -66,6 +66,7 @@ STAGE3 = (S06, S07, S13, S09_WARM, S09_DATED)
 
 def profile(master="on", *, on=(), off=()):
     values = dict(OTHERS_OFF)
+    values["PHONE_FOLLOWUP_WORDING"] = "fixed"  # M036 S13: the fixed (rollback) wording
     values[MASTER] = master
     for name in TURN_TAKING + STAGE3:
         values[name] = "off"

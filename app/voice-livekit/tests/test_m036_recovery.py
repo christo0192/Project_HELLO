@@ -31,7 +31,10 @@ import phone_recovery
 #: Bundle review A (minor): every M036 child pinned OFF unless the arm says
 #: otherwise, so an arm never inherits children from the ambient environment
 #: (an all-children-ON run then still compares like with like).
-_M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
+#: M036 S13: these suites pin the fixed follow-up wording (the rollback value);
+#: model-worded follow-ups are covered by tests.test_m036_followup_wording_flow.
+_M036_BASE = {**{name: "off" for name in phone_m036_bundle.CHILD_NAMES},
+              "PHONE_FOLLOWUP_WORDING": "fixed"}
 _OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_WATCHDOG_SPEECH_PAUSE": "off"}
 _MASTER_OFF_CHILD_ON = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", "PHONE_WATCHDOG_SPEECH_PAUSE": "on"}
 _CHILD_OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "on", "PHONE_WATCHDOG_SPEECH_PAUSE": "off"}

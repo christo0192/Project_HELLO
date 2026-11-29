@@ -3322,6 +3322,86 @@ PHONE_GENERAL_FOLLOWUP_CONTROL = (
     "Say the short line, ask only this one missing part once, and wait. Do "
     "not advance, do not close, and do not repeat a part already answered."
 )
+#: M036 S13 (PHONE_FOLLOWUP_WORDING=model, the default): FACTS for the model,
+#: never a sentence to say. `{missing}` / `{covered}` are the neutral
+#: descriptions of `phone_question_slots.PART_LABEL` (no candidate words, no
+#: numbers). The model words the one follow-up; code never authors,
+#: substitutes or appends question text. The descriptions stay OUT of the
+#: control text (its 6-word instruction-echo veto would reject natural asks).
+PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
+    "The candidate has answered part of the current question. "
+    "They have already covered {covered}. "
+    "They have not yet said {missing}. "
+    "Continue the conversation naturally, in your own words: start with a short, "
+    "plain acknowledgement that names what they talked about, then ask ONE short "
+    "follow-up question about only that missing part, and wait for their answer. "
+    "The acknowledgement never repeats their number, date or amount, never comments "
+    "on how much or how many it was, and gives no opinion of it (nothing like a lot, "
+    "busy, solid, fair, good, great, big, impressive, high or low). Never say any "
+    "number, figure, amount or date, in digits or in words. Do not ask again about what they already covered, do not ask a second "
+    "question, and do not move on to another topic."
+)
+#: The per-turn style rider's opening rule pulls toward restating the
+#: candidate's figure ("the exact thing they said"); on a model follow-up it
+#: is swapped for a plain acknowledgement (base and S09 forms).
+_PHONE_FOLLOWUP_RIDER_SWAPS = (
+    ("Open by reacting to the exact thing they said, never a verdict or Noted, then",
+     "Open with a short, plain acknowledgement of what they talked about, never its number "
+     "and never a verdict, then"),
+    ("Open by reacting to the exact thing the candidate just said, then",
+     "Open with a short, plain acknowledgement of what they talked about, never its number "
+     "and never a verdict, then"),
+)
+
+
+def _phone_followup_instruction(missing: str, covered: Any, slot_key: Any) -> str:
+    """The model follow-up instruction for one held slot (S13 model only)."""
+    text = PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(
+        missing=missing, covered=_phone_followup_join(covered),
+    )
+    note = phone_question_slots.PART_ACK_NOTE.get(slot_key) if isinstance(slot_key, str) else None
+    return text + " " + note if note else text
+
+
+def _phone_followup_rider(rider: str) -> str:
+    """The style rider for a model-worded follow-up (S13 model only)."""
+    for old, new in _PHONE_FOLLOWUP_RIDER_SWAPS:
+        if rider.count(old) == 1:
+            return rider.replace(old, new, 1)
+    return rider
+PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL = (
+    "Acknowledge briefly, ask one short question about only the missing part, "
+    "and wait. Do not advance, do not close, and do not repeat a part already answered."
+)
+#: The one inherited interrupted re-ask of a cut model-worded follow-up.
+PHONE_GENERAL_FOLLOWUP_MODEL_REASK_INSTRUCTION = (
+    "The candidate spoke over your last line, so they did not hear all of it. "
+    "They have already covered {covered}; they have not yet said {missing}. "
+    "In your own words, with at most a very short, easy lead-in, ask ONE short, direct "
+    "question about only that missing part, ending with a question mark, and wait. "
+    "They have not answered it yet, so do not thank them or react as if they had. "
+    "Do not apologise, do not say you were cut off, interrupted or unclear, do not "
+    "refer to the line, the call or the audio, and do not ask about anything else."
+)
+#: A candidate-requested repeat when the bot's own follow-up question is not
+#: available to replay (S06 otherwise replays the model's own words).
+PHONE_GENERAL_FOLLOWUP_MODEL_REPEAT_INSTRUCTION = (
+    "The candidate asked you to repeat your question or checked that you are there; "
+    "they have not answered it yet. They have already covered {covered}; they have "
+    "not yet said {missing}. Say a very short lead, then ask ONE short question about "
+    "only that missing part, in your own words, and wait. Do not thank them, do not "
+    "react as if they answered, and do not ask about anything else."
+)
+
+
+def _phone_followup_join(labels: Any) -> str:
+    """"A" / "A and B" / "A, B and C" (descriptions of the covered parts)."""
+    items = [str(label) for label in (labels or ()) if label]
+    if not items:
+        return "the rest of the question"
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
 
 _CUT_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 
@@ -8098,6 +8178,22 @@ async def _run_native_phone_screening(
         "staged": None, "accepted": None,
     }
     general_followup_restored = bool(cursor or completed)
+    # M036 S13 PHONE_FOLLOWUP_WORDING, read once per call and only when S13 is
+    # effective: "model" (default) or "fixed" (the rollback; it logs nothing).
+    followup_model = bool(general_followups) and (
+        phone.phone_followup_wording() == phone.PHONE_FOLLOWUP_WORDING_MODEL
+    )
+    if followup_model:
+        _log.info(
+            "unknown_event", error_type="phone_general_followup",
+            error_category=(
+                "followup_wording_invalid" if phone.phone_followup_wording_invalid()
+                else "followup_wording_model"
+            ),
+        )
+    #: True while the S09 stream guards are armed for ONE model-worded
+    #: follow-up generation (cleared by the next authorization).
+    model_followup_armed = [False]
 
     def _answer_reask_cap() -> int:
         cap = phone.phone_answer_gate_max_reasks()
@@ -8199,6 +8295,10 @@ async def _run_native_phone_screening(
         objective: str | None, *, allow_closing: bool = False,
         control_text: str | None = None, phase: str | None = None,
     ) -> None:
+        if model_followup_armed[0]:  # M036 S13: one model follow-up generation only
+            model_followup_armed[0] = False
+            setattr(agent, "_m036_model_followup", False)
+            setattr(agent, "_m036_model_followup_part", None)
         authorize = getattr(agent, "authorize_generation", None)
         if callable(authorize):
             # FIX B (2026-09-06): pass the phase so the objective guard can widen
@@ -10318,6 +10418,16 @@ async def _run_native_phone_screening(
         )
         if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
             reply_snapshot["fallback_without_prefix"] = general_followup_snapshot[question.key][1]
+        if _model_followup_held(question):  # M036 S13 (model): the model's own question
+            clause = _model_followup_clause()
+            if clause is None:
+                _author_model_followup(
+                    turn_ctx, question, template=PHONE_GENERAL_FOLLOWUP_MODEL_REPEAT_INSTRUCTION,
+                    rider=False,
+                )
+                _general_followup_log("general_followup_repeat_reworded")
+                return
+            reply_snapshot["fallback_without_prefix"] = clause
         authorize_generated_reply(
             question.spoken_text, control_text=PHONE_REPEAT_PRESENCE_CONTROL,
         )
@@ -11122,10 +11232,155 @@ async def _run_native_phone_screening(
             key=None, exchange_id=None, fragments=[], slot=None, line=None, ask=None,
             response=None, prompt=None, staged=None,
         )
+        for name in ("wording", "facts", "fallbacks_at_hold", "model_line"):
+            general_followup.pop(name, None)  # M036 S13 model-only fields
         general_followup_snapshot.clear()
 
-    def _author_general_followup(turn_ctx: Any, question: Any) -> None:
+    def _model_followup_held(question: Any) -> bool:
+        """M036 S13: a model-worded follow-up is held for ``question``."""
+        return bool(
+            followup_model and general_followup.get("wording") == "model"
+            and general_followup["key"] is not None
+            and general_followup["key"] == getattr(question, "key", None)
+        )
+
+    def _model_followup_text(template: str) -> str:
+        facts = general_followup.get("facts")
+        missing, covered = facts if isinstance(facts, tuple) else ("", ())
+        if template is PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION:
+            return _phone_followup_instruction(missing, covered, general_followup.get("slot"))
+        return template.format(missing=missing, covered=_phone_followup_join(covered))
+
+    def _author_model_followup(
+        turn_ctx: Any, question: Any, *, policy: str = "clarification",
+        template: str = PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION, rider: bool = True,
+        keep_line: bool = False,
+    ) -> None:
+        """M036 S13 (model): facts for the model, never a sentence to say.
+
+        The snapshot is the ordinary one (opener + the planned question), so
+        a rejected or stalled generation recovers as every model-worded turn
+        does (never with a fixed follow-up line); once the model's line passes
+        its checks `_model_followup_line_ready` replays its own question
+        instead. The S09 stream guards run on this one generation.
+
+        ``keep_line`` (the split-final re-arm of the SAME held line): a line
+        that already passed keeps its own question in the recovery snapshot
+        and its generation is not armed again (it is over)."""
+        kept = general_followup.get("model_line") if keep_line else None
+        setattr(agent, "_turn_policy", policy)
+        held = " ".join(
+            f.strip() for f in (general_followup.get("fragments") or []) if f and f.strip()
+        )[:8000]
+        set_question_reply_snapshot(question, held or None)
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL,
+        )
+        if isinstance(kept, str) and kept.strip():
+            _model_followup_line_ready(kept)
+        else:
+            model_followup_armed[0] = True
+            setattr(agent, "_m036_model_followup", True)
+            # The S09 ack guard keeps a sentence naming this missing part.
+            setattr(agent, "_m036_model_followup_part", phone_question_slots.followup_part_pattern(
+                general_followup.get("slot"),
+            ))
+            general_followup["model_line"] = None
+        if turn_ctx is not None:
+            text = _model_followup_text(template)
+            if rider:
+                text += _phone_followup_rider(
+                    phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER),
+                )
+            add_turn_instruction(turn_ctx, text)
+
+    def _model_followup_line_ready(speech: Any) -> None:
+        """M036 S13 (model), M2: the model's follow-up passed its checks. A
+        later yield / tail / stall recovery replays the model's OWN question
+        (never the planned question, never fixed text)."""
+        if general_followup.get("wording") != "model" or general_followup["key"] is None:
+            return
+        clause = phone_question_slots.followup_question_text(speech)
+        if not clause:
+            return
+        general_followup["model_line"] = speech
+        if reply_snapshot.get("phase") != "screening":
+            return
+        reply_snapshot["fallback_without_prefix"] = clause
+        reply_snapshot["fallback"] = phone.phone_expressive_fallback(
+            "", clause, cursor_index=cursor, sensitive=phone.phone_fallback_is_sensitive(clause),
+        )
+
+    def _model_followup_clause() -> str | None:
+        """The question sentence(s) of the model's own follow-up, or None."""
+        line = general_followup.get("model_line")
+        if not isinstance(line, str) or not line.strip():
+            current = latest_assistant[0]
+            line = current if (
+                isinstance(current, str) and current.strip()
+                and current != general_followup.get("prompt")
+                and _played_text_of_cut_line(current) is None
+            ) else None
+        return phone_question_slots.followup_question_text(line) if line else None
+
+    def _model_followup_next_anchors() -> tuple[str, ...]:
+        upcoming = state.question_at(cursor + 1)
+        resolved = phone_question_slots.resolve_question_spec(getattr(upcoming, "text", None))
+        return tuple(resolved[0].delivery_anchors) if resolved is not None else ()
+
+    def _model_followup_read_reply(question: Any, prompt: Any) -> None:
+        """M036 S13 (model): decide from the bot's ACTUAL line whether it
+        asked the missing part. Only a delivered ask reads the reply against
+        that part; any drift is spent and logged (content-free)."""
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        line = prompt if isinstance(prompt, str) else ""
+        if int(call_metrics.get("deterministic_fallback_count") or 0) > int(
+            general_followup.get("fallbacks_at_hold") or 0
+        ):
+            _general_followup_log("general_followup_recovered")
+            if not general_followup.get("model_line"):
+                # The recovery spoke the planned question (no model line had
+                # passed): not a model follow-up to judge; the part stays unread.
+                _general_followup_log("general_slot_unread")
+                return
+        played = _played_text_of_cut_line(line)
+        if played is not None:
+            _general_followup_log("general_followup_cut")
+            line = played
+        fragments = list(general_followup["fragments"] or [])
+        verdict = phone_question_slots.followup_delivery(
+            resolved, general_followup["slot"], line,
+            question_acts=phone.phone_generated_question_act_count(line),
+            candidate_fragments=fragments, next_anchors=_model_followup_next_anchors(),
+        )
+        if verdict != phone_question_slots.DELIVERED:
+            if verdict == phone_question_slots.UNCONFIRMED:
+                _general_followup_log("general_followup_unconfirmed")
+            else:
+                _general_followup_log("general_followup_drift", rejection_reason=verdict)
+            _general_followup_log("general_slot_unread")
+            return
+        _general_followup_log("general_followup_delivered")
+        if phone_question_slots.followup_restates_figure(line, fragments):
+            _general_followup_log("general_followup_soft_figure")
+        supplied = phone_question_slots.response_answers_slot(
+            resolved, general_followup["slot"], fragments, general_followup["response"],
+        )
+        _general_followup_log(
+            "general_response_accepted" if supplied else "general_slot_unresolved",
+        )
+
+    def _log_general_followup_valve() -> bool:
+        _general_followup_log("general_followup_delivery_valve")
+        return True
+
+    def _author_general_followup(
+        turn_ctx: Any, question: Any, *, keep_line: bool = False,
+    ) -> None:
         """M036 S13: the short thanks plus ONLY the one missing part."""
+        if general_followup.get("wording") == "model":
+            _author_model_followup(turn_ctx, question, keep_line=keep_line)
+            return
         line = general_followup["line"]
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(
@@ -11143,6 +11398,9 @@ async def _run_native_phone_screening(
         that one missing-part ask, never the whole (partly answered) question."""
         if not general_followups or general_followup["key"] != getattr(question, "key", None):
             return None
+        if general_followup.get("wording") == "model":
+            clause = _model_followup_clause()
+            return phone.phone_repeat_presence_reply(kind, clause) if clause else None
         ask = general_followup["ask"]
         if not isinstance(ask, str) or not ask:
             return None
@@ -11196,7 +11454,7 @@ async def _run_native_phone_screening(
             general_followup["fragments"] = fragments
             general_followup["response"] = None
             _uncount_continuation_fragment()
-            _author_general_followup(None, question)
+            _author_general_followup(None, question, keep_line=True)
             _general_followup_log("general_fragment_kept")
             try:
                 await on_reply_expected(rearm_only=True)
@@ -11342,6 +11600,11 @@ async def _run_native_phone_screening(
             return
         if isinstance(accepted[2], str) and accepted[2].strip():
             boundary["prompt"] = accepted[2]
+            if accepted[3:] == ("model",):
+                # M036 S13 (model): the hint reads the line the boundary keeps.
+                boundary["coverage_hint"] = phone.phone_coverage_precheck(
+                    question.objective_text, accepted[2],
+                )
         boundary["ask_delivered"] = True
         decision = boundary.get("clarification_decision")
         if (
@@ -11585,17 +11848,21 @@ async def _run_native_phone_screening(
             # `text` already carries the held words (joined in front); the
             # reply is accepted either way. Only the log says whether the one
             # asked part arrived (no candidate words or slot values logged).
-            supplied = phone_question_slots.response_answers_slot(
-                phone_question_slots.resolve_question_spec(question.text),
-                general_followup["slot"], general_followup["fragments"],
-                general_followup["response"],
-            )
-            _general_followup_log(
-                "general_response_accepted" if supplied else "general_slot_unresolved",
-            )
+            model = general_followup.get("wording") == "model"
+            if model:
+                _model_followup_read_reply(question, prompt)
+            else:
+                supplied = phone_question_slots.response_answers_slot(
+                    phone_question_slots.resolve_question_spec(question.text),
+                    general_followup["slot"], general_followup["fragments"],
+                    general_followup["response"],
+                )
+                _general_followup_log(
+                    "general_response_accepted" if supplied else "general_slot_unresolved",
+                )
             general_followup["accepted"] = (
                 exchange_state["id"], question.key, general_followup["prompt"],
-            )
+            ) + (("model",) if model else ())
             _general_followup_reset()
             return False
         if not eligible:
@@ -11629,9 +11896,13 @@ async def _run_native_phone_screening(
             time_gate = _probe_time_gate(question.key)
             if time_gate != "admissible":
                 reason = "general_" + time_gate
-        ask = phone_question_slots.followup_ask(resolved, slot)
+        ask = None if followup_model else phone_question_slots.followup_ask(resolved, slot)
+        facts = phone_question_slots.followup_facts(resolved, slot, [text]) if followup_model else None
         if reason is None and (
-            ask is None or not phone.phone_generated_objective_covered(ask[0], question.spoken_text)
+            facts is None if followup_model else (
+                ask is None
+                or not phone.phone_generated_objective_covered(ask[0], question.spoken_text)
+            )
         ):
             reason = "general_objective_guard"
         if reason is not None:
@@ -11671,10 +11942,17 @@ async def _run_native_phone_screening(
             answer_reask_counts[question.key] = seen + 1
         general_followup.update(
             key=question.key, exchange_id=exchange_id, fragments=[text], slot=slot,
-            line=ask[0], ask=ask[1], prompt=prompt if isinstance(prompt, str) else "",
+            line=None if followup_model else ask[0], ask=None if followup_model else ask[1],
+            prompt=prompt if isinstance(prompt, str) else "",
             staged=_general_followup_staged(text, question, prompt, message, dims or {}),
         )
-        general_followup_snapshot[question.key] = (ask[0], ask[1])
+        if followup_model:
+            general_followup.update(
+                wording="model", facts=facts, model_line=None,
+                fallbacks_at_hold=int(call_metrics.get("deterministic_fallback_count") or 0),
+            )
+        else:
+            general_followup_snapshot[question.key] = (ask[0], ask[1])
         _author_general_followup(turn_ctx, question)
         _general_followup_log("general_hold", turn_index=decision.reask_index)
         return True
@@ -11687,7 +11965,8 @@ async def _run_native_phone_screening(
         ONLY that missing part again, never the partly answered question. The
         candidate's words (unless a repeat / presence control) stay held for
         the key's single boundary. False: not this slice's key (baseline)."""
-        if general_followup["key"] != question.key or not general_followup["ask"]:
+        model = general_followup.get("wording") == "model"
+        if general_followup["key"] != question.key or not (general_followup["ask"] or model):
             return False
         if repair_ledger is not None:
             # Entered only under the interrupted cap (the caller checked).
@@ -11697,17 +11976,23 @@ async def _run_native_phone_screening(
         prior_turn_interrupted["value"] = False
         if not control and isinstance(text, str) and text.strip():
             general_followup["fragments"] = list(general_followup["fragments"]) + [text]
-        ask = general_followup["ask"]
-        setattr(agent, "_turn_policy", "interrupted_reask")
-        set_reply_snapshot(ask, objective=question.spoken_text, fallback_without_prefix=ask)
-        authorize_generated_reply(
-            question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
-        )
-        add_turn_instruction(
-            turn_ctx,
-            "The previous line was cut off. Ask only this one missing part again, "
-            "in these words, and wait; do not repeat a part already answered:\n" + ask,
-        )
+        if model:  # M036 S13 (model): the same facts, re-asked in the model's words
+            _author_model_followup(
+                turn_ctx, question, policy="interrupted_reask",
+                template=PHONE_GENERAL_FOLLOWUP_MODEL_REASK_INSTRUCTION, rider=False,
+            )
+        else:
+            ask = general_followup["ask"]
+            setattr(agent, "_turn_policy", "interrupted_reask")
+            set_reply_snapshot(ask, objective=question.spoken_text, fallback_without_prefix=ask)
+            authorize_generated_reply(
+                question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
+            )
+            add_turn_instruction(
+                turn_ctx,
+                "The previous line was cut off. Ask only this one missing part again, "
+                "in these words, and wait; do not repeat a part already answered:\n" + ask,
+            )
         _general_followup_log(
             "general_interrupted_reask", turn_index=interrupted_reask_counts[question.key],
         )
@@ -14579,6 +14864,13 @@ async def _run_native_phone_screening(
                 # loop is broken by Fix 3b (crediting the substantive intro answer
                 # that `phone_answer_covers_objective` structurally cannot match).
                 and not interrupted_cap_forced_advance
+                # M036 S13 (model wording only): the reply to a held
+                # model-worded follow-up. The planned question was proven
+                # delivered when the follow-up was held (delivery contract);
+                # the short follow-up line never "covers" the whole objective.
+                and not (
+                    _model_followup_held(question) and _log_general_followup_valve()
+                )
             ):
                 drift_seen = ask_drift_reask_counts.get(question.key, 0)
                 # Baseline-fix 2b (session 4355b045): fold the interrupted-recovery
@@ -17412,6 +17704,8 @@ async def _run_native_phone_screening(
     setattr(agent, "_m036_repair_ledger", repair_ledger)  # M036 S20 (None = OFF)
     setattr(agent, "_m036_speech_admission", m036_admission)  # M036 S21 (None = OFF)
     setattr(agent, "_general_followup", general_followup)
+    if followup_model:  # M036 S13 (model): a passed follow-up line, before playout
+        setattr(agent, "_on_model_followup_line", _model_followup_line_ready)
     setattr(agent, "_probe_clock", probe_clock)
     setattr(agent, "_commit_tasks", commit_tasks)
     setattr(agent, "_m036_answer_seals", m036_assembly)  # M036 S22 (None when off)
