@@ -852,10 +852,16 @@ PART_ACK_NOTE: dict[str, str] = {
         "high volume, through the day, a big part of the day or a good number)."
     ),
     "q5.durations": (
-        "Do not name, describe or react to their reason for moving this time: instead of "
+        "Do not name, describe or rate their reason for moving this time: instead of "
         "naming what they talked about, open with only a very short, warm lead-in of two "
         "to four plain words, picked fresh each time (such as okay, right, sure, "
-        "alright, got it, or a thank-you), then ask your question. Never "
+        "alright, got it, or a thank-you), then ask your question. One exception: if the "
+        "reason was a real hardship for them (a serious illness or a death in the family, "
+        "losing the job in a layoff or a shutdown, or harassment or mistreatment at work), "
+        "open instead with one brief, kind word of sympathy in your own words, without "
+        "explaining, judging or repeating the reason, then ask your question. An ordinary "
+        "change, such as a transfer, a relocation, a better offer, growth, pay, the commute "
+        "or the shift timing, is not a hardship. Never "
         "say the reason makes sense, is clear, common, usual, fair, valid, understandable "
         "or a good reason."
     ),

@@ -238,6 +238,21 @@ class TestPartLabels(unittest.TestCase):
                 self.assertNotRegex(note.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
                 self.assertNotIn(slots.FOLLOWUP_WORDING[key], note)
 
+    def test_q5_durations_note_allows_sympathy_after_a_hardship_only(self):
+        """Final review M2: a brief kind word in the model's own words after a
+        real hardship (no quoted phrase to repeat), never after an ordinary
+        change; the reason is still never rated."""
+        note = slots.PART_ACK_NOTE["q5.durations"]
+        self.assertIn("sympathy", note)
+        self.assertIn("in your own words", note)
+        for hardship in ("illness", "death", "layoff", "harassment"):
+            self.assertIn(hardship, note)
+        for ordinary in ("transfer", "relocation", "better offer"):
+            self.assertIn(ordinary, note)
+        self.assertNotRegex(note, "[\"“”]")
+        self.assertNotIn("sorry", note.lower())
+        self.assertIn("Never say the reason makes sense", note)
+
     def test_shared_rows_equal_the_s23_design_strings(self):
         self.assertEqual(slots.PART_LABEL["q7.stance"], "how open they are to negotiating that expected CTC")
         self.assertEqual(slots.PART_LABEL["q9.area"], "which part of {city} they live in")
