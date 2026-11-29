@@ -797,7 +797,15 @@ def response_declines(response: Any) -> bool:
 PLAIN_FULL = "full"
 PLAIN_PARTIAL = "partial"
 #: Shapes whose evaluator credits almost any words: never a plain answer.
-_PLAIN_EXCLUDED = frozenset({"q1.intro", "q6.current_ctc", "q2.results"})
+_PLAIN_EXCLUDED = frozenset({"q1.intro", "q2.results"})
+#: q6 (current CTC) has a single-part evaluator that reads anything as
+#: answered, so its plain answer is narrower: a figure that is not a duration,
+#: a clock time, a count of calls / hours, or an expectation or hike.
+_Q6_NOT_CURRENT_RE = re.compile(
+    r"\b(?:expect\w*|looking\s+for|hike|increment|raise|percent|asking|target\w*|calls?|hours?|"
+    r"minutes?|o'?clock)\b|%|\d\s*(?:a\.?m|p\.?m)\b",
+    re.I,
+)
 #: q9 evidence strong enough on its own: a known area or a place suffix of
 #: the area list above, or "near <place>" (the generic "in <word>" is not).
 _Q9_STRONG_AREA_RE = re.compile(
@@ -845,6 +853,11 @@ def plain_answer(question_text: Any, fragments: Any, *, question_tail: bool = Fa
     text = " ".join(parts)
     if not text or "?" in text or _DECLINE_RE.search(text) or _BARE_BINARY_RE.match(text):
         return None
+    if spec.spec_id == "q6.current_ctc":
+        figure = _NUM_TOKEN_RE.search(text)
+        if figure is None or _search(_Q5_DURATION_RE, text) or _search(_Q6_NOT_CURRENT_RE, text):
+            return None
+        return PLAIN_FULL
     if spec.spec_id == "q9.location" and not _q9_strong_evidence(text):
         return None
     results = evaluate_slots(resolved, parts)

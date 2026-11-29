@@ -101,6 +101,17 @@ class TestPlainAnswerPredicate(unittest.TestCase):
             (h.Q3, "I stay in Koramangala.", None),
             (h.Q4, PLAIN[h.Q4], slots.PLAIN_FULL),
             (h.Q4, "Yeah, I will.", None),
+            # q6: a figure that is not a duration, a time, a count or a hike.
+            (h.Q6, PLAIN[h.Q6], slots.PLAIN_FULL),
+            (h.Q6, "So now I'm planning to Yes It's 4 LPA", slots.PLAIN_FULL),
+            (h.Q6, "It's all fixed 9.07", slots.PLAIN_FULL),
+            (h.Q6, "6,75,000", slots.PLAIN_FULL),
+            (h.Q6, "I have given 7 years to Vedantu.", None),
+            (h.Q6, "8:00 AM I can talk", None),
+            (h.Q6, "I am expecting a 30% hike.", None),
+            (h.Q6, "I'd rather not say.", None),
+            (h.Q6, "It is fixed", None),
+            (h.Q6, "Around 120 calls a day", None),
         ]
         for question, text, expected in cases:
             with self.subTest(question=question[:30], text=text):
@@ -109,7 +120,7 @@ class TestPlainAnswerPredicate(unittest.TestCase):
     def test_shapes_whose_evaluator_cannot_tell_abstain(self):
         # Single-part asks read anything as answered; q2's result words are
         # broad: never a plain-answer credit (the inherited gates own them).
-        for question, text in ((h.Q1, PLAIN[h.Q1]), (h.Q6, PLAIN[h.Q6]), (h.Q2, PLAIN[h.Q2])):
+        for question, text in ((h.Q1, PLAIN[h.Q1]), (h.Q2, PLAIN[h.Q2])):
             with self.subTest(question=question[:30]):
                 self.assertIsNone(slots.plain_answer(question, text))
         self.assertIsNone(slots.plain_answer("Tell me about a deal you closed?", "I closed a big one."))
@@ -219,19 +230,24 @@ class TestAnswerOverACutLine(_Flow):
     answer that question fully. Today they are carried to the previous answer
     and the question is asked again."""
 
-    def cut_call(self, profile, answer):
+    def cut_call(self, profile, answer, cut_after=8):
+        """``cut_after``: the candidate turn whose reply line is cut; the
+        next turn is ``answer``, then the plain answers continue."""
+        lines = [PLAIN[q] for q in h.PLAN[:cut_after + 1]] + [answer] + [
+            PLAIN[q] for q in h.PLAN[cut_after + 2:]]
+
         async def scenario(clock):
             agent, session, state, client, hooks = await self.coordinator()
             try:
                 hooks["assistant_delivery_complete"].set()
                 trace = []
-                for index, text in enumerate([PLAIN[q] for q in h.PLAN[:9]] + [answer]):
+                for index, text in enumerate(lines):
                     await self.turn(hooks, text)
                     await asyncio.sleep(.05)
                     snapshot = agent._endpointing_reply_snapshot
                     asked = snapshot.get("fallback") or ""
                     trace.append({"candidate": text, "delivered": asked})
-                    if index == 8:
+                    if index == cut_after:
                         # The q10 line is cut after its bridge: the question
                         # itself never played.
                         hooks["speech_sequence"][0] = agent._advance_reply["seq"]
@@ -268,6 +284,15 @@ class TestAnswerOverACutLine(_Flow):
         self.assertEqual(q10[0]["words"], [PLAIN[h.Q10]])
         q9 = [c for c in on["commits"] if c["key"] == "q9"]
         self.assertNotIn(PLAIN[h.Q10], " ".join(q9[0]["words"]))
+
+    def test_a_current_ctc_figure_over_a_cut_line_is_credited(self):
+        on = self.cut_call(h.ON, "So now I'm planning to Yes It's 4 LPA", cut_after=4)
+        self.assertNotIn(h.Q6, on["trace"][5]["delivered"], "the pay question is not asked again")
+        self.assertIn(h.Q7, on["trace"][5]["delivered"])
+        q6 = [c for c in on["commits"] if c["key"] == "q6"]
+        self.assertEqual([c["disposition"] for c in q6], ["volunteered_with_evidence"])
+        child_off = self.cut_call(S23_OFF, "So now I'm planning to Yes It's 4 LPA", cut_after=4)
+        self.assertIn(h.Q6, child_off["trace"][5]["delivered"], "the inherited re-ask, kept OFF")
 
     def test_a_non_answer_over_a_cut_line_is_still_asked(self):
         on = self.cut_call(h.ON, "Yes Yeah yeah")
