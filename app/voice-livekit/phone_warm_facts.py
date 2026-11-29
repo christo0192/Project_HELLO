@@ -1389,6 +1389,7 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # Grading their record or character: "you clearly kept a steady rhythm",
     # "the move stands out", "you weren't hopping around", "honest of you".
     r"|\byou\s+(?:clearly|obviously|definitely)\s+(?:know|knew|kept|have|had|handled|managed|stuck|did|are|were|can)\b"
+    r"|\byou(?:'re|'ve|\s+are|\s+have|\s+were)\s+(?:clearly|obviously)\b"
     r"|\bstands?\s+out\b|\b(?:job[\s-]?)?hopp(?:ing|er|ed)\b"
     r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b"
     # Praise of their background: "a good grounding", "a solid background".

@@ -549,6 +549,13 @@ HARD = [
      "That's good to hear, edtech counselling is right in the space we work in. "
      "Which courses or products were you actually selling there?",
      "That's good to hear, got it. Which courses or products were you actually selling there?"),
+    # Final round 1: grading in the "you're clearly" form.
+    (Q3, "My daily talk time was about two and a half hours.",
+     "That's a decent chunk of the day on the phone, so you're clearly used to back-to-back calls. "
+     "Roughly how many calls did you handle in a day?",
+     # "... on the phone," ends "<determiner> <word>," and is held with the
+     # next clause (pre-existing), so the whole sentence is replaced.
+     NEUTRAL + " Roughly how many calls did you handle in a day?"),
     # Final round 1: praise of their background (an earlier answer).
     (Q8, "Yes, I'm sure I can start by then.",
      "Nice, Meera, inside sales with students sounds like a good grounding. "
