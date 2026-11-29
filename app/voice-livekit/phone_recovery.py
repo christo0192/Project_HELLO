@@ -883,6 +883,67 @@ EXITS = EXITS | frozenset({"yield_superseded", "yield_already_recovered", "yield
                            "yield_speech_held"})
 
 
+def _words_since(speech_state: dict, since: float) -> bool:
+    """True when any transcript (no text kept) arrived after ``since``."""
+    stamp = speech_state.get("transcript_mono")
+    return isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > since
+
+
+async def _await_wordless_end(
+    controller: RecoveryController, episode: Episode, *, capped: float,
+    is_current: Callable[[], bool], speech_state: dict, speech_ended: asyncio.Event,
+) -> str | None:
+    """The speech cap (or missing evidence) ran out and not ONE word was
+    transcribed since the yield: a TV, babble, an open line or a stuck latch,
+    not a candidate turn. Keep ownership instead of exiting silently: re-ask
+    ``ACTION_BUDGET_SEC`` after the real speech end (first output inside the
+    7 s target), or at the latest ``HARD_EXIT_SEC`` after the cap (the fault
+    deadline). Any word that arrives meanwhile hands the turn back to the
+    candidate (silent exit). Returns ``"quiet"`` / ``"forced"`` or None."""
+    controller.count("yield_no_words_cap")
+    controller._emit("yield_no_words_past_cap", level="warn", episode=episode,
+                     duration=capped - episode.fired_mono)
+    anchor: float | None = None
+    while True:
+        if not is_current():
+            controller._finish(episode, "superseded")
+            return None
+        now = controller._clock()
+        if _words_since(speech_state, episode.fired_mono):
+            controller.count("yield_speech_held")
+            controller._finish(episode, "yield_speech_held")
+            return None
+        if controller.turns_in_flight > 0:
+            anchor = None
+            if now - capped >= HARD_EXIT_SEC:
+                controller._finish(episode, "turn_unresolved")
+                return None
+        elif speech_state.get("value"):
+            anchor = None
+            if now - capped >= HARD_EXIT_SEC:
+                controller.count("forced_no_words_deadline")
+                controller._emit("forced_release", level="warn", episode=episode,
+                                 reason="speech_cap", duration=now - episode.fired_mono)
+                episode.quiet_anchor = capped
+                episode.quiet_mono = now
+                return "forced"
+        else:
+            if anchor is None:
+                # The latch was set at the cap, so a speech end stamped since
+                # is this noise's real end; anything older is stale.
+                ended = speech_state.get("ended_mono")
+                anchor = (float(ended) if isinstance(ended, (int, float))
+                          and not isinstance(ended, bool) and ended >= capped - POLL_SEC
+                          else now)
+            if now >= min(anchor + ACTION_BUDGET_SEC, capped + HARD_EXIT_SEC):
+                episode.quiet_anchor = anchor
+                episode.quiet_mono = now
+                controller._emit("defer_released", episode=episode,
+                                 duration=now - episode.fired_mono)
+                return "quiet"
+        await controller._poll(speech_ended, None)
+
+
 class YieldEpisode(TailEpisode):
     """A recovery episode opened by a sustained-speech yield."""
 
@@ -963,10 +1024,20 @@ async def prepare_yield(
     if verdict == "forced" and speech_state.get("value"):
         # The speech cap (or missing evidence) ran out while the candidate
         # is still flagged speaking. A yield exists so the bot stops talking
-        # over them: it never speaks over them now. Their turn owns the reply.
-        controller.count("yield_speech_held")
-        controller._finish(episode, "yield_speech_held")
-        return None
+        # over them: while words were transcribed since the yield (a real
+        # monologue) it never speaks over them now; their turn owns the reply.
+        if _words_since(speech_state, episode.fired_mono):
+            controller.count("yield_speech_held")
+            controller._finish(episode, "yield_speech_held")
+            return None
+        # No word at all since the yield: noise or a stuck latch. A silent
+        # exit here would leave the owed question unasked (dead air).
+        verdict = await _await_wordless_end(
+            controller, episode, capped=controller._clock(), is_current=is_current,
+            speech_state=speech_state, speech_ended=speech_ended,
+        )
+        if verdict is None:
+            return None
     if not is_current():
         controller._finish(episode, "superseded")
         return None

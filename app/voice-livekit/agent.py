@@ -14536,19 +14536,82 @@ async def _run_native_phone_screening(
         candidate_speaking=lambda: bool(candidate_speaking.get("value")),
         on_yield=lambda handle, record: _m036_yield_scheduled(handle, record),
         commit_held=lambda: _m036_commit_held_turn(),
+        held_answers=lambda text: _m036_held_answers(text),
     )
+    if m036_yield is not None:  # Test seam: the S02 owner the yield hands to.
+        setattr(agent, "_m036_yield_recovery", m036_recovery)
 
-    def _m036_yield_blocked() -> str | None:
+    def _m036_yield_blocked(own: Any = None) -> str | None:
         """Lane B: S04's protected-line predicate; a yield needs no advance
-        target (any screening line the candidate talks over may stop)."""
+        target (any screening line the candidate talks over may stop). A
+        live S02 episode already owns the call: the line is never cut when
+        no one could own its re-ask (the same refusal S04 makes)."""
+        active = getattr(m036_recovery, "active", None)
+        if active is not None and active is not own:
+            return "recovery_owns"
         reason = _m036_stale_blocked()
         return None if reason == "no_continuation_target" else reason
 
+    #: Words that carry no answer of their own: acknowledgements, fillers and
+    #: bare yes / no (S01's polar and non-content sets plus S04's tokens).
+    _m036_bare_words = frozenset(
+        phone._INTERRUPTED_NONCONTENT_WORDS | phone_stale_cancel.BACKCHANNEL_TOKENS
+    )
+    #: A held bare reply is released after a yes/no question only when it
+    #: carries a real yes / no ("Yes.", "No.", "Haan ji."), never "okay" alone.
+    _m036_polar_answer_heads = frozenset(
+        phone._INTERRUPTED_POLAR_HEADS - {"okay", "ok", "fine"}
+    )
+
+    def _m036_held_answers(text: str) -> bool:
+        """Lane B: may a short final the SDK held over a finished line be
+        committed as the candidate's turn?
+
+        Real words ("Thirty days.", "Hello?", "Sorry, repeat?") always: their
+        ordinary path owns them. A bare reply ("Yes.", "No, sir.", "Yes,
+        certainly.") only after a yes/no question it answers (S01's rule on
+        the live objective, else the line that just played); after an open
+        question it is an acknowledgement, and committing it would make the
+        answer gate record "Yes." as the answer, so it stays held as today.
+        "Okay" / "mm-hmm" alone always stays held."""
+        clean = " ".join(str(text or "").split())
+        if not clean:
+            return False
+        try:
+            if phone.phone_repeat_presence_kind(clean) is not None:
+                return True
+        except Exception:  # noqa: BLE001 - unknown: classify by words below
+            pass
+        words = re.findall(r"[a-z0-9']+", clean.casefold())
+        if not words:
+            return False
+        if not all(word in _m036_bare_words for word in words):
+            return True
+        if not any(word in _m036_polar_answer_heads for word in words):
+            return False
+        objective = reply_snapshot.get("objective")
+        if not (isinstance(objective, str) and objective.strip()):
+            line = latest_assistant[0] if isinstance(latest_assistant[0], str) else ""
+            objective = line
+        if not phone._INTERRUPTED_POLAR_QUESTION_RE.search(objective.strip()):
+            return False
+        try:
+            return bool(phone.phone_interrupted_answer_supported(objective, clean))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _m036_commit_held_turn() -> Any:
-        """Lane B: commit the short final the SDK held over a finished line."""
+        """Lane B: commit the short final the SDK held over a finished line.
+
+        Returns False when the SDK visibly holds nothing (an empty commit
+        would only latch its user-turn flag)."""
         commit = getattr(session, "commit_user_turn", None)
         if not callable(commit):
             return None
+        recognition = getattr(getattr(session, "_activity", None), "_audio_recognition", None)
+        pending = getattr(recognition, "current_transcript", None)
+        if isinstance(pending, str) and not pending.strip():
+            return False
         return commit(
             transcript_timeout=phone_speech_yield.HELD_TRANSCRIPT_TIMEOUT_SEC,
             stt_flush_duration=0.0,
@@ -14615,7 +14678,7 @@ async def _run_native_phone_screening(
                 or live.get("phase") != cut.get("phase")
                 or " ".join(str(live.get("objective") or "").split())
                 != " ".join(str(cut.get("objective") or "").split())
-                or _m036_yield_blocked() is not None
+                or _m036_yield_blocked(episode) is not None
             ):
                 m036_recovery.fail(episode, "yield_superseded")
                 return

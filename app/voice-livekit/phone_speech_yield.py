@@ -41,7 +41,11 @@ When ON:
   next utterance (d7b4b9f8: 15 s, then "Are you still there?"). When the line
   finishes uninterrupted with such a final held and no turn since, and the
   candidate stays quiet for ``HELD_RELEASE_SEC``, the held turn is committed
-  through the SDK's public ``commit_user_turn``.
+  through the SDK's public ``commit_user_turn``. Only a final the SDK really
+  holds is tracked (an interruptible line that is still playing). Words that
+  answer nothing on their own ("okay", a bare "yes" to an open question)
+  stay held as today; the coordinator's ``held_answers`` predicate decides,
+  so a bare "Yes." / "No." over a yes/no question is released.
 
 Everything logged is a fixed identifier or a number on the logger allowlist
 (``error_type``, ``error_category``, ``rejection_reason``, ``duration_sec``,
@@ -82,8 +86,15 @@ MAX_YIELDS_PER_EXCHANGE = 2
 VOICED_PROBABILITY = 0.5
 #: Quiet after an uninterrupted line before a held short final is committed.
 HELD_RELEASE_SEC = 1.5
-#: ``commit_user_turn`` transcript wait (the held final is already in).
-HELD_TRANSCRIPT_TIMEOUT_SEC = 0.5
+#: ``commit_user_turn`` transcript wait. The held final is already in the
+#: SDK's transcript, so this only bounds an unexpected late final (0.5 s was
+#: pure dead time before the held answer was processed).
+HELD_TRANSCRIPT_TIMEOUT_SEC = 0.1
+#: A final with content words this soon after a "no words" false yield, with
+#: no new candidate speech since, was only late: the false-yield count is
+#: taken back. Short on purpose: an answer to the re-ask itself cannot be
+#: final this early (the re-ask must play, the candidate speak and pause).
+LATE_FINAL_SEC = 2.0
 
 LOG_TYPE = "phone_m036_speech_yield"
 
@@ -93,7 +104,7 @@ REASONS = frozenset({
     "non_interruptible", "already_stopped", "exchange_cap", "interrupt_refused",
     "gate", "protected_phase", "closing", "qna", "callback", "withdrawal",
     "end_requested", "candidate_speaking", "turn_arrived", "bot_speaking",
-    "no_commit", "commit_failed", "backchannel",
+    "no_commit", "commit_failed", "backchannel", "recovery_owns", "nothing_held",
 })
 #: Phases where a held short final is never committed (the call is ending, the
 #: candidate withdrew, or the gate owns its own turns).
@@ -174,7 +185,7 @@ class Yield:
     """The record of one yield (one stopped line)."""
 
     __slots__ = ("handle", "handle_id", "at_mono", "voiced", "exchange", "finals",
-                 "content_words", "resolved", "false")
+                 "content_words", "resolved", "false", "resolved_mono")
 
     def __init__(self, handle: Any, at_mono: float, voiced: float, exchange: Any) -> None:
         self.handle = handle
@@ -186,6 +197,7 @@ class Yield:
         self.content_words = 0
         self.resolved: str | None = None
         self.false = False
+        self.resolved_mono: float | None = None
 
 
 class SpeechYield:
@@ -198,6 +210,7 @@ class SpeechYield:
         exchange: Callable[[], Any], candidate_speaking: Callable[[], bool],
         on_yield: Callable[[Any, Yield], Any] | None = None,
         commit_held: Callable[[], Any] | None = None,
+        held_answers: Callable[[str], bool] | None = None,
         threshold: float | None = None, max_false: int | None = None,
     ) -> None:
         self._clock = clock
@@ -210,11 +223,16 @@ class SpeechYield:
         self._candidate_speaking = candidate_speaking
         self._on_yield = on_yield
         self._commit_held = commit_held
+        #: May held words be committed as the candidate's turn? None: only
+        #: text that is not backchannel-only (the conservative default).
+        self._held_answers = held_answers
         self.threshold = float(threshold) if threshold is not None else yield_after_sec()
         self.max_false = int(max_false) if max_false is not None else max_false_yields()
         self.retired = False
         self.disabled = False
         self.segment: Segment | None = None
+        #: Monotonic time of the latest candidate VAD start.
+        self.last_start_mono: float | None = None
         #: id(handle) of every GENERATED speech (generate_reply), newest kept.
         self._generated: set[int] = set()
         self.yields: list[Yield] = []
@@ -275,6 +293,7 @@ class SpeechYield:
             return
         if event_type == "start_of_speech":
             self.segment = Segment(now, _float(event, "speech_duration"))
+            self.last_start_mono = now
             return
         if event_type == "end_of_speech":
             self.segment = None
@@ -312,11 +331,27 @@ class SpeechYield:
         if latest is not None and latest.resolved is None:
             latest.finals += 1
             latest.content_words += phone_stale_cancel.new_word_count(text)
+        elif (
+            latest is not None and latest.resolved == "no_words" and latest.false
+            and latest.resolved_mono is not None
+            and now - latest.resolved_mono <= LATE_FINAL_SEC
+            and (self.last_start_mono is None or self.last_start_mono <= latest.resolved_mono)
+            and phone_stale_cancel.new_word_count(text) > 0
+        ):
+            # The candidate's words were only late (a slow final after the
+            # re-ask started): not a false yield. Two slow finals must not
+            # switch the yield off for the call.
+            self._undo_false(latest)
         try:
             speaking = bool(self._bot_speaking())
         except Exception:  # noqa: BLE001
             speaking = False
         if speaking:
+            if not self._sdk_holds():
+                # The SDK holds a short final only over an interruptible line
+                # that is still playing; otherwise it commits (or drops) the
+                # turn itself, so nothing is held here.
+                return
             if self.held_mono is None:
                 self.held_text = ""
             self.held_mono = now
@@ -325,6 +360,17 @@ class SpeechYield:
             # A final while the candidate is still talking after the line:
             # the SDK's own end of turn owns it.
             self.held_mono = None
+
+    def _sdk_holds(self) -> bool:
+        """Mirror of livekit-agents 1.6.4 ``AgentActivity.on_end_of_turn``'s
+        hold: the current speech allows interruptions and is not interrupted."""
+        try:
+            handle = self._current_speech()
+        except Exception:  # noqa: BLE001
+            return False
+        if handle is None or getattr(handle, "allow_interruptions", None) is not True:
+            return False
+        return not bool(getattr(handle, "interrupted", False))
 
     def on_turn(self) -> None:
         """A candidate turn hook started: anything held has been committed."""
@@ -434,6 +480,7 @@ class SpeechYield:
             record.resolved = "answer"
             return
         record.resolved = "no_words"
+        record.resolved_mono = self._clock()
         self._false_yield(record, "no_words")
 
     def _false_yield(self, record: Yield, kind: str) -> None:
@@ -445,6 +492,16 @@ class SpeechYield:
             self.disabled = True
             self.count("disabled_for_call")
             self._emit("yield_disabled_for_call", level="warn", count=self.false_yields)
+
+    def _undo_false(self, record: Yield) -> None:
+        record.false = False
+        record.resolved = "late_answer"
+        self.false_yields = max(0, self.false_yields - 1)
+        self.count("false_taken_back")
+        self._emit("false_yield_taken_back", count=self.false_yields)
+        if self.disabled and (not self.max_false or self.false_yields < self.max_false):
+            self.disabled = False
+            self.count("re_enabled")
 
     # ── held short input ───────────────────────────────────────────────────
     def on_line_done(self, *, interrupted: bool, now: float) -> None:
@@ -466,10 +523,10 @@ class SpeechYield:
             reason = "flag_off"
         elif self._candidate_speaking() or self.segment is not None:
             reason = "candidate_speaking"
-        elif backchannel_only(self.held_text):
-            # "Okay", "mm-hmm", "yes" over a line is an acknowledgement, not an
-            # answer: it stays with the SDK and joins the candidate's next
-            # words, exactly as today.
+        elif not self._answers(self.held_text):
+            # "Okay", "mm-hmm", or a bare "yes" to an open question is an
+            # acknowledgement, not an answer: it stays with the SDK and joins
+            # the candidate's next words, exactly as today.
             reason = "backchannel"
         elif self._bot_speaking():
             reason = "bot_speaking"
@@ -492,11 +549,26 @@ class SpeechYield:
             self.count("held_commit_failed")
             self._emit("held_input_refused", level="warn", reason="commit_failed")
             return
+        if value is False:
+            # The SDK holds nothing (it already committed or dropped the
+            # words): an empty commit would only latch its turn flag.
+            self.count("held_refused_nothing_held")
+            self._emit("held_input_refused", reason="nothing_held")
+            return
         if isinstance(value, asyncio.Future) or inspect.isawaitable(value):
             future = asyncio.ensure_future(value)
             future.add_done_callback(_retrieve)
         self.count("held_released")
         self._emit("held_input_released", duration=self._clock() - held)
+
+    def _answers(self, text: str) -> bool:
+        decide = self._held_answers
+        if callable(decide):
+            try:
+                return bool(decide(text))
+            except Exception:  # noqa: BLE001 - unknown: keep today's hold
+                return False
+        return not backchannel_only(text)
 
     # ── teardown ───────────────────────────────────────────────────────────
     def _track(self, task: asyncio.Future) -> None:
