@@ -308,6 +308,11 @@ class TestSayBackFidelity(unittest.TestCase):
         out = "".join(plain.feed(reply[i:i + 3]) for i in range(0, len(reply), 3)) + plain.flush()
         self.assertEqual(out, reply)
 
+    def test_value_words_the_sayback_must_carry(self):
+        self.assertEqual(ea.values_text([(ea.LOCATION, "I'm staying in Koramangala")]), '"Koramangala"')
+        self.assertEqual(ea.values_text([(ea.NOTICE, "30 days"), (ea.LOCATION, "I live in HSR Layout")]),
+                         '"30 days" and "HSR Layout"')
+
     def test_the_answer_just_given_is_allowed(self):
         pay = [ea.SayBack(ea.EXPECTED_CTC, "6 LPA")]
         self.assertFalse(ea.sayback_mismatch("Thanks, 4 LPA now and 6 LPA expected,", pay,

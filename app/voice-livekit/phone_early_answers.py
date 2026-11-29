@@ -81,11 +81,13 @@ SPAN_MAX = 48
 # ── instruction riders (guidance to the model, never spoken) ─────────────
 
 SAYBACK_LEAD = (
-    "Acknowledge the candidate's answer in a few words. The candidate has also already told "
-    "you {facts}, so that question is answered: do not ask it. In the same few "
-    "words, say that detail back with their value exactly as they said it, so they can "
-    "correct you if it is wrong, and add nothing they did not say. "
+    "Acknowledge the candidate's answer in a few words, and in that same acknowledgement say "
+    "back what they already told you earlier in this call ({facts}), using their own words "
+    "{values}, so they can correct you if it is wrong. Add nothing they did not say. That "
+    "question is answered: do not ask it. "
 )
+#: Closing reminder after the style rider (the say-back must not be dropped).
+SAYBACK_REMINDER = " Your reply must say back {values} before the question."
 PARTIAL_LEAD = (
     "Acknowledge the candidate's answer in a few words. The candidate has also already told "
     "you {facts}. Say that detail back in a few words with their value exactly "
@@ -103,8 +105,8 @@ CORRECTION_LEAD = (
 )
 REARM_LEAD = (
     "Earlier in this call the candidate already told you {facts}; that question will not be "
-    "asked. In a few words, say that detail back with their value exactly as they said it, "
-    "and add nothing they did not say. "
+    "asked. In your acknowledgement, say that detail back in their own words {values}, and "
+    "add nothing they did not say. "
 )
 
 # ── objective recognition ─────────────────────────────────────────────────
@@ -1093,6 +1095,21 @@ class EarlyAnswerLedger:
 
     def clear_partial(self) -> None:
         self.partial = {}
+
+
+def values_text(facts: list) -> str:
+    """The value words the say-back must carry: the place, or the number with its unit."""
+    out = []
+    for kind, span in facts:
+        value = _span(span)
+        if kind == LOCATION:
+            tokens = sorted(_clause_location_tokens(value), key=len, reverse=True)
+            if tokens:
+                low = value.casefold()
+                start = low.find(tokens[0])
+                value = value[start:start + len(tokens[0])] if start >= 0 else tokens[0]
+        out.append('"' + value + '"')
+    return " and ".join(out)
 
 
 def facts_text(facts: list) -> str:

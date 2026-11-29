@@ -11196,9 +11196,10 @@ async def _run_native_phone_screening(
                 "Then ask one clear question that reaches this authorized objective "
                 "in your own words. Do not introduce another topic: " + next_question.spoken_text
             )
+            values = phone_early_answers.values_text(facts)
             instruction = lead + phone_early_answers.SAYBACK_LEAD.format(
-                facts=phone_early_answers.facts_text(facts),
-            ) + ask + style
+                facts=phone_early_answers.facts_text(facts), values=values,
+            ) + ask + style + phone_early_answers.SAYBACK_REMINDER.format(values=values)
         elif lead:
             return lead + inherited  # a correction rides the inherited instruction
         else:
@@ -14267,6 +14268,14 @@ async def _run_native_phone_screening(
                             "promises or commitments. Then "
                         )
                     missing_slot_note = ""
+                    if early_answers is not None:
+                        # M036 S23: a say-back that never played rides this re-ask once.
+                        rearmed = early_answers.take_rearm()
+                        if rearmed:
+                            reask_lead = phone_early_answers.REARM_LEAD.format(
+                                facts=phone_early_answers.facts_text(rearmed),
+                                values=phone_early_answers.values_text(rearmed),
+                            ) + (reask_lead or "Then ")
                     if question_kind == "compensation" and compensation_slots:
                         known_slots = ", ".join(sorted(compensation_slots))
                         missing_slots = [
