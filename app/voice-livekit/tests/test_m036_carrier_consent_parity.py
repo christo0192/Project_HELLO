@@ -14,10 +14,12 @@ The fix, with PHONE_CARRIER_CALLBACK_GUARD on (and the master on):
 * the judge request is byte-identical to today's at every phase (same
   system prompt, same ``PROMPT_VERSION``, same DATA), so the human consent
   judgment is exactly today's;
-* the carrier veto is a separate, deterministic judgment of the words
-  (`agent._carrier_callback_shaped`): it can only take a callback
-  (`carrier_guard_failure`) or a grant (`carrier_grant_failure`) away before
-  a person was confirmed, never add one.
+* the carrier veto is a separate, deterministic judgment of the words: it
+  can only take a callback (`carrier_guard_failure`, read with
+  `agent._carrier_callback_shaped`) or a grant (`carrier_grant_failure`, read
+  with the NARROWER `agent._carrier_grant_shaped`: recording-system wording
+  only) away before a person was confirmed, never add one. The grant veto is
+  never armed once the identity reply was judged ``identity_confirmed``.
 
 The fake judge below answers with the real model's recorded answers, keyed by
 the prompt bytes it is sent: today's bytes get the answer today's prompt got,
@@ -176,6 +178,12 @@ REC_BUSY_CARRIER = ('{"intent":"not_now_busy","evidence":"I\'m sorry, this perso
                     '"confidence":0.9,"callback":{"day_text":"","time_text":"","resolved_ist":null}}')
 
 
+def _armed():
+    """The predicates `_GateJudgeWiring` passes with S08 on, before a person."""
+    return {"carrier_shape": agent_mod._carrier_callback_shaped,
+            "carrier_grant_shape": agent_mod._carrier_grant_shaped}
+
+
 class RecordedVeto(_Base, unittest.IsolatedAsyncioTestCase):
     async def _judge(self, phase, window, raw, *, guard=True, carrier=True):
         transport = _OneShotTransport(raw)
@@ -184,7 +192,7 @@ class RecordedVeto(_Base, unittest.IsolatedAsyncioTestCase):
             _request(phase, utts, guard=guard), timeout_sec=1.0, config=gr.JUDGE_CONFIG,
             transport=transport, breaker=gr.replay_breaker(), log=lambda **f: None,
             min_speech_ms=0, voicemail_shape=agent_mod._voicemail_shaped,
-            carrier_shape=agent_mod._carrier_callback_shaped if carrier else None)
+            **(_armed() if carrier else {}))
         return decision, transport
 
     async def test_a_human_grant_is_granted_with_the_guard_on(self):
@@ -246,7 +254,7 @@ class RecordedVeto(_Base, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decision.intent, gate_judge.INTENT_CONSENT_GRANTED)
 
     def test_carrier_grant_failure_unit(self):
-        shape = agent_mod._carrier_callback_shaped
+        shape = agent_mod._carrier_grant_shaped
         carrier = _utt(0, "Your call has been forwarded to an automated voice messaging system.")
         human = _utt(0, "Yes please go ahead")
         self.assertEqual(gate_judge.carrier_grant_failure(
@@ -384,3 +392,215 @@ class ThreeCalls(_Base):
         decisions = [category for kind, category, *_rest in base["logs"]
                      if kind == "phone_gate_decision"]
         self.assertIn("llm.question", decisions)
+
+
+# â”€â”€ review MUST-FIX 1: the grant veto reads recording-system wording only â”€â”€
+
+
+#: Willing people whose words echo a carrier's (the lane I review). The
+#: recorded answers are the real judge's, today's prompt (2 of 2 each).
+_ECHO_GRANTS = (
+    (gate_judge.PHASE_CONSENT, "Yes, the person you are calling is speaking, go ahead.",
+     '{"intent":"consent_granted","evidence":"Yes, the person you are calling is speaking, '
+     'go ahead.","confidence":0.95}'),
+    (gate_judge.PHASE_CONSENT, "Haan, aap jis number pe call kar rahe ho wahi hai, boliye.",
+     '{"intent":"consent_granted","evidence":"Haan, aap jis number pe call kar rahe ho wahi '
+     'hai, boliye","confidence":0.85}'),
+    (gate_judge.PHASE_CONSENT, "Okay go ahead. This number is not reachable on WhatsApp though.",
+     '{"intent":"consent_granted","evidence":"Okay go ahead","confidence":0.85}'),
+    (gate_judge.PHASE_CONSENT, "Okay, the number you have dialled is mine, continue.",
+     '{"intent":"consent_granted","evidence":"Okay, the number you have dialled is mine, '
+     'continue.","confidence":0.9}'),
+    (gate_judge.PHASE_CONSENT_RETRY,
+     "Yes, the number you are trying to reach, it's this one. Go ahead.",
+     '{"intent":"consent_granted","evidence":"Go ahead","confidence":0.9}'),
+)
+
+#: Recording-system wording: a grant resting on these words is a machine.
+_RECORDING_LINES = (
+    "Please leave a message after the tone.",
+    "Please leave your message after the beep.",
+    "Your call has been forwarded to an automated voice messaging system.",
+    "Your call is being diverted. Kindly leave a message.",
+    "When you have finished recording, you may hang up.",
+    "Record your message at the tone.",
+    "Hi, you have reached the voicemail of Rahul. Please leave a message.",
+)
+
+#: Carrier STATUS wording a person can echo: the callback veto reads it, the
+#: grant veto does not (today's judge granted none of the 40 carrier items).
+_STATUS_LINES = (
+    "The number you are calling is not reachable.",
+    "The person you are calling is not available.",
+    "Aap jis number par call kar rahe hain wo abhi vyast hai.",
+    "This number is switched off.",
+    "The number you have dialled is not reachable.",
+)
+
+
+class GrantVetoIsRecordingWordsOnly(_Base, unittest.IsolatedAsyncioTestCase):
+    async def _gate(self, phase, window, raw, kwargs):
+        transport = _OneShotTransport(raw)
+        utts = [_utt(i, text, tag) for i, (tag, text) in enumerate(window)]
+        return await gate_judge.judge_gate(
+            _request(phase, utts, guard=bool(kwargs)), timeout_sec=1.0,
+            config=gr.JUDGE_CONFIG, transport=transport, breaker=gr.replay_breaker(),
+            log=lambda **f: None, min_speech_ms=0,
+            voicemail_shape=agent_mod._voicemail_shaped, **kwargs)
+
+    async def test_willing_people_who_echo_carrier_words_keep_their_grant(self):
+        # Rule (b): today's judge grants all five (real model, 2 of 2 each);
+        # the first grant veto turned every one into carrier_grant_veto.
+        for phase, reply, raw in _ECHO_GRANTS:
+            window = (("pre_question", "Yes"), ("post_question", reply))
+            for kwargs in ({}, _armed()):
+                decision = await self._gate(phase, window, raw, kwargs)
+                self.assertEqual(decision.intent, gate_judge.INTENT_CONSENT_GRANTED,
+                                 (reply, bool(kwargs)))
+                self.assertIsNone(decision.guard_rejected_reason, reply)
+            # The same reply alone in the window (no other words to lean on).
+            decision = await self._gate(phase, (("post_question", reply),), raw, _armed())
+            self.assertEqual(decision.intent, gate_judge.INTENT_CONSENT_GRANTED, reply)
+
+    async def test_a_grant_on_recording_system_words_is_still_vetoed(self):
+        for line in _RECORDING_LINES:
+            raw = _json.dumps({"intent": "consent_granted", "evidence": line,
+                               "confidence": 0.7})
+            window = (("post_question", line),)
+            decision = await self._gate(gate_judge.PHASE_CONSENT, window, raw, _armed())
+            self.assertEqual(decision.intent, gate_judge.INTENT_UNCLEAR, line)
+            self.assertEqual(decision.guard_rejected_reason,
+                             gate_judge.GUARD_CARRIER_GRANT_VETO, line)
+            off = await self._gate(gate_judge.PHASE_CONSENT, window, raw, {})
+            self.assertEqual(off.intent, gate_judge.INTENT_CONSENT_GRANTED, line)
+
+    async def test_carrier_status_words_keep_todays_grant_and_lose_the_callback(self):
+        for line in _STATUS_LINES:
+            self.assertFalse(agent_mod._carrier_grant_shaped(line), line)
+            self.assertTrue(agent_mod._carrier_callback_shaped(line), line)
+            raw = _json.dumps({"intent": "consent_granted", "evidence": line,
+                               "confidence": 0.7})
+            decision = await self._gate(gate_judge.PHASE_CONSENT,
+                                        (("post_question", line),), raw, _armed())
+            self.assertEqual(decision.intent, gate_judge.INTENT_CONSENT_GRANTED, line)
+
+    def test_the_recording_shape_is_a_subset_of_the_callback_shape(self):
+        # So a vetoed grant also arms the latch the way every other carrier
+        # reading does (`carrier_window_shaped`), with no special case.
+        for line in _RECORDING_LINES:
+            self.assertTrue(agent_mod._carrier_grant_shaped(line), line)
+            self.assertTrue(agent_mod._carrier_callback_shaped(line), line)
+
+    def test_person_markers_and_human_phrasing_never_read_as_recording(self):
+        for text in (
+                "Yes, you may hang up later, go ahead.",
+                "Yes, please go ahead, you can record.",
+                "Okay, record it, no problem.",
+                "Sure, I will leave a message for him.",
+                "Haan, leave a message on WhatsApp also.",
+                "Yes go ahead. Please leave a message if I drop.",
+                "Okay, after the beep? Fine.",
+                "Yes. Driving, leave a message.",
+        ):
+            self.assertFalse(agent_mod._carrier_grant_shaped(text), text)
+        self.assertFalse(agent_mod._carrier_grant_shaped(
+            "Please leave a message after the tone.", "Who is this?\nPlease leave a message after the tone."))
+
+
+_ARMED_ENV = ON
+
+
+class GrantVetoThroughTheWiring(_Base):
+    """The vetoed grant and the reviewer's identity pairs, end to end."""
+
+    def _replay(self, fixture, responses, env):
+        with mock.patch.dict(os.environ, env, clear=False):
+            return gr.replay(fixture, driver=gr.drive_with_judge(mode="llm", responses=responses))
+
+    def _decisions(self, result):
+        return [(r.error_category, r.fields.get("rejection_reason"), r.fields.get("phase"))
+                for r in result.logs if r.error_type == "phone_gate_decision"]
+
+    def test_identity_confirmed_disarms_the_grant_veto(self):
+        # Review MUST-FIX 1: these identity replies are judged
+        # identity_confirmed but their words make the latch carrier-owned;
+        # today's bot reaches screening, so S08 on must too.
+        for identity, consent in (
+                ("Haan, aap jis number pe call kar rahe ho wahi hai.",
+                 "Yes, the number you are calling is correct, go ahead."),
+                ("Yes, the person you're calling.",
+                 "Okay go ahead. This number is not reachable on WhatsApp though."),
+                # Recording-shaped words with no person marker: only the
+                # identity_confirmed verdict keeps this grant (the arming rule).
+                ("Yes, the person you're calling.",
+                 "Okay, go ahead. Please leave a message after the tone."),
+        ):
+            fixture = _fixture("lane_i_idpair", identity=_ID, speech=(
+                (2700, 3600, 3900, 4000, identity),
+                (12000, 13600, 13900, 14000, consent)))
+            grant = gr.judge_json("consent_granted", consent)
+            responses = {"identity": [(gr.judge_json("identity_confirmed", identity), 600)],
+                         "consent": [(grant, 700)], "consent_retry": [(grant, 700)]}
+            off = self._replay(fixture, responses, {})
+            on = self._replay(fixture, responses, _ARMED_ENV)
+            self.assertEqual(off.decision, phone.CLASSIFY_HUMAN, identity)
+            self.assertEqual(on.decision, off.decision, identity)
+            self.assertEqual([s.kind for s in on.spoken], [s.kind for s in off.spoken])
+            self.assertEqual(self._decisions(on), self._decisions(off))
+
+    def test_a_vetoed_grant_reasks_once_then_defers_never_machine_or_callback(self):
+        # Review NICE 3: a carrier at identity (judged unclear, or busy and
+        # vetoed), then a voicemail system whose words a judge granted: one
+        # re-ask, then the spoken pre-disclosure deferral. Never a machine
+        # hang-up, never a callback. OFF (today) grants it.
+        carrier = "The person you are calling is not available."
+        vm = "Please leave a message after the tone."
+        grant_vm = gr.judge_json("consent_granted", vm)
+        for identity_raw in (gr.judge_json("unclear", ""),
+                             gr.judge_json("not_now_busy", carrier)):
+            fixture = _fixture("lane_i_vm", identity=_ID, speech=(
+                (2700, 3600, 3900, 4000, carrier),
+                (12000, 13600, 13900, 14000, vm),
+                (24000, 25600, 25900, 26000, vm)))
+            responses = {"identity": [(identity_raw, 600)], "consent": [(grant_vm, 700)],
+                         "consent_retry": [(grant_vm, 700)]}
+            off = self._replay(fixture, responses, {})
+            self.assertEqual(off.decision, phone.CLASSIFY_HUMAN)
+            on = self._replay(fixture, responses, _ARMED_ENV)
+            self.assertEqual(on.decision, phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE)
+            kinds = [s.kind for s in on.spoken]
+            self.assertEqual(kinds.count("reask"), 1, kinds)
+            decisions = self._decisions(on)
+            self.assertEqual([d[1] for d in decisions if d[2] in ("consent", "consent_retry")],
+                             [gate_judge.GUARD_CARRIER_GRANT_VETO] * 2)
+            self.assertNotIn(on.decision, (phone.CLASSIFY_CALLBACK_REQUESTED,
+                                           phone.CLASSIFY_MACHINE))
+            self.assertFalse(on.glue.spoke.person_confirmed)
+
+
+class WiringArming(_Base):
+    def _wiring(self):
+        latch = gate_judge.HumanSpeechLatch()
+        wiring = agent_mod._GateJudgeWiring(
+            capture=None, latch=latch,
+            question_anchor=lambda: None, mode=gate_judge.GATE_JUDGE_MODE_LLM)
+        return wiring, latch
+
+    def test_grant_predicate_only_when_on_and_before_an_identity_confirmation(self):
+        wiring, latch = self._wiring()
+        off_req = _request(gate_judge.PHASE_CONSENT, (), guard=False)
+        on_req = _request(gate_judge.PHASE_CONSENT, (), guard=True)
+        self.assertIsNone(wiring.carrier_grant_shape(off_req))
+        self.assertIs(wiring.carrier_grant_shape(on_req), agent_mod._carrier_grant_shaped)
+        # A carrier-owned latch (not a person) keeps both vetoes armed ...
+        latch.mark("identity")
+        latch.note_carrier_reply(person_before=False)
+        self.assertIsNotNone(wiring.carrier_shape(on_req))
+        self.assertIsNotNone(wiring.carrier_grant_shape(on_req))
+        # ... until the identity reply is judged identity_confirmed: then the
+        # grant veto is off for the call (the callback veto is unchanged).
+        wiring.note_identity_verdict(gate_judge.INTENT_IDENTITY_CONFIRMED)
+        self.assertIsNone(wiring.carrier_grant_shape(on_req))
+        self.assertIsNotNone(wiring.carrier_shape(on_req))
+        wiring.note_identity_verdict(gate_judge.INTENT_UNCLEAR)
+        self.assertIsNone(wiring.carrier_grant_shape(on_req), "it never re-arms")

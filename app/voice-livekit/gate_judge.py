@@ -1388,9 +1388,10 @@ PROMPT_VERSION = hashlib.sha256(
 # deferred before screening. So the human consent judgment stays exactly
 # today's: with the flag on or off, every phase is judged with these bytes and
 # `PROMPT_VERSION` (the recorded bank's pin). The carrier veto is a separate,
-# deterministic judgment of the words (the caller's ``carrier_shape``) that can
-# only take a callback (`carrier_guard_failure`) or a grant
-# (`carrier_grant_failure`) AWAY at the pre-human phases, never add one.
+# deterministic judgment of the words (the caller's ``carrier_shape`` and its
+# narrower ``carrier_grant_shape``) that can only take a callback
+# (`carrier_guard_failure`) or a grant (`carrier_grant_failure`) AWAY at the
+# pre-human phases, never add one.
 #: The phases the carrier vetoes apply to: before a person can have been
 #: confirmed. callback_time, post_consent and qna_close keep the OFF behaviour
 #: whatever the flag says.
@@ -1796,8 +1797,10 @@ def carrier_window_shaped(
 
 
 #: M036 S08 (lane I): a ``consent_granted`` verdict whose OWN evidence words
-#: read as a carrier or voicemail-system message may not grant at the
-#: pre-human phases; it is ``unclear`` instead.
+#: read as a recording system (a voicemail instruction or a forwarded-to-
+#: voicemail notice) may not grant at the pre-human phases; it is ``unclear``
+#: instead. Carrier STATUS words ("the number you are calling…") never veto a
+#: grant: a willing person can echo them (lane I review).
 GUARD_CARRIER_GRANT_VETO = "carrier_grant_veto"
 
 
@@ -1810,8 +1813,10 @@ def carrier_grant_failure(
     """Why a grant that passed `check_grant` may NOT grant (``None`` = it may).
 
     M036 S08 (lane I): the separate machine judgment for a grant. Only with a
-    ``carrier_shape`` predicate (the caller passes one only with
-    PHONE_CARRIER_CALLBACK_GUARD on and before a person was confirmed), only
+    ``carrier_shape`` predicate (the caller passes its recording-system
+    reading, `agent._carrier_grant_shaped`, only with
+    PHONE_CARRIER_CALLBACK_GUARD on, before a person was confirmed and before
+    any identity reply was judged identity_confirmed), only
     at `CARRIER_GUARD_PHASES`, and only when the ONE utterance the grant rests
     on is itself carrier-shaped: carrier words elsewhere in the window never
     take a person's yes away. The predicate's context is every utterance
@@ -2052,6 +2057,7 @@ async def judge_gate(
     clock: Callable[[], float] = time.monotonic,
     voicemail_shape: Optional[Callable[[str], bool]] = None,
     carrier_shape: Optional[Callable[[str, str], bool]] = None,
+    carrier_grant_shape: Optional[Callable[[str, str], bool]] = None,
 ) -> GateDecision:
     """Judge one reply window and return what the gate acts on. Never raises.
 
@@ -2075,6 +2081,11 @@ async def judge_gate(
 
     ``carrier_shape`` (M036 S08): the caller's carrier-message predicate, or
     None (OFF, or a person already confirmed); see `carrier_guard_failure`.
+
+    ``carrier_grant_shape`` (M036 S08, lane I): the caller's narrower
+    recording-system predicate for the grant veto, or None (OFF, a person
+    already confirmed, or an identity reply judged identity_confirmed); see
+    `carrier_grant_failure`.
     """
     started = clock()
     min_speech = grant_min_speech_ms() if min_speech_ms is None else int(min_speech_ms)
@@ -2177,7 +2188,7 @@ async def judge_gate(
             if rejected is None and evidence is not None:
                 # M036 S08 (lane I): only ever removes a grant (None OFF).
                 rejected = carrier_grant_failure(
-                    evidence, shown, phase=request.phase, carrier_shape=carrier_shape)
+                    evidence, shown, phase=request.phase, carrier_shape=carrier_grant_shape)
             if rejected is not None or evidence is None:
                 decision = GateDecision(
                     intent=INTENT_UNCLEAR, source=SOURCE_LLM,
