@@ -600,6 +600,43 @@ v2/v3, plus 2 replayed past sessions not used before), 529 learner turns:
   decision fact skipped the commitment cap). None of the new patterns hits any of 1,415 model
   sentences from the live runs.
 
+### S12c: nothing a careful listener notices (live-tuned)
+
+Owner (verbatim): "better report also a better conversation i need a balance"; "i donot want any
+bugs or any malfunctions or conversational flow misses to be seen". Found by reading the 76
+scripted and 12 replayed live calls of the S12b final runs turn by turn (aggregates only):
+
+* Paraphrase double-speak. An authored tail after her reply said the reply again in other words
+  ("I need to talk this through with my father ..." then "I need to think through the decision
+  with my father before starting."). The proofs now credit her own words for each move (her
+  doubt that a plan fits her week, a decision taken to her decision-maker, "keep me going", "where
+  I fell short", "something concrete to show my husband"), with near-miss tests; a tail sentence
+  that says her reply again (most of its content-word stems) is never said and the move or fact
+  is credited; after her own question the tail's question is left out (never two questions
+  running) when what is left still proves the turn; her personal test said in full as a
+  statement is credited; a short fact sentence's four-letter words ("plan", "home") count; her
+  background told in any discovery reply is never volunteered again; a sentence heard before a
+  cut is never repeated in the retry; "why now" in her own words needs no evasive surface line.
+* Repeated openers and fillers. The per-turn reminder (never the prefix) quotes how her last few
+  replies began and the filler words she used lately ("actually", "honestly"). Harness:
+  `opener_repeat` (first three words used in her previous five turns) and `tail_restate` (a
+  looser checker than the engine's rule) in `voicing`, with `opener_repeat_rate` and
+  `tail_restate_rate` in `summary.json`.
+* Natural sentences no longer dropped. In her generated staged words only, a deferral ("I'll
+  take it to my husband first"), a negated commitment ("I'm not ready to commit today", "No, not
+  enrolling yet") or wanting to move forward but needing a plan first is no commitment
+  (`r1_commitment.staged_deferral`); a yes of her own, a conditional yes and an ask are still
+  dropped, and the legacy classifier is unchanged. "How much would the programme demand each
+  week" is time, not money; "I still haven't heard the cost" is no product claim; her own told
+  figures may be said in digits; words of her public job, of her own line for the turn or of
+  what she already said aloud are no hidden-fact disclosure. "Free lessons" stays price talk
+  before pricing (the reminder now says so).
+* Pending second fact. When one question asked about two facts, the second is told on her next
+  turn only when his next turn still invites it (a question about no other fact); otherwise it
+  waits for a relevant question and the hint ladder applies to it again.
+* Listening fixes: a hint lead answers his question briefly when he asked one; a fact answer is
+  asked to carry all of the fact.
+
 Not certified here: live naturalness, accent/STT interpretation, real judge precision/recall,
 real TTS interruptions, latency, cost and perceived pacing; activation, cutover and deployment
 configuration are outside this offline half of S10.

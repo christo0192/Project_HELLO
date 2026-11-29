@@ -305,6 +305,11 @@ class StagedFactTracker:
         self._substantive_now = False
         self._asked_now: list[str] = []
         self._pending_reveals: list[str] = []
+        # S12c: the turn each pending fact was asked on. When one question asked about two
+        # facts, the second is told on her next turn only if his next turn still invites it;
+        # otherwise it waits for a relevant question (and the hint ladder applies to it again).
+        self._pending_since: dict[str, int] = {}
+        self._told_on: list[tuple[int, str]] = []
         # Full facts already audible: a later relevant question never repeats them.
         self._told: set[str] = set()
         self._last_cued_fact: str | None = None
@@ -374,6 +379,8 @@ class StagedFactTracker:
         r = self.records[fact]
         if fact not in self._pending_reveals and fact not in self._told:
             self._pending_reveals.append(fact)
+        if fact not in self._told:
+            self._pending_since[fact] = max(turn, self._pending_since.get(fact, turn))
         if r['first_probe_turn'] is None:
             provenance = ('after_reveal' if self._reveal_boundary.get(fact, turn) < turn else
                           'after_hint' if self._cue_boundary.get(fact, turn) < turn else
@@ -435,6 +442,7 @@ class StagedFactTracker:
         self._substantive_now = substantive
         self._asked_now = []
         if not substantive:
+            self._settle_pending(turn, invites=False)
             return
         self._substantive += 1
         patterns = {
@@ -475,12 +483,29 @@ class StagedFactTracker:
             if target is not None:
                 self._asked_now = [target]
                 self._probe(target, turn, span=(0, len(text)))
+        self._settle_pending(turn, invites=bool(question))
         fact = self.STAGE_FACT.get(stage_id)
         if fact:
             fit = self.classify_answer(text, fact)
             self._note_fit(turn, fact, fit)
             self._append_answer(dict(turn=turn, fact_id=fact, fit=fit, source='rule',
                                            behavior_applied=fit == 'tailored'))
+
+    def _settle_pending(self, turn, *, invites):
+        """S12c: a fact asked on an earlier turn and not told yet (the second of two facts one
+        question asked about) is still told on this turn only when his turn invites it, a
+        question that asks about no other fact; otherwise it waits for a relevant question."""
+        for fact in list(self._pending_reveals):
+            since = self._pending_since.get(fact, turn)
+            if since >= turn:
+                continue  # asked on this very turn
+            if not any(told_turn >= since and other != fact
+                       for told_turn, other in self._told_on):
+                continue  # nothing else answered that question yet: it is still his question
+            if not invites or any(other != fact and other not in self._told
+                                  for other in self._asked_now):
+                self._pending_reveals.remove(fact)
+                self._pending_since.pop(fact, None)
 
     def tailored_at(self, turn, fact):
         return self._behavior_fit.get((turn, fact)) == 'tailored'
@@ -571,7 +596,11 @@ class StagedFactTracker:
             order = (fact,)
         for fact in order:
             r = self.records[fact]
-            if r['first_reveal_turn'] is not None or r['first_probe_turn'] is not None:
+            # S12c: a fact he asked about waits for her answer; one whose question was answered
+            # only in part (and his next turn did not invite the rest) is hinted again.
+            asked = r['first_probe_turn'] is not None and (
+                fact in self._pending_reveals or fact in self._told)
+            if r['first_reveal_turn'] is not None or asked:
                 continue
             strength = r['max_hint_strength'] + 1
             if strength <= 3:
@@ -622,8 +651,11 @@ class StagedFactTracker:
                 r['discovery_source'] = 'volunteered'
             self.cue(fact, 'reveal', turn, expected)
             self._told.add(fact)
+            if len(self._told_on) < 16:
+                self._told_on.append((self._turn, fact))  # S12c: the advisor turn it answered
             if fact in self._pending_reveals:
                 self._pending_reveals.remove(fact)
+                self._pending_since.pop(fact, None)
             if r['first_reveal_turn'] is None:
                 r['first_reveal_turn'] = turn
                 self._reveal_boundary[fact] = max(turn, self._turn)

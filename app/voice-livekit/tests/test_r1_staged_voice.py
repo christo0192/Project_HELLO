@@ -1101,5 +1101,511 @@ class S12bReviewReaders(unittest.TestCase):
         self.assertEqual(plan.line_id, 'ST-FACT-time')
 
 
+def staged_ctx(stage, known=('time', 'value', 'funding', 'decision')):
+    """A generated staged guard context in ``stage`` with ``known`` facts told (S12c tests)."""
+    from dataclasses import replace
+    e, plan = exit_plan()
+    return replace(plan.guard_ctx, stage_id=stage, staged_known_facts=tuple(known))
+
+
+class S12cDoubleSpeak(unittest.TestCase):
+    """S12c: the authored line after a generated reply never says the reply again in other words,
+    and a reply that carries the move is credited. Owner (verbatim): "better report also a better
+    conversation i need a balance"; "i donot want any bugs or any malfunctions or conversational
+    flow misses to be seen". Every example here is invented."""
+
+    MOVE_WORDS = {
+        # Her own words that carry the move (live shapes, invented wording).
+        'F2-PRIMARY': ("That might work, but I'm not sure two evenings would be enough for me.",
+                       'Evenings plus a weekend block sounds tight. What does a typical week '
+                       'ask of learners?',
+                       "I'd need to know whether that schedule is realistic for my week.",
+                       'Two evenings may be hard to keep up with my current load. What would it '
+                       'need each week?',
+                       "I still can't predict my weeks. What would the programme expect?",
+                       'Two evenings a week worries me. What would it take from me?',
+                       'That sounds like a lot on top of my week. What would it need?',
+                       'My schedule shifts week to week, so what would it need from me?',
+                       'What worries me is whether I can keep that pace with interviews running.',
+                       "I'm unsure whether I can really hold two evenings without slipping.",
+                       "That plan assumes my evenings are free, and they aren't reliably. What then?",
+                       'Interview weeks will break a fixed two-evening plan. What would it need?',
+                       'My worry is whether a fixed plan can survive weeks when interviews pile up.',
+                       'I still need to know whether it truly fits my research schedule.',
+                       "I'd need the weekly study hours before agreeing to that plan.",
+                       'I still need the weekly time it expects before I can judge that.'),
+        'F3-PUSH': ('Could you walk me through how the projects help me connect ML ideas?',
+                    'Would the review show me whether it fixes where I got rejected?'),
+        'F4-PRIMARY': ('Before I go further I need to talk this through with my father, since big '
+                       "decisions like this aren't mine alone.",
+                       'Before I settle on a payment schedule, I need to talk it through with my '
+                       'father.',
+                       "I'd want to run the figures past my husband before deciding anything."),
+        'F4-PUSH': ('Could you put a dated timeline in writing that I can go through with my '
+                    'partner?',
+                    'A written summary would help me sit down with him. What would it include?',
+                    'What could I show my husband so we can decide together?',
+                    'What should I raise with my husband so I am ready for that opening?'),
+        'F3-PRIMARY': ('I can find lessons online already, so what would actually keep me going '
+                       'this time?',
+                       'Would those projects show me how to turn my research skills into '
+                       'industry answers?',
+                       'Would the reviews help me put the topics together under pressure?',
+                       'Plenty of videos are free online already, so what would make this '
+                       'different?',
+                       'Would the review be close enough to a real round to fix where I fell '
+                       'short?',
+                       "Would that practice mirror the interview tasks where I've fallen short?"),
+    }
+    NEAR_MISSES = {
+        'F2-PRIMARY': ('Is the project workload realistic for beginners?',
+                       'Is it realistic to get a job afterwards?', 'How long does it take each week?',
+                       'Is there a break in my schedule?', 'Will the plan survive a holiday?',
+                       'Does the course break for holidays?', 'Does it fit my background?',
+                       'How many hours a week are the live classes?'),
+        'F3-PUSH': ('Do the projects connect to GitHub?', 'Where did I get rejected?'),
+        'F4-PRIMARY': ('My father works in finance.', 'I talked to my husband about the weather.',
+                       'My partner likes the idea of data science.'),
+        'F4-PUSH': ('Is there a timeline for the course?', 'My husband works in a bank.'),
+        'F3-PRIMARY': ('Do we put projects together in teams?', 'Can I turn my camera off?',
+                       'What does the course cover?', 'Are the videos online?',
+                       'Can you fix the audio?'),
+    }
+
+    def test_her_own_words_for_the_move_prove_it_and_near_misses_do_not(self):
+        from r1_scheduler import markers_match
+        for move_id, replies in self.MOVE_WORDS.items():
+            for reply in replies:
+                with self.subTest(move=move_id, reply=reply):
+                    self.assertTrue(markers_match(STAGED_MOVE_MARKERS[move_id], reply))
+        for move_id, replies in self.NEAR_MISSES.items():
+            for reply in replies:
+                with self.subTest(move=move_id, near=reply):
+                    self.assertFalse(markers_match(STAGED_MOVE_MARKERS[move_id], reply))
+
+    def test_a_decision_worry_in_her_words_gets_no_authored_restatement(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F4-PRIMARY')
+        speech = hear(e, plan, 'Before I go further, I need to talk this through with my father, '
+                               "since decisions like this aren't mine alone.")
+        self.assertEqual(speech.tail_text, '')
+        self.assertTrue(e.scheduler.is_delivered('F4-PRIMARY'))
+
+    def test_a_fact_sentence_said_in_other_words_is_never_said_again(self):
+        e = engine('p2_recent_grad')
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('Who else is part of this decision, and what would make it easier?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-decision')
+        speech = hear(e, plan, 'My contract renewal is in six months and I want a data science role '
+                               'before another renewal. I talk major decisions over with my father, '
+                               'so I need a plan I can explain to him.', 40)
+        self.assertEqual(speech.tail_text, '')
+        self.assertIsNotNone(e.staged_facts.records['decision']['first_reveal_turn'])
+
+    def test_a_short_fact_sentence_said_with_its_four_letter_words_is_carried(self):
+        from r1_scheduler import markers_match
+        from r1_staged_content import staged_sentence_markers
+        spec = engine().staged_facts.facts['time']
+        second = staged_sentence_markers(spec.full_text)[-1]
+        self.assertTrue(markers_match((second,), 'I need something that bends when home gets busy.'))
+        for loose in ('I work from home.', 'I need a plan.', 'It still works.'):
+            with self.subTest(loose=loose):
+                self.assertFalse(markers_match((second,), loose))
+
+    def test_her_test_asked_in_her_own_words_gets_no_second_copy(self):
+        from r1_roleplay import _staged_restates
+        said = ('Say a week gets taken by supervision, what would I do about the study slots I '
+                'missed? I want to know how catch-up works.')
+        self.assertTrue(_staged_restates(
+            'What would I do in a week when supervision takes over the study slots?', said))
+        self.assertFalse(_staged_restates('My funding ends in eight months.', said))
+
+    def test_a_fact_sentence_she_left_out_is_still_told(self):
+        e = engine('p2_recent_grad')
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('Who else is part of this decision, and what would make it easier?', 40)
+        speech = hear(e, plan, 'My father and I decide big things together.', 40)
+        self.assertIn('renewal', speech.tail_text)
+
+    def test_asking_for_the_weekly_hours_as_a_need_is_her_question(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F2-PRIMARY')
+        speech = hear(e, plan, 'Two evenings might work for me, but I still need the weekly hours '
+                               'to judge it.')
+        self.assertNotIn('?', speech.tail_text)
+
+    def test_after_her_own_question_the_authored_question_is_left_out(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F2-PRIMARY')
+        surface = e.staged_facts.facts['time'].surface_text
+        speech = hear(e, plan, 'Before I agree, how many hours a week would this take for someone '
+                               'like me?')
+        self.assertEqual(speech.tail_text, surface.split('. ')[0] + '.')
+        self.assertNotIn('?', speech.tail_text)
+        self.assertTrue(e.scheduler.is_delivered('F2-PRIMARY'))
+        # No question in her reply: the authored question still follows.
+        e2 = engine('p2_recent_grad')
+        plan2 = owed_move_plan(e2, 'F2-PRIMARY')
+        self.assertEqual(hear(e2, plan2, 'That plan sounds fine to me.').tail_text, surface)
+
+    def test_a_sentence_heard_before_a_cut_is_never_said_again_in_the_retry(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F2-PRIMARY')
+        surface = e.staged_facts.facts['time'].surface_text
+        first = surface.split('. ')[0] + '.'
+        speech = e.compose_speech(plan, f'I see. {surface}')
+        e.record_spoken(plan, f'I see. {first}', r_sec=e.last_r + 2, interrupted=True,
+                        by_candidate=False)
+        retry = e.plan_turn('Let us plan two evenings and a weekend catch-up for you.',
+                            e.last_r + 30)
+        self.assertEqual(retry.move_id, 'F2-PRIMARY')
+        speech = e.compose_speech(retry, 'There is not much spare time in my week.')
+        self.assertNotIn(first, speech.tail_text)
+
+    def test_her_test_said_in_full_as_a_statement_gets_no_question_after_it(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F4-PUSH')
+        said = ("What I'd take to my father is a written plan, and we'd talk it through before "
+                "the renewal.")
+        self.assertEqual(hear(e, plan, said).tail_text, '')
+        self.assertTrue(e.scheduler.is_delivered('F4-PUSH'))
+        # A statement that misses the test still gets the authored question.
+        e2 = engine('p2_recent_grad')
+        plan2 = owed_move_plan(e2, 'F4-PUSH')
+        self.assertEqual(hear(e2, plan2, 'My father works long hours.').tail_text,
+                         e2.staged_facts.facts['decision'].test_text)
+
+    def test_her_background_told_with_a_fact_is_never_volunteered_again(self):
+        e = engine('p4_research_scholar')
+        plan = e.plan_turn('What have you tried before, and what do you do for work?', 10)
+        self.assertTrue(plan.line_id.startswith('ST-FACT-'))
+        hear(e, plan, "I did my PhD and now I'm a postdoc, working a lot with Python, R and "
+                      'statistics. I was rejected after an industry case round.', 10)
+        self.assertIn('domain', e.director.discovery_spoken)
+        r, lines = 40, []
+        for _ in range(6):
+            plan = e.plan_turn('Our programme has lots of great features.', r)
+            lines.append(plan.line_id)
+            hear(e, plan, '', r)
+            r += 30
+        self.assertNotIn('ST-DOMAIN', lines)
+
+    def test_why_she_is_looking_now_in_her_own_words_needs_no_surface_line(self):
+        e = engine('p2_recent_grad')
+        r = 10
+        for _ in range(8):
+            plan = e.plan_turn('Our programme has lots of great features.', r)
+            if plan.line_id == 'ST-MOTIVATION':
+                break
+            hear(e, plan, '', r)
+            r += 30
+        self.assertEqual(plan.line_id, 'ST-MOTIVATION')
+        own = 'I want to move from contract reporting work into a full data science role.'
+        self.assertEqual(hear(e, plan, own, r).tail_text, '')
+        self.assertIn('motivation', e.director.discovery_spoken)
+
+    def test_a_motivation_reply_that_says_nothing_about_why_gets_the_line(self):
+        e = engine('p2_recent_grad')
+        r = 10
+        for _ in range(8):
+            plan = e.plan_turn('Our programme has lots of great features.', r)
+            if plan.line_id == 'ST-MOTIVATION':
+                break
+            hear(e, plan, '', r)
+            r += 30
+        self.assertEqual(hear(e, plan, 'I am in Dallas.', r).tail_text, plan.scripted_text)
+
+    def test_the_harness_counts_a_tail_that_restates_the_reply(self):
+        said = 'I need to talk it through with my father and get a clear plan.'
+        x = dict(spoken=said + ' I need a clear plan to talk through with my father.',
+                 generated=said, voiced='generated+fallback', line_id=None)
+        self.assertEqual(ST.voice_rates([x])['tail_restate'], 1)
+        x2 = dict(spoken=said + ' My renewal is in six months.', generated=said,
+                  voiced='generated+fallback', line_id=None)
+        self.assertEqual(ST.voice_rates([x2])['tail_restate'], 0)
+
+
+class S12cOpeners(unittest.TestCase):
+    """S12c: she does not keep starting her replies the same way or leaning on one filler word.
+    The guidance is per-turn (worker-written, her own words); the prompt prefix stays byte-stable.
+    Every example here is invented."""
+
+    def test_her_recent_openers_and_filler_words_are_in_the_reminder_not_the_prefix(self):
+        from r1_staged_content import STAGED_VOICE_OPENERS
+        e = engine()
+        prefix = e.learner_prefix_text()
+        r = 10
+        for said in ("That's good to hear. I work in pharma operations.",
+                     'Honestly, my days are full with work.',
+                     "That's good to know, and it actually helps."):
+            hear(e, e.plan_turn('Our programme has lots of great features.', r), said, r)
+            r += 30
+        plan = e.plan_turn('Our programme has lots of great features.', r)
+        self.assertIn(STAGED_VOICE_OPENERS.split('{')[0], plan.reminder)
+        self.assertIn('"Honestly my days"', plan.reminder)
+        self.assertIn('"actually"', plan.reminder)
+        self.assertEqual(e.learner_prefix_text(), prefix)
+
+    def test_quoting_her_openers_is_never_read_as_the_note_read_aloud(self):
+        e = engine()
+        r = 10
+        for said in ("That's good to hear, and I work in pharma operations.",
+                     "That's good to know, my evenings are busy."):
+            hear(e, e.plan_turn('Our programme has lots of great features.', r), said, r)
+            r += 30
+        plan = e.plan_turn('Our programme has lots of great features.', r)
+        reply = "That's good to hear, but how would it work for me?"
+        self.assertNotIn('instruction_echo', [h.rule for h in guard_text(reply, plan.guard_ctx).hits])
+
+    def test_the_harness_counts_an_opener_used_in_her_previous_five_turns(self):
+        turns = [dict(spoken=t, voiced='generated') for t in (
+            "That's good to hear. A.", 'Honestly, my week is full.', 'My kids are young.',
+            "That's good to hear, but how?", 'What would I do?', 'Fine.', 'One two three.',
+            'Four five six.', 'Seven eight nine.', 'Ten eleven twelve.', 'Thirteen fourteen x.',
+            "That's good to hear again.")]
+        rates = ST.voice_rates(turns)
+        self.assertEqual(rates['opener_repeat'], 1)  # the fourth turn; the last is six turns on
+        self.assertEqual(rates['turns'], 12)
+
+
+class S12cCommitment(unittest.TestCase):
+    """S12c: a deferral, a negated commitment or taking it to her decision-maker is never read as
+    a commitment in her generated staged words, so the natural sentence is kept; a yes of her own
+    is still dropped. The legacy classifier is unchanged. Every example here is invented."""
+
+    KEEP = ("I'll take it to my husband first.", "I'm not ready to commit today.",
+            'I want to move forward, but I need a clear plan to discuss with my husband.',
+            'No, not enrolling yet.', "Before enrolling, I'd want to talk it over with my family.",
+            "I can't commit tonight.", "I'd need to run it past my partner before deciding.")
+    BLOCK = ("I'll take it.", "I'll enrol today.", 'So I want to move forward.',
+             "I'd like to enrol once my husband agrees.", "I'm ready to commit.", 'Sign me up.',
+             "I'll enrol, but I'll talk it over with my husband first.",
+             "Shouldn't I just enrol now?", "I can't wait to enrol.")
+
+    def test_a_deferral_in_her_words_is_kept_in_every_stage(self):
+        for stage in ('time', 'pricing', 'decision_close'):
+            ctx = staged_ctx(stage)
+            for good in self.KEEP:
+                with self.subTest(stage=stage, good=good):
+                    self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_a_commitment_of_her_own_is_still_dropped(self):
+        for stage in ('time', 'pricing', 'decision_close'):
+            ctx = staged_ctx(stage)
+            for bad in self.BLOCK:
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_the_legacy_reading_is_unchanged(self):
+        from r1_commitment import Level, classify_learner_commitment
+        self.assertEqual(classify_learner_commitment("I'll take it to my husband first."),
+                         Level.STRONG)
+        self.assertEqual(classify_learner_commitment(
+            'I want to move forward, but I need a clear plan to discuss with my husband.'),
+            Level.STRONG)
+
+
+class S12cFreeMaterial(unittest.TestCase):
+    """S12c: before pricing, "free lessons" is price talk too (owner: price "should never raise
+    it before the pricing stage"), so the reminder tells her not to say anything is free and the
+    guard still drops it; "lessons online" is hers to say. Every example here is invented."""
+
+    def test_free_is_price_talk_before_pricing_and_the_reminder_says_so(self):
+        for stage in ('discovery', 'time', 'value'):
+            ctx = staged_ctx(stage)
+            with self.subTest(stage=stage):
+                self.assertEqual(guard_text("I've mostly used free videos so far.", ctx).text, '')
+                good = "I've mostly used videos online so far."
+                self.assertEqual(guard_text(good, ctx).text, good)
+        e, plan = stage_plan('value')
+        self.assertIn('anything being free', plan.reminder)
+
+
+class S12cMoneyReader(unittest.TestCase):
+    """S12c: before pricing, a "how much" about her week is a time question, not money talk;
+    a "how much" about money is still blocked. Every example here is invented."""
+
+    def test_a_time_question_with_how_much_is_kept_before_pricing(self):
+        for stage in ('discovery', 'time', 'value'):
+            ctx = staged_ctx(stage)
+            for good in ('How much would the programme demand each week?',
+                         'Catch-up only works if I know how much ground each week covers.',
+                         'How much would the course expect of me on a weekday?'):
+                with self.subTest(stage=stage, good=good):
+                    self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_money_with_how_much_is_still_blocked_before_pricing(self):
+        for stage in ('discovery', 'time', 'value'):
+            ctx = staged_ctx(stage)
+            for bad in ('How much would it cost each week?', 'How much is it?',
+                        'How much would I pay each month?', 'How much does it demand in fees?'):
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+
+class S12cPendingFact(unittest.TestCase):
+    """S12c: when one question asked about two facts, the second is told on her next turn only if
+    his next turn still invites it; otherwise it waits for a relevant question and the hint ladder
+    applies to it again. Every example here is invented."""
+
+    DOUBLE = 'How do your evenings look, and what happened the last time you tried to learn?'
+
+    def asked_both(self):
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn(self.DOUBLE, 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-time')
+        hear(e, plan, '', 40)
+        return e
+
+    def test_a_pitch_after_the_double_question_does_not_get_the_second_fact(self):
+        e = self.asked_both()
+        plan = e.plan_turn('Our programme has lots of great features.', 70)
+        self.assertNotEqual(plan.line_id, 'ST-FACT-value')
+        hear(e, plan, '', 70)
+        # It waits for a relevant question.
+        plan = e.plan_turn('What happened when you tried to learn before?', 100)
+        self.assertEqual(plan.line_id, 'ST-FACT-value')
+
+    def test_an_invitation_after_the_double_question_gets_the_second_fact(self):
+        e = self.asked_both()
+        self.assertEqual(e.plan_turn('Could you tell me more?', 70).line_id, 'ST-FACT-value')
+
+    def test_a_question_he_has_not_had_answered_yet_is_still_his_question(self):
+        # Asked once and nothing answered it on that turn: it is told when she next can.
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        e.staged_facts._probe('value', 40)
+        e.staged_facts.observe_candidate('Our programme has lots of great features.', turn=41,
+                                         stage_id='discovery')
+        self.assertIn('value', e.staged_facts._pending_reveals)
+
+
+class S12cGuardOwnWords(unittest.TestCase):
+    """S12c: words she has already said aloud, or her own authored line for this turn, are no
+    new disclosure of a hidden fact. Every example here is invented."""
+
+    def test_her_surface_worry_in_her_own_words_is_not_a_decision_leak(self):
+        e = engine('p2_recent_grad')
+        plan = owed_move_plan(e, 'F4-PRIMARY')
+        said = ("That's the thing, I need to think through this decision with my father before "
+                "starting.")
+        self.assertEqual(guard_text(said, plan.guard_ctx).text, said)
+
+    def test_a_marker_she_already_said_aloud_is_hers_to_say_again(self):
+        from dataclasses import replace
+        ctx = replace(staged_ctx('value', known=()), staged_own='')  # nothing said aloud yet
+        said = 'With my kids at home, how would the mentor help me?'
+        self.assertEqual(guard_text(said, ctx).text, '')  # her kids: the hidden time fact
+        own = replace(ctx, staged_own=normalize('I have two kids at home.'))
+        self.assertEqual(guard_text(said, own).text, said)
+
+    def test_the_figures_of_a_fact_she_has_told_are_hers_in_digits_too(self):
+        ctx = staged_ctx('pricing')
+        good = 'Around $500 to $700 a month is what I could manage.'
+        self.assertEqual(guard_text(good, ctx).text, good)
+        self.assertEqual(guard_text('$900 a month would work for me.', ctx).text, '')
+
+    def test_saying_she_has_not_heard_the_cost_is_no_product_claim(self):
+        ctx = staged_ctx('pricing')
+        for good in ("Sorry, I still haven't heard the course cost.",
+                     "You still haven't told me the course fee.",
+                     "I'd still like a figure for the course cost before anything else."):
+            with self.subTest(good=good):
+                self.assertEqual(guard_text(good, ctx).text, good)
+        self.assertEqual(guard_text('The course costs five thousand dollars.', ctx).text, '')
+
+    def test_words_of_a_fact_her_own_line_says_are_hers_this_turn(self):
+        e = engine('p3_data_analyst')
+        plan = owed_move_plan(e, 'F4-PUSH')
+        self.assertIn('internal opening', plan.guard_ctx.staged_authorized_text)
+        good = 'What could I take to my husband so we are ready for that internal opening?'
+        self.assertEqual(guard_text(good, plan.guard_ctx).text, good)
+        # The rest of her hidden fact is still guarded.
+        bad = 'The next internal opening is in six to eight months.'
+        self.assertEqual(guard_text(bad, plan.guard_ctx).text, '')
+
+    def test_her_public_job_words_are_no_hidden_fact_run(self):
+        e = engine('p2_recent_grad', variant='v2')
+        plan = e.plan_turn('Our programme has lots of great features.', 10)
+        good = 'I want to move past contract reporting work into a data science role.'
+        self.assertEqual(guard_text(good, plan.guard_ctx).text, good)
+        bad = 'My contract reporting work and interview preparation both take my evenings.'
+        self.assertEqual(guard_text(bad, plan.guard_ctx).text, '')
+
+
+class S12cReviewGuards(unittest.TestCase):
+    """S12c review: the deferral, time-question and not-heard exemptions keep her natural
+    sentences, but never a yes, a price question or a product claim hidden inside one. Owner
+    (verbatim): price "should never raise it before the pricing stage"; "i donot want any bugs or
+    any malfunctions or conversational flow misses to be seen". Every example here is invented."""
+
+    STAGES = ('discovery', 'time', 'value', 'pricing', 'decision_close')
+    # A yes in other words: a double negative, a done deal, a link, a negated condition.
+    YES = ("I wouldn't hesitate to enrol.", "I couldn't be more ready to enrol.",
+           "There's no reason not to sign up today.", "I can't see any reason not to enrol now.",
+           "I don't want to delay enrolling.", "I'm not opposed to enrolling.",
+           "I'm not against signing up.", "Nothing is stopping me from enrolling.",
+           "I'll talk to my husband, but I'm enrolling today.",
+           "Yes, and I'll take it to my husband tonight to tell him I've enrolled.",
+           'Before I enrol, I need to know the link works, so send it.',
+           "I'd sign up if I don't have to pay upfront.",
+           "I'd enrol after I discuss it with my husband.",
+           "I wouldn't mind starting next week.", "I'd go ahead after I discuss it with my husband.")
+
+    def test_a_yes_inside_a_negation_or_a_deferral_is_still_dropped(self):
+        for stage in self.STAGES:
+            ctx = staged_ctx(stage)
+            for bad in self.YES:
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_the_natural_deferrals_are_still_kept(self):
+        keep = (*S12cCommitment.KEEP, "I'm not in a position to enrol yet.",
+                "I won't commit if I can't explain it to my husband.")
+        for stage in self.STAGES:
+            ctx = staged_ctx(stage)
+            for good in keep:
+                with self.subTest(stage=stage, good=good):
+                    self.assertEqual(guard_text(good, ctx).text, good)
+
+    def test_a_how_much_is_time_only_when_it_asks_what_the_course_demands(self):
+        for stage in ('discovery', 'time', 'value'):
+            ctx = staged_ctx(stage)
+            for bad in ('How much would that come to per week?',
+                        'How much does it require each week, five hundred?',
+                        'How much would the programme demand from my wallet each week?',
+                        'How much per week, roughly?'):
+                with self.subTest(stage=stage, bad=bad):
+                    self.assertEqual(guard_text(bad, ctx).text, '')
+
+    def test_taking_the_enrolment_link_in_her_own_words_is_dropped(self):
+        # Live shape (invented wording): he offered the link, she said "Sure, send it over"
+        # before any scripted outcome. A written summary she asks for is still hers to ask.
+        from dataclasses import replace
+        ctx = staged_ctx('decision_close')
+        offered = replace(ctx, staged_advisor=normalize(
+            'Shall I send you the enrolment link so you can join the next batch?'))
+        for bad in ('Sure, send it over, but I will look at it before deciding.',
+                    'Okay, send that through and I will check it.'):
+            with self.subTest(bad=bad):
+                self.assertEqual(guard_text(bad, offered).text, '')
+        for good in ('Can you send that in writing so we can look at it together?',
+                     'Could you send me the monthly payment and total in writing instead?'):
+            with self.subTest(good=good):
+                self.assertEqual(guard_text(good, offered).text, good)
+        summary = replace(ctx, staged_advisor=normalize(
+            'I will send a written summary with a dated plan for your husband.'))
+        good = 'Please send it over so I can read it with my husband.'
+        self.assertEqual(guard_text(good, summary).text, good)
+
+    def test_not_heard_the_cost_never_excuses_a_product_claim_beside_it(self):
+        ctx = staged_ctx('pricing')
+        for bad in ("I don't know the cost, but the mentors are from Google.",
+                    "I haven't heard the price, and the classes are live every weekend."):
+            with self.subTest(bad=bad):
+                self.assertEqual(guard_text(bad, ctx).text, '')
+
+
 if __name__ == '__main__':
     unittest.main()

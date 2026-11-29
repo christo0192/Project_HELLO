@@ -1175,6 +1175,10 @@ def summarize(entries: Sequence[Mapping[str, Any]], *, enrol_floor: float = 0.75
         voicing=dict(voicing), guard_rules=dict(guard_rules.most_common()),
         guard_lost_rate=_share(voicing['guard_lost'], voicing['turns']),
         tail_rate=_share(voicing['tail'], voicing['turns']),
+        # S12c: tails that say the reply again (target zero) and turns that begin with the
+        # same three words as one of her previous five.
+        tail_restate_rate=_share(voicing['tail_restate'], voicing['turns']),
+        opener_repeat_rate=_share(voicing['opener_repeat'], voicing['turns']),
     )
     legacy = [e for e in entries if e.get('legacy')]
     if legacy:
@@ -1434,6 +1438,9 @@ def _print_summary(summary: Mapping[str, Any], say=print) -> None:
             f"{v.get('generated_tail', 0)}, fallback only {v.get('fallback_only', 0)}, hint "
             f"{v.get('hint', 0)}, verbatim {v.get('verbatim', 0)}; reply lost to a guard "
             f"{summary.get('guard_lost_rate')}, authored tail (not a hint) {summary.get('tail_rate')}")
+        say(f"tails that restate the reply {v.get('tail_restate', 0)} "
+            f"({summary.get('tail_restate_rate')}); opener repeated within five turns "
+            f"{v.get('opener_repeat', 0)} ({summary.get('opener_repeat_rate')})")
         say(f"guard rules: {summary.get('guard_rules') or {}}")
     say('PASS' if summary['passed'] else 'FAIL')
 
