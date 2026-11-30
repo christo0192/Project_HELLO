@@ -3323,7 +3323,8 @@ PHONE_GENERAL_FOLLOWUP_CONTROL = (
 #: control text (its 6-word instruction-echo veto would reject natural asks).
 #: Owner decision 2026-11-29 ("i prefer warmth on this"): the acknowledgement
 #: is warm and specific to what the candidate just said, varied from call to
-#: call; a light, kind reaction is welcome. The hard limits stay: no figure,
+#: call; a light, kind reaction is welcome, and after a real hardship a brief
+#: kind word of sympathy, on every slot (lane K). The hard limits stay: no figure,
 #: nothing they did not say, no verdict on their suitability, chances or the
 #: outcome, no promise, no verdict on a pay expectation, one question.
 PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
@@ -3339,7 +3340,13 @@ PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
     "their answer. Do not open with a generic thank-you or a stock filler that would "
     "fit any answer (such as thanks for sharing, good to know, that's helpful to know, "
     "or that's a solid one), and vary how you begin. A light, kind reaction to what they "
-    "said is welcome. The acknowledgement never repeats, rounds or guesses their number, "
+    "said is welcome. If what they just said includes a real hardship for them (a serious "
+    "illness, an accident or a death in the family, losing a job in a layoff or a shutdown, "
+    "not being paid, or harassment or mistreatment at work), open instead with one brief, "
+    "kind word of sympathy in your own words, without explaining, judging or repeating the "
+    "hardship, then ask your question; an ordinary change (a transfer, a relocation, a "
+    "marriage, a better offer, growth, pay, the commute or the shift timing) is not a "
+    "hardship. The acknowledgement never repeats, rounds or guesses their number, "
     "date or amount (not even a count such as a couple of years), never adds anything "
     "they did not say (such as calling them flexible), never guesses at the part they "
     "have not said yet, never compares them with anyone, never praises or grades them, "

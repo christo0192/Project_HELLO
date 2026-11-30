@@ -838,17 +838,13 @@ PART_LABEL: dict[str, str] = {
 #: (a place, a course comparison). Guidance for the acknowledgement only:
 #: never question text. Owner decision 2026-11-29 (warmth): the earlier
 #: "very short lead-in" notes on q3.talk_time and q5.durations are gone (they
-#: made those slots open with a stock thank-you); q5.durations keeps its
-#: hardship exception. The model still words its own question.
+#: made those slots open with a stock thank-you). The hardship exception (a
+#: brief kind word after a real hardship) is in the one follow-up instruction,
+#: so it holds on every slot (lane K). The model still words its own question.
 PART_ACK_NOTE: dict[str, str] = {
     "q5.durations": (
         "Do not explain or lecture about their reason for moving: name it warmly, in a "
-        "few words of your own. If the reason was a real hardship for them (a serious "
-        "illness or a death in the family, losing the job in a layoff or a shutdown, or "
-        "harassment or mistreatment at work), open instead with one brief, kind word of "
-        "sympathy in your own words, without explaining, judging or repeating the reason, "
-        "then ask your question. An ordinary change, such as a transfer, a relocation, a "
-        "better offer, growth, pay, the commute or the shift timing, is not a hardship."
+        "few words of your own."
     ),
     "q4.prior_day_shift": (
         "Do not describe the office, the area or the commute beyond what they said themselves."

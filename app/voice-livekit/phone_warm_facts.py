@@ -1469,6 +1469,23 @@ _FOLLOWUP_ACK_TIMING_TOPIC_RE = re.compile(
     r"^(?:notice|join|joins|joined|joining|start|starts|started|starting|availab\w*|dates?|"
     r"serving|serve|immediate\w*)$"
 )
+#: Lane K (bundle review N1): on a model follow-up only, a sentence that
+#: carries a word of sympathy ("I'm sorry", "that must have been hard", "that
+#: sounds stressful") after a hardship. The base S09 rule would swap it for a
+#: stock thank-you because it paraphrases a pay or job hardship in words the
+#: candidate never used ("going months without pay"); that coldness is what
+#: the owner's warmth decision rules out. A verdict, a figure or an unsaid
+#: reading of timing or flexibility in it is still replaced. Bounded, no ``.*``.
+_FOLLOWUP_SYMPATHY_RE = re.compile(
+    r"\b(?:sorry|condolences|tough|stressful|difficult|rough|painful|upsetting|heartbreaking|"
+    r"awful|terrible|hard\s+(?:time|times|situation|period|phase|year|spot|blow|thing)|"
+    r"(?:must|would|must've|would've)\s+(?:have\s+)?been\s+(?:really\s+|very\s+|so\s+|incredibly\s+)?"
+    r"(?:hard|tough|difficult|rough|stressful|painful)|"
+    r"(?:that's|that\s+is|it's|it\s+is|is|was)\s+(?:really\s+|very\s+|so\s+|incredibly\s+)?hard|"
+    r"hope\s+(?:he|she|they|you|your\s+\w+)(?:'s|'re|\s+is|\s+are)?\s+"
+    r"(?:doing|feeling|getting|recovering|better|okay|ok|well))\b",
+    re.IGNORECASE,
+)
 
 
 def phone_warm_followup_ack_judged(clause: Any, candidate_words: Any, *, money: bool = False) -> bool:
@@ -1584,6 +1601,9 @@ class PhoneWarmAckGuard:
                     self._support_followup |= group
         #: The held sentence was flagged by a follow-up judgement.
         self._held_judged = False
+        #: Follow-up only: how many held clauses were clean lookahead before
+        #: the first flagged one (a sympathy opening that is kept).
+        self._held_clean = 0
         self._objective_words = _ack_overlap_words(objective)
         self._numbers = (
             phone_warm_ack_number_facts(candidate_texts)
@@ -1626,6 +1646,14 @@ class PhoneWarmAckGuard:
         return unsupported \
             or phone_warm_ack_number_unsupported(clause, self._numbers) \
             or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked)
+
+    def _followup_hard(self, text: str) -> bool:
+        """Follow-up only: what neither sympathy nor a context subject excuses
+        in a flagged sentence: a reading of timing or flexibility the
+        candidate never gave, or a number they did not say or that moved."""
+        return phone_warm_followup_ack_unsaid_reading(text, self._support_followup) \
+            or phone_warm_ack_number_unsupported(text, self._numbers) \
+            or phone_warm_ack_number_moved_from_answer(text, self._last_answer, self._asked)
 
     def _judged(self, clause: str) -> bool:
         """Follow-up only: a verdict, a promise, graded praise, a pay verdict
@@ -1717,6 +1745,7 @@ class PhoneWarmAckGuard:
         held, self._held = "".join(self._held), []
         self._held_flagged = False
         self._held_judged = False
+        self._held_clean = 0
         self._out(out, held + rest)
         self._buf = ""
 
@@ -1740,11 +1769,34 @@ class PhoneWarmAckGuard:
         clauses, self._held = self._held, []
         flagged, self._held_flagged = self._held_flagged, False
         judged, self._held_judged = self._held_judged, False
+        clean, self._held_clean = self._held_clean, 0
+        if self._followup and flagged and 0 < clean < len(clauses):
+            # Model follow-up: a clean opening of sympathy held only as
+            # lookahead ("I'm sorry about the layoff,") is spoken; only the
+            # flagged rest of the sentence is replaced.
+            opening = "".join(clauses[:clean])
+            if _FOLLOWUP_SYMPATHY_RE.search(self._sentence + opening):
+                self._out(out, opening)
+                clauses = clauses[clean:]
         sentence = "".join(clauses)
         spoken = self._sentence
-        # A judged follow-up sentence (a verdict, a promise) is about the role
-        # or the team by nature: no context subject exempts it.
-        if not flagged or (not judged and _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence)):
+        if not flagged:
+            self._out(out, sentence)
+            return
+        if self._followup:
+            # Model follow-up: a sentence flagged only by the base rule (no
+            # verdict, no figure, no unsaid reading of timing or flexibility,
+            # no number the candidate did not give) is spoken when it is about
+            # the role or carries sympathy after a hardship. A judged sentence
+            # (a verdict, a promise) is about the role by nature: no context
+            # subject exempts it.
+            if not judged and not self._followup_hard(spoken + sentence) and (
+                _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence)
+                or _FOLLOWUP_SYMPATHY_RE.search(spoken + sentence)
+            ):
+                self._out(out, sentence)
+                return
+        elif _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence):
             self._out(out, sentence)
             return
         if spoken.strip():
@@ -1810,6 +1862,8 @@ class PhoneWarmAckGuard:
             if self._held_flagged or flagged:
                 # Held to the end of its sentence: a question cue later in
                 # the same sentence keeps every word of it.
+                if not self._held_flagged:
+                    self._held_clean = len(self._held)
                 self._held.append(clause)
                 self._held_flagged = True
                 if _ACK_SENTENCE_END_RE.search(clause) or (final and not self._buf):

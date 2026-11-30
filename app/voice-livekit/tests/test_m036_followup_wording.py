@@ -258,20 +258,30 @@ class TestPartLabels(unittest.TestCase):
                 self.assertNotRegex(note.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
                 self.assertNotIn(slots.FOLLOWUP_WORDING[key], note)
 
-    def test_q5_durations_note_allows_sympathy_after_a_hardship_only(self):
-        """Final review M2: a brief kind word in the model's own words after a
-        real hardship (no quoted phrase to repeat), never after an ordinary
-        change. Owner (warmth): an ordinary reason is named warmly, and a
-        mild remark about it is no longer forbidden."""
-        note = slots.PART_ACK_NOTE["q5.durations"]
-        self.assertIn("sympathy", note)
-        self.assertIn("in your own words", note)
-        for hardship in ("illness", "death", "layoff", "harassment"):
-            self.assertIn(hardship, note)
+    def test_the_hardship_exception_holds_on_every_follow_up_slot(self):
+        """Final review M2, then the bundle review N2 (6 of 40 lines ignored
+        an explicit hardship outside q5.durations): a brief kind word in the
+        model's own words after a real hardship (no quoted phrase to repeat),
+        never after an ordinary change, on EVERY follow-up slot. It lives in
+        the one instruction, so no slot can lose it; the q5.durations note
+        keeps only how to name an ordinary reason."""
+        text = agent.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION
+        self.assertEqual(text.count("sympathy"), 1)
+        self.assertIn("in your own words", text)
+        for hardship in ("illness", "death", "layoff", "harassment", "not being paid"):
+            self.assertIn(hardship, text)
         for ordinary in ("transfer", "relocation", "better offer"):
-            self.assertIn(ordinary, note)
-        self.assertNotRegex(note, "[\"“”]")
-        self.assertNotIn("sorry", note.lower())
+            self.assertIn(ordinary, text)
+        self.assertNotRegex(text, "[\"“”]")
+        self.assertNotIn("sorry", text.lower())
+        for key in slots.FOLLOWUP_WORDING:
+            with self.subTest(key=key):
+                built = agent._phone_followup_instruction("the missing part", ["the covered part"], key)
+                self.assertEqual(built.count("sympathy"), 1)
+                self.assertIn("is not a hardship", built)
+        note = slots.PART_ACK_NOTE["q5.durations"]
+        self.assertNotIn("sympathy", note)
+        self.assertIn("in a few words of your own", note)
         self.assertNotIn("makes sense", note)
         self.assertNotIn("very short", note)
 
@@ -810,6 +820,83 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
          "Oh, that sounds really stressful, not getting your salary on time. "
          "And roughly how long were you at each of those companies?"),
     ]
+
+    # Lane K (bundle review N1): the same on every slot. A sentence the model
+    # opens with sympathy is not swapped for a stock "Thanks for explaining
+    # that." because it paraphrases a pay or job hardship in words the
+    # candidate never used ("going months without pay"); a verdict, a figure
+    # or an unsaid reading of timing in it is still replaced.
+    Q9 = "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?"
+    UNPAID = "I'm expecting 6 lakhs, my last company did not pay me for months."
+    SYMPATHY_EVERY_SLOT = [
+        (Q7, UNPAID, "That sounds really stressful, going months without pay. "
+                     "And how open are you to negotiating that?"),
+        (Q7, UNPAID, "Going without pay for that long must have been really hard. "
+                     "And how open are you to negotiating on that?"),
+        (Q7, "I'm open to negotiation, I need a steady salary after my last company stopped paying us.",
+         "I'm sorry your last company stopped paying, that's a rough spot to be in. "
+         "And what annual CTC do you have in mind for this role?"),
+        (Q8, "Yes, I can start by then, I have been at home since my mother passed away.",
+         "I'm so sorry about your mother. And what's your current notice period?"),
+        (Q8, "Yes, I can join by then, I was laid off last month.",
+         "Oh, I'm sorry to hear about the layoff, losing a job like that is hard. "
+         "And what notice period are you on now?"),
+        (Q3, "About 110 calls a day, until the company let our whole team go.",
+         "Sorry to hear the whole team was let go, that must have been a tough time. "
+         "And roughly how much talk time did you average?"),
+        (Q9, "No, I'm in Patna, I came back after my father passed away.",
+         "I'm so sorry about your father. Would you be willing to relocate to Bangalore for this role?"),
+        (Q10, "I sold UPSC courses until the startup shut down without paying us.",
+         "Oh, I'm sorry the startup shut down without paying you, that's rough. "
+         "Have you sold any tech courses?"),
+        (Q2, "Target was 10 admissions every month, then my manager started harassing me.",
+         "I'm really sorry you went through that with your manager. "
+         "How did your results compare to that target?"),
+        (Q4, "Yes, I have, I left night shifts after my father's stroke so I could be home at night.",
+         "I'm sorry about your father's stroke, I hope he's recovering. "
+         "Would you be comfortable working day shifts from the Koramangala office?"),
+    ]
+    #: The kind opening is spoken; only the verdict, the figure or the unsaid
+    #: reading after it is replaced (closed with "got it"), never the question.
+    SYMPATHY_STILL_JUDGED = [
+        (Q7, UNPAID, "I'm sorry about the unpaid months, but that's a fair expectation. "
+                     "And how open are you to negotiating that?",
+         "I'm sorry about the unpaid months, got it. And how open are you to negotiating that?"),
+        (Q7, UNPAID, "That sounds stressful, going six months without pay. And how open are you to negotiating that?",
+         "That sounds stressful, got it. And how open are you to negotiating that?"),
+        # "us" (a context subject) no longer excuses an unsaid reading of
+        # timing on a model follow-up.
+        (Q8, "Yes, I can join by then, I was laid off last month.",
+         "I'm sorry about the layoff, at least you can join us soon. And what's your current notice period?",
+         "I'm sorry about the layoff, got it. And what's your current notice period?"),
+        (Q3, "About 110 calls a day, until the company let our whole team go.",
+         "I'm sorry about the layoff, you'd fit right in here. And roughly how much talk time did you average?",
+         "I'm sorry about the layoff, got it. And roughly how much talk time did you average?"),
+    ]
+
+    def test_sympathy_after_a_hardship_is_kept_on_every_slot(self):
+        for objective, answer, line in self.SYMPATHY_EVERY_SLOT:
+            self.assertTrue(line.endswith("?"))
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_a_verdict_figure_or_unsaid_reading_in_a_sympathy_sentence_is_still_replaced(self):
+        for objective, answer, line, expected in self.SYMPATHY_STILL_JUDGED:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (expected, 1))
+
+    def test_sympathy_lines_outside_a_follow_up_read_as_before(self):
+        """Flag discipline: on any other reply the sympathy rule is not read
+        (the base rule decides exactly as before this lane)."""
+        for objective, answer, line in self.SYMPATHY_EVERY_SLOT:
+            with self.subTest(line=line):
+                guard = wf.PhoneWarmAckGuard(
+                    wf.phone_warm_ack_support(answer, objective), objective=objective,
+                    last_answer=answer, asked=objective)
+                self.assertFalse(guard._followup)
+                self.assertIsNone(guard._support_followup)
 
     def test_sympathy_after_a_hardship_is_kept(self):
         for objective, answer, line in self.SYMPATHY:
