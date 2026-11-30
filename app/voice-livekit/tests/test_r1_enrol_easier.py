@@ -130,6 +130,35 @@ class EngineRuleTests(unittest.TestCase):
             self.assertIn("enrol_phrase_not_an_ask", plan.reasons)
             self.assertNotEqual(plan.commitment_level, Level.STRONG)
 
+    def test_a_deferred_ask_books_the_call_not_her_yes(self):
+        """Rehearsal 2026-11-30 (new1, confused): "would you maybe want to go ahead and enrol once
+        you've seen them?" got "Okay, let's do it ... I'll get started today".  Under the easier
+        rule an ask for a decision after she has seen the plans is the follow-up call; a later
+        real ask is graded for her yes again."""
+        deferred = ("Um, so I'll send the plans over. But, um, would you maybe want to go ahead "
+                    "and enrol once you've seen them?")
+        with flags("1"):
+            session = prepared()
+            plan = session.say(deferred, 800)
+            self.assertIn("enrol_phrase_not_an_ask", plan.reasons)
+            self.assertIn("enrol_ask_deferred", plan.reasons)
+            self.assertIn("ask_in_window:grade_medium", plan.reasons)
+            self.assertEqual(plan.commitment_level, Level.MEDIUM)
+            # The upgrade keeps its own pace: not on the very next turn after her callback.
+            session.say("Sure, I'll put those in the email as well.", 830)
+            later = session.say(ASK, 860)
+            # A real ask is graded for her yes again and lacks nothing by the rule; what can
+            # still hold it is her own word, the call with her decision maker she just booked.
+            self.assertIn("strong_gaps:none", later.reasons)
+            self.assertTrue(
+                {"commitment_upgraded", "upgrade_declined:decider_unresolved"}
+                & set(later.reasons), later.reasons)
+        with flags("0"):
+            session = prepared()
+            plan = session.say(deferred, 800)
+            self.assertNotIn("enrol_ask_deferred", plan.reasons)
+            self.assertIn("ask_in_window:grade_strong", plan.reasons)  # the previous reading
+
     def test_saying_okay_to_everything_still_ends_in_no(self):
         for value in ("1", "0"):
             with self.subTest(value=value), flags(value):

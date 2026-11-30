@@ -1156,6 +1156,43 @@ _INFO_OBJECT = re.compile(
     r"outline|agenda|schedule|timings?|reviews?|testimonials?|case stud(?:y|ies)|recordings?|"
     r"notes|summary|more about)\b"
 )
+# Rehearsal 2026-11-30 (R1_ENROL_EASIER): "would you maybe want to go ahead and enrol once you've
+# seen them?" and "if he's on board, you'd be ready to enrol on that call?" asked for a decision
+# AFTER she has seen the plans or talked to her family, and her scripted yes ("I'll get started
+# today") contradicted the ask itself.  Such a deferred ask is the follow-up call; an ask that
+# also says today or now stays an enrolment ask.
+_DEFERRAL = re.compile(
+    r"\b(?:once|after|when) (?:you|you and your \w+|you two|both of you)(?:'ve|'d| have| had)? "
+    r"(?:\w+ ){0,2}?(?:seen|see|read|reviewed|review|looked|look|gone|go|talked|talk|spoken|"
+    r"speak|discussed|discuss|checked|check|shown|show|got|get|received|receive|had|thought|think|"
+    r"compared|compare|sat|sit|slept|sleep)\b"
+    r"|\bif (?:he|she|they|your \w+|both of you)(?:'s| is| are)? (?:on board|okay|ok|fine|happy|"
+    r"comfortable|agrees?|approves?|says? yes)\b"
+    r"|\bon (?:that|our|your|the next|the follow[- ]?up) (?:call|chat)\b"
+    r"|\b(?:enrol+\w*|ready|decide|start\w*|join\w*|sign up) then\b"
+    r"|\bwhen the time comes\b"
+)
+_NOW = re.compile(
+    r"\b(?:today|now|right away|straight away|right here|on this call|immediately)\b"
+)
+
+
+def _deferred(lowered: str) -> bool:
+    return _DEFERRAL.search(lowered) is not None and _NOW.search(lowered) is None
+
+
+def deferred_enrol_ask(text: object) -> bool:
+    """True when some sentence of ``text`` asks her to enrol only later (R1_ENROL_EASIER).
+
+    The sentence holds an enrolment phrase (``enrol_ask_in``) and a deferral (once or after she
+    has seen, read or talked it over, if her decision maker is on board, on that call, "enrol
+    then", "when the time comes") and no today or now.  It is the follow-up call, so it is at most
+    a call ask; ``real_enrol_ask`` skips it.
+    """
+    for sentence in split_sentences(text):
+        if enrol_ask_in(sentence) is not None and _deferred(fold(sentence).lower()):
+            return True
+    return False
 
 
 def real_enrol_ask(text: object) -> bool:
@@ -1166,14 +1203,17 @@ def real_enrol_ask(text: object) -> bool:
     of information ("shall I send you the details?", "shall I go ahead and email you the
     curriculum?") and names no enrolment act (enrol, register, join, a seat, a deposit, payment,
     getting started, the link or the form ...).  A go-ahead to set up a call ("would you like me to
-    go ahead and set the call for seven?") is the call ask, not an enrolment ask.  "Are you
-    interested in moving forward?" and "Shall I share the link?" stay asks.
+    go ahead and set the call for seven?") is the call ask, not an enrolment ask, and so is an ask
+    for a decision later (``deferred_enrol_ask``).  "Are you interested in moving forward?" and
+    "Shall I share the link?" stay asks.
     """
     for sentence in split_sentences(text):
         phrase = enrol_ask_in(sentence)
         if phrase is None:
             continue
         lowered = fold(sentence).lower()
+        if _deferred(lowered):
+            continue
         if _INTEREST_PHRASE.search(phrase):
             if _ENROL_ACT.search(lowered) or _INTEREST_CUE.search(lowered):
                 return True

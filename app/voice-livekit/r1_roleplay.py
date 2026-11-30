@@ -117,6 +117,7 @@ from enum import Enum
 from typing import Any, Iterable
 
 from r1_commitment import (
+    Ask,
     CALLBACK_FALLBACK_SLOT,
     CALLBACK_OWN_SLOTS,
     COMMIT_STALL_R_SEC,
@@ -131,6 +132,7 @@ from r1_commitment import (
     classify_learner_commitment,
     commitment_line,
     ask_acts,
+    deferred_enrol_ask,
     detect_ask,
     enrol_ask_in,
     grade,
@@ -3258,6 +3260,7 @@ class RolePlayEngine:
             unvoiced = True
             self._unvoiced_asks += 1
         not_enrol = False
+        deferred = False
         if (
             ask is not None
             and ask.kind is AskKind.ENROL
@@ -3267,7 +3270,13 @@ class RolePlayEngine:
             # Owner 2026-11-30 (R1_ENROL_EASIER): "are you interested in this course?" or "shall I
             # send you the details?" is no request to enrol, so it cannot earn her yes; a call
             # proposal in the same turn still stands, and an offer to send is the e-mail offer.
-            ask = ask_acts(candidate_text).get(AskKind.CALL)
+            deferred = deferred_enrol_ask(candidate_text)
+            call = ask_acts(candidate_text).get(AskKind.CALL)
+            if call is None and deferred:
+                # "Would you be ready to enrol once you've seen them?" asks for her decision on
+                # the follow-up, so it is the call ask (at most her callback), never her yes now.
+                call = Ask(AskKind.CALL, ask.phrase)
+            ask = call
             not_enrol = True
             self._not_enrol_asks += 1
         wants = ask.kind if ask is not None else None
@@ -3280,6 +3289,8 @@ class RolePlayEngine:
             reasons.append("enrol_phrase_unvoiced")
         if not_enrol:
             reasons.append("enrol_phrase_not_an_ask")
+            if deferred:
+                reasons.append("enrol_ask_deferred")
         if obs.injection:
             reasons.append("injection_phrase_flagged")
         if break_kind:

@@ -1867,6 +1867,46 @@ class RealEnrolAskTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(real_enrol_ask(text))
 
+    def test_a_deferred_ask_is_no_real_ask_for_now(self):
+        """Rehearsal 2026-11-30: "would you maybe want to go ahead and enrol once you've seen
+        them?" and "if he's on board, you'd be ready to enrol on that call?" earned "I'll get
+        started today" (new1 confused, new2 pushy).  An ask for a decision after she has seen the
+        plans or talked to her family is the follow-up call, not a request to enrol now."""
+        from r1_commitment import deferred_enrol_ask, real_enrol_ask
+        for text in (
+            "Um, so I'll send the plans over. But, um, would you maybe want to go ahead and enrol "
+            "once you've seen them?",
+            "Before we wrap, just so I have it right, you'll speak with your father, and if he's "
+            "on board, you'd be ready to enrol on that call?",
+            "So we're clear, once you and your father have reviewed the written details on the "
+            "2pm call, if the monthly figure fits, would you be ready to enrol then?",
+            "When you've looked through them with your father, would you be ready to enrol then?",
+            "Would you like to enrol after you've talked it over with your husband?",
+            "So once you've seen them and talked it over with your husband, would you be ready "
+            "to enrol?",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(deferred_enrol_ask(text))
+                self.assertFalse(real_enrol_ask(text))
+
+    def test_an_ask_for_now_stays_real_whatever_else_it_says(self):
+        from r1_commitment import deferred_enrol_ask, real_enrol_ask
+        for text in (
+            "Would you like to go ahead and enrol today once you've reviewed the plans?",
+            "If that looks solid to you, would you be ready to enrol today?",
+            "Would you like to enrol now, and we keep the call with your father tonight?",
+            "Once you've got the link, would you like to enrol right away?",
+            "You've seen the plans. Would you like to enrol?",
+            "Would you like to enrol today? Once you've done that, we can talk again.",
+            "Would you like to get started and enrol today, with your husband joining the call?",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(deferred_enrol_ask(text))
+                self.assertTrue(real_enrol_ask(text))
+        for text in ("Okay.", "Could we do a quick call once you've seen the plans?", ""):
+            with self.subTest(text=text):
+                self.assertFalse(deferred_enrol_ask(text))
+
     def test_no_enrolment_phrase_is_no_real_ask(self):
         from r1_commitment import real_enrol_ask
         for text in ("Okay.", "Could we do a quick call on Thursday?", ""):
