@@ -36,6 +36,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+import agent as agent_mod
 import phone
 import phone_question_slots as slots
 from tests import m036_early_answer_harness as h
@@ -249,23 +250,35 @@ class TestQuestionBackIsBounded(_Flow):
 
 
 class _CutLine(_Flow):
-    def cut_call(self, profile, answer, cut_after=8, heard_before=False):
+    def cut_call(self, profile, answer, cut_after=8, heard_before=False, slow_key=None, then=None):
         """``cut_after``: the candidate turn whose reply line is cut; the
-        next turn is ``answer``, then the plain answers continue."""
-        lines = [PLAIN[q] for q in h.PLAN[:cut_after + 1]] + [answer] + [
-            PLAIN[q] for q in h.PLAN[cut_after + 2:]]
+        next turn is ``answer``, then the plain answers continue.
+        ``slow_key``: that key's commit outlives the bounded commit wait (a
+        slow API); ``then``: a candidate line said right after ``answer``."""
+        lines = [PLAIN[q] for q in h.PLAN[:cut_after + 1]] + [answer] + (
+            [then] if then is not None else []) + [PLAIN[q] for q in h.PLAN[cut_after + 2:]]
 
         async def scenario(clock):
             agent, session, state, client, hooks = await self.coordinator()
+            if slow_key is not None:
+                original_commit = client.commit_boundary
+
+                async def slow_commit(*args, **kwargs):
+                    key = kwargs.get("question_key", args[1] if len(args) > 1 else None)
+                    if key == slow_key:
+                        await asyncio.sleep(3.5)
+                    return await original_commit(*args, **kwargs)
+                client.commit_boundary = slow_commit
             try:
                 hooks["assistant_delivery_complete"].set()
                 trace = []
                 for index, text in enumerate(lines):
-                    await self.turn(hooks, text)
+                    context = await self.turn(hooks, text)
                     await asyncio.sleep(.05)
                     snapshot = agent._endpointing_reply_snapshot
                     asked = snapshot.get("fallback") or ""
-                    trace.append({"candidate": text, "delivered": asked})
+                    trace.append({"candidate": text, "delivered": asked,
+                                  "instructions": [str(i.get("content")) for i in context.items]})
                     if index == cut_after:
                         # The q10 line is cut after its bridge: the question
                         # itself never played.
@@ -285,9 +298,13 @@ class _CutLine(_Flow):
                                 h.plan_state().questions[cut_after + 1].key)
                     else:
                         self.deliver(hooks, asked)
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(4.0 if slow_key is not None else 1.0)
                 result = self.snapshot(agent, client, hooks)
+                calls = hooks["log"].info.call_args_list + hooks["log"].warn.call_args_list
                 result.update(
+                    categories=[call.kwargs.get("error_category") for call in calls
+                                if call.kwargs.get("error_type") in {
+                                    "phone_interrupted_recovery", "phone_m036_plain_answer"}],
                     trace=trace,
                     commits=[{"key": row["question_key"], "disposition": row["disposition"],
                               "covered": row["covered_question_keys"],
@@ -422,7 +439,12 @@ class TestAnswerWithAQuestionOfTheirOwn(_CutLine):
                 self.assertNotEqual(slots.plain_answer(h.Q9, reply, question_tail=True), slots.PLAIN_FULL)
                 script = _script({h.Q9: [reply, PLAIN[h.Q9]]})
                 on = self.run_call(h.ON, script)
-                self.assertGreaterEqual(len(self.asked(on, h.Q9)), 1)
+                # Review N6: today's handling exactly (S23 off), re-ask included.
+                child_off = self.run_call(S23_OFF, script)
+                self.assertEqual(len(self.asked(on, h.Q9)), len(self.asked(child_off, h.Q9)))
+                # The reply to the question-and-part turn is today's line. (The
+                # row may differ: the LATER plain answer is filed answered ON.)
+                self.assertEqual(on["trace"][8]["delivered"], child_off["trace"][8]["delivered"])
                 self.assertNotIn("question_first", self.plain_logs(on))
 
     @staticmethod
@@ -502,6 +524,198 @@ class TestNonAnswerBank(_Flow):
                         else:
                             nxt = h.PLAN[h.PLAN.index(question) + 1]
                             self.assertNotIn(nxt, on["trace"][reply_turn]["delivered"])
+
+
+#: The review's non-answers (generic wording): someone else's answer, a
+#: different question's answer, an unpunctuated question back, any number
+#: that is not a pay figure. None of them answers the question asked, so the
+#: predicate must abstain on every one under both readings (full or partial).
+REVIEW_NON_ANSWERS = (
+    (h.Q9, "My brother stays in Koramangala."),
+    (h.Q9, "The office is in Koramangala right"),
+    (h.Q9, "Is the office near Koramangala"),
+    (h.Q9, "Which part of Bangalore is the office in"),
+    (h.Q9, "Sorry?"),
+    (h.Q9, "Yes."),
+    (h.Q9, "It's fine."),
+    (h.Q9, "I would rather not say where I live."),
+    (h.Q9, "My parents live in Patna."),
+    (h.Q9, "My previous company was in Whitefield."),
+    (h.Q9, "I worked near Silk Board for two years."),
+    (h.Q9, "Can I work from home? I stay far."),
+    (h.Q9, "Ko ra man ga la hmm the the"),
+    (h.Q6, "I have 2 kids."),
+    (h.Q6, "I can join in 15 days."),
+    (h.Q6, "My friend gets 4 lakh there."),
+    (h.Q6, "The job posting said 3.5 lakh"),
+    (h.Q6, "Is it 5 lakh for this role"),
+    (h.Q6, "I worked at 2 companies."),
+    (h.Q6, "I handled 2 products."),
+    (h.Q6, "Sorry?"),
+    (h.Q6, "Yes."),
+    (h.Q6, "Rather not share that."),
+    (h.Q6, "Ninety nine one"),
+    (h.Q6, "I was there for 2 years and 3 months."),
+    (h.Q6, "Around 120 calls daily."),
+    (h.Q6, "I'm 25."),
+    (h.Q6, "Last year I got 3 offers."),
+    (h.Q6, "Overall I have seven plus years of experience."),
+    (h.Q6, "And then I worked in two more companies."),
+    (h.Q6, "The first company I left in the year 2019, things were not good there."),
+    (h.Q8_OPEN, "Can I join in two weeks"),
+    (h.Q8_OPEN, "My friend joined in 15 days."),
+    (h.Q8_OPEN, "I stayed two years there."),
+    (h.Q8_OPEN, "Yes."),
+    (h.Q8_OPEN, "It's fine."),
+    (h.Q7, "Is 5 lakh negotiable"),
+    (h.Q7, "My current is 4 lakh and I'm flexible."),
+    (h.Q7, "What is the budget, 6 lakh is it okay"),
+    (h.Q7, "Yes."),
+    (h.Q3, "How many calls do you expect, 100 calls"),
+    (h.Q3, "My team did 200 calls and 3 hours."),
+    (h.Q3, "Yes."),
+    (h.Q4, "Is the Bangalore office near Silk Board"),
+    (h.Q4, "My sister works day shift in the office."),
+    (h.Q4, "Yes."),
+    (h.Q4, "It's fine."),
+    (h.Q5, "My manager left after 2 years because of salary."),
+    (h.Q5, "How long should I explain, 2 years"),
+    (h.Q5, "Yes."),
+    (h.Q10, "Do you sell data science courses"),
+    (h.Q10, "My friend sold tech courses."),
+    (h.Q10, "Yes."),
+    (h.Q10, "It's fine."),
+)
+#: Plain answers the tightening must keep crediting (first person beside a
+#: relative, a bare or spelled pay figure with its marker).
+STILL_FULL = (
+    (h.Q9, "I stay with my parents in Koramangala."),
+    (h.Q9, "Koramangala."),
+    (h.Q9, "Currently in Hyderabad, ready to relocate"),
+    (h.Q6, "4 LPA"),
+    (h.Q6, "Around 3.5 lakh per annum."),
+    (h.Q6, "My fixed is 25000 per month."),
+    (h.Q6, "6,75,000"),
+    (h.Q10, PLAIN[h.Q10]),
+    (h.Q8_OPEN, "15 days"),
+    (h.Q5, PLAIN[h.Q5]),
+    (h.Q3, PLAIN[h.Q3]),
+    (h.Q4, PLAIN[h.Q4]),
+    (h.Q7, PLAIN[h.Q7]),
+    (h.Q7, "I am expecting 6 LPA, and I am open to negotiation if an offer comes through."),
+    (h.Q9, "I stay near my office, in Koramangala."),
+)
+
+
+class TestReviewNonAnswerBank(unittest.TestCase):
+    def test_the_predicate_abstains_on_every_review_non_answer(self):
+        for question, reply in REVIEW_NON_ANSWERS:
+            with self.subTest(question=question[:30], reply=reply):
+                self.assertIsNone(slots.plain_answer(question, reply))
+                self.assertIsNone(slots.plain_answer(question, reply, question_tail=True))
+
+    def test_plain_answers_are_still_credited(self):
+        for question, reply in STILL_FULL:
+            with self.subTest(question=question[:30], reply=reply):
+                self.assertEqual(slots.plain_answer(question, reply), slots.PLAIN_FULL)
+
+
+#: Lane J review M1: words said over a line cut before its question played,
+#: which are NOT that question's answer (the previous answer continued, or
+#: someone else's fact). Never credited: the question is asked.
+UNHEARD_NON_ANSWERS = (
+    (4, h.Q6, "Overall I have seven plus years of experience."),
+    (4, h.Q6, "And then I worked in two more companies."),
+    (4, h.Q6, "The first company I left in the year 2019, things were not good there."),
+    (7, h.Q9, "My brother stays in Koramangala."),
+)
+GUARD_OFF = {**h.ON, "PHONE_INTERRUPTED_CREDIT_GUARD": "off"}
+
+
+class TestUnheardLineNeverCreditsANonAnswer(_CutLine):
+    def test_words_over_a_cut_line_that_do_not_answer_it_are_not_credited(self):
+        # Both unheard paths: the S01 guard (bundle on) and the inherited
+        # router (the guard off); each against S23 off on the same path.
+        for on_profile, off_profile in ((h.ON, S23_OFF), (GUARD_OFF, {**GUARD_OFF, h.FLAG: "off"})):
+            for cut_after, question, words in UNHEARD_NON_ANSWERS:
+                key = "q%d" % (cut_after + 2)
+                with self.subTest(guard=on_profile.get("PHONE_INTERRUPTED_CREDIT_GUARD"), words=words):
+                    on = self.cut_call(on_profile, words, cut_after=cut_after)
+                    child_off = self.cut_call(off_profile, words, cut_after=cut_after)
+                    self.assertIn(question, on["trace"][cut_after + 1]["delivered"], "the question is asked")
+                    self.assertEqual(on["trace"][cut_after + 1]["delivered"],
+                                     child_off["trace"][cut_after + 1]["delivered"])
+                    rows = [c["disposition"] for c in on["commits"] if c["key"] == key]
+                    self.assertNotIn("volunteered_with_evidence", rows)
+                    self.assertNotIn("volunteered", on["categories"])
+                    self.assertNotIn("router", on["categories"])
+
+    def test_someone_elses_area_is_never_filed_answered(self):
+        # Review N1: heard, "My brother stays in <area>." is not the
+        # candidate's location: filed exactly as with S23 off.
+        script = _script({h.Q9: ["My brother stays in Koramangala.", PLAIN[h.Q9]]})
+        on = self.run_call(h.ON, script)
+        child_off = self.run_call(S23_OFF, script)
+        self.assertEqual([c["disposition"] for c in _q9_row(on)],
+                         [c["disposition"] for c in _q9_row(child_off)])
+        self.assertNotIn("related", TestAnswerWithAQuestionOfTheirOwn.plain_logs(on))
+
+
+class TestQuestionBacksThenNonAnswersShareTheCap(_Flow):
+    """Review M2: two question backs, then counter-questions the router does
+    not take (they reach the answer gate as non-answers). One cap covers both,
+    whichever comes first."""
+
+    QB = "How many working days are there?"
+    COND = "If I tell you where I live, will you give me work from home?"
+
+    def test_question_backs_then_gate_non_answers_stop_at_the_cap(self):
+        for schedule in ([self.QB, self.QB, self.COND, self.COND, self.COND],
+                         [self.COND, self.COND, self.QB, self.QB, self.QB],
+                         [self.QB, self.COND, self.QB, self.COND, self.COND]):
+            with self.subTest(schedule=schedule):
+                on = self.run_call(h.ON, _script({h.Q9: schedule + [PLAIN[h.Q9]], h.Q10: PLAIN[h.Q10]}))
+                self.assertEqual(len(self.asked(on, h.Q9)), 3, "one ask plus at most two re-asks")
+                self.assertTrue(self.asked(on, h.Q10), "the plan moves on")
+                self.assertNotIn("asked_answered", [c["disposition"] for c in _q9_row(on)])
+
+    def test_repair_budget_off_keeps_the_inherited_five_asks(self):
+        script = _script({h.Q9: [self.QB, self.QB, self.COND, self.COND, self.COND, PLAIN[h.Q9]],
+                          h.Q10: PLAIN[h.Q10]})
+        self.assertEqual(len(self.asked(self.run_call(S20_OFF, script), h.Q9)), 5)
+        self.assertEqual(len(self.asked(self.run_call(h.OFF, script), h.Q9)), 5)
+
+
+class TestPlainAnswerWhileThePreviousCommitIsInFlight(_CutLine):
+    """Review M3: the previous answer's commit outlives the bounded wait.
+    Words over the cut location line that answer it fully are held for that
+    key and played back for a check (the inherited held-answer path), never
+    dropped and asked as new."""
+
+    def test_the_words_are_held_and_joined_not_lost(self):
+        confirm = "Yes, that's right."
+        on = self.cut_call(h.ON, PLAIN[h.Q9], cut_after=7, slow_key="q8", then=confirm)
+        held_turn = on["trace"][8]
+        self.assertTrue(any(agent_mod.PHONE_UNSETTLED_ANSWER_CHECK_INSTRUCTION in i
+                            for i in held_turn["instructions"]), "played back and checked")
+        self.assertFalse(any(agent_mod.PHONE_CONTINUATION_ASK_INSTRUCTION in i
+                             for i in held_turn["instructions"]), "never asked as new")
+        self.assertIn("held_answer_joined", on["categories"])
+        q9 = [c for c in on["commits"] if c["key"] == "q9"]
+        self.assertEqual(len(q9), 1)
+        # One answer: the held words and the reply to the check, joined. (The
+        # slow-commit wrapper does not record dispositions.)
+        self.assertEqual(q9[0]["words"], [PLAIN[h.Q9] + " " + confirm])
+        self.assertNotIn("reask", on["categories"])
+        q8 = [c for c in on["commits"] if c["key"] == "q8"]
+        self.assertEqual(len(q8), 1)
+        self.assertNotIn(PLAIN[h.Q9], " ".join(q8[0]["words"]))
+        self.assertIn(h.Q10, on["trace"][9]["delivered"], "the plan moves on after the check")
+        # S23 off: the inherited carry and re-ask (the words ride the row as a
+        # carried turn), kept OFF.
+        child_off = self.cut_call(S23_OFF, PLAIN[h.Q9], cut_after=7, slow_key="q8", then=confirm)
+        self.assertIn("continuation_carried", child_off["categories"])
+        self.assertNotIn("held_answer_joined", child_off["categories"])
 
 
 if __name__ == "__main__":

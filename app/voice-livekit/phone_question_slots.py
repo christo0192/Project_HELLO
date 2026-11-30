@@ -791,8 +791,13 @@ def response_declines(response: Any) -> bool:
 # re-ask of the whole question). It abstains on anything else: a question
 # back, a decline or deferral, a bare yes / no, an uncertain part, a shape
 # whose evaluator cannot tell an answer from a non-answer (the single-part
-# asks and q2's broad result vocabulary), and a location turn whose only
-# evidence is a generic "in <word>". Pure; never reads the environment.
+# asks and q2's broad result vocabulary), a location turn whose only
+# evidence is a generic "in <word>", and (review M1 / N2) words that are not
+# the candidate's own answer to THIS question: someone else's fact, an
+# earlier office or home for a question about now, a place of work for the
+# location question, a pay figure about the role or an offer, a figure with no
+# pay marker for q6, and a sentence that opens as a question with no mark.
+# Pure; never reads the environment.
 
 PLAIN_FULL = "full"
 PLAIN_PARTIAL = "partial"
@@ -817,6 +822,72 @@ _Q9_STRONG_AREA_RE = re.compile(
 #: location answer ("I am living in Bangkok", "I stay in south Bangalore").
 _Q9_RESIDENCE_RE = re.compile(
     r"\b(?:live|living|lived|stay|staying|stayed|based|reside|residing|located|settled)\b", re.I)
+
+
+#: q6 needs a pay marker or a pay-shaped figure (lane J review M1 / N2): a
+#: bare figure ("seven plus years", "two companies", "the year 2019", "I'm
+#: 25", "2 kids") is not a current CTC.
+_Q6_PAY_RE = re.compile(
+    r"\b(?:lpa|lakhs?|lacs?|lac|thousand|ctc|salary|package|fixed|in[\s-]?hand|take[\s-]?home|"
+    r"per\s+(?:month|annum|year)|p\.?\s?a|annual(?:ly)?|monthly|rupees?|rs|inr|crores?|cr)\b|₹|"
+    r"(?:\d|\b(?:" + _CARDINALS + r"))\s*(?:l|k)\b|\b\d{5,}\b|\b\d{1,3}(?:,\d{2,3})+\b|\b\d{1,2}\.\d{1,2}\b",
+    re.I,
+)
+#: q6 / q7: the figure is about something other than the candidate's pay.
+_PAY_OTHER_SUBJECT_RE = re.compile(
+    r"\b(?:posting|job\s+post|advert\w*|jd|description|budget|range|this\s+(?:role|job|position))\b",
+    re.I,
+)
+#: q7: a figure said as the CURRENT pay, with no expectation word.
+_Q7_CURRENT_RE = re.compile(r"\b(?:current(?:ly)?|present(?:ly)?|now|drawing|getting)\b", re.I)
+_Q7_EXPECT_RE = re.compile(r"\b(?:expect\w*|looking\s+for|want\w*|hoping|asking|target\w*|need)\b", re.I)
+#: Someone else's fact (review M1 / N1 / N2): a relative, friend or
+#: colleague, or a third-person subject at the start of a sentence.
+_OTHER_PERSON_RE = re.compile(
+    r"\b(?:my|our|his|her|their)\s+(?:(?:elder|younger|best|close)\s+)?(?:brothers?|sisters?|siblings?|"
+    r"friends?|father|mother|dad|mom|mum|parents?|wife|husband|spouse|cousins?|uncle|aunt|manager|boss|"
+    r"team(?:\s?mates?)?|colleagues?|family|relatives?|son|daughter|kids?|child(?:ren)?|room\s?mates?|"
+    r"flat\s?mates?|neighbou?rs?)\b|(?:^|[.!?,;]\s*)(?:(?:and|so|but|then)\s+)?(?:he|she|they)\b|"
+    r"\b(?:he'?s|she'?s|they'?re)\b",
+    re.I,
+)
+_FIRST_PERSON_RE = re.compile(r"\b(?:i|i'?m|i'?ve|i'?d|i'?ll|me|myself|my|mine)\b", re.I)
+#: q6 / q8 / q9 ask about NOW: an earlier office, company or home is not it.
+_PAST_SUBJECT_RE = re.compile(
+    r"\b(?:previous|former|earlier|last|old|ex)[\s-]+(?:office|company|companies|job|employer|"
+    r"organi[sz]ation|firm|role|place|house|home|address|ctc|salary|package|notice)\b|\bused\s+to\b",
+    re.I,
+)
+_PRESENT_SHAPES = frozenset({"q6.current_ctc", "q8.notice_dated", "q8.notice_open", "q9.location"})
+#: q9: a place of work, not of residence (unless a residence verb says so).
+_Q9_WORKPLACE_RE = re.compile(r"\b(?:work\w*|office|company|job|employer|client)\b", re.I)
+#: A sentence that opens as a question with no question mark ("Is the
+#: office near ...", "Can I join in ...", "How long should I ...").
+_QUESTION_OPENER_RE = re.compile(
+    r"^\W*(?:(?:so|and|but|okay|ok|sorry|actually|also|well|hello|hi|yes|yeah|ya|haan|sir|ma'?am|madam|"
+    r"just|one|small|doubt|question)\W+)*(?:is|are|does|do|what|where|which|who|whom|why|how|could|should|"
+    r"shall|(?:can|will|would|may|did|am)\s+(?:i|you|we|they|it|he|she|there|that|this))\b",
+    re.I,
+)
+#: A trailing question tag ("..., right", "..., is it").
+_QUESTION_TAG_RE = re.compile(r"\b(?:right|correct|is\s+it|isn'?t\s+it|no\s+na|na)\W*$", re.I)
+
+
+def _plain_off_subject(spec_id: str, text: str, sentences: list[str]) -> bool:
+    """The words are not the candidate's own answer to THIS question: a
+    question back with no mark, someone else's fact, the past for a question
+    about now, or (pay) a figure about the role or an offer."""
+    if any(_QUESTION_OPENER_RE.search(s) or _QUESTION_TAG_RE.search(s) for s in sentences):
+        return True
+    if _OTHER_PERSON_RE.search(text) and not _FIRST_PERSON_RE.search(_OTHER_PERSON_RE.sub(" ", text)):
+        return True
+    if spec_id in _PRESENT_SHAPES and _PAST_SUBJECT_RE.search(text):
+        return True
+    if spec_id in {"q6.current_ctc", "q7.expected_ctc"} and _PAY_OTHER_SUBJECT_RE.search(text):
+        return True
+    if spec_id == "q7.expected_ctc" and _Q7_CURRENT_RE.search(text) and not _Q7_EXPECT_RE.search(text):
+        return True
+    return spec_id == "q9.location" and bool(_Q9_WORKPLACE_RE.search(text)) and not _Q9_RESIDENCE_RE.search(text)
 
 
 def _q9_strong_evidence(text: str) -> bool:
@@ -845,17 +916,21 @@ def plain_answer(question_text: Any, fragments: Any, *, question_tail: bool = Fa
     if isinstance(fragments, str):
         fragments = [fragments]
     parts = [_normalise(f) for f in (fragments or []) if _normalise(f)]
+    sentences = [s.strip() for part in parts for s in re.findall(r"[^.!?]+[.!?]*", part) if s.strip()]
     if question_tail:
-        sentences = [s.strip() for part in parts for s in re.findall(r"[^.!?]+[.!?]*", part) if s.strip()]
         if not any(s.endswith("?") for s in sentences):
             return None  # no question sentence: not this reader's case
-        parts = [s for s in sentences if not s.endswith("?")]
+        sentences = [s for s in sentences if not s.endswith("?")]
+        parts = sentences
     text = " ".join(parts)
     if not text or "?" in text or _DECLINE_RE.search(text) or _BARE_BINARY_RE.match(text):
         return None
+    if _plain_off_subject(spec.spec_id, text, sentences):
+        return None
     if spec.spec_id == "q6.current_ctc":
         figure = _NUM_TOKEN_RE.search(text)
-        if figure is None or _search(_Q5_DURATION_RE, text) or _search(_Q6_NOT_CURRENT_RE, text):
+        if (figure is None or not _search(_Q6_PAY_RE, text) or _search(_Q5_DURATION_RE, text)
+                or _search(_Q6_NOT_CURRENT_RE, text)):
             return None
         return PLAIN_FULL
     if spec.spec_id == "q9.location" and not _q9_strong_evidence(text):

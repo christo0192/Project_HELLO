@@ -13897,7 +13897,13 @@ async def _run_native_phone_screening(
                     repair_ledger.record("guard_unsettled", question.key, exchange_state["id"])
                 setattr(agent, "_turn_policy", "interrupted_reask")
                 set_question_reply_snapshot(question, text)
-                if action == "ask_unsettled" and heard and (supported or declined):
+                if action == "ask_unsettled" and (
+                    (heard and (supported or declined))
+                    # M036 S23 (lane J review M3): a full plain answer over the
+                    # unheard line, not merged into the origin, is held the
+                    # same way (never dropped and asked as new).
+                    or (plain_evidence and plain_owner_key == question.key)
+                ):
                     # The heard answer cannot be staged while the origin's
                     # commit is in flight (the cursor is stale). Hold it for
                     # this key; the reply to the check-back line joins it and
@@ -14903,8 +14909,15 @@ async def _run_native_phone_screening(
                     gate_verdict = repair_ledger.decide(
                         "answer_gate", question.key, exchange_state["id"],
                     )
-                    # Lane J: a spent question-back cap is the gate's cap.
-                    gate_open = gate_verdict.admitted and not question_back_exhausted
+                    # Lane J: a spent question-back cap is the gate's cap, and
+                    # question backs already taken on this key count against
+                    # the gate's answer cap too (both directions, one cap). A
+                    # coalesced re-admit of this exchange spends nothing new.
+                    gate_open = gate_verdict.admitted and not question_back_exhausted and (
+                        gate_verdict.coalesced
+                        or m036_question_back_counts.get(question.key, 0)
+                        + answer_reask_counts.get(question.key, 0) < _answer_reask_cap()
+                    )
                 else:
                     gate_open = (
                         seen < _answer_reask_cap()
