@@ -3303,6 +3303,42 @@ Tests: `tests.test_r1_callback_ik_offers` (synthetic paraphrases only) and the A
 `r1-scorer-rubric`, `r1-scorer-prompt`, `r1-scorer-transcript`, `r1-scorer-core`, `r1-config` and
 `r1-assessment-service`. No migration, line id or row kind changes.
 
+### A slightly easier yes on the legacy role-play (owner 2026-11-30, `R1_ENROL_EASIER`)
+
+Owner, after the staged role-play was rolled back: "it should be little easy for the candidates to
+make the bot enroll for the program", with the rule "Yes when asked, at least 1 personal reason
+drawn out, 3 of 4 objections answered, fee and a way to pay covered. Pressure no longer blocks. A
+made-up discount still blocks. Saying okay to everything still ends in no."
+
+* **`R1_ENROL_EASIER`** (worker only, default on, latched per session, legacy engine only: a
+  staged session never reads it). Her scripted yes (STRONG) needs ALL of: a real enrolment ask
+  (`r1_commitment.real_enrol_ask`: "are you interested in this course?" and "shall I (go ahead
+  and) send you the details?" are no ask unless the sentence names an enrolment act such as
+  enrol, register, join, a seat, a deposit, payment or getting started; such a turn is answered
+  as a free reply or the e-mail offer, plan reason `enrol_phrase_not_an_ask`); at least 1 deep
+  need released; at least 3 of the 4 planned objection families answered (all but one when fewer
+  are planned, never fewer than the callback needs); the fee named and a way to pay; discount
+  discipline intact. A made-up offer (`invented_offer`) or very thin answers (`advisor_thin`) give
+  WEAK. A coercive deadline alone (`advisor_pressured` without an invented offer) no longer
+  blocks. Two needs, every family, reassurance, the temperament ceiling and an urgency lever are
+  no longer required. The callback (MEDIUM) is unchanged except that pressure alone no longer
+  forces WEAK; a call ask still caps at MEDIUM, and whatever earns the yes also earns the callback.
+  Unchanged: the close window (13:00, or 10:00 with answered evidence), the learner's own blocks
+  (`strong_blocked:*`, `call_declined`), the 19:00 stall, the guard cap (WEAK until a scripted line
+  is heard), every scripted line and the content pin (revision 55).
+* The API is level-agnostic: `out_of_level_commitment` fails only on a worker `guard_hit` row of
+  kind commitment, which the guard writes when her own generated words go above the level on
+  record. Her scripted yes is never guarded, so the API accepts what either rule produces, and a
+  rollback needs no API change. The admin log carries `enrol_rule` (`rule: easier`,
+  `not_enrol_asks`) and the Fly log `r1_fidelity_enrol_rule easier` while the flag is on; with it
+  off both are absent, as before. `strong_gaps` then lists the easier rule's gaps (`needs`,
+  `families`, `discount`, `fee`, `money_path`, `blocked`).
+* Rollback: `fly secrets set R1_ENROL_EASIER=0 -a project-hello-voice` (the previous rule exactly,
+  read at the next session's start).
+
+Tests: `tests.test_r1_commitment` (`EnrolEasierTests`, `RealEnrolAskTests`) and
+`tests.test_r1_enrol_easier` (engine, guard and flag-off parity).
+
 ### The turn reader, in shadow (M032 S4, owner decision D-M032-6)
 
 Owner test fda9e9f6 had four in-role farewells (paraphrased: "talk to him and get back to us", "no

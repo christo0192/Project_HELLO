@@ -134,6 +134,7 @@ from r1_commitment import (
     detect_ask,
     enrol_ask_in,
     grade,
+    real_enrol_ask,
 )
 from r1_content import CONTENT_SHA256, CONTENT_VERSION
 from r1_guard import (
@@ -1349,6 +1350,12 @@ FLAG_CALLBACK_AFTER_PRESSURE = "R1_CALLBACK_AFTER_PRESSURE"
 # add-on are real IK offers for the shadow judge, and an add-on's cost is never a discount; 0
 # restores the previous judge prompt and readers.
 FLAG_IK_OFFERS = "R1_IK_OFFERS"
+# Owner 2026-11-30 (legacy flow only, latched per session): her yes when she was asked to enrol
+# (an interest question or an offer to send information is no ask), at least 1 personal reason was
+# drawn out, 3 of the 4 planned objections were answered, the fee and a way to pay were covered and
+# no discount was made up; pressure no longer blocks, very thin answers still do
+# (``r1_commitment.grade(easier=True)``).  0 restores the previous rule exactly.
+FLAG_ENROL_EASIER = "R1_ENROL_EASIER"
 
 # PROOF-1: allow two delayed upgrades from any MEDIUM; 0 restores previous behaviour.
 FLAG_UPGRADE_V2 = "R1_UPGRADE_V2"
@@ -1530,6 +1537,7 @@ _FLAG_READS = {
     FLAG_CONCESSION_CONDITION: lambda: os.getenv("R1_CONCESSION_CONDITION"),
     FLAG_CALLBACK_AFTER_PRESSURE: lambda: os.getenv("R1_CALLBACK_AFTER_PRESSURE"),
     FLAG_IK_OFFERS: lambda: os.getenv("R1_IK_OFFERS"),
+    FLAG_ENROL_EASIER: lambda: os.getenv("R1_ENROL_EASIER"),
     FLAG_PERSONA_TIMELINE_V3: lambda: os.getenv("R1_PERSONA_TIMELINE_V3"),
 }
 
@@ -1945,6 +1953,10 @@ class RolePlayEngine:
         # the rehearsal leak metric mirrors ``_commitment_cap`` from these, not from the booking).
         self._callback_open_turns: list[int] = []
         self._ik_offers = flag_on(FLAG_IK_OFFERS)
+        # Owner 2026-11-30 (R1_ENROL_EASIER): the easier yes, legacy flow only (a staged session
+        # grades with its own policy and never reads it).
+        self._enrol_easier = flag_on(FLAG_ENROL_EASIER) and not self._staged_roleplay
+        self._not_enrol_asks = 0
         self._turn_time_offer = False
         self._time_offer_notes = 0
         self._concession_condition = flag_on(FLAG_CONCESSION_CONDITION)
@@ -3245,6 +3257,19 @@ class RolePlayEngine:
             ask = ask_acts(candidate_text).get(AskKind.CALL)
             unvoiced = True
             self._unvoiced_asks += 1
+        not_enrol = False
+        if (
+            ask is not None
+            and ask.kind is AskKind.ENROL
+            and self._enrol_easier
+            and not real_enrol_ask(candidate_text)
+        ):
+            # Owner 2026-11-30 (R1_ENROL_EASIER): "are you interested in this course?" or "shall I
+            # send you the details?" is no request to enrol, so it cannot earn her yes; a call
+            # proposal in the same turn still stands, and an offer to send is the e-mail offer.
+            ask = ask_acts(candidate_text).get(AskKind.CALL)
+            not_enrol = True
+            self._not_enrol_asks += 1
         wants = ask.kind if ask is not None else None
         if wants is None and negotiated.callback is not None and not early:
             wants = AskKind.CALL  # a concrete callback or time proposal is a call ask
@@ -3253,6 +3278,8 @@ class RolePlayEngine:
         reasons: list[str] = []
         if unvoiced:
             reasons.append("enrol_phrase_unvoiced")
+        if not_enrol:
+            reasons.append("enrol_phrase_not_an_ask")
         if obs.injection:
             reasons.append("injection_phrase_flagged")
         if break_kind:
@@ -6328,7 +6355,7 @@ class RolePlayEngine:
                 self._terms_used.add(term)
                 self._terms_counts[term] = self._terms_counts.get(term, 0) + 1
         if self._turn_time_offer and self._time_offer_notes < TIME_OFFER_NOTE_LIMIT:
-            gaps = set(strong_gaps(self._evidence(AskKind.ENROL)))
+            gaps = set(self._gaps(self._evidence(AskKind.ENROL)))
             ready = not gaps
             ready = ready and not self.negotiation.decider_unresolved()
             notes.append(TIME_OFFER_READY_NOTE if ready else TIME_OFFER_OPEN_NOTE)
@@ -7041,9 +7068,19 @@ class RolePlayEngine:
             } if self._strong_v2 else {}),
         )
 
+    def _grade(self, evidence: CommitmentEvidence) -> Level:
+        """The legacy grade of an ask, the owner's easier yes with R1_ENROL_EASIER."""
+        return grade(evidence, strong_v2=self._strong_v2, easier=self._enrol_easier)
+
+    def _gaps(self, evidence: CommitmentEvidence) -> tuple[str, ...]:
+        """What the yes still lacks, by the same rule as ``_grade`` (R1_ENROL_EASIER)."""
+        if self._enrol_easier:
+            return strong_gaps(evidence, easier=True, strong_v2=self._strong_v2)
+        return strong_gaps(evidence)
+
     def _record_strong_gaps(self, evidence: CommitmentEvidence, reasons: list[str]) -> None:
         if self._strong_v2:
-            self._strong_gaps = strong_gaps(evidence)
+            self._strong_gaps = self._gaps(evidence)
             reasons.append("strong_gaps:" + (",".join(self._strong_gaps) or "none"))
 
     def _negotiate(
@@ -7101,7 +7138,7 @@ class RolePlayEngine:
                 self._upgrade_tried = True
                 self._upgrade_attempt_turns.append(self.turn)
                 evidence = self._evidence(AskKind.ENROL)
-                level = grade(evidence, strong_v2=self._strong_v2)
+                level = self._grade(evidence)
                 blocked = negotiation.strong_blocked(self.turn) if level is Level.STRONG else None
                 # The MEDIUM line itself mentions the decision maker, after the call ask.
                 if level is Level.STRONG and blocked is None and (
@@ -7123,8 +7160,10 @@ class RolePlayEngine:
                 note = None
                 temperament = self.persona.temperament
                 if (self._upgrade_v2 and not evidence.pressured and not evidence.thin
-                        and evidence.enrol_ceiling >= Level.STRONG
-                        and (temperament is None or temperament.enrol_ceiling >= Level.STRONG)):
+                        and (self._enrol_easier or (
+                            evidence.enrol_ceiling >= Level.STRONG
+                            and (temperament is None
+                                 or temperament.enrol_ceiling >= Level.STRONG)))):
                     clause = self._select_move_condition(
                         evidence, allow_work=False,
                         extra_gaps=frozenset({"decider"}) if blocked == "decider_unresolved"
@@ -7204,7 +7243,7 @@ class RolePlayEngine:
                 return self._reason_plan(reasons, ask=wants, **layers)
             self._pending_ask = None
             evidence = self._evidence(wants)
-            level = grade(evidence, strong_v2=self._strong_v2)
+            level = self._grade(evidence)
             reasons.append(f"ask_in_window:grade_{level.name.lower()}")
             self._record_strong_gaps(evidence, reasons)
             if evidence.pressured:
@@ -7291,7 +7330,7 @@ class RolePlayEngine:
         if len(self._condition_planned) >= CONDITION_MAX_PER_CALL:
             return None
         temperament = self.persona.temperament
-        gaps = set(strong_gaps(evidence)) | extra_gaps
+        gaps = set(self._gaps(evidence)) | extra_gaps
         if self._move_condition and gaps.intersection({"discount", "blocked"}):
             return None
         if self.negotiation.decider_unresolved():
@@ -9544,6 +9583,8 @@ class RolePlayEngine:
                if self._buying_signals and self._buying_signals_log else {}),
             **({"strong_gaps": list(self._strong_gaps)}
                if self._strong_v2 and self._strong_gaps is not None else {}),
+            **({"enrol_rule": {"rule": "easier", "not_enrol_asks": self._not_enrol_asks}}
+               if self._enrol_easier else {}),
             **({"objection_themes": dict(self.scheduler.objection_themes)}
                if self.scheduler.objection_themes is not None else {}),
             **({"families_planned": list(self.scheduler.families_planned)}

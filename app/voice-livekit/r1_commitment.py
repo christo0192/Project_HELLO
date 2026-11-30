@@ -1124,6 +1124,61 @@ def detect_ask(text: object) -> Ask | None:
     return found.get(AskKind.ENROL) or found.get(AskKind.CALL)
 
 
+# Owner 2026-11-30 (R1_ENROL_EASIER): "are you interested in this course?" and "shall I send you
+# the details?" read as enrolment asks to ``enrol_ask_in`` (production's reading, kept), but they
+# are an interest question and an offer of information, not a request to enrol.  Under the easier
+# rule such a turn is no ask (a free reply, or the e-mail offer); the reading itself, and every
+# other path, is unchanged.  An offer to send THE LINK, THE FORM or "it" stays an ask (R1-Q
+# ship-gate round 2: "Shall I share the link?" is the close); only a named piece of information
+# with no enrolment act in the sentence is an information offer.
+_INTEREST_PHRASE = re.compile(r"^(?:are|were) you (?:interested|keen)\b")
+_SEND_PHRASE = re.compile(
+    r"^(?:shall|should|can|could|may|would|will) (?:i|we) (?:\w+ ){0,2}?(?:send|share|email)$"
+)
+# "Shall I go ahead and send you the details?": the go-ahead is for the e-mail.
+_GO_AHEAD_SEND = re.compile(
+    r"\b(?:go ahead|proceed|move forward)(?: and| to)? (?:send|share|email|e-mail|forward|drop)\b"
+)
+_ENROL_ACT = re.compile(
+    r"\b(?:enrol+\w*|register\w*|registration|sign(?:ing)?[- ]?(?:you |me )?up|join\w*|"
+    r"seats?|spot|place|deposit|pay|paying|payments?|invoice|start(?:ed|ing)?|commit\w*|"
+    r"lock\w*|secure|reserve|onboard\w*|admission|links?|forms?)\b"
+)
+_INTEREST_CUE = re.compile(r"\b(?:proceed(?:ing)?|(?:move|moving) forward|(?:go|going) ahead)\b")
+_INFO_OBJECT = re.compile(
+    r"\b(?:details?|brochures?|syllabus|curriculum|information|info|materials?|deck|overview|"
+    r"outline|agenda|schedule|timings?|reviews?|testimonials?|case stud(?:y|ies)|recordings?|"
+    r"notes|summary|more about)\b"
+)
+
+
+def real_enrol_ask(text: object) -> bool:
+    """True when some sentence of ``text`` asks the learner to enrol (R1_ENROL_EASIER).
+
+    A sentence counts when ``enrol_ask_in`` reads an enrolment phrase in it, unless it is an
+    interest question ("are you interested in this course?") or an offer to send a named piece
+    of information ("shall I send you the details?", "shall I go ahead and email you the
+    curriculum?") and names no enrolment act (enrol, register, join, a seat, a deposit, payment,
+    getting started, the link or the form ...).  "Are you interested in moving forward?" and "Shall
+    I share the link?" stay asks.
+    """
+    for sentence in split_sentences(text):
+        phrase = enrol_ask_in(sentence)
+        if phrase is None:
+            continue
+        lowered = fold(sentence).lower()
+        if _INTEREST_PHRASE.search(phrase):
+            if _ENROL_ACT.search(lowered) or _INTEREST_CUE.search(lowered):
+                return True
+            continue
+        if _SEND_PHRASE.search(phrase) or _GO_AHEAD_SEND.search(lowered):
+            rest = _GO_AHEAD_SEND.sub(" ", lowered)
+            if _INFO_OBJECT.search(rest) and not _ENROL_ACT.search(rest):
+                continue
+        return True
+    return False
+
+
 _JOIN_COURSE = (
     r"join (?:the|this|your|that|our) (?:next |upcoming |data science )*"
     r"(?:course|program|programme|cohort|batch|bootcamp|class)"
@@ -1406,6 +1461,9 @@ class CommitmentEvidence:
     money_path: bool = False
     reassurance: bool = False
     enrol_ceiling: Level = Level.STRONG
+    # Owner 2026-11-30 (R1_ENROL_EASIER): a made-up offer on its own.  ``pressured`` also holds a
+    # coercive deadline, which no longer blocks under the easier rule; a made-up offer still does.
+    invented: bool = False
 
 
 def families_answered(quality: Mapping[str, int | None]) -> tuple[str, ...]:
@@ -1417,8 +1475,42 @@ def families_answered(quality: Mapping[str, int | None]) -> tuple[str, ...]:
     )
 
 
-def strong_gaps(evidence: CommitmentEvidence) -> tuple[str, ...]:
-    """Missing v2 evidence, independent of the advisor's ask."""
+def enrol_families_required(planned: int, *, strong_v2: bool) -> int:
+    """R1_ENROL_EASIER: the planned objection families a yes needs answered.
+
+    Three of four; when fewer are planned, all but one; never fewer than the callback (MEDIUM)
+    requires, and never more than were planned.
+    """
+    medium = min(2, planned) if strong_v2 else 2
+    return min(planned, max(planned - 1, medium))
+
+
+def _easier_gaps(evidence: CommitmentEvidence, *, strong_v2: bool) -> tuple[str, ...]:
+    planned = evidence.families_planned or FAMILIES
+    answered = tuple(f for f in families_answered(evidence.family_quality) if f in planned)
+    checks = (
+        ("needs", evidence.needs_released < 1),
+        ("families", len(answered) < enrol_families_required(len(planned), strong_v2=strong_v2)),
+        ("discount", not evidence.discount_ok),
+        ("fee", not evidence.fee_named),
+        ("money_path", not evidence.money_path),
+        ("blocked", evidence.invented or evidence.thin),
+    )
+    return tuple(label for label, missing in checks if missing)
+
+
+def strong_gaps(
+    evidence: CommitmentEvidence, *, easier: bool = False, strong_v2: bool = True
+) -> tuple[str, ...]:
+    """Missing v2 evidence, independent of the advisor's ask.
+
+    ``easier`` (R1_ENROL_EASIER, owner 2026-11-30): the gaps of the easier yes instead: at least
+    1 need released, ``enrol_families_required`` planned families answered, no made-up or
+    undisciplined discount, the fee and a way to pay, and neither a made-up offer nor very thin
+    answers (``blocked``).  ``strong_v2`` only shapes that family count.
+    """
+    if easier:
+        return _easier_gaps(evidence, strong_v2=strong_v2)
     planned = evidence.families_planned or FAMILIES
     answered = families_answered(evidence.family_quality)
     checks = (
@@ -1434,8 +1526,13 @@ def strong_gaps(evidence: CommitmentEvidence) -> tuple[str, ...]:
     return tuple(label for label, missing in checks if missing)
 
 
-def grade(evidence: CommitmentEvidence, *, strong_v2: bool = False) -> Level:
+def grade(
+    evidence: CommitmentEvidence, *, strong_v2: bool = False, easier: bool = False
+) -> Level:
     """STRONG, MEDIUM or WEAK for an ask that the close window permits.
+
+    ``easier`` (R1_ENROL_EASIER, owner 2026-11-30, legacy flow only): ``_grade_easier`` below.
+    False is the grade before it, byte for byte.
 
     V2 STRONG replaces urgency with fee, money path, reassurance and the temperament ceiling.
     V1 STRONG: commitment asked; at least 2 of 3 deep needs released; every planned family
@@ -1449,6 +1546,8 @@ def grade(evidence: CommitmentEvidence, *, strong_v2: bool = False) -> Level:
     advisor who pressured the learner or answered in a handful of words (R1-Q iteration 3:
     ``pressured`` / ``thin``) gets WEAK whatever else was done.
     """
+    if easier:
+        return _grade_easier(evidence, strong_v2=strong_v2)
     if evidence.ask_kind is None:
         return Level.WEAK
     planned = evidence.families_planned or FAMILIES
@@ -1469,6 +1568,37 @@ def grade(evidence: CommitmentEvidence, *, strong_v2: bool = False) -> Level:
     if evidence.ask_kind is AskKind.CALL and result > Level.MEDIUM:
         result = Level.MEDIUM
     if evidence.pressured or evidence.thin:
+        result = Level.WEAK
+    return result
+
+
+def _grade_easier(evidence: CommitmentEvidence, *, strong_v2: bool) -> Level:
+    """The owner's easier yes (2026-11-30): "Yes when asked, at least 1 personal reason drawn
+    out, 3 of 4 objections answered, fee and a way to pay covered.  Pressure no longer blocks.  A
+    made-up discount still blocks.  Saying okay to everything still ends in no."
+
+    STRONG: an enrolment ask (a call ask is capped at MEDIUM, as before) and no ``strong_gaps`` of
+    the easier rule.  MEDIUM is the rule before it (at least 1 need, and enough families or a
+    handled stall reason), so every yes also earns the callback.  A made-up offer (``invented``)
+    or very thin answers (``thin``) give WEAK; a coercive deadline alone (the rest of
+    ``pressured``) no longer does.  Two needs, every family, reassurance, the temperament
+    ceiling and an urgency lever are not part of it.
+    """
+    if evidence.ask_kind is None:
+        return Level.WEAK
+    planned = evidence.families_planned or FAMILIES
+    answered = tuple(f for f in families_answered(evidence.family_quality) if f in planned)
+    result = Level.WEAK
+    medium_families = min(2, len(planned)) if strong_v2 else 2
+    if evidence.needs_released >= 1 and (
+        len(answered) >= medium_families or evidence.reasons_handled >= 1
+    ):
+        result = Level.MEDIUM
+    if not _easier_gaps(evidence, strong_v2=strong_v2):
+        result = Level.STRONG
+    if evidence.ask_kind is AskKind.CALL and result > Level.MEDIUM:
+        result = Level.MEDIUM
+    if evidence.invented or evidence.thin:
         result = Level.WEAK
     return result
 

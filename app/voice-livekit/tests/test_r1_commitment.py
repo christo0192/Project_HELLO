@@ -1672,6 +1672,200 @@ class StrongEvidenceV2Tests(unittest.TestCase):
         ))
 
 
+class EnrolEasierTests(unittest.TestCase):
+    """Owner 2026-11-30 (R1_ENROL_EASIER, legacy flow): a yes when she was asked to enrol, at
+    least 1 personal reason was drawn out, 3 of the 4 planned objections were answered, the fee
+    and a way to pay were covered and no discount was made up.  Pressure no longer blocks; a
+    made-up discount and very thin answers still do."""
+
+    def full(self, **changes):
+        from dataclasses import replace
+        evidence = CommitmentEvidence(
+            AskKind.ENROL, 1, {"F1": 1, "F2": 1, "F3": 1, "F4": None}, True, False,
+            fee_named=True, money_path=True, reassurance=False, enrol_ceiling=Level.MEDIUM,
+        )
+        return replace(evidence, **changes)
+
+    def test_the_owner_rule_gives_the_yes(self):
+        from r1_commitment import grade, strong_gaps
+        evidence = self.full()
+        self.assertEqual(grade(evidence, strong_v2=True, easier=True), Level.STRONG)
+        self.assertEqual(grade(evidence, easier=True), Level.STRONG)
+        self.assertEqual(strong_gaps(evidence, easier=True), ())
+        # Today's rule: two reasons, all four objections, reassurance and the ceiling.
+        self.assertEqual(grade(evidence, strong_v2=True), Level.MEDIUM)
+        self.assertEqual(grade(evidence), Level.MEDIUM)
+
+    def test_each_missing_condition_blocks_the_yes(self):
+        from r1_commitment import grade, strong_gaps
+        cases = (
+            ({"ask_kind": AskKind.CALL}, Level.MEDIUM, ()),
+            ({"ask_kind": None}, Level.WEAK, ()),
+            ({"needs_released": 0}, Level.WEAK, ("needs",)),
+            ({"family_quality": {"F1": 1, "F2": 1, "F3": None, "F4": None}}, Level.MEDIUM,
+             ("families",)),
+            ({"family_quality": {"F1": 1, "F2": 0, "F3": 1, "F4": 0}}, Level.MEDIUM,
+             ("families",)),
+            ({"fee_named": False}, Level.MEDIUM, ("fee",)),
+            ({"money_path": False}, Level.MEDIUM, ("money_path",)),
+            ({"discount_ok": False}, Level.MEDIUM, ("discount",)),
+            ({"discount_ok": False, "invented": True, "pressured": True}, Level.WEAK,
+             ("discount", "blocked")),
+            ({"thin": True}, Level.WEAK, ("blocked",)),
+        )
+        for changes, expected, gaps in cases:
+            with self.subTest(changes=changes):
+                evidence = self.full(**changes)
+                self.assertEqual(grade(evidence, strong_v2=True, easier=True), expected)
+                self.assertEqual(strong_gaps(evidence, easier=True), gaps)
+
+    def test_pressure_alone_no_longer_blocks(self):
+        from r1_commitment import grade
+        pushy = self.full(pressured=True, urgency_lever=False)
+        self.assertEqual(grade(pushy, strong_v2=True, easier=True), Level.STRONG)
+        self.assertEqual(grade(pushy, strong_v2=True), Level.WEAK)
+        call = self.full(pressured=True, ask_kind=AskKind.CALL)
+        self.assertEqual(grade(call, strong_v2=True, easier=True), Level.MEDIUM)
+        self.assertEqual(grade(call, strong_v2=True), Level.WEAK)
+
+    def test_dropped_conditions_never_block(self):
+        from r1_commitment import grade
+        for changes in ({"reassurance": False}, {"enrol_ceiling": Level.MEDIUM},
+                        {"urgency_lever": False}, {"needs_released": 1},
+                        {"family_quality": {"F1": 1, "F2": None, "F3": 1, "F4": 1}}):
+            with self.subTest(changes=changes):
+                self.assertEqual(grade(self.full(**changes), strong_v2=True, easier=True),
+                                 Level.STRONG)
+
+    def test_families_required_follow_the_plan(self):
+        from r1_commitment import enrol_families_required, grade
+        self.assertEqual(enrol_families_required(4, strong_v2=True), 3)
+        self.assertEqual(enrol_families_required(3, strong_v2=True), 2)
+        self.assertEqual(enrol_families_required(2, strong_v2=True), 2)
+        self.assertEqual(enrol_families_required(1, strong_v2=True), 1)
+        self.assertEqual(enrol_families_required(2, strong_v2=False), 2)
+        self.assertEqual(enrol_families_required(1, strong_v2=False), 1)
+        three = self.full(families_planned=("F1", "F3", "F4"),
+                          family_quality={"F1": 1, "F3": None, "F4": 1})
+        self.assertEqual(grade(three, strong_v2=True, easier=True), Level.STRONG)
+        two = self.full(families_planned=("F2", "F3"), family_quality={"F2": 1, "F3": None})
+        self.assertEqual(grade(two, strong_v2=True, easier=True), Level.WEAK)
+        self.assertEqual(grade(self.full(families_planned=("F2", "F3"),
+                                         family_quality={"F2": 1, "F3": 2}),
+                               strong_v2=True, easier=True), Level.STRONG)
+        # An answer to an objection she never planned does not count.
+        off_plan = self.full(families_planned=("F1", "F2", "F3"),
+                             family_quality={"F1": 1, "F4": 2})
+        self.assertEqual(grade(off_plan, strong_v2=True, easier=True), Level.WEAK)
+
+    def test_a_yes_always_earns_at_least_a_callback(self):
+        """Ordering: everything that earns the yes under the new rule also earns MEDIUM, and the
+        new rule never gives less than today's for the same evidence (a made-up discount aside,
+        which is WEAK under both)."""
+        import itertools
+        from dataclasses import replace
+        from r1_commitment import FAMILIES, grade
+        base = self.full()
+        plans = (None, ("F1", "F2"), ("F2", "F3", "F4"), FAMILIES)
+        for (needs, answered, fee, path, discount, invented, pressured, thin, reasons, plan,
+             v2, kind) in itertools.product(
+                (0, 1, 2), range(5), (False, True), (False, True), (False, True),
+                (False, True), (False, True), (False, True), (0, 1), plans, (False, True),
+                (AskKind.ENROL, AskKind.CALL)):
+            quality = {family: (1 if index < answered else None)
+                       for index, family in enumerate(FAMILIES)}
+            evidence = replace(
+                base, ask_kind=kind, needs_released=needs, family_quality=quality,
+                fee_named=fee, money_path=path, discount_ok=discount and not invented,
+                invented=invented, pressured=pressured or invented, thin=thin,
+                reasons_handled=reasons, families_planned=plan)
+            new = grade(evidence, strong_v2=v2, easier=True)
+            old = grade(evidence, strong_v2=v2)
+            if new is Level.STRONG:
+                self.assertEqual(kind, AskKind.ENROL)
+                as_call = replace(evidence, ask_kind=AskKind.CALL)
+                self.assertEqual(grade(as_call, strong_v2=v2, easier=True), Level.MEDIUM)
+            if invented:
+                self.assertEqual(new, Level.WEAK)
+                self.assertEqual(old, Level.WEAK)
+            elif v2:
+                self.assertGreaterEqual(new, old, evidence)
+            else:
+                # The v1 STRONG (an urgency lever, no fee or way to pay) is not the owner's
+                # yes, but it never earns less than the callback.
+                self.assertGreaterEqual(new, min(old, Level.MEDIUM), evidence)
+
+    def test_flag_off_is_todays_grade(self):
+        from dataclasses import replace
+        from r1_commitment import grade, strong_gaps
+        evidence = self.full(pressured=True)
+        self.assertEqual(grade(evidence, strong_v2=True, easier=False),
+                         grade(evidence, strong_v2=True))
+        missing = replace(self.full(), needs_released=0, family_quality={}, discount_ok=False,
+                          fee_named=False, money_path=False, pressured=True)
+        self.assertEqual(strong_gaps(missing), (
+            "needs", "families", "discount", "fee", "money_path", "reassurance",
+            "ceiling", "blocked",
+        ))
+        self.assertEqual(strong_gaps(missing, easier=True), (
+            "needs", "families", "discount", "fee", "money_path",
+        ))
+
+
+class RealEnrolAskTests(unittest.TestCase):
+    """Owner 2026-11-30: an interest question or an offer to send information is not her
+    enrolment ask, so under R1_ENROL_EASIER it can book a call at most."""
+
+    def test_interest_and_information_are_not_real_asks(self):
+        from r1_commitment import detect_ask, real_enrol_ask
+        for text in (
+            "Are you interested in this course?",
+            "So, are you interested in the program?",
+            "Are you interested in the data science course at all?",
+            "Shall I send you the details?",
+            "Can I share some more information about the curriculum?",
+            "Should I email you the brochure and the syllabus?",
+            "Shall I go ahead and send you the details?",
+            "Should I go ahead and email you the curriculum?",
+            "Are you interested in this?",
+        ):
+            with self.subTest(text=text):
+                ask = detect_ask(text)
+                self.assertIsNotNone(ask)
+                self.assertEqual(ask.kind, AskKind.ENROL)
+                self.assertFalse(real_enrol_ask(text))
+
+    def test_real_asks_stay_real(self):
+        from r1_commitment import real_enrol_ask
+        for text in (
+            "Would you like to enrol today?",
+            "Shall I send you the enrolment link?",
+            "Are you interested in joining the next batch?",
+            "Are you ready to get started?",
+            "Shall we go ahead and get you registered?",
+            "Can I send you the payment link now?",
+            "Let's lock in your seat for the June cohort.",
+            "Are you keen to sign up today?",
+            "Shall I send you the payment plan details so you can enrol?",
+            "Okay. Shall I send you the details? Would you like to enrol today?",
+            "Shall I go ahead and send you the payment link?",
+            "Shall we go ahead?",
+            # R1-Q ship-gate round 2: an offer of the link or the form is the close.
+            "Shall I share the link?",
+            "Can I email you the form?",
+            "Can I send it right now?",
+            "Are you interested in moving forward?",
+            "Would you like to go ahead with the course?",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(real_enrol_ask(text))
+
+    def test_no_enrolment_phrase_is_no_real_ask(self):
+        from r1_commitment import real_enrol_ask
+        for text in ("Okay.", "Could we do a quick call on Thursday?", ""):
+            with self.subTest(text=text):
+                self.assertFalse(real_enrol_ask(text))
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1,0 +1,231 @@
+"""Owner decision 2026-11-30 (R1_ENROL_EASIER, legacy flow), end to end in the engine.
+
+"It should be little easy for the candidates to make the bot enroll for the program": she says
+yes when she was asked to enrol, at least 1 personal reason was drawn out, 3 of the 4 planned
+objections were answered, the fee and a way to pay were covered and no discount was made up.
+Pressure no longer blocks; a made-up discount still does; saying okay to everything still ends in
+no; an interest question is no request to enrol.  ``R1_ENROL_EASIER=0`` is the previous rule.
+"""
+import os
+import unittest
+from unittest import mock
+
+from r1_commitment import AskKind, Level
+from r1_roleplay import RolePlayEngine, TurnMode
+from tests.test_r1_india_playbook import ASK, EMI, OFFER
+from tests.test_r1_roleplay import (
+    GOOD_JUDGE, HANDLE_DECIDER, P1, PRICE_ONLY, Session, cooperative_script, engine,
+)
+
+INTEREST = "So, are you interested in this course?"
+SEND = "Shall I go ahead and send you the details?"
+PASSIVE = ("Okay.", "Sure.", "That's good.", "Okay, sure.", "Right.", "That's good, okay.")
+
+
+class GuardedSession(Session):
+    """``Session`` that keeps the guard's hits of every free reply."""
+
+    def __init__(self, eng):
+        super().__init__(eng)
+        self.hits = []
+
+    def say(self, text, r, **kwargs):
+        plan = self.eng.plan_turn(text, r, **kwargs)
+        self.plans.append(plan)
+        if plan.mode is TurnMode.SAY_ONLY:
+            spoken = self.eng.compose_speech(plan).text
+        elif plan.mode is TurnMode.INTENT:
+            spoken = self.eng.compose_speech(plan, self.ack).text
+        elif plan.mode is TurnMode.LLM_REPLY:
+            result = self.eng.sanitize_reply(plan, self.reply)
+            self.hits.extend(result.hits)
+            spoken = result.text
+        else:
+            spoken = ""
+        self.spoken.append(spoken)
+        if spoken:
+            self.eng.record_spoken(plan, spoken, r_sec=r)
+        return plan
+
+
+def prepared(*, coercive=False):
+    """A thorough advisor up to the close window (the owner-shaped replay of R1_INDIA_PLAYBOOK)."""
+    script = cooperative_script()
+    script[8:11] = [PRICE_ONLY]
+    session = GuardedSession(engine())
+    for i, text in enumerate(script + [HANDLE_DECIDER] * 11):
+        session.say(text, 20 + i * 25, turn_index=i * 2 + 1, candidate_seconds=20)
+    session.eng.apply_judge(GOOD_JUDGE, session.eng.turn)
+    session.say(EMI, 710)
+    session.say(OFFER, 740)
+    if coercive:
+        session.eng.tracker.coercive_urgency = True  # a coercive deadline, nothing invented
+    return session
+
+
+def flags(value):
+    return mock.patch.dict(os.environ, {
+        "R1_ENROL_EASIER": value, "R1_DISCOUNT_TOTAL_RECONCILE": "1", "R1_INDIA_PLAYBOOK": "1",
+    })
+
+
+class EngineRuleTests(unittest.TestCase):
+    def test_flag_is_latched_on_by_default_and_never_in_a_staged_session(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("R1_ENROL_EASIER", None)
+            self.assertTrue(engine()._enrol_easier)
+            self.assertFalse(RolePlayEngine(P1, candidate_first_name="Arjun", seed="s",
+                                            staged=True)._enrol_easier)
+        with flags("0"):
+            self.assertFalse(engine()._enrol_easier)
+
+    def test_pressure_alone_no_longer_blocks_the_yes(self):
+        for value, expected in (("1", "ask_in_window:grade_strong"),
+                                ("0", "ask_in_window:grade_weak")):
+            with self.subTest(value=value), flags(value):
+                session = prepared(coercive=True)
+                plan = session.say(ASK, 800)
+                self.assertIn(expected, plan.reasons)
+                self.assertIn("advisor_pressured", plan.reasons)
+                if value == "1":
+                    self.assertEqual(plan.commitment_level, Level.STRONG)
+                    self.assertIn("strong_gaps:none", plan.reasons)
+                    self.assertIs(plan.mode, TurnMode.SAY_ONLY)  # her scripted yes, heard
+                else:
+                    self.assertNotEqual(plan.commitment_level, Level.STRONG)
+
+    def test_a_made_up_offer_still_blocks(self):
+        for value in ("1", "0"):
+            with self.subTest(value=value), flags(value):
+                session = prepared()
+                session.eng.tracker.invented_offer = True
+                plan = session.say(ASK, 800)
+                self.assertIn("ask_in_window:grade_weak", plan.reasons)
+                self.assertNotEqual(plan.commitment_level, Level.STRONG)
+
+    def test_an_interest_question_is_no_enrolment_ask(self):
+        with flags("1"):
+            session = prepared()
+            plan = session.say(INTEREST, 800)
+            self.assertIn("enrol_phrase_not_an_ask", plan.reasons)
+            self.assertNotEqual(plan.commitment_level, Level.STRONG)
+            self.assertFalse(any(r.startswith("ask_in_window") for r in plan.reasons))
+            # Asked for real a moment later, she says yes.
+            plan = session.say(ASK, 830)
+            self.assertIn("ask_in_window:grade_strong", plan.reasons)
+            self.assertEqual(plan.commitment_level, Level.STRONG)
+            log = session.eng.admin_log()
+            self.assertEqual(log["enrol_rule"], {"rule": "easier", "not_enrol_asks": 1})
+        with flags("0"):
+            session = prepared()
+            plan = session.say(INTEREST, 800)
+            self.assertNotIn("enrol_phrase_not_an_ask", plan.reasons)
+            self.assertIn("ask_in_window:grade_strong", plan.reasons)  # the previous reading
+            self.assertNotIn("enrol_rule", session.eng.admin_log())
+
+    def test_an_offer_to_send_details_is_the_email_offer_not_a_yes(self):
+        with flags("1"):
+            session = prepared()
+            plan = session.say(SEND, 800)
+            self.assertIn("enrol_phrase_not_an_ask", plan.reasons)
+            self.assertNotEqual(plan.commitment_level, Level.STRONG)
+
+    def test_saying_okay_to_everything_still_ends_in_no(self):
+        for value in ("1", "0"):
+            with self.subTest(value=value), flags(value):
+                session = GuardedSession(engine())
+                session.say("Hi, this is Arjun from Interview Kickstart. Is now a good time?", 10)
+                for i in range(30):
+                    session.say(PASSIVE[i % len(PASSIVE)], 30 + i * 26)
+                graded = None
+                for k in range(6):  # she raises any owed point first; then the ask is graded
+                    plan = session.say("Would you like to enrol today?", 830 + k * 20)
+                    self.assertNotIn(plan.commitment_level, (Level.STRONG, Level.MEDIUM))
+                    if any(r.startswith("ask_in_window") for r in plan.reasons):
+                        graded = plan
+                        break
+                self.assertIsNotNone(graded)
+                self.assertIn("ask_in_window:grade_weak", graded.reasons)
+                self.assertIn("advisor_thin", graded.reasons)
+
+    def test_her_own_words_never_say_yes_before_the_scripted_line(self):
+        with flags("1"):
+            session = prepared(coercive=True)
+            self.assertEqual(session.eng._commitment_cap(), Level.WEAK)
+            session.reply = "Yes, I'll enrol today, sign me up."
+            plan = session.say("What do you think about everything so far?", 790)
+            self.assertIs(plan.mode, TurnMode.LLM_REPLY)
+            self.assertIn("commitment", {hit.category for hit in session.hits})
+            session.hits.clear()
+            session.reply = "Just exploring options."
+            plan = session.say(ASK, 800)
+            self.assertEqual(plan.commitment_level, Level.STRONG)
+            self.assertIs(plan.mode, TurnMode.SAY_ONLY)  # the scripted line, never guarded
+            self.assertEqual(session.eng._commitment_cap(), Level.STRONG)
+            session.reply = "Great, I'm happy to enrol, thank you."
+            session.say("Wonderful, welcome aboard!", 830)
+            self.assertNotIn("commitment", {hit.category for hit in session.hits})
+
+
+class UpgradeAndTemperamentTests(unittest.TestCase):
+    """The counterparts, under the easier rule, of the previous-rule tests in test_r1_roleplay
+    (``CommitUpgradeTests``, ``ProofUpgradeV2Tests``, ``test_time_blocked_ceiling``)."""
+
+    BOOK = "Shall we set up a call with your husband on Thursday at 7 PM?"
+
+    def booked(self):
+        from tests.test_r1_roleplay import CommitUpgradeTests
+        with mock.patch.dict(os.environ, {"R1_UPGRADE_V2": "0"}):
+            return CommitUpgradeTests.booked(self)
+
+    def test_the_upgrade_follows_the_same_rule(self):
+        from dataclasses import replace
+        from tests.test_r1_roleplay import CommitUpgradeTests
+        for field, upgraded in (("pressured", True), ("reassurance", True),
+                                ("enrol_ceiling", True), ("invented", False), ("thin", False)):
+            value = {"reassurance": False, "enrol_ceiling": Level.MEDIUM}.get(field, True)
+            with self.subTest(field=field), flags("1"):
+                s, r = self.booked()
+                original = s.eng._evidence
+                with mock.patch.object(s.eng, "_evidence", side_effect=lambda kind: replace(
+                        original(kind), **{field: value})):
+                    plan = s.say(CommitUpgradeTests.ENROL, r)
+                if upgraded:
+                    self.assertIn("commitment_upgraded", plan.reasons)
+                    self.assertEqual(plan.commitment_level, Level.STRONG)
+                else:
+                    self.assertTrue(any(x.startswith("upgrade_declined:grade_")
+                                        for x in plan.reasons), plan.reasons)
+
+    def test_a_time_blocked_learner_is_no_longer_capped(self):
+        from dataclasses import replace
+        from r1_temperament import TEMPERAMENTS
+        from tests.test_r1_roleplay import ASK, run_cooperative, strong_script
+
+        temperament = next(item for item in TEMPERAMENTS if item.id == "time_blocked")
+        with mock.patch.dict(os.environ, {"R1_TEMPERAMENT_PLAN": "0",
+                                         "R1_TEMPERAMENT_THEMES": "0",
+                                         "R1_STRONG_EVIDENCE_V2": "1",
+                                         "R1_ENROL_EASIER": "1"}):
+            session, r = run_cooperative(
+                72.5, eng=engine(persona=replace(P1, temperament=temperament)),
+                script=strong_script(),
+            )
+            session.eng.apply_judge(GOOD_JUDGE, session.eng.turn)
+            plan = session.say(ASK, r)
+            self.assertEqual(plan.commitment_level, Level.STRONG, plan.reasons)
+            self.assertNotIn("ceiling", session.eng.admin_log()["strong_gaps"])
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_the_tracker_reports_a_made_up_offer_on_its_own(self):
+        session = prepared(coercive=True)
+        evidence = session.eng.tracker.commitment_evidence(AskKind.ENROL)
+        self.assertTrue(evidence.pressured)
+        self.assertFalse(evidence.invented)
+        session.eng.tracker.invented_offer = True
+        self.assertTrue(session.eng.tracker.commitment_evidence(AskKind.ENROL).invented)
+
+
+if __name__ == "__main__":
+    unittest.main()
