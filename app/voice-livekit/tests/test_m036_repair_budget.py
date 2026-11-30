@@ -610,6 +610,81 @@ class TestCommitFenceVerdicts(_S20Coordinator):
         self.assertEqual(on["keys"], ["k1"])
 
 
+class TestHoldStampedWhileWaitingForTheLock(_S20Coordinator):
+    """Review int4c N3: the hook's HOLD can be stamped on a boundary AFTER its
+    commit read the verdict and while it waits for commit_lock (another
+    commit's slow RPC holds it). The verdict is read again inside the lock, so
+    the held key is never committed under the re-ask being spoken."""
+
+    K1_RPC_SEC = 5.0
+
+    @staticmethod
+    def _boundary(state, index, text, exchange):
+        question = state.question_at(index)
+        return {
+            "question": question, "prompt": question.spoken_text, "candidate": text,
+            "expected_index": index, "ask_delivered": True,
+            "source_event_id": phone.plan_source_event_id(question.key),
+            "exchange_id": exchange, "input_revision": 1, "revision": 1,
+            "answer_disposition": phone.PHONE_ANSWER_ANSWERED, "answer_evidence": True,
+            "topic_relation": "related", "covered_following_keys": [],
+        }
+
+    def _run(self, profile, *, stamp):
+        async def scenario(clock):
+            agent, session, state, client, hooks = await self.coordinator()
+            original = client.commit_boundary
+            calls = []
+
+            async def slow(*args, **kwargs):
+                key = kwargs.get("question_key", args[1] if len(args) > 1 else None)
+                calls.append(key)
+                if key == "k1":
+                    await asyncio.sleep(self.K1_RPC_SEC)
+                return await original(*args, **kwargs)
+
+            client.commit_boundary = slow
+            try:
+                hooks["assistant_delivery_complete"].set()
+                first = asyncio.ensure_future(
+                    agent._commit_after_reply(self._boundary(state, 0, ANSWERS[0], 5)))
+                await asyncio.sleep(.5)
+                self.assertEqual(calls, ["k1"], "k1's RPC holds commit_lock")
+                held = self._boundary(state, 1, ANSWERS[1], 6)
+                ledger = agent._m036_repair_ledger
+                if ledger is not None:
+                    held[rl.BOUNDARY_KEY] = ledger.stamp(rl.ADVANCE, "k2", 6, "advanced")
+                second = asyncio.ensure_future(agent._commit_after_reply(held))
+                await asyncio.sleep(2.0)
+                self.assertFalse(second.done(), "k2's commit waits for the lock")
+                if stamp and ledger is not None:
+                    # The coalesced gate's re-ask stamps the in-flight dict.
+                    held[rl.BOUNDARY_KEY] = ledger.stamp(rl.HOLD, "k2", 6, "held")
+                await asyncio.gather(first, second)
+                await asyncio.sleep(.2)
+                return self.snapshot(agent, client, hooks)
+            finally:
+                await self.close(hooks)
+        return self.run_virtual(scenario, profile)
+
+    def test_a_hold_stamped_while_waiting_is_honoured_inside_the_lock(self):
+        on = self._run(S20_ON, stamp=True)
+        self.assertEqual(on["keys"], ["k1"], "the held key is never committed under its re-ask")
+        self.assertEqual(on["commit_fences"].count("repair_hold_commit_skipped"), 1)
+
+    def test_without_a_late_hold_both_commits_land(self):
+        for profile in (S20_ON, S20_OFF):
+            with self.subTest(profile=profile[FLAG]):
+                result = self._run(profile, stamp=False)
+                self.assertEqual(result["keys"], ["k1", "k2"])
+                self.assertNotIn("repair_hold_commit_skipped", result["commit_fences"])
+
+    def test_s20_off_is_unchanged(self):
+        # No ledger: nothing is stamped, both commits land as today.
+        off = self._run(S20_OFF, stamp=True)
+        self.assertEqual(off["keys"], ["k1", "k2"])
+
+
 def _without_ledger(result):
     """The trace minus S20's own log lines (the only allowed S20-on delta)."""
     return {k: v for k, v in result.items() if k != "ledger"}

@@ -16506,6 +16506,19 @@ async def _run_native_phone_screening(
                 # A split final or duplicate task for an already-consumed
                 # immutable boundary is harmless and cannot create another ask.
                 return
+            # M036 S20 (review int4c N3): the hook may stamp HOLD on this same
+            # dict while the commit waited for the lock (another commit's RPC
+            # held it); the verdict read above is then stale, so read it again.
+            if (
+                repair_ledger is not None
+                and phone_repair_ledger.RepairLedger.boundary_action(boundary)
+                == phone_repair_ledger.HOLD
+            ):
+                _log.info(
+                    "unknown_event", error_type="phone_toolless_commit",
+                    error_category="repair_hold_commit_skipped",
+                )
+                return
             await apply_background_advance(boundary)
             if terminal_reason.get("reason") == phone.HALT_PERSISTENCE:
                 return
