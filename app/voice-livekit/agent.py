@@ -3328,29 +3328,62 @@ PHONE_GENERAL_FOLLOWUP_CONTROL = (
 #: numbers). The model words the one follow-up; code never authors,
 #: substitutes or appends question text. The descriptions stay OUT of the
 #: control text (its 6-word instruction-echo veto would reject natural asks).
+#: Owner decision 2026-11-29 ("i prefer warmth on this"): the acknowledgement
+#: is warm and specific to what the candidate just said, varied from call to
+#: call; a light, kind reaction is welcome, and after a real hardship a brief
+#: kind word of sympathy, on every slot (lane K). The hard limits stay: no figure,
+#: nothing they did not say, no verdict on their suitability, chances or the
+#: outcome, no promise, no verdict on a pay expectation, one question. Lane K
+#: finalizer: an answer that asks or hopes for reassurance is acknowledged,
+#: never answered; no praise of their commitment or confidence; no claim of
+#: how near or far a place is that they did not make.
 PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
     "The candidate has answered part of the current question. "
     "They have already covered {covered}. "
     "They have not yet said {missing}. "
-    "Continue the conversation naturally, in your own words: start with a short, "
-    "plain acknowledgement that names what they talked about, then ask ONE short "
-    "follow-up question about only that missing part, and wait for their answer. "
-    "The acknowledgement never repeats their number, date or amount, never comments "
-    "on how much or how many it was, and gives no opinion of it (nothing like a lot, "
-    "busy, solid, fair, good, great, big, impressive, high or low). Never say any "
-    "number, figure, amount or date, in digits or in words. Do not ask again about what they already covered, do not ask a second "
-    "question, and do not move on to another topic."
+    "Continue the conversation naturally, in your own words, like someone who was "
+    "really listening: open with a short, warm acknowledgement that picks up a "
+    "specific detail from the answer they just gave (what the target was for, the kind "
+    "of calls, the place, the course, the reason or the shift they mentioned), not from "
+    "an earlier answer, worded fresh for this moment, "
+    "then ask ONE short follow-up question about only that missing part, and wait for "
+    "their answer. Do not open with a generic thank-you or a stock filler that would "
+    "fit any answer (such as thanks for sharing, thanks for being upfront, good to know, "
+    "that's helpful to know, that's clear, that gives me a clear picture, or that's a solid one), "
+    "and vary how you begin. A light, kind reaction to what they "
+    "said is welcome. If they ask or hope whether something is okay, normal, enough, relevant, "
+    "or too high or too low, do not answer that or reassure them: just acknowledge what they "
+    "said and ask your question. If what they just said includes a real hardship for them (a serious "
+    "illness, an accident or a death in the family, losing a job in a layoff or a shutdown, "
+    "not being paid, or harassment or mistreatment at work), open instead with one brief, "
+    "kind word of sympathy in your own words, without explaining, judging or repeating the "
+    "hardship, then ask your question; an ordinary change (a transfer, a relocation, a "
+    "marriage, a better offer, growth, pay, the commute or the shift timing) is not a "
+    "hardship. The acknowledgement never repeats, rounds or guesses their number, "
+    "date or amount (not even a count such as a couple of years), never adds anything "
+    "they did not say (such as calling them flexible), never guesses at the part they "
+    "have not said yet, never compares them with anyone, never praises or grades them, "
+    "their commitment, their confidence, their background or their work history (how strong, "
+    "stable, experienced or capable they are), never says how near or far a place is "
+    "unless they said so, never judges how suitable they are, their chances or the "
+    "outcome, never reassures them that a gap or a no is fine, never says what their "
+    "answer means for the role, never promises anything, and never calls a pay "
+    "expectation fair, high or low. Never say any "
+    "number, figure, amount or date, in digits or in words. Do not ask again about what "
+    "they already covered, do not ask a second question, and do not move on to another "
+    "topic."
 )
 #: The per-turn style rider's opening rule pulls toward restating the
 #: candidate's figure ("the exact thing they said"); on a model follow-up it
-#: is swapped for a plain acknowledgement (base and S09 forms).
+#: is swapped for a warm, specific reaction that never says their number
+#: (base and S09 forms).
 _PHONE_FOLLOWUP_RIDER_SWAPS = (
     ("Open by reacting to the exact thing they said, never a verdict or Noted, then",
-     "Open with a short, plain acknowledgement of what they talked about, never its number "
-     "and never a verdict, then"),
+     "Open with a warm, specific reaction to what they just said, in fresh words and "
+     "never their number, then"),
     ("Open by reacting to the exact thing the candidate just said, then",
-     "Open with a short, plain acknowledgement of what they talked about, never its number "
-     "and never a verdict, then"),
+     "Open with a warm, specific reaction to what they just said, in fresh words and "
+     "never their number, then"),
 )
 
 

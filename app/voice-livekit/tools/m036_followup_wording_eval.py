@@ -390,6 +390,13 @@ def read_env_file(path: str) -> dict[str, str]:
 
 
 RIDER_START = " Say it like a real person on the phone"
+#: Follow-up rider openings of earlier S13 versions -> the S09 per-turn form
+#: they replaced, so a request captured under an earlier version is refreshed
+#: with the CURRENT swap.
+EARLIER_FOLLOWUP_OPENINGS = {
+    "Open with a short, plain acknowledgement of what they talked about, never its number "
+    "and never a verdict, then": "Open by reacting to the exact thing they said, never a verdict or Noted, then",
+}
 
 
 def refresh_instruction(record: dict) -> dict:
@@ -408,9 +415,13 @@ def refresh_instruction(record: dict) -> dict:
         raise SystemExit("captured request has no follow-up instruction to refresh")
     resolved = slots.resolve_question_spec(record["plan_question"])
     missing, covered = slots.followup_facts(resolved, record["slot"], [record["answer"]])
+    rider = content[cut:]
+    for earlier, base in EARLIER_FOLLOWUP_OPENINGS.items():
+        if rider.count(earlier) == 1:
+            rider = rider.replace(earlier, base, 1)
     last["content"] = agent_mod._phone_followup_instruction(
         missing, covered, record["slot"],
-    ) + agent_mod._phone_followup_rider(content[cut:])
+    ) + agent_mod._phone_followup_rider(rider)
     return body
 
 
