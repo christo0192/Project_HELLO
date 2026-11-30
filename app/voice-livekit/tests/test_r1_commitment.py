@@ -1828,6 +1828,8 @@ class RealEnrolAskTests(unittest.TestCase):
             "Shall I go ahead and send you the details?",
             "Should I go ahead and email you the curriculum?",
             "Are you interested in this?",
+            "Would you like me to go ahead and set the call for seven tonight?",
+            "Shall I go ahead and book a time with your husband on Thursday?",
         ):
             with self.subTest(text=text):
                 ask = detect_ask(text)
@@ -1856,6 +1858,11 @@ class RealEnrolAskTests(unittest.TestCase):
             "Can I send it right now?",
             "Are you interested in moving forward?",
             "Would you like to go ahead with the course?",
+            "Shall we go ahead and lock in your seat, and set a call to finish the paperwork?",
+            # A seat or a place booked "in time" is an enrolment act, not a call to set up.
+            "Shall I go ahead and book your seat in time for the June cohort?",
+            "Shall I go ahead and book your place now, in time for Monday?",
+            "Shall I go ahead and fix a time for your first payment?",
         ):
             with self.subTest(text=text):
                 self.assertTrue(real_enrol_ask(text))

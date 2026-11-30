@@ -1139,6 +1139,12 @@ _SEND_PHRASE = re.compile(
 _GO_AHEAD_SEND = re.compile(
     r"\b(?:go ahead|proceed|move forward)(?: and| to)? (?:send|share|email|e-mail|forward|drop)\b"
 )
+# "Would you like me to go ahead and set the call for seven tonight?": the go-ahead is for a call.
+_GO_AHEAD_CALL = re.compile(
+    r"\b(?:go ahead|proceed|move forward)(?: and| to| with)? (?:\w+ )?(?:set|book|schedule|"
+    r"arrange|fix|put|pencil|line)(?: up| in| down)?\b[^.?!]{0,30}\b(?:call|chat|meeting|time|"
+    r"slot|follow[- ]?up|catch[- ]?up)\b"
+)
 _ENROL_ACT = re.compile(
     r"\b(?:enrol+\w*|register\w*|registration|sign(?:ing)?[- ]?(?:you |me )?up|join\w*|"
     r"seats?|spot|place|deposit|pay|paying|payments?|invoice|start(?:ed|ing)?|commit\w*|"
@@ -1159,8 +1165,9 @@ def real_enrol_ask(text: object) -> bool:
     interest question ("are you interested in this course?") or an offer to send a named piece
     of information ("shall I send you the details?", "shall I go ahead and email you the
     curriculum?") and names no enrolment act (enrol, register, join, a seat, a deposit, payment,
-    getting started, the link or the form ...).  "Are you interested in moving forward?" and "Shall
-    I share the link?" stay asks.
+    getting started, the link or the form ...).  A go-ahead to set up a call ("would you like me to
+    go ahead and set the call for seven?") is the call ask, not an enrolment ask.  "Are you
+    interested in moving forward?" and "Shall I share the link?" stay asks.
     """
     for sentence in split_sentences(text):
         phrase = enrol_ask_in(sentence)
@@ -1175,6 +1182,10 @@ def real_enrol_ask(text: object) -> bool:
             rest = _GO_AHEAD_SEND.sub(" ", lowered)
             if _INFO_OBJECT.search(rest) and not _ENROL_ACT.search(rest):
                 continue
+        if _GO_AHEAD_CALL.search(lowered) and not _ENROL_ACT.search(lowered):
+            # A call to set up, which ``ask_acts`` reads as the call ask it is.  The whole sentence
+            # is checked: "book your seat in time for June" books a seat, not a call.
+            continue
         return True
     return False
 

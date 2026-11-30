@@ -197,6 +197,26 @@ class UpgradeAndTemperamentTests(unittest.TestCase):
                     self.assertTrue(any(x.startswith("upgrade_declined:grade_")
                                         for x in plan.reasons), plan.reasons)
 
+    def test_a_go_ahead_to_set_the_call_is_no_upgrade_ask(self):
+        """Rehearsal 2026-11-30 (new1, closer): "would you like me to go ahead and set the call for
+        seven tonight?" after the booked call was read as an enrolment ask, so the engine tried the
+        upgrade (only her own wait stopped the scripted yes).  Under the easier rule it is the call
+        it names; with the flag off the previous reading stands."""
+        go_ahead = "Would you like me to go ahead and set the call for seven tonight?"
+        with flags("1"):
+            s, r = self.booked()
+            plan = s.say(go_ahead, r)
+            self.assertIn("enrol_phrase_not_an_ask", plan.reasons)
+            self.assertNotIn("commitment_upgraded", plan.reasons)
+            self.assertFalse(any(x.startswith("upgrade_declined") for x in plan.reasons))
+            self.assertEqual(s.eng.commitment_level, Level.MEDIUM)
+            self.assertFalse(s.eng.admin_log()["commitment"]["upgrade_tried"])
+        with flags("0"):
+            s, r = self.booked()
+            plan = s.say(go_ahead, r)
+            self.assertNotIn("enrol_phrase_not_an_ask", plan.reasons)
+            self.assertTrue(s.eng.admin_log()["commitment"]["upgrade_tried"])
+
     def test_a_time_blocked_learner_is_no_longer_capped(self):
         from dataclasses import replace
         from r1_temperament import TEMPERAMENTS
