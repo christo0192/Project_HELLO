@@ -1961,7 +1961,8 @@ _NOT_NOW = re.compile(
     r"[^.?!]{0,30}\b(?:today|tonight|now|right away|just yet|yet|this call|immediately|into)\b"
     r"|\bnot\s+(?:deciding|committing|enrol+ing|signing\s+up|paying)\b"
     r"|\bnot\s+today\b"
-    r"|\b(?:no|don't feel (?:a|any)|not in (?:a|any)|there(?:'s| is) no|isn't (?:a|any))\s+rush\s+to\s+"
+    r"|\b(?:no|don't feel (?:a|any)|not in (?:a|any)|there(?:'s| is) no|isn't (?:a|any))"
+    r"\s+rush\s+to\s+"
     r"(?:decide|commit|enrol+|sign)\b"
     r"|\b(?:let me|i(?:'d| would)\s+(?:want|need|like)\s+to|i\s+(?:want|need)\s+to)\s+"
     r"(?:see|look\s+at|go\s+through|read|review)\b[^.?!]{0,40}\bfirst\b",
