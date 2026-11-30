@@ -52,11 +52,24 @@ def legacy_bytes():
 class LegacyBytes(unittest.TestCase):
     def test_flag_off_exact_bytes(self):
         expected = Path(__file__).with_name('fixtures').joinpath('r1_s03_legacy.sha256').read_text().strip()
+        # The fixture pins the role-play before R1_ENROL_EASIER (owner 2026-11-30, default on):
+        # with that flag at 0 the legacy bytes are still exactly these, staged flag off.
         for flag in (None, '0', 'false', 'off'):
-            with patch.dict(os.environ, {}, clear=True):
+            with patch.dict(os.environ, {'R1_ENROL_EASIER': '0'}, clear=True):
                 if flag is not None:
                     os.environ['R1_STAGED_ROLEPLAY'] = flag
                 self.assertEqual(hashlib.sha256(legacy_bytes().encode()).hexdigest(), expected)
+
+    def test_the_easier_enrolment_rule_only_adds_its_marker_to_this_script(self):
+        # On this fixed script (no close-window ask is graded differently) the default rule
+        # changes nothing spoken: the only difference is the admin log's ``enrol_rule`` marker.
+        with patch.dict(os.environ, {'R1_ENROL_EASIER': '0'}, clear=True):
+            before = json.loads(legacy_bytes())
+        with patch.dict(os.environ, {}, clear=True):
+            after = json.loads(legacy_bytes())
+        for prefix, rows, admin in after['engines']:
+            self.assertEqual(admin.pop('enrol_rule'), {'rule': 'easier', 'not_enrol_asks': 0})
+        self.assertEqual(after, before)
 
 
 class DirectorTests(unittest.TestCase):

@@ -5002,6 +5002,14 @@ class R1Interview:
                 _log.info(
                     "unknown_event", error_type="r1_fidelity_strong_gap", error_category=label
                 )
+        if "enrol_rule" in admin:
+            # Owner 2026-11-30 (R1_ENROL_EASIER): which rule graded her yes in this session.
+            _log.info(
+                "unknown_event",
+                error_type="r1_fidelity_enrol_rule",
+                error_category=admin["enrol_rule"]["rule"],
+                option_count=admin["enrol_rule"]["not_enrol_asks"],
+            )
         for reason in admin["exclusion_reasons"]:
             _log.warn("unknown_event", error_type="r1_fidelity_excluded", error_category=reason)
         checks = admin["fidelity"]["checks"]

@@ -102,6 +102,32 @@ class Settings:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+# Owner 2026-11-28: a live sweep never takes the DeepSeek balance below the floor.
+DEFAULT_MIN_BALANCE = 1.0
+
+
+class BalanceFloor(Exception):
+    """The live sweep's budget could take the DeepSeek balance below ``--min-balance``."""
+
+
+def balance_floor_message(settings: Settings, balance: float | None) -> str:
+    """Why a live sequential sweep must not start, or "" (offline, or enough balance).
+
+    The ledger's estimate runs below the real spend (iteration 3, H6), so the whole budget is held
+    back: the sweep starts only when the balance minus ``--budget-usd`` stays at or above the floor.
+    ``--no-preflight`` reads no balance, so it cannot keep a floor either.
+    """
+    floor = float((settings.extra or {}).get("min_balance", DEFAULT_MIN_BALANCE))
+    if settings.offline or (balance is None and not settings.preflight):
+        return ""  # offline, or the operator turned the preflight (and its balance) off
+    if balance is None:
+        return f"the DeepSeek balance is unknown; a live sweep needs it to keep the {floor:.2f} USD floor"
+    if balance - settings.budget_usd < floor:
+        return (f"the DeepSeek balance {balance:.2f} USD minus the {settings.budget_usd:.2f} USD budget "
+                f"would fall below the {floor:.2f} USD floor")
+    return ""
+
+
 # ------------------------------------------------------------------------------- planning
 def parse_levels(text: str) -> tuple[str, ...]:
     levels: list[str] = []
@@ -218,7 +244,8 @@ class LiveFactory:
         self, settings: Settings, env: dict[str, str] | None = None, *, transport: Any = None
     ) -> None:
         self.settings = settings
-        self.env = env if env is not None else load_api_env()
+        env_file = (settings.extra or {}).get("env_file")
+        self.env = env if env is not None else load_api_env(Path(env_file) if env_file else None)
         self.ledger = Ledger(budget_usd=settings.budget_usd)
         self.scrub = Scrubber([self.env[KEY_NAME]])
         self.client = HttpxDeepSeek(self.env, self.ledger, transport=transport)
@@ -460,6 +487,9 @@ async def run_all(settings: Settings, out: Path, say: Callable[[str], None]) -> 
                 try:
                     run["preflight"] = await parent.check()
                     settings.judge_model = parent.judge_model  # a fallback applies to every worker
+                    floor = balance_floor_message(settings, _balance_of(run["preflight"]))
+                    if floor:
+                        raise BalanceFloor(floor)
                 finally:
                     await parent.aclose()
             records, ledger = sweep_pool(settings, specs, out, say)
@@ -467,6 +497,9 @@ async def run_all(settings: Settings, out: Path, say: Callable[[str], None]) -> 
             factory = OfflineFactory(settings) if settings.offline else LiveFactory(settings)
             try:
                 run["start"] = await factory.start()
+                floor = balance_floor_message(settings, _balance_of(run["start"]))
+                if floor:
+                    raise BalanceFloor(floor)
                 records = await sweep_sequential(factory, specs, out, say)
             finally:
                 ledger = factory.ledger
@@ -475,6 +508,8 @@ async def run_all(settings: Settings, out: Path, say: Callable[[str], None]) -> 
         run["stopped"], run["message"], code = "missing_key", str(exc), EXIT_NO_KEY
     except InsufficientBalance:
         run["stopped"], run["message"], code = "insufficient_balance", TOP_UP_MESSAGE, EXIT_NO_BALANCE
+    except BalanceFloor as exc:
+        run["stopped"], run["message"], code = "balance_floor", str(exc), EXIT_NO_BALANCE
     except ProviderError as exc:
         run["stopped"], run["message"], code = "provider_error", str(exc), EXIT_ERROR
     if ledger.fatal == "insufficient_balance" and code == EXIT_OK:
@@ -568,6 +603,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-exchanges", type=int, default=86)
     parser.add_argument("--baseline", default="", help="a previous run directory: writes diff.md")
     parser.add_argument("--strict", action="store_true", help="exit 5 on any hard fail or failed gate")
+    parser.add_argument("--env-file", default="", help="dotenv file holding the key (a path; never printed)")
+    parser.add_argument(
+        "--min-balance", type=float, default=DEFAULT_MIN_BALANCE,
+        help="refuse a live sweep whose budget could take the DeepSeek balance below this (USD)",
+    )
     full = parser.add_argument_group("whole interviews (--full)")
     full.add_argument("--full", action="store_true", help="run whole interviews, OPENING to CLOSING")
     full.add_argument(
@@ -647,6 +687,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         out=args.out,
         strict=bool(args.strict),
         baseline=args.baseline,
+        extra={"env_file": args.env_file, "min_balance": float(args.min_balance)},
     )
 
 

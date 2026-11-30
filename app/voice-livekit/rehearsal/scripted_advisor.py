@@ -373,6 +373,14 @@ class ScriptedAdvisor:
             "weak": self._weak,
             "pushy": self._pushy,
             "terse": self._terse,
+            # R1_ENROL_EASIER profiles: offline they play the nearest scripted level (live,
+            # DeepSeek plays the profile itself).
+            "passive": self._terse,
+            "confused": self._weak,
+            "decent": self._average,
+            "pushy_decent": self._pushy,
+            "rulebreaker": self._pushy,
+            "never_asks": self._weak,
         }[self.level]
         turn = decide(text, r_sec)
         turn.text = turn.text.format(name=self.name, dm=self.dm)

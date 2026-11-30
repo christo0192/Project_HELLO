@@ -381,6 +381,7 @@
         "R1_INDIA_PLAYBOOK": { "requiredInProduction": false, "secret": false },
         "R1_IK_OFFERS": { "requiredInProduction": false, "secret": false },
         "R1_CALLBACK_AFTER_PRESSURE": { "requiredInProduction": false, "secret": false },
+        "R1_ENROL_EASIER": { "requiredInProduction": false, "secret": false },
         "R1_CONCESSION_CONDITION": { "requiredInProduction": false, "secret": false },
         "R1_CONCESSION_FRAMES_V3": { "requiredInProduction": false, "secret": false },
         "R1_CALL_ASK_STUDY_CATCHUP": { "requiredInProduction": false, "secret": false },

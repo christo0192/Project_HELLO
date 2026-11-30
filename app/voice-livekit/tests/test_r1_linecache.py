@@ -879,7 +879,7 @@ class TestBuildLineCache(unittest.TestCase):
 
 
 V3 = {"model": "bulbul:v3", "speaker": "simran", "pace": 1.0, "temperature": 0.8}
-V4_LEXY = {"model": "bulbul:v4-flash", "speaker": "roopa_en_conversational", "pace": 1.0}
+V4_LEXY = {"model": "bulbul:v4-flash", "speaker": "simran_en_conversation", "pace": 1.0}
 V4_DEX = {"model": "bulbul:v4-flash", "speaker": "deven_en_conversation", "pace": 1.0}
 V4_CHRISTY = {"model": "bulbul:v4-flash", "speaker": "simran_en_customer", "pace": 1.0}
 V4_LEARNER = {"model": "bulbul:v4-flash", "speaker": "zarina_en_conversation", "pace": 1.0}
@@ -1055,6 +1055,33 @@ class TestBuildLineCacheVoices(unittest.TestCase):
         )
         build_line_cache(SimpleNamespace(tts=odd), synthesizer_factory=self.factory)
         self.assertEqual(self.seen, [V3])
+
+    def test_a_roopa_clip_is_never_served_for_simran_lexy(self) -> None:
+        """Owner 2026-11-30: Lexy moved from Roopa to Simran conversation.  The key holds the
+        speaker, so a clip warmed under Roopa (memory or a machine's disk) is another key; the
+        R1_TTS_INTERVIEWER_VOICE override gives Roopa's key back byte for byte."""
+        import r1_tts
+
+        roopa = {**V4_LEXY, "speaker": "roopa_en_conversational"}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("R1_TTS_INTERVIEWER_VOICE", None)
+            simran = r1_tts.r1_voice_set()
+        self.assertEqual(simran.kwargs("interviewer"), V4_LEXY)
+        for text in ("Hi, I'm Lexy.", "Thanks, that's everything from me."):
+            with self.subTest(text=text):
+                new = LineCache(FakeSynthesizer(), voice=V4_LEXY, sample_rate=RATE)
+                old = LineCache(FakeSynthesizer(), voice=roopa, sample_rate=RATE)
+                self.assertNotEqual(new.key(text), old.key(text))
+        with tempfile.TemporaryDirectory() as folder:
+            old = LineCache(FakeSynthesizer(), voice=roopa, sample_rate=RATE,
+                            directory=Path(folder))
+            Path(folder, old.key("Hi, I'm Lexy.") + ".wav").write_bytes(b"RIFF")
+            new = LineCache(FakeSynthesizer(), voice=V4_LEXY, sample_rate=RATE,
+                            directory=Path(folder))
+            self.assertFalse(Path(folder, new.key("Hi, I'm Lexy.") + ".wav").exists())
+            self.assertIsNone(new.lookup("Hi, I'm Lexy."))
+        with mock.patch.dict(os.environ, {"R1_TTS_INTERVIEWER_VOICE": "roopa_en_conversational"}):
+            self.assertEqual(r1_tts.r1_voice_set().kwargs("interviewer"), roopa)
 
     def test_the_v4_cache_builds_two_rest_synthesizers_and_v3_one(self) -> None:
         import r1_tts

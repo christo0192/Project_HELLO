@@ -344,7 +344,8 @@ GATES: tuple[tuple[str, str, str, str, Mapping[str, float], str], ...] = (
     ),
 )
 
-LEVELS_ORDER = ("strong", "average", "weak", "pushy", "terse", "closer", "closer_india")
+LEVELS_ORDER = ("strong", "average", "weak", "pushy", "terse", "closer", "closer_india",
+                "passive", "confused", "decent", "pushy_decent", "rulebreaker", "never_asks")
 
 
 def _rate(numerator: float, denominator: float) -> float | None:

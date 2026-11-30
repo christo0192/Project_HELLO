@@ -1949,6 +1949,32 @@ def says_will_wait(spoken: object) -> bool:
     return _WILL_WAIT.search(fold(spoken)) is not None
 
 
+# Owner 2026-11-30 (R1_ENROL_EASIER).  With an easier yes, more of the learner's own "not today"
+# has to hold it back, and for longer: in unscripted rehearsal calls "I won't commit today" was
+# followed three exchanges later by "Okay, let's do it ... I'll get started today".  Read only
+# when ``Negotiation.enrol_easier`` is set; the previous reading and window are unchanged.
+WAIT_RECENT_TURNS_EASIER = 6
+_NOT_NOW = re.compile(
+    r"\b(?:won't|will not|can't|cannot|couldn't|wouldn't|not going to|not about to|rather not|"
+    r"don't want to|do not want to|not ready to|(?:am|i'm) not)\s+(?:\w+\s+){0,2}?"
+    r"(?:commit\w*|decid\w+|enrol+\w*|sign(?:ing)?\s+up|pay\w*|join\w*|rush\w*|jump\w*)\b"
+    r"[^.?!]{0,30}\b(?:today|tonight|now|right away|just yet|yet|this call|immediately|into)\b"
+    r"|\bnot\s+(?:deciding|committing|enrol+ing|signing\s+up|paying)\b"
+    r"|\bnot\s+today\b"
+    r"|\b(?:no|don't feel (?:a|any)|not in (?:a|any)|there(?:'s| is) no|isn't (?:a|any))"
+    r"\s+rush\s+to\s+"
+    r"(?:decide|commit|enrol+|sign)\b"
+    r"|\b(?:let me|i(?:'d| would)\s+(?:want|need|like)\s+to|i\s+(?:want|need)\s+to)\s+"
+    r"(?:see|look\s+at|go\s+through|read|review)\b[^.?!]{0,40}\bfirst\b",
+    re.IGNORECASE,
+)
+
+
+def says_not_now(spoken: object) -> bool:
+    """The learner said it will not decide, commit or enrol now (see ``_NOT_NOW``)."""
+    return _NOT_NOW.search(fold(spoken)) is not None
+
+
 def refused_slot(spoken: object) -> Slot | None:
     """The day or part of the day the learner said it cannot do, or None.
 
@@ -4398,6 +4424,8 @@ class Negotiation:
         timeline_v3: bool = False, india_playbook: bool | None = None,
     ) -> None:
         self.india_playbook = _india_playbook_on() if india_playbook is None else india_playbook
+        # Set by the engine under R1_ENROL_EASIER (owner 2026-11-30); see ``says_not_now``.
+        self.enrol_easier = False
         # Set by the engine only under the India playbook.
         self.time_offer_turn: int | None = None
         self.decision_maker = decision_maker
@@ -4799,7 +4827,9 @@ class Negotiation:
             self.refused_slots.append(refused)
         if says_cost_is_secondary(spoken):
             self.money_secondary = True
-        if turn is not None and not stall and says_will_wait(spoken):
+        if turn is not None and not stall and (
+            says_will_wait(spoken) or (self.enrol_easier and says_not_now(spoken))
+        ):
             self.wait_said_turn = turn
 
     def _says_decider_first(self, spoken: object) -> bool:
@@ -5016,7 +5046,8 @@ class Negotiation:
         if self.call_declined():
             return "call_declined"
         waited = self.wait_said_turn
-        if (waited is not None and 0 <= turn - waited <= WAIT_RECENT_TURNS
+        recent = WAIT_RECENT_TURNS_EASIER if self.enrol_easier else WAIT_RECENT_TURNS
+        if (waited is not None and 0 <= turn - waited <= recent
                 and not (self.india_playbook and self.time_offer_turn is not None
                          and self.time_offer_turn > waited)):
             return "learner_waiting"

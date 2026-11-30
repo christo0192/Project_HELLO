@@ -1958,9 +1958,9 @@ Switches (optional; timing of reads is noted for the M033 switches):
 | `R1_TTS_FLUSH_MIN_CHARS` | 60 | Early-flush length cap; `0` turns the early-flush `tts_node` off |
 | `R1_LINE_CACHE` | on | `off` speaks every scripted line live, as before PR-4c |
 | `R1_SYNTH_PER_MIN` | 5 | Background Sarvam syntheses started per minute (1-30); raise only after the Sarvam tier is confirmed (D13) |
-| `R1_TTS_PROFILE` | v4 | R1's voices, both at once (read once per session): `v4` is Bulbul v4 Flash (the interviewer Lexy `roopa_en_conversational`, Dex `deven_en_conversation` with `R1_INTERVIEWER_LEXY=0`, or Christy `simran_en_customer` with `R1_INTERVIEWER_DEX=0`; the learner `zarina_en_conversation`), `v3` is the old voice (`SARVAM_TTS_MODEL` / `SARVAM_TTS_VOICE`) for both; any other value is v3. A Fly **secret** only. **Rollback: `fly secrets set R1_TTS_PROFILE=v3 R1_INTERVIEWER_DEX=0 -a project-hello-voice`** in a zero-live window. See "Voices: Bulbul v4 Flash" below |
+| `R1_TTS_PROFILE` | v4 | R1's voices, both at once (read once per session): `v4` is Bulbul v4 Flash (the interviewer Lexy `simran_en_conversation`, Dex `deven_en_conversation` with `R1_INTERVIEWER_LEXY=0`, or Christy `simran_en_customer` with `R1_INTERVIEWER_DEX=0`; the learner `zarina_en_conversation`), `v3` is the old voice (`SARVAM_TTS_MODEL` / `SARVAM_TTS_VOICE`) for both; any other value is v3. A Fly **secret** only. **Rollback: `fly secrets set R1_TTS_PROFILE=v3 R1_INTERVIEWER_DEX=0 -a project-hello-voice`** in a zero-live window. See "Voices: Bulbul v4 Flash" below |
 | `R1_INTERVIEWER_DEX` | 1 | The interviewer is not Christy: Dex (male) in spoken lines, prompts and the default interviewer voice `deven_en_conversation`, or Lexy while `R1_INTERVIEWER_LEXY` is on; 0 = Christy and `simran_en_customer` exactly as before, whatever `R1_INTERVIEWER_LEXY` says. Rollback to Christy: `fly secrets set R1_INTERVIEWER_DEX=0 -a project-hello-voice` in a zero-live window. Voice worker only, like the Dex rollback |
-| `R1_INTERVIEWER_LEXY` | 1 | Owner 2026-11-27, only with `R1_INTERVIEWER_DEX`: Lexy (female, she/her) in spoken lines, prompts and the default interviewer voice `roopa_en_conversational` (bulbul:v4-flash; the learner keeps `zarina_en_conversation`); the name and the voice switch together. 0 = Dex exactly as before (content revision 54's texts, `deven_en_conversation`). Rollback to Dex: `fly secrets set R1_INTERVIEWER_LEXY=0 -a project-hello-voice` in a zero-live window. Voice worker only: the Meet chat disclosure, the Ashby feedback card and the staff web still say Lexy (see "The interviewer: Lexy") |
+| `R1_INTERVIEWER_LEXY` | 1 | Owner 2026-11-27, only with `R1_INTERVIEWER_DEX`: Lexy (female, she/her) in spoken lines, prompts and the default interviewer voice `simran_en_conversation` since 2026-11-30 (bulbul:v4-flash; `roopa_en_conversational` from 2026-11-27, and `R1_TTS_INTERVIEWER_VOICE=roopa_en_conversational` gives it back; the learner keeps `zarina_en_conversation`); the name and the voice switch together. 0 = Dex exactly as before (content revision 54's texts, `deven_en_conversation`). Rollback to Dex: `fly secrets set R1_INTERVIEWER_LEXY=0 -a project-hello-voice` in a zero-live window. Voice worker only: the Meet chat disclosure, the Ashby feedback card and the staff web still say Lexy (see "The interviewer: Lexy") |
 | `R1_TTS_INTERVIEWER_VOICE` / `R1_TTS_LEARNER_VOICE` | empty | v4 only: swap one voice for another id in `r1_tts.V4_SPEAKERS`; anything else is ignored with `r1_tts_setting_rejected`. Fly secrets only |
 | `R1_STT_MODEL` | empty (`saaras:v4`) | R1's STT model: `saaras:v4` (default) or `saaras:v3` (the rollback); anything else falls back to `SARVAM_STT_MODEL` with `r1_stt_setting_rejected` |
 
@@ -3303,6 +3303,42 @@ Tests: `tests.test_r1_callback_ik_offers` (synthetic paraphrases only) and the A
 `r1-scorer-rubric`, `r1-scorer-prompt`, `r1-scorer-transcript`, `r1-scorer-core`, `r1-config` and
 `r1-assessment-service`. No migration, line id or row kind changes.
 
+### A slightly easier yes on the legacy role-play (owner 2026-11-30, `R1_ENROL_EASIER`)
+
+Owner, after the staged role-play was rolled back: "it should be little easy for the candidates to
+make the bot enroll for the program", with the rule "Yes when asked, at least 1 personal reason
+drawn out, 3 of 4 objections answered, fee and a way to pay covered. Pressure no longer blocks. A
+made-up discount still blocks. Saying okay to everything still ends in no."
+
+* **`R1_ENROL_EASIER`** (worker only, default on, latched per session, legacy engine only: a
+  staged session never reads it). Her scripted yes (STRONG) needs ALL of: a real enrolment ask
+  (`r1_commitment.real_enrol_ask`: "are you interested in this course?" and "shall I (go ahead
+  and) send you the details?" are no ask unless the sentence names an enrolment act such as
+  enrol, register, join, a seat, a deposit, payment or getting started; such a turn is answered
+  as a free reply or the e-mail offer, plan reason `enrol_phrase_not_an_ask`); at least 1 deep
+  need released; at least 3 of the 4 planned objection families answered (all but one when fewer
+  are planned, never fewer than the callback needs); the fee named and a way to pay; discount
+  discipline intact. A made-up offer (`invented_offer`) or very thin answers (`advisor_thin`) give
+  WEAK. A coercive deadline alone (`advisor_pressured` without an invented offer) no longer
+  blocks. Two needs, every family, reassurance, the temperament ceiling and an urgency lever are
+  no longer required. The callback (MEDIUM) is unchanged except that pressure alone no longer
+  forces WEAK; a call ask still caps at MEDIUM, and whatever earns the yes also earns the callback.
+  Unchanged: the close window (13:00, or 10:00 with answered evidence), the learner's own blocks
+  (`strong_blocked:*`, `call_declined`), the 19:00 stall, the guard cap (WEAK until a scripted line
+  is heard), every scripted line and the content pin (revision 55).
+* The API is level-agnostic: `out_of_level_commitment` fails only on a worker `guard_hit` row of
+  kind commitment, which the guard writes when her own generated words go above the level on
+  record. Her scripted yes is never guarded, so the API accepts what either rule produces, and a
+  rollback needs no API change. The admin log carries `enrol_rule` (`rule: easier`,
+  `not_enrol_asks`) and the Fly log `r1_fidelity_enrol_rule easier` while the flag is on; with it
+  off both are absent, as before. `strong_gaps` then lists the easier rule's gaps (`needs`,
+  `families`, `discount`, `fee`, `money_path`, `blocked`).
+* Rollback: `fly secrets set R1_ENROL_EASIER=0 -a project-hello-voice` (the previous rule exactly,
+  read at the next session's start).
+
+Tests: `tests.test_r1_commitment` (`EnrolEasierTests`, `RealEnrolAskTests`) and
+`tests.test_r1_enrol_easier` (engine, guard and flag-off parity).
+
 ### The turn reader, in shadow (M032 S4, owner decision D-M032-6)
 
 Owner test fda9e9f6 had four in-role farewells (paraphrased: "talk to him and get back to us", "no
@@ -3473,7 +3509,7 @@ R1 (and only R1: the browser screener and the phone lane are untouched) speaks w
 
 | Role | Sarvam persona | Speaker id |
 |---|---|---|
-| Lexy, the interviewer since 2026-11-27 (opening, icebreaker, transition, asides, wrap-up, close) | Roopa, female, conversational | `roopa_en_conversational` |
+| Lexy, the interviewer since 2026-11-27 (opening, icebreaker, transition, asides, wrap-up, close); her voice since 2026-11-30 (owner), Roopa `roopa_en_conversational` before | "Simran - Conversation", female | `simran_en_conversation` |
 | Dex, the interviewer with `R1_INTERVIEWER_LEXY=0` | Deven, male, conversational | `deven_en_conversation` |
 | Christy, the interviewer with `R1_INTERVIEWER_DEX=0` | "Simran - A confident and low female voice - Customer support" | `simran_en_customer` |
 | The role-play learner (Priya, Pooja, ...: every role-play reply, L-PICKUP, L-SIL-RP1, the learner filler, L-TIME-CUE) | "Zarina - A deep, full and flowing female voice - Conversational" | `zarina_en_conversation` |
@@ -3560,8 +3596,9 @@ the socket, the SDK retries, then the 3-failure abort ends the interview. Check 
 
 ### The interviewer: Lexy (owner 2026-11-27)
 
-The R1 interviewer is **Lexy** (she/her), voiced by `roopa_en_conversational` on
-`bulbul:v4-flash`; the role-play learner keeps `zarina_en_conversation`. Her name is in every
+The R1 interviewer is **Lexy** (she/her), voiced by `simran_en_conversation` on
+`bulbul:v4-flash` (owner 2026-11-30; `roopa_en_conversational` from 2026-11-27 to 2026-11-30, and
+`R1_TTS_INTERVIEWER_VOICE=roopa_en_conversational` gives Roopa back); the role-play learner keeps `zarina_en_conversation`. Her name is in every
 scripted line that names the interviewer (`r1_script.LEXY_LINES`, content revision 55: the
 Christy texts with the name swapped and nothing else, so the Google Meet lines and the spoken
 -SP lines follow too), in the interviewer prompts, the end-intent and turn-reader prompts
@@ -3581,6 +3618,20 @@ fly secrets set R1_INTERVIEWER_DEX=0 -a project-hello-voice    # Christy, simran
 
 Undo with `fly secrets unset R1_INTERVIEWER_LEXY -a project-hello-voice` (or
 `R1_INTERVIEWER_DEX`). Confirm with the session's `r1_interviewer_persona` line.
+
+Prove Lexy's voice on a production machine (owner 2026-11-30, `simran_en_conversation`) without
+an interview: the one line below builds the session's voice set and TTS exactly as the worker does
+(`r1_tts.r1_voice_set`, `r1_sarvam.build_r1_tts`), checks the interviewer speaker is Lexy's v4
+default, and synthesises "This is Lexy" over the REST route the line cache uses (no retry, 6 s
+request cap, 9 s overall). It prints `ok`, or only the error class (`AssertionError`: the voice
+set is not Lexy on Simran, for example a v3 profile or an override; `ValueError`: no key;
+`APIStatusError`, `APIConnectionError` or `TimeoutError`: Sarvam refused or was slow). It never
+prints the key or the audio. Run it from Git Bash (the quoting is POSIX) within a few seconds of
+the console opening, as an idle machine started by hand is stopped after about 15 seconds:
+
+```
+fly ssh console -a project-hello-voice -C "python -c \"import sys,logging;logging.disable(50);sys.excepthook=lambda c,e,b:print(c.__name__);exec(chr(10).join(['import asyncio,r1_tts as t,r1_sarvam as s,r1_script as r','from livekit.agents import APIConnectOptions as O','from livekit.agents.utils import http_context as h','async def m():',' v=t.r1_voice_set()',' assert v.speaker()==t.V4_LEXY_SPEAKERS[t.INTERVIEWER]',' async with h.open():','  x=s.build_r1_tts(v)','  assert (x._opts.model,x._opts.speaker)==(v.model,v.speaker())','  L=min((y for y in r.LEXY_LINES.values() if 123 not in y.encode()),key=len).split(chr(46))[0]','  f=await x.synthesize(L,conn_options=O(max_retry=0,timeout=6)).collect()','  assert len(f.data)>0','asyncio.run(asyncio.wait_for(m(),9))','print(chr(111)+chr(107))']))\""
+```
 
 **Both rollbacks change the voice worker only.** The API and the staff web have no persona
 switch, so with `R1_INTERVIEWER_LEXY=0` (or `R1_INTERVIEWER_DEX=0`) they still say Lexy:

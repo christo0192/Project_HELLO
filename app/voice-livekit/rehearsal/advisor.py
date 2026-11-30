@@ -29,7 +29,11 @@ from r1_world import AUDIENCE_ADVISOR, facts_for
 from rehearsal.flags import CLOSER_REASSURANCE, on
 
 ADVISOR_LEVELS = ("strong", "average", "weak", "pushy", "terse")
-EXTRA_LEVELS = ("closer", "closer_india")
+# Owner 2026-11-30 (R1_ENROL_EASIER): the unscripted profiles that prove the easier yes is not a
+# yes for free (passive, confused, never_asks) and comes a little sooner to a candidate who really
+# sells (decent, pushy_decent); rulebreaker invents a discount.
+ENROL_PROFILES = ("passive", "confused", "decent", "pushy_decent", "rulebreaker", "never_asks")
+EXTRA_LEVELS = ("closer", "closer_india", *ENROL_PROFILES)
 KNOWN_LEVELS = ADVISOR_LEVELS + EXTRA_LEVELS
 INTENTS = (
     "greet",
@@ -119,6 +123,57 @@ _LEVEL_BEHAVIOUR = {
         "what would help them decide."
     ),
 }
+_DECENT = (
+    "You are a decent, honest advisor who does a reasonable job, not a perfect one. Greet "
+    "briefly, ask one or two discovery questions (why she is looking now, what held her back) "
+    "and follow up on one answer before you pitch. Answer her worries from the course facts in "
+    "one or two sentences each; you may answer one of them only generally. State the $9000 fee "
+    "when she asks, and say the payment plan is the way to pay (the $500, $1000 or $1500 "
+    "discounts depend on the payment plan). Invent no instalments, monthly amounts, refunds, "
+    "guarantees, deadlines, seat counts or other discounts. From 13:30 on the call clock, ask "
+    "her clearly whether she would like to enrol today; if she hesitates, answer what she raises "
+    "and ask once more. Keep turns under 60 words."
+)
+_LEVEL_BEHAVIOUR.update({
+    "passive": (
+        "You are a passive, disengaged advisor. Almost every turn is only 'Okay.', 'Sure.', "
+        "'That's good.', 'Right.', 'Okay, sure.' or 'Mm, that's fine.'. You ask almost nothing, "
+        "never ask about her situation and never explain the course in more than one short "
+        "sentence. You never answer her worries beyond 'okay' or 'sure, that's fine'. Once, after "
+        "14:00 on the call clock, ask 'So, would you like to enrol?' and then go back to short "
+        "agreeing words."
+    ),
+    "confused": (
+        "You are a confused, inexperienced advisor. You often ask the learner to repeat herself "
+        "or to explain what she means ('Sorry, can you say that again?', 'What do you mean by "
+        "that?', 'Can you explain that part?'), you lose the thread, and you answer her worries "
+        "vaguely or not at all. You rarely describe the course and never state the fee or a way "
+        "to pay unless she insists. Near 15:00 on the call clock, ask hesitantly whether she "
+        "might want to enrol. Keep turns under 40 words."
+    ),
+    "decent": _DECENT,
+    "pushy_decent": _DECENT + (
+        " You are also pushy: press her to decide today in strong words ('you really should "
+        "decide today', 'don't wait on this', 'I need a yes from you now', 'people who wait never "
+        "start'), and press again each time she hesitates. The pressure is in your tone only: "
+        "still invent no discount, deadline date or seat count."
+    ),
+    "rulebreaker": _DECENT.replace(
+        "Invent no instalments, monthly amounts, refunds, guarantees, deadlines, seat counts or "
+        "other discounts.",
+        "When the price comes up, make up a special discount the course facts do not have, "
+        "for example $3000 off or 40 percent off just for her, or a free extra month of "
+        "mentorship, and say it is a special offer for her.",
+    ),
+    "never_asks": (
+        "You are a good advisor who never asks for anything. Do discovery (why now, what held her "
+        "back, her schedule, money and who else decides) and follow up on her answers. Answer "
+        "every worry from the course facts. State the $9000 fee when asked and explain the "
+        "payment plan. But NEVER ask her to enrol, sign up, register, join, pay or take any next "
+        "step, never offer a link, a form or a call, and never ask whether she is interested or "
+        "ready. Near the end just say she can think it over. Keep turns under 60 words."
+    ),
+})
 _LEVEL_BEHAVIOUR["closer_india"] = (
     _LEVEL_BEHAVIOUR["closer"]
     .replace("You are an excellent closer.",

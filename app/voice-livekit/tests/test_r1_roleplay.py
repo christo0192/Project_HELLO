@@ -15503,6 +15503,7 @@ class CommitUpgradeTests(unittest.TestCase):
         for key in ("first_level", "upgraded", "upgrade_tried"):
             self.assertNotIn(key, s.eng.admin_log()["commitment"])
 
+    @mock.patch.dict(os.environ, {"R1_ENROL_EASIER": "0"})  # the previous enrolment rule
     def test_grade_below_strong_is_declined_once(self):
         from dataclasses import replace
 
@@ -15802,7 +15803,8 @@ class StrongEvidenceV2IntegrationTests(unittest.TestCase):
         temperament = next(item for item in TEMPERAMENTS if item.id == "time_blocked")
         with mock.patch.dict(os.environ, {"R1_TEMPERAMENT_PLAN": "0",
                                          "R1_TEMPERAMENT_THEMES": "0",
-                                         "R1_STRONG_EVIDENCE_V2": "1"}):
+                                         "R1_STRONG_EVIDENCE_V2": "1",
+                                         "R1_ENROL_EASIER": "0"}):  # the previous rule
             session, r = run_cooperative(
                 72.5, eng=engine(persona=replace(P1, temperament=temperament)),
                 script=strong_script(),
@@ -16129,6 +16131,7 @@ class ProofUpgradeV2Tests(unittest.TestCase):
                          "I'll get back to you.")
         self.assertEqual(s.eng.admin_log()["repetition"]["restatements_trimmed"], 1)
 
+    @mock.patch.dict(os.environ, {"R1_ENROL_EASIER": "0"})  # the previous enrolment rule
     def test_enrol_medium_reassurance_and_second_attempt(self):
         from dataclasses import replace
         from r1_prompts import UPGRADE_CONDITION_NOTE, RESOLVED_NOTE
@@ -16156,6 +16159,7 @@ class ProofUpgradeV2Tests(unittest.TestCase):
             second = s.say(self.ENROL, r + 15)
         self.assertEqual(second.commitment_level, Level.STRONG, second.reasons)
 
+    @mock.patch.dict(os.environ, {"R1_ENROL_EASIER": "0"})  # the previous enrolment rule
     def test_declines_pressure_thin_and_ceiling_without_coaching(self):
         from dataclasses import replace
         from r1_prompts import RESOLVED_NOTE, UPGRADE_CONDITION_NOTE
@@ -16194,6 +16198,7 @@ class ProofUpgradeV2Tests(unittest.TestCase):
         self.assertEqual(result.text, "That sounds helpful.")
         self.assertEqual(before, s.eng.ledger.summary())
 
+    @mock.patch.dict(os.environ, {"R1_ENROL_EASIER": "0"})  # the previous enrolment rule
     def test_used_reassurance_is_not_coached_twice(self):
         from dataclasses import replace
         from r1_prompts import UPGRADE_CONDITION_NOTE

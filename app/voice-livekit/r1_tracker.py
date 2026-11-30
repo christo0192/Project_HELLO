@@ -3757,6 +3757,7 @@ class CoverageTracker:
             discount_ok=self.discount_ok and not self.invented_offer,
             urgency_lever=self.urgency_ok,
             pressured=self.invented_offer or self.coercive_urgency,
+            invented=self.invented_offer,
             fee_named=self.fee_named,
             money_path=self.payment_plan_named or (
                 bool(self.discount_log) and self.discount_ok and not self.invented_offer

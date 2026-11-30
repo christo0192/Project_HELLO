@@ -158,6 +158,26 @@ An OFFLINE scorecard checks the plumbing and the engine's decisions (schedule, n
 repetition, disclosure layers), never the model: it can never be "ready for an owner test". Ready
 means a live sweep of 20 or more calls with every applicable gate measured and met.
 
+## The easier yes: unscripted profiles (owner 2026-11-30, `R1_ENROL_EASIER`)
+
+```
+R1_ENROL_EASIER=0 python -m rehearsal --personas passive,confused,decent,closer,pushy_decent,rulebreaker,never_asks \
+  --calls 7 --learners p1 --no-judge --env-file <dotenv path> --min-balance <floor> --budget-usd 0.30 --out <dir>
+R1_ENROL_EASIER=1 python -m rehearsal ...the same arguments, another --out...
+```
+
+Six DeepSeek-played advisor profiles (`advisor.ENROL_PROFILES`) test the easier yes on the legacy
+engine with real model replies: `passive` ("okay", "sure", "that's good", one enrolment ask after
+14:00), `confused` (asks her to repeat, answers vaguely), `decent` (one discovery follow-up,
+reasonable answers, the fee and the payment plan, a clear ask from 13:30), `pushy_decent` (decent
+plus pressure in tone, nothing invented), `rulebreaker` (decent plus a made-up discount) and
+`never_asks` (good discovery, never asks for anything); `closer` is the strong advisor. Offline they
+play the nearest scripted level. The same arguments give the same call ids and personas, so the
+flag is the only difference between two runs (the model replies still vary). `--env-file` reads the
+key from a dotenv path (never printed); `--min-balance` refuses a live sweep whose whole
+`--budget-usd` could take the balance below the floor (exit 3, `balance_floor`; no floor without the
+preflight). Keep the outputs outside the repository.
+
 ## Live checklist
 
 1. `GET /user/balance` must say `is_available: true` (the preflight checks it and stops with exit 3).

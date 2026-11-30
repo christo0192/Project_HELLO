@@ -217,12 +217,31 @@ class CallbackAfterPressureTests(unittest.TestCase):
         self.assertNotIn("callback_turn", session.eng.admin_log()["commitment"])
 
     def test_a_coercive_deadline_counts_as_pressure(self):
-        session, r = run_cooperative(72.5, eng=engine(seed="cb-8b"))
+        # The previous enrolment rule (R1_ENROL_EASIER=0): a coercive deadline alone ends in WEAK.
+        with mock.patch.dict(os.environ, {"R1_ENROL_EASIER": "0"}):
+            session, r = run_cooperative(72.5, eng=engine(seed="cb-8b"))
         session.eng.apply_judge(GOOD_JUDGE, session.eng.turn)
         session.eng.tracker.coercive_urgency = True
         _, r = to_weak(session, r)
         plan = session.say(TONIGHT_ASK, r + 40)
         self.assertIn("callback_after_pressure", plan.reasons)
+
+    def test_a_coercive_deadline_alone_no_longer_blocks_the_call(self):
+        # Owner 2026-11-30 (R1_ENROL_EASIER, default on): pressure no longer blocks, so the same
+        # thorough advisor's call ask books the call (MEDIUM) instead of the WEAK line.
+        session, r = run_cooperative(72.5, eng=engine(seed="cb-8b"))
+        session.eng.apply_judge(GOOD_JUDGE, session.eng.turn)
+        session.eng.tracker.coercive_urgency = True
+        levels = []
+        for _ in range(4):
+            r += 40
+            plan = session.say(NO_SLOT_ASK, r)
+            levels.append(plan.commitment_level)
+            if plan.commitment_level is not None:
+                break
+        self.assertEqual(levels[-1], Level.MEDIUM)
+        self.assertFalse(session.eng.negotiation.weak_line_said)
+        self.assertEqual(commitment_hits(session), 0)
 
     def test_a_line_nobody_heard_is_agreed_again(self):
         session, r = pressured(seed="cb-12")

@@ -1,7 +1,7 @@
 """The R1 interviewer persona: Lexy by default, Dex and Christy as the rollbacks.
 
 R1_INTERVIEWER_LEXY (owner 2026-11-27, default on, only with R1_INTERVIEWER_DEX): Lexy, a female
-interviewer (she/her) on Sarvam roopa_en_conversational, in every spoken line that names the
+interviewer (she/her) on Sarvam simran_en_conversation (Roopa until 2026-11-30), in every spoken line that names the
 interviewer, every prompt and the default interviewer voice.  ``R1_INTERVIEWER_LEXY=0`` gives back
 Dex (owner 2026-11-19, he/him, deven_en_conversation) byte for byte, and ``R1_INTERVIEWER_DEX=0``
 gives back Christy (simran_en_customer) whatever Lexy's flag says.  The learner's voice
@@ -205,7 +205,7 @@ class TestPersonaPrompts(unittest.TestCase):
     def test_voice_personas_and_overrides(self):
         for env, expected in ((DEX, "deven_en_conversation"), (CHRISTY, "simran_en_customer"),
                               ({**CHRISTY, **DEX}, "simran_en_customer"),
-                              ({}, "roopa_en_conversational")):
+                              ({}, "simran_en_conversation")):
             with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
                 voices = r1_tts.r1_voice_set()
                 self.assertEqual(voices.interviewer["speaker"], expected)
@@ -217,7 +217,9 @@ class TestPersonaPrompts(unittest.TestCase):
     def test_voice_override_rejection_and_v3(self):
         for env, default, override in ((DEX, "deven_en_conversation", "simran_en_customer"),
                                        (CHRISTY, "simran_en_customer", "deven_en_conversation"),
-                                       ({}, "roopa_en_conversational", "shalini_en_customer")):
+                                       ({}, "simran_en_conversation", "shalini_en_customer"),
+                                       # Owner 2026-11-30: the override still gives Roopa back.
+                                       ({}, "simran_en_conversation", "roopa_en_conversational")):
             env = {**env, "R1_TTS_INTERVIEWER_VOICE": override}
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(r1_tts.r1_voice_set().speaker(), override)
@@ -235,7 +237,8 @@ class TestPersonaPrompts(unittest.TestCase):
 
 
 class TestLexyInterviewer(unittest.TestCase):
-    """R1_INTERVIEWER_LEXY (owner 2026-11-27): Lexy, she/her, on roopa_en_conversational."""
+    """R1_INTERVIEWER_LEXY (owner 2026-11-27): Lexy, she/her, on simran_en_conversation (owner
+    2026-11-30; roopa_en_conversational before)."""
 
     def test_default_is_lexy(self):
         for env in ({}, {"R1_INTERVIEWER_LEXY": "1"}, {"R1_INTERVIEWER_DEX": "1"},
@@ -426,10 +429,10 @@ class TestLexyInterviewer(unittest.TestCase):
             self.assertIsNone(re.search(r"\b(?:lexy|dex|christy)\b", r1_prompts.learner_prefix(persona),
                                         re.IGNORECASE))
 
-    def test_lexy_voice_is_roopa_and_the_learner_is_unchanged(self):
-        self.assertIn("roopa_en_conversational", r1_tts.V4_SPEAKERS)
+    def test_lexy_voice_is_simran_conversation_and_the_learner_is_unchanged(self):
+        self.assertIn("simran_en_conversation", r1_tts.V4_SPEAKERS)
         self.assertEqual(dict(r1_tts.V4_LEXY_SPEAKERS),
-                         {"interviewer": "roopa_en_conversational",
+                         {"interviewer": "simran_en_conversation",
                           "learner": "zarina_en_conversation"})
         self.assertEqual(dict(r1_tts.V4_DEX_SPEAKERS),
                          {"interviewer": "deven_en_conversation",
@@ -443,13 +446,13 @@ class TestLexyInterviewer(unittest.TestCase):
                 voices = r1_tts.r1_voice_set()
                 self.assertEqual(voices.profile, "v4")
                 self.assertEqual(voices.interviewer, {
-                    "model": "bulbul:v4-flash", "speaker": "roopa_en_conversational", "pace": 1.0})
+                    "model": "bulbul:v4-flash", "speaker": "simran_en_conversation", "pace": 1.0})
                 self.assertEqual(voices.learner, LEARNER_V4)
                 self.assertEqual(voices.notes, ())
                 self.assertTrue(voices.distinct)
         env = {"R1_TTS_LEARNER_VOICE": "neha_en_customer"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(r1_tts.r1_voice_set().speaker("interviewer"), "roopa_en_conversational")
+            self.assertEqual(r1_tts.r1_voice_set().speaker("interviewer"), "simran_en_conversation")
             self.assertEqual(r1_tts.r1_voice_set().speaker("learner"), "neha_en_customer")
         # The v3 rollback is the screener's voice for both roles, whoever the interviewer is.
         for env in ({"R1_TTS_PROFILE": "v3"}, {"R1_TTS_PROFILE": "v3", **DEX},
@@ -461,7 +464,8 @@ class TestLexyInterviewer(unittest.TestCase):
         female = r1_tts.V4_FEMALE_SPEAKERS
         self.assertLessEqual(female, r1_tts.V4_SPEAKERS)
         self.assertEqual(female & r1_tts.V4_MALE_SPEAKERS, frozenset())
-        for speaker in ("roopa_en_conversational", "simran_en_customer", "zarina_en_conversation",
+        for speaker in ("roopa_en_conversational", "simran_en_conversation", "simran_en_customer",
+                        "zarina_en_conversation",
                         "shalini_en_customer", "neha_en_customer"):
             self.assertIn(speaker, female)
         self.assertNotIn("deven_en_conversation", female)

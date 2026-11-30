@@ -924,7 +924,8 @@ def interviewer_lexy_enabled() -> bool:
     """``R1_INTERVIEWER_LEXY`` (default on, only with ``R1_INTERVIEWER_DEX``; owner 2026-11-27):
     the R1 interviewer is Lexy, a female interviewer (she/her), in place of Dex.  Her name is
     spoken in every line that names the interviewer (``LEXY_LINES``), every prompt names her, and
-    the default interviewer voice is ``roopa_en_conversational`` (``r1_tts``): the name and the
+    the default interviewer voice is ``simran_en_conversation`` (``r1_tts``; owner 2026-11-30,
+    ``roopa_en_conversational`` before): the name and the
     voice always switch together.  Read at use.  Off gives back Dex (content revision 54's lines,
     prompts and ``deven_en_conversation`` voice) byte for byte.  Rollback to Dex:
     ``fly secrets set R1_INTERVIEWER_LEXY=0 -a project-hello-voice``.
