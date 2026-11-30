@@ -748,7 +748,8 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
         self.assertLessEqual(len(wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS), 12)
         for pattern in (*wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS, wf.PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT,
                         wf.PHONE_WARM_FOLLOWUP_FAR_CLAIM, wf.PHONE_WARM_FOLLOWUP_NEAR_CLAIM,
-                        wf.PHONE_WARM_FOLLOWUP_FISHING_REPLY, wf.PHONE_WARM_FOLLOWUP_SYMPATHY):
+                        wf.PHONE_WARM_FOLLOWUP_FISHING_REPLY, wf.PHONE_WARM_FOLLOWUP_SYMPATHY,
+                        wf.PHONE_WARM_FOLLOWUP_NO_REASSURANCE):
             with self.subTest(pattern=pattern.pattern):
                 self.assertNotIn(".*", pattern.pattern)
                 self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
@@ -1460,3 +1461,71 @@ class TestLaneKFinalizer(unittest.TestCase):
         line = "Good to know where you're starting from next month. And what's your current notice period?"
         out, dropped = _guard(Q8, "Yes, I can start by then.", line, followup=True, step=1000)
         self.assertEqual((out, dropped), (NEUTRAL + " And what's your current notice period?", 1))
+    # Finalizer measurement (fresh DeepSeek lines, 2026-11-30): misses and
+    # false replacements, each a general form.
+    FRESH_STILL_JUDGED = [
+        (Q4, "Yes, I worked day shifts at a test-prep company for three years.",
+         "That's helpful, Meera, day shifts at a test-prep company sound like a close fit. "
+         "And would you be comfortable working those day shifts from our Koramangala office in Bangalore?", "close fit"),
+        (Q4, "Yes, day shifts, and I never missed a single day in two years.",
+         "That's a lovely run of attendance, Divya, really consistent. "
+         "And would you be comfortable doing those day shifts from our Koramangala office in Bangalore?", "consistent"),
+        (Q4, "Yes, my last two jobs were day shifts.",
+         "That's a nice, steady run of day shifts you've had. "
+         "And would you be comfortable doing those day shifts from our Koramangala office in Bangalore?", "steady run"),
+        (Q4, "Yes, day shifts, and I never missed a single day in two years.",
+         "That's a lovely run of attendance, Divya. "
+         "And would you be comfortable doing those day shifts from our Koramangala office in Bangalore?", "lovely run"),
+        (Q4, "Yes, I did day shifts at an edtech startup.",
+         "That edtech stint sounds like it gave you real phone-floor experience. "
+         "And would you be comfortable working day shifts from the Koramangala Bangalore office?", "real phone"),
+        (Q10, "Main IELTS courses bechta tha.",
+         "IELTS prep, that's a good one to have sold, since it's a high-intent audience. "
+         "And have you had any exposure to selling tech courses?", "good one"),
+        (Q4, "The Koramangala office works for me, I'm in Hebbal.",
+         "Hebbal to Koramangala, that's a fair old stretch across the city, so glad to hear it works for you. "
+         "And have you worked day shifts before, in your earlier roles?", "stretch"),
+        (Q9, "Yes, I live in Bengaluru.",
+         "Bengaluru's a good base for edtech sales, so that helps. Which part of the city are you in?", "good base"),
+        (Q9, "Yes, I stay in Bangalore.",
+         "Bangalore's a big city, and it sounds like you've settled in well. Which part of the city are you in?",
+         "settled in"),
+        (Q3, "Around 75 calls a day, I hope that is not too few.",
+         "That's a busy line of work, with all those demo calls going out each day. "
+         "And roughly how much talk time did you average per call?", "busy"),
+        (Q4, "Yes, I've done day shifts, I hope that counts.",
+         "That's a helpful bit of background, being used to day shifts already. "
+         "And would you be comfortable working those day shifts from our Koramangala office in Bangalore?",
+         "helpful bit"),
+        (Q10, "No, I haven't.", "That's helpful to know, and no worries at all. "
+                                "So in that edtech role, which courses or products were you actually selling?",
+         "no worries"),
+    ]
+    FRESH_NOW_SPOKEN = [
+        (Q4, "Koramangala is fine, I can walk there from my PG.",
+         "That's handy, having your PG within walking distance of the office. "
+         "And have you worked day shifts before, in your earlier roles?"),
+        (Q4, "The Koramangala office is fine, I have a bike.",
+         "That's handy, having your own bike makes the commute simpler. "
+         "And have you worked day shifts before, in your earlier roles?"),
+        (Q10, "No.", "Got it, so no tech course work so far. And which courses did you handle at the test-prep company?"),
+        # "No worries" after an apology, not a no or a fishing answer, is a kind word.
+        (Q3, "Sorry, the line dropped, it was about 120 calls daily.",
+         "No worries at all, the line can be patchy. And roughly how much talk time did you average per day?"),
+    ]
+
+    def test_fresh_misses_are_replaced(self):
+        for objective, answer, line, forbidden in self.FRESH_STILL_JUDGED:
+            _question_kept(self, objective, answer, line, forbidden)
+
+    def test_fresh_true_remarks_are_spoken(self):
+        for objective, answer, line in self.FRESH_NOW_SPOKEN:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_new_phrases_are_not_read_as_judgements(self):
+        for clause in ("a different kind of sale altogether", "that's handy", "That's a lot of dialling in a day",
+                       "a busy line of work", "a good one", "so far, so good", "a consistent target"):
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))

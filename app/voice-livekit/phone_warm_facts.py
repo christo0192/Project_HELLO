@@ -1364,7 +1364,7 @@ def _ack_overlap_words(text: Any) -> set[str]:
 PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in (
     # Suitability: "a great fit", "a perfect match", "a natural for this",
     # "a real asset to any team" (finalizer).
-    r"\b(?:great|good|perfect|strong|ideal|natural|excellent|right|solid|nice|real)\s+(?:fit|match)\b"
+    r"\b(?:great|good|perfect|strong|ideal|natural|excellent|right|solid|nice|real|close)\s+(?:fit|match)\b"
     r"|\ba\s+natural\s+(?:for|at)\b|\b(?:an?|real|great|big|huge|valuable)\s+asset\b",
     # A forecast about them: "you'll do well here", "you'd fit right in",
     # "you'll settle in easily", "you must be a star" (finalizer).
@@ -1379,7 +1379,10 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # strong position", "quite something" (finalizer).
     r"\b(?:good|great|strong|excellent|solid|impressive|fair|high|real)\s+"
     r"(?:chances?|shot|odds|candidates?|profile|position)\b"
-    r"|\bquite\s+(?:something|an?\s+(?:achievement|feat|accomplishment|record))\b",
+    r"|\bquite\s+(?:something|an?\s+(?:achievement|feat|accomplishment|record))\b"
+    # Their city as an asset ("a good base for edtech sales") (finalizer).
+    r"|\b(?:good|great|perfect|ideal|nice|solid|strong)\s+(?:base|spot|place|city|market|hub)\s+"
+    r"(?:for|to\s+(?:be|work|sell))\b",
     # The outcome: "the next round", "move you forward".
     r"\b(?:shortlist\w*|next\s+round|move\s+you\s+(?:forward|ahead)|take\s+you\s+forward|"
     r"hiring\s+decision|get\s+(?:the|this)\s+(?:job|role|offer)|be\s+selected|you're\s+(?:selected|hired))\b",
@@ -1423,22 +1426,25 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # "says a lot about your commitment", "a useful one to have sold",
     # "that will definitely help you here" (finalizer).
     r"|\bsays\s+(?:a\s+lot|something|plenty|a\s+great\s+deal)\s+about\b"
-    r"|\buseful\s+(?:one|thing|skill|course|product)\s+to\s+have\b"
+    r"|\b(?:useful|good|great|valuable|nice)\s+(?:one|thing|skill|course|product)\s+to\s+have\b"
+    r"|\b(?:really|very|so|remarkably|impressively|super)\s+consistent\b"
+    r"|\bsettled\s+(?:in|down)\s+(?:well|nicely|easily|quickly)\b"
     r"|\b(?:will|would|should|could|can|'ll)\s+(?:definitely\s+|really\s+|certainly\s+|surely\s+|only\s+)?"
     r"(?:help|serve|benefit)\s+you\b"
     # Grading how long they stayed (stability is screened): "a decent run",
     # "a good, steady run", "a nice long stretch" (lane K).
-    r"|\b(?:good|decent|nice|solid|steady|healthy|reasonable|respectable|great|strong|fair)"
+    r"|\b(?:good|decent|nice|solid|steady|healthy|reasonable|respectable|great|strong|fair|lovely)"
     r"(?:,?\s+(?:long|steady|good|solid|healthy))?\s+(?:run|runs|stretch|stretches|stint|stints|tenure|innings)\b"
-    r"(?!\s+of\b)"
+    # ("a good stretch of talk time" sizes their day, it does not grade it).
+    r"(?!\s+of\s+(?:talk|calls?|dialling|dialing|phone|time)\b)"
     # Their background called relevant or reassuring (lane K).
     r"|\b(?:sounds|seems|looks|is|was|that's|very|really|quite|highly|directly|definitely|absolutely|totally)\s+"
     r"(?:really\s+|very\s+|quite\s+|highly\s+|directly\s+|so\s+|definitely\s+|absolutely\s+|totally\s+|"
     r"certainly\s+)?relevant\b|\breassur(?:ing|ed|es|e)\b"
     # Praise of their background: "a good grounding", "a solid background",
     # "solid phone exposure", "a solid feel for the pace".
-    r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right)\s+(?:[\w-]+\s+)?"
-    r"(?:background|grounding|foundation|exposure|feel)\b",
+    r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right|real)\s+(?:[\w-]+\s+)?"
+    r"(?:background|grounding|foundation|exposure|feel|experience)\b",
     # (How near or far a place is: PHONE_WARM_FOLLOWUP_FAR_CLAIM / _NEAR_CLAIM,
     # read against what the candidate said.)
     # Reassurance that a gap, a "no" or what they hoped is fine: "that's
@@ -1493,6 +1499,8 @@ _FOLLOWUP_ACK_FRAMING = frozenset({
     # A mild remark about the commute or a move they described ("the metro
     # makes the commute simple, that's handy", "a big change") (lane K).
     "simple", "simpler", "handy", "sorted", "convenient", "big", "real", "sensible",
+    # "having your own bike", "within walking distance" (finalizer).
+    "having", "within",
 })
 #: On a model follow-up only, "shift" meaning a change ("a big shift", "a
 #: sensible shift") is not the work-shift topic; "a day shift" never matches.
@@ -1500,6 +1508,11 @@ _FOLLOWUP_SHIFT_AS_CHANGE_RE = re.compile(
     r"\b(?:big|real|major|huge|sensible|natural|career|nice|good|clear|significant|welcome|bold)\s+shift\b"
     r"|\bquite\s+a\s+shift\b",
     re.IGNORECASE,
+)
+#: On a model follow-up only, "so far", "by far", "far more" are not a
+#: distance (finalizer).
+_FOLLOWUP_NOT_DISTANCE_RE = re.compile(
+    r"\b(?:so|thus)\s+far\b|\bby\s+far\b|\bfar\s+(?:more|less|better|fewer|too|bigger|easier)\b", re.IGNORECASE,
 )
 #: On a pay question only: "where you're starting from" is the figure they
 #: start from, not a joining date (finalizer).
@@ -1518,7 +1531,7 @@ _FOLLOWUP_ACK_SAME_THING = (
                "open"}),
     # How they get to the office ("the commute" for "I can take the bus").
     frozenset({"commute", "commuting", "commutes", "travel", "travelling", "traveling", "reach", "route",
-               "metro", "bus", "scooter", "bike", "coming", "come", "drive"}),
+               "metro", "bus", "scooter", "bike", "coming", "come", "drive", "walk", "walking", "walkable"}),
 )
 #: On a model follow-up only, and never on a relocation question: "moved"
 #: and "relocating" are the same thing when the candidate told of a move.
@@ -1624,8 +1637,22 @@ PHONE_WARM_FOLLOWUP_FISHING_REPLY = re.compile(
     r"(?:(?:a|an|quite|very|pretty|really|perfectly|completely|totally|absolutely|definitely|certainly|"
     r"still|more\s+than)\s+){0,2}"
     r"(?:fair|decent|solid|reasonable|healthy|respectable|fine|okay|ok|alright|normal|relevant|useful|good|"
-    r"great|acceptable|standard|common|typical|understandable|close|near|manageable|workable)\b"
+    r"great|acceptable|standard|common|typical|understandable|close|near|manageable|workable|busy|helpful|"
+    r"proper|heavy|plenty|lot)\b"
     r"|\benough\b|\bno\s+(?:problem|issue|concern|worries)\b|\bnot\s+(?:an?\s+)?(?:problem|issue|concern)\b",
+    re.IGNORECASE,
+)
+
+
+#: The candidate's answer is a "no" ("No, I haven't", "Nope"): plain
+#: reassurance that the no is fine ("no worries", "that's okay") answers it.
+PHONE_WARM_FOLLOWUP_NEGATIVE_ANSWER = re.compile(
+    r"^\W*(?:no|nope|nah|not\s+really|never|i\s+haven't|i\s+have\s+not|i\s+didn't|i\s+did\s+not)\b",
+    re.IGNORECASE,
+)
+PHONE_WARM_FOLLOWUP_NO_REASSURANCE = re.compile(
+    r"\bno\s+worries\b|\bno\s+problem\b|\b(?:that's|that\s+is|it's|it\s+is)\s+"
+    r"(?:(?:totally|completely|perfectly|absolutely|quite|really)\s+)?(?:fine|okay|ok|alright|understandable)\b",
     re.IGNORECASE,
 )
 
@@ -1648,7 +1675,7 @@ PHONE_WARM_FOLLOWUP_FAR_CLAIM = re.compile(
     r"|\b(?:a\s+(?:good|fair)\s+bit|quite\s+a\s+bit)\s+(?:across|away|out|of\s+(?:a\s+)?"
     r"(?:commute|travel|distance|drive|ride|trek|journey))\b"
     r"|\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+|too\s+)?far\s+(?:away|from|off|out)\b"
-    r"|\bacross\s+(?:the\s+)?town\b",
+    r"|\ba\s+fair\s+old\s+(?:stretch|way|trek|distance|haul)\b|\bacross\s+(?:the\s+)?(?:town|city)\b",
     re.IGNORECASE,
 )
 PHONE_WARM_FOLLOWUP_NEAR_CLAIM = re.compile(
@@ -1663,7 +1690,8 @@ PHONE_WARM_FOLLOWUP_NEAR_CLAIM = re.compile(
 )
 _THEIR_FAR_RE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:km|kms|kilomet\w*|minutes?|mins?|hours?|hrs?)\b|(?<!not\s)\bfar\b|\bdistance\b"
-    r"|\blong\s+(?:way|commute|drive|journey|ride)\b|\bhours?\s+away\b|\b(?:an?|one|two|three|half\s+an?)\s+hours?\b",
+    r"|\blong\s+(?:way|commute|drive|journey|ride)\b|\bhours?\s+away\b|\b(?:an?|one|two|three|half\s+an?)\s+hours?\b"
+    r"|\bother\s+end\b|\bacross\s+(?:the\s+)?(?:town|city)\b",
     re.IGNORECASE,
 )
 _THEIR_NEAR_RE = re.compile(
@@ -1821,6 +1849,8 @@ class PhoneWarmAckGuard:
         last = last_answer if isinstance(last_answer, str) else None
         self._hardship = self._followup and phone_warm_followup_hardship(last)
         self._fishing = self._followup and phone_warm_followup_fishing(last)
+        self._negative = self._followup and isinstance(last, str) \
+            and PHONE_WARM_FOLLOWUP_NEGATIVE_ANSWER.search(last) is not None
         self._growth = self._followup and any(
             w.startswith(("grow", "learn")) for w in self._candidate_words
         )
@@ -1864,7 +1894,7 @@ class PhoneWarmAckGuard:
 
     def _flagged(self, clause: str) -> bool:
         if self._support_followup is not None:
-            topic = _FOLLOWUP_SHIFT_AS_CHANGE_RE.sub(" ", clause)
+            topic = _FOLLOWUP_NOT_DISTANCE_RE.sub(" ", _FOLLOWUP_SHIFT_AS_CHANGE_RE.sub(" ", clause))
             if self._growth:
                 topic = _FOLLOWUP_ROOM_TO_GROW_RE.sub(" ", topic)
             if self._money:
@@ -1895,6 +1925,7 @@ class PhoneWarmAckGuard:
             )
             or _FOLLOWUP_ACK_FIGURE_RE.search(clause) is not None
             or (self._fishing and PHONE_WARM_FOLLOWUP_FISHING_REPLY.search(clause) is not None)
+            or (self._negative and PHONE_WARM_FOLLOWUP_NO_REASSURANCE.search(clause) is not None)
         )
 
     def _sympathy(self, text: str) -> bool:
