@@ -10439,7 +10439,7 @@ async def _run_native_phone_screening(
             return True, None
         return True, phone_question_slots.followup_question_text(line)
 
-    def _author_early_partial_reask(turn_ctx: Any, question: Any, lead: str, control: str) -> None:
+    def _early_partial_reask(turn_ctx: Any, question: Any, lead: str, control: str) -> None:
         """M036 S23 (review int4c M2): facts for the model, never a sentence
         to say: ask only the remaining part (KNOWN_NOTE). The snapshot set by
         the caller stays the inherited one (a stall recovers as before)."""
@@ -10463,7 +10463,7 @@ async def _run_native_phone_screening(
         )
         if early_armed:
             if early_clause is None:
-                _author_early_partial_reask(
+                _early_partial_reask(
                     turn_ctx, question, phone_early_answers.PARTIAL_REPEAT_LEAD,
                     PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL,
                 )
@@ -10876,7 +10876,7 @@ async def _run_native_phone_screening(
         )
         if early_armed:
             if early_clause is None:
-                _author_early_partial_reask(
+                _early_partial_reask(
                     turn_ctx, question, phone_early_answers.PARTIAL_REPAIR_LEAD,
                     PHONE_ESSENTIAL_REPAIR_CONTROL,
                 )

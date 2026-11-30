@@ -267,7 +267,8 @@ class TestOneEncoder(unittest.TestCase):
                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("_early_")]
         self.assertEqual(sorted(n.name for n in helpers), [
             "_early_compose_rider", "_early_defer", "_early_dispute_turn", "_early_drain", "_early_events",
-            "_early_log", "_early_observe_now", "_early_turn_start"])
+            "_early_log", "_early_observe_now", "_early_partial_clause", "_early_partial_reask",
+            "_early_turn_start"])
         for node in helpers:
             self._assert_clean(_code_tokens(node), node.name)
 
