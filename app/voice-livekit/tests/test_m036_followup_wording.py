@@ -967,6 +967,18 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
         (Q4, "Koramangala works for me, I stay in BTM Layout.",
          "BTM Layout is quite close to Koramangala, so that's convenient. And have you worked day shifts before?",
          NEUTRAL + " And have you worked day shifts before?"),
+        # Held-out check (new contexts): "is quite a stretch", "a good bit
+        # across town", "<place>'s handy" (nearness never said).
+        (Q4, "Koramangala is fine, I'm in Hebbal.",
+         "Hebbal to Koramangala is quite a stretch, so that's good to hear. And have you worked day shifts before?",
+         NEUTRAL + " And have you worked day shifts before?"),
+        (Q4, "The Koramangala office is fine, I live in Marathahalli.",
+         "Marathahalli, that's a good bit across town, so I'm glad the office location works for you. "
+         "And have you worked day shifts before, in your earlier jobs?",
+         "Marathahalli, got it. And have you worked day shifts before, in your earlier jobs?"),
+        (Q4, "The Koramangala office is fine, I live in Domlur.",
+         "Domlur's handy then. Have you worked day shifts before, in your earlier roles?",
+         NEUTRAL + " Have you worked day shifts before, in your earlier roles?"),
         (Q10, "I sold CLAT preparation courses.",
          "CLAT prep, that's a specialised space, and it's good you've got that under your belt. "
          "Have you had any exposure to selling tech or software courses as well?",
@@ -984,7 +996,8 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
         # earlier tune's overlap rule), so the measured line is not changed.
         self.assertTrue(wf.phone_warm_followup_ack_judged(
             "And you kept the talk time steady through it, which says something.", set()))
-        for clause in ("that's handy, being able to just walk over", "Ranchi, got it",
+        for clause in ("that's handy, being able to just walk over", "Ranchi, got it", "it's handy, the metro",
+                       "That's quite a stretch at the first place",
                        "a long stretch without pay", "you're already close to the office, as you said"):
             with self.subTest(clause=clause):
                 self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))

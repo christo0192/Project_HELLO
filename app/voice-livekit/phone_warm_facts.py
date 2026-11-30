@@ -1411,7 +1411,11 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # stretch", "is quite close to Koramangala") (lane K).
     r"\b(?:quite\s+a|a\s+(?:fair|long|good|short|bit\s+of\s+a))\s+(?:daily\s+)?(?:distance|trek|hop|commute|drive|ride)\b"
     r"|\b(?:quite\s+a|a\s+(?:fair|long|good))\s+way\s+(?:from|to|away|off)\b|\bquite\s+a\s+daily\s+stretch\b"
-    r"|\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+)?(?:close\s+(?:by|to)|nearby|near\s+to|far\s+(?:away|from))\b",
+    r"|\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+)?(?:close\s+(?:by|to)|nearby|near\s+to|far\s+(?:away|from))\b"
+    r"|\bis\s+quite\s+a\s+(?:daily\s+)?stretch\b"
+    r"|\b(?:a\s+(?:good|fair)\s+bit|quite\s+a\s+bit)\s+(?:across|away|of\s+(?:a\s+)?(?:commute|travel|distance|drive|ride))\b"
+    # "<place>'s handy" (nearness); "that's handy" / "it's handy" is a mild remark.
+    r"|\b(?!(?:that|it|this|what|there)'s\b)[a-z]+'s\s+(?:pretty\s+|quite\s+|very\s+|really\s+)?handy\b",
     # Reassurance that a gap or a "no" is fine: "that's completely fine",
     # "not a problem at all", "plenty of people come into this fresh".
     r"\b(?:that's|that\s+is|it's|it\s+is)\s+(?:completely|totally|perfectly|absolutely)\s+"
