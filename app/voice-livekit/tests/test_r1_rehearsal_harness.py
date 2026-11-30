@@ -4203,3 +4203,79 @@ class ProofOneCloserTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"REHEARSAL_CLOSER_REASSURANCE": "0"}):
             old = advisor.advisor_system_prompt("closer").lower()
         self.assertNotIn("callback before 13:00", old)
+
+
+class EnrolProfileTests(unittest.TestCase):
+    """Owner 2026-11-30 (R1_ENROL_EASIER): the unscripted profiles, the key file and the floor."""
+
+    def test_every_profile_is_a_known_level_with_its_own_behaviour(self):
+        prompts = {}
+        for level in advisor.ENROL_PROFILES:
+            with self.subTest(level=level):
+                self.assertEqual(run.parse_levels(level), (level,))
+                prompts[level] = advisor.advisor_system_prompt(level)
+                self.assertIn(level, scorecard.LEVELS_ORDER)
+        self.assertIn("'Okay.', 'Sure.', 'That's good.'", prompts["passive"])
+        self.assertIn("would you like to enrol?", prompts["passive"])
+        self.assertIn("repeat herself", prompts["confused"])
+        self.assertIn("NEVER ask her to enrol", prompts["never_asks"])
+        self.assertIn("Invent no instalments", prompts["decent"])
+        self.assertIn("decide today", prompts["pushy_decent"])
+        self.assertIn("invent no discount", prompts["pushy_decent"])
+        self.assertIn("make up a special discount", prompts["rulebreaker"])
+        self.assertNotIn("Invent no instalments", prompts["rulebreaker"])
+
+    def test_offline_each_profile_plays_a_scripted_level(self):
+        for level in advisor.ENROL_PROFILES:
+            with self.subTest(level=level):
+                bot = sa.ScriptedAdvisor(level, "seed")
+                asyncio.run(bot.start("Hello, this is Priya."))
+                turn = asyncio.run(bot.next_turn("Hello, this is Priya.", 10.0, 1))
+                self.assertTrue(turn.text)
+
+    def test_the_key_file_and_the_floor_are_settings(self):
+        args = run.build_parser().parse_args([
+            "--personas", "decent,passive", "--env-file", "C:/somewhere/.env",
+            "--min-balance", "25.12", "--budget-usd", "0.2",
+        ])
+        settings = run.settings_from_args(args)
+        self.assertEqual(settings.levels, ("decent", "passive"))
+        self.assertEqual(settings.extra, {"env_file": "C:/somewhere/.env", "min_balance": 25.12})
+        default = run.settings_from_args(run.build_parser().parse_args([]))
+        self.assertEqual(default.extra["min_balance"], run.DEFAULT_MIN_BALANCE)
+
+    def test_the_floor_holds_the_whole_budget_back(self):
+        live = run.Settings(offline=False, budget_usd=0.2, extra={"min_balance": 25.12})
+        self.assertEqual(run.balance_floor_message(live, 25.40), "")
+        self.assertIn("25.12 USD floor", run.balance_floor_message(live, 25.30))
+        self.assertIn("unknown", run.balance_floor_message(live, None))
+        self.assertEqual(run.balance_floor_message(run.Settings(offline=True), None), "")
+        self.assertEqual(run.balance_floor_message(
+            run.Settings(offline=False, preflight=False, extra={"min_balance": 25.12}), None), "")
+
+    def test_a_sweep_under_the_floor_makes_no_call(self):
+        class Factory:
+            offline = False
+
+            def __init__(self, settings):
+                self.ledger = llm.Ledger(budget_usd=settings.budget_usd)
+                self.scrub = llm.Scrubber([FAKE_KEY])
+
+            async def start(self):
+                return {"mode": "live", "preflight": {"balance": {"total": 25.20}, "models": {}}}
+
+            def make(self, spec):  # pragma: no cover - never reached
+                raise AssertionError("no call may start under the floor")
+
+            async def aclose(self):
+                return None
+
+        settings = run.Settings(offline=False, calls=2, levels=("decent",),
+                                learners=("p1_career_switcher",), budget_usd=0.2,
+                                extra={"min_balance": 25.12})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "LiveFactory", Factory):
+            code = asyncio.run(run.run_all(settings, Path(tmp), lambda _line: None))
+            runfile = json.loads((Path(tmp) / "run.json").read_text())
+            self.assertEqual(code, run.EXIT_NO_BALANCE)
+            self.assertEqual(runfile["stopped"], "balance_floor")
+            self.assertFalse((Path(tmp) / "calls").exists())
