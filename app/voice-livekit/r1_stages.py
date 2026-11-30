@@ -62,6 +62,21 @@ CALL_MAP_EVENT_KINDS = (
     'pricing_branch_selected', 'price_parked', 'red_flag', 'enrol_asked', 'enrolment_outcome',
 )
 DEPTH_LIMITS = {'F2': (2, 6), 'F3': (2, 6), 'F1': (3, 7), 'F4': (2, 7)}
+# D4: no learner line is said verbatim twice within this many consecutive learner turns.
+REPEAT_WINDOW = 4
+# D4: the director's waiting lines (said while nothing is owed) and its exit lines.
+WAITING_LINE_IDS = ('ST-INVITE', 'ST-CONTINUE', 'ST-FINISH')
+EXIT_LINE_IDS = ('ST-ACK', 'ST-UNRESOLVED')
+# D4: consecutive non-answers (backchannels, repairs) after which a stage whose moves are all
+# heard moves on instead of nudging again.
+UNANSWERED_LIMIT = 3
+
+
+def base_line_id(line_id: str | None) -> str | None:
+    """The authored line a variant id speaks for (``ST-INVITE-V2`` -> ``ST-INVITE``)."""
+    if line_id and re.search(r'-V\d+$', line_id):
+        return line_id.rsplit('-V', 1)[0]
+    return line_id
 
 
 _COURSE_PRICE = (
@@ -90,33 +105,70 @@ def price_talk(text: str) -> bool:
 
 
 # S06 deterministic score readers (versioned; the API checks the version it accepts).
-SCORE_READER_VERSION = 'm037-s06-r1'
+# r2 (M037 finding 4b): feasibility needs a real affordability check or a monthly figure, never a
+# quoted total; follow-through needs an offered action, never a named term; honest concise forms
+# count, and an enrolment ask in other words ("Shall I send you the enrolment link?") is the ask,
+# not follow-through, so a concise ask never scores below a wordy one.
+SCORE_READER_VERSION = 'm037-s06-r2'
 _NEGATED_PLAN = re.compile(
     r"\b(?:won['\u2019]?t|will not|can['\u2019]?t|cannot|not going to|no need to|don['\u2019]?t)\s+"
     r"(?:\w+\s+){0,2}(?:send|share|e-?mail|set up|schedule|book|call|enrol\w*|register|start"
     r"|follow up|pay|split|spread)\b", re.I)
-_FEASIBILITY_TERM = re.compile(
-    r"\b(?:per month|a month|monthly|each month|every month|emi|instal+ments?|no-cost|total"
-    r"|upfront|up-front|in full|one payment|savings?)\b", re.I)
+# A monthly path: a monthly amount, EMI or instalments, or the total spread or split over time.
+_MONTHLY_TERM = re.compile(
+    r"\b(?:per month|a month|monthly|each month|every month|emi|instal+ments?|no-cost"
+    r"|spread\w*|split\w*|break\w* (?:it |that |the \w+ )?(?:down|into|up)"
+    r"|over (?:\w+ )?(?:\d+|six|nine|twelve|eighteen|twenty-four) months)\b", re.I)
+# A lump sum: the total, paying upfront or in full, her savings.
+_LUMP_TERM = re.compile(
+    r"\b(?:total|upfront|up-front|in full|one payment|one-time|lump sum|savings?)\b", re.I)
+# Checking it fits HER: affordability or fit words, never a bare figure.
 _FEASIBILITY_CHECK = re.compile(
-    r"\d|\b(?:fits?|manage\w*|afford\w*|work(?:s)? for|within|break\w*(?: it)? down|spread\w*"
-    r"|split\w*|comes? to|works? out|cover\w*|budget)\b", re.I)
-_FOLLOW_THROUGH = re.compile(
-    r"\b(?:i['\u2019]ll|i will|let me|we['\u2019]ll|we will|we can|i can)\s+(?:\w+\s+){0,3}"
-    r"(?:send|share|e-?mail|set up|schedule|book|block|call|enrol\w*|register|start"
-    r"|follow up|confirm)\b"
-    r"|\b(?:next steps?|start date|enrol+ment link|sign-?up link|onboarding)\b", re.I)
+    r"\b(?:fits?|suits?|manag\w*|afford\w*|work(?:s|ing)? (?:out )?for|within|budget\w*"
+    r"|comfortable|doable|realistic|reasonable for|easier|help(?:s)? (?:you|your|with))\b", re.I)
+_FIGURE = re.compile(r"\d|\b(?:hundred|thousand)\b", re.I)
+# A concise affordability check put to her ("Can you afford that?", "Does that fit your
+# budget?"): the check is the feasibility, with or without a payment term. "You can't afford to
+# miss this" is pressure, not a check.
+_AFFORD_CHECK = re.compile(
+    r"\b(?:afford\w*\b(?!\s+to\b)|budget\w*\b|manageable\b|within your means\b)", re.I)
+_TO_HER = re.compile(r"\b(?:you|your|you're|you'd)\b", re.I)
+# Follow-through: an action he will take, offered in a statement or a question, whose object is
+# not the enrolment itself ("I'll enrol you", "Can I enrol you?", "Shall I send the enrolment
+# link?" are the enrolment ask, which the score credits once, separately).
+_FOLLOW_VERBS = (r"send|share|e-?mail|text|whatsapp|set up|schedule|book|block|reserve"
+                 r"|arrange|call|follow up|confirm")
+_FOLLOW_ACTION = '(?:' + _FOLLOW_VERBS + ')'
+_FOLLOW_STATEMENT = re.compile(
+    r"\b(?:i['\u2019]ll|i will|let me|we['\u2019]ll|we will|we can|i can|i['\u2019]m going to"
+    r"|we['\u2019]re going to)\s+(?:\w+\s+){0,3}(?:" + _FOLLOW_VERBS + r"|start)\b", re.I)
+_FOLLOW_OFFER = re.compile(
+    r"\b(?:shall|should|can|could|may) (?:i|we)\s+(?:\w+\s+){0,3}" + _FOLLOW_ACTION + r"\b", re.I)
+_ENROL_OBJECT = re.compile(
+    r"\b" + _FOLLOW_ACTION + r"\s+(?:\w+\s+){0,2}(?:the |an |your )?"
+    r"(?:enrol\w*|sign-?up|registration|payment|joining) (?:link|form)\b", re.I)
 
 
 def pricing_feasibility_read(text: str) -> bool:
-    """Monthly/total feasibility (EMI) or upfront terms checked or explained, not negated."""
-    return bool(_FEASIBILITY_TERM.search(text) and _FEASIBILITY_CHECK.search(text)
-                and not _NEGATED_PLAN.search(text))
+    """Feasibility explained or checked for her (r2): a monthly path with a figure or a fit check,
+    or a lump sum with a fit check; a quoted total alone is not feasibility. Not negated."""
+    if _NEGATED_PLAN.search(text):
+        return False
+    if _AFFORD_CHECK.search(text) and _TO_HER.search(text):
+        return True
+    check = bool(_FEASIBILITY_CHECK.search(text))
+    if _MONTHLY_TERM.search(text):
+        return check or bool(_FIGURE.search(text))
+    return bool(_LUMP_TERM.search(text) and check)
 
 
 def follow_through_read(text: str) -> bool:
-    """A concrete follow-through action offered by the candidate, not negated."""
-    return bool(_FOLLOW_THROUGH.search(text) and not _NEGATED_PLAN.search(text))
+    """A concrete follow-through action offered by the candidate (r2), not negated; a bare term
+    ("next steps", "start date") or the enrolment ask in other words is not one."""
+    if _NEGATED_PLAN.search(text):
+        return False
+    rest = _ENROL_OBJECT.sub(' ', text)
+    return bool(_FOLLOW_STATEMENT.search(rest) or _FOLLOW_OFFER.search(rest))
 
 
 @dataclass(frozen=True)
@@ -172,6 +224,22 @@ class StageDirector:
         self.discovery_spoken: set[str] = set()
         self.explored_facts: set[str] = set()
         self._time_cue_spoken = False
+        # D4: per-stage waiting state (reset on every stage entry).
+        self._ready_turn: int | None = None
+        self._waiting_spoken_turn: int | None = None
+        self._followup_turn: int | None = None
+        self._unanswered = 0
+        # M037 finding 6: (R, paused seconds so far) each time the session saw the paused total
+        # grow, so the call map's S clock counts asides and disconnects. Bounded; empty without.
+        self.clock_offsets: list[list[float]] = []
+
+    def note_session_clock(self, r_sec: float, s_sec: float):
+        """The session's S and R at a playback acknowledgement (staged only). S minus pickup
+        minus R is the role-play's paused time so far; record it only when it grew."""
+        offset = round(max(0.0, s_sec - self.pickup_s - r_sec), 1)
+        last = self.clock_offsets[-1][1] if self.clock_offsets else 0.0
+        if offset >= last + 1.0 and len(self.clock_offsets) < 32:
+            self.clock_offsets.append([round(max(0.0, r_sec), 1), offset])
 
     @property
     def stage_id(self) -> str:
@@ -190,9 +258,16 @@ class StageDirector:
         return self.index >= 4 and self.response_after('F4-PUSH')
 
     def response_after(self, move_id: str) -> bool:
+        """The candidate had a response opportunity after ``move_id`` was heard: a substantive
+        turn, or (S12, the matrix's silent and one-word loops) UNANSWERED_LIMIT non-answers in a
+        row since it, after which she presses on with her next point instead of waiting with
+        one waiting line after another until the clock backstop."""
         delivery = self.delivered.get(move_id)
-        return (delivery is not None
-                and self._last_opportunity_turn > delivery['response_after_turn'])
+        if delivery is None:
+            return False
+        return (self._last_opportunity_turn > delivery['response_after_turn']
+                or (self._unanswered >= UNANSWERED_LIMIT
+                    and self._last_observed_turn > delivery['response_after_turn']))
 
     @property
     def depth_exhausted(self) -> bool:
@@ -212,12 +287,34 @@ class StageDirector:
         self._last_spoken_turn = -1
         self._exit_pending = None
         self._exit_spoken_turn = None
+        self._ready_turn = None
+        self._waiting_spoken_turn = None
+        self._followup_turn = None
+        self._unanswered = 0
         self._event('stage_entered', r_sec, turn)
 
     def exit_on_outcome(self, r_sec: float, *, turn: int):
         """S05: a spoken enrolment outcome plus the candidate's reply ends the decision stage."""
         if self.index == 4:
             self._advance(r_sec, turn, 'semantic')
+
+    def exit_unasked(self, r_sec: float, *, turn: int):
+        """D4: the decision stage's next-step invitation was heard and answered without an
+        enrolment ask: the stage's work is done, so the call goes to its closing (finish)
+        instead of repeating the invitation until the clock backstop."""
+        if self.index == 4:
+            self._advance(r_sec, turn, 'budget')
+
+    @property
+    def decision_spent(self) -> bool:
+        """D4: the decision stage's deep path is spent (depth budget, or the follow-up test
+        was heard and answered), so the next waiting line is the next-step invitation."""
+        return self.index == 4 and (self.depth_exhausted or (
+            self._followup_turn is not None and self._last_opportunity_turn > self._followup_turn))
+
+    def _owed(self) -> str | None:
+        return next((m for m, _ in self.schedule[self.index].move_deadlines
+                     if m not in self.delivered), None)
 
     def tick(self, r_sec: float, *, turn: int):
         """Evaluate clocks on a safe reply opportunity, without emitting a backlog."""
@@ -249,8 +346,20 @@ class StageDirector:
             self.pending_enrol_ask_turn = None
         elif enrol_ask and self.pending_enrol_ask_turn is None:
             self.pending_enrol_ask_turn = turn
-        if not substantive:
-            return
+        # S12: in an objection stage a turn that only talks price (parked, never a response
+        # opportunity) answers her point no more than a backchannel does.
+        price_only = self._price_now and 0 < self.index < 4
+        if not substantive or price_only:
+            # D4: a stage whose moves are all heard moves on after repeated non-answers instead
+            # of nudging until the clock (never before an owed surface or test is heard).
+            self._unanswered += 1
+            if (self.index < 4 and not self._exit_pending and self._owed() is None
+                    and self._unanswered >= UNANSWERED_LIMIT):
+                self._exit_pending = 'budget'
+            if not substantive:
+                return
+        else:
+            self._unanswered = 0
         self._substantive_turns += 1
         self.explored_facts.update(explored_facts)
         for move_id, delivery in self.delivered.items():
@@ -262,42 +371,65 @@ class StageDirector:
                 self._opportunity_spoken_turn = self._last_spoken_turn
             self._last_opportunity_turn = turn
         if self.index == 0:
-            if {'domain', 'motivation'} <= self.discovery_spoken and len(self.explored_facts) >= 2 and linked:
+            ready = ({'domain', 'motivation'} <= self.discovery_spoken
+                     and len(self.explored_facts) >= 2)
+            if ready and self._ready_turn is None:
+                self._ready_turn = turn
+            if ready and linked:
                 self._exit_pending = 'semantic'
+            elif (ready and self._waiting_spoken_turn is not None
+                  and self._waiting_spoken_turn >= self._ready_turn
+                  and turn > self._waiting_spoken_turn and not self._exit_pending):
+                # D4: everything discovery needs was found and one invitation went unlinked:
+                # move on (truthfully "budget"), never the same invitation until R 6:00.
+                self._exit_pending = 'budget'
         elif self.index < 4:
             moves = self.schedule[self.index].move_deadlines
             test = self.delivered.get(moves[-1][0])
             if (test and self.response_after(moves[-1][0]) and tailored
                     and self.opportunities >= DEPTH_LIMITS[self.family_id][0]):
                 self._exit_pending = 'semantic'
-            elif self.depth_exhausted:
+            elif self.depth_exhausted and self._owed() is None:
+                # A spent deep path never skips an owed surface or test (an off-topic
+                # candidate spent pricing on chat and hints and never heard the counter): the
+                # owed move is said first, with a turn to answer it, then the stage closes.
+                self._exit_pending = 'budget'
+            elif (self._followup_turn is not None and turn > self._followup_turn
+                  and self.opportunities >= DEPTH_LIMITS[self.family_id][0]
+                  and not self._exit_pending):
+                # D4 (design section 4, deep path): after the one concrete follow-up test a
+                # generic answer is an explicitly unresolved exit, not more waiting.
                 self._exit_pending = 'budget'
 
     def next_intent(self, r_sec: float, *, turn: int) -> StageIntent:
         self.tick(r_sec, turn=turn)
-        moves = self.schedule[self.index].move_deadlines
-        owed = next((m for m, _ in moves if m not in self.delivered), None)
+        owed = self._owed()
         if (self._price_now and self._last_park_opportunity is None
                 and not (owed and self._parking_attempted)):
             self._parking_attempted = True
             return StageIntent(self.stage_id, line_id='ST-PRICE-PARK')
         if self._exit_pending:
-            return StageIntent(self.stage_id, line_id='ST-ACK' if self._exit_pending == 'semantic' else 'ST-UNRESOLVED')
+            # Discovery has no objection to leave unresolved: it always closes with the ack.
+            semantic = self._exit_pending == 'semantic' or self.index == 0
+            return StageIntent(self.stage_id, line_id='ST-ACK' if semantic else 'ST-UNRESOLVED')
         # Every owed surface/test outranks repeat parking, even after repeated price asks.
         if owed:
             return StageIntent(self.stage_id, move_id=owed)
         if self.index == 4 and r_sec >= 1320 * max(0, self.budget_sec - 60) / 1440 and not self._time_cue_spoken:
             return StageIntent(self.stage_id, line_id='ST-TIME-CUE')
-        if self.index == 4 and self.depth_exhausted:
+        if self.decision_spent:
             return StageIntent(self.stage_id, line_id='ST-FINISH')
+        # D4: the exact repeat parking line is never said twice within REPEAT_WINDOW turns
+        # (at most once per two substantive turns, design section 2, and never verbatim again).
         if (self._price_now and self._last_park_opportunity is not None
-                and self._substantive_turns - self._last_park_opportunity >= 2):
+                and self._substantive_turns - self._last_park_opportunity >= REPEAT_WINDOW):
             return StageIntent(self.stage_id, line_id='ST-PRICE-PARK-AGAIN')
         return StageIntent(self.stage_id, line_id='ST-FINISH' if self.index == 5 else 'ST-INVITE')
 
     def record_spoken(self, intent_id: str, r_sec: float, *, turn: int, complete: bool = True):
         if not complete:
             return
+        intent_id = base_line_id(intent_id)
         # Keep the source turn for evidence, but do not reinterpret a candidate
         # turn committed before this audio acknowledgement as a later response.
         self._last_spoken_turn = max(self._last_spoken_turn, turn, self._last_observed_turn)
@@ -310,8 +442,14 @@ class StageDirector:
             for event in self.price_parking:
                 if event['turn'] == turn:
                     event.update(parking_spoken=True, reply_turn=turn, spoken_r_sec=r_sec)
-        if intent_id in ('ST-ACK', 'ST-UNRESOLVED') and self._exit_pending:
+        if intent_id in EXIT_LINE_IDS and self._exit_pending:
             self._exit_spoken_turn = max(turn, self._last_observed_turn)
+        if intent_id in dict(self.schedule[self.index].move_deadlines):
+            self._unanswered = 0
+        if intent_id in WAITING_LINE_IDS:
+            self._waiting_spoken_turn = max(turn, self._last_observed_turn)
+        if intent_id.startswith('ST-FOLLOWUP-'):
+            self._followup_turn = max(turn, self._last_observed_turn)
         if intent_id == 'ST-DOMAIN':
             self.discovery_spoken.add('domain')
         if intent_id == 'ST-MOTIVATION':
@@ -328,7 +466,8 @@ class StageDirector:
             early_price_turns=self.early_price_turns, early_price_count=self.early_price_count,
             price_parking=self.price_parking, spoken_lines=self.spoken_lines,
             pending_enrol_ask_turn=self.pending_enrol_ask_turn,
-            response_turns=self.response_turns, opportunities=self.opportunities))
+            response_turns=self.response_turns, opportunities=self.opportunities,
+            **({'clock_offsets': self.clock_offsets} if self.clock_offsets else {})))
 
 
 # ---------------------------------------------------------------- S06 call map serializer
@@ -415,6 +554,15 @@ def staged_call_map(admin, content_version: str) -> dict:
     items: list[tuple] = []  # (turn, phase, order, required, event)
     order = 0
 
+    # S = pickup + R + the role-play's paused seconds before R (finding 6). The paused total
+    # only grows with R, so S stays monotonic with R and the parser's order checks hold.
+    offsets = [(_clock(r0), _clock(off)) for r0, off in schedule.get('clock_offsets') or ()
+               if isinstance(r0, (int, float)) and isinstance(off, (int, float))]
+
+    def s_of(r):
+        paused = max([off for r0, off in offsets if r0 <= r] or [0.0])
+        return round(pickup + r + paused, 1)
+
     def add(turn, phase, required, kind, stage_id, r_sec, turn_index, **fields):
         nonlocal order
         if stage_id not in STAGE_ORDER or turn is None:
@@ -422,7 +570,7 @@ def staged_call_map(admin, content_version: str) -> dict:
             return
         order += 1
         event = dict(kind=kind, stage_id=stage_id, r_sec=_clock(r_sec),
-                     s_sec=round(pickup + _clock(r_sec), 1), turn_index=turn_index, **fields)
+                     s_sec=s_of(_clock(r_sec)), turn_index=turn_index, **fields)
         items.append((turn, phase, order, required, event))
 
     insufficient = bool(schedule.get('insufficient_opportunity'))
@@ -527,7 +675,14 @@ def staged_call_map(admin, content_version: str) -> dict:
     if ask_turn is not None:
         add(ask_turn, 1, True, 'enrol_asked', cand_stage(ask_turn), r_of(ask_turn), cand(ask_turn))
 
-    # ---- answer classifications (diagnostic, optional, kept in source-turn order)
+    # ---- answer classifications (diagnostic, optional, kept in source-turn order). A rule
+    # reading and a judge reading of the same turn that disagree are both kept (required), so
+    # the disagreement the summary withholds credit for is never dropped from the map.
+    by_fact: dict[str, list] = {}
+    for answer in facts.get('answers') or ():
+        by_fact.setdefault(answer.get('fact_id'), []).append(answer)
+    disputed_turns = {(turn, fact) for fact, rows in by_fact.items()
+                      for turn in _tailored_standing(rows)[1]}
     kept_answers: set[tuple] = set()
     for answer in facts.get('answers') or ():
         turn, fact, fit = answer.get('turn'), answer.get('fact_id'), answer.get('fit')
@@ -539,8 +694,8 @@ def staged_call_map(admin, content_version: str) -> dict:
             continue
         kept_answers.add(identity)
         span = _span(answer.get('span'))
-        add(turn, 1, False, 'answer_classified', cand_stage(turn), r_of(turn), cand(turn),
-            family_id=_FAMILY_OF[fact], fact_id=fact, fit=fit,
+        add(turn, 1, (turn, fact) in disputed_turns, 'answer_classified', cand_stage(turn),
+            r_of(turn), cand(turn), family_id=_FAMILY_OF[fact], fact_id=fact, fit=fit,
             source='judge' if answer.get('source') == 'judge' else 'rule',
             behavior_applied=bool(answer.get('behavior_applied')),
             **({'evidence_span': span} if span else {}))
@@ -615,16 +770,7 @@ def staged_call_map(admin, content_version: str) -> dict:
         mine = [a for a in answers if a.get('fact_id') == fact and surface is not None
                 and isinstance(a.get('turn'), int) and a['turn'] > surface]
         resolved = fact in resolutions
-        chosen = None
-        if resolved:
-            chosen = dict(fit='tailored', source='rule', turn=resolutions[fact].get('answer_turn'))
-        else:
-            for fit in ('tailored', 'generic', 'not_answered'):
-                hit = next((a for a in mine if a.get('fit') == fit), None)
-                if hit is not None:
-                    chosen = dict(fit=fit, source='judge' if hit.get('source') == 'judge' else 'rule',
-                                  turn=hit.get('turn'))
-                    break
+        chosen = _standing(mine, resolutions.get(fact))
         if surface is None:
             chosen = None  # no audible surface: nothing could be answered yet
         exit_event = stage_exits.get(stage)
@@ -677,23 +823,31 @@ def staged_call_map(admin, content_version: str) -> dict:
                     reader_version=SCORE_READER_VERSION)
 
     def tailored(fact):
-        hits = [a for a in answers if a.get('fact_id') == fact and a.get('fit') == 'tailored']
-        turns = [a.get('turn') for a in hits]
-        if fact in resolutions:
-            turns.insert(0, resolutions[fact].get('answer_turn'))
-        source = 'judge' if hits and all(a.get('source') == 'judge' for a in hits) and \
-            fact not in resolutions else 'rule'
-        return list(dict.fromkeys(t for t in turns if t is not None)), source
+        """The standing tailored evidence for ``fact``: readings the learner's behaviour rested
+        on, not disputed by a judge reading of the same turn, not withdrawn later. ``disputed``
+        is True when only disputed readings remain (the evidence is then unknown, not absent)."""
+        mine = [a for a in answers if a.get('fact_id') == fact]
+        hits, disputed, retracted_at = _tailored_standing(mine)
+        resolution = resolutions.get(fact)
+        if resolution is not None and resolution.get('answer_turn') is not None:
+            turn = resolution.get('answer_turn')
+            if turn not in disputed and not (retracted_at is not None and turn < retracted_at):
+                # The resolution's answer first, as before r2.
+                hits.insert(0, dict(turn=turn, source=_reading_source(mine, turn)))
+        turns = list(dict.fromkeys(a.get('turn') for a in hits if a.get('turn') is not None))
+        source = 'judge' if hits and all(a.get('source') == 'judge' for a in hits) else 'rule'
+        return turns, source, bool(disputed) and not turns
 
     pricing_fair = 'F1-ANCHOR' in responses
     decision_fair = 'F4-PUSH' in responses
-    path_turns, path_source = tailored('funding')
-    decision_turns, decision_source = tailored('decision')
+    path_turns, path_source, path_disputed = tailored('funding')
+    decision_turns, decision_source, decision_disputed = tailored('decision')
     score_evidence = {
-        'pricing_path': evidence(path_turns, fair=pricing_fair, source=path_source),
+        'pricing_path': evidence(path_turns, fair=pricing_fair and not path_disputed,
+                                 source=path_source),
         'pricing_feasibility': evidence(reads.get('pricing_feasibility') or [], fair=pricing_fair),
         'follow_through': evidence(reads.get('follow_through') or [], fair=decision_fair),
-        'decision_constraint': evidence(decision_turns, fair=decision_fair,
+        'decision_constraint': evidence(decision_turns, fair=decision_fair and not decision_disputed,
                                         source=decision_source),
     }
 
@@ -766,6 +920,80 @@ def staged_call_map(admin, content_version: str) -> dict:
     if call_map['truncated'] and _json_bytes(call_map) > CALL_MAP_MAX_BYTES:
         call_map['events'] = []  # never post an oversize map; truncated says why
     return call_map
+
+
+def _behaviour_basis(answer) -> bool:
+    """A reading the learner's behaviour rested on: every rule reading, and a judge reading only
+    when it was applied. A report-only judge answer (late, overflow, never applied) is kept as
+    evidence with its provenance but never decides a summary or a score credit."""
+    return answer.get('source') != 'judge' or bool(answer.get('behavior_applied'))
+
+
+def _tailored_standing(answers) -> tuple[list, set, int | None]:
+    """The tailored readings of one fact that stand, in turn order.
+
+    Returns ``(standing, disputed, retracted_at)``: ``disputed`` holds the turns whose rule
+    reading said tailored while the judge's reading of the same turn said generic or not
+    answered (neither outranks the other: the credit is unknown); ``retracted_at`` is the turn
+    of an explicit withdrawal that left no tailored answer standing after it.
+    """
+    rows = [a for a in answers if isinstance(a.get('turn'), int)]
+    judge_negative = {a['turn'] for a in rows if a.get('source') == 'judge'
+                      and a.get('fit') in ('generic', 'not_answered')}
+    tailored = sorted((a for a in rows if a.get('fit') == 'tailored' and _behaviour_basis(a)),
+                      key=lambda a: a['turn'])
+    disputed = {a['turn'] for a in tailored
+                if a.get('source') != 'judge' and a['turn'] in judge_negative}
+    standing = [a for a in tailored if a['turn'] not in disputed]
+    withdrawals = [a['turn'] for a in rows if a.get('retracts') and a.get('fit') != 'tailored'
+                   and _behaviour_basis(a)]
+    retracted_at = None
+    if withdrawals:
+        last = max(withdrawals)
+        withdrawn = [a for a in tailored if a['turn'] < last]
+        standing = [a for a in standing if a['turn'] > last]
+        if withdrawn and not standing:
+            retracted_at = last
+    return standing, disputed, retracted_at
+
+
+def _reading_source(answers, turn) -> str:
+    """'judge' when only an applied judge reading made ``turn`` tailored, else 'rule'."""
+    rule = any(a.get('turn') == turn and a.get('fit') == 'tailored' and a.get('source') != 'judge'
+               for a in answers)
+    judge = any(a.get('turn') == turn and a.get('fit') == 'tailored' and a.get('source') == 'judge'
+                and a.get('behavior_applied') for a in answers)
+    return 'judge' if judge and not rule else 'rule'
+
+
+def _standing(mine, resolution) -> dict | None:
+    """The objection summary's answer: the position that stands at the end of the call.
+
+    A tailored answer stands unless it was withdrawn later (then the withdrawal, generic, is the
+    final position) or the judge disputed every tailored reading (unknown). A resolution names
+    its answer turn and takes its source from that turn's evidence. Report-only judge answers
+    never decide it.
+    """
+    standing, disputed, retracted_at = _tailored_standing(mine)
+    if resolution is not None:
+        turn = resolution.get('answer_turn')
+        if (turn is not None and turn not in disputed
+                and (retracted_at is None or turn > retracted_at)):
+            return dict(fit='tailored', source=_reading_source(mine, turn), turn=turn)
+    if standing:
+        hit = standing[0]
+        return dict(fit='tailored', source='judge' if hit.get('source') == 'judge' else 'rule',
+                    turn=hit['turn'])
+    if retracted_at is not None:
+        return dict(fit='generic', source='rule', turn=retracted_at)
+    if disputed:
+        return dict(fit='unknown', source=None, turn=None)
+    for fit in ('generic', 'not_answered'):
+        hit = next((a for a in mine if a.get('fit') == fit and _behaviour_basis(a)), None)
+        if hit is not None:
+            return dict(fit=fit, source='judge' if hit.get('source') == 'judge' else 'rule',
+                        turn=hit.get('turn'))
+    return None
 
 
 def _repair_intervals(events: list, bump) -> None:

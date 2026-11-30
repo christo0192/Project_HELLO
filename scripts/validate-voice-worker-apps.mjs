@@ -355,6 +355,22 @@ for (const key of ["R1_RECORDING", "R1_VIDEO_RECORDING", "R1_VIDEO_X264_PRESET",
 for (const key of ["R1_TTS_PROFILE", "R1_TTS_INTERVIEWER_VOICE", "R1_TTS_LEARNER_VOICE", "R1_STT_MODEL"]) {
   ok(!hasEnvKey(browser, key), `fly.toml must leave ${key} absent: R1's voices and STT trial are switched only by a Fly secret (an [env] value would shadow the R1_TTS_PROFILE=v3 rollback secret)`);
 }
+// M037: the staged role-play's mode switch is a Fly SECRET (R1_STAGED_ROLEPLAY=1 on project-hello-voice),
+// never [env]: the rollback is `fly secrets unset R1_STAGED_ROLEPLAY` with no deploy, and a fly.toml value
+// would ship the mode with the next deploy and come back on after that unset. Its API twin
+// (R1_STAGED_ROLEPLAY_ENABLED) is held to the same rule in app/api/fly.toml (section 5b below).
+// Exact-key check (envKeys), so a bare TOML value (`= 1`, `= '1'`) that Fly would still ship is refused too.
+ok(!envKeys(browser).includes("R1_STAGED_ROLEPLAY"), "fly.toml must leave R1_STAGED_ROLEPLAY absent: the staged role-play is switched only by a Fly secret (a fly.toml value would ship it with a deploy and defeat the instant rollback)");
+// The staged worker refuses to start (r1_staged_residency_short, before anything is spoken) below 2460 s;
+// legacy clamps any value to 2160, so a value of at least 2460 serves both modes. Absent is the code
+// default (2460 staged, 2160 legacy). Present, it must be a double-quoted whole number.
+{
+  const residency = envValue(browser, "R1_SESSION_MAX_RESIDENCY_SEC");
+  const present = envKeys(browser).includes("R1_SESSION_MAX_RESIDENCY_SEC");
+  ok(!present || (residency !== undefined && /^\d+$/.test(residency) && Number(residency) >= 2460),
+    `fly.toml R1_SESSION_MAX_RESIDENCY_SEC must be a whole number of at least 2460 (got ${JSON.stringify(residency)}): a staged worker refuses every start below 2460 s, and legacy clamps it to 2160 anyway`);
+  if (residency !== undefined) notes.push(`r1_session_max_residency_sec=${residency}`);
+}
 // M034 S08: R1 over Google Meet, worker side. Default OFF; like R1_RECORDING a Fly SECRET set at go-live, never [env].
 ok(!hasEnvKey(browser, "R1_MEET_VOICE_ENABLED"), "fly.toml must leave R1_MEET_VOICE_ENABLED absent: the Meet channel is switched on only by a Fly secret at go-live (a fly.toml value would ship it with a deploy and defeat the instant rollback)");
 ok(!hasEnvKey(browser, "R1_READINESS_HOST"), "fly.toml must leave R1_READINESS_HOST absent: the live Cloud browser worker is already named and orchestrated, and this opt-in (post-registration readiness + the livekit_host report) is set only at the reviewed R1 cutover, after the host-aware API is deployed — shipping it in fly.toml would change the live Cloud lane and break it against an older API's strict /ready-machine schema");
@@ -553,6 +569,20 @@ ok(process.argv[3] !== undefined || apiFlyText !== null,
   "app/api/fly.toml is missing — the region contract covers all three Fly app configs and cannot verify one it cannot read");
 notes.push(`worker_regions_approved=${APPROVED_WORKER_REGIONS.join(",")}`);
 notes.push(`region_configs_checked=${REGION_SCOPED.map(([l]) => l).join(",")}`);
+
+// ── 5b. The API's staged switch stays a secret too (M037) ────────────────
+// R1_STAGED_ROLEPLAY_ENABLED=true on project-hello-api pairs with the worker's R1_STAGED_ROLEPLAY=1; both
+// roll back by `fly secrets unset` with no deploy, which an [env] value in app/api/fly.toml would undo.
+const STAGED_SWITCH_REASONS = [
+  ["R1_STAGED_ROLEPLAY_ENABLED", "must leave R1_STAGED_ROLEPLAY_ENABLED absent: the staged role-play is switched only by a Fly secret (a fly.toml value would ship it with a deploy and defeat the instant rollback)"],
+  ["R1_STAGED_ROLEPLAY", "must not set R1_STAGED_ROLEPLAY: that is the voice worker's switch, and a Fly secret"],
+];
+const serverFlyConfig = apiFlyText;
+if (serverFlyConfig !== null) {
+  // Exact keys: a bare TOML value (`= true`) is an [env] value too.
+  const serverEnvKeys = envKeys(serverFlyConfig);
+  for (const [name, reason] of STAGED_SWITCH_REASONS) ok(!serverEnvKeys.includes(name), `app/api/fly.toml ${reason}`);
+}
 
 // ── 6. Worker <-> API dispatch-name agreement (H-1) ──────────────────────
 // The API is the dispatcher. Read the name it will dispatch under: fly.toml

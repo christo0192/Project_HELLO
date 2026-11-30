@@ -649,7 +649,9 @@ export async function runR1Assessment(
       supersedes,
       now: now(),
       ...(loaded.callMap.mode === 'staged_v1'
-        ? { stagedScore: computeStagedScoreSafely(loaded.callMap, loaded.rawTurns, session.id) }
+        // A staged administration failure (a stage missed, a move undelivered, an early learner price,
+        // an unauthorized reveal, a bad reference) withholds the second score's total; see staged-score.ts.
+        ? { stagedScore: computeStagedScoreSafely(loaded.callMap, loaded.rawTurns, session.id, gate.failures) }
         : {}),
     }), sessionId);
     // From here the scored row is the truth. A settlement failure must not stack a placeholder

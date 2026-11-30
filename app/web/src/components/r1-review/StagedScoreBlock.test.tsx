@@ -8,12 +8,12 @@ import type { StagedEnrolment, StagedScore } from '../../lib/r1-staged-review';
 import { StagedScoreBlock } from './StagedScoreBlock';
 
 const SCORE: StagedScore = {
-  status: 'complete', overall: 71, facts: 3, answers: 4,
+  status: 'complete', overall: 71, facts: 3, answers: 4, administrationFailed: false,
   components: [
-    { key: 'discovery', label: 'Discovery across the call', earned: 18.75, max: 25, turnIndices: [11] },
-    { key: 'objection_fit', label: 'Objection fit', earned: 25, max: 40, turnIndices: [] },
-    { key: 'pricing_fit', label: 'Pricing fit', earned: null, max: 20, turnIndices: [] },
-    { key: 'next_step', label: 'Next step', earned: 10, max: 15, turnIndices: [99] },
+    { key: 'discovery', label: 'Discovery across the call', earned: 18.75, max: 25, turnIndices: [11], partial: false },
+    { key: 'objection_fit', label: 'Objection fit', earned: 25, max: 40, turnIndices: [], partial: false },
+    { key: 'pricing_fit', label: 'Pricing fit', earned: null, max: 20, turnIndices: [], partial: false },
+    { key: 'next_step', label: 'Next step', earned: 10, max: 15, turnIndices: [99], partial: false },
   ],
 };
 const CONDITIONAL: StagedEnrolment = {
@@ -39,6 +39,27 @@ describe('StagedScoreBlock', () => {
   it('never prints a total for an incomplete score', () => {
     render(<StagedScoreBlock score={{ ...SCORE, status: 'insufficient_evidence', overall: null }} enrolment={null} redFlags={0} />);
     expect(screen.getByText('Insufficient evidence')).toBeInTheDocument();
+    expect(screen.queryByText('/100')).not.toBeInTheDocument();
+  });
+
+  it('prints the points known for a partly known component, never as a low score out of its maximum', () => {
+    const partial: StagedScore = {
+      ...SCORE, status: 'insufficient_evidence', overall: null,
+      components: SCORE.components.map((part) => (part.key === 'objection_fit' ? { ...part, earned: 12.5, partial: true } : part)),
+    };
+    render(<StagedScoreBlock score={partial} enrolment={null} redFlags={0} />);
+    const row = screen.getByText('Objection fit').closest('div')!;
+    expect(row).toHaveTextContent('12.5 points known, rest unavailable');
+    expect(screen.queryByText('12.5/40')).not.toBeInTheDocument();
+    // Whole components keep their figure out of the maximum.
+    expect(screen.getByText('18.75/25')).toBeInTheDocument();
+    expect(screen.queryByText(/did not run as designed/)).not.toBeInTheDocument();
+  });
+
+  it('says there is no total when the role-play did not run as designed', () => {
+    render(<StagedScoreBlock score={{ ...SCORE, status: 'insufficient_evidence', overall: null, administrationFailed: true }} enrolment={null} redFlags={0} />);
+    expect(screen.getByText('Insufficient evidence')).toBeInTheDocument();
+    expect(screen.getByText('No total: the role-play did not run as designed.')).toBeInTheDocument();
     expect(screen.queryByText('/100')).not.toBeInTheDocument();
   });
 

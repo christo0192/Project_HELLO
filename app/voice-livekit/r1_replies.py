@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from r1_content import CONTENT_SHA256, CONTENT_VERSION, content_identity
-from r1_guard import HYGIENE_CATEGORIES
+from r1_guard import HYGIENE_CATEGORIES, STAGED_UNHEARD_CATEGORIES
 from r1_personas import PERSONA_BY_ID, PERSONA_IDS, RenderedPersona, resolve_persona
 from r1_prompts import (
     ROLEPLAY_PHASE,
@@ -46,6 +46,7 @@ from r1_prompts import (
     interviewer_reminder,
     learner_prefix,
     select_context,
+    staged_learner_prefix,
 )
 from r1_roleplay import (
     FLAG_WRAPUP_ANSWERS,
@@ -421,8 +422,11 @@ def llm_messages(
     if reply.plan is not None:
         return assemble_messages(
             # M032 SWEEP-8, SWEEP-13, SWEEP-17 and SWEEP-21: the session's latched prefix
-            # (byte-stable for the whole session).
-            learner_prefix(
+            # (byte-stable for the whole session). M037 S12 review: a staged plan carries the
+            # staged prefix (no $7,000 test, no legacy card), as the engine's checks assume.
+            staged_learner_prefix(persona)
+            if reply.plan.staged_prefix
+            else learner_prefix(
                 persona,
                 offer_realism=reply.plan.offer_realism,
                 probe_first=reply.plan.probe_first,
@@ -562,8 +566,13 @@ def fidelity_events(
                    if offer.get("heard_usd") is not None else {}),
             },
         )
+    staged = "staged_schedule" in admin
     for trip in guard_trips:
         if trip.get("category") in HYGIENE_CATEGORIES:
+            continue
+        if staged and trip.get("category") in STAGED_UNHEARD_CATEGORIES:
+            # Peer review: a sentence the staged voice or price check dropped was never heard;
+            # it is counted by rule in the admin log (``staged_voicing['blocked']``) instead.
             continue
         add(
             "guard_hit",

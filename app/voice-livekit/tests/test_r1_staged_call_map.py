@@ -87,7 +87,7 @@ def noisy_call():
     for i in range(108):
         if c.r >= 1500:
             break
-        if c.stage in ('discovery', 'time', 'value') and i % 2 == 0:
+        if c.stage in ('discovery', 'time', 'value') and i % 3 != 2:
             c.say(pushy[i % 4 // 2], step=12)
         elif c.stage in ('discovery',):
             c.say(s05.DISCOVERY[i % len(s05.DISCOVERY)], step=12)
@@ -156,7 +156,10 @@ class Readers(unittest.TestCase):
         self.assertTrue(pricing_feasibility_read('The EMI is 750 for twelve months.'))
         self.assertFalse(pricing_feasibility_read('It is monthly.'))
         self.assertFalse(pricing_feasibility_read("We can't split the total."))
-        self.assertTrue(follow_through_read("I'll send you the enrolment link today."))
+        # Reader r2: sending the enrolment link is the enrolment ask in other words, in a
+        # statement as in a question; another concrete action is follow-through.
+        self.assertFalse(follow_through_read("I'll send you the enrolment link today."))
+        self.assertTrue(follow_through_read("I'll send you the course details today."))
         self.assertTrue(follow_through_read('Let me book the start date for Monday.'))
         self.assertFalse(follow_through_read("I won't send anything yet."))
         self.assertFalse(follow_through_read('That sounds nice.'))
@@ -236,7 +239,11 @@ class Serializer(unittest.TestCase):
         for turn, *_ in admin['staged_trace']['turns']:
             for fact in ('time', 'value', 'funding', 'decision'):
                 for source in ('rule', 'judge'):
-                    answers.append(dict(turn=turn, fact_id=fact, fit='generic', source=source,
+                    # Reader r2: a judge reading that disagrees with a rule tailored reading of
+                    # the same turn withholds that credit, so the judge's noise here is
+                    # report-only positives, which never decide a summary or a score credit.
+                    answers.append(dict(turn=turn, fact_id=fact, source=source,
+                                        fit='generic' if source == 'rule' else 'tailored',
                                         behavior_applied=False, span=[0, 4]))
         m = staged_call_map(admin, VERSION)
         _valid_shape(self, m)

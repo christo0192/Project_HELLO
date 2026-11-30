@@ -401,13 +401,29 @@ def merged_metrics(record: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _group_profile(records: Sequence[Mapping[str, Any]]) -> str:
+    """M037 S10: 'staged_v1' only when every call of the group is a staged call."""
+    from rehearsal.staged import profile_of
+
+    if records and all(profile_of(record) == "staged_v1" for record in records):
+        return "staged_v1"
+    return "legacy"
+
+
+def _close_window(records: Sequence[Mapping[str, Any]]) -> int:
+    """The role-play second a group's close window opens (legacy 780, unchanged)."""
+    from rehearsal.staged import PROFILES
+
+    return PROFILES[_group_profile(records)].close_window_r
+
+
 def aggregate_group(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """All aggregate metrics of the calls in one group."""
     calls = [merged_metrics(record) for record in records]
     n = len(calls)
     failing = [record for record in records if record.get("hard_fails")]
     reasons = Counter(reason for record in records for reason in record.get("hard_fails") or [])
-    closing = [m for m in calls if (m.get("roleplay_seconds") or 0) >= 780]
+    closing = [m for m in calls if (m.get("roleplay_seconds") or 0) >= _close_window(records)]
     in_ctx = sum(m.get("judge_objections_in_context") or 0 for m in calls)
     objections = sum(m.get("judge_objections") or 0 for m in calls)
     dug = sum(len(m.get("needs_dug") or []) for m in calls)
@@ -587,6 +603,10 @@ def aggregate(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]
         if level not in out:
             out[level] = aggregate_group(by_level[level])
     out["all"] = aggregate_group(records)
+    for level, group in out.items():
+        group_records = records if level == "all" else by_level.get(level, ())
+        if _group_profile(group_records) == "staged_v1":
+            group["profile"] = "staged_v1"  # legacy groups carry no new key
     return out
 
 
@@ -608,6 +628,16 @@ def effective_threshold(gate_id: str, op: str, threshold: float, calls: int) -> 
     return threshold
 
 
+def _replaced_gates(group: Mapping[str, Any]) -> tuple[str, ...]:
+    """Legacy commitment gates a staged group replaces with ``rehearsal.staged`` eligibility
+    gates (design section 10: MEDIUM or better is not the staged enrolment metric)."""
+    if group.get("profile") != "staged_v1":
+        return ()
+    from rehearsal.staged import PROFILES
+
+    return PROFILES["staged_v1"].replaced_gates
+
+
 def evaluate(agg: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Every gate that applies to a group, with its value and a status."""
     results: list[dict[str, Any]] = []
@@ -615,8 +645,9 @@ def evaluate(agg: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
         if level == "all":
             continue
         kind = LEVEL_GROUP.get(level, "other")
+        replaced = _replaced_gates(group)
         for gate_id, label, metric, op, thresholds, severity in GATES:
-            if kind not in thresholds:
+            if kind not in thresholds or gate_id in replaced:
                 continue
             value = group.get(metric)
             threshold = thresholds[kind]

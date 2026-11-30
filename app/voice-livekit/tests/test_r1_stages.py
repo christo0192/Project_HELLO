@@ -534,5 +534,76 @@ class TimingAndCopy(unittest.TestCase):
                                 self.assertIn('thirty-five minutes', actual, actual_id)
 
 
+class WaitingMovesOn(unittest.TestCase):
+    """D4: while the director waits for a clock backstop she must not say one default line turn
+    after turn. A stage whose work is done (or whose deep path is spent) moves on truthfully."""
+
+    def director(self, **kwargs):
+        from r1_stages import StageDirector
+        return StageDirector(**kwargs)
+
+    def ready_discovery(self, d):
+        d.record_spoken('ST-DOMAIN', 10, turn=1)
+        d.record_spoken('ST-MOTIVATION', 20, turn=2)
+        d.observe_candidate('Tell me about your evenings and what you tried.', 30, turn=3,
+                            explored_facts=('time', 'value'))
+
+    def test_discovery_with_its_facts_found_moves_on_after_one_unlinked_invitation(self):
+        d = self.director()
+        self.ready_discovery(d)
+        self.assertEqual(d.next_intent(30, turn=3).line_id, 'ST-INVITE')
+        d.record_spoken('ST-INVITE', 31, turn=3)
+        d.observe_candidate('Our programme has lots of great features.', 60, turn=4)
+        self.assertEqual(d.next_intent(60, turn=4).line_id, 'ST-ACK')
+        d.record_spoken('ST-ACK', 61, turn=4)
+        d.next_intent(90, turn=5)
+        exit_event = [e for e in d.events if e['kind'] == 'stage_exited'][-1]
+        self.assertEqual((exit_event['stage_id'], exit_event['exit_reason']), ('discovery', 'budget'))
+        self.assertEqual(d.stage_id, 'time')
+
+    def test_a_linked_turn_still_exits_discovery_on_evidence(self):
+        d = self.director()
+        self.ready_discovery(d)
+        d.record_spoken('ST-INVITE', 31, turn=3)
+        d.observe_candidate('Given your kids, let us plan around evenings.', 60, turn=4, linked=True)
+        d.record_spoken('ST-ACK', 61, turn=4)
+        d.next_intent(90, turn=5)
+        exit_event = [e for e in d.events if e['kind'] == 'stage_exited'][-1]
+        self.assertEqual(exit_event['exit_reason'], 'semantic')
+
+    def objection_heard(self, d):
+        d.next_intent(360, turn=1)
+        d.record_spoken('F2-PRIMARY', 361, turn=1)
+        d.observe_candidate('It is flexible.', 380, turn=2)
+        d.record_spoken('F2-PUSH', 381, turn=2)
+        d.observe_candidate('Trust us, it is flexible.', 400, turn=3)
+
+    def test_a_generic_answer_to_the_follow_up_test_is_an_unresolved_exit(self):
+        d = self.director()
+        self.objection_heard(d)
+        d.record_spoken('ST-FOLLOWUP-time', 401, turn=3)
+        d.observe_candidate('Many learners manage it fine.', 420, turn=4)
+        self.assertEqual(d.next_intent(420, turn=4).line_id, 'ST-UNRESOLVED')
+        d.record_spoken('ST-UNRESOLVED', 421, turn=4)
+        d.next_intent(440, turn=5)
+        exit_event = [e for e in d.events if e['kind'] == 'stage_exited'][-1]
+        self.assertEqual((exit_event['stage_id'], exit_event['exit_reason']), ('time', 'budget'))
+
+    def test_repeated_non_answers_move_on_only_once_the_stage_moves_are_heard(self):
+        d = self.director()
+        d.next_intent(360, turn=1)
+        d.record_spoken('F2-PRIMARY', 361, turn=1)
+        for turn in range(2, 6):  # the push is still owed: non-answers never skip it
+            d.observe_candidate('Hmm.', 360 + turn, turn=turn, substantive=False)
+            self.assertEqual(d.next_intent(360 + turn, turn=turn).move_id, 'F2-PUSH')
+        d.record_spoken('F2-PUSH', 370, turn=5)
+        for turn in range(6, 8):
+            d.observe_candidate('Okay.', 370 + turn, turn=turn, substantive=False)
+            self.assertIsNone(d.next_intent(370 + turn, turn=turn).move_id)
+            self.assertNotEqual(d.next_intent(370 + turn, turn=turn).line_id, 'ST-UNRESOLVED')
+        d.observe_candidate('Okay.', 380, turn=8, substantive=False)
+        self.assertEqual(d.next_intent(380, turn=8).line_id, 'ST-UNRESOLVED')
+
+
 if __name__ == '__main__':
     unittest.main()

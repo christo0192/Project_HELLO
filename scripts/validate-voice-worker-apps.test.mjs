@@ -167,6 +167,18 @@ const NEG = [
   // M034 S08: the Meet channel's worker flag is a Fly secret only, never [env] on either app.
   ["browser sets R1_MEET_VOICE_ENABLED in fly.toml", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_MEET_VOICE_ENABLED = "1"\n'), GOOD_PHONE],
   ["phone sets R1_MEET_VOICE_ENABLED", GOOD_BROWSER, GOOD_PHONE.replace("[env]\n", '[env]\n  R1_MEET_VOICE_ENABLED = "1"\n')],
+  // M037: the staged role-play's mode switch is a Fly secret only, on both apps; residency fits a staged call.
+  ["browser sets R1_STAGED_ROLEPLAY in fly.toml", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_STAGED_ROLEPLAY = "1"\n'), GOOD_PHONE],
+  ["browser sets R1_STAGED_ROLEPLAY even as off", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_STAGED_ROLEPLAY = "0"\n'), GOOD_PHONE],
+  ["phone sets R1_STAGED_ROLEPLAY", GOOD_BROWSER, GOOD_PHONE.replace("[env]\n", '[env]\n  R1_STAGED_ROLEPLAY = "1"\n')],
+  ["browser residency at the legacy 2160 (a staged start refuses)", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "2160"\n'), GOOD_PHONE],
+  ["browser residency one second short of 2460", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "2459"\n'), GOOD_PHONE],
+  ["browser residency not a whole number", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "2460.5"\n'), GOOD_PHONE],
+  ["browser residency not a number", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "long"\n'), GOOD_PHONE],
+  // A bare TOML value (not a double-quoted string) is still an [env] value Fly ships: refused the same way.
+  ["browser sets R1_STAGED_ROLEPLAY as a bare number", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_STAGED_ROLEPLAY = 1\n'), GOOD_PHONE],
+  ["browser sets R1_STAGED_ROLEPLAY as a literal string", GOOD_BROWSER.replace("[env]\n", "[env]\n  R1_STAGED_ROLEPLAY = '1'\n"), GOOD_PHONE],
+  ["browser residency as a bare number at the legacy 2160", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = 2160\n'), GOOD_PHONE],
   ["browser sets R1_VIDEO_X264_PRESET in fly.toml", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_VIDEO_X264_PRESET = "veryfast"\n'), GOOD_PHONE],
   ["browser sets R1_VIDEO_X264_PRESET even at its default", GOOD_BROWSER.replace("[env]\n", '[env]\n  R1_VIDEO_X264_PRESET = "superfast"\n'), GOOD_PHONE],
   ["phone sets R1_VIDEO_X264_PRESET", GOOD_BROWSER, GOOD_PHONE.replace("[env]\n", '[env]\n  R1_VIDEO_X264_PRESET = "superfast"\n')],
@@ -222,6 +234,21 @@ for (const [label, browser, phone] of NEG) {
   const r = run(dir);
   ok(r.code !== 0, `negative control should FAIL but passed: ${label}`);
   rmSync(dir, { recursive: true, force: true });
+}
+
+// ── M037: residency positives, and the SHIPPED value ─────────────────────
+{
+  for (const value of ["2460", "3600"]) {
+    const dir = fixture(GOOD_BROWSER.replace("[env]\n", `[env]\n  R1_SESSION_MAX_RESIDENCY_SEC = "${value}"\n`), GOOD_PHONE);
+    const r = run(dir);
+    ok(r.code === 0 && new RegExp(`r1_session_max_residency_sec=${value}`).test(r.out),
+      `residency ${value} must PASS and be surfaced: ${r.out}`);
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const shipped = readFileSync(path.join(here, "..", "app/voice-livekit/fly.toml"), "utf8");
+  ok(/^  R1_SESSION_MAX_RESIDENCY_SEC = "2460"\r?$/m.test(shipped),
+    'the SHIPPED fly.toml must set R1_SESSION_MAX_RESIDENCY_SEC = "2460" (staged needs it; legacy clamps to 2160)');
+  ok(!/^\s*R1_STAGED_ROLEPLAY/m.test(shipped), "the SHIPPED fly.toml must not set R1_STAGED_ROLEPLAY (a Fly secret)");
 }
 
 // ── E2 (M009) positive controls: the PR-B flag value and kill_timeout pass ──
@@ -460,6 +487,17 @@ for (const [label, browser, phone] of NEG) {
   ok(unapproved.code !== 0, "an API config on an unapproved region must FAIL");
   const dup = drive(`app = "project-hello-api"\nprimary_region = "sin"\nprimary_region = "bom"\n\n[env]\n  NODE_ENV = "production"\n`);
   ok(dup.code !== 0, "an API config declaring primary_region twice must FAIL");
+  // M037: the API's staged switch is a Fly secret only (an [env] value would undo `fly secrets unset`).
+  const API_FLY_ENV = (line) => API_FLY("sin").replace("[env]\n", `[env]\n  ${line}\n`);
+  for (const line of ['R1_STAGED_ROLEPLAY_ENABLED = "true"', 'R1_STAGED_ROLEPLAY_ENABLED = "false"', 'R1_STAGED_ROLEPLAY = "1"',
+    'R1_STAGED_ROLEPLAY_ENABLED = true', 'R1_STAGED_ROLEPLAY = 1']) {
+    const staged = drive(API_FLY_ENV(line));
+    ok(staged.code !== 0 && /app\/api\/fly\.toml must (?:leave|not set) R1_STAGED_ROLEPLAY/.test(staged.out),
+      `an API config setting ${line} must FAIL and say why, got:\n${staged.out}`);
+  }
+  ok(drive(API_FLY_ENV('R1_ENABLED = "true"')).code === 0, "an unrelated API [env] key must still pass");
+  ok(!/^\s*R1_STAGED_ROLEPLAY/m.test(readFileSync(path.join(here, "..", "app/api/fly.toml"), "utf8")),
+    "the SHIPPED app/api/fly.toml must not set a staged switch");
   // The real repo's API config must actually be on the approved region — the
   // synthetic controls above would pass even if the shipped file were stale.
   const realApiFly = readFileSync(path.join(here, "..", "app/api/fly.toml"), "utf8");

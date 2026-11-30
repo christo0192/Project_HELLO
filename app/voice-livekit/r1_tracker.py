@@ -106,6 +106,12 @@ def _staged_span(value, text):
     return tuple(value)
 
 
+def _markers_hit(markers, text):
+    """Every marker group has a regex that hits ``text`` (as ``r1_scheduler.markers_match``)."""
+    return bool(markers) and all(
+        any(re.search(pattern, str(text or ''), re.I) for pattern in group) for group in markers)
+
+
 def _staged_question(text):
     return bool(re.search(
         r"\?|(?:^|[.!]\s*)"
@@ -143,6 +149,116 @@ _STAGED_STOP = frozenset(
 
 def _staged_words(text):
     return sorted({w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STAGED_STOP})
+
+
+# M037 finding 4 (e): a question whose subject is the product (or what other learners do) and
+# that never refers to her is not a probe of her situation, even when it names a topic word
+# ("Does the course teach Python skills?"). A personal reference keeps it a probe ("Does the
+# course fit your evenings?"); concise personal questions without "you" ("Time to study each
+# week?") have no product subject and stay probes.
+_STAGED_PRODUCT_NOUN = (r"(?:course|program(?:me)?|classes|class|batch(?:es)?|sessions?"
+                        r"|curriculum|modules?|bootcamp|syllabus|mentors?|platform|certificate)")
+_STAGED_PRODUCT_QUESTION = re.compile(
+    r"\b(?:do|does|did|are|is|was|will|would|can|could|has|have)\s+"
+    r"(?:the|this|that|our|these|those)"
+    r"\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN + r"\b"
+    r"|\b(?:the|this|that|our)\s+(?:\w+\s+)?" + _STAGED_PRODUCT_NOUN
+    + r"\s+(?:teach\w*|cover\w*|offer\w*|includ\w*|provid\w*|ha(?:ve|s)|run\w*|come with"
+    r"|take place|happen\w*|is held|are held)\b"
+    r"|\b(?:learners|students|people|most people|others|other learners|our learners)\s+"
+    r"(?:usually\s+|normally\s+|generally\s+|often\s+)?(?:choose|pick|join|take|like|prefer"
+    r"|find|say|enrol\w*|sign up)\b", re.I)
+# Courtesy and filler that name "you" without asking about her ("Thank you.", "you know").
+_STAGED_COURTESY = re.compile(r"\bthank you\b|\byou know\b", re.I)
+
+
+def _staged_about_product(text):
+    """Review of finding 4 (e): every question in the turn asks about the product, and none of
+    them refers to her. The turn's questions are read, not the whole turn: a pitch statement
+    before a concise question about her ("Our course has weekend classes. Time to study each
+    week?") is still a probe, and a polite "Thank you." before a product question is not a
+    reference to her."""
+    sentences = [s for s in re.split(r'(?<=[.?!])\s+', text.strip()) if s]
+    questions = [s for s in sentences if _staged_question(s)] or [text]
+    return all(_STAGED_PRODUCT_QUESTION.search(q)
+               and not _STAGED_PERSONAL.search(_STAGED_COURTESY.sub(' ', q)) for q in questions)
+
+
+# M037 finding 4 (d): an explicit withdrawal of the plan already offered (narrow on purpose: an
+# honest repair, "we won't do weekends, let's do two evenings", is a new plan, not a withdrawal).
+# Summary only: the learner's behaviour never reads it.
+_STAGED_WITHDRAWAL = re.compile(
+    r"\b(?:forget|scrap|drop|ignore|scratch|cancel|never ?mind)\s+(?:about\s+)?"
+    r"(?:that|the|my|this|our|what i said about the)\s+(?:plan|idea|schedule|suggestion|option"
+    r"|offer|arrangement)\b"
+    r"|\blet['\u2019]?s not (?:schedule|plan|book|arrange|fix|set up|do) (?:anything|that|it|this"
+    r"|any \w+)\b"
+    r"|\bscratch that\b|\b(?:i|we) take (?:that|it) back\b", re.I)
+# D1: a negator directly before an action term ("no recordings", "without a plan").
+_STAGED_NEGATED_TERM = re.compile(
+    r"\b(?:no|not|never|without|zero)\s+(?:[a-z'\u2019-]+\s+){0,2}$", re.I)
+# What other learners usually do is a generic claim, not a plan for her.
+_STAGED_OTHERS = re.compile(
+    r"\b(?:many|most|some|other|lots of|plenty of)\s+(?:of (?:our|the)\s+)?"
+    r"(?:learners|students|people|parents|professionals|candidates)\b"
+    r"|\b(?:learners|students|people|everyone|everybody)\s+"
+    r"(?:usually|often|typically|generally|always)\b",
+    re.I)
+# Words that add no specifics of their own when a candidate restates her situation.
+_STAGED_FILLER = frozenset(
+    "about after again all also around any before each every here instead more much need "
+    "needs one ones only other plus really same some still such than them there these they "
+    "those too very well".split())
+
+
+def _staged_stem(word):
+    word = word.strip("'\u2019")
+    for suffix in ('ings', 'ing', 'ies', 'es', 's', 'ed'):
+        if len(word) > len(suffix) + 3 and word.endswith(suffix):
+            return word[:-len(suffix)]
+    return word
+
+
+def _staged_novel_words(text, heard_lines):
+    """Content words of ``text`` she has not said herself for this fact (light stemming)."""
+    heard = {_staged_stem(w) for line in heard_lines for w in _staged_words(line)}
+    return [w for w in _staged_words(text)
+            if w not in _STAGED_FILLER and _staged_stem(w) not in heard]
+
+
+# S12 review of D1: the clipped-plan reading (no offer phrase) is for a plan of the advisor's
+# own for her. What a group usually does, any negation, a hypothetical, a bare list of features
+# or her own words back with one action word added do not count there.
+_STAGED_GROUP = re.compile(
+    r"\b(?:everyone|everybody|anyone|anybody|parents|families|folks|mums|moms|mothers|fathers"
+    r"|learners|students|people|professionals)\b", re.I)
+_STAGED_SHORT_NEGATION = re.compile(
+    r"\bno\b(?!\s+(?:more|longer|matter)\b)|\b(?:not|never|nothing|cannot|without"
+    r"|can['\u2019]?t|won['\u2019]?t|don['\u2019]?t|doesn['\u2019]?t|isn['\u2019]?t"
+    r"|aren['\u2019]?t|wouldn['\u2019]?t|shouldn['\u2019]?t)\b",
+    re.I)
+_STAGED_SHORT_HYPOTHETICAL = re.compile(
+    r"\bif (?:i|we|you|they|she|he) (?:were|was|worked|had|did|could|ran)\b"
+    r"|\bwould be (?:my|the|a|an) (?:plan|idea|approach|suggestion)\b"
+    # A general claim ("recordings exist generally"), not a plan for her.
+    r"|\b(?:generally|in general|typically|usually|exists?)\b", re.I)
+
+
+def _staged_short_plan(text, heard_lines):
+    """D1 (design section 6 rule 3, "Very short specific responses count"): a clipped plan
+    with no offer phrase counts when it brings two specifics of its own (words she has not
+    said for this fact), and is not a group's habit, a negation, a hypothetical, a feature
+    list or her own words back."""
+    if (_STAGED_OTHERS.search(text) or _STAGED_GROUP.search(text)
+            or _STAGED_SHORT_NEGATION.search(text) or _STAGED_SHORT_HYPOTHETICAL.search(text)):
+        return False
+    if len([part for part in re.split(r'[,;]', text) if part.strip()]) >= 4:
+        return False  # a list of features, not a plan
+    heard = ' '.join(normalize(line) for line in heard_lines)
+    words = normalize(text).split()
+    if any(f" {' '.join(words[i:i + 4])} " in f" {heard} " for i in range(len(words) - 3)):
+        return False  # her own words back (four running), with an action word added
+    return len(_staged_novel_words(text, heard_lines)) >= 2
 
 
 def _staged_overlap(a, b):
@@ -232,6 +348,11 @@ class StagedFactTracker:
         self._substantive_now = False
         self._asked_now: list[str] = []
         self._pending_reveals: list[str] = []
+        # S12c: the turn each pending fact was asked on. When one question asked about two
+        # facts, the second is told on her next turn only if his next turn still invites it;
+        # otherwise it waits for a relevant question (and the hint ladder applies to it again).
+        self._pending_since: dict[str, int] = {}
+        self._told_on: list[tuple[int, str]] = []
         # Full facts already audible: a later relevant question never repeats them.
         self._told: set[str] = set()
         self._last_cued_fact: str | None = None
@@ -301,6 +422,8 @@ class StagedFactTracker:
         r = self.records[fact]
         if fact not in self._pending_reveals and fact not in self._told:
             self._pending_reveals.append(fact)
+        if fact not in self._told:
+            self._pending_since[fact] = max(turn, self._pending_since.get(fact, turn))
         if r['first_probe_turn'] is None:
             provenance = ('after_reveal' if self._reveal_boundary.get(fact, turn) < turn else
                           'after_hint' if self._cue_boundary.get(fact, turn) < turn else
@@ -332,16 +455,26 @@ class StagedFactTracker:
         negative = _staged_negative_action(text)
         references = [p for p in self.facts[fact].markers
                       if re.search(p, audible, re.I) and re.search(p, text, re.I)]
-        action = any(re.search(p, text, re.I) for p in self.facts[fact].fit_actions)
+        actions = [m for p in self.facts[fact].fit_actions for m in re.finditer(p, text, re.I)]
+        # D1: "No recordings ...", "without a plan": every action named is itself negated.
+        if actions and all(_STAGED_NEGATED_TERM.search(text[max(0, m.start() - 24):m.start()])
+                           for m in actions):
+            negative = True
         # Copying the disclosure is acknowledgement, not a candidate action plan.
         echo = any(normalize(text) == normalize(heard) for heard in self.audible.get(fact, ()))
+        # Quoted, hypothetical or imagined advice is not an offered plan (rule 3).
+        hypothetical = bool(_STAGED_NOT_A_PLAN.search(text))
         offered = re.search(
             r"\b(?:let['\u2019]?s|we can|we could|we will|i can|i will|you can|you could"
             r"|we['\u2019]ll|i['\u2019]ll|you['\u2019]ll|we would|we['\u2019]d|i would"
             r"|i['\u2019]d suggest|i suggest|i recommend|how about|what if we)\b|"
             r"(?:^|[.!?]\s*)(?:build|reserve|schedule|try|confirm|practice|send|review|use)\b",
             folded)
-        if references and action and offered and not negative and not echo:
+        # D1 (design section 6 rule 3, "Very short specific responses count"): a clipped plan
+        # with no offer phrase still counts when it brings its own specifics; restating her
+        # words ("Your kids need a plan.") or a bare noun phrase does not.
+        specific = offered or _staged_short_plan(text, self.audible.get(fact, ()))
+        if references and actions and specific and not negative and not echo and not hypothetical:
             return 'tailored'
         return 'generic'
 
@@ -352,10 +485,16 @@ class StagedFactTracker:
         self._substantive_now = substantive
         self._asked_now = []
         if not substantive:
+            self._settle_pending(turn, invites=False)
             return
         self._substantive += 1
         patterns = {
-            'time': (r'\b(?:time|schedule|hours|study|availability|evenings?|weekends?|family'
+            # S12b review: "the last time you tried" or "at the same time" asks nothing about
+            # her time ("What happened the last time you tried to learn this?" is the value
+            # question; read as time, she answered the wrong fact and the map logged a probe).
+            'time': (r'\b(?:(?<!\blast )(?<!\bfirst )(?<!\bsame )(?<!\bnext )(?<!\bthis )'
+                     r'(?<!\bthat )(?<!\bone )(?<!\blong )(?<!\bevery )(?<!\bany )time'
+                     r'|schedule|hours|study|availability|evenings?|weekends?|family'
                      r'|kids|children|supervision)\b'),
             'value': (r'\b(?:tried|learning|learned|course before|courses before|stuck|skills?'
                       r'|python|ml|basics|held you back|interview rounds?)\b'),
@@ -364,7 +503,9 @@ class StagedFactTracker:
                          r'|renewal|urgency|why now)\b'),
         }
         question = _staged_question(text)
-        if question and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
+        about_product = _staged_about_product(text)
+        if (question and not about_product
+                and not re.search(r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I)):
             for fact in self.eligible(stage_id):
                 if re.search(patterns[fact], text, re.I):
                     self._asked_now.append(fact)
@@ -387,12 +528,32 @@ class StagedFactTracker:
             if target is not None:
                 self._asked_now = [target]
                 self._probe(target, turn, span=(0, len(text)))
+        self._settle_pending(turn, invites=bool(question))
         fact = self.STAGE_FACT.get(stage_id)
         if fact:
             fit = self.classify_answer(text, fact)
             self._note_fit(turn, fact, fit)
-            self._append_answer(dict(turn=turn, fact_id=fact, fit=fit, source='rule',
-                                           behavior_applied=fit == 'tailored'))
+            entry = dict(turn=turn, fact_id=fact, fit=fit, source='rule',
+                         behavior_applied=fit == 'tailored')
+            if fit != 'tailored' and _STAGED_WITHDRAWAL.search(text):
+                entry['retracts'] = True  # finding 4 (d): the call map's final position
+            self._append_answer(entry)
+
+    def _settle_pending(self, turn, *, invites):
+        """S12c: a fact asked on an earlier turn and not told yet (the second of two facts one
+        question asked about) is still told on this turn only when his turn invites it, a
+        question that asks about no other fact; otherwise it waits for a relevant question."""
+        for fact in list(self._pending_reveals):
+            since = self._pending_since.get(fact, turn)
+            if since >= turn:
+                continue  # asked on this very turn
+            if not any(told_turn >= since and other != fact
+                       for told_turn, other in self._told_on):
+                continue  # nothing else answered that question yet: it is still his question
+            if not invites or any(other != fact and other not in self._told
+                                  for other in self._asked_now):
+                self._pending_reveals.remove(fact)
+                self._pending_since.pop(fact, None)
 
     def tailored_at(self, turn, fact):
         return self._behavior_fit.get((turn, fact)) == 'tailored'
@@ -413,30 +574,36 @@ class StagedFactTracker:
         """Record one distinct meaningful act for committed candidate ``turn`` (or nothing).
 
         (a) a relevant personal question, or (b) a revealed constraint plus an offered
-        action/check. Repeats and hint echoes count once; length never counts.
+        action/check. Repeats and hint echoes count once; length never counts. A question that
+        restates an action already counted can still be the check on her constraint.
         """
         if turn != self._turn or not self._substantive_now or not text.strip():
             return None
         if any(entry['turn'] == turn for entry in self.engagement):
             return None
         words = _staged_words(text)
-        heard = [w for lines in self.audible.values() for line in lines
-                 for w in _staged_words(line)]
-        act = None
+        acts = []
         if not _STAGED_NOT_A_PLAN.search(text):
             for fact in self.audible:
                 if self.tailored_at(turn, fact) or self.classify_answer(text, fact) == 'tailored':
-                    act = ('plan', fact)
+                    acts.append(('plan', fact))
                     break
-        if act is None and _staged_question(text) and not re.search(
+        if _staged_question(text) and not re.search(
                 r"\b(?:don't ask|not asking|no need to ask)\b", text, re.I):
             if self._asked_now:
-                act = ('ask', self._asked_now[0])
+                acts.append(('ask', self._asked_now[0]))
             elif _STAGED_PERSONAL.search(text) and _STAGED_SITUATION.search(text):
-                act = ('ask', None)
-        if act is None:
-            return None
-        kind, fact = act
+                acts.append(('ask', None))
+        for kind, fact in acts:
+            entry = self._record_act(turn, kind, fact, words, text)
+            if entry is not None:
+                return entry
+        return None
+
+    def _record_act(self, turn, kind, fact, words, text, *, source='rule'):
+        """Append one engagement act unless it repeats a counted one (rule 3: counts once)."""
+        heard = [w for lines in self.audible.values() for line in lines
+                 for w in _staged_words(line)]
         for prior in self.engagement:
             # The same question/action again, or the same hint echoed back, counts once.
             if prior['kind'] == kind and prior['fact_id'] == fact and (
@@ -451,8 +618,11 @@ class StagedFactTracker:
         # personal question does not.
         constraint = kind == 'plan' or any(
             self._names_constraint(text, f) for f in ((fact,) if fact else tuple(self.audible)))
-        entry = dict(turn=turn, kind=kind, fact_id=fact, words=words, constraint=constraint)
-        self._append(self.engagement, entry, 32)
+        entry = dict(turn=turn, kind=kind, fact_id=fact, words=words, constraint=constraint,
+                     source=source)
+        if len(self.engagement) >= 32:
+            return None
+        self.engagement.append(entry)
         return entry
 
     def next_disclosure(self, stage_id, *, turn):
@@ -474,22 +644,29 @@ class StagedFactTracker:
             order = (fact,)
         for fact in order:
             r = self.records[fact]
-            if r['first_reveal_turn'] is not None or r['first_probe_turn'] is not None:
+            # S12c: a fact he asked about waits for her answer; one whose question was answered
+            # only in part (and his next turn did not invite the rest) is hinted again.
+            asked = r['first_probe_turn'] is not None and (
+                fact in self._pending_reveals or fact in self._told)
+            if r['first_reveal_turn'] is not None or asked:
                 continue
             strength = r['max_hint_strength'] + 1
             if strength <= 3:
                 return f'ST-HINT-{fact}-{strength}', self.facts[fact].hints[strength - 1]
         return None
 
-    def record_spoken(self, intent_id, spoken_text, *, turn):
+    def record_spoken(self, intent_id, spoken_text, *, turn, markers=(), proven=False):
+        """Spend what was audible. ``markers`` (M037 S12) prove a full fact the model told in
+        her own words; a hint is only ever proven by its own authored words (a generated lead
+        before it is allowed: the hint is read from where its identifying text starts)."""
         if intent_id.startswith('ST-HINT-'):
             _, _, fact, strength = intent_id.split('-')
             strength = int(strength)
-            expected = self.facts[fact].hints[strength - 1]
-            identifying = self.facts[fact].hint_identifiers[strength - 1]
-            if (normalize(identifying) not in normalize(spoken_text)
-                    or not (normalize(expected).startswith(normalize(spoken_text))
-                            or normalize(expected) in normalize(spoken_text))):
+            expected = normalize(self.facts[fact].hints[strength - 1])
+            identifying = normalize(self.facts[fact].hint_identifiers[strength - 1])
+            heard = normalize(spoken_text)
+            at = heard.find(identifying)
+            if at < 0 or not (expected.startswith(heard[at:]) or expected in heard):
                 return False
             r = self.records[fact]
             if strength <= r['max_hint_strength']:
@@ -512,15 +689,21 @@ class StagedFactTracker:
         elif intent_id.startswith('ST-FACT-'):
             fact = intent_id[len('ST-FACT-'):]
             expected = self.facts[fact].full_text
-            if normalize(expected) not in normalize(spoken_text):
+            told = normalize(expected) in normalize(spoken_text)
+            if not told and not proven and not (markers and _markers_hit(markers, spoken_text)):
                 return
+            if not told:
+                expected = str(spoken_text)  # what she actually said is the audible rubric
             r = self.records[fact]
             if r['first_probe_turn'] is None:
                 r['discovery_source'] = 'volunteered'
             self.cue(fact, 'reveal', turn, expected)
             self._told.add(fact)
+            if len(self._told_on) < 16:
+                self._told_on.append((self._turn, fact))  # S12c: the advisor turn it answered
             if fact in self._pending_reveals:
                 self._pending_reveals.remove(fact)
+                self._pending_since.pop(fact, None)
             if r['first_reveal_turn'] is None:
                 r['first_reveal_turn'] = turn
                 self._reveal_boundary[fact] = max(turn, self._turn)
@@ -559,10 +742,26 @@ class StagedFactTracker:
             if result.fit != 'unknown':
                 if applies and result.fit == 'tailored':
                     self._note_fit(turn, result.fact_id, result.fit)
+                    self._judged_engagement(context, result)
                 self._append_answer(dict(turn=turn, fact_id=result.fact_id,
                     fit=result.fit, source='judge', span=result.span,
                     behavior_applied=applies and result.fit == 'tailored'))
         self.mailbox = []
+
+    def _judged_engagement(self, context, result):
+        """D3: a confident, validated tailored verdict for turn N, applied while N+1 is planned,
+        is that turn's meaningful-engagement act (rule 3b; tailoring needs her constraint). The
+        rules stay first: a turn they already counted keeps its act, only gaining the
+        constraint the judge confirmed. Never called for unsure, late or cross-stage results."""
+        turn = context['judged_turn']
+        text = context['candidate_text']
+        prior = next((a for a in self.engagement if a['turn'] == turn), None)
+        if prior is not None:
+            prior['constraint'] = True
+            return
+        if _STAGED_NOT_A_PLAN.search(text):
+            return
+        self._record_act(turn, 'plan', result.fact_id, _staged_words(text), text, source='judge')
 
     def enqueue_judge(self, raw, turn, *, envelope=None):
         if self._finalized or turn in self._received:

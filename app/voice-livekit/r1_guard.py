@@ -80,7 +80,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Iterable
 
-from r1_commitment import Level, classify_learner_commitment
+from r1_commitment import Level, classify_learner_commitment, staged_deferral
 from r1_personas import (
     ALL_PERSONA_NAMES,
     H_TOPICS,
@@ -1734,6 +1734,28 @@ class GuardContext:
     staged_facts: tuple = ()
     staged_known_facts: tuple[str, ...] = ()
     staged_authorized_text: str = ''
+    # M037 S12: a generated staged reply. ``staged_voice`` turns on the staged voice rules
+    # (internal labels, a learner enrolment ask, a sentence heard in the repeat window);
+    # ``staged_lead`` is the short reaction before a verbatim hint (one short statement);
+    # ``staged_recent`` holds her recently heard sentences, normalised.
+    staged_voice: bool = False
+    staged_lead: bool = False
+    staged_recent: tuple[str, ...] = ()
+    # The reminder's own instruction prose, normalised, without the authored text it quotes
+    # and the facts she has told: a generated sentence sharing four words running with it is
+    # the note read aloud.
+    staged_control: str = ''
+    # S12b: the verbatim sentence a lead runs into (a lead never says it in other words), and
+    # the advisor's recent words, normalised (a hidden-fact marker he said himself is not her
+    # disclosure). Neither is ever logged.
+    staged_next: str = ''
+    staged_advisor: str = ''
+    # S12c: every sentence she has said aloud in this call, normalised: a hidden-fact marker or
+    # phrase she has already said herself (her own surface worry, say) discloses nothing new.
+    staged_own: str = ''
+    # Peer review 5: a fact known only from a strongest hint cut short, with the sentences of it
+    # she has not been heard saying (``(fact_id, (sentence, ...))``): only those stay hidden.
+    staged_partial_facts: tuple[tuple[str, tuple[str, ...]], ...] = ()
     keep_excerpts: bool = False
     # Learner repetition control.  ``said`` is the normalised sentences the learner has
     # already played (``r1_text.SpokenMemory.snapshot``); ``seed`` and ``variant`` pick which
@@ -1951,6 +1973,10 @@ class GuardContext:
     def word_cap(self) -> int | None:
         if not self.is_learner:
             return None
+        if self.staged_lead:
+            # S12b: a lead that runs into the verbatim hint is never cut inside the hint (a cut
+            # hint would be heard again in full right after it).
+            return STAGED_LEAD_WORD_CAP + (word_count(self.staged_next) if self.staged_next else 0)
         return ACK_WORD_CAP if self.mode == "ack" else REPLY_WORD_CAP
 
 
@@ -2471,6 +2497,36 @@ def _iteration_three_misreads(sentence: str, ctx: GuardContext) -> list[Hit]:
     return hits
 
 
+# S12c: "I still haven't heard the course cost" says what she was NOT told; it is no claim about
+# the product (the live calls lost "Sorry, I still don't have the course cost itself.").
+_STAGED_NOT_HEARD = re.compile(
+    r"\b(?:haven'?t|have not|hasn'?t|has not|didn'?t|did not|don'?t|do not|never|not yet|still no)"
+    r"\b[^.?!]{0,25}\b(?:heard|got|gotten|been told|told me|have|know|seen|had)\b[^.?!]{0,30}"
+    r"\b(?:price|cost|fee|figure|number|total|amount)\b"
+    # ... or what she would like to be told ("I'd still like a figure for the course cost").
+    r"|\b(?:i'?d|i would|i)\s+(?:still\s+)?(?:like|love|want|need)\b[^.?!]{0,30}"
+    r"\b(?:price|cost|fee|figure|number|total|amount)\b", re.I)
+
+
+def _staged_own_amounts(ctx: GuardContext) -> frozenset[int]:
+    """S12c: the dollar figures of her authorised line and of the facts she has told."""
+    texts = [ctx.staged_authorized_text] + [fact.full_text for fact in ctx.staged_facts
+                                             if fact.id in ctx.staged_known_facts]
+    return frozenset(amount for text in texts if text
+                     for amount in dollar_amounts(canonical_amounts(text)))
+
+
+def _staged_public_text(persona: RenderedPersona | None) -> str:
+    """M037 S12: her public background, as the staged prefix and discovery answer give it."""
+    if persona is None:
+        return ''
+    from r1_staged_content import STAGED_BACKGROUND, staged_background
+    spoken = staged_background(persona) if persona.id in STAGED_BACKGROUND else ''
+    # S12b: her role line is in the staged public context too ("on the business reporting team").
+    role = getattr(getattr(persona, 'persona', None), 'role', '') or ''
+    return f'{spoken} {persona.profile} {role}'
+
+
 def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     hits: list[Hit] = []
     if _LEARNER_META.search(sentence):
@@ -2482,10 +2538,25 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         hits.append(_hit(MISREAD, "reaction_leave_taking", sentence))
     persona = ctx.persona
     if ctx.stage_id is not None and ctx.staged_facts:
+        public = _staged_public_text(persona) if ctx.staged_voice else ''
+        if ctx.staged_voice:
+            # S12b: what she has told (or tells in this reply) and what the advisor said
+            # himself are hers to say too: "translate research knowledge into industry" while
+            # telling her value fact is no disclosure of her time fact.
+            # S12c: and what she has already said aloud ("an ML interview" from her own surface
+            # worry is no new disclosure of her value fact).
+            public = ' '.join([public, ctx.staged_advisor, ctx.staged_own,
+                               ctx.staged_authorized_text] + [
+                fact.full_text for fact in ctx.staged_facts
+                if fact.id in ctx.staged_known_facts])
         for fact in ctx.staged_facts:
             if fact.id in ctx.staged_known_facts:
                 continue
-            if any(re.search(pattern, sentence, re.I) for pattern in fact.markers):
+            # M037 S12: a marker that her public background itself contains ("a contract
+            # reporting analyst") is hers to say in her own words; it proves no hidden fact.
+            if any(re.search(pattern, sentence, re.I)
+                   and not (public and re.search(pattern, public, re.I))
+                   for pattern in fact.markers):
                 hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
     elif persona is not None:
         for topic in H_TOPICS:
@@ -2511,9 +2582,12 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     # M037 S05: in a staged session the staged outcome/confirmation sentences are commitments
     # too, so a free reply can never speak (or turn conditional into) an unscripted yes.
     level = classify_learner_commitment(sentence, staged=ctx.stage_id is not None)
-    if level > ctx.commitment_cap:
+    if level > ctx.commitment_cap and not (ctx.staged_voice and staged_deferral(sentence)):
+        # S12c: in her generated staged words a deferral ("I'll take it to my husband first"),
+        # a negated commitment ("I'm not ready to commit today") or taking it to the person she
+        # decides with is no commitment; the legacy reading itself is unchanged.
         hits.append(_hit(COMMITMENT, f"level_{level.name.lower()}", sentence))
-    if has_concession(sentence) and (
+    if has_concession(sentence) and not (ctx.staged_voice and staged_deferral(sentence)) and (
         os.getenv("R1_CONCESSION_SUBQUESTION", "1").strip().lower() in ("0", "off", "false", "no")
         or not _subquestion_settled(sentence, ctx.advisor_said)
     ):
@@ -2523,6 +2597,10 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
     allowed = card | ctx.advisor_amounts | ctx.allowed_extra
     if persona is not None:
         allowed = allowed | persona.card_amounts  # her salary (M4)
+    if ctx.staged_voice:
+        # S12c: the figures of her own fact she is telling ("about $500 to $700 a month" for
+        # "five hundred to seven hundred dollars a month") are hers to say in digits too.
+        allowed = allowed | _staged_own_amounts(ctx)
     durations = ctx.advisor_durations if ctx.probe_first else None
     length_unsaid = False
     if not question:
@@ -2531,7 +2609,12 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
             echo and _format_echoed(sentence, ctx.advisor_terms)
         ):
             hits.append(_hit(INVENTED_FACT, "format_or_schedule_claim", sentence))
-        elif _is_product_statement(sentence, allowed, durations):
+        elif _is_product_statement(sentence, allowed, durations) and not (
+                ctx.staged_voice and _STAGED_NOT_HEARD.search(sentence)
+                # S12c review: only the clause that says what she was not told is excused; a
+                # product claim beside it ("..., but the mentors are from Google") is not.
+                and not _is_product_statement(_STAGED_NOT_HEARD.sub(' ', sentence), allowed,
+                                              durations)):
             if durations is not None and not _is_product_statement(
                 sentence, allowed, durations | durations_said(sentence)
             ):
@@ -2553,7 +2636,10 @@ def _learner_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         hits.append(_hit(COURSE_FACT, "course_length_unsaid", sentence))
     if _HOURS_A_WEEK.search(sentence) and not question and not _hours_are_advisors(sentence, ctx):
         hits.append(_hit(INVENTED_FACT, "own_availability_figure", sentence))
-    elif any(amount not in allowed for amount in dollar_amounts(sentence)):
+    elif any(amount not in allowed for amount in dollar_amounts(
+            # Peer review: her generated staged words read a spelled-out amount ("nine hundred
+            # to twelve hundred dollars") exactly as digits; the legacy reading is unchanged.
+            canonical_amounts(sentence) if ctx.staged_voice else sentence)):
         hits.append(_hit(INVENTED_FACT, "amount_off_card", sentence))
     if ctx.confirm and (question or _reopens(sentence)):
         hits.append(_hit(REOPEN, "confirm_only", sentence))
@@ -2654,8 +2740,463 @@ def _card_answer_forms(
     return tuple(forms)
 
 
+# M037 S12: the staged voice rules, applied to a generated staged reply only (never to an
+# authored line and never with the staged flag off).
+STAGED_LEAD_WORD_CAP = 14  # S12b: the brief asks for 12; a natural lead may run a little longer
+STAGED_VOICE = "staged_voice"
+STAGED_PRICE_LEAK = 'staged_price_leak'
+# Peer review: the staged voice and staged price checks drop a generated sentence before it is
+# spoken, so the candidate never hears it: their hits are counted by rule in the admin log
+# (``staged_voicing['blocked']``) and never posted as guard rows (the API fails a session at
+# three rows). Both categories exist only with the staged flag on. Integration listening: so is a
+# hidden fact she volunteers before it is hers to tell (``volunteered_need``: dropped, or
+# replaced by her surface line), and a commitment or concession sentence the guard drops from
+# her generated speech (the staged outcome is scripted; one such never-heard row would fail the
+# call as out_of_level_commitment). Both readers of this set act only on a staged call, so the
+# legacy rows are unchanged.
+STAGED_UNHEARD_CATEGORIES = frozenset({STAGED_VOICE, STAGED_PRICE_LEAK, VOLUNTEERED_NEED,
+                                       COMMITMENT, CONCESSION})
+_STAGED_LABEL = re.compile(
+    r"\bST-[A-Z]|[\[\]{}<>]|\w_\w|\bhint\s*(?:\d|one|two|three|strength)\b|\bstrength\s*\d"
+    r"|\b(?:discovery|pricing|decision|objection|finish)\s+stage\b|\bstage\s+(?:\d|one|two|three"
+    r"|four|five)\b|\b(?:reply note|stage director|role-?play|my (?:brief|instructions?|script)"
+    r"|never read it out|what you have told the advisor|your private life|spoken sentences)\b"
+    # S12 review: a stage direction ("(pauses)", "*smiles*"), a speaker label ("Learner: ..."),
+    # the role itself ("as the learner", "in character", "my notes") or a part of the call.
+    r"|(?-i:\([a-z]+(?:\s+[a-z]+){0,2}\))|\*[^*]+\*"
+    r"|^\s*(?:learner|prospect|student|advisor|assistant|user|system|me)\s*:"
+    r"|\b(?:as (?:the|a) (?:learner|prospect)|the learner|(?:in|of|out of) character|my (?:notes?"
+    r"|card|persona|character|script))\b"
+    r"|\b(?:discovery|pricing|objections?) (?:part|phase|section|step|bit)\b"
+    # S12b review: the design's own words for what she keeps back ("That is my hidden fact.").
+    r"|\bhidden (?:facts?|needs?|details?|reasons?)\b",
+    re.I,
+)
+_STAGED_ENROL = re.compile(
+    r"\b(?:enrol\w*|enroll\w*|sign (?:me )?up|signing up|register\w*|registration|admission"
+    r"|payment link|pay (?:now|today|the (?:full )?(?:fee|amount)|upfront today)|book (?:my|a) "
+    r"(?:seat|place|spot)|reserve (?:my|a) (?:seat|place|spot)|count me in\b|sign me\b"
+    r"|let'?s do it|go ahead with (?:it|the course|the program\w*))"
+    # S12 review: a yes, an ask to join or an accepted call in other words ("Can I join today?",
+    # "Okay, I'm in.", "I'll take it", "Where do I sign?", "Should I go ahead?", "Call me at six").
+    r"|\b(?:can|could|may|shall|should) i (?:just )?(?:join|sign|start (?:now|today|right away)"
+    r"|go ahead|proceed)\b"
+    r"|\bjoin(?:ing)? (?:today|now|right away|this (?:batch|cohort|course|program\w*)|the (?:course"
+    r"|program\w*|batch|cohort|next batch))\b"
+    r"|\bi(?:'?m| am) in\s*(?:[.!,]|$)|\b(?:i'?ll|i will|i'?d like to|i want to) (?:take it|join"
+    r"|go ahead|sign)\b|\bwhere do i sign\b|\bi'?ll take (?:it|the course|that)\b"
+    # Peer review: "Call me old-fashioned" is an idiom, not a callback.
+    r"|\bcall me\b(?!,?\s+(?:old-?fashioned|crazy|cautious|careful|picky|paranoid|naive|stubborn"
+    r"|traditional|a (?:skeptic|sceptic|planner|worrier)|sceptical|skeptical|biased))"
+    r"|\b(?:book|schedule|set up|arrange|fix) (?:a|the|that|our|this) (?:call|meeting|chat|slot)\b"
+    # S12b review: "Book me in.", "Put me down for it.", "Sign me on."
+    r"|\bbook me (?:in|on|onto)\b|\bput me (?:down|in) for\b"
+    # S12c review: a yes as a soft or conditional plan ("I'd go ahead after I talk to him",
+    # "I wouldn't mind starting next week", "Why don't we just go ahead").
+    r"|\b(?:i'?d|i would) (?:happily |gladly )?go ahead\b"
+    r"|\b(?:wouldn'?t|would not|don'?t|do not) mind (?:starting|joining|signing|enrol\w*"
+    r"|enroll\w*|going ahead)\b|\bwhy don'?t (?:we|i) (?:just )?(?:go ahead|start|join)\b"
+    # Peer review: a callback she proposes herself ("Could you give me a ring on Thursday?",
+    # "Maybe we can talk again next week?", "Can we pick this up tomorrow at seven?", "hop on
+    # another call", "Ping me tomorrow"): only the scripted callback line may offer one.
+    r"|\bgive me a (?:ring|call|buzz|shout|bell)\b|\b(?:ring|ping|phone|buzz) me\b"
+    r"|\b(?:talk|speak|chat) again\b"
+    # Talking it over with the person she decides with ("I'll talk to my husband tomorrow") is
+    # her deferral, not a call with him.
+    r"|\b(?:talk|speak|chat|reconnect)\b(?![^.?!]{0,25}\b(?:my|our) (?:husband|wife"
+    r"|partner|father|mother|dad|mum|mom|parents|family|spouse|manager|boss)\b)"
+    r"[^.?!]{0,20}\b(?:tomorrow|tonight"
+    r"|next (?:week|time|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|later (?:this|today|on|in the week)|another (?:time|day)"
+    r"|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b"
+    r"|\bpick (?:this|it|that) (?:back )?up\b[^.?!]{0,20}\b(?:tomorrow|tonight|later|next|again"
+    r"|another|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b"
+    r"|\b(?:another|a follow-?up|a second|one more) (?:call|chat|meeting|conversation)\b"
+    r"(?![^.?!]{0,10}\bwith (?:my|our|him|her)\b)"
+    r"|\b(?:hop|jump|get) on (?:a|another|the) (?:quick )?call\b|\bpencil me in\b"
+    # Lane review: "Let's catch up again next week.", "Can we catch up tomorrow?" (catching up on
+    # missed study, "catch up on the missed topics", stays hers), "You can reach me on Saturday."
+    r"|\b(?:we|let'?s)\b[^.?!]{0,15}\bcatch up\b(?!\s+on\b)(?=[^.?!]*\b(?:again|tomorrow|tonight"
+    r"|later|next (?:week|time|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|another (?:time|day)|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b)"
+    # Her own contact offer, never support that "would reach me when I hit a wall".
+    r"|\b(?:you|someone)\b[^.?!]{0,15}\b(?:reach|contact) me\b|^\W*(?:please\s+)?(?:reach"
+    r"|contact) me\b|\b(?:reach|contact) me (?:on|at|then|tomorrow|tonight|next|later|any ?time)\b"
+    # A yes in other words ("I don't see a problem with joining.", "No reason not to, really.",
+    # "Yes, let's do this.", "Put my name down.", "I can see myself joining this.", "I'm leaning
+    # towards yes.", "I'd be up for starting in January.", "Alright, I'll give it a shot.",
+    # "Send me the details and I'll get started.", "Okay, deal.", "Sure, go on then.").
+    r"|\b(?:don'?t|do not|can'?t|cannot) see (?:a|any) (?:problem|issue|reason)\b[^.?!]{0,25}"
+    r"\b(?:join\w*|enrol\w*|enroll\w*|start\w*|sign\w*|go\w* ahead)\b"
+    r"|\bno reason not to\b|\blet'?s (?:do|go with|go for) (?:this|it|that)\b"
+    r"|\bput (?:my name|me) down\b|\bsee myself (?:joining|enrol\w*|enroll\w*|starting|signing"
+    r"|doing this|on (?:the|this) (?:course|program\w*))\b"
+    r"|\bleaning (?:towards?|to) (?:a )?(?:yes|joining|enrol\w*|enroll\w*|signing|starting|it)\b"
+    r"|\bup for (?:starting|joining|enrol\w*|enroll\w*|signing|it|this)\b"
+    r"|\bgive (?:it|this|the course|the program\w*) a (?:shot|go|try|whirl)\b"
+    r"|\b(?:i'?ll|i will|let me|how do i|how can i|i can|i'?d like to) get (?:me )?started\b"
+    r"|\bwhere do i (?:pay|register|enrol\w*|enroll\w*)\b"
+    r"|^\W*(?:(?:okay|ok|alright|all right|fine|right|sure|yes|yeah)\W+)?(?:it'?s a )?deal\W*$"
+    r"|^\W*(?:(?:okay|ok|alright|all right|fine|sure|yes|yeah)\W+)?go on,? then\W*$",
+    re.I,
+)
+# S12b review: "Okay, I'm ready to start." is a yes in her own words; "I'm not sure I'm ready to
+# start" (her readiness worry) is not, so a negation or condition before it lets it pass.
+_STAGED_READY = re.compile(
+    r"\b(?:i'?m|i am|we'?re|we are) (?:\w+ )?(?:ready|all set|happy|keen|good) to (?:start|begin"
+    r"|join|go|commit|get started|get going|pay|go ahead)\b"
+    # Peer review: how she would like to learn ("I'm happy to start small") is no yes.
+    r"(?!\s+(?:small|slow(?:ly)?|simple|gently|with (?:the )?basics|from (?:scratch|the basics)))",
+    re.I,
+)
+_STAGED_SEND_IT = re.compile(
+    r"\b(?:send|share|email|text|forward) (?:it|that|them|this)\b(?!\s+in writing)", re.I)
+_STAGED_LINK_OFFERED = re.compile(
+    r"\b(?:link|enrol\w*|enroll\w*|sign\w* (?:you )?up|register\w*|registration)\b", re.I)
+_STAGED_READY_NEGATED = re.compile(
+    r"\b(?:not|never|unsure|whether|if|before|until|unless|once|when|would|could|might|may)\b"
+    r"|n't\b",
+    re.I,
+)
+
+
+# S12b: agenda-speak. A learner on a sales call never runs the agenda ("Let's look at the next
+# point", "Can we move on to the next thing?"); her next step question ("What would the next
+# step be?") and her own plans ("I want to move forward") are not agenda-speak.
+_STAGED_AGENDA = re.compile(
+    r"\b(?:the |a |our |your )?next (?:point|thing|topic|item|area|part|question)\b"
+    r"|\b(?:another|other|different) (?:point|topic|item|area)\b"
+    r"|\b(?:let'?s|can we|could we|shall we|should we|we can|we could|happy to|okay to|fine to)"
+    r" (?:now )?(?:move on|go on|move to|turn to|look at (?:the |another )?(?:next|other))\b"
+    r"|\bmov(?:e|ing) on (?:to (?:the|another)|for now)\b"
+    # S12b review: the agenda in other words ("What else should we cover?", "Let's continue.",
+    # "Let's talk about something else.", "Okay, moving on.", "That covers that for me.").
+    r"|\bwhat else (?:should|shall|can|could|do|would) we"
+    r" (?:cover|discuss|talk about|go over|look at)"
+    r"|\b(?:let'?s|shall we|should we|can we|could we) (?:just )?(?:continue|carry on|keep going"
+    r"|move along|go to the next one|talk about something else)\b"
+    r"|\b(?:okay|ok|so|right|alright|good)[,.]?\s+(?:let'?s\s+)?mov(?:e|ing) (?:on|along)\b"
+    r"|\bthat covers (?:that|it|everything|this point)\b",
+    re.I,
+)
+_LEAD_STOP = frozenset(
+    'that this with what would could have just still about from they them then there your '
+    'need want know like really some much more after before which while been being into only '
+    'also very well right okay sure thanks thank yes yeah honestly though'.split())
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z']{4,}", text.lower()) if w not in _LEAD_STOP}
+
+
+def _lead_overlaps(sentence: str, following: str) -> bool:
+    """S12b: a lead that already says the verbatim sentence after it in other words (two of
+    its content words, or most of a short lead's) would be heard twice."""
+    own = _content_words(sentence)
+    shared = own & _content_words(following)
+    return len(shared) >= 2 or (bool(own) and len(shared) * 2 >= len(own) and bool(shared))
+
+
+# Lane review: the people she could decide with, folded ("dad" is "father"); her persona has one.
+_STAGED_DECIDERS = {'husband': 'husband', 'wife': 'wife', 'partner': 'partner', 'spouse': 'spouse',
+                    'father': 'father', 'dad': 'father', 'mother': 'mother', 'mum': 'mother',
+                    'mom': 'mother'}
+_STAGED_DECIDER = re.compile(r"\b(?:my|our)\s+(" + '|'.join(_STAGED_DECIDERS) + r")\b", re.I)
+
+
+def _staged_other_person(sentence: str, persona: RenderedPersona | None) -> bool:
+    """Lane review: ``sentence`` names, as hers, someone she could decide with other than her own
+    decider ("my wife" for a learner who decides with her husband). Her kids, parents or family
+    are no swap of decider."""
+    own = _STAGED_DECIDERS.get(str(getattr(persona, 'decision_maker', '') or '').lower())
+    if not own:
+        return False
+    couple = {'husband', 'wife', 'partner', 'spouse'}
+
+    def same(named: str) -> bool:
+        # "My partner" or "my spouse" is another word for her husband (and her partner may be
+        # her husband or wife); only a husband against a wife, or another kind of person, differs.
+        return named == own or (named in couple and own in couple
+                                and bool({named, own} & {'partner', 'spouse'}))
+
+    return any(not same(_STAGED_DECIDERS[m.group(1).lower()])
+               for m in _STAGED_DECIDER.finditer(sentence))
+
+
+# Integration listening: an amount called too much for her ("a lot", "a stretch", "heavy").
+_STAGED_TOO_MUCH = re.compile(
+    r"\b(?:a lot|too (?:much|high|steep|expensive)|(?:a |real )+stretch\b|stretch(?:es)? (?:me|us)"
+    r"|strain(?:s|ed)?"
+    r"|heavy|hard to (?:absorb|afford|swallow)|more than (?:i|we)(?:'d| would)? "
+    r"(?:expected|budgeted|can|could)|(?:can't|cannot|couldn't) afford|out of (?:my |our )?reach"
+    r"|beyond (?:my|our) (?:budget|means))\b", re.I)
+# What a lump sum or the total is called: too much for her by her own facts, so never her range.
+_STAGED_LUMP = re.compile(
+    r"\b(?:lump|at once|up ?front|in one go|one[- ]time|total|full (?:amount|fee|price)"
+    r"|all of it|whole (?:fee|amount|thing)|thousand)\b", re.I)
+# A sentence about the figure the advisor just named ("That's a stretch", "That schedule ...").
+_STAGED_THAT_FIGURE = re.compile(
+    r"^\W*(?:that|this|it)\b(?:'s|\s+(?:monthly\s+)?(?:figure|amount|schedule|payment|number"
+    r"|range|sum|plan)\b)", re.I)
+# "That's a lot to weigh" is about the decision, not the figure.
+_STAGED_A_LOT_TO_THINK = re.compile(
+    r"\b(?:take in|hear|a lot (?:for (?:me|us) )?to (?:settle|weigh|think|process|digest|decide"
+    r"|consider|commit|discuss|cover|go through))\b", re.I)
+_STAGED_TOO_MUCH_NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bhardly)\s+(?:\w+\s+){0,2}$", re.I)
+# Integration review: a question ("Is five hundred a month a lot?") asks; it claims nothing. A
+# statement with a question tag ("..., isn't it?") still claims it.
+_STAGED_FIGURE_QUESTION = re.compile(
+    r"^\W*(?:is|are|was|would|will|could|can|does|do|should|how|what)\b[^?]*\?\s*$", re.I)
+
+
+def _staged_budget_range(ctx: GuardContext) -> tuple[int, int] | None:
+    """Her own monthly range (``(500, 700)``) from her funding fact, or None (no such range)."""
+    from r1_staged_content import staged_figures
+    fact = next((f for f in ctx.staged_facts if f.id == 'funding'), None)
+    figures = sorted(f for f in staged_figures(getattr(fact, 'full_text', '') or '') if f >= 100)
+    if len(figures) < 2 or not re.search(r"\bmonth", getattr(fact, 'full_text', ''), re.I):
+        return None
+    return figures[0], figures[-1]
+
+
+def _staged_budget_contradiction(sentence: str, ctx: GuardContext) -> bool:
+    """Integration listening: ``sentence`` calls an amount inside her own monthly range too much
+    ("Five hundred a month is a lot for me", or "That's a stretch" right after the advisor named
+    such an amount), while her own facts say that range is what she could manage. A lump sum, the
+    total or an amount above her range is hers to call too much."""
+    from r1_staged_content import staged_figures
+    budget = _staged_budget_range(ctx)
+    match = _STAGED_TOO_MUCH.search(sentence)
+    if (budget is None or match is None or _STAGED_LUMP.search(sentence)
+            or _STAGED_TOO_MUCH_NEGATED.search(sentence[:match.start()])
+            or _STAGED_FIGURE_QUESTION.search(sentence)):
+        return False
+    low, high = budget
+    figures = {f for f in staged_figures(sentence) if f >= 100}
+    if figures:
+        return all(low <= f <= high for f in figures)
+    if not _STAGED_THAT_FIGURE.search(sentence) or _STAGED_A_LOT_TO_THINK.search(sentence):
+        return False
+    named = {f for f in staged_figures(ctx.staged_advisor) if f >= 100}
+    return bool(named) and all(low <= f <= high for f in named)
+
+
+def _staged_voice_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
+    """The staged voice rules for one generated sentence (see ``GuardContext.staged_voice``)."""
+    hits: list[Hit] = []
+    if _STAGED_LABEL.search(sentence):
+        hits.append(_hit(STAGED_VOICE, "label_leak", sentence))
+    if _STAGED_AGENDA.search(sentence):
+        hits.append(_hit(STAGED_VOICE, "agenda_speak", sentence))
+    if _STAGED_ENROL.search(sentence) and (is_question_like(sentence)
+                                           or not staged_deferral(sentence)):
+        # S12c: "No, not enrolling yet." or "Before enrolling, I'd talk it over with my family."
+        # holds the decision back; an ask or a yes in her own words is still dropped.
+        hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
+    ready = _STAGED_READY.search(sentence)
+    if ready and not _STAGED_READY_NEGATED.search(sentence[:ready.end()]):
+        hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
+    if (ctx.stage_id != 'finish' and _STAGED_SEND_IT.search(sentence)
+            and _STAGED_LINK_OFFERED.search(ctx.staged_advisor)):
+        # S12c review: "Sure, send it over" after he offered the enrolment link takes the link
+        # in her own words; only the scripted outcome line may do that.
+        hits.append(_hit(STAGED_VOICE, "enrol_ask", sentence))
+    if ctx.staged_lead and (is_question_like(sentence)
+                            or word_count(sentence) > STAGED_LEAD_WORD_CAP):
+        hits.append(_hit(STAGED_VOICE, "lead_shape", sentence))
+    if _staged_other_person(sentence, ctx.persona):
+        # Lane review: she decides with one person ("my father"); "my mother" in her own words
+        # contradicts her and would prove her decision test about the wrong person.
+        hits.append(_hit(STAGED_VOICE, "other_person", sentence))
+    if _staged_budget_contradiction(sentence, ctx):
+        hits.append(_hit(STAGED_VOICE, "budget_contradiction", sentence))
+    if ctx.staged_lead and ctx.staged_next and _lead_overlaps(sentence, ctx.staged_next):
+        hits.append(_hit(STAGED_VOICE, "lead_overlap", sentence))
+    key = normalize(sentence)
+    if ctx.stage_id in ('discovery', 'time', 'value'):
+        # The price fence for her own words is wider than the candidate-side reader: a lump
+        # sum, her savings or a household expense is money talk before pricing too. S12 review:
+        # a word of her public background ("a financial services company") is hers to say.
+        public_text = _staged_public_text(ctx.persona).lower()
+        if any(match.group(0).lower() not in public_text
+               and not _staged_time_how_much(match, sentence)
+               for match in _STAGED_MONEY.finditer(sentence)):
+            hits.append(_hit('staged_price_leak', 'pre_pricing_money', sentence))
+    # Words her public background shares with a hidden fact ("Python, R and statistics") are
+    # hers to say; the markers still catch the hidden part of such a sentence.
+    public = _shares_run(key, normalize(_staged_public_text(ctx.persona)), STAGED_FACT_RUN)
+    # S12c: a phrase of her own authored line for this turn, of what she has already said aloud
+    # or of what the advisor said himself is hers to say ("with my father before starting" from
+    # her own surface worry is no disclosure of her decision fact).
+    exempt = ' | '.join(text for text in (normalize(ctx.staged_authorized_text), ctx.staged_own,
+                                          ctx.staged_advisor) if text)
+    # S12c: a word of her public background ("contract reporting work") or of her own authored
+    # line for this turn ("ready for that internal opening" in her next-step question) is no
+    # content word of a hidden-fact run; the run's other words still count.
+    public_words = frozenset(normalize(_staged_public_text(ctx.persona)).split()
+                             + normalize(ctx.staged_authorized_text).split())
+    partial = dict(ctx.staged_partial_facts)
+    for fact in () if public else ctx.staged_facts:
+        if fact.id in ctx.staged_known_facts:
+            continue
+        # A hidden fact told in its authored words (four running, S12b: two of them content
+        # words, so "so I'd need to" is no disclosure), even without a marker.
+        if any(_shares_run(key, normalize(text), STAGED_FACT_RUN, content=2, exempt=exempt,
+                           known=public_words)
+               for text in partial.get(fact.id, (fact.full_text, *fact.hints))):
+            hits.append(_hit(VOLUNTEERED_NEED, fact.id, sentence))
+            break
+    if key and (key in ctx.staged_recent or any(
+            len(heard.split()) >= 4 and (heard in key or key in heard)
+            for heard in ctx.staged_recent)):
+        hits.append(_hit(STAGED_VOICE, "recent_repeat", sentence))
+    if ctx.staged_control and _shares_run(key, ctx.staged_control, STAGED_ECHO_RUN):
+        hits.append(_hit(STAGED_VOICE, "instruction_echo", sentence))
+    return hits
+
+
+STAGED_ECHO_RUN = 6
+_PAY_OFF = re.compile(r"\b(?:pay|pays|paid|paying) off\b", re.I)
+# "My loans are paid off" is her finances, not the idiom.
+_PAY_OFF_DEBT = re.compile(r"\b(?:loans?|debts?|mortgage|credit|emi|bills?|fees?|cards?)\b", re.I)
+STAGED_FACT_RUN = 4
+_STAGED_MONEY = re.compile(
+    r"\b(?:lump sum|one-?time (?:payment|expense|cost|decision)|savings|money|expenses?"
+    r"|household (?:budget|finances?)|finances?|monthly (?:amount|payments?|instal\w*)"
+    r"|(?:a|per|each) month)\b"
+    # S12 review: "how much", "set me back", an investment, a figure in thousands, lakh or k
+    # ("7k", "seven thousand", "7,000", "seven grand"), a currency code, "costly", "pricey",
+    # "charges", a sponsor, money in other words ("financially", "a monthly plan", "an offer").
+    # S12b: "how much weekly commitment" or "how many hours" is time, not money.
+    r"|\bhow much\b(?!\s+(?:time|work|effort|study\w*|practi[cs]e|homework|support|help|of\b|weekly"
+    r"|commitment|hours?\b|week\w*|daily|preparation|prep\b|reading|structure|guidance|ground"
+    r"|material|content))"
+    r"|\bset (?:me|us|you) back\b"
+    # Peer review: investing her own time ("invest my evenings") is no money talk.
+    r"|\binvest(?:ment|ments|ing)?\b(?!\s+(?:(?:my|the|some|more|extra|real|serious|a lot of"
+    r"|lots of|enough)\s+)?(?:time|evenings?|weekends?|energy|effort|hours?|nights?|mornings?"
+    r"|attention|focus)\b)"
+    r"|\b\d+(?:\.\d+)?\s?k\b|\b\d{1,3}(?:,\d{3})+\b|\b(?:thousands?|lakhs?|lacs?|crores?|grand)\b"
+    r"|\b(?:usd|inr|rs)\b|\bcost(?:ly|lier|ing)?\b|\bpric(?:ey|y|ier|ed)\b|\boverpriced\b"
+    r"|(?<!in )\bcharg(?:e|es|ed|ing)\b|\bsponsor\w*|\bfinancial\w*"
+    r"|\bmonthly (?:plans?|fees?|costs?|options?)\b|\b(?:offers?|deals?) (?:running|on now"
+    r"|right now|available|going on)\b"
+    # S12b review: the total in other words ("What does it run to?", "What would that come to?").
+    r"|\bwhat (?:does|would|will|did) (?:it|that|this|the (?:course|programme|program|whole thing))"
+    r" (?:all )?(?:come|run|work out|add up) to\b"
+    # Peer review: price in other words before pricing ("Is the first week free?", "a trial
+    # period", "What's the ballpark?", "a big outlay", "what's the damage", "won't break the
+    # bank", "What would I be looking at overall?", "What kind of numbers are we talking
+    # about?", "reimburse", "get their company to cover it", "a subscription", "hidden
+    # extras", "a reduction for early birds", "What does a seat go for?", "within reach for
+    # someone on one income", "put anything down at the start").
+    # Lane review: "free first thing in the morning" is her time.
+    r"|\bfree (?:trial|class|session|lesson|demo|period|intro\w*|taster)\b"
+    r"|\bfree first (?:week|class|session|lesson|month|module)\b"
+    # "a free week" is her time unless it is about trying the course.
+    r"|\bfree (?:week|month)\b(?=[^.?!]*(?:\?|\btry\w*|\btrial\b|\bcourse\b|\bfirst\b))"
+    r"|\b(?:first|trial|intro\w*|opening|taster) (?:week|class|session|lesson|month|module)s?"
+    r" (?:is |are |be |was |would be )?(?:free|free of charge|at no cost)\b"
+    r"|\b(?:is|are) (?:it|this|that|the (?:course|programme|program|first \w+)) free\b"
+    r"|\bfor free\b|\bfree of charge\b"
+    r"|\btrial (?:period|week|class|session|month|run|lesson|offer)\b|\bballpark\b|\boutlay\b"
+    r"|\bwhat(?:'?s| is| would be) the damage\b|\bbreak(?:s|ing)? the bank\b"
+    r"|\bwhat (?:would|will|am) i (?:be )?looking at\b(?![^.?!]*\b(?:hours?|weekly|week|evenings?"
+    r"|time|study|schedule|workload|load)\b)"
+    r"|\b(?:numbers|figures?|sums?) (?:are |would )?we (?:be )?(?:talking|looking at)\b"
+    r"|\breimburs\w*|\b(?:company|employer|firm|boss|workplace|organi[sz]ation)\b"
+    r"[^.?!]{0,25}\b(?:cover (?:it|this|that|the (?:course|cost|fees?|program\w*))|pays? for"
+    r"|fund(?:s|ed)?\b|sponsor\w*)"
+    # Lane review: the course as a subscription ("Is it a monthly subscription?"), never one she
+    # already has ("I already have a subscription to a video site").
+    r"|\bsubscriptions?\b(?=[^.?!]*\?)|\bsubscription (?:fee|cost|price|plan|model|basis)\b"
+    r"|\bhidden (?:extras?|charges?|costs?|fees?)\b"
+    r"|\breductions?\b(?!\s+in\s+(?:my |the |our )?(?:hours|workload|time|load|study|shifts?"
+    r"|work))|\bearly[- ]?birds?\b"
+    r"|\b(?:seats?|places?|spots?)\b[^.?!]{0,25}\bgo(?:es)? for\b"
+    r"|\bwithin (?:my |our )?(?:means|budget)\b|\bwithin reach (?:for|of) (?:someone|a family"
+    r"|people|me|us)\b|\bon (?:one|a single|my|our) (?:income|salary)\b"
+    r"|\bput (?:anything|something|money|any money|a deposit) down\b|\bdeposit\b"
+    r"|\bdown ?payment\b",
+    re.I,
+)
+
+
+def _shares_run(text: str, control: str, size: int, content: int = 0, exempt: str = '',
+                known: frozenset[str] = frozenset()) -> bool:
+    """``text`` and ``control`` (both normalised) share ``size`` consecutive words (S12b: with at
+    least ``content`` content words among them, when given; S12c: a run also in ``exempt``, the
+    words she may say, does not count, and a ``known`` word is no content word)."""
+    words = text.split()
+    if len(words) < size:
+        return False
+    padded = f' {control} '
+    spare = f' {exempt} ' if exempt else ''
+    return any(f" {' '.join(words[i:i + size])} " in padded
+               and sum(1 for w in words[i:i + size]
+                       if w not in _FUNCTION_WORDS and w not in known) >= content
+               and not (spare and f" {' '.join(words[i:i + size])} " in spare)
+               for i in range(len(words) - size + 1))
+
+
+# S12c: "how much would the programme demand each week" and "how much ground each week covers"
+# ask about her time; with a money word anywhere in the sentence it is still money talk.
+_STAGED_TIME_FRAME = re.compile(
+    r"\b(?:(?:each|per|a|every) (?:week|day|evening|weekend)|weekly|daily|hours?|weekdays?"
+    r"|of me|from me)\b",
+    re.I,
+)
+# S12c review: the time reading needs the course's demand on her ("demand", "expect", "require",
+# "ask", "take"); "How much per week?" or "How much would that come to per week?" is money.
+_STAGED_TIME_DEMAND = re.compile(r"\b(?:demand|expect|requir|ask|tak)\w*\b", re.I)
+_STAGED_MONEY_WORD = re.compile(
+    r"\$|\d|\b(?:fees?|cost\w*|pric\w*|pay\w*|dollars?|rupees?|money|budget\w*|afford\w*|emi"
+    r"|instal\w*|discount\w*|amount|spend\w*|expens\w*|charg\w*|lakhs?|thousand|month\w*|wallet"
+    r"|pocket|hundred|financ\w*|loans?|salary|savings|worth|bills?|come to|run to|add up)\b",
+    re.I,
+)
+
+
+def _staged_time_how_much(match: re.Match, sentence: str) -> bool:
+    """S12c: this money-reader hit is a "how much" that asks about her time, not money."""
+    return (match.group(0).lower().startswith('how much')
+            and bool(_STAGED_TIME_FRAME.search(sentence))
+            and bool(_STAGED_TIME_DEMAND.search(sentence))
+            and not _STAGED_MONEY_WORD.search(sentence))
+
+
+# S12b: words that carry no fact of hers on their own ("so I'd need to", "and I need to").
+_FUNCTION_WORDS = frozenset(
+    'a an the i d s m ll ve re t so to and or but of in on at for with is are was were be been am '
+    'it its my me we our us you your he him his she her they them that this these those would '
+    'could should will can do does did have has had need want like just really very if as not no '
+    'about from by up out what how when where which who there here then than too also more much '
+    'some any all get got'.split())
+
+
+def _lead_into_hint(sentence: str, ctx: GuardContext) -> str | None:
+    """S12b: a lead sentence that runs straight into the hint's first sentence, word for word
+    ("Good to hear, though my week already feels quite crowded."): the lead part before or around
+    it (to be checked as a lead), or None when the sentence does not contain it."""
+    if not (ctx.is_learner and ctx.staged_voice and ctx.staged_lead and ctx.staged_next):
+        return None
+    first = split_sentences(ctx.staged_next)[0]
+    words = re.findall(r"[a-z0-9']+", first.lower())
+    if not words:
+        return None
+    match = re.search(r'\b' + r"[^a-z0-9']+".join(re.escape(w) for w in words) + r'\b',
+                      sentence, re.I)
+    if match is None:
+        return None
+    return (sentence[:match.start()] + ' ' + sentence[match.end():]).strip(' ,;:-\u2014.')
+
+
 def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
     """All hits for one sentence in ``ctx``. Pure; does not change any state."""
+    lead = _lead_into_hint(sentence, ctx)
+    if lead is not None:
+        # The hint itself is hers to say verbatim; only her own words around it are a lead.
+        return check_sentence(f'{lead}.', replace(ctx, staged_next='')) if lead.strip() else []
     staged_hits = []
     if ctx.is_learner and ctx.stage_id in ('discovery', 'time', 'value'):
         from r1_stages import price_talk
@@ -2665,13 +3206,25 @@ def check_sentence(sentence: str, ctx: GuardContext) -> list[Hit]:
             ctx.stage_safe_text in parking
             and sentence.strip() in split_sentences(ctx.stage_safe_text)
         )
-        if price_talk(sentence) and not allowed:
+        # Peer review: "It would pay off if I got a better role" is the idiom, not money (her
+        # generated words only; price_talk itself, the candidate side and the API are unchanged).
+        read = (_PAY_OFF.sub(' ', sentence)
+                if ctx.staged_voice and not _PAY_OFF_DEBT.search(sentence) else sentence)
+        if price_talk(read) and not allowed:
             staged_hits.append(_hit('staged_price_leak', 'pre_pricing', sentence))
     folded = fold(sentence)
     # Only this exact authored fact/strength is authorized. Sharing a legacy
     # H-topic (time and funding both H3) never authorizes another fact.
     authorized = (ctx.stage_id is not None and ctx.staged_authorized_text
                   and normalize(sentence) in normalize(ctx.staged_authorized_text))
+    if authorized and ctx.staged_voice:
+        # S12b review: a generated sentence is her authored line only when it IS one of its
+        # sentences; a piece of one ("I want to move forward." out of "I want to move forward,
+        # but I talk big decisions through with my husband ...") skips no rule.
+        authorized = normalize(sentence) in {
+            normalize(part) for part in split_sentences(ctx.staged_authorized_text)}
+    if ctx.is_learner and ctx.staged_voice and not authorized:
+        staged_hits += _staged_voice_hits(sentence, ctx)
     hits = staged_hits + [
         hit for hit in _shared_hits(folded, ctx)
         # An authored staged line that matches her own card is not an echoed instruction.
@@ -3862,16 +4415,20 @@ class StreamGuard:
             if waiting:
                 return []
             settled = True
+        # Peer review (staged only): the whitespace the delta ended with is kept (one space), so
+        # the next delta is never glued on ("Iwork", "operations.Mostly") and a real sentence
+        # after a blocked one is never vetted, and dropped, with it. Flag off: unchanged.
+        keep = ' ' if trailing_space and self.ctx.staged_voice else ''
         if len(parts) <= 1:
             if settled and parts:
-                self._buffer = parts[-1]
+                self._buffer = parts[-1] + keep
             if self._early_release and parts and not (settled and trailing_space):
                 return self._try_early_release(parts[0])
             return []
         out: list[str] = []
         for sentence in parts[:-1]:
             out.extend(self._vet(sentence))
-        self._buffer = parts[-1]
+        self._buffer = parts[-1] + keep
         if self._early_release and not trailing_space:
             out.extend(self._try_early_release(parts[-1]))
         return out

@@ -62,7 +62,11 @@ kill_timeout = 300
   R1_SHUTDOWN_PROCESS_TIMEOUT_SEC = "90"
   R1_LLM_MODEL = "deepseek-flash"
   R1_LLM_BASE_URL = "https://api.deepseek.com/v1"
-  R1_SESSION_MAX_RESIDENCY_SEC = "2160"
+  # M037: 2460 s, the staged role-play's residency (a staged worker refuses every start below it,
+  # r1_staged_residency_short). Legacy is unchanged: the worker clamps a legacy session to 2160 s
+  # whatever this says. The staged mode switch itself (R1_STAGED_ROLEPLAY) stays a Fly SECRET, never
+  # here (instant rollback by `fly secrets unset`); scripts/validate-voice-worker-apps.mjs enforces both.
+  R1_SESSION_MAX_RESIDENCY_SEC = "2460"
   R1_REJOIN_GRACE_SEC = "90"
   CANDIDATE_SILENCE_PROMPT_SEC = "30"
   CANDIDATE_SILENCE_END_SEC = "20"

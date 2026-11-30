@@ -155,8 +155,17 @@ class Facts(unittest.TestCase):
         t.observe_candidate('What time can you study and what learning have you tried?', turn=1, stage_id='discovery')
         p = t.next_disclosure('discovery', turn=1)
         t.record_spoken(*p, turn=1)
-        t.observe_candidate('That helps me understand.', turn=2, stage_id='discovery')
+        # S12c: the second fact is told on her next turn only when his turn still invites it.
+        t.observe_candidate('Could you tell me more?', turn=2, stage_id='discovery')
         self.assertEqual(t.next_disclosure('discovery', turn=2)[0], 'ST-FACT-value')
+        t = self.tracker()
+        t.observe_candidate('What time can you study and what learning have you tried?', turn=1, stage_id='discovery')
+        p = t.next_disclosure('discovery', turn=1)
+        t.record_spoken(*p, turn=1)
+        t.observe_candidate('That helps me understand.', turn=2, stage_id='discovery')
+        self.assertNotEqual(t.next_disclosure('discovery', turn=2)[0], 'ST-FACT-value')
+        t.observe_candidate('What learning have you tried before?', turn=3, stage_id='discovery')
+        self.assertEqual(t.next_disclosure('discovery', turn=3)[0], 'ST-FACT-value')
         u = self.tracker()
         u.observe_candidate('Let me explain how learning works and how study time is managed.', turn=1, stage_id='discovery')
         self.assertTrue(all(r['first_probe_turn'] is None for r in u.records.values()))
@@ -332,6 +341,39 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(out.count('I quit my job.'), 1, out)
         self.assertNotIn('9876543210', out)
 
+    def test_d1_very_short_specific_answers_count_without_an_offer_phrase(self):
+        """D1 (design section 6 rule 3): "Very short specific responses count." A clipped plan
+        that names her constraint, an action and its own specifics is tailored with no "let's"
+        or "we'll"; restating her words, a bare noun phrase, negation and hypotheticals are not."""
+        def tracker(ident='p1_career_switcher'):
+            return StagedFactTracker(resolve_persona(ident, variant='v1'))
+        t = tracker()
+        t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
+        t.cue('time', 'test', 2, t.facts['time'].test_text)
+        for text in ('Two weeknight hours once the kids sleep, recordings on Sunday for missed ones.',
+                     'Kids first: Tuesday and Thursday nights, Sunday catch-up block.',
+                     'Evenings after bedtime, plus a Saturday recovery hour.'):
+            self.assertEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        for text in ('Your kids need a plan.', 'A weekend catch-up.', 'Your evening schedule.',
+                     'Kids, evenings, weekends, a plan to catch up.',
+                     "If I were you I'd use recordings on Sundays around the kids.",
+                     'Imagine Sunday recordings for missed nights with the kids.',
+                     'No recordings on Sundays around the kids, sorry.',
+                     "Recordings won't work around the kids on Sundays.",
+                     'Evenings are hard with kids; many learners schedule extra time.',
+                     'Most students with kids just use the weekend recordings.'):
+            self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
+        # The same reading holds for every persona's own constraint and action words.
+        short = {
+            'p2_recent_grad': ('value', 'Mock ML case rounds every Friday, mentor feedback after each one.'),
+            'p3_data_analyst': ('time', 'After each quarter-end crunch, two recovery evenings that week.'),
+            'p4_research_scholar': ('value', 'Weekly industry case drills, reviewed against interview rubrics.'),
+        }
+        for ident, (fact, text) in short.items():
+            u = tracker(ident)
+            u.record_spoken('ST-FACT-' + fact, u.facts[fact].full_text, turn=1)
+            self.assertEqual(u.classify_answer(text, fact), 'tailored', (ident, text))
+
     def test_contracted_offers_count_as_tailored_actions(self):
         t = StagedFactTracker(resolve_persona('p1_career_switcher', variant='v1'))
         t.record_spoken('ST-FACT-time', t.facts['time'].full_text, turn=1)
@@ -342,6 +384,96 @@ class ReviewFixes(unittest.TestCase):
         for text in ("We'll see, the course is flexible for everyone.",
                      "We won't build a catch-up plan around your evenings."):
             self.assertNotEqual(t.classify_answer(text, 'time'), 'tailored', text)
+
+
+GENERIC_PITCH = 'Our programme has lots of great features.'
+
+
+def cut_strongest_hint(persona, fact):
+    """A staged call (every line voiced by its authored text) until her strongest ``fact`` hint,
+    cut by the candidate right after its identifying sentence. Returns the engine, the heard
+    text and the next plan."""
+    from tests.test_r1_staged_voice import engine, hear
+    e = engine(persona)
+    r = 10
+    for _ in range(120):
+        plan = e.plan_turn(GENERIC_PITCH, r)
+        if plan.line_id == f'ST-HINT-{fact}-3':
+            spec = e.staged_facts.facts[fact]
+            heard = 'Right. ' + spec.hint_identifiers[2] + '.'
+            e.compose_speech(plan, 'Right.')
+            e.record_spoken(plan, heard, r_sec=e.last_r + 2, interrupted=True, by_candidate=True)
+            return e, heard, e.plan_turn('Hmm, okay.', r + 20)
+        hear(e, plan, r=r)
+        r += 30
+    raise AssertionError(f'no strongest {fact} hint')
+
+
+class PeerCutHint(unittest.TestCase):
+    """Finding 5: after a strongest hint cut after its identifying sentence, the next reminder,
+    the guard exemption and the branches keyed on the fact rely only on what was heard; the hint
+    strength recorded for HR stays 3 as designed."""
+
+    def test_the_reminder_quotes_only_what_was_heard(self):
+        e, heard, nxt = cut_strongest_hint('p2_recent_grad', 'time')
+        rec = e.staged_facts.records['time']
+        self.assertEqual(rec['max_hint_strength'], 3)  # HR's record, as designed
+        self.assertIsNotNone(rec['first_reveal_turn'])
+        self.assertIsNotNone(nxt.reminder)
+        identifying = e.staged_facts.facts['time'].hint_identifiers[2]
+        self.assertIn(identifying, nxt.reminder)
+        self.assertNotIn('I need to see how study would fit into the same week.', nxt.reminder)
+        self.assertNotIn(e.staged_facts.facts['time'].full_text, nxt.reminder)
+
+    def test_the_guard_exempts_only_the_heard_part(self):
+        from r1_guard import guard_text
+        e, heard, nxt = cut_strongest_hint('p2_recent_grad', 'time')
+        self.assertNotIn('time', nxt.guard_ctx.staged_known_facts)
+        unheard = 'I need to see how study would fit into the same week.'
+        self.assertEqual(guard_text(unheard, nxt.guard_ctx).text, '')
+        # Her heard words, said again in other words, stay hers to say.
+        again = 'My contract reporting work and interview preparation both take up my evenings.'
+        self.assertEqual(guard_text(again, nxt.guard_ctx).text, again)
+
+    def test_a_later_full_answer_makes_the_whole_fact_hers(self):
+        from tests.test_r1_staged_voice import hear
+        e, heard, nxt = cut_strongest_hint('p2_recent_grad', 'time')
+        hear(e, nxt)
+        r = e.last_r + 30
+        full = e.staged_facts.facts['time'].full_text
+        for _ in range(6):
+            plan = e.plan_turn('How do your evenings and the rest of your week work right now?', r)
+            hear(e, plan, r=r)
+            r += 30
+            if 'time' in e.staged_facts._told:
+                break
+        self.assertIn('time', e.staged_facts._told)
+        later = e.plan_turn(GENERIC_PITCH, r)
+        self.assertIsNotNone(later.reminder)
+        self.assertIn(full, later.reminder)
+        self.assertIn('time', later.guard_ctx.staged_known_facts)
+
+    def test_a_fact_told_in_her_own_words_is_reminded_as_she_said_it(self):
+        from tests.test_r1_staged_voice import WORK, engine, hear
+        e = engine()
+        hear(e, e.plan_turn(WORK, 10))
+        plan = e.plan_turn('How do your evenings and the rest of your week work at the moment?', 40)
+        self.assertEqual(plan.line_id, 'ST-FACT-time')
+        own = ('Well, with my two kids I only get evenings and weekends to study. I need a plan '
+               'that still works when something comes up at home.')
+        hear(e, plan, own, 40)
+        later = e.plan_turn(GENERIC_PITCH, 70)
+        self.assertIsNotNone(later.reminder)
+        self.assertIn('with my two kids I only get evenings and weekends to study', later.reminder)
+        self.assertNotIn(e.staged_facts.facts['time'].full_text, later.reminder)
+
+    def test_the_pricing_branch_keys_on_the_heard_part(self):
+        for persona, branch in (('p2_recent_grad', 'emi'),
+                                ('p3_data_analyst', 'upfront_reassurance')):
+            with self.subTest(persona=persona):
+                e, heard, nxt = cut_strongest_hint(persona, 'funding')
+                self.assertEqual(e.staged_facts.records['funding']['max_hint_strength'], 3)
+                self.assertEqual(e.staged_facts.select_pricing_branch(nxt.turn), branch)
 
 
 if __name__ == '__main__':

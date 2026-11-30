@@ -37,6 +37,13 @@ export const STAGED_COMPONENTS: ReadonlyArray<{ key: StagedComponentKey; label: 
   { key: 'pricing_fit', label: 'Pricing fit', max: 20 },
   { key: 'next_step', label: 'Next step', max: 15 },
 ];
+/** The API reason code that says some of a component's parts had no evidence (staged-score.ts). */
+const INCOMPLETE_REASON: Readonly<Record<StagedComponentKey, string>> = {
+  discovery: 'discovery_incomplete',
+  objection_fit: 'answers_incomplete',
+  pricing_fit: 'pricing_incomplete',
+  next_step: 'next_step_incomplete',
+};
 
 export interface StagedScoreComponent {
   key: StagedComponentKey;
@@ -45,6 +52,8 @@ export interface StagedScoreComponent {
   earned: number | null;
   max: number;
   turnIndices: number[];
+  /** Some of its parts are known and the rest had no evidence: `earned` counts the known parts only. */
+  partial: boolean;
 }
 
 export interface StagedScore {
@@ -55,6 +64,8 @@ export interface StagedScore {
   /** Facts whose discovery credit is known, and objection answers with a known fit, each out of four. Null when not sent. */
   facts: number | null;
   answers: number | null;
+  /** The role-play was not administered as designed (`administration_failed`): there is no total. */
+  administrationFailed: boolean;
 }
 
 const STATUSES: ReadonlySet<string> = new Set(['complete', 'insufficient_evidence', 'unavailable']);
@@ -75,6 +86,7 @@ export function stagedScoreOf(r1: { staged_score?: unknown } | null | undefined)
   if (raw.status === 'complete' && overall === null) return null;
   if (!isObject(raw.components)) return null;
   const parts = raw.components;
+  const reasons = new Set(Array.isArray(raw.reason_codes) ? raw.reason_codes.filter((code): code is string => typeof code === 'string') : []);
   const components: StagedScoreComponent[] = [];
   for (const { key, label, max } of STAGED_COMPONENTS) {
     const part = parts[key];
@@ -83,7 +95,10 @@ export function stagedScoreOf(r1: { staged_score?: unknown } | null | undefined)
     if (earned !== null && !(typeof earned === 'number' && Number.isFinite(earned) && earned >= 0 && earned <= max)) return null;
     const turns = part.evidence_turn_indices ?? [];
     if (!Array.isArray(turns) || !turns.every(isIndex)) return null;
-    components.push({ key, label, earned, max, turnIndices: [...new Set(turns as number[])].sort((a, b) => a - b) });
+    components.push({
+      key, label, earned, max, turnIndices: [...new Set(turns as number[])].sort((a, b) => a - b),
+      partial: raw.status !== 'complete' && earned !== null && reasons.has(INCOMPLETE_REASON[key]),
+    });
   }
   const coverage = isObject(raw.coverage) ? raw.coverage : {};
   return {
@@ -92,6 +107,7 @@ export function stagedScoreOf(r1: { staged_score?: unknown } | null | undefined)
     components,
     facts: quarter(coverage.facts),
     answers: quarter(coverage.answers),
+    administrationFailed: raw.status !== 'complete' && reasons.has('administration_failed'),
   };
 }
 

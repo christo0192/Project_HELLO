@@ -297,14 +297,34 @@ describe('stagedScoreOf', () => {
 
   it('reads a complete score with its components and coverage', () => {
     expect(stagedScoreOf(score())).toEqual({
-      status: 'complete', overall: 71, facts: 3, answers: 4,
+      status: 'complete', overall: 71, facts: 3, answers: 4, administrationFailed: false,
       components: [
-        { key: 'discovery', label: 'Discovery across the call', earned: 18.75, max: 25, turnIndices: [11, 13] },
-        { key: 'objection_fit', label: 'Objection fit', earned: 25, max: 40, turnIndices: [] },
-        { key: 'pricing_fit', label: 'Pricing fit', earned: 10, max: 20, turnIndices: [] },
-        { key: 'next_step', label: 'Next step', earned: 10, max: 15, turnIndices: [19] },
+        { key: 'discovery', label: 'Discovery across the call', earned: 18.75, max: 25, turnIndices: [11, 13], partial: false },
+        { key: 'objection_fit', label: 'Objection fit', earned: 25, max: 40, turnIndices: [], partial: false },
+        { key: 'pricing_fit', label: 'Pricing fit', earned: 10, max: 20, turnIndices: [], partial: false },
+        { key: 'next_step', label: 'Next step', earned: 10, max: 15, turnIndices: [19], partial: false },
       ],
     });
+  });
+
+  it('marks a component with only some parts known, so it never reads as a low finished score', () => {
+    const read = stagedScoreOf(score({ status: 'insufficient_evidence', overall: null,
+      reason_codes: ['answers_incomplete', 'pricing_incomplete'],
+      components: { discovery: part(18.75, 25), objection_fit: part(12.5, 40), pricing_fit: part(null, 20), next_step: part(5, 15) } }))!;
+    // Objection fit has known parts and an incomplete reason; pricing has none known; the others are whole.
+    expect(read.components.map((item) => [item.key, item.partial])).toEqual([
+      ['discovery', false], ['objection_fit', true], ['pricing_fit', false], ['next_step', false],
+    ]);
+    expect(read.administrationFailed).toBe(false);
+    // A complete score is never partial, whatever reason codes come with it.
+    expect(stagedScoreOf(score({ reason_codes: ['answers_incomplete'] }))!.components.every((item) => !item.partial)).toBe(true);
+  });
+
+  it('says when the total was withheld because the role-play did not run as designed', () => {
+    const read = stagedScoreOf(score({ status: 'insufficient_evidence', overall: null, reason_codes: ['administration_failed'] }))!;
+    expect(read).toMatchObject({ status: 'insufficient_evidence', overall: null, administrationFailed: true });
+    expect(read.components.map((item) => item.earned)).toEqual([18.75, 25, 10, 10]);
+    expect(stagedScoreOf(score({ reason_codes: 'administration_failed' }))!.administrationFailed).toBe(false);
   });
 
   it('never shows a total for an incomplete score, and keeps unknown components null', () => {
@@ -343,6 +363,7 @@ type FixtureCase = { turns?: FixtureTurn[]; entry: Record<string, unknown>; stag
  * Each case is one `call_maps` entry exactly as the review route sends it, produced by the API's own
  * `projectR1CallMap` and `computeStagedScore` from the API's cross-language fixture. The API fixture is
  * read here too (as `lib/__tests__/scorecard-what-if.test.ts` reads its fixture), so the two cannot drift.
+ * Regenerate it from the repository root with `node app/web/scripts/r1-staged-review-fixture.ts`.
  */
 const PROJECTION = JSON.parse(readFileSync(resolve(process.cwd(), 'src/test/fixtures/r1-staged-review-projection.json'), 'utf8')) as {
   session_id: string;
@@ -398,9 +419,11 @@ describe('the API review projection, as sent', () => {
     const map = read('enrolled')!;
     expect(map.state).toBe('complete');
     expect(map.skipped).toBe(0);
+    // S12b: she tells the time and value facts she was asked for inside discovery, so its exit
+    // waits for the next candidate turn (turn 51, role-play second 160) instead of cutting her off.
     expect(map.stages.map((stage) => [stage.id, stage.reached, stage.fromSec, stage.toSec, stage.exitWords])).toEqual([
-      ['discovery', true, 0, 100, 'Ended on what was said'],
-      ['time', true, 100, 280, 'Ended on what was said'],
+      ['discovery', true, 0, 160, 'Ended on what was said'],
+      ['time', true, 160, 280, 'Ended on what was said'],
       ['value', true, 280, 370, 'Ended on what was said'],
       ['pricing', true, 370, 610, 'Ended on what was said'],
       ['decision_close', true, 610, 730, 'Ended on what was said'],
@@ -439,10 +462,12 @@ describe('the API review projection, as sent', () => {
         { key: 'next_step', earned: 15, max: 15, turnIndices: [83, 85, 87] },
       ],
     });
-    expect(stagedScoreOf({ staged_score: projected('noisy').score })).toMatchObject({ status: 'complete', overall: 92 });
+    expect(stagedScoreOf({ staged_score: projected('noisy').score })).toMatchObject({ status: 'complete', overall: 78 });
     const early = stagedScoreOf({ staged_score: projected('early_end').score })!;
     expect(early.status).toBe('insufficient_evidence');
     expect(early.overall).toBeNull();
+    // F2 tailored and F3 generic are known, F1 and F4 never reached: points known, the rest unavailable.
+    expect(early.components.find((item) => item.key === 'objection_fit')).toMatchObject({ earned: 12.5, partial: true });
   });
 
   it('reads an early-ended map: the stages it never reached, the system end and why there was no decision', () => {
@@ -468,13 +493,16 @@ describe('the API review projection, as sent', () => {
     // No span was recorded, so the server sent the whole turn: shown as that, and never as proof of the claim.
     const first = map.redFlags[0];
     expect(first).toMatchObject({ words: 'A price that is not on the deck', certainty: 'Review this claim' });
-    expect(first.evidence).toMatchObject({ turnIndex: 45, wholeTurn: true, quote: expect.stringContaining('$7,000') });
+    expect(first.evidence).toMatchObject({ turnIndex: 47, wholeTurn: true, quote: expect.stringContaining('$7,000') });
     expect(map.redFlags.every((flag) => flag.certainty === 'Review this claim')).toBe(true);
     expect(map.earlyPrices).toHaveLength(16);
-    expect(map.earlyPrices.filter((price) => !price.parkedAloud)).toHaveLength(3);
+    // S12: a repeat of the parking line is not spoken again while it is still fresh; the price turn is still logged.
+    expect(map.earlyPrices.filter((price) => !price.parkedAloud)).toHaveLength(11);
     expect(map.earlyPricesNotListed).toBe(2);
-    expect(map.facts.find((fact) => fact.id === 'time')).toMatchObject({ words: 'Hint 1 needed', evidence: { turnIndex: 55 } });
-    expect(map.enrolment).toMatchObject({ words: 'Enrolment: conditional yes', conditions: ['Confirm the offer in writing'], ask: { turnIndex: 131 } });
+    expect(map.facts.find((fact) => fact.id === 'time')).toMatchObject({ words: 'Hint 1 needed', evidence: { turnIndex: 45 } });
+    expect(map.enrolment).toMatchObject({
+      words: 'Enrolment: conditional yes', conditions: ['Confirm the offer in writing', 'Confirm the details'], ask: { turnIndex: 113 },
+    });
   });
 
   it('keeps the stage timings only when the API withholds the entry, and the round alone does the same', () => {

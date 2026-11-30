@@ -621,6 +621,24 @@ ROLEPLAY_END_HOLD_CEILING_SECONDS = 8.0
 ACK_DEADLINE_SECONDS = 5.0
 
 
+def intent_cutoff_seconds(plan: Any) -> float | None:
+    """The acknowledgement cutoff of an intent reply, or None for the reply's own deadline.
+
+    M037 S12 review: every staged learner turn is now a model call, so each kind keeps the
+    deadline its legacy counterpart has today.  An owed move (legacy: the R1-Q intent) and a hint
+    lead (the acknowledgement before a verbatim line this cutoff was made for) are cut at
+    ``ACK_DEADLINE_SECONDS``.  A staged reply that owes nothing or tells a fact is the legacy free
+    reply (``TurnMode.LLM_REPLY``), which has no such cutoff: it runs on the reply's 4 s filler
+    and 12 s wall clock (``guard_llm_stream``), so a slow but valid reply is heard in full.
+    """
+    from r1_roleplay import KIND_STAGED_FACT, KIND_STAGED_FREE
+
+    intent = getattr(plan, "intent", None)
+    if intent is not None and intent.kind in (KIND_STAGED_FREE, KIND_STAGED_FACT):
+        return None
+    return ACK_DEADLINE_SECONDS
+
+
 class AckCutoff(TimeoutError):
     """The acknowledgement missed ``ACK_DEADLINE_SECONDS``: dropped, not a model failure."""
 
@@ -8707,14 +8725,17 @@ class R1Interview:
         anything already said is appended, so an owed move is never lost to the provider.  A
         slow, failed or off-topic model reply still raises the objection.  The cutoff
         (``ACK_DEADLINE_SECONDS``) is the old acknowledgement's worst case: a reply that is not
-        complete by then is cut where it stands and the variant follows.
+        complete by then is cut where it stands and the variant follows.  A staged reply that owes
+        nothing or tells a fact has no such cutoff (``intent_cutoff_seconds``), like the legacy
+        free reply it replaces.
         """
         from r1_llm import assert_thinking_disabled
 
         plan = reply.plan
         assert plan is not None
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + ACK_DEADLINE_SECONDS
+        cutoff = intent_cutoff_seconds(plan)
+        deadline = None if cutoff is None else loop.time() + cutoff
         reported_before = self._llm_errors_reported
         spoken: list[str] = []  # the sentences of the model's reply that reached the consumer
         iterator: Any = None
@@ -8723,15 +8744,21 @@ class R1Interview:
             stream = await _maybe_await(factory())
             iterator = stream.__aiter__()
             while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise AckCutoff()
-                try:
-                    item = await asyncio.wait_for(iterator.__anext__(), remaining)
-                except StopAsyncIteration:
-                    break
-                except asyncio.TimeoutError:
-                    raise AckCutoff() from None
+                if deadline is None:
+                    try:
+                        item = await iterator.__anext__()
+                    except StopAsyncIteration:
+                        break
+                else:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise AckCutoff()
+                    try:
+                        item = await asyncio.wait_for(iterator.__anext__(), remaining)
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        raise AckCutoff() from None
                 usage = getattr(item, "usage", None)
                 if usage is not None:
                     assert_thinking_disabled(usage)
@@ -9863,14 +9890,21 @@ class R1Interview:
             # plan (or gives it back when it is abandoned, ``_retry_abandoned``).
             return
         reply.recorded = True
+        # M037 finding 6: a staged delivery happens when its audio was heard, at this playback
+        # acknowledgement, not when it was planned (the reply's generation, filler and playback
+        # lie between); R pauses in an aside, so the paused R is kept. Legacy keeps the plan clock.
+        delivered_r = self.machine.roleplay_elapsed if self._staged_roleplay else reply.r_sec
         try:
             if self._staged_roleplay and index is not None:
                 # S06: the transcript row of this learner line, for the call map's references.
                 self.engine.note_learner_row(reply.plan.turn, index)
+            if self._staged_roleplay:
+                # The map's S clock counts the paused asides seen so far.
+                self.engine.director.note_session_clock(delivered_r, self.machine.session_clock)
             self.engine.record_spoken(
                 reply.plan,
                 text,
-                r_sec=reply.r_sec,
+                r_sec=delivered_r,
                 interrupted=interrupted,
                 # A line R1 cut itself (a hung reply's filler) is not answered as a barge-in.
                 by_candidate=not slot.cut_by_r1,
@@ -9897,6 +9931,16 @@ class R1Interview:
                 turn_index=reply.candidate_index,
                 duration_sec=int(delivery.delivered_sec),
             )
+            if self._staged_roleplay:
+                # The planning clock stays a diagnostic beside it (the allowlisted log keys
+                # carry one measurement per line): R when the reply was planned.
+                _log.info(
+                    "unknown_event",
+                    error_type="r1_fidelity_move_planned",
+                    error_category=move_id,
+                    turn_index=reply.candidate_index,
+                    duration_sec=int(reply.r_sec),
+                )
 
     def _on_false_interruption(self, event: Any) -> None:
         """The SDK resumed (or could not resume) a line the candidate's voice had paused."""

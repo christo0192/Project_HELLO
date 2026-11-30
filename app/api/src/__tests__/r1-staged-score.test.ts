@@ -29,8 +29,12 @@ describe('S06 staged score', () => {
     for (const part of Object.values(result.components)) {
       for (const index of part.evidence_turn_indices) expect(candidates.has(index)).toBe(true);
     }
-    // A hint before the question costs credit: time after hint 1 is 0.75.
-    expect(score(scenario('noisy'))).toMatchObject({ status: 'complete', overall: 92 });
+    // A hint before the question costs credit: time after hint 1 is 0.75, value and decision after
+    // hint 2 are 0.5 each (discovery 10.94); the generic value answer earns 0.25 of its 10 (fit 32.5).
+    const noisy = score(scenario('noisy'));
+    expect(noisy).toMatchObject({ status: 'complete', overall: 78 });
+    expect(noisy.components.discovery).toMatchObject({ earned: 10.94, max: 25 });
+    expect(noisy.components.objection_fit).toMatchObject({ earned: 32.5, max: 40 });
   });
 
   it('is unchanged by the enrolment outcome, the learner yes or red flags', () => {

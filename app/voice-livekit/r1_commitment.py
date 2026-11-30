@@ -1072,6 +1072,47 @@ def ask_acts(text: object) -> dict[AskKind, Ask]:
     return found
 
 
+# D2 (staged only): a callback request is a request to talk again. The legacy call readers also
+# read study scheduling ("let's build a plan ... and schedule catch-up after", "set up study
+# sessions") and the "what's the next step?" question as call asks.
+_STAGED_TALK_CUE = re.compile(
+    r"\b(?:call|calls|ring|phone|chat|meeting|consultation|conversation|talk|speak|"
+    r"touch base|get back to you|reach out|demo"
+    # S12 review: talking again in other words ("reconnect", "a check-in", "a follow-up",
+    # "a slot with you", "go over it", "discuss your plan", "with you and your husband").
+    r"|re-?connect|connect with|check[- ]?in|follow[- ]?up|pick (?:this|it|that) up|meet\w*"
+    r"|discuss\w*"
+    r"|go (?:over|through) (?:it|this|that|everything|the plan|your plan)"
+    r"|(?:slot|time|session|appointment) with (?:you|me|us|him|her|them)|appointment)\b",
+    re.IGNORECASE)
+_STAGED_STUDY_CUE = re.compile(
+    r"\b(?:study\w*|learn\w*|lessons?|class(?:es)?|recordings?|catch[- ]?ups?|catch up|plan|"
+    r"plans|routine|blocks?|evenings?|weekends?|crunch\w*|sessions?|modules?|practi[cs]e|"
+    r"projects?|recover\w*)\b", re.IGNORECASE)
+_STAGED_NEXT_STEP_Q = re.compile(
+    r"\bwhat(?:'s| is| would be| will be) (?:the |a |your )?(?:best |good |right )?next step",
+    re.IGNORECASE)
+
+
+def staged_callback_request(text: object) -> bool:
+    """A genuine request to speak again (the staged callback), in any stage (D2).
+
+    A sentence the legacy call readers flag counts only when it names talking (a call, a chat,
+    speaking again) or, with no talk word, when it is neither study scheduling nor the
+    next-step question. Legacy calls never use this reader.
+    """
+    for sentence in split_sentences(text):
+        call_text = _call_ask_text(sentence)
+        if (call_proposal_in(call_text) or production_call_ask_in(call_text)) is None:
+            continue
+        folded = fold(sentence).lower()
+        if _STAGED_TALK_CUE.search(folded):
+            return True
+        if not _STAGED_STUDY_CUE.search(folded) and not _STAGED_NEXT_STEP_Q.search(folded):
+            return True
+    return False
+
+
 def detect_ask(text: object) -> Ask | None:
     """Return the strongest enrolment or call ask in the advisor's ``text``, if any.
 
@@ -1226,6 +1267,73 @@ _WEAK = _compile(
 )
 
 
+# Peer review (staged reading only): her usual free time ("I'm free on weekends mostly", "I'm
+# usually available in the evenings"), with no call, no named day and no clock time, is when she
+# could study, never a callback she proposes.
+_STAGED_FREE_HABIT = re.compile(
+    r"\b(?:i'?m|i am)\s+(?:\w+\s+)?(?:free|available)\b[^.?!]{0,25}"
+    r"\b(?:on |in the |at |most |during (?:the )?)?"
+    r"(?:weekends|weekdays|evenings|mornings|afternoons|nights)\b",
+    re.IGNORECASE,
+)
+_STAGED_SPECIFIC_TIME = re.compile(
+    r"\b(?:" + _DAY + r"|this|next|today|later)\b|" + _CLOCK
+    + r"|\b(?:at|around|after|before) (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten"
+    r"|eleven|twelve|noon)\b",
+    re.IGNORECASE,
+)
+
+
+_STAGED_REACH_ME = re.compile(
+    r"\b(?:reach|contact|ring|phone|text|message|email|e-mail|ping|call|find) me\b", re.IGNORECASE)
+
+
+def _staged_study_availability(lowered: str) -> bool:
+    """The only MEDIUM reading of ``lowered`` is her usual free time for study."""
+    if not _STAGED_FREE_HABIT.search(lowered) or _CALL_TALK.search(lowered):
+        return False
+    if '?' in lowered or _STAGED_REACH_ME.search(lowered):
+        # Lane review: "I'm free on weekends, so maybe then?" or "..., you could reach me then"
+        # offers the advisor a time to get back to her: that stays a callback.
+        return False
+    if _STAGED_SPECIFIC_TIME.search(lowered):
+        return False
+    return not any(p.search(lowered) for p in _MEDIUM if p is not _MEDIUM[6])
+
+
+# Integration listening: a topic set or put aside ("Let's set the fee aside for now.").
+_STAGED_TOPIC_ASIDE = re.compile(
+    r"\b(?:set|put|leave|park)\s+(?:the|that|this|my|our)\s+(?:[\w'-]+\s+){0,2}"
+    r"(?:aside|to one side)\b", re.IGNORECASE)
+
+
+# Integration review: what is set aside is a topic, never something held for her ("my seat").
+_STAGED_ASIDE_HELD = re.compile(r"\b(?:seat|spot|place|slot|time|call|date|day)\b")
+# Integration review: a step beside the topic set aside ("and book it", "send me the link", "I'm
+# in", "yes") keeps the sentence a commitment.
+_STAGED_ASIDE_STEP = re.compile(
+    r"\b(?:link|enrol\w*|enroll\w*|sign\w*|register\w*|join\w*|start\w*|begin\w*"
+    r"|go(?:ing)? ahead|proceed\w*|move forward|do it|do this|i'?m in|count me|seat|spot|place"
+    r"|slot|book\w*|lock\w*|schedul\w*|pencil\w*|deposit|deal|yes|yeah|set up|line up)\b")
+_STAGED_ASIDE_JOIN = re.compile(r"^[\s,;:-]*(?:(?:and|then|so)\b\s*)?")
+
+
+def _staged_sets_topic_aside(lowered: str) -> bool:
+    """The only MEDIUM reading of ``lowered`` is a topic set aside: no call, day or time, and
+    nothing beside it that is a step of its own ("Let's set that aside and book it.")."""
+    match = _STAGED_TOPIC_ASIDE.search(lowered)
+    if match is None or _STAGED_ASIDE_HELD.search(match.group()):
+        return False
+    rest = lowered[:match.start()] + _STAGED_ASIDE_JOIN.sub('', lowered[match.end():], count=1)
+    return (not _CALL_TALK.search(lowered)
+            and not _STAGED_SPECIFIC_TIME.search(lowered) and not _STAGED_REACH_ME.search(lowered)
+            and not re.search(r"\b(?:call|chat|meeting|session|tomorrow|tonight|today|monday"
+                              r"|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)\b",
+                              lowered)
+            and not _STAGED_ASIDE_STEP.search(rest)
+            and classify_learner_commitment(rest) < Level.MEDIUM)
+
+
 def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
     """The highest commitment level expressed in learner ``text``.
 
@@ -1244,6 +1352,14 @@ def classify_learner_commitment(text: object, *, staged: bool = False) -> Level:
         if any(p.search(s) for p in _STAGED_STRONG for s in sentences):
             return Level.STRONG
         level = classify_learner_commitment(text)
+        if level == Level.MEDIUM and _staged_study_availability(lowered):
+            # Peer review: "I'm free on weekends mostly" tells when she could study; it
+            # proposes no call, day or time to talk, so it is no callback.
+            level = Level.NONE
+        if level == Level.MEDIUM and _staged_sets_topic_aside(lowered):
+            # Integration listening: "Let's set the fee aside for now." parks a topic; it
+            # proposes no call, day or time.
+            level = Level.NONE
         if any(p.search(s) for p in _STAGED_WEAK for s in sentences):
             return max(Level.WEAK, level)
         return level
@@ -1563,3 +1679,69 @@ def mask_staged_outcome_lines(text: str) -> str:
     if not any(is_staged_outcome_sentence(s) for s in sentences):
         return text
     return " ".join(MASK_PLACEHOLDER if is_staged_outcome_sentence(s) else s for s in sentences)
+
+
+# M037 S12c: in a generated staged sentence (guard only, ``GuardContext.staged_voice``), a
+# deferral holds the decision back and is no commitment: taking it to the person she decides
+# with ("I'll take it to my husband first"), a negated commitment ("I'm not ready to commit
+# today", "No, not enrolling yet") or wanting to move forward BUT needing a plan or a talk first.
+# A firm yes of her own ("I'll enrol today", "I'll take it", "Let's do it") or a conditional yes
+# ("I'd like to enrol once my husband agrees") is never a deferral, so the cap still blocks it.
+# The legacy classifier above is unchanged.
+_DECISION_MAKER = (r"(?:my|our)\s+(?:husband|wife|partner|father|mother|dad|mum|mom|parents"
+                   r"|family|spouse)")
+_DEFER_TO_DECIDER = re.compile(
+    r"\b(?:take|bring|run|talk|discuss|go|check|think|sleep)\w*\b[^.?!]{0,30}"
+    r"\b(?:to|with|past|by|through|over)\s+" + _DECISION_MAKER + r"\b", re.I)
+_DEFER_NEGATED = re.compile(
+    r"(?:\b(?:not|never|cannot)\b|n['\u2019]t\b)(?:\s+\w+){0,3}?\s+(?:(?:ready|going|able|planning)"
+    r"\s+to\s+|in a position to\s+)?(?:commit\w*|enrol\w*|enroll\w*|sign\w*|decid\w*|go ahead"
+    r"|join\w*|pay\w*|move forward|start\w*|settle\w*|agree\w*)\b"
+    r"|\bnot\b[^.?!]{0,30}\byet\b", re.I)
+_DEFER_BUT = re.compile(
+    r"\b(?:want|like|ready|keen|happy|hope|hoping)\b[^.?!]{0,25}\b(?:move forward|go ahead|enrol\w*"
+    r"|enroll\w*|start\w*|join\w*|commit\w*|change)\b[^.?!]{0,30}\bbut\b[^.?!]{0,40}"
+    r"\b(?:need|talk|discuss|think|first|before|plan|time|husband|wife|partner|father|mother"
+    r"|family)\b", re.I)
+_DEFER_BEFORE = re.compile(
+    r"\bbefore (?:i |we )?(?:enrol\w*|enroll\w*|sign\w*|commit\w*|decid\w*|pay\w*|join\w*|go ahead"
+    r"|any (?:payment|enrol\w*|enroll\w*|link|commitment|decision))\b[^.?!]{0,30}"
+    r"\b(?:need|want|'d want|'d like|would like|have) to (?:know|understand|talk|discuss|think"
+    r"|see|check|hear|be sure|go through|run)\b", re.I)
+_FIRM_YES = re.compile(
+    r"\b(?:i['\u2019]?ll|i will|i['\u2019]?m going to|i am going to|let me)\s+(?:just\s+)?"
+    r"(?:enrol\w*|enroll\w*|sign\w*|join\w*|pay\w*|go ahead|commit\w*|start\w*|book\w*"
+    r"|take (?:it|the course|that|this)(?!\s+(?:to|up with|over|back|through)\b))\b"
+    r"|\b(?:sign me up|let['\u2019]?s do it|count me in|i['\u2019]?m in(?=\s*(?:[.!,;]|$))"
+    r"|send (?:me )?(?:the |a )?(?:enrol\w* |payment )?link|yes,? i['\u2019]?d like)"
+    # S12c review: a done deal ("I'm enrolling today", "I've enrolled") or "send it" (the link).
+    r"|\bi(?:['\u2019]?m|['\u2019]?ve| am| have)\s+(?:just\s+|already\s+)?(?:enrol\w*|enroll\w*"
+    r"|signing up|signed up|registering|registered)\b"
+    r"|\bsend (?:it|that|them|me)\b", re.I)
+# "I can't wait to start" and "I don't want to wait" are eagerness, never a held-back decision.
+_EAGER = re.compile(r"\b(?:can(?:no|['\u2019])?t|don['\u2019]?t want to) wait\b", re.I)
+# S12c review: a double negative is a yes ("I wouldn't hesitate to enrol", "There's no reason not
+# to sign up", "I'm not against joining", "I couldn't be more ready", "Nothing is stopping me").
+_NOT_HELD_BACK = re.compile(
+    r"(?:\b(?:not|no|never|nothing)\b|n['\u2019]t\b)[^.?!]{0,25}?\b(?:hesitat\w*|mind|against"
+    r"|oppos\w*|reason|delay\w*|object\w*|stopp\w*|stops?|more ready|readier"
+    r"|hold(?:ing)? (?:me|back))\b", re.I)
+_CONDITIONAL_YES = re.compile(
+    r"\b(?:enrol\w*|enroll\w*|sign\w* up|join\w*|go ahead|move forward|commit\w*)\b[^.?!]{0,40}"
+    r"\b(?:if|once|provided|as long as|so long as|assuming|after|when|as soon as)\b", re.I)
+
+
+def staged_deferral(sentence: str) -> bool:
+    """S12c: ``sentence`` (one generated staged learner sentence) defers the decision and makes
+    no commitment, so the staged commitment cap does not read it as a yes."""
+    text = fold(sentence)
+    if _FIRM_YES.search(text) or _EAGER.search(text) or _NOT_HELD_BACK.search(text):
+        return False
+    conditional = _CONDITIONAL_YES.search(text)
+    negated = _DEFER_NEGATED.search(text)
+    if negated:
+        # S12c review: a negation inside a condition ("I'd sign up if I don't have to pay
+        # upfront") is a conditional yes; "I won't commit if ..." stays a held-back decision.
+        return not (conditional and conditional.start() < negated.start())
+    return bool(_DEFER_TO_DECIDER.search(text) or _DEFER_BUT.search(text)
+                or _DEFER_BEFORE.search(text)) and not conditional
