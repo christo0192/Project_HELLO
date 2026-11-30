@@ -1388,13 +1388,22 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     r"(?:track\s+record|performance|results|numbers|achievements?|work\s+ethic)\b"
     # Grading their record or character: "you clearly kept a steady rhythm",
     # "the move stands out", "you weren't hopping around", "honest of you".
-    r"|\byou\s+(?:clearly|obviously|definitely)\s+(?:know|knew|kept|have|had|handled|managed|stuck|did|are|were|can)\b"
+    r"|\byou\s+(?:clearly|obviously|definitely)\s+(?:know|knew|kept|have|had|handled|managed|stuck|did|are|"
+    r"were|can|settled|stayed)\b"
     r"|\byou(?:'re|'ve|\s+are|\s+have|\s+were)\s+(?:clearly|obviously)\b"
     r"|\bstands?\s+out\b|\b(?:job[\s-]?)?hopp(?:ing|er|ed)\b"
     r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b"
-    # Praise of their background: "a good grounding", "a solid background".
-    r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right)\s+"
-    r"(?:background|grounding|foundation|exposure)\b",
+    # Grading how long they stayed (stability is screened): "a decent run",
+    # "a good, steady run", "a nice long stretch" (lane K).
+    r"|\b(?:good|decent|nice|solid|steady|healthy|reasonable|respectable|great|strong|fair)"
+    r"(?:,?\s+(?:long|steady|good|solid|healthy))?\s+(?:run|runs|stretch|stretches|stint|stints|tenure|innings)\b"
+    # Their background called relevant or reassuring (lane K).
+    r"|\b(?:sounds|seems|looks|is|was|that's|very|really|quite|highly|directly)\s+"
+    r"(?:really\s+|very\s+|quite\s+|highly\s+|directly\s+|so\s+)?relevant\b|\breassur(?:ing|ed|es|e)\b"
+    # Praise of their background: "a good grounding", "a solid background",
+    # "solid phone exposure", "a solid feel for the pace".
+    r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right)\s+(?:[\w-]+\s+)?"
+    r"(?:background|grounding|foundation|exposure|feel)\b",
     # Reassurance that a gap or a "no" is fine: "that's completely fine",
     # "not a problem at all", "plenty of people come into this fresh".
     r"\b(?:that's|that\s+is|it's|it\s+is)\s+(?:completely|totally|perfectly|absolutely)\s+"
@@ -1432,7 +1441,16 @@ _FOLLOWUP_ACK_FRAMING = frozenset({
     # Sympathy after a pay or job hardship ("genuinely tough to deal with").
     "tough", "hard", "rough", "difficult", "frustrating", "stressful", "genuinely", "deal",
     "dealing", "sorry", "situation", "easy",
+    # A mild remark about the commute or a move they described ("the metro
+    # makes the commute simple, that's handy", "a big change") (lane K).
+    "simple", "simpler", "handy", "sorted", "convenient", "big", "real", "sensible",
 })
+#: On a model follow-up only, "shift" meaning a change ("a big shift", "a
+#: sensible shift") is not the work-shift topic; "a day shift" never matches.
+_FOLLOWUP_SHIFT_AS_CHANGE_RE = re.compile(
+    r"\b(?:big|real|major|huge|sensible|natural|career|nice|good|clear|significant|welcome|bold)\s+shift\b",
+    re.IGNORECASE,
+)
 #: On a model follow-up only, words for the same thing: when the CANDIDATE
 #: said one of a group (never the planned question), every word of it is
 #: theirs ("flexible" for "negotiable", "pay" for "salary", "the location"
@@ -1443,7 +1461,15 @@ _FOLLOWUP_ACK_SAME_THING = (
     frozenset({"office", "location"}),
     frozenset({"flexible", "flexibility", "negotiable", "negotiate", "negotiating", "negotiation",
                "open"}),
+    # How they get to the office ("the commute" for "I can take the bus").
+    frozenset({"commute", "commuting", "commutes", "travel", "travelling", "traveling", "reach", "route",
+               "metro", "bus", "scooter", "bike", "coming", "come", "drive"}),
 )
+#: On a model follow-up only, and never on a relocation question: "moved"
+#: and "relocating" are the same thing when the candidate told of a move.
+_FOLLOWUP_ACK_SAME_MOVE = frozenset({
+    "move", "moved", "moving", "relocate", "relocated", "relocating", "relocation", "shifted", "shifting",
+})
 #: On a model follow-up only, a figure in the acknowledgement (theirs
 #: restated, rounded or a count: "a hundred dials a day", "a couple of
 #: years", "the two companies") flags its clause. "one" is a word ("a tough
@@ -1599,6 +1625,9 @@ class PhoneWarmAckGuard:
             for group in _FOLLOWUP_ACK_SAME_THING:
                 if any(_ack_supported(w, self._candidate_words) for w in group):
                     self._support_followup |= group
+            relocation_question = isinstance(objective, str) and re.search(r"relocat", objective, re.I)
+            if not relocation_question and any(w in self._candidate_words for w in _FOLLOWUP_ACK_SAME_MOVE):
+                self._support_followup |= _FOLLOWUP_ACK_SAME_MOVE
         #: The held sentence was flagged by a follow-up judgement.
         self._held_judged = False
         #: Follow-up only: how many held clauses were clean lookahead before
@@ -1639,7 +1668,8 @@ class PhoneWarmAckGuard:
 
     def _flagged(self, clause: str) -> bool:
         if self._support_followup is not None:
-            unsupported = phone_warm_ack_clause_unsupported(clause, self._support_followup) \
+            topic = _FOLLOWUP_SHIFT_AS_CHANGE_RE.sub(" ", clause)
+            unsupported = phone_warm_ack_clause_unsupported(topic, self._support_followup) \
                 or phone_warm_followup_ack_unsaid_reading(clause, self._support_followup)
         else:
             unsupported = phone_warm_ack_clause_unsupported(clause, self._support)

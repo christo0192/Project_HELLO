@@ -847,15 +847,21 @@ PART_ACK_NOTE: dict[str, str] = {
         "few words of your own."
     ),
     "q4.prior_day_shift": (
-        "Do not describe the office, the area or the commute beyond what they said themselves."
+        "Do not describe the office, the area or the commute beyond what they said themselves, "
+        "and never say how near, far, easy or convenient a place is from the office unless they "
+        "said so: pick up what they said instead."
+    ),
+    "q5.reasons": (
+        "Do not comment on how long they stayed anywhere (nothing like a long, steady, decent "
+        "or good stretch): pick up where they worked or the kind of move instead."
     ),
     "q9.area": (
-        "Do not describe the city or the area yourself (nothing like lovely or a good spot): "
-        "pick up what they said instead."
+        "Do not describe the city or the area yourself (nothing like lovely, a good spot, near "
+        "or far from the office): pick up what they said instead."
     ),
     "q9.relocation": (
-        "Do not describe the city or the area yourself (nothing like lovely or a good spot): "
-        "pick up what they said instead."
+        "Do not describe the city or the area yourself (nothing like lovely, a good spot, near "
+        "or far from here): pick up what they said instead."
     ),
     "q10.tech": "Do not compare or rate the courses they named: name them in your own words.",
 }

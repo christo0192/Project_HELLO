@@ -285,6 +285,19 @@ class TestPartLabels(unittest.TestCase):
         self.assertNotIn("makes sense", note)
         self.assertNotIn("very short", note)
 
+    def test_notes_forbid_distance_claims_and_grading_how_long_they_stayed(self):
+        """Lane K measured lines: "BTM Layout is quite close to Koramangala",
+        "Jayanagar's a short hop" (a fact the candidate never gave) and "a
+        decent run at each place" (grading their stability)."""
+        for key in ("q4.prior_day_shift", "q9.area", "q9.relocation"):
+            with self.subTest(key=key):
+                note = slots.PART_ACK_NOTE[key]
+                for word in ("near", "far", "pick up what they said"):
+                    self.assertIn(word, note)
+        note = slots.PART_ACK_NOTE["q5.reasons"]
+        self.assertIn("how long they stayed", note)
+        self.assertIn("where they worked", note)
+
     def test_no_note_asks_for_a_stock_lead_instead_of_naming_the_answer(self):
         """Owner (warmth): the earlier tune's "very short, warm lead-in of two
         to four plain words" made q3.talk_time and q5.durations open with a
@@ -540,7 +553,9 @@ HARD = [
     (Q5, "I was there for 2 years and then 3 years at my current one.",
      "That's a good stretch at both places, and it sounds like you weren't hopping around. "
      "What made you decide to move on from the earlier one?",
-     "That's a good stretch at both places, got it. What made you decide to move on from the earlier one?"),
+     # Lane K: "a good stretch" grades their stability too, so the whole
+     # sentence goes (was "That's a good stretch at both places, got it.").
+     NEUTRAL + " What made you decide to move on from the earlier one?"),
     (Q2, "Target tha 15 admissions per month.",
      "Edtech counselling, that's a nice fit with what we do here. "
      "And how did your actual admissions usually land against that target?",
@@ -910,6 +925,48 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
             with self.subTest(clause=clause):
                 self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
 
+    # Lane K completion (recorded DeepSeek lines, 2026-11-30): grading how
+    # long they stayed (stability is screened), calling their background
+    # relevant or a solid grounding, or calling the answer reassuring is a
+    # verdict on their fit, not a mild remark.
+    Q5R = "I stayed 2 years at one company, and 18 months at the next."
+    FIT_GRADES = [
+        (Q5, "Three years at an insurance firm, and two years at an edtech company.",
+         "That's a nice long stretch at the insurance firm, so you clearly settled in there. "
+         "What made you decide to move on from it?"),
+        (Q5, Q5R, "That's a decent run at each place. What made you move on from the first one?"),
+        (Q5, Q5R, "That's a good, steady run at both places, Kavya. What made you move from the first one to the second?"),
+        (Q4, "I did day shifts at a coaching institute for two years.",
+         "That coaching institute experience sounds relevant. "
+         "And would you be comfortable working day shifts from the Koramangala Bangalore office?"),
+        (Q4, "I worked day shifts at an insurance call centre.",
+         "That insurance call centre experience sounds like it gave you solid phone exposure. "
+         "Just to confirm, would you be comfortable working day shifts from the Koramangala Bangalore office?"),
+        (Q4, "Yes, I worked day shifts in a telesales team.",
+         "That's good to hear, day shifts in a telesales team give you a solid feel for the pace. "
+         "And how about the Koramangala office, would that location work for you?"),
+        (Q4, "Yes, day shifts were standard at my previous job.",
+         "That's reassuring to hear, day shifts being the norm for you. "
+         "And would you be comfortable doing those day shifts from our Koramangala office in Bangalore?"),
+    ]
+    #: Not a grade of their tenure or fit.
+    NOT_FIT_GRADES = ("a long stretch without pay", "a nice mix of a bigger brand and a smaller setup",
+                      "that's a nice spread, a big brand and then a smaller setup", "a tough stretch",
+                      "a busy stretch", "relevant to what you said")
+
+    def test_a_grade_of_their_tenure_or_fit_is_replaced(self):
+        for objective, answer, line in self.FIT_GRADES:
+            asked = re.split(r"(?<=[.!])\s+", line)[-1]
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    out, dropped = _guard(objective, answer, line, followup=True, chunks=chunks)
+                    self.assertEqual(dropped, 1)
+                    self.assertTrue(out.endswith(asked))
+                    self.assertNotEqual(out, line)
+        for clause in self.NOT_FIT_GRADES:
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+
     def test_innocent_phrases_are_not_judgements(self):
         for clause in ("Thanks a lot.", "That helps a lot, thanks.", "So you've done full day shifts before.",
                        "So that was a lot of calls.", "Oh, nice!", "That makes sense.", "Good to know.",
@@ -1014,6 +1071,78 @@ class TestFollowupSpecificAcknowledgement(unittest.TestCase):
             for name, chunks in _chunkings(line):
                 with self.subTest(line=line, chunking=name):
                     self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    # Lane K completion (recorded DeepSeek lines, 2026-11-30): a specific,
+    # true acknowledgement that paraphrases the candidate's commute or move,
+    # or uses "shift" for a change, is spoken; it was swapped for a stock
+    # "Thanks for explaining that." because "commute", "relocating" or
+    # "shift" is a sensitive word and two of its words were not theirs.
+    PARAPHRASE_KEPT = [
+        (Q4, "The Koramangala office is easy for me to reach by metro.",
+         "Ah, the metro makes the commute simple, that's handy. "
+         "And have you worked day shifts before, in your earlier roles?"),
+        (Q4, "Koramangala office works, I have my own scooter.",
+         "Having your own scooter makes the commute simpler, that's handy. And have you worked day shifts before?"),
+        (Q4, "Koramangala office works, I have my own scooter.",
+         "Good to hear the commute is sorted with your own scooter. "
+         "And have you worked day shifts before, in your earlier roles?"),
+        (Q4, "I'm fine coming in to Koramangala every day.",
+         "That's good to hear about the daily commute to Koramangala. "
+         "And have you worked day shifts before, in your earlier roles?"),
+        (Q4, "Coming to the Koramangala office is no issue.",
+         "Good, so the Koramangala commute works for you. "
+         "And have you actually worked day shifts before, in your earlier roles?"),
+        (Q5, "My parents moved to Mysore and I moved with them.",
+         "Ah, a family move to Mysore, that's a big shift to make together. "
+         "And how long were you with each of those companies?"),
+        (Q5, "I moved after my wedding, to be with my husband in Bangalore.",
+         "That makes sense, Arjun, relocating to Bangalore after the wedding is a big change. "
+         "So roughly how long did you stay at each of those companies?"),
+        (Q5, "I wanted to move from retail sales into education sales.",
+         "That's a sensible shift, moving from retail into education sales. "
+         "And how long did you stay at each of those companies?"),
+        (Q5, "I wanted to learn counselling for higher education.",
+         "That makes sense, wanting to move into counselling for higher education is a real shift. "
+         "And how long did you stay at each of those companies?"),
+    ]
+    #: Still replaced: a commute reading the candidate never gave, and a move
+    #: read as a relocation on a relocation question (the same-thing group
+    #: for moving is not read there).
+    Q9 = "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?"
+    PARAPHRASE_STILL_REPLACED = [
+        (Q4, "The Koramangala office is fine for me.",
+         "Great, so the commute won't trouble you. And have you worked day shifts before?",
+         "Great, thank you. And have you worked day shifts before?"),
+    ]
+
+    def test_moving_is_not_read_as_relocating_on_a_relocation_question(self):
+        moved = "No, I'm in Ranchi, I moved home when my mother fell ill."
+        for objective, expected in ((Q5, True), (self.Q9, False)):
+            with self.subTest(objective=objective):
+                guard = wf.PhoneWarmAckGuard(
+                    wf.phone_warm_ack_support([moved], objective, objective), objective=objective,
+                    candidate_texts=[moved], last_answer=moved, asked=objective, followup=True)
+                self.assertEqual("relocating" in guard._support_followup, expected)
+
+    def test_a_paraphrase_of_their_commute_or_move_is_spoken(self):
+        for objective, answer, line in self.PARAPHRASE_KEPT:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    def test_an_unsaid_commute_or_relocation_reading_is_still_replaced(self):
+        for objective, answer, line, expected in self.PARAPHRASE_STILL_REPLACED:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (expected, 1))
+
+    def test_paraphrase_lines_outside_a_follow_up_read_as_before(self):
+        """Flag discipline: the same lines on any other reply are replaced by
+        the base rule exactly as before."""
+        for objective, answer, line in self.PARAPHRASE_KEPT:
+            with self.subTest(line=line):
+                out, dropped = _guard(objective, answer, line, followup=False, step=1000)
+                self.assertEqual(dropped, 1)
 
     def test_flexibility_the_candidate_never_mentioned_is_replaced_on_a_pay_question(self):
         line = "Good to know you're flexible on that. And how open are you to negotiating that if an offer comes through?"
