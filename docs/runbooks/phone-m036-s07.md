@@ -186,7 +186,8 @@ the same line). Answers are never truncated to satisfy the guard.
 `essential_session_remaining`, `essential_time_unknown`,
 `essential_budget_unknown` (rollback value only),
 `essential_reconnect_entry_key` (a repair admitted on a restored leg's entry
-key), and an integer `turn_index`. No text, names, numbers or keys are logged.
+key; an upper bound on "heard twice" events, since it also fires when the
+earlier leg never repaired that key), and an integer `turn_index`. No text, names, numbers or keys are logged.
 
 ## Known limits
 
@@ -217,10 +218,12 @@ this slice at runtime.
 
 To stop only the repairs and follow-ups on reconnect legs, set
 `PHONE_RECONNECT_PROBES=none` on the phone worker (`fly.phone.toml` pins
-`"fresh"`). The worker fingerprint changes with it, so match it with
-`node scripts/m036-release-profile.mjs fingerprint`. The release tool
-treats the value as owner-pinned and accepts `none` only once the
-integration that adds config rollback entries lands.
+`"fresh"`). The worker fingerprint changes with it. On this branch the
+value is set by hand: `node scripts/m036-release-profile.mjs fingerprint`
+REFUSES `none` ("owner-pinned value changed") until the bundle integration
+adds `"PHONE_RECONNECT_PROBES": "none"` to the voice `configRollback`
+block; from then on the tool prints the `rollback:PHONE_RECONNECT_PROBES`
+fingerprint row to match against.
 
 ## Tests
 
