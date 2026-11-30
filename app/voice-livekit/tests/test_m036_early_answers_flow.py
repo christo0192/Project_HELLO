@@ -284,6 +284,71 @@ class TestReviewSchedules(_Flow):
         self.assertIn("q10", [c["key"] for c in on["commits"]])
 
 
+class TestPartialAskRepeats(_Flow):
+    """Review int4c M2 (S23 N4): after the partial ask, a repeat request (S06)
+    or an essential repair (S07) never re-asks the part the candidate already
+    gave. The bot's OWN delivered partial ask is replayed; without one the
+    model words an ask of only the remaining part. No code-authored question."""
+
+    HIKE = "My current CTC is 4 LPA and I'm expecting a 30 percent hike."
+    PARTIAL_Q7 = "Got it, a 30 percent hike. Is there any flexibility on that?"
+    CLAUSE_Q7 = "Is there any flexibility on that?"
+    CITY = "I have worked in sales for three years. Currently I'm residing in Bangalore."
+    PARTIAL_Q9 = "Thanks, 30 days. Which part of the city do you live in?"
+    CLAUSE_Q9 = "Which part of the city do you live in?"
+
+    def _assert_replayed(self, on, row, clause, full):
+        self.assertTrue(row["fallback"].endswith(clause), row["fallback"])
+        self.assertNotIn(full, row["fallback"])
+        self.assertTrue(any(clause in i for i in row["instructions"]), row["instructions"])
+        self.assertFalse(any(full in i for i in row["instructions"]), row["instructions"])
+        self.assertEqual(self.asked(on, full), [])
+
+    def test_case_a_repeat_after_the_q7_partial_ask_replays_only_that_ask(self):
+        script = _script({h.Q6: self.HIKE, h.Q7: ["Sorry, can you repeat that?", "Yes, it is negotiable."]})
+        on = self.run_call(h.ON, script, lines={5: self.PARTIAL_Q7})
+        self._assert_replayed(on, on["trace"][6], self.CLAUSE_Q7, h.Q7)
+        self.assertIn("early_partial_repeat_replayed", self.early(on))
+        q7 = next(c for c in on["commits"] if c["key"] == "q7")
+        self.assertEqual(q7["disposition"], "asked_answered")
+
+    def test_case_b_repeat_after_the_q9_partial_ask_replays_only_that_ask(self):
+        script = _script({h.Q1: self.CITY, h.Q9: ["Sorry, I didn't get you.", "HSR Layout."]})
+        on = self.run_call(h.ON, script, lines={7: self.PARTIAL_Q9})
+        self._assert_replayed(on, on["trace"][8], self.CLAUSE_Q9, h.Q9)
+        self.assertIn("early_partial_repeat_replayed", self.early(on))
+        q9 = next(c for c in on["commits"] if c["key"] == "q9")
+        self.assertEqual(q9["disposition"], "asked_answered")
+
+    def test_without_a_delivered_partial_ask_the_model_asks_only_the_rest(self):
+        script = _script({h.Q6: self.HIKE, h.Q7: ["Sorry, can you repeat that?", "Yes, it is negotiable."]})
+        on = self.run_call(h.ON, script, lines={5: "Got it, a 30 percent hike."})
+        row = on["trace"][6]
+        verbatim = [i for i in row["instructions"] if "in these words" in i]
+        self.assertFalse(any(h.Q7 in i for i in verbatim), verbatim)
+        self.assertTrue(any(ea.PARTIAL_REPEAT_LEAD in i and 'their expected CTC: "30 percent hike"' in i
+                            and "Do not ask for that again" in i for i in row["instructions"]),
+                        row["instructions"])
+        self.assertIn("early_partial_repeat_reworded", self.early(on))
+
+    def test_an_essential_repair_after_the_q7_partial_ask_replays_only_that_ask(self):
+        # S07 needs a delivered compensation ask: this partial ask names the CTC.
+        clause = "How open are you to negotiating on that expected CTC?"
+        script = _script({h.Q6: self.HIKE,
+                          h.Q7: ["I really enjoy cooking Italian food with my family on weekends.",
+                                 "Yes, it is negotiable."]})
+        on = self.run_call(h.ON, script, lines={5: "Got it, a 30 percent hike. " + clause})
+        self.assertIn("essential_hold", [dict(l[1]).get("error_category") for l in on["logs"]])
+        self._assert_replayed(on, on["trace"][6], clause, h.Q7)
+        self.assertIn("early_partial_repair_replayed", self.early(on))
+
+    def test_child_off_keeps_the_inherited_full_question_repeat(self):
+        script = [PLAIN[q] for q in h.PLAN[:5]] + [self.HIKE, "Sorry, can you repeat that?",
+                                                   "I am expecting 6 LPA and I am open to negotiation."]
+        off = self.run_call(h.CHILD_OFF, script)
+        self.assertTrue(any(h.Q7 in i for i in off["trace"][6]["instructions"] if "in these words" in i))
+
+
 class TestPartial(_Flow):
     def test_expected_hike_known_asks_only_negotiation(self):
         part = "And how open are you to negotiating that number if an offer comes through?"
@@ -302,7 +367,9 @@ class TestPartial(_Flow):
         q7 = next(c for c in on["commits"] if c["key"] == "q7")
         self.assertEqual(q7["disposition"], "asked_answered")
         # The known amount is never asked again (no S13 follow-up for it).
-        self.assertNotIn("general_followup_asked", [dict(l[1]).get("error_category") for l in on["logs"]])
+        # Review int4c N5: "general_hold" is S13's real hold category (the
+        # former "general_followup_asked" exists nowhere, so it was vacuous).
+        self.assertNotIn("general_hold", [dict(l[1]).get("error_category") for l in on["logs"]])
 
     def test_city_known_asks_only_the_area(self):
         script = _script({h.Q1: "I have worked in sales for three years. Currently I'm residing in Bangalore.",

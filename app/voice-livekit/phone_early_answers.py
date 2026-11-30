@@ -100,6 +100,23 @@ KNOWN_NOTE = (
     " The candidate already told you {facts}. Do not ask for that again; ask only the "
     "remaining part ({part})."
 )
+#: Review int4c M2 (N4): a repeat request (S06) or an essential repair (S07)
+#: after the partial ask, when the bot's own delivered partial ask cannot be
+#: replayed. Facts for the model only (it words the ask); followed by the
+#: authorized question for reference and KNOWN_NOTE.
+PARTIAL_REPEAT_LEAD = (
+    "The candidate asked you to repeat your question or checked that you are there; they "
+    "have not answered it yet. Say a very short lead, then ask ONE short question about only "
+    "the remaining part of the authorized question below, in your own words, and wait. Do not "
+    "thank them, do not react as if they answered, and do not ask about anything else. The "
+    "full authorized question, for reference only: "
+)
+PARTIAL_REPAIR_LEAD = (
+    "The candidate's reply did not answer the remaining part of the authorized question "
+    "below; it may have been unrelated or the line may have garbled it. Without commenting on "
+    "or judging what they said, ask ONE short question about only that remaining part, in "
+    "your own words, and wait. The full authorized question, for reference only: "
+)
 CORRECTION_LEAD = (
     "The candidate has just corrected {label}: now \"{span}\". Acknowledge the correction "
     "in a few words of your own before you continue. "

@@ -10407,15 +10407,69 @@ async def _run_native_phone_screening(
         )
         return True
 
+    def _early_partial_clause(question: Any) -> tuple[bool, str | None]:
+        """M036 S23 (review int4c M2): (armed, clause) for a repair of the key
+        the bot has just asked partly. ``armed``: S23's partial ask is armed
+        for this key (and S13 holds no follow-up of it). ``clause``: the
+        question sentence(s) of the bot's OWN delivered partial ask, only when
+        that line asked the remaining part and nothing else; None otherwise
+        (the caller lets the model word an ask of only the remaining part).
+        Never a code-authored question."""
+        if early_answers is None:
+            return False, None
+        if general_followups and general_followup["key"] == getattr(question, "key", None):
+            return False, None  # S13's own held follow-up owns the repair
+        armed = early_answers.partial_for(question)
+        if armed is None or not getattr(armed, "missing", ""):
+            return False, None
+        line = latest_assistant[0]
+        if (
+            not isinstance(line, str) or not line.strip()
+            or _played_text_of_cut_line(line) is not None
+            or not early_answers.partial_ask_delivered(question, line)
+        ):
+            return True, None
+        verdict = phone_question_slots.followup_delivery(
+            phone_question_slots.resolve_question_spec(getattr(question, "text", None)),
+            armed.missing, line,
+            question_acts=phone.phone_generated_question_act_count(line),
+            candidate_fragments=early_answers.fragments_for(question),
+        )
+        if verdict != phone_question_slots.DELIVERED:
+            return True, None
+        return True, phone_question_slots.followup_question_text(line)
+
+    def _author_early_partial_reask(turn_ctx: Any, question: Any, lead: str, control: str) -> None:
+        """M036 S23 (review int4c M2): facts for the model, never a sentence
+        to say: ask only the remaining part (KNOWN_NOTE). The snapshot set by
+        the caller stays the inherited one (a stall recovers as before)."""
+        authorize_generated_reply(question.spoken_text, control_text=control)
+        if turn_ctx is not None:
+            add_turn_instruction(
+                turn_ctx, lead + question.spoken_text + early_answers.known_note(question),
+            )
+
     def _author_repeat_presence(turn_ctx: Any, question: Any, kind: str) -> None:
-        """M036 S06: the fixed lead plus the SAME owed question, verbatim."""
-        line = phone.phone_repeat_presence_reply(kind, question.spoken_text)
+        """M036 S06: the fixed lead plus the SAME owed question, verbatim.
+        M036 S23 (review int4c M2): after the partial ask, the SAME owed ask
+        is the bot's own partial ask, never the full question again."""
+        early_armed, early_clause = _early_partial_clause(question)
+        line = phone.phone_repeat_presence_reply(kind, early_clause or question.spoken_text)
         line = _general_followup_repeat_line(question, kind) or line  # M036 S13
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(
             line, objective=question.spoken_text,
-            fallback_without_prefix=question.spoken_text,
+            fallback_without_prefix=early_clause or question.spoken_text,
         )
+        if early_armed:
+            if early_clause is None:
+                _author_early_partial_reask(
+                    turn_ctx, question, phone_early_answers.PARTIAL_REPEAT_LEAD,
+                    PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL,
+                )
+                _early_log("early_partial_repeat_reworded")
+                return
+            _early_log("early_partial_repeat_replayed")
         if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
             reply_snapshot["fallback_without_prefix"] = general_followup_snapshot[question.key][1]
         if _model_followup_held(question):  # M036 S13 (model): the model's own question
@@ -10808,15 +10862,27 @@ async def _run_native_phone_screening(
         turn_ctx: Any, question: Any, kind: str, *, correction: bool = False,
         style: str | None = None,
     ) -> None:
-        """M036 S07: the warm lead plus ONLY the authorized essential ask."""
+        """M036 S07: the warm lead plus ONLY the authorized essential ask.
+        M036 S23 (review int4c M2): after the partial ask, that ask is the
+        bot's own partial ask, never the full question again."""
+        early_armed, early_clause = _early_partial_clause(question)
         line = phone.phone_essential_repair_line(
-            kind, question.spoken_text, correction=correction, style=style,
+            kind, early_clause or question.spoken_text, correction=correction, style=style,
         )
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(
             line, objective=question.spoken_text,
-            fallback_without_prefix=question.spoken_text,
+            fallback_without_prefix=early_clause or question.spoken_text,
         )
+        if early_armed:
+            if early_clause is None:
+                _author_early_partial_reask(
+                    turn_ctx, question, phone_early_answers.PARTIAL_REPAIR_LEAD,
+                    PHONE_ESSENTIAL_REPAIR_CONTROL,
+                )
+                _early_log("early_partial_repair_reworded")
+                return
+            _early_log("early_partial_repair_replayed")
         authorize_generated_reply(
             question.spoken_text, control_text=PHONE_ESSENTIAL_REPAIR_CONTROL,
         )

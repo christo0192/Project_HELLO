@@ -107,7 +107,14 @@ model acknowledges the value in passing, in its own words and with the
 candidate's own value, then asks the next unanswered question; a partly
 answered question is asked for its missing part only (the model is told that part
 with S13's one missing-part table, `PART_LABEL`; S13 then asks no follow-up
-for that same part, log `general_early_partial_asked`). Strict rules decide
+for that same part, log `general_early_partial_asked`). A repeat request (S06)
+or an essential repair (S07) right after that partial ask replays the bot's
+OWN partial ask when it asked only the remaining part
+(`early_partial_repeat_replayed`, `early_partial_repair_replayed`); otherwise
+the model words an ask of only the remaining part
+(`early_partial_repeat_reworded`, `early_partial_repair_reworded`). If that
+generation stalls, the recovery is the planned question (no code-authored
+question exists for a part). Strict rules decide
 ("when unsure, ask"); current CTC and years of experience are not mapped. The
 skipped key is filed through 0086's own forward-skip row
 (`volunteered_with_evidence`, no migration, no API change); that row points at
@@ -124,7 +131,9 @@ never the skipped key), pinned end to end by
 `skip_full`, `skip_partial`, `skip_deferred`, `inherited_vetoed`,
 `sayback_played`, `sayback_unheard`, `sayback_mismatch`, `corrected_after_skip`,
 `contested`, `sayback_disputed`, `sayback_dispute_followup`,
-`sayback_dispute_kept`). A later correction or move ("not Koramangala, I
+`sayback_dispute_kept`, `early_partial_repeat_replayed`,
+`early_partial_repeat_reworded`, `early_partial_repair_replayed`,
+`early_partial_repair_reworded`). A later correction or move ("not Koramangala, I
 meant ...", "I shifted to ...") before the question is reached reopens the
 value, so the question is asked normally. A turn right after a played say-back
 that disputes it ("no, that's not right") is held (nothing commits, no repair
