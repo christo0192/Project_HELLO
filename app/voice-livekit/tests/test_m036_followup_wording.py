@@ -836,6 +836,9 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
         (Q7, "I'm open to negotiation, I need a steady salary after my last company stopped paying us.",
          "I'm sorry your last company stopped paying, that's a rough spot to be in. "
          "And what annual CTC do you have in mind for this role?"),
+        # The bundle review's N1 line (recorded DeepSeek, q3.call_count).
+        (Q3, "Talk time was about 3 hours, but my manager kept shouting for more and it was stressful.",
+         "That does sound like a lot of pressure. And roughly how many calls did you handle per day?"),
         (Q8, "Yes, I can start by then, I have been at home since my mother passed away.",
          "I'm so sorry about your mother. And what's your current notice period?"),
         (Q8, "Yes, I can join by then, I was laid off last month.",
