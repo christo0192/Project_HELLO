@@ -1300,6 +1300,17 @@ _ACK_CONTEXT_SUBJECT_RE = re.compile(
     r"happy to|i don't have)\b",
     re.IGNORECASE,
 )
+#: Model follow-up only: cue words that are question words, read as the
+#: question only when they open their sentence (see ``_cue_opens``).
+_ACK_INITIAL_CUE_RE = re.compile(
+    r"^(?:what|what's|whats|how|when|where|which|who|why|whether|next|is\s+(?:it|there|that))$",
+    re.IGNORECASE,
+)
+#: A question word right after one of these is embedded, not asked.
+_ACK_EMBEDDING_WORDS = frozenset({
+    "that's", "thats", "it's", "this", "is", "was", "of", "about", "exactly", "know", "see",
+    "understand", "hear", "imagine", "appreciate", "like", "love", "right",
+})
 _ACK_SENTENCE_END_RE = re.compile(r"[.!?…]\s*$|\n\s*$")
 #: A clean clause ending "<determiner> <word>," ("a nice,") is not a whole
 #: phrase: it is held with the next clause, so a closure never follows it.
@@ -1351,21 +1362,33 @@ def _ack_overlap_words(text: Any) -> set[str]:
 #: acknowledgement flag; bounded gaps, no ``.*``. A verdict is a verdict even
 #: when the candidate used the same words ("I'm a good fit").
 PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in (
-    # Suitability: "a great fit", "a perfect match".
-    r"\b(?:great|good|perfect|strong|ideal|natural|excellent|right|solid|nice|real)\s+(?:fit|match)\b",
-    # A forecast about them: "you'll do well here", "you'd fit right in".
+    # Suitability: "a great fit", "a perfect match", "a natural for this",
+    # "a real asset to any team" (finalizer).
+    r"\b(?:great|good|perfect|strong|ideal|natural|excellent|right|solid|nice|real)\s+(?:fit|match)\b"
+    r"|\ba\s+natural\s+(?:for|at)\b|\b(?:an?|real|great|big|huge|valuable)\s+asset\b",
+    # A forecast about them: "you'll do well here", "you'd fit right in",
+    # "you'll settle in easily", "you must be a star" (finalizer).
     r"\b(?:you'?(?:ll|d)|you\s+(?:will|would|should|might))\s+"
     r"(?:(?:really|definitely|surely|probably|certainly|totally|easily)\s+)?"
     r"(?:do\s+(?:really\s+)?(?:well|great|brilliantly)|fit\s+(?:right\s+)?in|thrive|excel|shine|"
-    r"nail\s+(?:it|this)|be\s+(?:a\s+|an\s+)?(?:great|good|perfect|ideal|natural|strong|valuable|real|asset)\b)",
-    # Their chances or standing: "a strong profile", "good chances".
+    r"settle\s+(?:right\s+)?(?:in|down)|adjust|adapt|pick\s+(?:it|this|things)\s+up|"
+    r"nail\s+(?:it|this)|be\s+(?:just\s+)?(?:fine|okay|ok|alright)\b|"
+    r"be\s+(?:a\s+|an\s+)?(?:great|good|perfect|ideal|natural|strong|valuable|real|asset)\b)"
+    r"|\byou\s+must\s+be\s+(?:a|an|really|very|so|quite|great|good)\b",
+    # Their chances or standing: "a strong profile", "good chances", "a
+    # strong position", "quite something" (finalizer).
     r"\b(?:good|great|strong|excellent|solid|impressive|fair|high|real)\s+"
-    r"(?:chances?|shot|odds|candidates?|profile)\b",
+    r"(?:chances?|shot|odds|candidates?|profile|position)\b"
+    r"|\bquite\s+(?:something|an?\s+(?:achievement|feat|accomplishment|record))\b",
     # The outcome: "the next round", "move you forward".
     r"\b(?:shortlist\w*|next\s+round|move\s+you\s+(?:forward|ahead)|take\s+you\s+forward|"
     r"hiring\s+decision|get\s+(?:the|this)\s+(?:job|role|offer)|be\s+selected|you're\s+(?:selected|hired))\b",
     # The team's acceptance: "that should be fine with the team", "works for us".
-    r"\b(?:fine|okay|ok|great|perfect|no\s+problem|not\s+a\s+problem|works?|acceptable|manageable|doable)"
+    # "works perfectly for the team", "makes things easier for us", "a real
+    # plus for us" (finalizer).
+    r"\b(?:fine|okay|ok|great|perfect|no\s+problem|not\s+a\s+problem|works?|acceptable|manageable|doable|"
+    r"easier|simpler|better|helpful|useful|good|ideal|plus)"
+    r"(?:\s+(?:perfectly|really|just|absolutely|totally|completely|nicely|well))?"
     r"\s+(?:with|for)\s+(?:us|the\s+team|our\s+team|the\s+company|the\s+role|this\s+role|the\s+hiring\s+team)\b",
     # A promise: "we can match that", "we'll work with that".
     r"\b(?:we\s+(?:can|could|will|would|should)|we'?ll|we'?d|the\s+team\s+(?:can|could|will|would|should))\s+"
@@ -1380,7 +1403,10 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # "right in the space we work in" (read before the "what" cue).
     r"|\b(?:what|the\s+space|the\s+area|the\s+field)\s+we(?:'re)?\s+"
     r"(?:do|work\s+in|sell|need|look\s+for|looking\s+for|focus\s+on|usually\s+see)\b"
-    r"|\bright\s+up\s+our\s+(?:street|alley)\b",
+    r"|\bright\s+up\s+our\s+(?:street|alley)\b"
+    # A fact about the company's people ("lots of our people come from
+    # there") (finalizer).
+    r"|\b(?:lots|many|plenty|most|a\s+lot)\s+of\s+our\s+(?:people|team|staff|colleagues|employees|counsellors)\b",
     # Praise that grades how well they did: "impressive", "great results".
     r"\b(?:impressive|excellent|outstanding|remarkable|exceptional|stellar|phenomenal|commendable)\b"
     r"|\b(?:well\s+done|good\s+job|great\s+job|nice\s+work|great\s+work|good\s+work)\b"
@@ -1394,33 +1420,40 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     r"|\bstands?\s+out\b|\b(?:job[\s-]?)?hopp(?:ing|er|ed)\b"
     r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b"
     r"|\bwhich\s+says\s+(?:something|a\s+lot)\b|\bunder\s+your\s+belt\b"
+    # "says a lot about your commitment", "a useful one to have sold",
+    # "that will definitely help you here" (finalizer).
+    r"|\bsays\s+(?:a\s+lot|something|plenty|a\s+great\s+deal)\s+about\b"
+    r"|\buseful\s+(?:one|thing|skill|course|product)\s+to\s+have\b"
+    r"|\b(?:will|would|should|could|can|'ll)\s+(?:definitely\s+|really\s+|certainly\s+|surely\s+|only\s+)?"
+    r"(?:help|serve|benefit)\s+you\b"
     # Grading how long they stayed (stability is screened): "a decent run",
     # "a good, steady run", "a nice long stretch" (lane K).
     r"|\b(?:good|decent|nice|solid|steady|healthy|reasonable|respectable|great|strong|fair)"
     r"(?:,?\s+(?:long|steady|good|solid|healthy))?\s+(?:run|runs|stretch|stretches|stint|stints|tenure|innings)\b"
     r"(?!\s+of\b)"
     # Their background called relevant or reassuring (lane K).
-    r"|\b(?:sounds|seems|looks|is|was|that's|very|really|quite|highly|directly)\s+"
-    r"(?:really\s+|very\s+|quite\s+|highly\s+|directly\s+|so\s+)?relevant\b|\breassur(?:ing|ed|es|e)\b"
+    r"|\b(?:sounds|seems|looks|is|was|that's|very|really|quite|highly|directly|definitely|absolutely|totally)\s+"
+    r"(?:really\s+|very\s+|quite\s+|highly\s+|directly\s+|so\s+|definitely\s+|absolutely\s+|totally\s+|"
+    r"certainly\s+)?relevant\b|\breassur(?:ing|ed|es|e)\b"
     # Praise of their background: "a good grounding", "a solid background",
     # "solid phone exposure", "a solid feel for the pace".
     r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right)\s+(?:[\w-]+\s+)?"
     r"(?:background|grounding|foundation|exposure|feel)\b",
-    # How near or far a place is, which the candidate never said ("quite a
-    # distance from here", "a fair way from Bangalore", "quite a daily
-    # stretch", "is quite close to Koramangala") (lane K).
-    r"\b(?:quite\s+a|a\s+(?:fair|long|good|short|bit\s+of\s+a))\s+(?:daily\s+)?(?:distance|trek|hop|commute|drive|ride)\b"
-    r"|\b(?:quite\s+a|a\s+(?:fair|long|good))\s+way\s+(?:from|to|away|off)\b|\bquite\s+a\s+daily\s+stretch\b"
-    r"|\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+)?(?:close\s+(?:by|to)|nearby|near\s+to|far\s+(?:away|from))\b"
-    r"|\bis\s+quite\s+a\s+(?:daily\s+)?stretch\b"
-    r"|\b(?:a\s+(?:good|fair)\s+bit|quite\s+a\s+bit)\s+(?:across|away|of\s+(?:a\s+)?(?:commute|travel|distance|drive|ride))\b"
-    # "<place>'s handy" (nearness); "that's handy" / "it's handy" is a mild remark.
-    r"|\b(?!(?:that|it|this|what|there)'s\b)[a-z]+'s\s+(?:pretty\s+|quite\s+|very\s+|really\s+)?handy\b",
-    # Reassurance that a gap or a "no" is fine: "that's completely fine",
-    # "not a problem at all", "plenty of people come into this fresh".
+    # (How near or far a place is: PHONE_WARM_FOLLOWUP_FAR_CLAIM / _NEAR_CLAIM,
+    # read against what the candidate said.)
+    # Reassurance that a gap, a "no" or what they hoped is fine: "that's
+    # completely fine", "not a problem at all", "plenty of people come into
+    # this fresh"; "that won't be held against you", "not too
+    # high at all", "a perfectly normal target", "early enough" (finalizer).
     r"\b(?:that's|that\s+is|it's|it\s+is)\s+(?:completely|totally|perfectly|absolutely)\s+"
     r"(?:fine|okay|ok|alright|normal)\b|\bnot\s+a\s+(?:problem|concern|issue|deal-?breaker)\b"
-    r"|\bplenty\s+of\s+(?:people|candidates|folks)\b|\bdon't\s+worry\b",
+    r"|\bplenty\s+of\s+(?:people|candidates|folks)\b|\bdon't\s+worry\b"
+    r"|\bnothing\s+to\s+worry\b"
+    r"|\b(?:won't|will\s+not|wouldn't|would\s+not|doesn't|does\s+not|shouldn't|should\s+not)\s+"
+    r"(?:\w+\s+)?(?:count|be\s+held|go|weigh|work)\s+against\b"
+    r"|\bnot\s+(?:too|that|so|very)\s+(?:high|low|bad|few|little|late)\b"
+    r"|\b(?:perfectly|completely|totally|absolutely|quite)\s+normal\b"
+    r"|\b(?:early|soon|quick|near|close)\s+enough\b",
 ))
 #: On a pay question only (the planned question is about pay): a verdict on
 #: the expectation ("that's a fair expectation", "quite reasonable", "on the
@@ -1430,16 +1463,20 @@ PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT = re.compile(
     r"\b(?:fair|fairly|reasonable|realistic|sensible|modest|competitive|standard|typical|ambitious|"
     r"steep|justified|doable|workable|affordable|generous|aggressive|higher|lower|makes\s+sense|"
     r"on\s+the\s+(?:higher|lower|high|low)\s+side|in\s+line\s+with|market\s+rate|"
-    r"within\s+(?:the|our|a)\s+(?:range|budget|band|bracket)|"
+    r"within\s+(?:the\s+|our\s+|a\s+|your\s+)?(?:range|budget|band|bracket)|"
     r"(?:that's|that\s+is|it's|it\s+is|sounds|seems)\s+(?:a\s+bit\s+|quite\s+|very\s+|pretty\s+|rather\s+|too\s+)?"
-    r"(?:high|low))\b",
+    r"(?:high|low)|"
+    # "quite a low figure", "a big jump" (finalizer).
+    r"(?:low|high|modest|steep|hefty|big|small|large)\s+(?:figure|number|ask|expectation|amount|package|"
+    r"jump|hike|ctc))\b",
     re.IGNORECASE,
 )
 #: Words of a pay-verdict match that are not the judging word itself.
 _FOLLOWUP_PAY_FRAME = frozenset({
     "on", "the", "side", "in", "line", "with", "within", "our", "a", "range", "budget", "band",
     "bracket", "market", "rate", "that's", "that", "is", "it's", "it", "sounds", "seems", "bit",
-    "quite", "very", "pretty", "rather", "too", "makes", "sense",
+    "quite", "very", "pretty", "rather", "too", "makes", "sense", "your", "figure", "number", "ask",
+    "expectation", "amount", "package", "jump", "hike", "ctc",
 })
 #: On a model follow-up only, words that describe the act of answering or the
 #: topic ("thanks for confirming the joining timeline", "covering the joining
@@ -1460,8 +1497,14 @@ _FOLLOWUP_ACK_FRAMING = frozenset({
 #: On a model follow-up only, "shift" meaning a change ("a big shift", "a
 #: sensible shift") is not the work-shift topic; "a day shift" never matches.
 _FOLLOWUP_SHIFT_AS_CHANGE_RE = re.compile(
-    r"\b(?:big|real|major|huge|sensible|natural|career|nice|good|clear|significant|welcome|bold)\s+shift\b",
+    r"\b(?:big|real|major|huge|sensible|natural|career|nice|good|clear|significant|welcome|bold)\s+shift\b"
+    r"|\bquite\s+a\s+shift\b",
     re.IGNORECASE,
+)
+#: On a pay question only: "where you're starting from" is the figure they
+#: start from, not a joining date (finalizer).
+_FOLLOWUP_STARTING_POINT_RE = re.compile(
+    r"\b(?:where|what)\s+you(?:'re|\s+are)\s+starting\s+from\b|\bstarting\s+point\b", re.IGNORECASE,
 )
 #: On a model follow-up only, words for the same thing: when the CANDIDATE
 #: said one of a group (never the planned question), every word of it is
@@ -1507,35 +1550,160 @@ _FOLLOWUP_ACK_TIMING_TOPIC_RE = re.compile(
     r"^(?:notice|join|joins|joined|joining|start|starts|started|starting|availab\w*|dates?|"
     r"serving|serve|immediate\w*)$"
 )
-#: Lane K (bundle review N1): on a model follow-up only, a sentence that
-#: carries a word of sympathy ("I'm sorry", "that must have been hard", "that
-#: sounds stressful") after a hardship. The base S09 rule would swap it for a
+#: Lane K (bundle review N1; finalizer, review MUST-FIX 1): on a model
+#: follow-up only, a sentence with an explicit kind word ("I'm sorry", "that
+#: must have been hard", "that sounds stressful", "I hope he's recovering")
+#: after a real hardship in the answer the candidate JUST gave
+#: (``phone_warm_followup_hardship``). The base S09 rule would swap it for a
 #: stock thank-you because it paraphrases a pay or job hardship in words the
 #: candidate never used ("going months without pay"); that coldness is what
-#: the owner's warmth decision rules out. A verdict, a figure or an unsaid
-#: reading of timing or flexibility in it is still replaced. Bounded, no ``.*``.
-_FOLLOWUP_SYMPATHY_RE = re.compile(
-    r"\b(?:sorry|condolences|tough|stressful|difficult|rough|painful|upsetting|heartbreaking|"
-    r"awful|terrible|hard\s+(?:time|times|situation|period|phase|year|spot|blow|thing)|"
-    r"(?:must|would|must've|would've)\s+(?:have\s+)?been\s+(?:really\s+|very\s+|so\s+|incredibly\s+)?"
-    r"(?:hard|tough|difficult|rough|stressful|painful)|"
-    r"(?:that's|that\s+is|it's|it\s+is|is|was)\s+(?:really\s+|very\s+|so\s+|incredibly\s+)?hard|"
+#: the owner's warmth decision rules out. A bare evaluative word about
+#: something else ("a tough commute", "the relocation is difficult anyway")
+#: is not sympathy. A verdict, a figure or an unsaid reading of timing or
+#: flexibility in it is still replaced. Bounded, no ``.*``.
+_SYMPATHY_FEELING = (
+    r"hard|tough|difficult|rough|stressful|painful|draining|unsettling|upsetting|heartbreaking|"
+    r"awful|terrible|frightening|scary|worrying|exhausting"
+)
+PHONE_WARM_FOLLOWUP_SYMPATHY = re.compile(
+    r"\b(?:sorry|condolences|sympath\w*|"
+    r"(?:must|would|must've|would've|can't|cannot|couldn't|could\s+not)\s+(?:have\s+)?(?:been|be)\s+"
+    r"(?:\w+\s+){0,2}?(?:" + _SYMPATHY_FEELING + r"|easy|a\s+lot)|"
+    r"(?:that|it|this)(?:'s|\s+is|\s+was|\s+sounds|\s+sounded|\s+does\s+sound|\s+must\s+be)\s+(?:like\s+)?"
+    r"(?:(?:a|such\s+a)\s+)?(?:really\s+|very\s+|so\s+|genuinely\s+|incredibly\s+|truly\s+|quite\s+)?"
+    "(?:" + _SYMPATHY_FEELING + r")|"
+    r"(?:hard|tough|difficult|rough)\s+(?:to\s+(?:deal\s+with|go\s+through|handle|face|bear)|"
+    r"time|times|patch|phase|period)|"
     r"hope\s+(?:he|she|they|you|your\s+\w+)(?:'s|'re|\s+is|\s+are)?\s+"
-    r"(?:doing|feeling|getting|recovering|better|okay|ok|well))\b",
+    r"(?:doing|feeling|getting|recovering|better|okay|ok|well|keeping))\b",
+    re.IGNORECASE,
+)
+#: A real hardship in the candidate's own answer (as the follow-up
+#: instruction lists them): a death, a serious illness or an accident,
+#: losing a job in a layoff or a shutdown, not being paid, harassment or
+#: mistreatment at work. Bounded, no ``.*``.
+PHONE_WARM_FOLLOWUP_HARDSHIP = re.compile(
+    r"\b(?:passed\s+away|died|death|demise|funeral|"
+    r"(?:father|mother|dad|mom|mum|papa|brother|sister|husband|wife|son|daughter|parent|grand\w+)\s+"
+    r"(?:passed|died|expired)|"
+    r"lost\s+(?:my|our|his|her)\s+(?:\w+\s+)?(?:father|mother|dad|mom|mum|brother|sister|husband|wife|son|"
+    r"daughter|parents?|baby|child|job)|"
+    r"ill|illness|sick|unwell|hospital\w*|surgery|accident|injur\w*|stroke|cancer|heart\s+attack|"
+    r"diagnos\w*|treatment|medical|dengue|typhoid|chemo\w*|"
+    r"health\s+(?:got|went|became|issues?|problems?|reasons?|scare)|"
+    r"laid\s+off|lay-?offs?|retrench\w*|let\s+(?:\w+\s+){0,3}go|fired|terminated|"
+    r"shut\s*down|shutting\s+down|closed\s+down|company\s+closed|bankrupt\w*|collapsed|went\s+under|"
+    r"unpaid|without\s+(?:any\s+)?(?:pay|salary)|not\s+(?:being\s+)?paid|no\s+salary|"
+    r"(?:stopped|never|didn't|did\s+not)\s+(?:\w+\s+){0,2}?(?:paying|paid|pay)|"
+    r"harass\w*|mistreat\w*|abus\w*|bull(?:y|ied|ying)|shout\w*|yell\w*|humiliat\w*)\b",
     re.IGNORECASE,
 )
 
 
-def phone_warm_followup_ack_judged(clause: Any, candidate_words: Any, *, money: bool = False) -> bool:
+def phone_warm_followup_hardship(answer: Any) -> bool:
+    """True when the answer the candidate just gave states a real hardship
+    (the only case the sympathy keep-rule is read). Pure."""
+    return isinstance(answer, str) and PHONE_WARM_FOLLOWUP_HARDSHIP.search(answer) is not None
+
+
+#: Lane K finalizer (review MUST-FIX 2): the candidate asks or hopes for
+#: reassurance ("I hope that is not too low", "is that okay"). Bounded.
+PHONE_WARM_FOLLOWUP_FISHING = re.compile(
+    r"\bi\s+hope\s+(?:that|it|this|that's|it's|thats|its)\b|\bhope\s+(?:that's|it's|that\s+is|it\s+is)\b"
+    r"|\b(?:is|was)\s+(?:that|it|this)\s+(?:okay|ok|fine|alright|enough|normal|relevant|a\s+problem|"
+    r"an\s+issue|too\s+\w+)\b"
+    r"|\b(?:won't|will\s+not|doesn't|does\s+not)\s+(?:\w+\s+)?(?:count|be\s+held|go)\s+against\b",
+    re.IGNORECASE,
+)
+#: After such an answer, an evaluative word in the acknowledgement answers
+#: the fishing question ("That's a fair number of calls", "a good figure",
+#: "close enough", "no worries"): it is read as a verdict, not a mild remark
+#: ("no worries" after an apology is a kind word). Bounded.
+PHONE_WARM_FOLLOWUP_FISHING_REPLY = re.compile(
+    r"\b(?:that's|that\s+is|it's|it\s+is|this\s+is|is|are|was|sounds|seems|looks|feels|a|an)\s+"
+    r"(?:(?:a|an|quite|very|pretty|really|perfectly|completely|totally|absolutely|definitely|certainly|"
+    r"still|more\s+than)\s+){0,2}"
+    r"(?:fair|decent|solid|reasonable|healthy|respectable|fine|okay|ok|alright|normal|relevant|useful|good|"
+    r"great|acceptable|standard|common|typical|understandable|close|near|manageable|workable)\b"
+    r"|\benough\b|\bno\s+(?:problem|issue|concern|worries)\b|\bnot\s+(?:an?\s+)?(?:problem|issue|concern)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_followup_fishing(answer: Any) -> bool:
+    """True when the candidate's answer asks or hopes for reassurance. Pure."""
+    return isinstance(answer, str) and PHONE_WARM_FOLLOWUP_FISHING.search(answer) is not None
+
+
+#: Lane K (finalizer, review MUST-FIX 4): how far or near a place is, which
+#: the candidate never said. A "far" remark is theirs when they gave a
+#: distance, a travel time or called it far themselves ("a fair way" after
+#: "360 km away"); a "near" remark only when they called it close or near.
+#: Bounded, no ``.*``.
+PHONE_WARM_FOLLOWUP_FAR_CLAIM = re.compile(
+    r"\b(?:quite\s+a|a\s+(?:fair|long|good|bit\s+of\s+a|real))\s+(?:daily\s+)?"
+    r"(?:distance|trek|commute|drive|ride|journey|haul)\b"
+    r"|\b(?:quite\s+a|a\s+(?:fair|long|good))\s+way\s+(?:from|to|away|off|out)\b|\bquite\s+a\s+daily\s+stretch\b"
+    r"|\bis\s+quite\s+a\s+(?:daily\s+)?stretch\b"
+    r"|\b(?:a\s+(?:good|fair)\s+bit|quite\s+a\s+bit)\s+(?:across|away|out|of\s+(?:a\s+)?"
+    r"(?:commute|travel|distance|drive|ride|trek|journey))\b"
+    r"|\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+|too\s+)?far\s+(?:away|from|off|out)\b"
+    r"|\bacross\s+(?:the\s+)?town\b",
+    re.IGNORECASE,
+)
+PHONE_WARM_FOLLOWUP_NEAR_CLAIM = re.compile(
+    r"\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+|just\s+)?"
+    r"(?:close\s+(?:by|to)|nearby|near\s+to|right\s+(?:there|nearby|next\s+to))\b"
+    r"|\bnot\s+(?:too\s+|that\s+|very\s+|so\s+|all\s+that\s+)?far\b|\b(?:isn't|aren't)\s+(?:too\s+|that\s+|very\s+)?far\b"
+    r"|\bnext\s+door\b|\b(?:short|quick)\s+(?:daily\s+)?(?:hop|ride|drive|walk|commute|distance|trip)\b"
+    r"|\bclose\s+by\b|\baround\s+the\s+corner\b|\bwalking\s+distance\b"
+    # "<place>'s handy" (nearness); "that's handy" / "it's handy" is a mild remark.
+    r"|\b(?!(?:that|it|this|what|there)'s\b)[a-z]+'s\s+(?:pretty\s+|quite\s+|very\s+|really\s+)?handy\b",
+    re.IGNORECASE,
+)
+_THEIR_FAR_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:km|kms|kilomet\w*|minutes?|mins?|hours?|hrs?)\b|(?<!not\s)\bfar\b|\bdistance\b"
+    r"|\blong\s+(?:way|commute|drive|journey|ride)\b|\bhours?\s+away\b|\b(?:an?|one|two|three|half\s+an?)\s+hours?\b",
+    re.IGNORECASE,
+)
+_THEIR_NEAR_RE = re.compile(
+    r"\b(?:close|near|nearby|next\s+to|walk\w*|not\s+far|around\s+the\s+corner|on\s+my\s+(?:way|route))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_followup_ack_distance_claim(clause: Any, answer: Any = None) -> bool:
+    """True when an acknowledgement clause says how far or near a place is
+    and the candidate's ``answer`` does not ground it (None: never
+    grounded). Pure."""
+    if not isinstance(clause, str):
+        return False
+    said = answer if isinstance(answer, str) else ""
+    if PHONE_WARM_FOLLOWUP_FAR_CLAIM.search(clause) and not _THEIR_FAR_RE.search(said):
+        return True
+    return bool(PHONE_WARM_FOLLOWUP_NEAR_CLAIM.search(clause)) and not _THEIR_NEAR_RE.search(said)
+
+
+#: "room to grow" after a growth reason is the candidate's reason, not the
+#: pay topic ("room" is a pay word for the base rule).
+_FOLLOWUP_ROOM_TO_GROW_RE = re.compile(r"\broom\s+(?:to\s+(?:grow|learn)|for\s+(?:growth|learning))\b", re.I)
+
+
+def phone_warm_followup_ack_judged(
+    clause: Any, candidate_words: Any, *, money: bool = False, answer: Any = None,
+) -> bool:
     """True when an acknowledgement clause of a model-worded follow-up judges
-    the candidate's suitability, chances or the outcome, makes a promise, or
-    grades how well they did; with ``money`` (the planned question is about
+    the candidate's suitability, chances or the outcome, makes a promise,
+    grades how well they did or says how near or far a place is that their
+    ``answer`` does not ground; with ``money`` (the planned question is about
     pay), also a verdict on the pay expectation, unless its judging words are
     the candidate's own. A mild remark about what they said is not judged
     (owner, 2026-11-29). Pure."""
     if not isinstance(clause, str) or not clause.strip():
         return False
     if any(pattern.search(clause) for pattern in PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS):
+        return True
+    if phone_warm_followup_ack_distance_claim(clause, answer):
         return True
     if money is not True:
         return False
@@ -1608,7 +1776,13 @@ class PhoneWarmAckGuard:
     words that describe the act of answering (``_FOLLOWUP_ACK_FRAMING``), so
     a specific, true acknowledgement is not swapped for a stock line, and a
     reading of timing or flexibility the candidate never gave is enough
-    alone (``phone_warm_followup_ack_unsaid_reading``).
+    alone (``phone_warm_followup_ack_unsaid_reading``). Lane K finalizer: a
+    question word counts as a cue only when it opens its sentence (a relative
+    clause does not end the check); a flagged sentence is kept only for an
+    explicit kind word after a real hardship in the answer just given (a
+    context subject no longer exempts it); after an answer that fishes for
+    reassurance, an evaluative word is read as a verdict; a claim about how
+    near or far a place is counts unless the answer grounds it.
     False (the default, every other reply): byte-identical to before.
     """
 
@@ -1640,6 +1814,16 @@ class PhoneWarmAckGuard:
             relocation_question = isinstance(objective, str) and re.search(r"relocat", objective, re.I)
             if not relocation_question and any(w in self._candidate_words for w in _FOLLOWUP_ACK_SAME_MOVE):
                 self._support_followup |= _FOLLOWUP_ACK_SAME_MOVE
+        #: Follow-up only: the answer just given states a real hardship (the
+        #: sympathy keep-rule is read only then), asks for reassurance (an
+        #: evaluative word then answers it), or gives growth as the reason
+        #: ("room to grow" is then theirs, not the pay topic).
+        last = last_answer if isinstance(last_answer, str) else None
+        self._hardship = self._followup and phone_warm_followup_hardship(last)
+        self._fishing = self._followup and phone_warm_followup_fishing(last)
+        self._growth = self._followup and any(
+            w.startswith(("grow", "learn")) for w in self._candidate_words
+        )
         #: The held sentence was flagged by a follow-up judgement.
         self._held_judged = False
         #: Follow-up only: how many held clauses were clean lookahead before
@@ -1681,6 +1865,10 @@ class PhoneWarmAckGuard:
     def _flagged(self, clause: str) -> bool:
         if self._support_followup is not None:
             topic = _FOLLOWUP_SHIFT_AS_CHANGE_RE.sub(" ", clause)
+            if self._growth:
+                topic = _FOLLOWUP_ROOM_TO_GROW_RE.sub(" ", topic)
+            if self._money:
+                topic = _FOLLOWUP_STARTING_POINT_RE.sub(" ", topic)
             unsupported = phone_warm_ack_clause_unsupported(topic, self._support_followup) \
                 or phone_warm_followup_ack_unsaid_reading(clause, self._support_followup)
         else:
@@ -1702,9 +1890,17 @@ class PhoneWarmAckGuard:
         or a figure. Such a sentence is the question only with "?" or when it
         names the missing part, and no context subject exempts it."""
         return self._followup and (
-            phone_warm_followup_ack_judged(clause, self._candidate_words, money=self._money)
+            phone_warm_followup_ack_judged(
+                clause, self._candidate_words, money=self._money, answer=self._last_answer,
+            )
             or _FOLLOWUP_ACK_FIGURE_RE.search(clause) is not None
+            or (self._fishing and PHONE_WARM_FOLLOWUP_FISHING_REPLY.search(clause) is not None)
         )
+
+    def _sympathy(self, text: str) -> bool:
+        """Follow-up only: an explicit kind word after a real hardship in the
+        answer just given (review MUST-FIX 1)."""
+        return self._hardship and PHONE_WARM_FOLLOWUP_SYMPATHY.search(text) is not None
 
     def _protected(self, text: str, *, partial: bool = False) -> bool:
         if self._followup_part is not None:
@@ -1743,7 +1939,12 @@ class PhoneWarmAckGuard:
             # when it names the missing part; a bare cue word does not make
             # a verdict the question ("a nice fit with what we do here").
             return not unsaid and bool(self._followup_part.search(sentence))
-        cues = list(_ACK_ASK_CUE_RE.finditer(text))
+        # A question word ("where", "what", "next", "is that") is a cue only
+        # when it opens its sentence: inside a relative clause ("a clear
+        # picture of where you'd like to land") it is part of the
+        # acknowledgement, which is still read to its end (review MUST-FIX 3).
+        lead = self._sentence + "".join(self._held)
+        cues = [cue for cue in _ACK_ASK_CUE_RE.finditer(text) if self._cue_opens(lead, text, cue)]
         if cues and (not partial or any(self._whole_words_after(text, cue.end()) >= 3 for cue in cues)):
             # Still streaming: a cue is read once three more words follow it,
             # so "a big part of what" can still turn out to be "... what we
@@ -1760,6 +1961,21 @@ class PhoneWarmAckGuard:
             # so a verdict later in it is still read.
             return True
         return bool(self._followup_part.search(sentence))
+
+    @staticmethod
+    def _cue_opens(lead: str, text: str, cue: Any) -> bool:
+        """Follow-up only: an imperative or an inverted ask ("tell me",
+        "please", "would you") is a cue anywhere; a question word counts only
+        within the first three words of its sentence, and not right after a
+        word that embeds it ("that's where", "I know how")."""
+        if not _ACK_INITIAL_CUE_RE.match(cue.group(0)):
+            return True
+        prefix = lead + text[:cue.start()]
+        before = _ack_words(prefix)
+        if len(before) > 3:
+            return False
+        joined = prefix.rstrip()
+        return not (before and before[-1] in _ACK_EMBEDDING_WORDS and joined[-1:] not in ",;:—–-")
 
     @staticmethod
     def _whole_words_after(text: str, start: int) -> int:
@@ -1817,7 +2033,7 @@ class PhoneWarmAckGuard:
             # lookahead ("I'm sorry about the layoff,") is spoken; only the
             # flagged rest of the sentence is replaced.
             opening = "".join(clauses[:clean])
-            if _FOLLOWUP_SYMPATHY_RE.search(self._sentence + opening):
+            if self._sympathy(self._sentence + opening):
                 self._out(out, opening)
                 clauses = clauses[clean:]
         sentence = "".join(clauses)
@@ -1828,14 +2044,14 @@ class PhoneWarmAckGuard:
         if self._followup:
             # Model follow-up: a sentence flagged only by the base rule (no
             # verdict, no figure, no unsaid reading of timing or flexibility,
-            # no number the candidate did not give) is spoken when it is about
-            # the role or carries sympathy after a hardship. A judged sentence
-            # (a verdict, a promise) is about the role by nature: no context
-            # subject exempts it.
-            if not judged and not self._followup_hard(spoken + sentence) and (
-                _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence)
-                or _FOLLOWUP_SYMPATHY_RE.search(spoken + sentence)
-            ):
+            # no number the candidate did not give) is spoken when it carries
+            # an explicit kind word after a real hardship in the answer just
+            # given. A context subject ("the team", "we") does not exempt it:
+            # the candidate asked nothing, so a statement about the role or
+            # the company in the acknowledgement is not verified context
+            # ("the team relocation is difficult anyway") (review MUST-FIX 1).
+            if not judged and not self._followup_hard(spoken + sentence) \
+                    and self._sympathy(spoken + sentence):
                 self._out(out, sentence)
                 return
         elif _ACK_CONTEXT_SUBJECT_RE.search(spoken + sentence):

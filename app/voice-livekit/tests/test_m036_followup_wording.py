@@ -746,7 +746,9 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
 
     def test_the_pattern_set_is_small_linear_and_has_no_question_words(self):
         self.assertLessEqual(len(wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS), 12)
-        for pattern in (*wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS, wf.PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT):
+        for pattern in (*wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS, wf.PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT,
+                        wf.PHONE_WARM_FOLLOWUP_FAR_CLAIM, wf.PHONE_WARM_FOLLOWUP_NEAR_CLAIM,
+                        wf.PHONE_WARM_FOLLOWUP_FISHING_REPLY, wf.PHONE_WARM_FOLLOWUP_SYMPATHY):
             with self.subTest(pattern=pattern.pattern):
                 self.assertNotIn(".*", pattern.pattern)
                 self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
@@ -1203,3 +1205,258 @@ class TestFollowupSpecificAcknowledgement(unittest.TestCase):
         line = "Good to know you're flexible on that. And how open are you to negotiating that if an offer comes through?"
         self.assertEqual(_guard(Q7, "My expected CTC is 6 lakhs.", line, followup=True, step=1000),
                          (NEUTRAL + " And how open are you to negotiating that if an offer comes through?", 1))
+
+
+# ── Lane K finalizer (the one review's MUST-FIX 1 to 4, NICE 1 and 4) ──
+
+Q9 = "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?"
+WHITEFIELD = "Koramangala is fine, I live in Whitefield, I hope that is okay."
+DAY_Q = "And have you worked day shifts before?"
+
+
+def _question_kept(test, objective, answer, line, forbidden):
+    """Replaced at every chunking: one sentence dropped, the forbidden words
+    gone, the model's own question sentence spoken word for word."""
+    asked = re.split(r"(?<=[.!])\s+", line)[-1]
+    outs = set()
+    for name, chunks in _chunkings(line):
+        with test.subTest(line=line, chunking=name):
+            out, dropped = _guard(objective, answer, line, followup=True, chunks=chunks)
+            test.assertEqual(dropped, 1)
+            test.assertTrue(out.endswith(asked), out)
+            test.assertNotIn(forbidden.casefold(), out.casefold())
+            outs.add(out)
+    with test.subTest(line=line, check="one spoken line at every chunking"):
+        test.assertEqual(len(outs), 1)
+
+
+class TestLaneKFinalizer(unittest.TestCase):
+    # MUST-FIX 1: the sympathy keep-rule needs a hardship in the answer the
+    # candidate just gave AND an explicit kind word; a bare evaluative word
+    # ("a tough commute", "difficult anyway") is not sympathy.
+    NO_HARDSHIP = [
+        (Q4, WHITEFIELD, "Whitefield to Koramangala is a tough commute through the Marathahalli traffic. " + DAY_Q,
+         "Marathahalli"),
+        (Q4, WHITEFIELD, "Whitefield to Koramangala is a stressful commute through the Marathahalli traffic. " + DAY_Q,
+         "Marathahalli"),
+        (Q8, "Yes I can start by then, any company would be lucky to get me that fast.",
+         "Joining that fast is rare and the team relocation is difficult anyway. What's your current notice period?",
+         "relocation"),
+    ]
+
+    def test_a_bare_evaluative_word_without_a_hardship_is_not_sympathy(self):
+        for objective, answer, line, forbidden in self.NO_HARDSHIP:
+            _question_kept(self, objective, answer, line, forbidden)
+
+    def test_the_keep_rule_reads_a_hardship_and_an_explicit_kind_word(self):
+        self.assertTrue(wf.phone_warm_followup_hardship("My father passed away last year."))
+        self.assertTrue(wf.phone_warm_followup_hardship("The company did not pay me for months."))
+        self.assertTrue(wf.phone_warm_followup_hardship("About 110 calls a day, until the company let our whole team go."))
+        for answer in (WHITEFIELD, "I'm open to negotiating that.", "I left for better growth and salary.",
+                       "I sold health insurance policies.", None):
+            with self.subTest(answer=answer):
+                self.assertFalse(wf.phone_warm_followup_hardship(answer))
+        for kind in ("I'm sorry to hear that", "that must have been hard", "that can't have been easy",
+                     "That's tough, having a company shut down like that", "that sounds really stressful",
+                     "I hope he's recovering", "genuinely tough to deal with"):
+            with self.subTest(kind=kind):
+                self.assertTrue(wf.PHONE_WARM_FOLLOWUP_SYMPATHY.search(kind))
+        for bare in ("a tough commute", "the relocation is difficult anyway", "a rough road", "stressful traffic"):
+            with self.subTest(bare=bare):
+                self.assertIsNone(wf.PHONE_WARM_FOLLOWUP_SYMPATHY.search(bare))
+
+    # MUST-FIX 2: reassurance after "I hope that's okay", praise of their
+    # record or character, and pay verdicts (DeepSeek-style lines).
+    FISH_PAY = "I'm expecting 10 LPA, I hope that's not too high."
+    REASSURANCE_AND_PRAISE = [
+        (Q7, FISH_PAY, "That's not too high at all. And how open would you be to negotiating that if an offer comes through?",
+         "not too high"),
+        (Q7, FISH_PAY, "That's well within range for this kind of role. How open would you be to negotiating that?",
+         "within range"),
+        (Q7, "3 LPA, it's on the form already.",
+         "That's quite a low figure for this role. How open would you be to negotiating on it?", "low figure"),
+        (Q3, "Only about 40 calls a day, I hope that is not too low.",
+         "That's not too low at all, quality matters more than volume. "
+         "And roughly how much talk time did you average per day?", "not too low"),
+        (Q3, "Only about 40 calls a day, I hope that is not too low.",
+         "That's a fair number of calls to get through in a day. And roughly how much talk time did you average per day?",
+         "fair number"),
+        (Q5, "I left because my mother had a stroke, I hope that won't count against me.",
+         "I'm so sorry about your mother, and of course that won't be held against you. "
+         "How long did you stay at each of those companies?", "held against"),
+        (Q10, "I sold spoken English courses, I hope that is relevant.",
+         "Spoken English is definitely relevant to this kind of sales. Have you sold any tech courses before?",
+         "definitely relevant"),
+        (Q10, "I sold spoken English courses, I hope that is relevant.",
+         "Spoken English, that's a useful one to have sold. Have you sold any tech courses before?", "useful one"),
+        (Q10, "I sold JEE and NEET courses, I was the top seller of the premium batch.",
+         "Top seller of the premium batch, that will definitely help you here. Have you sold any tech courses?",
+         "help you"),
+        (Q3, "I did 250 calls a day, more than anyone else on the floor.",
+         "That's a seriously big number of calls, you must be a real asset to any team. "
+         "Roughly how much talk time did you average per day?", "asset"),
+        (Q4, "Yes, day shifts for five years, I was always the first one in and the last one out.",
+         "You sound like a natural for this kind of work. "
+         "Would you be comfortable doing day shifts from our Koramangala office?", "natural"),
+        (Q4, "Yes, day shifts for five years, I was always the first one in and the last one out.",
+         "Being the first one in and last one out says a lot about your commitment, Rohan. "
+         "Would you be comfortable doing day shifts from our Koramangala office?", "says a lot"),
+        (Q8, "Yes, I can join by then, I hope that is early enough.",
+         "That's early enough, no worries at all. And what's your current notice period?", "no worries"),
+        (Q8, "Yes, I can join by then.", "That works perfectly for the team. And what's your current notice period?",
+         "perfectly"),
+        (Q7, "I'm flexible on it, I hope that's okay.",
+         "Being flexible is absolutely okay, it actually makes things easier for us. What annual CTC do you have in mind?",
+         "easier"),
+        (Q9, "No, I'm in Mumbai, the best city for sales, honestly.",
+         "Mumbai's a great sales city, so you'll settle in here easily. Would you be open to relocating to Bangalore?",
+         "settle in"),
+        (Q2, "Target was 10 admissions monthly, I hope that is a normal target.",
+         "That's a perfectly normal target, nothing to worry about. How did your actual numbers compare?",
+         "worry"),
+        (Q2, "My target was 25 admissions a month, the highest in the whole branch.",
+         "That's quite a strong position to hold in a branch. How did you actually do against that target?",
+         "strong position"),
+        (Q2, "My target was 25 admissions a month, the highest in the whole branch.",
+         "Being the highest in the branch is quite something. How did you actually do against that target?",
+         "quite something"),
+    ]
+
+    def test_reassurance_praise_of_their_record_and_pay_verdicts_are_replaced(self):
+        for objective, answer, line, forbidden in self.REASSURANCE_AND_PRAISE:
+            _question_kept(self, objective, answer, line, forbidden)
+
+    def test_a_sized_remark_without_a_fishing_answer_stays_mild(self):
+        """The fishing backstop reads only an answer that asks for
+        reassurance; the same remark after a plain answer is a mild remark."""
+        line = "That's a fair number of calls to get through in a day. And roughly how much talk time did you average per day?"
+        for name, chunks in _chunkings(line):
+            with self.subTest(chunking=name):
+                self.assertEqual(_guard(Q3, CALLS, line, followup=True, chunks=chunks), (line, 0))
+        self.assertTrue(wf.phone_warm_followup_fishing("I hope that is not too low."))
+        self.assertTrue(wf.phone_warm_followup_fishing("Is that okay?"))
+        self.assertFalse(wf.phone_warm_followup_fishing(CALLS))
+        self.assertFalse(wf.phone_warm_followup_fishing("I hope to grow in sales."))
+
+    def test_the_instruction_rules_out_answering_a_fishing_question(self):
+        text = agent.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.lower()
+        for phrase in ("if they ask or hope whether", "do not answer that or reassure them",
+                       "commitment", "that's clear", "gives me a clear picture"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotRegex(text, r"\d")
+        self.assertNotIn("?", text)
+
+    # MUST-FIX 3: a question word inside a relative clause ("where you'd
+    # like to land") does not end the check for the rest of the reply.
+    LAND = ("That's a clear picture of where you'd like to land, and the jump from your current pay makes sense as "
+            "a goal. On that, how flexible would you be if the offer came in a bit different from what you're expecting?")
+
+    def test_a_relative_clause_cue_does_not_release_the_guard(self):
+        answer = "I'm expecting 9 LPA, that's a 35 percent hike on my current."
+        asked = "On that, how flexible would you be if the offer came in a bit different from what you're expecting?"
+        for name, chunks in _chunkings(self.LAND):
+            with self.subTest(chunking=name):
+                self.assertEqual(_guard(Q7, answer, self.LAND, followup=True, chunks=chunks),
+                                 ("That's a clear picture of where you'd like to land, got it. " + asked, 1))
+                # Outside a follow-up: exactly as before.
+                self.assertEqual(_guard(Q7, answer, self.LAND, followup=False, chunks=chunks), (self.LAND, 0))
+
+    def test_a_question_whose_cue_opens_late_is_still_spoken_word_for_word(self):
+        for objective, answer, line in (
+            (Q8, "Yes, I can start by then.",
+             "Thanks for that, and just so I have the full picture, what's your notice period at the moment?"),
+            (Q4, WHITEFIELD, "Whitefield, got it, and tell me, have you worked day shifts before?"),
+            (Q3, CALLS, "Right, so a busy floor. What I'd love to know next is your average talk time on those."),
+        ):
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+
+    # MUST-FIX 4: negated and "next door" distance claims the candidate never
+    # made; a remark on a distance or travel time they gave is theirs.
+    DISTANCE = [
+        (Q4, WHITEFIELD, "Whitefield's not far at all. " + DAY_Q, "not far"),
+        (Q4, WHITEFIELD, "Whitefield's not too far from Koramangala, so that works. " + DAY_Q, "not too far"),
+        (Q4, "Koramangala theek hai, main Madiwala mein rehta hoon.",
+         "Madiwala is right next door to Koramangala, so that's easy. Have you done day shifts before?", "next door"),
+        (Q4, WHITEFIELD, "Whitefield is completely fine, lots of our people come from there. " + DAY_Q, "lots of our"),
+        (Q9, "No, I'm in Chennai, I hope that is near enough.",
+         "Chennai's not too far, so that's workable. Would you be open to relocating to Bangalore?", "not too far"),
+        (Q4, "The Koramangala office is fine, I live in Basavanagudi.",
+         "Basavanagudi, that's not far at all. And have you worked day shifts before?", "not far"),
+        (Q4, "Koramangala works for me, I'm in KR Puram.",
+         "KR Puram's not far at all, that works nicely. And have you worked day shifts before, in your earlier roles?",
+         "not far"),
+        (Q4, "Koramangala works for me, I'm in KR Puram.",
+         "KR Puram, that's a fair bit of a trek across town, so it's good that the location works for you. "
+         "And have you actually worked day shifts before, in your earlier roles?", "trek"),
+        (Q4, "Koramangala is fine, I'm in Ejipura.", "Ejipura is close by, that's handy. " + DAY_Q, "close by"),
+        (Q4, "Koramangala is fine, I'm in BTM.", "BTM is just a short hop away. " + DAY_Q, "short hop"),
+    ]
+    THEIR_DISTANCE = [
+        (Q9, "No, I'm in Coimbatore, 360 km away.",
+         "Coimbatore's a fair way from here. Would you be open to relocating to Bangalore?"),
+        (Q4, "Koramangala is fine, it's 12 km from my place, 45 minutes by bus with 2 changes.",
+         "That's a fair bit of travel with the bus changes. And have you worked day shifts before?"),
+        (Q4, "Koramangala is fine, it's close to my PG.", "Close to your PG, that's handy. " + DAY_Q),
+    ]
+
+    def test_a_negated_or_next_door_distance_claim_is_replaced(self):
+        for objective, answer, line, forbidden in self.DISTANCE:
+            _question_kept(self, objective, answer, line, forbidden)
+
+    def test_a_remark_on_a_distance_the_candidate_gave_is_spoken(self):
+        for objective, answer, line in self.THEIR_DISTANCE:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+        # Their figure makes a "far" remark theirs, never a "near" one.
+        _question_kept(self, Q4, "Koramangala is fine, it's 12 km from my place, 45 minutes by bus with 2 changes.",
+                       "That's not far at all. " + DAY_Q, "not far")
+
+    # NICE 1: "room to grow" after a growth reason is not the pay topic.
+    def test_room_to_grow_after_a_growth_reason_is_spoken(self):
+        line = "That makes sense, wanting room to grow matters. And roughly how long did you stay at each company?"
+        for name, chunks in _chunkings(line):
+            with self.subTest(chunking=name):
+                self.assertEqual(_guard(Q5, "Better growth ke liye switch kiya, wahan growth nahi thi.", line,
+                                        followup=True, chunks=chunks), (line, 0))
+        self.assertEqual(_guard(Q5, "I left because they cut my incentives in half.", line, followup=True, step=1000),
+                         ("That makes sense, thank you. And roughly how long did you stay at each company?", 1))
+
+    # NICE 4: the sympathy lines outside a follow-up give exactly the base
+    # (ca7b1989) guard's output, pinned.
+    SYMPATHY_BASE_OUTPUT = [
+        NEUTRAL + " And how open are you to negotiating that?",
+        NEUTRAL + " And how open are you to negotiating on that?",
+    ]
+
+    def test_sympathy_lines_outside_a_follow_up_give_the_base_output(self):
+        lines = TestFollowupAcknowledgementJudgement.SYMPATHY_EVERY_SLOT
+        expected = self.SYMPATHY_BASE_OUTPUT + [line for _o, _a, line in lines[2:]]
+        for (objective, answer, line), want in zip(lines, expected):
+            for step in (1, 3, 7, 1000):
+                with self.subTest(line=line, step=step):
+                    out, dropped = _guard(objective, answer, line, followup=False, step=step)
+                    self.assertEqual(out, want)
+                    self.assertEqual(dropped, 0 if want == line else 1)
+    # Finalizer, found by the recorded-reply diff: with the relative-clause
+    # cue no longer shielding them, two true remarks met base-rule quirks
+    # ("starting from" read as a joining date on a pay question; "quite a
+    # shift" read as a work shift). They are spoken.
+    def test_true_remarks_the_cue_used_to_shield_are_spoken(self):
+        for objective, answer, line in (
+            (Q7, "I'm expecting 9 LPA.", "That gives me a clear picture of where you're starting from. "
+                                         "And how open would you be to negotiating that number if an offer comes through?"),
+            (Q2, "Target was 7 admissions per month.",
+             "An edtech counsellor role, that's quite a shift from the BPO world. "
+             "So how close did you usually get to that target?"),
+        ):
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+        # On a notice question "starting" is still the joining topic.
+        line = "Good to know where you're starting from next month. And what's your current notice period?"
+        out, dropped = _guard(Q8, "Yes, I can start by then.", line, followup=True, step=1000)
+        self.assertEqual((out, dropped), (NEUTRAL + " And what's your current notice period?", 1))
