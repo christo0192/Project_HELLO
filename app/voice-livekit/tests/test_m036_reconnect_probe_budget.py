@@ -37,6 +37,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests import test_m036_essential_repair as s07
 from tests import test_m036_general_followups as s13
+from tests import test_m036_followup_wording_flow as wording_flow
 from tests import test_phone_gate as fixtures
 from tests import test_phone_overlap_merge as overlap_tests
 from tests.test_phone_gate import _default_state, _make_native_coordinator
@@ -845,6 +846,100 @@ class TestFreshLegControls(unittest.TestCase):
 
 class TestReconnectProbeLogAllowlist(overlap_tests.TestNewLogCallsUseOnlyAllowlistedKeys):
     WATCHED = {"phone_reconnect_probes"}
+
+
+# ── Integration 4d: S13's default MODEL wording on a resumed leg ──────────
+#
+# The S13 harness (and so every resumed-leg S13 class above) pins the fixed
+# wording, the rollback value. The bundle default is PHONE_FOLLOWUP_WORDING
+# =model, so on a resumed leg the fresh allowance takes the model-worded
+# path. These pin that path: the same hold, authorization and delivery check
+# as a never-dropped leg plus the content-free entry-key log; the rollback
+# value `none` still asks nothing new; a drifted model line is never replayed
+# on a repeat (int4c M3) on the resumed leg either. The bot lines are
+# scripted stand-ins for model output, never evidence of model wording.
+
+
+class _ResumedModelWording(_ResumedLeg, wording_flow._Case):
+    async def coordinator(self, **kwargs):
+        result = await _ResumedLeg.coordinator(self, **kwargs)
+        self._session = result[1]  # the golden recorders read the session
+        return result
+
+
+class TestModelWordedFollowupOnResumedLeg(_ResumedModelWording):
+    FIRST = "I used to handle around 120 calls daily."
+    LINE = "120 calls is a full day. And how much talk time did you average?"
+    MISSING = "they have not yet said about how much talk time they averaged per day"
+
+    def _run(self, turns, bot, *, resumed=True, policy=None, profile=wording_flow.MODEL):
+        self.RESUMED, self.POLICY_VALUE = resumed, policy
+        return self.go(wording_flow.PAIR("q3"), turns, profile=profile, bot=bot)
+
+    def _model_authorizations(self, result):
+        return [row for row in result["authorized"]
+                if row[1].get("control_text") == agent_mod.PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL]
+
+    def test_default_model_wording_holds_one_model_worded_followup(self):
+        turns = [self.FIRST, "About three hours."]
+        fresh = self._run(turns, [self.LINE], resumed=False)
+        for profile in (wording_flow.MODEL, wording_flow.DEFAULT):
+            for value in DEFAULT_VALUES:
+                with self.subTest(profile=profile.get("PHONE_FOLLOWUP_WORDING"), policy=value):
+                    on = self._run(turns, [self.LINE], policy=value, profile=profile)
+                    self.assertEqual(on["wording_logs"], ["followup_wording_model"])
+                    self.assertEqual(on["s13"][:2], ["general_hold", "general_reconnect_entry_key"])
+                    self.assertIn("general_followup_delivered", on["s13"])
+                    self.assertIn("general_response_accepted", on["s13"])
+                    self.assertNotIn("general_budget_unknown", on["s13"])
+                    self.assertEqual(
+                        [c for c in on["s13"] if c != "general_reconnect_entry_key"], fresh["s13"],
+                        "the resumed leg differs from a never-dropped leg only by the entry-key log",
+                    )
+                    self.assertEqual(on["trace"], fresh["trace"], "same instructions and prompts")
+                    held = on["trace"][0]
+                    self.assertIn(
+                        wording_flow.model_instruction(
+                            "about how much talk time they averaged per day",
+                            ["roughly how many calls they handled per day"], "q3.talk_time",
+                        ) + wording_flow.RIDER,
+                        held["instructions"],
+                    )
+                    for text in wording_flow.FIXED_TEXTS:
+                        self.assertNotIn(text, held["instructions"], "never a code-authored follow-up")
+                    authorized = self._model_authorizations(on)
+                    self.assertEqual(len(authorized), 1, "one model-worded follow-up")
+                    self.assertEqual(authorized[0][0], on["questions"][0])
+                    self.assertEqual(on["ledger"], (1, 0))
+                    self.assertEqual(on["keys"], ["k1"])
+                    words = self.words(on, "k1")
+                    self.assertIn(self.FIRST, words)
+                    self.assertIn("About three hours.", words)
+
+    def test_rollback_none_asks_no_model_worded_followup(self):
+        turns = [self.FIRST, "About three hours."]
+        for value in ROLLBACK_VALUES:
+            with self.subTest(policy=value):
+                on = self._run(turns, [self.LINE], policy=value)
+                self.assertEqual(on["s13"], ["general_budget_unknown"])
+                self.assertEqual(self._model_authorizations(on), [])
+                self.assertEqual(on["ledger"], (0, 0))
+                self.assertIsNone(on["held"])
+                self.assertEqual(on["keys"], ["k1", "k2"], "the plan moves on as before")
+
+    def test_drifted_model_line_is_never_replayed_on_a_repeat(self):
+        drifted = "And how many calls was that per day?"
+        on = self._run([self.FIRST, "Sorry, can you repeat that please", "Three hours."],
+                       ["Got it. " + drifted])
+        repeat = on["trace"][1]
+        self.assertNotIn(drifted, repeat["instructions"])
+        self.assertNotIn(drifted, repeat["fallback"] or "")
+        self.assertIn(self.MISSING, repeat["instructions"])
+        self.assertIn("general_followup_repeat_reworded", on["s13"])
+        self.assertIn("general_reconnect_entry_key", on["s13"])
+        for text in wording_flow.FIXED_TEXTS:
+            self.assertNotIn(text, repeat["instructions"])
+        self.assertEqual(on["keys"], ["k1"])
 
 
 if __name__ == "__main__":  # pragma: no cover
