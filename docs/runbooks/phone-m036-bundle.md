@@ -377,8 +377,8 @@ stratified by time of day, retry and reconnect.
 | Invalid model/voice (`release_blocked_*`), empty or failed fixed disclosure, unrecovered provider socket, unsafe cancellation drain | 1 event | Halt and roll back unless an externally verified transient cause and safe recovery are established; do not keep admitting to build a denominator |
 | Recovery quiet gap > 7 s, or no safe output by 10 s, on a healthy provider | 1 unexplained event | Gate failure: incident review (provider fault vs speech-state uncertainty) |
 | Normal speech-end-to-output latency p50/p90 vs the qualified baseline | > +0.3 s sustained in two consecutive 50-turn windows | Halt; before 100 turns, manually review every excessive gap; never compare a pooled p90 with historical medians of p95s |
-| Bot-initiated essential repair (S07) | any per-question / per-call cap breach | Halt |
-| Essential repair rate | > 0.10 per call over the first 30 relevant calls, or any repeated false repair on a clear answer | Pause and audit every trigger |
+| Bot-initiated essential repair (S07) | any per-question / per-call cap breach (caps count per call leg: on a call with a dropped line, check them per leg; up to one more repair per resumed leg on the question it re-enters on is the owner-accepted lane L bound, not a breach) | Halt |
+| Essential repair rate | > 0.10 per call over the first 30 relevant calls (count per conversation, all legs together; report the number of legs and the `*_reconnect_entry_key` count beside it), or any repeated false repair on a clear answer | Pause and audit every trigger |
 | General follow-ups (S13) | mean > 1.0 per call, precision < 95%, a repeated slot or an added-time breach | Pause and audit |
 | Watchdog / fallback | three consecutive screening fallbacks, or any repeated recovery in one episode | Halt; report counts and reasons per 100 eligible responses |
 | Salary, selection, guaranteed next step or expired-date promise | 1 occurrence | Immediate review; pause if reproduced |

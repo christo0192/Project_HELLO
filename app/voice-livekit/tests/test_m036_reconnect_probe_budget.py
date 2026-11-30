@@ -823,6 +823,22 @@ class TestS16OnResumedLeg(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent._spontaneous_probe_ledger.total, 0)
 
 
+class TestFreshLegControls(unittest.TestCase):
+    """Non-vacuity: the same schedules DO probe on a fresh leg."""
+
+    def test_fresh_leg_essential_repair_still_holds(self):
+        case = s07.TestEssentialRepairCoordinator("test_owner_scenario_unrelated_notice_then_thirty_days")
+        _off, on = case.case([s07.UNRELATED, "Thirty days."])
+        self.assertEqual(on["s07"], ["essential_hold"])
+        self.assertEqual(on["ledger"], (1, 1))
+
+    def test_fresh_leg_general_followup_still_holds(self):
+        case = s13.TestGeneralFollowupAdmission("test_unknown_connected_time_refuses")
+        _off, on = case.case(["Around 120 calls daily."])
+        self.assertNotIn("general_budget_unknown", on["s13"])
+        self.assertEqual(on["ledger"], (1, 0))
+
+
 class TestReconnectProbeLogAllowlist(overlap_tests.TestNewLogCallsUseOnlyAllowlistedKeys):
     WATCHED = {"phone_reconnect_probes"}
 
