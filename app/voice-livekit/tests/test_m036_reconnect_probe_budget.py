@@ -809,9 +809,13 @@ class TestS16OnResumedLeg(unittest.IsolatedAsyncioTestCase):
         agent, session, _state, _client = await self._start()
         await self._wait(lambda: session.playing.is_set())
         # An unrelated sentence over the continuity line: the owed question
-        # has not begun, so there is no delivered ask behind it.
+        # has not begun, so there is no delivered ask behind it. It is taken
+        # by the interrupted-recovery path and never reaches S07 at all (no
+        # S07 decision of any kind). The real-SDK counterpart, including the
+        # owed question itself being cut, is
+        # test_m036_simulator_sdk.TestCutOwedQuestionOnAResumedLeg.
         await self._turn(agent, s07.UNRELATED)
-        self.assertNotIn("essential_hold", self._categories("phone_essential_repair"))
+        self.assertEqual(self._categories("phone_essential_repair"), [])
         self.assertEqual(agent._spontaneous_probe_ledger.total, 0)
 
     async def test_rollback_none_with_s16_on_asks_nothing(self):

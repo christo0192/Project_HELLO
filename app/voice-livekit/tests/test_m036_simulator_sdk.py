@@ -594,5 +594,100 @@ class TestScenarios(_Base):
                 self.assertEqual(self.run_scenario(name)["failed_assertions"], [])
 
 
+# M036 lane L final (review NICE 2 / design challenge SHOULD 6): the owed
+# question re-said on a resumed leg is CUT by an unrelated reply. On the real
+# SDK the resumed leg must do exactly what a never-dropped leg does with a cut
+# notice question (one S07 hold), and nothing for the rejoin ack said over the
+# continuity line; the rollback value keeps the earlier fail-closed refusal.
+_LANE_L_UNRELATED = "I really enjoy cooking Italian food with my family on weekends."
+_LANE_L_NEVER_DROPPED = (("q1", "I work in operations at a logistics company for five years.", False),
+                         ("q2", _LANE_L_UNRELATED, True),
+                         ("q2", "My notice period is thirty days.", False))
+# Line 3 (said over Q2 on leg 1) is lost with the drop; leg 2 enters on q2.
+_LANE_L_DROPPED = (("q1", "I work in operations at a logistics company for five years.", False),
+                   ("q2", "Sorry, the line is breaking up.", True),
+                   ("q2", "Yes, I can hear you.", True),
+                   ("q2", _LANE_L_UNRELATED, True),
+                   ("q2", "My notice period is thirty days.", False))
+
+
+def _lane_l_run(answers, *, policy=None, drop=None):
+    from tools import m036_simulator_scenarios as bank
+    from tools import m036_simulator_session as session
+    extra = {} if policy is None else {"PHONE_RECONNECT_PROBES": policy}
+    with patch.dict(os.environ, _env("on", **extra), clear=True):
+        return asyncio.run(session.run_call(bank.fixture(bank.Scenario("lane-l-cut-owed", answers)),
+                                            variant="on", seed=17, speed=SCENARIO_SPEED, max_wall_sec=600.0,
+                                            drop_after_lines=drop))
+
+
+def _lane_l_s07(result):
+    return {k.split(":", 1)[1]: v for k, v in result["production_log_counts"].items()
+            if k.startswith("phone_essential_repair:")}
+
+
+def _lane_l_diag(result) -> str:
+    rows = [f'{r.get("at")} {r["kind"]} leg={r.get("leg", "")} {r.get("pace", "")} {str(r.get("text", ""))[:60]!r}'
+            for r in result["trace"] if r.get("kind") in {"bot_line", "candidate", "leg_start", "candidate_hangup"}]
+    return "\n".join(rows) + f"\n{_lane_l_s07(result)} {result.get('outcome')} {result.get('error')}"
+
+
+class TestCutOwedQuestionOnAResumedLeg(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.never_dropped = _lane_l_run(_LANE_L_NEVER_DROPPED)
+        cls.fresh = _lane_l_run(_LANE_L_DROPPED, drop=3)
+        cls.none = _lane_l_run(_LANE_L_DROPPED, policy="none", drop=3)
+
+    def _assert_cut_on_leg_two(self, result):
+        """Precondition: leg 2 entered on q2, re-said it, and the unrelated
+        reply was said over that re-said question (not the continuity line)."""
+        from tools import m036_simulator_scenarios as bank
+        diag = _lane_l_diag(result)
+        self.assertEqual(bank.reconnect_continuity(result), [], diag)
+        rows = [r for r in result["trace"] if r.get("kind") in {"bot_line", "candidate", "leg_start"}]
+        start = next(i for i, r in enumerate(rows) if r["kind"] == "leg_start")
+        leg2 = rows[start + 1:]
+        bot2 = [r["text"] for r in leg2 if r["kind"] == "bot_line"]
+        self.assertGreaterEqual(len(bot2), 2, diag)
+        self.assertEqual(bot2[1], bank.Q2, "leg 2 must enter on the owed notice question\n" + diag)
+        said = [r for r in leg2 if r["kind"] == "candidate"]
+        self.assertEqual([r["text"] for r in said[:2]], ["Yes, I can hear you.", _LANE_L_UNRELATED], diag)
+        self.assertEqual([r["pace"] for r in said[:2]], ["barge_in", "barge_in"], diag)
+        q2_at = next(r["at"] for r in leg2 if r["kind"] == "bot_line" and r["text"] == bank.Q2)
+        self.assertLess(said[0]["at"], q2_at, "the ack is said over the continuity line\n" + diag)
+        self.assertGreater(said[1]["at"], q2_at, "the unrelated reply cuts the re-said question\n" + diag)
+
+    def test_never_dropped_baseline_holds_one_repair_for_a_cut_notice_question(self):
+        from tools import m036_simulator_scenarios as bank
+        result = self.never_dropped
+        self.assertEqual(bank.healthy_completion(result), [], _lane_l_diag(result))
+        self.assertEqual(_lane_l_s07(result), {"essential_hold": 1}, _lane_l_diag(result))
+        self.assertEqual(bank.answers_owned(("q2", "My notice period is thirty days."))(result), [])
+
+    def test_resumed_leg_cut_owed_question_gets_exactly_the_never_dropped_repair(self):
+        from tools import m036_simulator_scenarios as bank
+        result = self.fresh
+        self._assert_cut_on_leg_two(result)
+        diag = _lane_l_diag(result)
+        self.assertEqual(bank.healthy_completion(result), [], diag)
+        decisions = _lane_l_s07(result)
+        # Same S07 decision as the never-dropped leg; the entry-key count is
+        # the only addition. The rejoin ack over the continuity line and the
+        # line lost with the drop got no S07 decision at all.
+        self.assertEqual(decisions.get("essential_hold"), _lane_l_s07(self.never_dropped).get("essential_hold"), diag)
+        self.assertEqual(decisions, {"essential_hold": 1, "essential_reconnect_entry_key": 1}, diag)
+        self.assertEqual(bank.answers_owned(("q2", "My notice period is thirty days."))(result), [], diag)
+        self.assertNotIn("phone_reconnect_probes:reconnect_probes_unrecognized", result["production_log_counts"])
+
+    def test_rollback_none_keeps_the_earlier_refusal_on_the_resumed_leg(self):
+        from tools import m036_simulator_scenarios as bank
+        result = self.none
+        self._assert_cut_on_leg_two(result)
+        diag = _lane_l_diag(result)
+        self.assertEqual(bank.healthy_completion(result), [], diag)
+        self.assertEqual(_lane_l_s07(result), {"essential_budget_unknown": 1}, diag)
+
+
 if __name__ == "__main__":
     unittest.main()
