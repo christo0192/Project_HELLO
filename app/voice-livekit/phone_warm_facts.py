@@ -1426,7 +1426,10 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # "says a lot about your commitment", "a useful one to have sold",
     # "that will definitely help you here" (finalizer).
     r"|\bsays\s+(?:a\s+lot|something|plenty|a\s+great\s+deal)\s+about\b"
-    r"|\b(?:useful|good|great|valuable|nice)\s+(?:one|thing|skill|course|product)\s+to\s+have\b"
+    r"|\b(?:that|it|this|really|attendance|record)\s+says\s+(?:a\s+lot|something|plenty)\b"
+    r"|\bno\s+small\s+(?:thing|feat|achievement|task)\b"
+    r"|\b(?:useful|good|great|valuable|nice|handy)\s+(?:[\w-]+\s+)?"
+    r"(?:one|thing|skill|course|product|experience|background)\s+to\s+have\b"
     r"|\b(?:really|very|so|remarkably|impressively|super)\s+consistent\b"
     r"|\bsettled\s+(?:in|down)\s+(?:well|nicely|easily|quickly)\b"
     r"|\b(?:will|would|should|could|can|'ll)\s+(?:definitely\s+|really\s+|certainly\s+|surely\s+|only\s+)?"
@@ -1457,6 +1460,7 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     r"|\bnothing\s+to\s+worry\b"
     r"|\b(?:won't|will\s+not|wouldn't|would\s+not|doesn't|does\s+not|shouldn't|should\s+not)\s+"
     r"(?:\w+\s+)?(?:count|be\s+held|go|weigh|work)\s+against\b"
+    r"|\b(?:count|counts|counted|held|hold|weigh|weighs|go|goes|work|works)\s+against\s+you\b"
     r"|\bnot\s+(?:too|that|so|very)\s+(?:high|low|bad|few|little|late)\b"
     r"|\b(?:perfectly|completely|totally|absolutely|quite)\s+normal\b"
     r"|\b(?:early|soon|quick|near|close)\s+enough\b",
@@ -1638,7 +1642,7 @@ PHONE_WARM_FOLLOWUP_FISHING_REPLY = re.compile(
     r"still|more\s+than)\s+){0,2}"
     r"(?:fair|decent|solid|reasonable|healthy|respectable|fine|okay|ok|alright|normal|relevant|useful|good|"
     r"great|acceptable|standard|common|typical|understandable|close|near|manageable|workable|busy|helpful|"
-    r"proper|heavy|plenty|lot)\b"
+    r"proper|heavy|plenty|lot|handy)\b"
     r"|\benough\b|\bno\s+(?:problem|issue|concern|worries)\b|\bnot\s+(?:an?\s+)?(?:problem|issue|concern)\b",
     re.IGNORECASE,
 )
@@ -1655,6 +1659,33 @@ PHONE_WARM_FOLLOWUP_NO_REASSURANCE = re.compile(
     r"(?:(?:totally|completely|perfectly|absolutely|quite|really)\s+)?(?:fine|okay|ok|alright|understandable)\b",
     re.IGNORECASE,
 )
+
+
+#: Lane K finalizer (held-out set): the candidate boasts about their own
+#: record ("I was the top closer", "the best on my team"); praise that
+#: endorses it ("that's lovely to hear", "no small thing") then grades them.
+PHONE_WARM_FOLLOWUP_BOAST = re.compile(
+    r"\b(?:i\s+was|i'm|i\s+am|i've\s+been|i\s+have\s+been)\s+(?:always\s+|usually\s+|easily\s+)?"
+    r"(?:the\s+)?(?:top|best|highest|number\s+one|no\.?\s*1)\b"
+    r"|\b(?:the\s+)?(?:best|top)\s+(?:on|in|of)\s+(?:my|our|the)\s+(?:team|floor|branch|batch|company)\b"
+    r"|\bmore\s+than\s+anyone\b|\bnever\s+(?:missed|took)\s+a\s+(?:single\s+)?(?:day|sick\s+day|target)\b"
+    r"|\blucky\s+to\s+(?:get|have)\s+me\b|\bspeak\s+for\s+themselves\b|\bworth\s+every\b"
+    r"|\blonger\s+than\s+most\b|\b(?:one\s+of\s+)?the\s+best\s+closers?\b|\btop\s+(?:closer|seller|performer|dialler)\b",
+    re.IGNORECASE,
+)
+PHONE_WARM_FOLLOWUP_BOAST_REPLY = re.compile(
+    r"\b(?:lovely|great|wonderful|brilliant|fantastic|amazing|nice|good|impressive)\s+to\s+hear\b"
+    r"|\bno\s+small\s+(?:thing|feat)\b|\bquite\s+(?:something|a\s+(?:feat|record|achievement))\b"
+    r"|\bno\s+doubt\b|\bi'll\s+give\s+you\s+that\b|\bcan't\s+argue\b|\bwell\s+earned\b"
+    r"|\b(?:that's|that\s+is|it's|it\s+is)\s+(?:really\s+|very\s+|so\s+)?(?:great|brilliant|fantastic|amazing|"
+    r"wonderful|lovely)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_warm_followup_boast(answer: Any) -> bool:
+    """True when the candidate's answer boasts about their own record. Pure."""
+    return isinstance(answer, str) and PHONE_WARM_FOLLOWUP_BOAST.search(answer) is not None
 
 
 def phone_warm_followup_fishing(answer: Any) -> bool:
@@ -1849,6 +1880,7 @@ class PhoneWarmAckGuard:
         last = last_answer if isinstance(last_answer, str) else None
         self._hardship = self._followup and phone_warm_followup_hardship(last)
         self._fishing = self._followup and phone_warm_followup_fishing(last)
+        self._boast = self._followup and phone_warm_followup_boast(last)
         self._negative = self._followup and isinstance(last, str) \
             and PHONE_WARM_FOLLOWUP_NEGATIVE_ANSWER.search(last) is not None
         self._growth = self._followup and any(
@@ -1908,9 +1940,9 @@ class PhoneWarmAckGuard:
             or phone_warm_ack_number_moved_from_answer(clause, self._last_answer, self._asked)
 
     def _followup_hard(self, text: str) -> bool:
-        """Follow-up only: what neither sympathy nor a context subject excuses
-        in a flagged sentence: a reading of timing or flexibility the
-        candidate never gave, or a number they did not say or that moved."""
+        """Follow-up only: what sympathy never excuses in a flagged sentence:
+        a reading of timing or flexibility the candidate never gave, or a
+        number they did not say or that moved."""
         return phone_warm_followup_ack_unsaid_reading(text, self._support_followup) \
             or phone_warm_ack_number_unsupported(text, self._numbers) \
             or phone_warm_ack_number_moved_from_answer(text, self._last_answer, self._asked)
@@ -1926,6 +1958,7 @@ class PhoneWarmAckGuard:
             or _FOLLOWUP_ACK_FIGURE_RE.search(clause) is not None
             or (self._fishing and PHONE_WARM_FOLLOWUP_FISHING_REPLY.search(clause) is not None)
             or (self._negative and PHONE_WARM_FOLLOWUP_NO_REASSURANCE.search(clause) is not None)
+            or (self._boast and PHONE_WARM_FOLLOWUP_BOAST_REPLY.search(clause) is not None)
         )
 
     def _sympathy(self, text: str) -> bool:

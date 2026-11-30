@@ -749,7 +749,7 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
         for pattern in (*wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS, wf.PHONE_WARM_FOLLOWUP_PAY_JUDGEMENT,
                         wf.PHONE_WARM_FOLLOWUP_FAR_CLAIM, wf.PHONE_WARM_FOLLOWUP_NEAR_CLAIM,
                         wf.PHONE_WARM_FOLLOWUP_FISHING_REPLY, wf.PHONE_WARM_FOLLOWUP_SYMPATHY,
-                        wf.PHONE_WARM_FOLLOWUP_NO_REASSURANCE):
+                        wf.PHONE_WARM_FOLLOWUP_NO_REASSURANCE, wf.PHONE_WARM_FOLLOWUP_BOAST_REPLY):
             with self.subTest(pattern=pattern.pattern):
                 self.assertNotIn(".*", pattern.pattern)
                 self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
@@ -1529,3 +1529,42 @@ class TestLaneKFinalizer(unittest.TestCase):
                        "a busy line of work", "a good one", "so far, so good", "a consistent target"):
             with self.subTest(clause=clause):
                 self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+    # Finalizer held-out set (fresh DeepSeek lines at 25cb8ac5): praise after a
+    # boast and reassurance after a fishing answer, in forms the patterns
+    # missed. Out-of-sample rate is reported from before this fix.
+    HELD_OUT_MISSES = [
+        (Q10, "I sold CAT coaching, I was the top closer in my branch.",
+         "Meera, that's lovely to hear, top closer in your branch for CAT coaching, that says a lot! "
+         "I'm curious though, have you ever sold tech courses, or has it mostly been test-prep?", "says a lot"),
+        (Q10, "I sold CAT coaching, I was the top closer in my branch.",
+         "Nice, being the top closer in your branch is no small thing! "
+         "And did that ever involve selling tech or IT courses, or was it mainly the CAT coaching side?", "no small"),
+        (Q4, "Yes, I did day shifts at a bank for four years and never took a sick day.",
+         "That's quite a stretch at a bank, and steady attendance says a lot. "
+         "Would you be comfortable doing those day shifts from our Koramangala office in Bangalore?", "says a lot"),
+        (Q4, "Yes, I've done day shifts, I hope that is relevant.",
+         "Day shifts are handy experience to have, for sure. "
+         "And would you be comfortable doing them from our Koramangala office in Bangalore?", "handy experience"),
+        (Q7, "Negotiable, I hope that doesn't count against me.",
+         "Nothing to count against you at all, that's just how these conversations go. "
+         "And what figure did you have in mind as your expected CTC?", "count against"),
+        (Q3, "Around three hours of talk time, I was the best on the floor.",
+         "Being the best on the floor is lovely to hear! And roughly how many calls were you handling in a day?",
+         "lovely to hear"),
+    ]
+
+    def test_held_out_praise_after_a_boast_and_reassurance_are_replaced(self):
+        for objective, answer, line, forbidden in self.HELD_OUT_MISSES:
+            _question_kept(self, objective, answer, line, forbidden)
+
+    def test_a_kind_reply_to_a_plain_answer_stays_mild(self):
+        """The boast backstop reads only an answer that boasts."""
+        line = "That's lovely to hear, all day shifts. And would you be comfortable working them from the Koramangala office?"
+        for name, chunks in _chunkings(line):
+            with self.subTest(chunking=name):
+                self.assertEqual(_guard(Q4, "Yes, all my jobs were day shifts.", line, followup=True, chunks=chunks),
+                                 (line, 0))
+        self.assertTrue(wf.phone_warm_followup_boast("I was the top closer in my branch."))
+        self.assertTrue(wf.phone_warm_followup_boast("Around three hours, the best on my team."))
+        self.assertFalse(wf.phone_warm_followup_boast("I sold the best-known JEE course in the city."))
+        self.assertFalse(wf.phone_warm_followup_boast("Yes, all my jobs were day shifts."))
