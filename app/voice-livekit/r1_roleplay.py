@@ -2073,6 +2073,7 @@ class RolePlayEngine:
             if persona.temperament is not None
             else Negotiation(persona.decision_maker, india_playbook=self._india_playbook)
         )
+        self.negotiation.enrol_easier = self._enrol_easier
         self._notes: list[str] = []
         self._price_notes: list[str] = []
         self._new_offer_usd: int | None = None

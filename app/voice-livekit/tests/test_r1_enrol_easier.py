@@ -276,5 +276,63 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(session.eng.tracker.commitment_evidence(AskKind.ENROL).invented)
 
 
+class NotNowTests(unittest.TestCase):
+    """Listening to unscripted rehearsal calls (2026-11-30): "I won't commit today" was followed
+    three exchanges later by "Okay, let's do it ... I'll get started today".  Under the easier
+    rule her own "not today" holds her yes back for longer, and more of its wordings are read."""
+
+    NOT_NOW = (
+        "Right, so let me see those outcomes first. If they hold up, I'll know how I feel about "
+        "it, but I won't commit today.",
+        "My answer's the same as before, I'm not deciding today.",
+        "Things are okay for me as they are, so I don't feel a rush to decide right away.",
+        "Not today, sorry.",
+        "I can't decide tonight.",
+        "I'd rather not sign up on this call.",
+        "I am not going to enrol right now.",
+        "I'd want to see the alumni outcomes first.",
+    )
+    FINE = (
+        "I'd like to start today.",
+        "I can't wait to get started.",
+        "Okay, let's do it. Send me the enrolment link and I'll get started today.",
+        "Not sure about the timings yet, are classes on weekends?",
+        "Today works for a call, send me the invite.",
+        "I decide these things with my father.",
+        "How much time would I need each week?",
+        "That's not a rush job then, good.",
+    )
+
+    def test_her_not_today_is_read_and_her_go_ahead_is_not(self):
+        from r1_negotiation import says_not_now
+        for text in self.NOT_NOW:
+            with self.subTest(text=text):
+                self.assertTrue(says_not_now(text))
+        for text in self.FINE:
+            with self.subTest(text=text):
+                self.assertFalse(says_not_now(text))
+
+    def test_it_holds_her_yes_back_for_six_turns_only_under_the_easier_rule(self):
+        from r1_negotiation import Negotiation
+        easier = Negotiation("father", india_playbook=False)
+        easier.enrol_easier = True
+        easier.note_learner_text(self.NOT_NOW[0], 20)
+        for turn in (21, 23, 26):
+            with self.subTest(turn=turn):
+                self.assertEqual(easier.strong_blocked(turn), "learner_waiting")
+        self.assertIsNone(easier.strong_blocked(27))
+        before = Negotiation("father", india_playbook=False)
+        before.note_learner_text(self.NOT_NOW[0], 20)
+        self.assertIsNone(before.strong_blocked(21))  # the previous reading and window
+        before.note_learner_text("Waiting feels more realistic for me right now.", 30)
+        self.assertEqual(before.strong_blocked(33), "learner_waiting")
+        self.assertIsNone(before.strong_blocked(34))
+
+    def test_the_engine_tells_the_negotiation_which_rule_is_on(self):
+        for value, expected in (("1", True), ("0", False)):
+            with self.subTest(value=value), flags(value):
+                self.assertIs(engine().negotiation.enrol_easier, expected)
+
+
 if __name__ == "__main__":
     unittest.main()
