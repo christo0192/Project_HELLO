@@ -1393,6 +1393,7 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     r"|\byou(?:'re|'ve|\s+are|\s+have|\s+were)\s+(?:clearly|obviously)\b"
     r"|\bstands?\s+out\b|\b(?:job[\s-]?)?hopp(?:ing|er|ed)\b"
     r"|\b(?:honest|mature|loyal|dedicated|committed)\s+of\s+you\b"
+    r"|\bwhich\s+says\s+(?:something|a\s+lot)\b|\bunder\s+your\s+belt\b"
     # Grading how long they stayed (stability is screened): "a decent run",
     # "a good, steady run", "a nice long stretch" (lane K).
     r"|\b(?:good|decent|nice|solid|steady|healthy|reasonable|respectable|great|strong|fair)"
@@ -1405,6 +1406,12 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # "solid phone exposure", "a solid feel for the pace".
     r"|\b(?:good|great|solid|strong|nice|valuable|useful|relevant|right)\s+(?:[\w-]+\s+)?"
     r"(?:background|grounding|foundation|exposure|feel)\b",
+    # How near or far a place is, which the candidate never said ("quite a
+    # distance from here", "a fair way from Bangalore", "quite a daily
+    # stretch", "is quite close to Koramangala") (lane K).
+    r"\b(?:quite\s+a|a\s+(?:fair|long|good|short|bit\s+of\s+a))\s+(?:daily\s+)?(?:distance|trek|hop|commute|drive|ride)\b"
+    r"|\b(?:quite\s+a|a\s+(?:fair|long|good))\s+way\s+(?:from|to|away|off)\b|\bquite\s+a\s+daily\s+stretch\b"
+    r"|\b(?:is|'s|are)\s+(?:quite\s+|very\s+|pretty\s+|really\s+|so\s+)?(?:close\s+(?:by|to)|nearby|near\s+to|far\s+(?:away|from))\b",
     # Reassurance that a gap or a "no" is fine: "that's completely fine",
     # "not a problem at all", "plenty of people come into this fresh".
     r"\b(?:that's|that\s+is|it's|it\s+is)\s+(?:completely|totally|perfectly|absolutely)\s+"

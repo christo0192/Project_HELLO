@@ -949,6 +949,46 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
          "That's reassuring to hear, day shifts being the norm for you. "
          "And would you be comfortable doing those day shifts from our Koramangala office in Bangalore?"),
     ]
+    # Lane K completion, final measurement: how near or far a place is
+    # (never said by the candidate) and praise of their record are replaced;
+    # a clean opening that names the place is kept.
+    Q9 = "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?"
+    DISTANCE_AND_PRAISE = [
+        (Q9, "No, I live in Nagpur.",
+         "Ah, Nagpur, that's quite a distance from here. Would you be open to relocating to Bangalore for this role?",
+         "Ah, Nagpur, got it. Would you be open to relocating to Bangalore for this role?"),
+        (Q9, "No, I'm based in Madurai.",
+         "Ah, Madurai, that's a fair way from Bangalore. Would you be open to relocating for this role?",
+         "Ah, Madurai, got it. Would you be open to relocating for this role?"),
+        (Q4, "Koramangala office is fine, I live in Electronic City.",
+         "Electronic City to Koramangala is quite a daily stretch, so good to know you're open to it. "
+         "Have you actually worked day shifts before, in your earlier roles?",
+         NEUTRAL + " Have you actually worked day shifts before, in your earlier roles?"),
+        (Q4, "Koramangala works for me, I stay in BTM Layout.",
+         "BTM Layout is quite close to Koramangala, so that's convenient. And have you worked day shifts before?",
+         NEUTRAL + " And have you worked day shifts before?"),
+        (Q10, "I sold CLAT preparation courses.",
+         "CLAT prep, that's a specialised space, and it's good you've got that under your belt. "
+         "Have you had any exposure to selling tech or software courses as well?",
+         "CLAT prep, that's a specialised space, got it. "
+         "Have you had any exposure to selling tech or software courses as well?"),
+    ]
+
+    def test_a_distance_claim_or_praise_of_their_record_is_replaced(self):
+        for objective, answer, line, expected in self.DISTANCE_AND_PRAISE:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (expected, 1))
+        # Judged as a clause; in a sentence that uses the planned question's
+        # own words ("the talk time") it is still read as the question (the
+        # earlier tune's overlap rule), so the measured line is not changed.
+        self.assertTrue(wf.phone_warm_followup_ack_judged(
+            "And you kept the talk time steady through it, which says something.", set()))
+        for clause in ("that's handy, being able to just walk over", "Ranchi, got it",
+                       "a long stretch without pay", "you're already close to the office, as you said"):
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+
     #: Not a grade of their tenure or fit.
     NOT_FIT_GRADES = ("a long stretch without pay", "a nice mix of a bigger brand and a smaller setup",
                       "that's a nice spread, a big brand and then a smaller setup", "a tough stretch",
