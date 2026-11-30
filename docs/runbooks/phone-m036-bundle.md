@@ -134,8 +134,13 @@ terminal flush carries no covered keys); the words stay in the transcript.
 
 S23 also credits a plain answer to the CURRENT question (lane J). The turn is
 read with S13's per-shape evaluators (`phone_question_slots.plain_answer`;
-the ten template shapes only, never q1 / q2 / q6 or a candidate-specific
-question). A full answer ("I stay in <area>.", "I handled <courses>, and yes
+the ten template shapes only, never q1 / q2 or a candidate-specific
+question; q6 only with a pay marker or a pay-shaped figure, such as LPA,
+lakh, CTC, fixed or 6,75,000, never a bare count, age or year). It abstains
+on someone else's fact ("My brother stays in <area>."), an earlier office
+or home for a question about now, a place of work for the location
+question, a figure about the role or an offer, and a sentence that opens
+as a question with no question mark ("Is the office near <area>"). A full answer ("I stay in <area>.", "I handled <courses>, and yes
 ...") is filed `asked_answered` even when its words share none with the
 question; said over a line cut before its question played, it is credited as
 `volunteered_with_evidence` instead of being carried to the previous answer
@@ -162,7 +167,13 @@ repeat the question is not a question back and keeps its own limit. It was
 uncapped (the location question was asked five and six times). Once
 spent, the turn takes the gate's bounded advance (recorded unanswered; the
 reply still answers the candidate's question). Log line `phone_answer_gate`
-`question_back_cap_advancing`.
+`question_back_cap_advancing`. The cap is one count in both directions:
+question backs already taken on the key also close the answer gate's re-ask
+(two question backs and then a non-answer advance; the question is asked at
+most three times). When a full plain answer over an unheard line arrives
+while the previous answer's commit is still in flight, the words are held
+for that key and played back for a check (the inherited held-answer path),
+never dropped and asked as new.
 
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).
