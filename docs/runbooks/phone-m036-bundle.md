@@ -322,14 +322,22 @@ the halt is ever lifted.
 
 1. Keep `operator_pause` raised (`POST /api/phone/halt` if it is not). Run the
    section 3 gate. Exit 0 or stop.
-2. Generate and validate BOTH profiles together; refuse anything but the
-   complete bundle:
+2. Generate and validate BOTH profiles together. The owner's launch state is
+   `surgical-off:PHONE_SCORE_CARRIED_ANSWERS`: the complete bundle in the phone
+   worker, and in the API the bundle with carried-answer scoring OFF (owner
+   decision; the API child stays off at launch). Validate it with the default
+   `--expect supported`, which accepts only all-on, all-off or one tabled
+   state. Do NOT pass `--expect all-on` for the launch state: it refuses it
+   ("expected the complete bundle ON in both apps") because one API child is
+   off. Use `--target all-on` with `--expect all-on` only if the owner later
+   releases carried-answer scoring too.
 
    ```powershell
    $p = "C:\tmp\m036\release"
-   node scripts/m036-release-profile.mjs generate --app voice --target all-on --out "$p\voice.env"
-   node scripts/m036-release-profile.mjs generate --app api   --target all-on --out "$p\api.env"
-   node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\api.env" --expect all-on
+   $t = "surgical-off:PHONE_SCORE_CARRIED_ANSWERS"
+   node scripts/m036-release-profile.mjs generate --app voice --target $t --out "$p\voice.env"
+   node scripts/m036-release-profile.mjs generate --app api   --target $t --out "$p\api.env"
+   node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\api.env"
    ```
 
 3. Apply, API last (so no future assessment runs the new policy before the
@@ -337,10 +345,11 @@ the halt is ever lifted.
    once:
 
    ```powershell
-   node scripts/m036-release-profile.mjs commands --target all-on
+   node scripts/m036-release-profile.mjs commands --target $t
    # prints, for each app:
-   #   fly secrets set --stage PHONE_M036_BUNDLE=on <every child>=on -a <app>
+   #   fly secrets set --stage PHONE_M036_BUNDLE=on <every child>=on|off -a <app>
    #   fly secrets deploy -a <app>
+   # (launch state: every child on, except PHONE_SCORE_CARRIED_ANSWERS=off in the API)
    ```
 
    Run the two phone-worker commands, wait for the deployment to finish, then
@@ -362,7 +371,9 @@ the halt is ever lifted.
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
-     show `bundle_on`, `schema=e796-9c22-f19e-b8df`.
+     show `bundle_on` with `schema=e284-5946-9497-00a2` for the launch state
+     (carried-answer scoring off), or `schema=e796-9c22-f19e-b8df` if the
+     complete bundle (`all-on`) was released.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its
      `phone_tts_profile` line `selected_v4` with `simran_en_conversation`; any
      `release_blocked_*` row is a release failure.
@@ -454,6 +465,15 @@ node scripts/m036-release-profile.mjs commands --target rollback:PHONE_RECONNECT
 ```
 
 Expect `bundle_on` with `schema=5727-106c-a2af-1f9f` on the phone worker.
+
+From the owner's launch state (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`),
+note that both configuration-value rollbacks above are tabled against
+`all-on`: their generated API profile and their API commands turn
+`PHONE_SCORE_CARRIED_ANSWERS` ON. The tool refuses the mix of a rollback voice
+profile with the launch API profile (`untested_state`). So from the launch
+state, either accept carried-answer scoring ON with the rollback, or use the
+emergency rollback above (`all-off`, the previous production bot), which is
+the same from every state.
 
 ## 6. First-day watch
 
