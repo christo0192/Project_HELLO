@@ -98,7 +98,7 @@ BOUNDED_CONFIG = frozenset({"PHONE_QNA_MAX_ROUNDS", "PHONE_ROLE_PAY_CEILING", "P
                             "PHONE_BULBUL_V4_VOICE", "PHONE_BULBUL_V4_PACE",
                             "PHONE_ROLE_FACTS_PROFILE",
                             "PHONE_SPEECH_YIELD_SEC", "PHONE_SPEECH_YIELD_MAX_FALSE",
-                            "PHONE_FOLLOWUP_WORDING"})
+                            "PHONE_FOLLOWUP_WORDING", "PHONE_RECONNECT_PROBES"})
 #: Default arms. ``master-off-children-on`` is always run: master OFF must
 #: override every child, and deterministic mode enforces it byte for byte.
 DEFAULT_VARIANTS = ("off", "on", "master-off-children-on")

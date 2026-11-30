@@ -18,8 +18,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '766f-ad09-cb6b-828e';
-const VOICE_ALL_OFF = '8b07-4904-ee71-d338';
+const VOICE_ALL_ON = '0770-5740-9d6c-341a';
+const VOICE_ALL_OFF = '82e2-935d-3507-569a';
 const API_ALL_ON = 'e796-9c22-f19e-b8df';
 const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
 
@@ -243,11 +243,11 @@ check('simulator arms are the baseline, the bundle, master-off and only SUPPORTE
 });
 
 // M036 S13: PHONE_FOLLOWUP_WORDING's one supported rollback state.
-const VOICE_ROLLBACK_WORDING = '38bf-1859-89f1-09cc'; // pinned in tests/test_m036_followup_wording.py
+const VOICE_ROLLBACK_WORDING = '5527-ccae-baa4-a9b8'; // pinned in tests/test_m036_followup_wording.py
 const ROLLBACK = 'rollback:PHONE_FOLLOWUP_WORDING';
 
 check('the S13 wording rollback is the all-on pair plus PHONE_FOLLOWUP_WORDING=fixed, and validates', () => {
-  assert.deepEqual(contract.apps.voice.configRollback, { PHONE_FOLLOWUP_WORDING: 'fixed' });
+  assert.deepEqual(contract.apps.voice.configRollback, { PHONE_FOLLOWUP_WORDING: 'fixed', PHONE_RECONNECT_PROBES: 'none' });
   const voice = profile(ROLLBACK, 'voice');
   assert.equal(voice, `${profile('all-on', 'voice')}PHONE_FOLLOWUP_WORDING=fixed\n`);
   assert.equal(profile(ROLLBACK, 'api'), profile('all-on', 'api'));
@@ -276,7 +276,7 @@ check('fixed wording is refused outside its tabled rollback state; other values 
   for (const value of ['FIXED', 'garbage', '']) {
     assert.deepEqual(parse(`PHONE_FOLLOWUP_WORDING=${value}\n`), ['PHONE_FOLLOWUP_WORDING: owner-pinned value changed'], value);
   }
-  // A rollback value exists only for PHONE_FOLLOWUP_WORDING.
+  // A rollback value exists only for the tabled values (PHONE_FOLLOWUP_WORDING, PHONE_RECONNECT_PROBES).
   assert.deepEqual(parse('PHONE_SPEECH_YIELD_SEC=fixed\n'), ['PHONE_SPEECH_YIELD_SEC: owner-pinned value changed']);
 });
 
@@ -287,12 +287,65 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
   assert.deepEqual(commands.slice(1), flyCommands('all-on', contract).slice(1));
   assert.deepEqual(simulatorRollbackProfiles(contract), {
     'rollback-phone-followup-wording': { ...simulatorProfiles(contract).on, PHONE_FOLLOWUP_WORDING: 'fixed' },
+    'rollback-phone-reconnect-probes': { ...simulatorProfiles(contract).on, PHONE_RECONNECT_PROBES: 'none' },
   });
   const broken = { ...contract, apps: { ...contract.apps, voice: { ...contract.apps.voice,
     configRollback: { PHONE_NOT_A_CONFIG_VALUE: 'x' } } } };
   assert.deepEqual(configRollbackErrors(broken), ['voice: configRollback PHONE_NOT_A_CONFIG_VALUE is not a config value']);
   assert.deepEqual(configRollbackErrors(contract), []);
   assert.throws(() => targetProfiles('rollback:PHONE_SPEECH_YIELD_SEC', contract), /no rollback value/);
+});
+
+// M036 lane L: PHONE_RECONNECT_PROBES's one supported rollback state (no new
+// S07 / S13 probe on a resumed leg; a never-dropped call is unchanged).
+const VOICE_ROLLBACK_RECONNECT = '5727-106c-a2af-1f9f';
+const ROLLBACK_RECONNECT = 'rollback:PHONE_RECONNECT_PROBES';
+
+check('the reconnect-probe rollback is the all-on pair plus PHONE_RECONNECT_PROBES=none, and validates', () => {
+  const voice = profile(ROLLBACK_RECONNECT, 'voice');
+  assert.equal(voice, `${profile('all-on', 'voice')}PHONE_RECONNECT_PROBES=none\n`);
+  assert.equal(profile(ROLLBACK_RECONNECT, 'api'), profile('all-on', 'api'));
+  const result = validatePair(voice, profile(ROLLBACK_RECONNECT, 'api'), { contract });
+  assert.deepEqual(result.errors, []);
+  assert.ok(Object.values(result.voice.effective).every(Boolean));
+  assert.equal(result.voice.fingerprint, VOICE_ROLLBACK_RECONNECT);
+  for (const other of [VOICE_ALL_ON, VOICE_ALL_OFF, VOICE_ROLLBACK_WORDING]) assert.notEqual(VOICE_ROLLBACK_RECONNECT, other);
+  // The default value, named, is the all-on state.
+  const named = validatePair(`${profile('all-on', 'voice')}PHONE_RECONNECT_PROBES=fresh\n`, profile('all-on', 'api'), { contract, expect: 'all-on' });
+  assert.deepEqual(named.errors, []);
+  assert.equal(named.voice.fingerprint, VOICE_ALL_ON);
+});
+
+check('none is refused outside its tabled rollback state, and both rollback values together are untested', () => {
+  const untested = 'untested_state: not all-on, all-off or one tabled surgical-OFF state';
+  const none = 'PHONE_RECONNECT_PROBES=none\n';
+  for (const target of ['all-off', ...voiceChildren.map((n) => `surgical-off:${n}`)]) {
+    const result = validatePair(profile(target, 'voice') + none, profile(target, 'api'), { contract });
+    assert.ok(result.errors.includes(untested), target);
+  }
+  const both = validatePair(`${profile(ROLLBACK, 'voice')}${none}`, profile('all-on', 'api'), { contract });
+  assert.ok(both.errors.includes(untested));
+  const parse = (text) => parseProfile(text, { app: 'voice', contract }).errors;
+  assert.deepEqual(parse('PHONE_RECONNECT_PROBES=fresh\n'), []);
+  assert.deepEqual(parse(none), []);
+  for (const value of ['NONE', 'off', 'garbage', '']) {
+    assert.deepEqual(parse(`PHONE_RECONNECT_PROBES=${value}\n`), ['PHONE_RECONNECT_PROBES: owner-pinned value changed'], value);
+  }
+  const commands = flyCommands(ROLLBACK_RECONNECT, contract);
+  assert.ok(commands[0].endsWith(' PHONE_RECONNECT_PROBES=none -a project-hello-phone-voice'), commands[0]);
+  assert.deepEqual(commands.slice(1), flyCommands('all-on', contract).slice(1));
+});
+
+check('the launch state surgical-off:PHONE_SCORE_CARRIED_ANSWERS is supported: voice all-on, API carried answers off', () => {
+  const target = 'surgical-off:PHONE_SCORE_CARRIED_ANSWERS';
+  assert.equal(profile(target, 'voice'), profile('all-on', 'voice'));
+  const api = profile(target, 'api');
+  assert.ok(api.includes('PHONE_SCORE_CARRIED_ANSWERS=off\n'));
+  assert.ok(api.includes('PHONE_SCORE_STT_AWARE=on\n') && api.includes('PHONE_DATED_ROLE_FACTS=on\n'));
+  const result = validatePair(profile(target, 'voice'), api, { contract });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.voice.fingerprint, VOICE_ALL_ON);
+  assert.equal(result.api.fingerprint, 'e284-5946-9497-00a2');
 });
 
 check('the bundle runbook is plain text and its rollback commands name real paths', () => {
@@ -302,6 +355,7 @@ check('the bundle runbook is plain text and its rollback commands name real path
   assert.deepEqual(control, [], 'no control characters (a lost backslash such as \\v or \\a)');
   for (const app of ['voice', 'api']) {
     assert.ok(runbook.includes(`--target ${ROLLBACK} --out "$p\\${app}.env"`), app);
+    assert.ok(runbook.includes(`--target ${ROLLBACK_RECONNECT} --out "$p\\${app}.env"`), app);
   }
   assert.ok(runbook.includes('--voice "$p\\voice.env" --api "$p\\api.env"'));
   assert.ok(!runbook.includes('plus `fixed` by hand, or any surgical state plus `fixed`, is refused'));

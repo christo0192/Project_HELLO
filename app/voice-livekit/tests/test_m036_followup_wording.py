@@ -22,7 +22,7 @@ ROOT = VOICE.parents[1]
 NAME = "PHONE_FOLLOWUP_WORDING"
 
 #: Pinned with scripts/m036-release-profile.test.mjs (VOICE_ROLLBACK_WORDING).
-FINGERPRINT_ROLLBACK_WORDING = "38bf-1859-89f1-09cc"
+FINGERPRINT_ROLLBACK_WORDING = "5527-ccae-baa4-a9b8"
 
 
 class TestRollbackValue(unittest.TestCase):
@@ -60,7 +60,7 @@ class TestRollbackValue(unittest.TestCase):
         contract = json.loads((ROOT / "config/m036-bundle-profile.json").read_text(encoding="utf-8"))
         voice = contract["apps"]["voice"]
         self.assertEqual(voice["config"][NAME], "model")
-        self.assertEqual(voice["configRollback"], {NAME: "fixed"})
+        self.assertEqual(voice["configRollback"][NAME], "fixed")
         from tools import m036_phone_simulator
         self.assertIn(NAME, m036_phone_simulator.BOUNDED_CONFIG)
 

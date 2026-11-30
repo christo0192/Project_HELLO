@@ -40,10 +40,12 @@
         "PHONE_ROLE_PAY_CEILING": "UNKNOWN",
         "PHONE_SPEECH_YIELD_SEC": "1.2",
         "PHONE_SPEECH_YIELD_MAX_FALSE": "2",
-        "PHONE_FOLLOWUP_WORDING": "model"
+        "PHONE_FOLLOWUP_WORDING": "model",
+        "PHONE_RECONNECT_PROBES": "fresh"
       },
       "configRollback": {
-        "PHONE_FOLLOWUP_WORDING": "fixed"
+        "PHONE_FOLLOWUP_WORDING": "fixed",
+        "PHONE_RECONNECT_PROBES": "none"
       }
     },
     "api": {

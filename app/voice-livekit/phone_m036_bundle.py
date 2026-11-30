@@ -105,6 +105,8 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     # S13 follow-up wording; the release tool also accepts its rollback
     # value "fixed" (config/m036-bundle-profile.json `configRollback`).
     ("PHONE_FOLLOWUP_WORDING", "model"),
+    # M036 lane L: S07 / S13 probes on a resumed leg ("none" = rollback).
+    ("PHONE_RECONNECT_PROBES", "fresh"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

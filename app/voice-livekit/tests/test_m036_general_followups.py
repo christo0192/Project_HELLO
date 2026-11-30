@@ -839,13 +839,34 @@ class TestGeneralFollowupAdmission(_S13Coordinator):
         finally:
             type(self).COORDINATOR_EXTRA = {}
 
-    def test_restored_progress_disables_new_probes(self):
-        # A coordinator entered on restored progress (reconnect / retry) cannot
-        # know the allowance already spent: no new optional probe.
+    def test_restored_progress_gets_a_fresh_allowance_for_the_entry_key(self):
+        # Lane L (owner 2026-11-29): a coordinator entered on restored progress
+        # (reconnect / retry) gets a fresh per-leg allowance; only the entry
+        # key (owed at the restored cursor) can have been probed before, and
+        # that is logged. Default PHONE_RECONNECT_PROBES (unset = fresh).
         self.QUESTIONS = (("k0", NEXT_Q), ("k1", Q["q3"]), ("k2", NEXT_Q))
         type(self).STATE_EXTRA = {"cursor": 1, "completed": ["k0"]}
         try:
-            off, on = self.case(["Around 120 calls daily."])
+            with patch.dict(os.environ):
+                os.environ.pop("PHONE_RECONNECT_PROBES", None)
+                off, on = self.case(["Around 120 calls daily."])
+            self.assertEqual(off["keys"], ["k1"])
+            self.assertEqual(on["keys"], [], "the follow-up holds k1")
+            self.assertEqual(on["held"], "k1")
+            self.assertEqual(on["s13"], ["general_hold", "general_reconnect_entry_key"])
+            self.assertEqual(on["ledger"], (1, 0))
+        finally:
+            type(self).STATE_EXTRA = {}
+
+    def test_restored_progress_disables_new_probes_under_the_rollback_value(self):
+        # PHONE_RECONNECT_PROBES=none: the earlier rule. A coordinator entered
+        # on restored progress cannot know the allowance already spent: no
+        # new optional probe.
+        self.QUESTIONS = (("k0", NEXT_Q), ("k1", Q["q3"]), ("k2", NEXT_Q))
+        type(self).STATE_EXTRA = {"cursor": 1, "completed": ["k0"]}
+        try:
+            with patch.dict(os.environ, {"PHONE_RECONNECT_PROBES": "none"}):
+                off, on = self.case(["Around 120 calls daily."])
             self.assertEqual(on["keys"], off["keys"])
             self.assertEqual(on["s13"], ["general_budget_unknown"])
             self.assertEqual(on["ledger"], (0, 0))

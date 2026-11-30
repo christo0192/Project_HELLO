@@ -105,6 +105,8 @@ kill_timeout = 300
   PHONE_EARLY_ANSWER_MAPPING = "off"
   PHONE_SPEECH_YIELD_SEC = "1.2"
   PHONE_SPEECH_YIELD_MAX_FALSE = "2"
+  # M036 lane L: S07 / S13 probes after a reconnect (rollback: "none").
+  PHONE_RECONNECT_PROBES = "fresh"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

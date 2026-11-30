@@ -122,11 +122,41 @@ A NEW repair is refused (baseline path, logged) when any of these holds, via
 * the known session limit (`SESSION_MAX_RESIDENCY_SEC`) leaves under 30 s
   (`essential_session_remaining`);
 * connected time is unknown (`essential_time_unknown`).
-* the coordinator started on restored progress (cursor > 0 or completed
-  keys) or on a leg whose gate applied `consent.resumed` (S16's
-  flag-independent `resumed_leg` fact): the allowance and connected time an
-  earlier leg spent are unknown (`essential_budget_unknown`, bundle
-  integration, shared with S13 through `_probe_budget_unknown`).
+* only under the rollback value `PHONE_RECONNECT_PROBES=none` (also `off`,
+  `false`, `0`): the coordinator started on restored progress (cursor > 0 or
+  completed keys) or on a leg whose gate applied `consent.resumed` (S16's
+  flag-independent `resumed_leg` fact) (`essential_budget_unknown`, shared
+  with S13 through `_probe_refused_on_restored_leg`). See "Restored and
+  resumed legs" below for the default.
+
+### Restored and resumed legs (M036 lane L, owner choice 2026-11-29)
+
+`PHONE_RECONNECT_PROBES` is a bundle configuration value (no child flag),
+read once per coordinator and only while S07 or S13 is effective. The default
+`fresh` gives such a leg a fresh allowance for that leg: the repair runs
+exactly as on a never-dropped leg, inside the same per-leg caps (one per key,
+three per leg, two essential per leg) and S20's per-leg ledger, and the
+420 s window counts from this leg's answered anchor (it restarts on every
+leg; the owner accepted this). Nothing is stored and the database is not
+touched, so the caps count per call-back:
+
+| Situation on the new leg | S07 repair / S13 follow-up |
+|---|---|
+| Call never dropped | unchanged (the value is never consulted) |
+| Key saved before the drop | never: it is completed and is never the current key again |
+| Entry key (owed at the restored cursor) | once on this leg; logged `essential_reconnect_entry_key` / `general_reconnect_entry_key` because an earlier leg may already have asked it (worst case: heard once more per drop) |
+| Key after the entry key | once on this leg (never current on an earlier leg) |
+| Second reply on the same key, same leg | `essential_exhausted` / `general_exhausted` |
+| `PHONE_RECONNECT_PROBES=none`, master off or child off | today's behaviour |
+
+Only the entry key can have been probed on an earlier leg: the cursor moves
+only on a server-confirmed commit, and S07 / S13 abstain while a commit is
+in flight. Bounds per conversation: a question is asked at most
+1 + (resumed legs that enter on it) times; "heard twice" events are at most
+the number of resumed legs; total probes are at most 3 per leg. An
+unrecognised value keeps `fresh` and logs one content-free
+`phone_reconnect_probes` / `reconnect_probes_unrecognized` warning, only on
+a restored or resumed leg (a never-dropped leg stays byte-identical).
 
 A held line that is already authored is not re-checked (its split final keeps
 the same line). Answers are never truncated to satisfy the guard.
@@ -154,8 +184,10 @@ the same line). Answers are never truncated to satisfy the guard.
 `essential_owner_unsettled`, `essential_hold_commit_skipped`,
 `essential_connected_elapsed`, `essential_episode_elapsed`,
 `essential_session_remaining`, `essential_time_unknown`,
-`essential_budget_unknown`, and an integer
-`turn_index`. No text, names, numbers or keys are logged.
+`essential_budget_unknown` (rollback value only),
+`essential_reconnect_entry_key` (a repair admitted on a restored leg's entry
+key; an upper bound on "heard twice" events, since it also fires when the
+earlier leg never repaired that key), and an integer `turn_index`. No text, names, numbers or keys are logged.
 
 ## Known limits
 
@@ -164,21 +196,34 @@ the same line). Answers are never truncated to satisfy the guard.
   re-ask of the same key) before it is credited; it is never credited to a
   wrong key.
 * Connected time is measured from the current leg's answered anchor; a
-  reconnect leg does not add the earlier leg's time (S16 owns reconnect
-  restoration).
+  reconnect leg does not add the earlier leg's time (the window restarts on
+  each leg; owner choice 2026-11-29, no stored record).
+* A drop while a repair is held loses the held first answer (S07 has no
+  terminal flush, unlike S13): the key is owed again on the next leg and may
+  be repaired once more there (inside the accepted bound).
 * The `delivery_cap_exhausted` and `interrupted_cap_forced_advance` terms of
   the delivery proof are implied by the other terms in every reachable
   schedule (a capped delivery gate means the ask was off-objective; a forced
   interrupted advance means playout was not complete). They are kept as
   defense in depth; their schedules are tested, but removing either alone
   cannot change an outcome.
-* Reconnect restoration of the ledger is S16's scope; the ledger is in-memory
-  per coordinator run.
+* The ledger is in-memory per coordinator run (per leg); no cross-leg
+  counter exists without new durable data (the `record_phone_probe` RPC is a
+  later hardening option, not used).
 
 ## Rollback
 
 Set `PHONE_M036_BUNDLE=off` (master rollback). Disabling S06 also disables
 this slice at runtime.
+
+To stop only the repairs and follow-ups on reconnect legs, set
+`PHONE_RECONNECT_PROBES=none` on the phone worker (`fly.phone.toml` pins
+`"fresh"`). The worker fingerprint changes with it. The voice
+`configRollback` block names `"PHONE_RECONNECT_PROBES": "none"`, so the
+release tool generates and validates the `rollback:PHONE_RECONNECT_PROBES`
+state (all-on plus `none`); see the bundle runbook section 5 for the
+commands and its fingerprint row. The tool accepts only the exact value
+`none` (the worker also reads `off` / `false` / `0` as the rollback).
 
 ## Tests
 

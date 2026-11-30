@@ -104,9 +104,19 @@ the slot patterns stay linear on the event loop.
   under 30 s of known session left, or when connected time is unknown.
 * A coordinator that starts on restored progress (cursor > 0 or completed
   keys), or on a leg whose gate applied `consent.resumed` (S16's
-  flag-independent `resumed_leg` fact, also at cursor 0), cannot know the
-  spent allowance: no new follow-up (`general_budget_unknown`). S07 refuses
-  the same legs (`essential_budget_unknown`).
+  flag-independent `resumed_leg` fact, also at cursor 0), gets a fresh
+  per-leg allowance under the default `PHONE_RECONNECT_PROBES=fresh` (owner
+  choice 2026-11-29; rule table in the S07 runbook, "Restored and resumed
+  legs"). A follow-up on the entry key (owed at the restored cursor) logs
+  `general_reconnect_entry_key`. A key whose held first answer the terminal
+  flush saved before the drop is completed and never followed up again; a
+  failed flush leaves it owed, and it may be followed up once on the next
+  leg. Under the rollback value `none` (also `off`, `false`, `0`) no new
+  follow-up is asked on such a leg (`general_budget_unknown`), and S07
+  refuses the same legs (`essential_budget_unknown`).
+* Known residual: a part the candidate gave on an EARLIER leg (S23's
+  early-answer ledger is per leg; restored turns are not read) is unknown on
+  the new leg, so its missing part can be asked once there.
 * When the allowance is spent the decision is `general_exhausted`, the commit
   consumes that exact object and the supplied part is accepted.
 
@@ -120,7 +130,8 @@ the slot patterns stay linear on the event loop.
 `general_terminal_flush_skipped`, `general_terminal_flush_failed`,
 `general_repeat_exhausted_kept`,
 `general_held_dropped`, `general_owner_unsettled`, `general_not_delivered`,
-`general_budget_unknown`, `general_objective_guard`,
+`general_budget_unknown` (rollback value only), `general_reconnect_entry_key`,
+`general_objective_guard`,
 `general_hold_commit_skipped`, `general_connected_elapsed`,
 `general_episode_elapsed`, `general_session_remaining`,
 `general_time_unknown`, `general_early_partial_asked` (with S23 on: the bot has just

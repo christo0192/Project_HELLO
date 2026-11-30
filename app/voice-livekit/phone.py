@@ -17768,6 +17768,32 @@ def phone_followup_wording_invalid() -> bool:
     return raw is not None and raw not in (PHONE_FOLLOWUP_WORDING_MODEL, PHONE_FOLLOWUP_WORDING_FIXED)
 
 
+# ── M036 lane L: S07 / S13 probes on a restored or resumed leg ────────
+#
+# PHONE_RECONNECT_PROBES (a configuration value of the bundle, no child flag;
+# read once per coordinator and only while S07 or S13 is effective).
+# "fresh" (the default, owner choice 2026-11-29): a leg entered on restored
+# progress or on `consent.resumed` gets a fresh per-leg allowance inside the
+# unchanged per-leg caps; the time window counts from this leg's answer.
+# "none" (rollback; also off / false / 0): the earlier fail-closed rule, no
+# NEW S07 / S13 probe on such a leg. Any other value keeps "fresh" and is
+# reported unrecognized so the coordinator can warn (content-free).
+PHONE_RECONNECT_PROBES_FRESH = "fresh"
+PHONE_RECONNECT_PROBES_NONE = "none"
+_PHONE_RECONNECT_PROBES_NONE_VALUES = frozenset(("none", "off", "false", "0"))
+
+
+def phone_reconnect_probe_policy() -> tuple[str, bool]:
+    """``(policy, recognized)`` for ``PHONE_RECONNECT_PROBES`` (trimmed,
+    case-insensitive). Unset is the recognized default; set-but-empty or an
+    unknown value keeps the default but is not recognized."""
+    raw = os.getenv("PHONE_RECONNECT_PROBES")
+    value = (raw or "").strip().lower()
+    if value in _PHONE_RECONNECT_PROBES_NONE_VALUES:
+        return PHONE_RECONNECT_PROBES_NONE, True
+    return PHONE_RECONNECT_PROBES_FRESH, raw is None or value == PHONE_RECONNECT_PROBES_FRESH
+
+
 # ── The patience gate (X10, live call 23, 2026-08-29) ─────────────────
 #
 # PHONE_TURN_DETECTION=stt delivers a final transcript on EVERY pause. On call

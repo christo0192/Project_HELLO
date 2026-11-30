@@ -82,7 +82,7 @@ Child configuration values (owner-pinned; the tool refuses any other value):
 read the Legal opener in 12.6-12.9 s against 9.0 s today; 1.2 lands within 4% of
 today's voice time, see the S10 runbook),
 `PHONE_ROLE_FACTS_PROFILE=UNKNOWN`, `PHONE_ROLE_JOINING_DATE=UNKNOWN`,
-`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely), `PHONE_SPEECH_YIELD_SEC=1.2` (voiced seconds of candidate speech that stop an interruptible generated screening line) and `PHONE_SPEECH_YIELD_MAX_FALSE=2` (false yields before the call's yield turns itself off). Known role facts
+`PHONE_ROLE_PAY_CEILING=UNKNOWN` (the bot defers politely), `PHONE_SPEECH_YIELD_SEC=1.2` (voiced seconds of candidate speech that stop an interruptible generated screening line), `PHONE_SPEECH_YIELD_MAX_FALSE=2` (false yields before the call's yield turns itself off), `PHONE_FOLLOWUP_WORDING=model` (S13, see section 5) and `PHONE_RECONNECT_PROBES=fresh` (S07 re-asks and S13 follow-ups get a fresh per-leg allowance on a leg resumed after a dropped line; `none` is the rollback to no new probe on such a leg; read only when S07 or S13 is effective, see the S07 runbook). Known role facts
 stay off on both sides (`PHONE_ROLE_FACTS_SCORER_PAIRED=False` in the voice
 worker; the API resolves no profile) until a later change wires one shared,
 owner-verified profile into both readers.
@@ -226,13 +226,15 @@ behaviour: each child keeps its own in-code prerequisites. The transaction in
 section 4 must see `bundle_on` (release) or `bundle_off` (rollback) with the
 expected fingerprint before the halt is lifted.
 
-Expected fingerprints for the two complete profiles:
+Expected fingerprints for the complete profiles and the tabled rollback / launch states:
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `766f-ad09-cb6b-828e` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `8b07-4904-ee71-d338` | `c2fa-d0f5-fafc-cdb6` |
-| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `38bf-1859-89f1-09cc` | `e796-9c22-f19e-b8df` |
+| complete bundle ON (`all-on`) | `0770-5740-9d6c-341a` | `e796-9c22-f19e-b8df` |
+| baseline / rollback (`all-off`, and an unset profile) | `82e2-935d-3507-569a` | `c2fa-d0f5-fafc-cdb6` |
+| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `5527-ccae-baa4-a9b8` | `e796-9c22-f19e-b8df` |
+| complete bundle ON with no new S07 / S13 probe on a resumed leg (`rollback:PHONE_RECONNECT_PROBES`) | `5727-106c-a2af-1f9f` | `e796-9c22-f19e-b8df` |
+| owner launch state: bundle ON, API carried-answer scoring OFF (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`) | `0770-5740-9d6c-341a` | `e284-5946-9497-00a2` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -355,7 +357,7 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=766f-ad09-cb6b-828e`,
+     Every machine must show `bundle_on`, `schema=0770-5740-9d6c-341a`,
      `option_count=22` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
@@ -395,7 +397,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=8b07-4904-ee71-d338` (phone worker) and
+4. Verify `bundle_off` with `schema=82e2-935d-3507-569a` (phone worker) and
    `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
@@ -434,7 +436,24 @@ node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\
 node scripts/m036-release-profile.mjs commands --target rollback:PHONE_FOLLOWUP_WORDING
 ```
 
-Expect `bundle_on` with `schema=38bf-1859-89f1-09cc` on the phone worker.
+Expect `bundle_on` with `schema=5527-ccae-baa4-a9b8` on the phone worker.
+
+Reconnect-probe rollback (the bundle stays ON; on a leg resumed after a dropped
+line S07 and S13 ask no NEW repair or follow-up, the earlier fail-closed rule;
+a call that never drops is unchanged). `PHONE_RECONNECT_PROBES` is `fresh`
+(default) or `none`; `all-on` plus `none` is exactly the
+`rollback:PHONE_RECONNECT_PROBES` state. Both rollback values together, or
+`none` with any surgical state, is refused as `untested_state`. Same halt /
+drain / gate first:
+
+```powershell
+node scripts/m036-release-profile.mjs generate --app voice --target rollback:PHONE_RECONNECT_PROBES --out "$p\voice.env"
+node scripts/m036-release-profile.mjs generate --app api   --target rollback:PHONE_RECONNECT_PROBES --out "$p\api.env"
+node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\api.env"
+node scripts/m036-release-profile.mjs commands --target rollback:PHONE_RECONNECT_PROBES
+```
+
+Expect `bundle_on` with `schema=5727-106c-a2af-1f9f` on the phone worker.
 
 ## 6. First-day watch
 
@@ -449,8 +468,8 @@ stratified by time of day, retry and reconnect.
 | Invalid model/voice (`release_blocked_*`), empty or failed fixed disclosure, unrecovered provider socket, unsafe cancellation drain | 1 event | Halt and roll back unless an externally verified transient cause and safe recovery are established; do not keep admitting to build a denominator |
 | Recovery quiet gap > 7 s, or no safe output by 10 s, on a healthy provider | 1 unexplained event | Gate failure: incident review (provider fault vs speech-state uncertainty) |
 | Normal speech-end-to-output latency p50/p90 vs the qualified baseline | > +0.3 s sustained in two consecutive 50-turn windows | Halt; before 100 turns, manually review every excessive gap; never compare a pooled p90 with historical medians of p95s |
-| Bot-initiated essential repair (S07) | any per-question / per-call cap breach | Halt |
-| Essential repair rate | > 0.10 per call over the first 30 relevant calls, or any repeated false repair on a clear answer | Pause and audit every trigger |
+| Bot-initiated essential repair (S07) | any per-question / per-call cap breach (caps count per call leg: on a call with a dropped line, check them per leg; up to one more repair per resumed leg on the question it re-enters on is the owner-accepted lane L bound, not a breach) | Halt |
+| Essential repair rate | > 0.10 per call over the first 30 relevant calls (count per conversation, all legs together; report the number of legs and the `*_reconnect_entry_key` count beside it; that count is an UPPER BOUND on owner-accepted "heard twice" events, not a count of them, because it also fires when the earlier leg never probed that key), or any repeated false repair on a clear answer | Pause and audit every trigger |
 | General follow-ups (S13) | mean > 1.0 per call, precision < 95%, a repeated slot or an added-time breach | Pause and audit |
 | Watchdog / fallback | three consecutive screening fallbacks, or any repeated recovery in one episode | Halt; report counts and reasons per 100 eligible responses |
 | Salary, selection, guaranteed next step or expired-date promise | 1 occurrence | Immediate review; pause if reproduced |
