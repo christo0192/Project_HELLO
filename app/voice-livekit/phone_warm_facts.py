@@ -1397,6 +1397,7 @@ PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS = tuple(re.compile(p, re.IGNORECASE) for p in
     # "a good, steady run", "a nice long stretch" (lane K).
     r"|\b(?:good|decent|nice|solid|steady|healthy|reasonable|respectable|great|strong|fair)"
     r"(?:,?\s+(?:long|steady|good|solid|healthy))?\s+(?:run|runs|stretch|stretches|stint|stints|tenure|innings)\b"
+    r"(?!\s+of\b)"
     # Their background called relevant or reassuring (lane K).
     r"|\b(?:sounds|seems|looks|is|was|that's|very|really|quite|highly|directly)\s+"
     r"(?:really\s+|very\s+|quite\s+|highly\s+|directly\s+|so\s+)?relevant\b|\breassur(?:ing|ed|es|e)\b"

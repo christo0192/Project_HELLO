@@ -952,7 +952,9 @@ class TestFollowupAcknowledgementJudgement(unittest.TestCase):
     #: Not a grade of their tenure or fit.
     NOT_FIT_GRADES = ("a long stretch without pay", "a nice mix of a bigger brand and a smaller setup",
                       "that's a nice spread, a big brand and then a smaller setup", "a tough stretch",
-                      "a busy stretch", "relevant to what you said")
+                      "a busy stretch", "relevant to what you said",
+                      # A size of their talk time is a mild remark, not tenure.
+                      "That's a good stretch of talk time for a tele-counselling day.")
 
     def test_a_grade_of_their_tenure_or_fit_is_replaced(self):
         for objective, answer, line in self.FIT_GRADES:
