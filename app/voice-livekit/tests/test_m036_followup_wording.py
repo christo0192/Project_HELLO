@@ -304,7 +304,7 @@ class TestPartLabels(unittest.TestCase):
         one question."""
         text = agent.PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.lower()
         for phrase in ("specific", "the answer they just gave", "not from an earlier answer",
-                       "generic thank-you", "fresh", "never repeats", "did not say",
+                       "generic thank-you", "thanks for being upfront", "fresh", "never repeats", "did not say",
                        "suitable", "chances", "outcome", "promises", "pay expectation",
                        "one short follow-up question", "do not ask a second question",
                        "do not ask again about what they already covered"):
