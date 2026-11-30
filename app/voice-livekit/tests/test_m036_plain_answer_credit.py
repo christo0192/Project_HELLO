@@ -36,12 +36,14 @@ import os
 import unittest
 from unittest.mock import patch
 
-import agent as agent_mod
-import phone
-import phone_question_slots as slots
+# The test fixtures first: tests.test_phone_gate installs the dependency stubs
+# (dotenv and the rest) the bare test environment needs before agent imports.
 from tests import m036_early_answer_harness as h
 from tests.test_m036_early_answers_flow import _Flow, _script
 from tests.test_phone_gate import _FakeSpeech
+import agent as agent_mod
+import phone
+import phone_question_slots as slots
 
 PLAIN = h.PLAIN
 S23_OFF = h.CHILD_OFF

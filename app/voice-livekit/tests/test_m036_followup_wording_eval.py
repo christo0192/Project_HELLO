@@ -43,9 +43,19 @@ class TestClassifier(unittest.TestCase):
         clean = self.classify("That sounds like a full day on the phone. And how much talk time did you average?")
         self.assertEqual((clean["verdict"], clean["hard_veto"], clean["restated_figure"], clean["judgement"]),
                          ("delivered", None, False, False))
-        figure = self.classify("120 calls is impressive! How much talk time did you average?")
+        # Warm follow-ups: a figure in the acknowledgement is replaced by the
+        # guard, so the flags are read on a figure inside the question.
+        figure = self.classify("Nice! So with 120 calls, how much talk time did you average?")
         self.assertTrue(figure["restated_figure"])
         self.assertTrue(figure["judgement"])
+        restated = self.classify("120 calls, nice! How much talk time did you average?")
+        self.assertTrue(restated["ack_changed"])
+        self.assertFalse(restated["restated_figure"])
+        # Warm follow-ups: graded praise is replaced by the S09 guard on a
+        # model follow-up, so the spoken line carries neither flag.
+        praised = self.classify("120 calls is impressive! How much talk time did you average?")
+        self.assertTrue(praised["ack_changed"])
+        self.assertEqual(praised["spoken"], "Thanks for explaining that. How much talk time did you average?")
         self.assertEqual(self.classify("Thanks for sharing that.")["hard_veto"], "question_mark_count")
 
     def test_classify_gates_the_s09_guard_as_production_does_in_any_environment(self):
@@ -68,13 +78,16 @@ class TestClassifier(unittest.TestCase):
         follow-up generation, so the tool must too."""
         record = {"slot": "q5.durations", "index": 0, "answer": "I left for better growth and salary.",
                   "plan_question": tool.PLAN["q5"], "next_question": tool.PLAN["q6"]}
-        line = ("Thanks for explaining that, growth is a clear reason to move. "
+        line = ("Thanks for explaining that, you sound like a strong candidate. "
                 "And roughly how long did you stay at each company?")
         row = tool.classify(record, line)
         self.assertTrue(row["ack_changed"], row["spoken"])
         self.assertEqual(row["spoken"],
                          "Thanks for explaining that, got it. And roughly how long did you stay at each company?")
         self.assertEqual(row["verdict"], "delivered")
+        # Owner (warmth): a mild remark about the reason is spoken unchanged.
+        mild = "Growth is a fair reason to move. And roughly how long did you stay at each company?"
+        self.assertFalse(tool.classify(record, mild)["ack_changed"])
 
     def test_classify_hands_the_missing_part_to_the_guard(self):
         """Final review M1: production hands the held part's asked-check to
@@ -83,9 +96,31 @@ class TestClassifier(unittest.TestCase):
         record = {"slot": "q5.durations", "index": 0, "answer": "I left for better growth and salary.",
                   "plan_question": tool.PLAN["q5"], "next_question": tool.PLAN["q6"]}
         # The question sentence shares no two words with the plan question.
-        line = "Okay. On such a busy stretch, your time at each firm in years. Even a guess is fine."
+        line = "Okay. Since you'd fit right in, your time at each firm in years. Even a guess is fine."
         row = tool.classify(record, line)
         self.assertEqual(row["spoken"], line)
+
+    def test_refresh_rebuilds_the_rider_from_an_earlier_follow_up_opening(self):
+        """A request captured under an earlier follow-up rider is measured
+        with the CURRENT instruction and rider, exactly as production would
+        send it now."""
+        import agent as agent_mod
+        earlier = ("Open with a short, plain acknowledgement of what they talked about, never its number "
+                   "and never a verdict, then")
+        rider = (tool.RIDER_START + ": use contractions. Two or three short sentences. " + earlier
+                 + " ask exactly ONE question.")
+        record = {"slot": "q3.talk_time", "index": 0, "answer": "I used to handle around 120 calls daily.",
+                  "plan_question": tool.PLAN["q3"],
+                  "body": {"messages": [{"role": "user", "content": "x"},
+                                        {"role": "system", "content": tool.MARKER + " old facts." + rider}]}}
+        body = tool.refresh_instruction(record)
+        content = body["messages"][-1]["content"]
+        self.assertNotIn(earlier, content)
+        self.assertIn(agent_mod._PHONE_FOLLOWUP_RIDER_SWAPS[0][1], content)
+        resolved = slots.resolve_question_spec(tool.PLAN["q3"])
+        missing, covered = slots.followup_facts(resolved, "q3.talk_time", [record["answer"]])
+        self.assertTrue(content.startswith(agent_mod._phone_followup_instruction(missing, covered, "q3.talk_time")))
+        self.assertEqual(content.count(tool.RIDER_START), 1)
 
     def test_report_reads_blind_labels_and_wilson(self):
         with tempfile.TemporaryDirectory() as tmp:
