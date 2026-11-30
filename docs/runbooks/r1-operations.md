@@ -1958,9 +1958,9 @@ Switches (optional; timing of reads is noted for the M033 switches):
 | `R1_TTS_FLUSH_MIN_CHARS` | 60 | Early-flush length cap; `0` turns the early-flush `tts_node` off |
 | `R1_LINE_CACHE` | on | `off` speaks every scripted line live, as before PR-4c |
 | `R1_SYNTH_PER_MIN` | 5 | Background Sarvam syntheses started per minute (1-30); raise only after the Sarvam tier is confirmed (D13) |
-| `R1_TTS_PROFILE` | v4 | R1's voices, both at once (read once per session): `v4` is Bulbul v4 Flash (the interviewer Lexy `roopa_en_conversational`, Dex `deven_en_conversation` with `R1_INTERVIEWER_LEXY=0`, or Christy `simran_en_customer` with `R1_INTERVIEWER_DEX=0`; the learner `zarina_en_conversation`), `v3` is the old voice (`SARVAM_TTS_MODEL` / `SARVAM_TTS_VOICE`) for both; any other value is v3. A Fly **secret** only. **Rollback: `fly secrets set R1_TTS_PROFILE=v3 R1_INTERVIEWER_DEX=0 -a project-hello-voice`** in a zero-live window. See "Voices: Bulbul v4 Flash" below |
+| `R1_TTS_PROFILE` | v4 | R1's voices, both at once (read once per session): `v4` is Bulbul v4 Flash (the interviewer Lexy `simran_en_conversation`, Dex `deven_en_conversation` with `R1_INTERVIEWER_LEXY=0`, or Christy `simran_en_customer` with `R1_INTERVIEWER_DEX=0`; the learner `zarina_en_conversation`), `v3` is the old voice (`SARVAM_TTS_MODEL` / `SARVAM_TTS_VOICE`) for both; any other value is v3. A Fly **secret** only. **Rollback: `fly secrets set R1_TTS_PROFILE=v3 R1_INTERVIEWER_DEX=0 -a project-hello-voice`** in a zero-live window. See "Voices: Bulbul v4 Flash" below |
 | `R1_INTERVIEWER_DEX` | 1 | The interviewer is not Christy: Dex (male) in spoken lines, prompts and the default interviewer voice `deven_en_conversation`, or Lexy while `R1_INTERVIEWER_LEXY` is on; 0 = Christy and `simran_en_customer` exactly as before, whatever `R1_INTERVIEWER_LEXY` says. Rollback to Christy: `fly secrets set R1_INTERVIEWER_DEX=0 -a project-hello-voice` in a zero-live window. Voice worker only, like the Dex rollback |
-| `R1_INTERVIEWER_LEXY` | 1 | Owner 2026-11-27, only with `R1_INTERVIEWER_DEX`: Lexy (female, she/her) in spoken lines, prompts and the default interviewer voice `roopa_en_conversational` (bulbul:v4-flash; the learner keeps `zarina_en_conversation`); the name and the voice switch together. 0 = Dex exactly as before (content revision 54's texts, `deven_en_conversation`). Rollback to Dex: `fly secrets set R1_INTERVIEWER_LEXY=0 -a project-hello-voice` in a zero-live window. Voice worker only: the Meet chat disclosure, the Ashby feedback card and the staff web still say Lexy (see "The interviewer: Lexy") |
+| `R1_INTERVIEWER_LEXY` | 1 | Owner 2026-11-27, only with `R1_INTERVIEWER_DEX`: Lexy (female, she/her) in spoken lines, prompts and the default interviewer voice `simran_en_conversation` since 2026-11-30 (bulbul:v4-flash; `roopa_en_conversational` from 2026-11-27, and `R1_TTS_INTERVIEWER_VOICE=roopa_en_conversational` gives it back; the learner keeps `zarina_en_conversation`); the name and the voice switch together. 0 = Dex exactly as before (content revision 54's texts, `deven_en_conversation`). Rollback to Dex: `fly secrets set R1_INTERVIEWER_LEXY=0 -a project-hello-voice` in a zero-live window. Voice worker only: the Meet chat disclosure, the Ashby feedback card and the staff web still say Lexy (see "The interviewer: Lexy") |
 | `R1_TTS_INTERVIEWER_VOICE` / `R1_TTS_LEARNER_VOICE` | empty | v4 only: swap one voice for another id in `r1_tts.V4_SPEAKERS`; anything else is ignored with `r1_tts_setting_rejected`. Fly secrets only |
 | `R1_STT_MODEL` | empty (`saaras:v4`) | R1's STT model: `saaras:v4` (default) or `saaras:v3` (the rollback); anything else falls back to `SARVAM_STT_MODEL` with `r1_stt_setting_rejected` |
 
@@ -3473,7 +3473,7 @@ R1 (and only R1: the browser screener and the phone lane are untouched) speaks w
 
 | Role | Sarvam persona | Speaker id |
 |---|---|---|
-| Lexy, the interviewer since 2026-11-27 (opening, icebreaker, transition, asides, wrap-up, close) | Roopa, female, conversational | `roopa_en_conversational` |
+| Lexy, the interviewer since 2026-11-27 (opening, icebreaker, transition, asides, wrap-up, close); her voice since 2026-11-30 (owner), Roopa `roopa_en_conversational` before | "Simran - Conversation", female | `simran_en_conversation` |
 | Dex, the interviewer with `R1_INTERVIEWER_LEXY=0` | Deven, male, conversational | `deven_en_conversation` |
 | Christy, the interviewer with `R1_INTERVIEWER_DEX=0` | "Simran - A confident and low female voice - Customer support" | `simran_en_customer` |
 | The role-play learner (Priya, Pooja, ...: every role-play reply, L-PICKUP, L-SIL-RP1, the learner filler, L-TIME-CUE) | "Zarina - A deep, full and flowing female voice - Conversational" | `zarina_en_conversation` |
@@ -3560,8 +3560,9 @@ the socket, the SDK retries, then the 3-failure abort ends the interview. Check 
 
 ### The interviewer: Lexy (owner 2026-11-27)
 
-The R1 interviewer is **Lexy** (she/her), voiced by `roopa_en_conversational` on
-`bulbul:v4-flash`; the role-play learner keeps `zarina_en_conversation`. Her name is in every
+The R1 interviewer is **Lexy** (she/her), voiced by `simran_en_conversation` on
+`bulbul:v4-flash` (owner 2026-11-30; `roopa_en_conversational` from 2026-11-27 to 2026-11-30, and
+`R1_TTS_INTERVIEWER_VOICE=roopa_en_conversational` gives Roopa back); the role-play learner keeps `zarina_en_conversation`. Her name is in every
 scripted line that names the interviewer (`r1_script.LEXY_LINES`, content revision 55: the
 Christy texts with the name swapped and nothing else, so the Google Meet lines and the spoken
 -SP lines follow too), in the interviewer prompts, the end-intent and turn-reader prompts

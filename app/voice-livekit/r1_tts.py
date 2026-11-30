@@ -31,7 +31,8 @@ prosody per call and a two-letter first fragment sounds choppy.
 R1's two voices (owner decision 2026-10-30) are resolved here too, in pure code:
 
 * ``R1_TTS_PROFILE`` picks a WHOLE voice set, atomically.  ``v4`` (the default) is Bulbul v4
-  Flash with Lexy as ``roopa_en_conversational`` since 2026-11-27 (Dex as
+  Flash with Lexy as ``simran_en_conversation`` since 2026-11-30 (``roopa_en_conversational``
+  from 2026-11-27; Dex as
   ``deven_en_conversation`` with ``R1_INTERVIEWER_LEXY=0``, Christy as ``simran_en_customer`` with
   ``R1_INTERVIEWER_DEX=0``) and the learner as ``zarina_en_conversation`` whoever the interviewer
   is; ``v3`` is exactly today's voice (``r1_tts_kwargs``, the browser screener's Simran) for both.
@@ -111,9 +112,11 @@ PROFILE_DEFAULT = PROFILE_V4
 # The API model id.  There is no plain "bulbul:v4"; v4 Flash is the only v4 the API serves.
 V4_MODEL = "bulbul:v4-flash"
 V4_PACE = 1.0  # v4 accepts 0.5-2.0; R1 speaks at the v3 voice's pace
-# Owner 2026-11-27 (R1_INTERVIEWER_LEXY): Lexy on Roopa; the learner keeps Zarina.
+# Owner 2026-11-27 (R1_INTERVIEWER_LEXY): Lexy, on Roopa until the owner moved her to Simran
+# conversation on 2026-11-30 (R1_TTS_INTERVIEWER_VOICE=roopa_en_conversational gives Roopa back);
+# the learner keeps Zarina.
 V4_LEXY_SPEAKERS: Mapping[str, str] = {
-    INTERVIEWER: "roopa_en_conversational",  # Roopa: female, conversational.
+    INTERVIEWER: "simran_en_conversation",  # Simran: female, conversation.
     LEARNER: "zarina_en_conversation",  # "Zarina - A deep, full and flowing female voice"
 }
 V4_DEX_SPEAKERS: Mapping[str, str] = {

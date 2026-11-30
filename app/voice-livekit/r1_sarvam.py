@@ -1,7 +1,7 @@
 """R1's Sarvam providers: the voiced TTS, the TTS build with its fallback, and the STT model.
 
 Owner decision 2026-10-30: R1 (and only R1) speaks with Bulbul v4 Flash, Lexy as
-``roopa_en_conversational`` (since 2026-11-27; Dex on ``deven_en_conversation`` with
+``simran_en_conversation`` (since 2026-11-30, ``roopa_en_conversational`` from 2026-11-27; Dex on ``deven_en_conversation`` with
 ``R1_INTERVIEWER_LEXY=0``, Christy on ``simran_en_customer`` with ``R1_INTERVIEWER_DEX=0``) and the
 role-play learner as ``zarina_en_conversation``, behind the
 ``R1_TTS_PROFILE`` flip back to today's voice (``v3``).  R1's STT is Saaras v4 by default, with

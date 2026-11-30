@@ -464,7 +464,7 @@ class TestVoices(unittest.TestCase):
                 self.assertEqual(voices.profile, "v4")
                 self.assertEqual(
                     voices.kwargs("interviewer"),
-                    {"model": "bulbul:v4-flash", "speaker": "roopa_en_conversational", "pace": 1.0},
+                    {"model": "bulbul:v4-flash", "speaker": "simran_en_conversation", "pace": 1.0},
                 )
                 self.assertEqual(
                     voices.kwargs("learner"),
@@ -500,7 +500,7 @@ class TestVoices(unittest.TestCase):
                 os.environ["R1_TTS_INTERVIEWER_VOICE"] = bad
                 voices = r1_tts.r1_voice_set()
                 self.assertEqual(voices.speaker("learner"), "zarina_en_conversation")
-                self.assertEqual(voices.speaker("interviewer"), "roopa_en_conversational")
+                self.assertEqual(voices.speaker("interviewer"), "simran_en_conversation")
                 self.assertEqual(
                     voices.notes, ("interviewer_voice_rejected", "learner_voice_rejected")
                 )
@@ -547,7 +547,7 @@ class TestVoices(unittest.TestCase):
         self.assertEqual(r1_tts.V4_MODEL, "bulbul:v4-flash")
         self.assertEqual(
             dict(r1_tts.V4_DEFAULT_SPEAKERS),
-            {"interviewer": "roopa_en_conversational", "learner": "zarina_en_conversation"},
+            {"interviewer": "simran_en_conversation", "learner": "zarina_en_conversation"},
         )
         self.assertEqual(dict(r1_tts.V4_LEXY_SPEAKERS), dict(r1_tts.V4_DEFAULT_SPEAKERS))
         self.assertEqual(
@@ -618,6 +618,7 @@ class TestInterviewerVoiceMismatch(unittest.TestCase):
         self.assertNotIn("simran_en_customer", r1_tts.V4_MALE_SPEAKERS)
         self.assertNotIn("zarina_en_conversation", r1_tts.V4_MALE_SPEAKERS)
         self.assertNotIn("roopa_en_conversational", r1_tts.V4_MALE_SPEAKERS)
+        self.assertNotIn("simran_en_conversation", r1_tts.V4_MALE_SPEAKERS)
 
     def test_female_speakers(self):
         self.assertLessEqual(r1_tts.V4_FEMALE_SPEAKERS, r1_tts.V4_SPEAKERS)
