@@ -455,30 +455,59 @@ class TestAnswerWithAQuestionOfTheirOwn(_CutLine):
 
 class TestPartialAnswerGetsTheOneFollowUp(_Flow):
     """A part-answer to a two-part question gets S13's one follow-up for the
-    missing part, never a re-ask of the whole question and never a credit."""
+    missing part, never a re-ask of the whole question and never a credit.
+
+    Integration 4d: this harness delivers the reply snapshot's fallback when
+    no bot line is scripted. Under S13's default model wording that fallback
+    is the planned question (a stalled model follow-up recovers with it,
+    the accepted N4 design), so the follow-up itself must be scripted as the
+    model's own words. Both wordings are pinned with the same assertions:
+    ``fixed`` (the rollback: the fixed follow-up line is the snapshot) and
+    ``model`` (the default: a scripted stand-in for the model's line, which
+    the delivery check must accept as asking the missing part)."""
 
     CASES = (
-        (h.Q9, "Yes, Bangalore only.", "I stay in Koramangala."),
-        (h.Q10, "UG and PG courses", "Yes, I have sold tech courses too."),
+        (h.Q9, "Yes, Bangalore only.", "I stay in Koramangala.",
+         "Got it. Which part of the city do you stay in?"),
+        (h.Q10, "UG and PG courses", "Yes, I have sold tech courses too.",
+         "Okay. Have you sold any tech courses before?"),
     )
 
+    def _check(self, profile, question, part, rest, model_line=None):
+        self.assertEqual(slots.plain_answer(question, part), slots.PLAIN_PARTIAL)
+        script = _script({question: [part, rest]})
+        lines = {script.index(part): model_line} if model_line is not None else None
+        on = self.run_call(profile, script, lines=lines)
+        self.assertEqual(len(self.asked(on, question)), 1, "the whole question is asked once")
+        index = next(i for i, t in enumerate(on["trace"]) if t["candidate"] == part)
+        follow_up = on["trace"][index]["delivered"]
+        self.assertTrue(follow_up, "a follow-up was asked")
+        self.assertNotIn(question, follow_up)
+        nxt = h.PLAN[h.PLAN.index(question) + 1] if question != h.PLAN[-1] else None
+        if nxt is not None:
+            self.assertNotIn(nxt, follow_up, "the plan did not move on past the missing part")
+        key = "q%d" % (h.PLAN.index(question) + 1)
+        rows = [c for c in on["commits"] if c["key"] == key]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["disposition"], "asked_answered")
+        return on
+
     def test_the_missing_part_is_asked_once_not_the_whole_question(self):
-        for question, part, rest in self.CASES:
-            with self.subTest(question=question[:30]):
-                self.assertEqual(slots.plain_answer(question, part), slots.PLAIN_PARTIAL)
-                on = self.run_call(h.ON, _script({question: [part, rest]}))
-                self.assertEqual(len(self.asked(on, question)), 1, "the whole question is asked once")
-                index = next(i for i, t in enumerate(on["trace"]) if t["candidate"] == part)
-                follow_up = on["trace"][index]["delivered"]
-                self.assertTrue(follow_up, "a follow-up was asked")
-                self.assertNotIn(question, follow_up)
-                nxt = h.PLAN[h.PLAN.index(question) + 1] if question != h.PLAN[-1] else None
-                if nxt is not None:
-                    self.assertNotIn(nxt, follow_up, "the plan did not move on past the missing part")
-                key = "q%d" % (h.PLAN.index(question) + 1)
-                rows = [c for c in on["commits"] if c["key"] == key]
-                self.assertEqual(len(rows), 1)
-                self.assertEqual(rows[0]["disposition"], "asked_answered")
+        fixed = {**h.ON, "PHONE_FOLLOWUP_WORDING": "fixed"}
+        for question, part, rest, _model_line in self.CASES:
+            with self.subTest(wording="fixed", question=question[:30]):
+                self._check(fixed, question, part, rest)
+
+    def test_model_wording_asks_the_missing_part_once_not_the_whole_question(self):
+        model = {**h.ON, "PHONE_FOLLOWUP_WORDING": "model"}
+        for question, part, rest, model_line in self.CASES:
+            with self.subTest(wording="model", question=question[:30]):
+                on = self._check(model, question, part, rest, model_line)
+                categories = [dict(log[1]).get("error_category") for log in on["logs"]
+                              if dict(log[1]).get("error_type") == "phone_general_followup"]
+                self.assertIn("general_hold", categories)
+                self.assertIn("general_followup_delivered", categories)
+                self.assertNotIn("general_followup_drift", categories)
 
 
 #: Real non-answers (generic wording): never credited, and S23's plain-answer
