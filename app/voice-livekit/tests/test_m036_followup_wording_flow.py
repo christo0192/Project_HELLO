@@ -519,6 +519,47 @@ class TestRecoveryAndRepeat(_Case):
             self.assertNotIn(text, reask["fallback"] or "")
 
 
+class TestRepeatAfterADriftedFollowUp(_Case):
+    """Review int4c M3: a repeat request after a model follow-up that did NOT
+    ask the missing part never replays that line (it would ask an answered
+    part again, or two questions); the model re-asks only the missing part."""
+
+    FIRST = "I used to handle around 120 calls daily."
+    MISSING = "they have not yet said about how much talk time they averaged per day"
+
+    def _repeat(self, line):
+        result = self.go(PAIR("q3"), [self.FIRST, "Sorry, can you repeat that please", "Three hours."],
+                         bot=[line])
+        return result, result["trace"][1]
+
+    def test_other_part_drift_is_never_replayed(self):
+        drifted = "And how many calls was that per day?"
+        result, repeat = self._repeat("Got it. " + drifted)
+        self.assertNotIn(drifted, repeat["instructions"])
+        self.assertNotIn(drifted, repeat["fallback"] or "")
+        self.assertIn(self.MISSING, repeat["instructions"])
+        self.assertIn("general_followup_repeat_reworded", result["s13"])
+        for text in FIXED_TEXTS:
+            self.assertNotIn(text, repeat["instructions"])
+        self.assertEqual(result["keys"], ["k1"])
+
+    def test_two_question_drift_is_never_replayed(self):
+        drifted = "How much talk time did you get, and how many calls did you make?"
+        result, repeat = self._repeat("Okay. " + drifted)
+        self.assertNotIn(drifted, repeat["instructions"])
+        self.assertNotIn(drifted, repeat["fallback"] or "")
+        self.assertIn(self.MISSING, repeat["instructions"])
+        self.assertIn("general_followup_repeat_reworded", result["s13"])
+        self.assertEqual(result["keys"], ["k1"])
+
+    def test_a_delivered_follow_up_is_still_replayed_verbatim(self):
+        clause = "And how much talk time did you average on those calls?"
+        result, repeat = self._repeat("Busy days! " + clause)
+        self.assertTrue(repeat["fallback"].endswith(clause), repeat["fallback"])
+        self.assertIn(clause, repeat["instructions"])
+        self.assertNotIn("general_followup_repeat_reworded", result["s13"])
+
+
 class TestSplitFinalKeepsTheModelsLine(_Case):
     """MF1: a split final that keeps the held line (the continuation still
     misses the part) re-arms the turn; it must not wipe the model's passed

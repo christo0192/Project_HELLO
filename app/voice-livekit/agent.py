@@ -10419,7 +10419,7 @@ async def _run_native_phone_screening(
         if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
             reply_snapshot["fallback_without_prefix"] = general_followup_snapshot[question.key][1]
         if _model_followup_held(question):  # M036 S13 (model): the model's own question
-            clause = _model_followup_clause()
+            clause = _model_followup_clause(question)
             if clause is None:
                 _author_model_followup(
                     turn_ctx, question, template=PHONE_GENERAL_FOLLOWUP_MODEL_REPEAT_INSTRUCTION,
@@ -11311,17 +11311,26 @@ async def _run_native_phone_screening(
             "", clause, cursor_index=cursor, sensitive=phone.phone_fallback_is_sensitive(clause),
         )
 
-    def _model_followup_clause() -> str | None:
-        """The question sentence(s) of the model's own follow-up, or None."""
+    def _model_followup_clause(question: Any) -> str | None:
+        """The question sentence(s) of the model's own follow-up, or None.
+
+        Review int4c M3: only a line the node passed AND that asked the
+        missing part (the same delivery check its reply is read with) is
+        replayed. A drifted line (another part, two questions, no question)
+        is never replayed: the caller takes the model-worded path instead."""
         line = general_followup.get("model_line")
         if not isinstance(line, str) or not line.strip():
-            current = latest_assistant[0]
-            line = current if (
-                isinstance(current, str) and current.strip()
-                and current != general_followup.get("prompt")
-                and _played_text_of_cut_line(current) is None
-            ) else None
-        return phone_question_slots.followup_question_text(line) if line else None
+            return None
+        verdict = phone_question_slots.followup_delivery(
+            phone_question_slots.resolve_question_spec(getattr(question, "text", None)),
+            general_followup.get("slot"), line,
+            question_acts=phone.phone_generated_question_act_count(line),
+            candidate_fragments=list(general_followup.get("fragments") or []),
+            next_anchors=_model_followup_next_anchors(),
+        )
+        if verdict != phone_question_slots.DELIVERED:
+            return None
+        return phone_question_slots.followup_question_text(line)
 
     def _model_followup_next_anchors() -> tuple[str, ...]:
         upcoming = state.question_at(cursor + 1)
@@ -11399,7 +11408,7 @@ async def _run_native_phone_screening(
         if not general_followups or general_followup["key"] != getattr(question, "key", None):
             return None
         if general_followup.get("wording") == "model":
-            clause = _model_followup_clause()
+            clause = _model_followup_clause(question)
             return phone.phone_repeat_presence_reply(kind, clause) if clause else None
         ask = general_followup["ask"]
         if not isinstance(ask, str) or not ask:

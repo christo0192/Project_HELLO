@@ -71,7 +71,10 @@ cap one), which asks only the missing part (`general_interrupted_reask`). A
 barge-in that supplies (or declines) the missing part IS the reply: it is
 accepted and committed with the held words, never asked again
 (`general_barge_in_answered`). A candidate "repeat that" repeats only the
-missing-part ask, and every inherited recovery snapshot (hesitation,
+missing-part ask (with model wording: the model's own question only when its
+line passed the delivery check; after a drifted line, one that asked another
+part, two questions or none, the model words the missing part again,
+`general_followup_repeat_reworded`), and every inherited recovery snapshot (hesitation,
 watchdog fallback, re-ask) re-arms only the missing-part line while it is held.
 
 Held words are never lost: if the call ends while the follow-up is held
