@@ -3619,6 +3619,20 @@ fly secrets set R1_INTERVIEWER_DEX=0 -a project-hello-voice    # Christy, simran
 Undo with `fly secrets unset R1_INTERVIEWER_LEXY -a project-hello-voice` (or
 `R1_INTERVIEWER_DEX`). Confirm with the session's `r1_interviewer_persona` line.
 
+Prove Lexy's voice on a production machine (owner 2026-11-30, `simran_en_conversation`) without
+an interview: the one line below builds the session's voice set and TTS exactly as the worker does
+(`r1_tts.r1_voice_set`, `r1_sarvam.build_r1_tts`), checks the interviewer speaker is Lexy's v4
+default, and synthesises "This is Lexy" over the REST route the line cache uses (no retry, 6 s
+request cap, 9 s overall). It prints `ok`, or only the error class (`AssertionError`: the voice
+set is not Lexy on Simran, for example a v3 profile or an override; `ValueError`: no key;
+`APIStatusError`, `APIConnectionError` or `TimeoutError`: Sarvam refused or was slow). It never
+prints the key or the audio. Run it from Git Bash (the quoting is POSIX) within a few seconds of
+the console opening, as an idle machine started by hand is stopped after about 15 seconds:
+
+```
+fly ssh console -a project-hello-voice -C "python -c \"import sys,logging;logging.disable(50);sys.excepthook=lambda c,e,b:print(c.__name__);exec(chr(10).join(['import asyncio,r1_tts as t,r1_sarvam as s,r1_script as r','from livekit.agents import APIConnectOptions as O','from livekit.agents.utils import http_context as h','async def m():',' v=t.r1_voice_set()',' assert v.speaker()==t.V4_LEXY_SPEAKERS[t.INTERVIEWER]',' async with h.open():','  x=s.build_r1_tts(v)','  assert (x._opts.model,x._opts.speaker)==(v.model,v.speaker())','  L=min((y for y in r.LEXY_LINES.values() if 123 not in y.encode()),key=len).split(chr(46))[0]','  f=await x.synthesize(L,conn_options=O(max_retry=0,timeout=6)).collect()','  assert len(f.data)>0','asyncio.run(asyncio.wait_for(m(),9))','print(chr(111)+chr(107))']))\""
+```
+
 **Both rollbacks change the voice worker only.** The API and the staff web have no persona
 switch, so with `R1_INTERVIEWER_LEXY=0` (or `R1_INTERVIEWER_DEX=0`) they still say Lexy:
 - on Google Meet, the pinned chat disclosure ("Lexy is an AI interviewer from Interview
