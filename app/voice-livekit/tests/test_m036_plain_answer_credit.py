@@ -226,6 +226,26 @@ class TestQuestionBackIsBounded(_Flow):
         on = self.run_call(h.ON, _script({h.Q9: ["How many working days are there?", PLAIN[h.Q9]]}))
         self.assertEqual(len(self.asked(on, h.Q9)), 2)
         self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_answered"])
+        # One question back is today's turn: no answer budget is spent on it.
+        self.assertEqual(on["answer_reasks"], {})
+
+    def test_question_backs_and_non_answers_share_the_one_cap(self):
+        script = _script({h.Q9: ["How many working days are there?", "I am fine with it.",
+                                 "What is the salary?", "Where is the office?"], h.Q10: PLAIN[h.Q10]})
+        on = self.run_call(h.ON, script)
+        self.assertLessEqual(len(self.asked(on, h.Q9)), 3)
+        self.assertTrue(self.asked(on, h.Q10), "the plan moves on")
+        self.assertNotIn("asked_answered", [c["disposition"] for c in _q9_row(on)])
+
+    def test_repeat_requests_keep_their_own_limit(self):
+        # "Can you repeat the question?" is a repeat request, not a question
+        # back: never counted against the answer cap (S06's own limit owns it).
+        repeat = "Can you repeat the question?"
+        on = self.run_call(h.ON, _script({h.Q9: [repeat, repeat, PLAIN[h.Q9]]}))
+        cats = [dict(log[1]).get("error_category") for log in on["logs"]
+                if dict(log[1]).get("error_type") == "phone_answer_gate"]
+        self.assertNotIn("question_back_cap_advancing", cats)
+        self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_answered"])
 
 
 class _CutLine(_Flow):

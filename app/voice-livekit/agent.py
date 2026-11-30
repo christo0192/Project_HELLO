@@ -11370,6 +11370,10 @@ async def _run_native_phone_screening(
         except Exception:  # noqa: BLE001 - a predicate must never break a turn
             return None
 
+    #: M036 S20 (lane J): question backs per plan key (bounded with the answer
+    #: gate's re-asks under its one cap; see the question-back block).
+    m036_question_back_counts: dict[str, int] = {}
+
     def _m036_plain_full(question: Any, text: Any) -> bool:
         """M036 S23 (lane J): the turn fully and plainly answers ``question``,
         read whole or, when it also asks something of the candidate's own in
@@ -12609,6 +12613,7 @@ async def _run_native_phone_screening(
         guard_skip_without_words = False
         plain_evidence = False  # M036 S23 (lane J): a credited plain answer
         plain_owner_key: str | None = None  # M036 S23 (lane J): unheard-line owner
+        question_back_exhausted = False  # M036 S20 (lane J): question-back cap reached
         # S01: a cut identity/conflict instruction line belongs to that
         # machinery (owed re-author), never to a planned key's credit guard.
         guard_instruction_line = interrupted_credit_guard and any(
@@ -13425,20 +13430,30 @@ async def _run_native_phone_screening(
             and phone.phone_answer_gate_enabled()
             and not conflict_reply_pending["value"]
             and closing.state is not ClosingState.CANDIDATE_QNA
+            # A request to repeat the bot's own question keeps its inherited,
+            # separate (uncounted) limit, whatever S06's flag.
+            and phone.phone_repeat_presence_kind(text) is None
         ):
             # M036 S20 (lane J): a question back instead of an answer is
-            # answered and the owed question asked again, but under the SAME
-            # answer budget the answer gate spends on a non-answer (it was
-            # uncapped: the location question was asked five and six times).
-            # Once that budget is spent the turn takes the gate's own bounded
+            # answered and the owed question asked again, but bounded by the
+            # answer gate's own cap, counted together with the gate's answer
+            # re-asks (it was uncapped: the location question was asked five
+            # and six times). Question backs keep their own count, so one
+            # question back is exactly today's turn (no answer budget spent).
+            # Once the cap is reached the turn takes the gate's own bounded
             # advance below: recorded unanswered, the plan moves on, and the
             # reply still answers what the candidate asked.
+            seen_back = m036_question_back_counts.get(question.key, 0)
             route_verdict = repair_ledger.decide(
                 "answer_gate", question.key, exchange_state["id"],
             )
-            if route_verdict.admitted:
-                repair_ledger.take(route_verdict)
+            if (
+                route_verdict.admitted
+                and seen_back + answer_reask_counts.get(question.key, 0) < _answer_reask_cap()
+            ):
+                m036_question_back_counts[question.key] = seen_back + 1
             else:
+                question_back_exhausted = True
                 _log.info(
                     "unknown_event", error_type="phone_answer_gate",
                     error_category="question_back_cap_advancing",
@@ -14805,6 +14820,7 @@ async def _run_native_phone_screening(
             and not conflict_reply_pending["value"]
             and guarded_decision is None and not identity_response
             and s06_kind is None
+            and not question_back_exhausted  # M036 S20 (lane J): the cap is spent
         )
         if (
             s07_eligible
@@ -14887,7 +14903,8 @@ async def _run_native_phone_screening(
                     gate_verdict = repair_ledger.decide(
                         "answer_gate", question.key, exchange_state["id"],
                     )
-                    gate_open = gate_verdict.admitted
+                    # Lane J: a spent question-back cap is the gate's cap.
+                    gate_open = gate_verdict.admitted and not question_back_exhausted
                 else:
                     gate_open = (
                         seen < _answer_reask_cap()

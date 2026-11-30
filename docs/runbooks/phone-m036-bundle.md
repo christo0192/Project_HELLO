@@ -154,9 +154,12 @@ only a generic "in <word>" keeps today's handling. Log line
 `router`, `mixed`, `question_first`).
 
 `PHONE_REPAIR_BUDGET` (S20) also bounds a question back: a candidate who asks
-something instead of answering is answered and the owed question asked again
-under the answer gate's own budget (answer cap 2, combined per-key ceiling 3).
-It was uncapped (the location question was asked five and six times). Once
+something instead of answering is answered and the owed question asked again,
+counted together with the answer gate's re-asks under its cap (2) and the
+combined per-key ceiling (3). Question backs keep their own count, so one
+question back alone is today's turn and spends no answer budget; a request to
+repeat the question is not a question back and keeps its own limit. It was
+uncapped (the location question was asked five and six times). Once
 spent, the turn takes the gate's bounded advance (recorded unanswered; the
 reply still answers the candidate's question). Log line `phone_answer_gate`
 `question_back_cap_advancing`.
