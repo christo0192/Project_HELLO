@@ -25,14 +25,17 @@ from tools.m036_simulator_session import CandidateScript
 VOICE = Path(__file__).resolve().parents[1]
 FLAGS = ("PHONE_M036_BUNDLE", "PHONE_M036_SIMULATION")
 
-#: sha256 of the AST dump of each default-path class/function at the base.
+#: sha256 of the portable AST form (`_canonical`) of each default-path
+#: class/function. The first three were computed from the e0397946 sources
+#: (git show) and equal the bundle's; the same digests come out on Python 3.12
+#: and 3.15 (an `ast.dump` digest differed between the laptop and CI).
 GOLDEN_SOURCE = {
-    "CandidateScript": "d8d42247a0993b8d0e4d5e547294da01dd2b8ae63124952b69247e718b73886a",
-    "EvidenceCandidateModel": "f299b76705679e93a104558a7fcbcb44a47da692fd67e7bbf70afbe3941dc716",
-    "numbers_supported": "2018c3b8f8d881d8ce4257dc9f0e3399d1b04cc3a820baf99921967216f64fc3",
+    "CandidateScript": "b2de336a8cd8e30cbc1f7894746ce7ae647ff504311aac33af45ad4754a18304",
+    "EvidenceCandidateModel": "54496794afadc5744641e4075f869450e1bc2a2d2dc250d69a2390d00c68c16e",
+    "numbers_supported": "f573877131f9e9817bd1a58381f7adf43886a7fe84c9e69b591d9e23c330310e",
     # Integration 4c: re-pinned to the bundle's audit_call (S22 135369e2 made it read the
     # carried-word provenance marker); the caller branch does not touch m036_simulator_audit.py.
-    "audit_call": "8c15e81238426e2635a3236eebd2f88f97e868582bc63c8c5220530212873ad3",
+    "audit_call": "27054a1114967e12d3eb8e1f9dadc4f44d452e13df4b8590ce29a26ea34398ee",
 }
 GOLDEN_SCRIPT_ROWS = "94f1136468c00c1bbcfb44a6d3842f7ff350b6ead51b8e11029249fcb4078a3c"
 GOLDEN_UNITS = "adf0052690b611af49c6db3db829d002440b577bfac342d20c19342b9bc1d5f5"
@@ -43,11 +46,24 @@ GOLDEN_PROJECTION_KEYS = ["arms", "baseline", "baseline_only", "concurrency", "e
                           "speed", "tree_commit", "units"]
 
 
+def _canonical(value):
+    """A Python-version-independent form of an AST: every field of every node,
+    always (``ast.dump`` drops empty and None fields differently across
+    versions, e.g. 3.13+ omits empty lists, so its text is not portable)."""
+    if isinstance(value, ast.AST):
+        return [type(value).__name__,
+                [[field, _canonical(getattr(value, field, None))] for field in value._fields]]
+    if isinstance(value, list):
+        return [_canonical(item) for item in value]
+    return [type(value).__name__, repr(value)]
+
+
 def _node_digest(path: Path, name: str) -> str:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
+            text = json.dumps(_canonical(node), separators=(",", ":"))
+            return hashlib.sha256(text.encode()).hexdigest()
     raise AssertionError(f"{name} not found")
 
 
@@ -142,7 +158,17 @@ def _digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
+#: The portable form of a fixed snippet (equal on Python 3.12.15 and 3.15.0):
+#: a mismatch here means the digest form itself moved, not the caller.
+PORTABLE_PROBE = "ea0e1fa3c9aa533a46a016512bf830b285b04428e0143a658c96aa58a7f3a075"
+
+
 class TestDefaultCallerIdentity(unittest.TestCase):
+    def test_the_digest_form_is_python_version_independent(self):
+        tree = ast.parse("class C:\n    def f(self, a, *, b=None):\n        return [a, b, 1.5, 'x']\n")
+        text = json.dumps(_canonical(tree.body[0]), separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), PORTABLE_PROBE)
+
     def test_default_path_sources_are_unchanged_from_the_base(self):
         self.assertEqual(source_digests(), GOLDEN_SOURCE)
 
