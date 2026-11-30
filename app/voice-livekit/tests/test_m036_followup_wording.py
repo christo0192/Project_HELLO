@@ -1,0 +1,657 @@
+"""S13 model-worded follow-ups: the rollback value and the pure pieces.
+
+Synthetic, no providers. `PHONE_FOLLOWUP_WORDING` = ``model`` (default) |
+``fixed`` (rollback: today's fixed S13 lines, byte for byte). It is a child
+configuration value of S13 (no new child flag), read only when S13 is
+effective, declared like ``PHONE_SPEECH_YIELD_SEC``.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import unittest
+from unittest.mock import patch
+
+import phone
+import phone_m036_bundle as bundle
+
+VOICE = Path(__file__).resolve().parents[1]
+ROOT = VOICE.parents[1]
+NAME = "PHONE_FOLLOWUP_WORDING"
+
+#: Pinned with scripts/m036-release-profile.test.mjs (VOICE_ROLLBACK_WORDING).
+FINGERPRINT_ROLLBACK_WORDING = "5527-ccae-baa4-a9b8"
+
+
+class TestRollbackValue(unittest.TestCase):
+    def test_reader_is_exact_and_defaults_to_model(self):
+        cases = {
+            None: ("model", False), "model": ("model", False), " model ": ("model", False),
+            "fixed": ("fixed", False), " fixed ": ("fixed", False),
+            "": ("model", True), "FIXED": ("model", True), "Fixed": ("model", True),
+            "garbage": ("model", True), "off": ("model", True),
+        }
+        for raw, (value, invalid) in cases.items():
+            with self.subTest(raw=raw), patch.dict(os.environ, {}, clear=True):
+                if raw is not None:
+                    os.environ[NAME] = raw
+                self.assertEqual(phone.phone_followup_wording(), value)
+                self.assertEqual(phone.phone_followup_wording_invalid(), invalid)
+        self.assertEqual((phone.PHONE_FOLLOWUP_WORDING_MODEL, phone.PHONE_FOLLOWUP_WORDING_FIXED),
+                         ("model", "fixed"))
+
+    def test_literal_read_is_scanner_visible(self):
+        source = (VOICE / "phone.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count(f'os.getenv("{NAME}")'), 1)
+
+    def test_declared_like_the_other_bundle_config_values(self):
+        self.assertIn((NAME, "model"), bundle.CONFIG_DEFAULTS)
+        schema = json.loads((ROOT / "config/environment.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["components"]["voice-livekit"]["variables"][NAME],
+                         {"requiredInProduction": False, "secret": False})
+        self.assertNotIn(NAME, schema["components"]["api"]["variables"])
+        example = (VOICE / ".env.example").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(rf"^{NAME}=model$", example, re.M)), 1)
+        manifest = (VOICE / "fly.phone.toml").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(rf'^  {NAME} = "model"$', manifest, re.M)), 1)
+        self.assertNotIn(NAME, (VOICE / "fly.toml").read_text(encoding="utf-8"))
+        contract = json.loads((ROOT / "config/m036-bundle-profile.json").read_text(encoding="utf-8"))
+        voice = contract["apps"]["voice"]
+        self.assertEqual(voice["config"][NAME], "model")
+        self.assertEqual(voice["configRollback"][NAME], "fixed")
+        from tools import m036_phone_simulator
+        self.assertIn(NAME, m036_phone_simulator.BOUNDED_CONFIG)
+
+    def test_rollback_fingerprint_is_pinned_and_differs(self):
+        from tests.test_m036_bundle import ALL_ON, FINGERPRINT_ALL_ON
+        self.assertEqual(bundle.fingerprint({**ALL_ON, NAME: "fixed"}), FINGERPRINT_ROLLBACK_WORDING)
+        self.assertEqual(bundle.fingerprint({**ALL_ON, NAME: "model"}), FINGERPRINT_ALL_ON)
+        self.assertNotEqual(FINGERPRINT_ROLLBACK_WORDING, FINGERPRINT_ALL_ON)
+        runbook = (ROOT / "docs/runbooks/phone-m036-bundle.md").read_text(encoding="utf-8")
+        self.assertIn(f"`{FINGERPRINT_ROLLBACK_WORDING}`", runbook)
+        self.assertIn("rollback:PHONE_FOLLOWUP_WORDING", runbook)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+# ── pure: descriptions, facts and the delivery check ───────────────────
+
+import hashlib  # noqa: E402
+import time  # noqa: E402
+
+import phone_question_slots as slots  # noqa: E402
+from tests import test_m036_general_followups as s13  # noqa: E402
+
+#: Askable slot -> the plan question shape it belongs to.
+SHAPE = {key: "q" + key.split(".")[0][1:] for key in slots.FOLLOWUP_WORDING}
+CANDIDATE = ["I did around 120 calls a day.", "Expected is 8 lakhs.", "Two years and three years."]
+
+#: (slot, bot line, hand label). Hand labels say what the line DOES; the
+#: check must agree. Written from the design bank, the challenge review's
+#: lines (M6) and real-shaped paraphrases.
+BANK = [
+    ("q2.actual_result", "Got it, so the target was twelve enrolments a month. How did you actually do against that?", "delivered"),
+    ("q2.actual_result", "Thanks. And were you usually able to hit those targets?", "delivered"),
+    ("q2.actual_result", "Understood. How did your results compare?", "delivered"),
+    ("q2.actual_result", "And did you usually make your numbers?", "delivered"),
+    ("q2.actual_result", "Right. How close did you actually come to hitting it, month on month?", "delivered"),
+    ("q2.actual_result", "Were you mostly on target or below it?", "delivered"),
+    ("q2.actual_result", "That's a clear target. Were you able to meet it most months?", "delivered"),
+    ("q2.actual_result", "Okay. What was your monthly target exactly?", "other_part"),
+    ("q2.actual_result", "Thanks for sharing. Let's move on.", "no_question"),
+    ("q3.talk_time", "That's a lot of calls! And how much talk time did that add up to each day?", "delivered"),
+    ("q3.talk_time", "Okay, and roughly how many hours a day were you actually on the phone?", "delivered"),
+    ("q3.talk_time", "Got it. How long were you on calls each day, roughly?", "delivered"),
+    ("q3.talk_time", "Got it. And how many calls was that per day?", "other_part"),
+    ("q3.talk_time", "Right. And how much talk time did you get, and how many calls did you make?", "two_questions"),
+    ("q3.talk_time", "So about four hours of talk time then?", "guessed_figure"),
+    ("q3.talk_time", "How long have you been doing inside sales?", "unconfirmed"),
+    ("q3.talk_time", "Nice, 120 calls a day, right? And how much talk time did you average?", "delivered"),
+    ("q3.call_count", "Three hours on the phone, okay. And roughly how many calls did you handle in a day?", "delivered"),
+    ("q3.call_count", "Okay. What was your daily call volume like?", "delivered"),
+    ("q3.call_count", "Okay. And how many people would you speak to per day?", "delivered"),
+    ("q3.call_count", "Kitne calls daily hote the?", "delivered"),
+    ("q3.call_count", "Okay. How much talk time was that again?", "other_part"),
+    ("q3.call_count", "How many customers did you convert each month?", "unconfirmed"),
+    ("q4.prior_day_shift", "Good to know the office works for you. Have you done day shifts before?", "delivered"),
+    ("q4.prior_day_shift", "Okay. And in your past roles, did you work day timings?", "delivered"),
+    ("q4.prior_day_shift", "Was your last job a day shift?", "delivered"),
+    ("q4.prior_day_shift", "Have you worked day shifts earlier in your career?", "delivered"),
+    ("q4.prior_day_shift", "Okay. Would you be comfortable working from the Koramangala office?", "other_part"),
+    ("q4.prior_day_shift", "Have you worked day shifts, and is the office okay?", "two_questions"),
+    ("q4.office_ok", "Thanks. And would you be comfortable working from our Koramangala office?", "delivered"),
+    ("q4.office_ok", "Got it. Would the commute to the Koramangala office work for you?", "delivered"),
+    ("q4.office_ok", "Okay. And have you worked day shifts before?", "other_part"),
+    ("q4.office_ok", "Were you able to manage day shifts from the start?", "unconfirmed"),
+    ("q5.durations", "That makes sense. And roughly how long were you at each place?", "delivered"),
+    ("q5.durations", "Understood. How many years did you spend with each company?", "delivered"),
+    ("q5.durations", "Got it. Why did you leave the last one?", "other_part"),
+    ("q5.durations", "How long have you been in sales overall?", "unconfirmed"),
+    ("q5.durations", "What did you learn in those years at Byju's?", "unconfirmed"),
+    ("q5.durations", "How long were you at each, and what did you sell there?", "two_questions"),
+    ("q5.reasons", "Okay, two years and then three. What made you move on each time?", "delivered"),
+    ("q5.reasons", "Thanks. And what led you to switch?", "delivered"),
+    ("q5.reasons", "Thanks. And how long were you at the first company?", "other_part"),
+    ("q5.reasons", "Why do you want to join us?", "unconfirmed"),
+    ("q5.reasons", "Right. And what was the reason behind each move?", "delivered"),
+    ("q5.reasons", "Thanks for that. What was it that led you to move on from each one?", "delivered"),
+    ("q10.tech", "Okay. Have you ever sold tech courses, or is that something new for you?", "delivered"),
+    ("q9.relocation", "Are you open to relocating to Bangalore, or would you prefer to stay put?", "delivered"),
+    ("q7.amount", "Good to know you're flexible. And what figure do you have in mind for this role?", "delivered"),
+    ("q7.amount", "Okay. What are you expecting for this role?", "delivered"),
+    ("q7.amount", "Okay. And how flexible is that?", "other_part"),
+    ("q7.amount", "How much notice do you need to give?", "next_topic"),
+    ("q7.amount", "What do you expect from this role day to day?", "unconfirmed"),
+    ("q7.amount", "Okay, you're open to negotiating. Roughly what CTC are you looking for?", "delivered"),
+    ("q7.stance", "Thanks. And is there some room to negotiate on that?", "delivered"),
+    ("q7.stance", "Okay. How flexible would you be on that number?", "delivered"),
+    ("q7.stance", "Okay. Would you be open to discussing it if an offer comes?", "delivered"),
+    ("q7.stance", "Is that figure final for you?", "delivered"),
+    ("q7.stance", "Okay. What is your expected CTC, and is it negotiable?", "two_questions"),
+    ("q7.stance", "Is that your fixed CTC or does it include variable?", "unconfirmed"),
+    ("q7.stance", "What would it take for you to move from your current company?", "unconfirmed"),
+    ("q8.notice", "Good that you can start by then. What's your notice period at the moment?", "delivered"),
+    ("q8.notice", "Okay. How long would your current company need you to serve?", "delivered"),
+    ("q8.notice", "How soon would your current company release you?", "delivered"),
+    ("q8.notice", "Okay. How soon could you join?", "other_part"),
+    ("q8.notice", "What's your notice period, and could you start sooner if needed?", "two_questions"),
+    ("q8.notice", "Okay, and what's the notice period at your current company?", "delivered"),
+    ("q9.area", "Nice. Which part of Bangalore are you in?", "delivered"),
+    ("q9.area", "Got it. Where in Bangalore do you stay?", "delivered"),
+    ("q9.area", "Okay. Which area do you live in?", "delivered"),
+    ("q9.area", "Okay. Would you be willing to relocate?", "other_part"),
+    ("q9.area", "Okay. Are you living in Bangalore?", "other_part"),
+    ("q9.area", "Which part of Bangalore are you in, and is the commute to Koramangala okay?", "two_questions"),
+    ("q9.relocation", "Thanks. Would you be open to relocating to Bangalore?", "delivered"),
+    ("q9.relocation", "Okay. Would you be willing to move to Bangalore for this role?", "delivered"),
+    ("q9.relocation", "Would Bangalore be an option for you?", "delivered"),
+    ("q9.relocation", "Okay, you're in Chennai right now. Would you consider shifting to Bangalore?", "delivered"),
+    ("q9.relocation", "Okay. Which part of Hyderabad do you live in?", "other_part"),
+    ("q10.products", "Got it. Which courses or products did you handle in that role?", "delivered"),
+    ("q10.products", "Okay. What were you selling there?", "delivered"),
+    ("q10.products", "And what did you mostly sell there?", "delivered"),
+    ("q10.products", "What was the main course you were selling?", "delivered"),
+    ("q10.products", "Okay. What kind of programs did you work on?", "delivered"),
+    ("q10.products", "Okay. Which tech courses did you sell?", "delivered"),
+    ("q10.products", "Okay. Have you sold tech courses?", "other_part"),
+    ("q10.tech", "MBA programs, nice. And have you sold any tech courses?", "delivered"),
+    ("q10.tech", "Okay. Any experience with coding courses?", "delivered"),
+    ("q10.tech", "Any experience with coding bootcamps or similar?", "delivered"),
+    ("q10.tech", "Have you ever sold courses in data science or programming?", "delivered"),
+    ("q10.tech", "Okay, so mostly MBA. Did any of those include tech or data courses?", "delivered"),
+    ("q10.tech", "Okay. Which other courses did you handle?", "other_part"),
+    ("q10.tech", "What technique do you use to close a sale?", "unconfirmed"),
+    ("q10.tech", "Did you enjoy it?", "unconfirmed"),
+]
+#: Known misses (a real ask the check cannot confirm): only ever `unconfirmed`
+#: (a log and no slot reading), never a false `delivered`.
+KNOWN_FALSE_REJECTS = [
+    ("q3.call_count", "Calls kitne hote the daily?"),
+    ("q9.relocation", "Would Bangalore work for you?"),
+]
+
+
+def _resolve(slot_key):
+    return slots.resolve_question_spec(s13.Q[SHAPE[slot_key]])
+
+
+def _verdict(slot_key, line, next_question=None):
+    resolved = _resolve(slot_key)
+    anchors = ()
+    if next_question is not None:
+        nxt = slots.resolve_question_spec(next_question)
+        anchors = nxt[0].delivery_anchors if nxt else ()
+    return slots.followup_delivery(
+        resolved, slot_key, line, question_acts=phone.phone_generated_question_act_count(line),
+        candidate_fragments=CANDIDATE, next_anchors=anchors)
+
+
+class TestPartLabels(unittest.TestCase):
+    def test_every_askable_and_coverable_part_has_one_neutral_description(self):
+        keys = set()
+        for spec in slots.QUESTION_SPECS:
+            shape = spec.spec_id.split(".")[0]
+            if len(spec.slots) > 1:
+                keys |= {shape + "." + slot.slot_id for slot in spec.slots}
+        self.assertEqual(set(slots.PART_LABEL), keys)
+        for key, label in slots.PART_LABEL.items():
+            with self.subTest(key=key):
+                self.assertNotIn("?", label)
+                self.assertNotRegex(label, r"\d")
+                self.assertNotRegex(label.lower(), r"\b(?:you|your|yours)\b")
+                self.assertNotRegex(label.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
+                self.assertNotRegex(label.lower(), r"\b(?:great|perfect|excellent|good|solid|noted|impressive)\b")
+                self.assertNotIn(label, slots.FOLLOWUP_WORDING.values())
+                self.assertLessEqual(set(re.findall(r"\{(\w+)\}", label)), {"place", "city"})
+
+    def test_a_count_of_the_employers_is_not_a_guessed_figure(self):
+        """Final review N5: "each of those two companies" counts the employers
+        already named; it guesses no duration. A guessed duration still
+        drifts."""
+        resolved = slots.resolve_question_spec(
+            "Looking back at your company history, how long did you stay in each, and what led you to "
+            "move from one to the next?")
+        answer = ["I left for better growth and salary."]
+        for line, expected in (
+            ("Got it. And roughly how long were you at each of those two companies?", "delivered"),
+            ("Okay. Roughly how long did you stay at each of the two places?", "delivered"),
+            ("Right. How long were you with each of those three employers?", "delivered"),
+            ("So how long were you at each, about two years?", "guessed_figure"),
+            ("How long did you stay at each of those two companies, two years each?", "guessed_figure"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(slots.followup_delivery(
+                    resolved, "q5.durations", line, question_acts=1, candidate_fragments=answer), expected)
+
+    def test_acknowledgement_notes_are_guidance_never_question_text(self):
+        self.assertLessEqual(set(slots.PART_ACK_NOTE), set(slots.FOLLOWUP_WORDING))
+        for key, note in slots.PART_ACK_NOTE.items():
+            with self.subTest(key=key):
+                self.assertTrue(note.startswith("Do not "))
+                self.assertNotIn("?", note)
+                self.assertNotRegex(note, r"\d")
+                self.assertNotRegex(note.lower(), r"record|consent|opt[- ]?out|appeal|jurisdiction")
+                self.assertNotIn(slots.FOLLOWUP_WORDING[key], note)
+
+    def test_q5_durations_note_allows_sympathy_after_a_hardship_only(self):
+        """Final review M2: a brief kind word in the model's own words after a
+        real hardship (no quoted phrase to repeat), never after an ordinary
+        change; the reason is still never rated."""
+        note = slots.PART_ACK_NOTE["q5.durations"]
+        self.assertIn("sympathy", note)
+        self.assertIn("in your own words", note)
+        for hardship in ("illness", "death", "layoff", "harassment"):
+            self.assertIn(hardship, note)
+        for ordinary in ("transfer", "relocation", "better offer"):
+            self.assertIn(ordinary, note)
+        self.assertNotRegex(note, "[\"“”]")
+        self.assertNotIn("sorry", note.lower())
+        self.assertIn("Never say the reason makes sense", note)
+
+    def test_shared_rows_equal_the_s23_design_strings(self):
+        self.assertEqual(slots.PART_LABEL["q7.stance"], "how open they are to negotiating that expected CTC")
+        self.assertEqual(slots.PART_LABEL["q9.area"], "which part of {city} they live in")
+        self.assertEqual(slots.PART_LABEL["q9.relocation"], "whether they are willing to relocate to {city}")
+
+    def test_placeholders_come_from_the_plan_question_only(self):
+        self.assertEqual(slots.part_label(_resolve("q4.office_ok"), "q4.office_ok"),
+                         "whether they would be comfortable working day shifts from the Koramangala Bangalore office")
+        self.assertEqual(slots.part_label(_resolve("q9.area"), "q9.area"), "which part of Bangalore they live in")
+        self.assertIsNone(slots.part_label(_resolve("q9.area"), "q3.talk_time"), "a key of another shape")
+        self.assertIsNone(slots.part_label(None, "q9.area"))
+        self.assertIsNone(slots.part_label(_resolve("q9.area"), "q9.nope"))
+
+    def test_fixed_tables_are_unchanged(self):
+        digest = hashlib.sha256(json.dumps(
+            [slots.FOLLOWUP_LEAD, slots.FOLLOWUP_WORDING, slots.ASKED_ANCHORS], sort_keys=True,
+        ).encode("utf-8")).hexdigest()
+        self.assertEqual(digest, FIXED_TABLES_SHA256)
+
+
+#: sha256 of [FOLLOWUP_LEAD, FOLLOWUP_WORDING, ASKED_ANCHORS] at bundle head e0397946.
+FIXED_TABLES_SHA256 = "c99b51735dfe5c735c1b7b33df9f2f194bc0a6b1ec1074c5e28941d6bfb126f0"
+
+
+class TestFollowupFacts(unittest.TestCase):
+    def test_every_challenge_half_answer_gives_its_missing_and_covered_parts(self):
+        for shape, first, slot, _rest in s13.CHALLENGE:
+            with self.subTest(first=first):
+                resolved = slots.resolve_question_spec(s13.Q[shape])
+                self.assertEqual(slots.select_missing_slot(resolved, [first], s13.Q[shape]), slot)
+                missing, covered = slots.followup_facts(resolved, slot, [first])
+                self.assertEqual(missing, slots.part_label(resolved, slot))
+                self.assertNotIn(missing, covered)
+                self.assertTrue(covered, "a held answer always covered one part")
+                for label in covered:
+                    self.assertIn(label, [slots.part_label(resolved, k) for k in slots.PART_LABEL])
+
+    def test_covered_leaves_out_declined_uncertain_and_not_applicable(self):
+        resolved = _resolve("q9.relocation")
+        missing, covered = slots.followup_facts(resolved, "q9.relocation", ["No, I'm in Chennai."])
+        self.assertEqual(covered, ("where they currently live",))
+        self.assertIsNone(slots.followup_facts(resolved, "q3.talk_time", ["x"]))
+
+
+class TestDeliveryCheck(unittest.TestCase):
+    def test_bank_agrees_with_hand_labels(self):
+        nxt = {"q7.amount": s13.Q["q8"]}
+        for slot_key, line, label in BANK:
+            with self.subTest(slot=slot_key, line=line):
+                self.assertEqual(_verdict(slot_key, line, nxt.get(slot_key)), label)
+        per_slot = {key: [label for k, _l, label in BANK if k == key] for key in slots.FOLLOWUP_WORDING}
+        for key, labels in per_slot.items():
+            self.assertGreaterEqual(labels.count("delivered"), 2, key)
+            self.assertGreaterEqual(len(labels) - labels.count("delivered"), 1, key)
+
+    def test_known_misses_are_unconfirmed_never_delivered(self):
+        for slot_key, line in KNOWN_FALSE_REJECTS:
+            with self.subTest(line=line):
+                self.assertEqual(_verdict(slot_key, line), slots.UNCONFIRMED)
+
+    def test_the_fixed_sentences_read_as_delivered(self):
+        for key in slots.FOLLOWUP_WORDING:
+            with self.subTest(key=key):
+                line = slots.followup_ask(_resolve(key), key)[0]
+                self.assertEqual(_verdict(key, line), slots.DELIVERED)
+
+    def test_the_planned_question_is_never_a_delivered_follow_up(self):
+        # q2 has one askable part: its planned question IS that part's ask.
+        for key in set(slots.FOLLOWUP_WORDING) - {"q2.actual_result"}:
+            with self.subTest(key=key):
+                self.assertNotEqual(_verdict(key, s13.Q[SHAPE[key]]), slots.DELIVERED)
+
+    def test_question_text_is_the_models_own_words(self):
+        self.assertEqual(slots.followup_question_text("MBA programs, got it. And have you sold any tech courses?"),
+                         "And have you sold any tech courses?")
+        self.assertEqual(slots.followup_question_text("Nice, 120 calls, right? How much talk time?"),
+                         "How much talk time?")
+        self.assertIsNone(slots.followup_question_text("Thanks for sharing."))
+        self.assertIsNone(slots.followup_question_text(None))
+        self.assertTrue(slots.followup_restates_figure("Is 8 lakhs negotiable?", CANDIDATE))
+        self.assertFalse(slots.followup_restates_figure("Is that negotiable?", CANDIDATE))
+
+    def test_bounded_latency(self):
+        lines = [line for _k, line, _l in BANK]
+        timings = []
+        for _ in range(20):
+            for slot_key, line, _label in BANK:
+                resolved = _resolve(slot_key)
+                start = time.perf_counter()
+                slots.followup_delivery(resolved, slot_key, line, question_acts=1, candidate_fragments=CANDIDATE)
+                timings.append(time.perf_counter() - start)
+        timings.sort()
+        self.assertLess(timings[int(len(timings) * .99)], 0.0005, "p99 per line")
+        pathological = ("which part of the courses and the tech and the office and " * 80) + "?"
+        noisy = " ".join(["two three four five six seven"] * 200) + "?"
+        for line in (pathological, noisy, "a" * 4000, ("? " * 2000)):
+            for key in slots.FOLLOWUP_CHECKS:
+                if slots.FOLLOWUP_CHECKS[key].asked is None:
+                    continue
+                resolved = _resolve(key)
+                start = time.perf_counter()
+                slots.followup_delivery(resolved, key, line, question_acts=1, candidate_fragments=CANDIDATE)
+                self.assertLess(time.perf_counter() - start, 0.001, (key, line[:20]))
+                start = time.perf_counter()
+                slots.followup_question_text(line)
+                self.assertLess(time.perf_counter() - start, 0.001, (key, line[:20]))
+        self.assertTrue(lines)
+
+    def test_module_stays_pure(self):
+        source = (VOICE / "phone_question_slots.py").read_text(encoding="utf-8")
+        imports = set(re.findall(r"^(?:from|import) ([a-zA-Z_][\w.]*)", source, re.M))
+        self.assertLessEqual(imports, {"__future__", "dataclasses", "re", "typing"})
+        self.assertNotIn("os.getenv", source)
+        self.assertNotIn(".*", "".join(c.asked.pattern + "|" for c in slots.FOLLOWUP_CHECKS.values() if c.asked))
+
+
+# ── Tune: the S09 acknowledgement guard on a model follow-up only ──
+#
+# Measured q3.talk_time / q5.durations follow-ups judged the part already
+# covered in their acknowledgement ("growth is a clear reason to move", "a
+# big part of your day"). On a model follow-up generation ONLY, the guard
+# also treats those evaluative phrases as an unsupported clause: the
+# acknowledgement sentence is replaced (neutral line or a short closure) and
+# the model's own question is kept word for word. Every other reply is read
+# exactly as before.
+
+import phone_warm_facts as wf  # noqa: E402
+
+Q3 = "In your most recent role, how much talk time did you average and how many calls did you handle per day?"
+Q5 = ("Looking back at your company history, how long did you stay in each, and what led you to "
+      "move from one to the next?")
+CALLS = "I used to handle around 120 calls daily."
+GROWTH = "I left for better growth and salary."
+
+#: (objective, candidate answer, generated line, expected spoken line).
+#: Real DeepSeek lines from the S13 measurement (finalizer and builder sets).
+JUDGED = [
+    (Q3, CALLS, "Got it, so a high-volume calling role. And roughly how much talk time did you average per day?",
+     "Got it, thank you. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "That's a proper calling routine, thanks for that. And on an average day, how much talk time were you logging?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And on an average day, how much talk time were you logging?"),
+    (Q3, CALLS, "Right, so the calling volume was a big part of your day. And on average, how much talk time were you clocking per day?",
+     "Right, thank you. And on average, how much talk time were you clocking per day?"),
+    (Q3, CALLS, "Right, so you were handling a fair volume of calls each day. And roughly how much talk time did you average on those?",
+     "Right, thank you. And roughly how much talk time did you average on those?"),
+    (Q3, CALLS, "Okay, so you've been on the phones quite a bit in your last role. And roughly how much talk time did you average in a day?",
+     "Okay, thank you. And roughly how much talk time did you average in a day?"),
+    (Q3, CALLS, "Okay, so you were on the phone through the day. Roughly how much talk time did you average per day?",
+     "Okay, thank you. Roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Right, so your day was built around calls. And roughly how much of that time was actual talk time with customers?",
+     "Right, thank you. And roughly how much of that time was actual talk time with customers?"),
+    (Q3, CALLS, "Got it, that's a good volume of calls. And roughly how much talk time did you average per day?",
+     "Got it, thank you. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Got it, so it was a calling-heavy role. And roughly how much talk time did you average per day?",
+     "Got it, thank you. And roughly how much talk time did you average per day?"),
+    (Q3, "Daily talk time was close to 4 hours.",
+     "Okay, so you were on the phone for a good chunk of the day. Roughly how many calls did you handle in a day?",
+     "Okay, thank you. Roughly how many calls did you handle in a day?"),
+    (Q3, "Around 3 hours of talk time.",
+     "Right, so the phone took up most of your day. And roughly how many calls would you handle in a day?",
+     "Right, thank you. And roughly how many calls would you handle in a day?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth opportunities are a common reason. And roughly how long did you stay at each of those companies?",
+     "Thanks for explaining that, got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth is a clear reason to move. And roughly how long did you stay at each company?",
+     "Thanks for explaining that, got it. And roughly how long did you stay at each company?"),
+    (Q5, GROWTH, "Thanks for explaining that, growth opportunities make a difference. And roughly how long did you stay at each of those companies?",
+     "Thanks for explaining that, got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Thanks for explaining that, moving for a better role and pay is a common reason. Roughly how long did you stay at each company?",
+     "Thanks for explaining that, got it. Roughly how long did you stay at each company?"),
+    (Q5, "I left due to relocation of my family.",
+     "Thanks for sharing that, family relocation is a big move. And roughly how long were you with each of those companies?",
+     "Thanks for sharing that, got it. And roughly how long were you with each of those companies?"),
+    (Q5, GROWTH, "Makes sense, thank you. And roughly how long did you stay at each of those companies?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each of those companies?"),
+    (Q5, "I left my last company for career growth.", "Career growth, that's clear. And roughly how long did you stay at each of those companies?",
+     "Career growth, got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Growth makes sense as a reason. And roughly how long did you stay at each company?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each company?"),
+    (Q5, "I left due to relocation of my family.",
+     "That makes sense, family relocation explains the move. And roughly how long did you stay at each of those companies?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long did you stay at each of those companies?"),
+    (Q5, "I left because the company shut down its sales team.",
+     "Ah, the team shutting down is a big reason. And roughly how long did you stay at each company?",
+     "Ah, got it. And roughly how long did you stay at each company?"),
+    (Q5, "I left because the company shut down its sales team.",
+     "That's understandable, the team shutting down. And roughly how long were you at each of those companies?",
+     wf.PHONE_WARM_NEUTRAL_ACK + " And roughly how long were you at each of those companies?"),
+]
+
+#: Clean model follow-ups (measured): never changed in follow-up mode.
+CLEAN = [
+    (Q3, CALLS, "Right, thanks for that. And roughly how much talk time did you average per day?"),
+    (Q3, CALLS, "Okay, so you've covered how many calls you handled. And roughly how much talk time would you average per day?"),
+    (Q3, CALLS, "Got it, so mostly inbound calls. And what did your average talk time look like on those?"),
+    (Q3, CALLS, "Okay, that gives me a sense of the call load. And roughly how much talk time did you average in a day?"),
+    (Q5, GROWTH, "Okay, thanks for sharing that. Roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Got it. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "Thanks for sharing that, growth and learning. And roughly how long did you stay at each of those companies?"),
+    (Q5, "I switched for a better package.",
+     "Okay, so the moves were for a better package. And roughly how long did you stay at each of those companies?"),
+    (Q5, GROWTH, "That's helpful to know. Roughly how long did you stay at each company?"),
+]
+
+
+def _part(objective, answer):
+    """The missing part production holds for this answer (phone.py passes its
+    asked-check to the guard of a model follow-up)."""
+    key = slots.select_missing_slot(slots.resolve_question_spec(objective), [answer], objective)
+    return slots.followup_part_pattern(key)
+
+
+def _guard(objective, answer, line, *, followup, step=3, neutral=None, chunks=None):
+    users = ["I have been in inside sales for three years, most recently as a counsellor at an edtech company."]
+    extra = {"followup_part": _part(objective, answer)} if followup else {}
+    guard = wf.PhoneWarmAckGuard(
+        wf.phone_warm_ack_support(users, answer, objective, objective), objective=objective,
+        candidate_texts=[*users, answer], neutral=neutral or wf.PHONE_WARM_NEUTRAL_ACK,
+        last_answer=answer, asked=objective, followup=followup, **extra,
+    )
+    if chunks is None:
+        chunks = [line[i:i + step] for i in range(0, len(line), step)]
+    out = "".join(guard.feed(c) for c in chunks) + guard.flush()
+    return out, guard.dropped
+
+
+def _chunkings(line):
+    """Fixed steps plus word-sized chunks (as a token stream arrives)."""
+    yield "words", re.findall(r"\s*\S+", line)
+    for step in (1, 3, 7, 1000):
+        yield step, [line[i:i + step] for i in range(0, len(line), step)]
+
+
+class TestFollowupAcknowledgementJudgement(unittest.TestCase):
+    def test_a_judged_acknowledgement_is_replaced_and_the_question_kept(self):
+        for objective, answer, line, expected in JUDGED:
+            self.assertTrue(line.endswith("?"))
+            for step in (1, 3, 7, 1000):
+                with self.subTest(line=line, step=step):
+                    out, dropped = _guard(objective, answer, line, followup=True, step=step)
+                    self.assertEqual(out, expected)
+                    self.assertEqual(dropped, 1)
+                    asked = re.split(r"(?<=[.!])\s+", line)[-1]
+                    self.assertTrue(out.endswith(asked), "the model's question is never changed")
+
+    def test_the_same_lines_are_untouched_outside_a_follow_up(self):
+        """Flag discipline: any other reply (followup=False, the default) is
+        read exactly as before this change."""
+        for objective, answer, line, _expected in JUDGED + [c + (None,) for c in CLEAN]:
+            with self.subTest(line=line):
+                self.assertEqual(_guard(objective, answer, line, followup=False), (line, 0))
+                guard = wf.PhoneWarmAckGuard(wf.phone_warm_ack_support(answer), objective=objective)
+                self.assertFalse(guard._followup)
+
+    def test_clean_follow_ups_are_untouched(self):
+        for objective, answer, line in CLEAN:
+            for step in (1, 3, 1000):
+                with self.subTest(line=line, step=step):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, step=step), (line, 0))
+
+    def test_the_question_and_the_last_sentence_are_never_changed(self):
+        for objective, answer, line in (
+            (Q3, CALLS, "Thanks. And given how busy that was, how much talk time did you average?"),
+            (Q3, CALLS, "Got it. Was that a high-volume role, and how much talk time did you average?"),
+            (Q5, GROWTH, "Growth is a clear reason to move, and roughly how long did you stay at each company?"),
+            (Q5, GROWTH, "Growth is a clear reason to move."),
+            (Q3, CALLS, "That's a big part of your day"),
+        ):
+            for step in (1, 3, 1000):
+                with self.subTest(line=line, step=step):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, step=step), (line, 0))
+
+    def test_the_candidates_own_word_is_not_a_judgement(self):
+        answer = "It was a really busy job, I handled around 120 calls daily."
+        line = "Okay, a busy job then. And roughly how much talk time did you average per day?"
+        self.assertEqual(_guard(Q3, answer, line, followup=True), (line, 0))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("so it was a busy job", set()))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("so it was a busy job", {"busy"}))
+
+    def test_the_pattern_set_is_small_linear_and_has_no_question_words(self):
+        self.assertLessEqual(len(wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS), 12)
+        for pattern in wf.PHONE_WARM_FOLLOWUP_ACK_JUDGEMENTS:
+            with self.subTest(pattern=pattern.pattern):
+                self.assertNotIn(".*", pattern.pattern)
+                self.assertIsNone(pattern.search("And roughly how much talk time did you average per day?"))
+                self.assertIsNone(pattern.search("And roughly how long did you stay at each company?"))
+
+    # Final review (M1): a question sentence without "?" or a cue word, not
+    # the last sentence, is still the question when it names the MISSING
+    # part, judged or not. Every chunking gives the same spoken line.
+    QUESTION_KEPT = [
+        (Q3, CALLS, "Got it. And on such a busy day, your talk time on those calls, roughly. Just a rough figure works.",
+         None),
+        (Q3, CALLS, "Got it. And on a busy day, your average talk time on those calls. A rough number is fine.", None),
+        (Q3, CALLS, "Okay, 120 calls. Through the day, your talk time on calls in hours. Even a guess helps.", None),
+        (Q3, CALLS, "Got it, 120 calls, that's a lot. And your talk time on those calls through the day. "
+                    "Just a rough figure works.",
+         "Got it, 120 calls, thank you. And your talk time on those calls through the day. Just a rough figure works."),
+        (Q5, GROWTH, "Okay. Growth is a clear reason to move, and your time at each company, roughly. "
+                     "Even a guess is fine.", None),
+        (Q5, GROWTH, "Growth makes sense. Your time at each company in years, roughly. Even a guess is fine.",
+         wf.PHONE_WARM_NEUTRAL_ACK + " Your time at each company in years, roughly. Even a guess is fine."),
+    ]
+
+    def test_a_cueless_question_sentence_naming_the_missing_part_is_kept(self):
+        for objective, answer, line, expected in self.QUESTION_KEPT:
+            expected = line if expected is None else expected
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    out, _dropped = _guard(objective, answer, line, followup=True, chunks=chunks)
+                    self.assertEqual(out, expected)
+                    # Outside a follow-up: exactly as before this branch.
+                    self.assertEqual(_guard(objective, answer, line, followup=False, chunks=chunks), (line, 0))
+
+    def test_a_judged_sentence_that_does_not_name_the_missing_part_is_still_replaced(self):
+        """The judged acknowledgement shares words with the planned question
+        (calls, day) but not the missing part: it is not the question."""
+        line = ("Right, so you were handling a fair volume of calls each day. "
+                "And roughly how much talk time did you average on those?")
+        for name, chunks in _chunkings(line):
+            with self.subTest(chunking=name):
+                self.assertEqual(
+                    _guard(Q3, CALLS, line, followup=True, chunks=chunks),
+                    ("Right, thank you. And roughly how much talk time did you average on those?", 1))
+
+    def test_an_unknown_missing_part_fails_open_to_the_question_overlap(self):
+        """No missing part known (never in production): a judged sentence
+        sharing two words with the planned question is the question, as
+        before this branch."""
+        line = "Got it, so on a busy day, your calls per day. Just a rough figure works."
+        guard = wf.PhoneWarmAckGuard(
+            wf.phone_warm_ack_support(CALLS, Q3), objective=Q3, candidate_texts=[CALLS],
+            last_answer=CALLS, asked=Q3, followup=True,
+        )
+        self.assertEqual(guard.feed(line) + guard.flush(), line)
+
+    # Final review (M2): sympathy after a hardship is not a judgement.
+    FATHER = "My father was seriously ill, so I had to leave and take care of him."
+    SHUTDOWN = "The company shut down during covid, so I had no choice but to move."
+    SYMPATHY = [
+        (Q5, FATHER, "I'm sorry to hear about your father, that's a tough situation. "
+                     "And roughly how long did you stay at each company?"),
+        (Q5, FATHER, "That's tough, I'm sorry. And roughly how long did you stay at each company?"),
+        (Q5, SHUTDOWN, "That's tough, having a company shut down like that. "
+                       "Roughly how long did you stay at each of those companies?"),
+        (Q5, FATHER, "I'm sorry to hear that. And roughly how long did you stay at each company?"),
+        (Q5, SHUTDOWN, "That sounds like a tough time, I'm sorry. And roughly how long were you at each company?"),
+    ]
+
+    def test_sympathy_after_a_hardship_is_kept(self):
+        for objective, answer, line in self.SYMPATHY:
+            for name, chunks in _chunkings(line):
+                with self.subTest(line=line, chunking=name):
+                    self.assertEqual(_guard(objective, answer, line, followup=True, chunks=chunks), (line, 0))
+        for clause in ("that's a tough one", "a tough reason", "a tough move", "a tough day"):
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+
+    # Final review (N1, N2): the candidate's own JUDGING word exempts a
+    # match, not a shared noun; innocent "thanks a lot" / "full day" are not
+    # judgements.
+    def test_only_the_candidates_own_judging_word_exempts_a_match(self):
+        answer = "Calls were a part of my job, I did around 120 calls a day."
+        self.assertIsNotNone(_part(Q3, answer))
+        line = "Right, so calls were a big part of your day. And roughly how much talk time did you average per day?"
+        self.assertEqual(
+            _guard(Q3, answer, line, followup=True),
+            ("Right, thank you. And roughly how much talk time did you average per day?", 1))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("a big part of your day", {"part", "day"}))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("a big part of your day", {"big", "part"}))
+        self.assertTrue(wf.phone_warm_followup_ack_judged("that was a lot", {"was"}))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("that was a lot", {"lot"}))
+        self.assertFalse(wf.phone_warm_followup_ack_judged("so it was a busy job", {"busy"}))
+
+    def test_innocent_phrases_are_not_judgements(self):
+        for clause in ("Thanks a lot.", "That helps a lot, thanks.", "Thank you, that helped a lot.",
+                       "So you've done full day shifts before."):
+            with self.subTest(clause=clause):
+                self.assertFalse(wf.phone_warm_followup_ack_judged(clause, set()))
+        for clause in ("So that was a lot of calls.", "Okay, a lot to handle."):
+            with self.subTest(clause=clause):
+                self.assertTrue(wf.phone_warm_followup_ack_judged(clause, set()))
+        line = "Thanks a lot. And roughly how much talk time did you average per day?"
+        self.assertEqual(_guard(Q3, CALLS, line, followup=True), (line, 0))

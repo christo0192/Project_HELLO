@@ -55,7 +55,10 @@ from typing import Any, Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo
 
 import gate_judge
+import phone_m036_bundle
 import phone_stt_shadow
+import phone_warm_facts
+import phone_early_answers  # M036 S23 (pure; imports no phone module)
 from observability import StructuredLogger, get_correlation_id
 from provider_resilience import (
     BusinessError,
@@ -1109,6 +1112,8 @@ def gate_copy_texts() -> frozenset[str]:
         _CALLBACK_TOO_FAR_TEXT,
         _CALLBACK_OUTSIDE_HOURS_TEXT,
         PHONE_CALLBACK_NOTHING_BOOKED_TEXT,
+        # M036 S16: the resumed leg's continuity line (spoken only when ON).
+        PHONE_RECONNECT_CONTINUITY_TEXT,
     ])
 
 
@@ -2227,6 +2232,26 @@ def phone_objective_preemptive_enabled() -> bool:
     return (os.getenv("PHONE_OBJECTIVE_PREEMPTIVE") or "off").strip().lower() not in {
         "0", "false", "off", "no",
     }
+
+
+# M036 S03: literal master/child readers, kept local for bundle stacking.
+def phone_saaras_v4_enabled() -> bool:
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_SAARAS_V4") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+# M036 S10: literal master/child reader for the atomic Bulbul v4 phone voice.
+def phone_bulbul_v4_enabled() -> bool:
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_BULBUL_V4") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_stt_final_metrics_enabled() -> bool:
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_STT_FINAL_METRICS") or "").strip().lower() == "on"
+    return master_on and child_on
 
 
 def phone_sarvam_vad_options() -> dict[str, Any]:
@@ -3882,17 +3907,28 @@ def phone_spoken_question(text: Any) -> str | None:
 class PhonePlanQuestion:
     """One question in the immutable plan, with topic and speech separated."""
 
-    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint")
+    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint", "objective_text")
 
     def __init__(self, key: str, text: str, mandatory: bool, hint: str | None) -> None:
         spoken_text = phone_spoken_question(text)
         if spoken_text is None:
             raise ValueError("phone_question_not_candidate_facing")
+        # M036 S09 (PHONE_DATED_ROLE_FACTS): a notice/availability-only
+        # question with a dated start deadline is spoken as an open
+        # availability question; `text` and `key` stay as stored.
+        stored_spoken = spoken_text
+        spoken_text = phone_warm_facts.phone_dated_objective(
+            spoken_text, raw_text=text, is_compensation=phone_is_compensation_objective,
+        )
+        rewritten = spoken_text is not stored_spoken
         self.key = key
         self.text = text
         self.spoken_text = spoken_text
         self.mandatory = mandatory
-        self.hint = hint
+        self.hint = phone_warm_facts.phone_dated_hint(hint, rewritten=rewritten)
+        # The objective that answer/coverage matching judges: the stored text,
+        # or the rewritten question when S09 reworded it (same object when OFF).
+        self.objective_text = spoken_text if rewritten else text
 
 
 def phone_resume_evidence(facts: Any) -> dict[str, Any]:
@@ -4700,6 +4736,17 @@ PHONE_CONTEXT_MAX_ITEMS = _bounded_int_env(os.getenv("PHONE_CONTEXT_MAX_ITEMS"),
 PHONE_CONTEXT_RECENT_ITEMS = _bounded_int_env(os.getenv("PHONE_CONTEXT_RECENT_ITEMS"), 20, 8, 4000)
 
 
+def phone_turn_instruction_order_enabled() -> bool:
+    """M036 lane A switch: both literal flags trimmed and ``on``.
+
+    PHONE_TURN_INSTRUCTION_ORDER keeps the bounded context in its original
+    order (see `bounded_phone_chat_context`). Off, or master off: the
+    baseline layout, byte for byte."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_TURN_INSTRUCTION_ORDER") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     """Return a bounded copy without mutating durable LiveKit history.
 
@@ -4722,6 +4769,24 @@ def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     recent = items[-PHONE_CONTEXT_RECENT_ITEMS:]
     retained: list[Any] = []
     seen: set[int] = set()
+    if phone_turn_instruction_order_enabled():
+        # M036 lane A: the SAME retained items, in their ORIGINAL order. The
+        # baseline emitted `stable` first, so the current turn's instruction
+        # (always among the newest authority items) landed right under the
+        # system prompt, ~20 items above the latest candidate line, and the
+        # model ignored it. Here the layout is the short-call layout minus
+        # the old conversation items: the system prompt stays the byte-stable
+        # head, older authority items stay older, and this turn's
+        # instruction keeps its place next to the latest candidate line.
+        keep = {id(item) for item in [*stable, *recent]}
+        for item in items:
+            marker = id(item)
+            if marker in keep and marker not in seen:
+                seen.add(marker)
+                retained.append(item)
+        bounded = copy_ctx()
+        bounded.items = retained
+        return bounded
     for item in [*stable, *recent]:
         marker = id(item)
         if marker not in seen:
@@ -4730,6 +4795,34 @@ def bounded_phone_chat_context(chat_ctx: Any) -> Any:
     bounded = copy_ctx()
     bounded.items = retained
     return bounded
+
+
+def _phone_item_text(item: Any) -> str:
+    """The text of one chat item (SDK ChatMessage or a plain dict)."""
+    if isinstance(item, dict):
+        content = item.get("content")
+    else:
+        text = getattr(item, "text_content", None)
+        if isinstance(text, str):
+            return text
+        content = getattr(item, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        return "\n".join(part for part in content if isinstance(part, str))
+    return ""
+
+
+def _phone_newest_instruction_text(chat_ctx: Any) -> str:
+    """Text of the newest system/developer item of a reply context, or ""."""
+    items = getattr(chat_ctx, "items", None)
+    if not isinstance(items, list):
+        return ""
+    for item in reversed(items):
+        role = item.get("role") if isinstance(item, dict) else getattr(item, "role", "")
+        if str(role).lower() in {"system", "developer"}:
+            return _phone_item_text(item).rstrip()
+    return ""
 
 
 def _phone_turn_ctx_bindable(turn_ctx: Any) -> bool:
@@ -7230,6 +7323,13 @@ def phone_preconsent_end_requested(text: Any) -> bool:
     return is_explicit_end_call_request(clean)
 
 
+# M036 S08: literal master/child reader for the carrier callback veto.
+def phone_carrier_callback_guard_enabled() -> bool:
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_CARRIER_CALLBACK_GUARD") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
 def phone_preconsent_callback_requested(text: Any) -> bool:
     """Gate-only availability: a bare 'I'm busy' also requests a callback."""
     if not isinstance(text, str):
@@ -8023,6 +8123,11 @@ async def run_phone_gate(
     compose_opening: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
     compose_gate_line: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     classify_gate_reply: Optional[Callable[[str], Optional[str]]] = None,
+    # M036 S08: True when the FIRST identity reply reads as a carrier message
+    # (the worker's flag-gated predicate, which also keeps the carrier's
+    # words from confirming a person). Consulted on that reply whatever the
+    # identity verdict; only `unavailable` is re-routed. Absent ⇒ byte-identical.
+    carrier_callback_veto: Optional[Callable[[str], bool]] = None,
     next_callback_turn: Optional[Callable[[], Awaitable[str]]] = None,
     # Call G: authors the role-opening from the model (verbatim role, verified).
     # Given the server role title, returns the SPOKEN line, or None if generation
@@ -9179,6 +9284,22 @@ async def run_phone_gate(
             _note_identity_route(gate_judge.INTENT_NOT_NOW_BUSY)
             return await _schedule_before_consent(reply)
         verdict = await phone_classify_identity(reply, candidate_name)
+        if stage == "first" and carrier_callback_veto is not None:
+            # M036 S08: no person has been confirmed before the first identity
+            # reply. The predicate is asked whatever the verdict, so carrier
+            # words read as `unclear` or `self` still leave the consent
+            # reader's veto armed; a carrier's "this person is not available"
+            # is not a callback request: it fails open like any unclear reply.
+            try:
+                carrier = bool(carrier_callback_veto(reply))
+            except Exception:  # noqa: BLE001 — a broken veto never changes routing
+                carrier = False
+            if carrier and verdict == PHONE_IDENTITY_UNAVAILABLE:
+                _log.info(
+                    "unknown_event", error_type="phone_carrier_callback_veto",
+                    error_category="identity_legacy",
+                )
+                verdict = PHONE_IDENTITY_UNCLEAR
         _log.info(
             "unknown_event", error_type="phone_identity_verdict",
             error_category=verdict, schema=stage,
@@ -11311,6 +11432,8 @@ async def phone_compose_role_opening(
     except Exception:  # noqa: BLE001
         return None
     draft = raw.strip() if isinstance(raw, str) else ""
+    if draft and phone_opening_seam_enabled():  # M036 S16: read-time seam
+        return phone_opening_seam_role_line(draft, role)
     if draft and phone_role_opening_clean(draft, role):
         return draft
     return None
@@ -11343,6 +11466,8 @@ async def phone_rephrase_first_question(
         return text
     candidate = raw.strip() if isinstance(raw, str) else ""
     if candidate and phone_rephrased_question_acceptable(candidate):
+        if phone_opening_seam_enabled():  # M036 S16: before any audio prefetch
+            return phone_strip_question_leadins(candidate)
         return candidate
     return text
 
@@ -11520,6 +11645,332 @@ async def phone_take_q1_prefetch(
     return text, None, Q1_PREFETCH_RENDER_UNAVAILABLE
 
 
+# ── M036 S16: natural reconnect and the opening seam ───────────────────────
+#
+# Both switches are phone-only, default OFF and effective only with the
+# PHONE_M036_BUNDLE master ON. OFF (either one) every function below is
+# unreachable from the call path, so prompt bytes, spoken lines and the
+# turn trace are those of the baseline.
+#
+# PHONE_NATURAL_RECONNECT: a leg whose `consent.resumed` was APPLIED by the
+# existing gate (the gate stays the only authority: a refused, fail-open or
+# fresh leg follows its unchanged path) replaces the cold role handoff with
+# one ordinary continuity line, asks only the still-owed question at the
+# server cursor, and never takes a bare rejoin acknowledgement as an answer.
+#
+# PHONE_OPENING_SEAM: on the composed role line, hand-over fiction ("I'll
+# hand things over for the questions now") is removed when the model's draft
+# is READ, before it is spoken or rendered; on the first question, leading
+# lead-ins ("Let's jump right in —") are removed before its audio prefetch
+# renders, so the role line and Q1 never both announce the start. The exact
+# role and the exact key are untouched.
+
+
+def phone_natural_reconnect_enabled() -> bool:
+    """S16 reconnect switch: both literal flags trimmed and ``on``."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_NATURAL_RECONNECT") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_opening_seam_enabled() -> bool:
+    """S16 opening-seam switch: both literal flags trimmed and ``on``."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_OPENING_SEAM") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+def phone_item_leg_tag(attempt_id: Any, epoch: Any) -> str:
+    """S16 (lane D): a short, stable tag of ONE call leg (attempt + epoch).
+
+    Every leg of a session used to restart its per-item transcript ids at
+    `phone-item-1`, and the server dedups rows on (session, source_item_id),
+    so a reconnect leg's rows were dropped as duplicates of leg 1's. The tag
+    is content-free (a digest, never the raw ids) and the same for every write
+    of the leg, so a redelivered item still converges on its original row.
+    """
+    digest = hashlib.sha256(f"{attempt_id}:{epoch}".encode("utf-8")).hexdigest()
+    return "L" + digest[:12]
+
+
+def phone_leg_scoped_item_id(source_item_id: str, leg_tag: str | None) -> str:
+    """`phone-item-7` -> `phone-item-<tag>-7` (gate ids alike); no tag: unchanged."""
+    if not leg_tag:
+        return source_item_id
+    head, sep, seq = source_item_id.rpartition("-")
+    if not sep:
+        return f"{source_item_id}-{leg_tag}"
+    return f"{head}-{leg_tag}-{seq}"
+
+
+#: The ONE continuity line of a resumed leg. Ordinary copy, not Legal copy:
+#: it asserts no consent, asks nothing and names no recording. Registered in
+#: `gate_copy_texts()`, so it is never a screening turn or a boundary.
+PHONE_RECONNECT_CONTINUITY_TEXT = (
+    "Hi, it's Christy again. Sorry, we got cut off. "
+    "Let's pick up where we left off."
+)
+
+
+def phone_leg_consent_resumed(result: Any) -> bool:
+    """True only when THIS leg's gate applied `consent.resumed`.
+
+    The gate appends the event only on an applied post, so a fresh call, a
+    refused resume (terminal / superseded) and a fail-open resume (answer or
+    resume unconfirmed) are all False and keep the baseline opening.
+    """
+    events = getattr(result, "events", None)
+    if not isinstance(events, (list, tuple)):
+        return False
+    return (
+        CONSENT_RESUMED_EVENT in events
+        and bool(getattr(result, "assessment_allowed", False))
+    )
+
+
+def phone_reconnect_question_instruction(question_text: Any) -> str | None:
+    """One-shot instruction for the still-owed question of a resumed leg."""
+    text = str(question_text or "").strip()
+    if not text:
+        return None
+    return (
+        "The phone line dropped earlier in this screening and has just "
+        "reconnected. You have ALREADY said hello again and told the "
+        "candidate you are picking up where you left off, so do NOT greet "
+        "them, do NOT apologise for the drop again, do NOT restate the role, "
+        "and do NOT say you are starting or that this is the first question. "
+        "Ask the candidate this still-owed screening question in your own "
+        "warm, natural spoken words: keep the SAME meaning, ask exactly ONE "
+        "question, one or two short sentences. Do not add a second topic. "
+        f"The question to convey is: {text}"
+    )
+
+
+async def phone_rephrase_reconnect_question(
+    question_text: Any,
+    *,
+    infer: Callable[[str], Awaitable[Any]] | None = None,
+) -> str:
+    """The owed question for a resumed leg, or the VERBATIM text on any miss.
+
+    Same fail-safe shape as `phone_rephrase_first_question`; the answer binds
+    to the server cursor's key whatever the phrasing.
+    """
+    text = str(question_text or "").strip()
+    instruction = phone_reconnect_question_instruction(text)
+    if not text or instruction is None:
+        return text
+    infer_fn = infer or _default_phone_interviewer_text
+    try:
+        raw = await asyncio.wait_for(
+            infer_fn(instruction), timeout=PHONE_Q1_REPHRASE_TIMEOUT_SEC,
+        )
+    except Exception:  # noqa: BLE001
+        return text
+    candidate = raw.strip() if isinstance(raw, str) else ""
+    if not candidate or not phone_rephrased_question_acceptable(candidate):
+        return text
+    if phone_role_opening_greets(candidate):
+        return text
+    if _RECONNECT_REAPOLOGY_RE.match(candidate):
+        # The continuity line already apologised: never a second "sorry".
+        return text
+    return phone_strip_question_leadins(candidate)
+
+
+#: A reconnect rephrase that opens with a second apology.
+_RECONNECT_REAPOLOGY_RE = re.compile(
+    r"^\s*(?:(?:oh|okay|ok|so|and|again|alright)\s*[,!.]?\s*)?"
+    r"(?:sorry|apologies|my\s+apologies|i\s+apologi[sz]e|so\s+sorry)\b",
+    re.IGNORECASE,
+)
+
+
+#: Words a bare rejoin acknowledgement is made of ("Yes", "Okay sure",
+#: "Haan ji, I can hear you"). "no" is NOT here: a bare "No" may refuse.
+_REJOIN_ACK_WORDS = frozenset({
+    "yes", "yeah", "yea", "yep", "yup", "ya", "yah", "ok", "okay", "okey",
+    "sure", "haan", "han", "ha", "haa", "ji", "hello", "hi", "hey", "hii",
+    "fine", "alright", "right", "go", "ahead", "please", "continue", "carry",
+    "on", "uh", "um", "umm", "hmm", "mm", "mhm", "christy", "absolutely",
+    "of", "course", "i", "am", "i'm", "im", "here", "can", "hear", "you",
+    "now", "sorry", "thanks", "thank", "it's", "its", "ma'am", "maam", "mam",
+    "sounds", "good", "great", "back", "again", "the", "line", "dropped",
+    "got", "cut", "off", "and", "so", "my", "was", "there", "a", "bit",
+    "just", "network", "signal", "issue", "issues", "connection",
+    "disconnected", "dropping", "is", "it", "that", "ready",
+    # Common Indian-English rejoin checks ("Hello, can you hear me?", "Haan
+    # ji bolo", "Yes, tell me", "I'm listening", "Am I audible?").
+    "me", "tell", "bolo", "boliye", "listening", "audible", "voice", "loud",
+    "clear", "clearly", "are",
+})
+_REJOIN_ACK_PHRASES_RE = re.compile(r"\bno\s+(?:problem|worries|issues?)\b", re.IGNORECASE)
+_REJOIN_ACK_TOKEN_RE = re.compile(r"[a-z']+")
+
+
+def phone_reconnect_rejoin_ack(text: Any) -> bool:
+    """True when a candidate final is only an acknowledgement of the rejoin.
+
+    Bounded and fail-safe toward the baseline: anything carrying a content
+    word (an answer, "busy", "call me later", "stop") is NOT an
+    acknowledgement and takes the ordinary supported route.
+    """
+    if not isinstance(text, str):
+        return False
+    lowered = _REJOIN_ACK_PHRASES_RE.sub(" okay ", text.lower().replace("’", "'"))
+    tokens = _REJOIN_ACK_TOKEN_RE.findall(lowered)
+    if not tokens or len(tokens) > 8:
+        return False
+    return all(token in _REJOIN_ACK_WORDS for token in tokens)
+
+
+def phone_reconnect_seam_state() -> dict[str, Any]:
+    """Per-leg S16 state. ``leg`` stays False unless the switch and the gate
+    both say this is a resumed leg."""
+    return {"leg": False, "rejoin_open": False, "q1_started_ms": None,
+            "q1_task": None, "disarmed": False, "resumed_leg": False}
+
+
+def phone_reconnect_rejoin_ack_turn(
+    seam: Any, text: Any, started_ms: int | None,
+) -> bool:
+    """True when this final is a rejoin acknowledgement to swallow.
+
+    Only on a resumed leg, only for a bare acknowledgement, and only while the
+    continuity line is the latest thing said (before the owed question began)
+    or when its speech provably began before that question.
+    """
+    if not isinstance(seam, dict) or not seam.get("leg") or seam.get("disarmed"):
+        return False
+    if not phone_reconnect_rejoin_ack(text):
+        # Real words (an answer, "busy", "stop") end the rejoin window for
+        # good: a later "yes" may be the reply to whatever they started.
+        seam["disarmed"] = True
+        seam["rejoin_open"] = False
+        return False
+    if seam.get("rejoin_open"):
+        return True
+    q1_ms = seam.get("q1_started_ms")
+    return q1_ms is not None and started_ms is not None and started_ms < q1_ms
+
+
+#: Resume-context trailer for a resumed leg when S16 reconnect is ON. The
+#: baseline trailer told every turn of the leg to "briefly re-establish the
+#: role and say you will continue": a second, model-spoken restart.
+_RESUME_CONTEXT_BASELINE_TRAILER = (
+    "This is a fresh phone leg. Briefly re-establish the role and say you "
+    "will continue, then ask the planned question supplied for this turn. "
+    "Do not begin with a contextless acknowledgment such as 'Thanks'."
+)
+_RESUME_CONTEXT_RECONNECT_TRAILER = (
+    "This is a later phone leg of the same screening, after the line "
+    "dropped. The start of this leg has already been handled: do not greet "
+    "the candidate again, do not re-introduce yourself, do not restate the "
+    "role unless asked, and do not restart the screening. Ask only the "
+    "planned question supplied for this turn. Do not begin with a "
+    "contextless acknowledgment such as 'Thanks'."
+)
+
+
+def phone_resume_context_for_leg(turns: list[dict[str, str]]) -> str:
+    """`render_resume_context`, with the S16 trailer when reconnect is ON.
+
+    OFF: byte-identical to `render_resume_context`. The bounded history
+    (last RESUME_MAX_TURNS turns, each clipped) is the same either way.
+    """
+    rendered = render_resume_context(turns)
+    if not rendered or not phone_natural_reconnect_enabled():
+        return rendered
+    if not rendered.endswith(_RESUME_CONTEXT_BASELINE_TRAILER):
+        return rendered
+    return rendered[: -len(_RESUME_CONTEXT_BASELINE_TRAILER)] + _RESUME_CONTEXT_RECONNECT_TRAILER
+
+
+# One lead-in at the head of a question, followed by its separator.
+_QUESTION_LEADIN_RE = re.compile(
+    r"^\s*(?:(?:okay|ok|alright|all\s+right|so|great|perfect|right|now|"
+    r"well)\s*[,—–!.-]?\s*)?"
+    r"(?:"
+    r"(?:let'?s|let\s+us)\s+(?:jump|dive|get|go)\s+(?:right\s+)?"
+    r"(?:in|into\s+(?:it|things|the\s+questions)|started|going|"
+    r"ahead\s+and\s+(?:get\s+)?(?:started|begin))"
+    r"|(?:let'?s|let\s+me)\s+(?:start|begin|kick\s+(?:things|it)\s+off)"
+    r"|to\s+(?:get\s+(?:us\s+|things\s+)?started|start(?:\s+(?:off|us\s+off))?|"
+    r"kick\s+(?:things|us|it)\s+off|begin)"
+    r"|(?:my|the|our)\s+first\s+question\s+(?:is|would\s+be)"
+    r"|first\s+(?:question|up|off|things\s+first)"
+    r")"
+    r"\s*[,—–:.!-]+\s*",
+    re.IGNORECASE,
+)
+
+
+def phone_strip_question_leadins(text: Any) -> Any:
+    """Remove leading start-announcements from a question; keep the question.
+
+    Only a lead-in followed by its own separator is removed, never words of
+    the question. A result that is no longer exactly one speakable question
+    gives the input back unchanged.
+    """
+    if not isinstance(text, str):
+        return text
+    out = text
+    for _ in range(3):
+        stripped = _QUESTION_LEADIN_RE.sub("", out, count=1)
+        if stripped == out:
+            break
+        out = stripped
+    if out == text:
+        return text
+    out = out.strip()
+    if out and out[0].islower():
+        out = out[0].upper() + out[1:]
+    if not phone_rephrased_question_acceptable(out):
+        return text
+    return out
+
+
+#: A trailing hand-over clause on the composed role line.
+_ROLE_HANDOVER_CLAUSE_RE = re.compile(
+    r"\s*(?:[,;—–-]\s*|[.!]\s+)(?:(?:and|so)\s+)?(?:now\s+)?"
+    r"(?:i'?ll|i\s+will|i'?m\s+going\s+to|let\s+me|we'?ll)\s+(?:now\s+)?"
+    r"(?:hand|pass|transfer|turn)\b[^.!?]*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+#: Hand-over / transfer fiction anywhere in the role line.
+_ROLE_HANDOVER_WORDS_RE = re.compile(
+    r"\b(?:hand(?:ing)?\s+(?:things|you|it|this|the\s+call)?\s*over|"
+    r"pass(?:ing)?\s+you\b|transfer(?:ring)?\s+you|colleague|teammate|"
+    r"someone\s+else|another\s+(?:person|agent|interviewer|part))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_opening_seam_role_line(draft: Any, role_title: Any) -> str | None:
+    """The composed role line without hand-over fiction, or None to fall back.
+
+    Strips a trailing "…, so I'll hand things over for the questions now."
+    clause; a line that still carries hand-over or transfer wording, or no
+    longer names the exact role cleanly, is rejected (None) so the caller
+    speaks the fixed `phone_role_opening_text`.
+    """
+    if not isinstance(draft, str):
+        return None
+    out = draft.strip()
+    for _ in range(3):
+        stripped = _ROLE_HANDOVER_CLAUSE_RE.sub("", out, count=1)
+        if stripped == out:
+            break
+        out = stripped.rstrip(" ,;—–-")
+    if out and out[-1] not in ".!?":
+        out = out + "."
+    if _ROLE_HANDOVER_WORDS_RE.search(out):
+        return None
+    if not phone_role_opening_clean(out, role_title):
+        return None
+    return out
+
+
 def _coverage_keywords(text: Any) -> set[str]:
     if not isinstance(text, str):
         return set()
@@ -11633,6 +12084,23 @@ _CANDIDATE_COMPENSATION_INTRO_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+
+def _m036_sayback_check(sayback: Any) -> Any:
+    """M036 S23 (M8): the say-back fidelity check S09's guard runs as one more
+    flag while a say-back is armed: a value of a said-back topic that is not
+    the candidate's own is dropped like any other unsupported clause."""
+    facts, answer = sayback
+
+    def _check(clause: str) -> bool:
+        flagged = phone_early_answers.sayback_mismatch(clause, facts, answer)
+        if flagged:
+            _log.info(
+                "unknown_event", error_type="phone_m036_early_answer",
+                error_category="sayback_mismatch",
+            )
+        return flagged
+    return _check
 
 
 def phone_candidate_introduced_compensation(text: Any) -> bool:
@@ -12159,6 +12627,172 @@ def phone_turn_dimensions(
         "decline": disposition == PHONE_ANSWER_DECLINED,
         "topic_relation": topic_relation,
     }
+
+
+@dataclass(frozen=True)
+class PhoneInterruptedCreditDecision:
+    """Immutable routing result consumed by the commit, never re-counted there."""
+
+    exchange_id: int
+    revision: int
+    question_key: str
+    owner_key: str
+    cut_kind: str
+    ask_delivered: bool
+    answer_supported: bool
+    action: str
+    candidate_revision: int = 1
+
+
+def phone_interrupted_credit_guard_enabled() -> bool:
+    """S01 is phone-only and dark unless both literal switches are ON."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_INTERRUPTED_CREDIT_GUARD") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+#: S01: words a short polar reply is made of ("Yes I do", "Sure, no problem",
+#: "Haan ji"). A reply made ONLY of these answers a yes/no question and
+#: nothing else.
+_INTERRUPTED_POLAR_WORDS = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "yah", "no", "nope", "nah", "sure",
+    "absolutely", "definitely", "certainly", "of", "course", "okay", "ok",
+    "fine", "correct", "right", "not", "really", "problem", "at", "all", "i",
+    "im", "i'm", "am", "do", "don't", "dont", "have", "haven't", "havent",
+    "has", "can", "can't", "cant", "will", "would", "it", "is", "it's", "its",
+    "that", "that's", "thats", "totally", "sir", "madam", "mam", "ma'am",
+    "haan", "han", "ji", "nahi", "nahin", "comfortable", "with", "works",
+    "for", "me", "100", "percent", "so", "well",
+})
+_INTERRUPTED_POLAR_HEADS = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "yah", "no", "nope", "nah", "sure",
+    "absolutely", "definitely", "certainly", "course", "okay", "ok", "fine",
+    "correct", "haan", "han", "nahi", "nahin",
+})
+#: Presence / acknowledgement / filler words: a short reply made only of
+#: these carries no answer content.
+_INTERRUPTED_NONCONTENT_WORDS = _INTERRUPTED_POLAR_WORDS | frozenset({
+    "hello", "hi", "hey", "um", "umm", "uh", "hmm", "hm", "ah", "oh", "sorry",
+    "pardon", "what", "huh", "thanks", "thank", "you", "please", "there",
+    "and", "the", "a", "an", "go", "ahead", "one", "second", "minute",
+})
+_INTERRUPTED_POLAR_QUESTION_RE = re.compile(
+    r"(?:^|[.!?]\s+)(?:do|does|did|are|is|am|have|has|had|can|could|would|"
+    r"will|were|was|should|shall)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_NOTICE_OBJECTIVE_RE = re.compile(
+    r"\bnotice\b|\bjoin(?:ing)?\b|\bstart(?:ing)? date\b|\bhow soon\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_NOTICE_STRONG_RE = re.compile(
+    r"\b(?:immediate(?:ly)?|right away|straight away|asap|negotiable|"
+    r"buy[- ]?out|bought out|serving|resign(?:ed)?|relieved|notice|"
+    r"not (?:currently )?(?:employed|working)|unemployed|between jobs|"
+    r"join(?:ing)?|start)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_NOTICE_DURATION_RE = re.compile(r"\b(?:days?|weeks?|months?)\b", re.IGNORECASE)
+_INTERRUPTED_WORK_HISTORY_RE = re.compile(
+    r"\b(?:years?|yrs|hours?|worked|experience|handled|managed)\b", re.IGNORECASE,
+)
+_INTERRUPTED_TARGETS_OBJECTIVE_RE = re.compile(r"\b(?:targets?|quotas?)\b", re.IGNORECASE)
+_INTERRUPTED_TARGETS_REPLY_RE = re.compile(
+    r"\b(?:targets?|quotas?|deals?|revenue|sales|sold|sell(?:ing)?|lakhs?|lacs?|"
+    r"crores?|percent|achiev\w*|hit(?:ting)?|numbers?|clos(?:e|ed|ing)|"
+    r"pipeline|incentives?|kpis?|goals?|monthly|quarterly|annual(?:ly)?|"
+    r"per (?:month|quarter|year)|a (?:month|quarter|year))\b|\d\s*%",
+    re.IGNORECASE,
+)
+#: S01: an acceptance phrase answers a yes/no question even without a
+#: yes/no head word ("That works for me.", "It's fine with me.").
+_INTERRUPTED_POLAR_ACCEPT_RE = re.compile(
+    r"^(?:(?:that|it|this)(?:'s| is)? (?:works|fine|okay|ok|good|sounds good|suits me|"
+    r"not a problem)|works for me|i'?m (?:fine|okay|ok|good|comfortable) with)\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_LOCATION_OBJECTIVE_RE = re.compile(
+    r"\b(?:city|based|located|location|where (?:do|are) you (?:live|stay|staying|living))\b",
+    re.IGNORECASE,
+)
+_INTERRUPTED_LOCATION_REPLY_RE = re.compile(
+    r"\b(?:i (?:stay|live|reside)|i (?:am|'m) (?:based|staying|living|located|from)|"
+    r"im (?:based|staying|living|located|from)|based (?:in|out of)|"
+    r"(?:staying|living|located) (?:in|at|near))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_interrupted_answer_supported(question: Any, text: Any) -> bool:
+    """Evidence for a reached (heard) question.
+
+    Starts from the baseline interrupted-recovery rule (structured evidence,
+    or an answered, non-question turn) and withholds credit only for clearly
+    wrong pairings: a bare yes/no to a question that is not yes/no, an
+    off-topic sentence, a work-history duration offered for a notice period,
+    or an introduction offered for a targets question. Short real answers
+    ("Immediately.", "Sure.", "Yes I do.", "Salesforce and Zoho mostly.")
+    are answers. This helper deliberately does not infer delivery.
+    """
+    clean = " ".join(text.split()) if isinstance(text, str) else ""
+    objective = question if isinstance(question, str) else ""
+    if not clean:
+        return False
+    if phone_repeat_presence_repair_enabled() and phone_repeat_presence_kind(clean) is not None:
+        # M036 S06: a repeat / presence control is never answer evidence.
+        return False
+    kind = "compensation" if phone_is_compensation_objective(objective) else None
+    dims = phone_turn_dimensions(objective, kind, clean)
+    if dims["answer_evidence"]:
+        return True
+    words = re.findall(r"[a-z0-9']+", clean.casefold())
+    polar_question = bool(_INTERRUPTED_POLAR_QUESTION_RE.search(objective.strip()))
+    if (
+        words and len(words) <= 8
+        and all(w in _INTERRUPTED_POLAR_WORDS for w in words)
+        and any(w in _INTERRUPTED_POLAR_HEADS for w in words)
+        and not clean.rstrip().endswith("?")
+    ):
+        # A bare yes/no answers a yes/no question and nothing else.
+        return polar_question
+    if dims["disposition"] != PHONE_ANSWER_ANSWERED or dims["candidate_question"]:
+        return False
+    if _INTERRUPTED_NOTICE_OBJECTIVE_RE.search(objective):
+        if _INTERRUPTED_NOTICE_STRONG_RE.search(clean):
+            return True
+        if _INTERRUPTED_WORK_HISTORY_RE.search(clean):
+            # "I handled reports for two years" / "cooking for two hours" is
+            # not a notice period, even though it contains a duration.
+            return False
+        if _INTERRUPTED_NOTICE_DURATION_RE.search(clean):
+            return True
+    if polar_question and (
+        (words and words[0] in _INTERRUPTED_POLAR_HEADS)
+        or _INTERRUPTED_POLAR_ACCEPT_RE.search(clean)
+    ):
+        # A qualified yes/no ("Yes, I have a bike and a licence.", "No, my
+        # family is here in Chennai.") answers the yes/no question even when
+        # the qualifier shares no word with it.
+        return True
+    if _INTERRUPTED_TARGETS_OBJECTIVE_RE.search(objective) and not (
+        _INTERRUPTED_TARGETS_REPLY_RE.search(clean)
+    ):
+        # An introduction ("I have worked in operations for six years") is
+        # not a targets answer; any target/quota/deal/amount wording is.
+        return False
+    if _INTERRUPTED_LOCATION_OBJECTIVE_RE.search(objective) and (
+        _INTERRUPTED_LOCATION_REPLY_RE.search(clean)
+    ):
+        # "I stay in Whitefield, Bangalore." answers a which-city question
+        # even though the place name shares no word with it.
+        return True
+    if dims["topic_relation"] == "unrelated":
+        # An off-topic full sentence is not an answer; a short fragment with
+        # real content ("Salesforce and Zoho mostly.") is.
+        return not phone_turn_is_substantive_declarative(clean) and any(
+            w not in _INTERRUPTED_NONCONTENT_WORDS for w in words
+        )
+    return True
 
 
 def phone_answer_gate_enabled() -> bool:
@@ -13346,7 +13980,8 @@ def phone_expressive_fallback(
     if sensitive:
         ack = (acknowledgement or "").strip()
         return f"{ack} {spoken}".strip()
-    openers = _PHONE_EXPRESSIVE_FALLBACK_OPENERS
+    # M036 S09 (PHONE_WARM_FACTUAL_REPLIES): non-evaluative rotation when ON.
+    openers = phone_warm_facts.phone_warm_fallback_openers(_PHONE_EXPRESSIVE_FALLBACK_OPENERS)
     try:
         index = int(cursor_index)
     except (TypeError, ValueError):
@@ -13679,6 +14314,196 @@ def phone_streamed_tail_hard_veto(
     if phone_instruction_echo_detected(compact, private_control):
         return "instruction_echo"
     return None
+
+
+# ── M036 S14: streamed-tail recovery (PHONE_STREAMED_TAIL_RECOVERY) ─────────
+#
+# Dark unless BOTH literal switches are ON (master PHONE_M036_BUNDLE wins).
+# OFF: the A0 tail loop in llm_node is untouched — every chunk is released the moment
+# it passes `phone_streamed_tail_hard_veto`, and a veto silently returns after
+# the clean prefix (the candidate can hear a half-spoken line and no recovery
+# follows until they speak again).
+#
+# ON: the tail is released in whole clauses. Chunks are held until the held
+# text ends at a clause boundary (a sentence boundary once a question has been
+# released) or reaches `_TAIL_HOLD_MAX_CHARS`, and the SAME three hard vetoes run
+# over released + held text before anything leaves. A veto drops the held
+# (unfinished) clause whole, so a TAIL clause never reaches TTS half-spoken.
+# Scope of that guarantee: the tail only. When the released line itself is
+# still open (the A0 lead was cut at its 48-character cap mid-clause, or a
+# hold-cap release), chunks carrying no clause punctuation pass straight
+# through (exactly as OFF) so the open clause can still finish; a veto then
+# drops the rest. The gate then names an authorized action for the
+# coordinator, decided from OBJECTIVE COVERAGE of the complete sentences that
+# reached the line, never from punctuation alone:
+#
+#   * ``ask_owed`` — the owed objective was not asked (a confirmation echo such
+#     as "30 days?" is not the objective): the coordinator's single S02
+#     recovery owner asks the current owed objective once, after the released
+#     prefix has drained and the candidate is quiet;
+#   * ``question_complete`` — a complete question (or a narrow imperative ask,
+#     "Please tell me ...") covering the objective was released and the line
+#     ends on a sentence end: nothing is re-asked (never a duplicate question);
+#   * ``no_safe_continuation`` — the objective was asked in a complete sentence
+#     but the line ends on an unfinished clause after it (hold cap): recorded,
+#     nothing spoken. No validated continuation exists and none is invented.
+#
+# Residual: a custom recruiter objective has no semantic contract
+# (`phone_generated_objective_covered` accepts any question there), so for it
+# any complete question on the line counts as asked.
+#
+# The rejected tail is never spoken and never repeated. Pure and synchronous:
+# the llm_node keeps yielding inline, so barge-in still cancels at the yield.
+
+#: ON: the most tail text held waiting for a clause boundary before it is
+#: released anyway (bounded; never the whole reply).
+_TAIL_HOLD_MAX_CHARS = 120
+_TAIL_CLAUSE_ENDS = (".", "!", "?", ",", ";", ":", "—", "–", "…")
+_TAIL_SENTENCE_ENDS = (".", "!", "?", "…")
+#: A narrow imperative ask ("Please tell me your notice period."): counted as a
+#: question for objective coverage. Only the sentence START is matched.
+_TAIL_IMPERATIVE_ASK_RE = re.compile(
+    r"^(?:(?:so|and|now|okay|ok|then|also|next|lastly|finally)\b[,\s]*)*"
+    r"(?:please\s+)?(?:(?:could|would|can|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:tell\s+me|share|let\s+me\s+know|describe|explain|walk\s+me\s+through|"
+    r"take\s+me\s+through|talk\s+me\s+through|help\s+me\s+understand)\b",
+    re.IGNORECASE,
+)
+#: The fixed set of authorized actions a truncation can carry.
+PHONE_STREAMED_TAIL_ACTIONS = frozenset({
+    "ask_owed", "question_complete", "no_safe_continuation",
+})
+
+
+def phone_streamed_tail_recovery_enabled() -> bool:
+    """S14 is phone-only and dark unless both literal switches are ON."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_STREAMED_TAIL_RECOVERY") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+class PhoneStreamedTailGate:
+    """M036 S14: clause-granular release of an A0 streamed tail (ON only).
+
+    ``released`` starts as the already-spoken leading segment and grows with
+    every chunk this gate releases: it is exactly the text that reached TTS.
+    ``reason`` is the hard-veto reason once the tail was truncated (``None``
+    while clean). ``text_of`` maps a chunk to its text (the node's
+    ``_chunk_text``)."""
+
+    def __init__(self, released: Any, objective: Any, *, control_text: Any = None,
+                 candidate_text: Any = None,
+                 text_of: Callable[[Any], str] | None = None,
+                 generation: Any = None) -> None:
+        self.released = released if isinstance(released, str) else ""
+        #: The reply generation the node served when it STARTED (not when a
+        #: truncation is reported): a mid-stream re-arm cannot relabel it.
+        self.generation = generation
+        self._objective = objective
+        self._control_text = control_text
+        self._candidate_text = candidate_text
+        self._text_of = text_of or (lambda chunk: chunk if isinstance(chunk, str) else "")
+        self._pending: list[Any] = []
+        self._pending_texts: list[str] = []
+        self.reason: str | None = None
+
+    def _veto(self, text: str) -> str | None:
+        return phone_streamed_tail_hard_veto(
+            text, self._objective, control_text=self._control_text,
+            candidate_text=self._candidate_text,
+        )
+
+    def _at_boundary(self, held: str) -> bool:
+        ends = _TAIL_SENTENCE_ENDS if "?" in self.released else _TAIL_CLAUSE_ENDS
+        return held.rstrip().endswith(ends)
+
+    def _release(self, count: int) -> list[Any]:
+        out = self._pending[:count]
+        self.released += "".join(self._pending_texts[:count])
+        del self._pending[:count]
+        del self._pending_texts[:count]
+        return out
+
+    def feed(self, chunk: Any) -> list[Any]:
+        """Take one provider chunk; return the chunks that may be spoken now."""
+        if self.reason is not None:
+            return []
+        self._pending.append(chunk)
+        self._pending_texts.append(self._text_of(chunk))
+        held = "".join(self._pending_texts)
+        veto = self._veto(self.released + held)
+        if veto is not None:
+            # The held clause is dropped whole: never a half line, never the
+            # rejected tail.
+            self.reason = veto
+            self._pending.clear()
+            self._pending_texts.clear()
+            return []
+        if not any(ch.isalpha() for ch in held):
+            return []
+        if (
+            self._at_boundary(held) or len(held) >= _TAIL_HOLD_MAX_CHARS
+            or self._completes_open_line(held)
+        ):
+            return self._release(len(self._pending))
+        return []
+
+    def _completes_open_line(self, held: str) -> bool:
+        """The released line ends mid-clause and ``held`` has no clause mark.
+
+        Then ``held`` only continues that open clause (as OFF would speak it);
+        holding it would leave the clause cut short if a veto follows."""
+        line = self.released.rstrip()
+        return (
+            any(ch.isalpha() for ch in line)
+            and not line.endswith(_TAIL_CLAUSE_ENDS)
+            and not any(mark in held for mark in _TAIL_CLAUSE_ENDS)
+        )
+
+    def flush(self) -> list[Any]:
+        """End of a clean stream: the held remainder is the model's own end."""
+        if self.reason is not None:
+            return []
+        return self._release(len(self._pending))
+
+    def action(self) -> str:
+        """The authorized action for a truncated tail (see the section note)."""
+        spoken = " ".join(self.released.split())
+        end = max(spoken.rfind(mark) for mark in _TAIL_SENTENCE_ENDS)
+        complete = spoken[: end + 1] if end >= 0 else ""
+        if not phone_streamed_tail_objective_asked(complete, self._objective):
+            return "ask_owed"
+        return "question_complete" if complete == spoken else "no_safe_continuation"
+
+    def record(self, *, generation: Any, leg: Any) -> dict[str, Any]:
+        """The content-free truncation record handed to the coordinator."""
+        return {
+            "reason": self.reason,
+            "action": self.action(),
+            "generation": generation,
+            "leg": leg,
+            "prefix_chars": len(self.released.strip()),
+        }
+
+
+def phone_streamed_tail_objective_asked(spoken: Any, objective: Any) -> bool:
+    """M036 S14: did ``spoken`` (complete sentences only) ask ``objective``?
+
+    True only when a question clause, or a narrow imperative ask, exists AND
+    `phone_generated_objective_covered` accepts it. Pure."""
+    if not isinstance(spoken, str) or not any(ch.isalpha() for ch in spoken):
+        return False
+    sentences = []
+    for match in re.finditer(r"[^.!?…]*[.!?…]+|[^.!?…]+$", spoken):
+        sentence = match.group(0).strip()
+        if _TAIL_IMPERATIVE_ASK_RE.match(sentence) and not sentence.endswith("?"):
+            sentence = sentence.rstrip(".!…") + "?"
+        sentences.append(sentence)
+    surface_text = " ".join(sentences)
+    if not _phone_generated_question_surface(surface_text):
+        return False
+    return phone_generated_objective_covered(surface_text, objective)
+
 
 
 def phone_generated_reply_rejection_reason(
@@ -15855,6 +16680,22 @@ def is_company_review_question(text: Any) -> bool:
     return isinstance(text, str) and bool(_COMPANY_REVIEW_QUESTION_RE.search(text))
 
 
+#: M036 S03 (lane G): Saaras v4 spells the closed-mouth backchannel "Mm-hmm." /
+#: "Mhm." where v3 wrote "Hmm hmm" (rig 2026-11-29, constant_backchannels: the
+#: same caller audio). The filler classifiers know only the v3 spelling, so on
+#: v4 a bare "Mm-hmm." became a substantive answer and was credited to the
+#: notice question. With S03 on, the v4 spellings read as the v3 token.
+#: Not after a letter, digit or apostrophe: "I'm hmm" keeps its "I'm".
+_V4_BACKCHANNEL_RE = re.compile(r"(?<![\w'])(?:m+[- ]?h+m+|m+h+m+|mhm+)\b", re.IGNORECASE)
+
+
+def phone_v4_backchannel_spelling(clean: str) -> str:
+    """``clean`` with Saaras v4 backchannel spellings as the v3 token (S03 on)."""
+    if not phone_saaras_v4_enabled():
+        return clean
+    return _V4_BACKCHANNEL_RE.sub("hmm", clean)
+
+
 def candidate_turn_route(text: Any) -> str | None:
     """Classify only the local conversational turns that must not advance.
 
@@ -15869,6 +16710,7 @@ def candidate_turn_route(text: Any) -> str | None:
     clean = " ".join(text.strip().split())
     if not clean or is_explicit_end_call_request(clean):
         return None
+    clean = phone_v4_backchannel_spelling(clean)  # M036 S03 (lane G)
     if _HESITATION_ONLY_RE.fullmatch(clean):
         return "hesitation"
     if _ROLE_CLARIFICATION_RE.search(clean):
@@ -15886,6 +16728,1070 @@ def candidate_turn_route(text: Any) -> str | None:
     if clean.endswith("?") and _QUESTION_OPEN_RE.search(clean):
         return "candidate_question"
     return None
+
+
+# ── M036 S06: candidate-requested repeat / presence repair (dark) ─────
+#
+# One immutable clarification decision per candidate exchange. The arbiter
+# below is the single place the clarification priority lives; S07 (narrow
+# essential repair) and S13 (missing-slot follow-up) register their inputs
+# here instead of running their own loops. Pure and deterministic.
+
+#: Highest priority first. Ranks 4 and 5 are reserved for S07 and S13.
+PHONE_CLARIFICATION_PRIORITY = (
+    "protected_stop",
+    "protected_callback_identity_conflict",
+    "continuation_ownership",
+    "explicit_repeat_presence",
+    "narrow_essential_repair",
+    "missing_slot_followup",
+    "ordinary_advance",
+)
+PHONE_CLARIFY_DEFER_PROTECTED = "defer_protected"
+PHONE_CLARIFY_DEFER_CONTINUATION = "defer_continuation"
+PHONE_CLARIFY_REPEAT_HOLD = "repeat_hold"
+PHONE_CLARIFY_REPEAT_EXHAUSTED = "repeat_exhausted"
+PHONE_CLARIFY_ADVANCE = "advance"
+
+#: The fixed lead spoken before the SAME owed question.
+PHONE_REPEAT_PRESENCE_LEADS = {
+    "repeat": "Of course.",
+    "presence": "Yes, I can hear you.",
+    "line": "Of course.",
+}
+
+
+@dataclass(frozen=True)
+class PhoneClarificationDecision:
+    """Immutable clarification result for one exchange revision.
+
+    Routing records it; hold/advance, reply authorization, fallback and the
+    background commit consume this exact object and never recompute it from a
+    counter that may have moved since.
+    """
+
+    exchange_id: int
+    revision: int
+    question_key: str | None
+    predicate: str
+    action: str
+    priority: str
+    reask_index: int = 0
+    #: M036 S13: the ONE missing slot a general follow-up asks (rank 5).
+    missing_slot: str | None = None
+
+
+def phone_repeat_presence_repair_enabled() -> bool:
+    """S06 is phone-only and dark unless both literal switches are ON."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    return master_on and child_on
+
+
+#: M036 S06 (rig lane F): words a bare "I'm here" reply to the silence
+#: prompt is made of, on top of the polar / filler words S01 already knows.
+_PRESENCE_REPLY_WORDS = _INTERRUPTED_NONCONTENT_WORDS | frozenset({
+    "i", "i'm", "im", "am", "here", "still", "ji", "listening", "online",
+    "on", "line", "with", "can", "hear", "now", "back", "just", "was", "were",
+    "it", "is", "that", "this", "me", "my", "ma'am", "sir", "madam",
+})
+
+
+#: M036 (rig lane F, review F1/F3): an explicit notice / availability phrase.
+#: Bare "join" / "start" are not enough ("when I start in the morning").
+_STRICT_NOTICE_PHRASE_RE = re.compile(
+    r"\b(?:notice|immediate(?:ly)?|right away|straight away|asap|negotiable|"
+    r"buy[- ]?out|bought out|resign(?:ed)?|relieved|"
+    r"not (?:currently )?(?:employed|working)|unemployed|between jobs|"
+    r"can (?:join|start)|join(?:ing)? (?:immediately|from|on|by|in|within|after|next)|"
+    r"start(?:ing)? (?:immediately|from|by|within|after|next))\b",
+    re.IGNORECASE,
+)
+_STRICT_NUMBER_WORDS = (
+    r"\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"fifteen|twenty|thirty|forty|forty[- ]five|forty five|fifty|sixty|ninety|"
+    r"few|couple(?: of)?|next|half a"
+)
+#: A QUANTIFIED notice duration ("30 days", "two months", "a month").
+_STRICT_NOTICE_DURATION_RE = re.compile(
+    r"\b(?:" + _STRICT_NUMBER_WORDS + r")\s*(?:-\s*)?(?:days?|weeks?|months?)\b",
+    re.IGNORECASE,
+)
+#: Context that makes a duration something other than a notice period
+#: ("a three month project", "promoted after two weeks there", "on leave for
+#: two weeks"); on top of the S01 work-history words.
+_STRICT_NOTICE_DISQUALIFIER_RE = re.compile(
+    r"\b(?:projects?|internships?|intern|training|trained|course|contract|tenure|"
+    r"promot\w*|ago|since|there|team|company|office|role|job|joined|before|"
+    r"previous|leave|vacation|holiday|sick|hospital|break|trip|travel\w*|back|"
+    r"minutes?|mins?|seconds?|secs?|hike|bonus)\b",
+    re.IGNORECASE,
+)
+#: Words a bare compensation figure may carry ("5.5", "around 6 LPA",
+#: "12 lakhs per annum fixed").
+_STRICT_COMP_WORDS = frozenset({
+    "lakh", "lakhs", "lac", "lacs", "l", "lpa", "ctc", "per", "annum", "year",
+    "yearly", "annual", "annually", "month", "monthly", "k", "thousand",
+    "thousands", "crore", "crores", "rupees", "rs", "inr", "salary", "package",
+    "fixed", "variable", "current", "currently", "expected", "expecting",
+    "expectation", "is", "my", "around", "about", "approximately", "approx",
+    "roughly", "nearly", "almost", "its", "it's", "take", "takes", "home",
+    "gross", "net", "in", "hand", "point", "and", "plus", "including",
+    "excluding", "that", "would", "be", "like", "i", "am", "getting", "get",
+    "earn", "earning", "drawing", "draw", "to", "up", "upto", "the", "a", "of",
+    "something", "it", "will", "im", "i'm",
+})
+_STRICT_NUMBER_TOKEN_RE = re.compile(
+    r"^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)$",
+)
+#: A hold / wait word: "one second" or "two minutes" is never a figure.
+_STRICT_HOLD_WORDS = frozenset({
+    "second", "seconds", "sec", "secs", "minute", "minutes", "min", "mins",
+    "moment", "hold", "wait", "hour", "hours",
+})
+#: Question words that do not name the topic of a yes/no question.
+_STRICT_TOPIC_GENERIC = frozenset({
+    "great", "thanks", "thank", "okay", "right", "just", "also", "quick",
+    "next", "question", "role", "position", "this", "that", "since", "there",
+    "here", "still", "your", "you", "are", "were", "will", "would", "could",
+    "should", "have", "with", "about", "currently", "really", "sure",
+})
+
+
+def phone_owed_answer_strict_evidence(question: Any, text: Any) -> bool:
+    """M036 (rig lane F, review F1/F3): POSITIVE evidence that ``text``
+    answers the owed ``question``, for the two places that credit a turn the
+    baseline would have answered with the question again: S06's reply to
+    "Are you still there?" and S01's words straddling a fully played line.
+
+    Unlike ``phone_interrupted_answer_supported`` (which only withholds
+    credit from clearly wrong pairings and otherwise says yes), this says yes
+    only on proof: an explicit notice phrase or a quantified notice duration
+    with no other context; a bare compensation figure or labelled slot; a
+    yes/no head word that also restates the question's topic; a "where I
+    stay" statement for a location question; or the narrow
+    ``phone_answer_covers_objective`` hit. Everything else (presence talk,
+    "one second", the tail of an earlier answer) is not an answer, so the
+    question is asked again. Pure and deterministic.
+    """
+    clean = " ".join(text.split()) if isinstance(text, str) else ""
+    objective = " ".join(question.split()) if isinstance(question, str) else ""
+    if not clean or not objective:
+        return False
+    if phone_repeat_presence_kind(clean) is not None:
+        return False
+    words = re.findall(r"[a-z0-9']+", clean.casefold().replace("’", "'"))
+    if not words or all(word in _PRESENCE_REPLY_WORDS for word in words):
+        return False
+    if phone_answer_covers_objective(objective, clean):
+        return True
+    if phone_is_compensation_objective(objective):
+        if phone_compensation_slots(clean):
+            return True
+        if any(word in _STRICT_HOLD_WORDS for word in words):
+            return False
+        return any(_STRICT_NUMBER_TOKEN_RE.match(word) for word in words) and all(
+            word in _PRESENCE_REPLY_WORDS or word in _STRICT_COMP_WORDS
+            or _STRICT_NUMBER_TOKEN_RE.match(word)
+            for word in words
+        )
+    if _INTERRUPTED_NOTICE_OBJECTIVE_RE.search(objective):
+        if _STRICT_NOTICE_PHRASE_RE.search(clean):
+            return True
+        return bool(
+            _STRICT_NOTICE_DURATION_RE.search(clean)
+            and not _INTERRUPTED_WORK_HISTORY_RE.search(clean)
+            and not _STRICT_NOTICE_DISQUALIFIER_RE.search(clean)
+        )
+    if _INTERRUPTED_POLAR_QUESTION_RE.search(objective):
+        if words[0] not in _INTERRUPTED_POLAR_HEADS and not _INTERRUPTED_POLAR_ACCEPT_RE.search(clean):
+            return False
+        topic = {
+            token for token in _COVERAGE_TOKEN_RE.findall(objective.casefold())
+            if len(token) >= 4 and token not in _TOPIC_STOPWORDS
+            and token not in _STRICT_TOPIC_GENERIC
+        }
+        return bool(topic & set(words[1:]))
+    if _INTERRUPTED_LOCATION_OBJECTIVE_RE.search(objective):
+        return bool(_INTERRUPTED_LOCATION_REPLY_RE.search(clean))
+    return False
+
+
+#: A line that itself asked for a duration or about work history ("How long
+#: were you there?", "Have you worked in sales before?"): a duration said
+#: after it answers that line, not the owed notice question.
+_DURATION_ASK_RE = re.compile(
+    r"\b(?:how long|how many|since when|duration|tenure|years?|months?|weeks?|days?|"
+    r"experience|worked|work(?:ing)? (?:in|at|with|as)|been (?:in|at|with|doing|working))\b",
+    re.IGNORECASE,
+)
+
+
+def phone_drift_notice_answer_covers(objective: Any, answer: Any, delivered_line: Any) -> bool:
+    """M036 S07 (rig lane F, review F4): the delivery gate's safety valve for
+    the NOTICE objective. The latest line drifted off the owed notice question
+    ("Ah, my mistake, go on. What else did the role involve?") and the
+    candidate answered the notice question anyway ("30 days."): holding the
+    cursor would ask a question the candidate has just answered.
+
+    True only for the notice objective, with strict positive evidence
+    (``phone_owed_answer_strict_evidence``), and only when the drifted line
+    did not itself ask for a duration. Compensation keeps the inherited
+    labelled-slot valve. Pure.
+    """
+    if not isinstance(objective, str) or not _INTERRUPTED_NOTICE_OBJECTIVE_RE.search(objective):
+        return False
+    if phone_is_compensation_objective(objective):
+        return False
+    line = delivered_line if isinstance(delivered_line, str) else ""
+    if _DURATION_ASK_RE.search(line):
+        return False
+    return phone_owed_answer_strict_evidence(objective, answer)
+
+
+def phone_presence_reply_answers(question: Any, text: Any) -> bool:
+    """M036 S06: does a reply to the fixed silence prompt ("Are you still
+    there?") answer the owed question that prompt re-opened?
+
+    Only POSITIVE answer evidence for that question counts
+    (``phone_owed_answer_strict_evidence``). A bare presence reply ("Yes, I'm
+    here", "Hello?", "Haan ji, bolo."), presence talk ("I was talking to my
+    manager for two minutes"), a repeat / presence control or a yes/no word
+    that does not restate the topic is never an answer, even to a yes/no
+    question: after "Are you still there?" a "Yes" confirms presence, so the
+    question is asked again. Pure.
+    """
+    return phone_owed_answer_strict_evidence(question, text)
+
+
+def phone_clarification_decision(
+    *, exchange_id: int, revision: int, question_key: str | None,
+    protected: str | None = None, continuation_owned: bool = False,
+    repeat_kind: str | None = None, repeat_budget_available: bool = False,
+    reask_index: int = 0,
+    essential_kind: str | None = None, essential_budget_available: bool = False,
+    missing_slot: str | None = None, general_budget_available: bool = False,
+) -> PhoneClarificationDecision:
+    """The single clarification arbiter (priority order above)."""
+    def _decide(
+        predicate: str, action: str, priority: str, slot: str | None = None,
+    ) -> PhoneClarificationDecision:
+        return PhoneClarificationDecision(
+            int(exchange_id), int(revision), question_key, predicate, action,
+            priority, int(reask_index), slot,
+        )
+
+    if protected in {"withdrawal", "stop", "end_call"}:
+        return _decide(protected, PHONE_CLARIFY_DEFER_PROTECTED, PHONE_CLARIFICATION_PRIORITY[0])
+    if protected:
+        return _decide(protected, PHONE_CLARIFY_DEFER_PROTECTED, PHONE_CLARIFICATION_PRIORITY[1])
+    if continuation_owned:
+        return _decide("continuation", PHONE_CLARIFY_DEFER_CONTINUATION, PHONE_CLARIFICATION_PRIORITY[2])
+    if repeat_kind in PHONE_REPEAT_PRESENCE_LEADS:
+        return _decide(
+            repeat_kind,
+            PHONE_CLARIFY_REPEAT_HOLD if repeat_budget_available else PHONE_CLARIFY_REPEAT_EXHAUSTED,
+            PHONE_CLARIFICATION_PRIORITY[3],
+        )
+    if essential_kind in PHONE_ESSENTIAL_REPAIR_KINDS:
+        # M036 S07: the narrow essential-answer repair (rank 4).
+        return _decide(
+            "essential_" + essential_kind,
+            PHONE_CLARIFY_ESSENTIAL_HOLD if essential_budget_available
+            else PHONE_CLARIFY_ESSENTIAL_EXHAUSTED,
+            PHONE_CLARIFICATION_PRIORITY[4],
+        )
+    if isinstance(missing_slot, str) and missing_slot:
+        # M036 S13: one missing-slot general follow-up (rank 5).
+        return _decide(
+            "missing_slot",
+            PHONE_CLARIFY_GENERAL_HOLD if general_budget_available
+            else PHONE_CLARIFY_GENERAL_EXHAUSTED,
+            PHONE_CLARIFICATION_PRIORITY[5], missing_slot,
+        )
+    return _decide("none", PHONE_CLARIFY_ADVANCE, PHONE_CLARIFICATION_PRIORITY[6])
+
+
+def phone_repeat_presence_reply(kind: str, spoken_question: str) -> str:
+    """The fixed lead plus the same owed question, verbatim."""
+    lead = PHONE_REPEAT_PRESENCE_LEADS.get(kind, PHONE_REPEAT_PRESENCE_LEADS["repeat"])
+    return (lead + " " + str(spoken_question or "").strip()).strip()
+
+
+_REPEAT_FILLER = (
+    # Fix-C (real calls): "I'm so sorry", "I am really sorry", "Sorry if you
+    # don't mind" lead a repeat request; alone they are still only fillers.
+    r"(?:(?:i'?m|im|i am) (?:so |very |really |extremely )?sorry|"
+    r"(?:so|very|really|extremely) sorry|if (?:you )?(?:don'?t|do not) mind|"
+    r"sorry|excuse me|okay|ok|yeah|yes|ya|haan|ji|um+|uh+|"
+    r"h+m+|ah|oh|actually|so|madam|ma'?am|maam|mam|sir|please|kindly|just)"
+)
+_REPEAT_OBJECT = (
+    r"(?: it| that| this| the question| your question| that question|"
+    r" the last question| the previous question| what you said| what you asked)?"
+)
+_REPEAT_AGAIN = r"(?: again| once again| once more| one more time)?"
+_REPEAT_PRESENCE_PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kind, re.compile(r"(?:" + pattern + r")(?: |$)"))
+    for kind, pattern in (
+        ("presence", r"(?:hello|hi|hey|hallo|helo|hullo)"),
+        ("presence", r"(?:are|r) (?:you|u) (?:still )?there"),
+        ("presence", r"(?:you|u) there"),
+        ("presence", r"(?:can|could|do) (?:you|u) (?:still )?hear me(?: now)?(?: properly| clearly)?"),
+        ("presence", r"am i (?:audible|clear)(?: now)?"),
+        ("presence", r"(?:is|was) (?:it|my voice|i) (?:audible|clear)"),
+        ("presence", r"is the line (?:working|clear)"),
+        ("line", r"(?:your |the )?(?:voice|sound|audio|line|network|call|connection) "
+                 r"(?:is |was )?(?:breaking|cutting|lagging|choppy|unclear|not clear|"
+                 r"not audible|very low|too low|low|disturbed|disturbing|echoing)"
+                 r"(?: up| off| out| a lot| a bit)?"),
+        ("line", r"(?:you are|you're|youre|u r) (?:breaking|cutting|lagging|not audible|"
+                 r"not clear|unclear)(?: up| off| out)?"),
+        ("line", r"(?:i )?(?:can'?t|cannot|can not|couldn'?t|could not) (?:hear|listen to)"
+                 r"(?: you| anything| that| it)?(?: properly| clearly| well)?"),
+        ("line", r"(?:there is |there'?s )?(?:some )?(?:network|line|connection) "
+                 r"(?:issues?|problems?|disturbance)"),
+        ("line", r"(?:it'?s|it is|you are|you're) not (?:clear|audible)"),
+        ("line", r"not audible"),
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?repeat"
+                   + _REPEAT_OBJECT + _REPEAT_AGAIN),
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?(?:say|ask)"
+                   r"(?: it| that| this| the question)? (?:again|once again|once more|one more time)"),
+        ("repeat", r"repeat" + _REPEAT_OBJECT + _REPEAT_AGAIN),
+        ("repeat", r"(?:say|ask) (?:it|that|this|the question) (?:again|once again|once more|one more time)"),
+        ("repeat", r"(?:say|ask) again"),
+        # Fix-C (real calls): "Can you please come again?", "Could you please
+        # pardon again?", "Can you come back to the question?".
+        ("repeat", r"(?:can|could|would|will) (?:you|u) (?:please |kindly )?"
+                   r"(?:come again|pardon(?: me)?|come back to (?:the|that|your) question)"
+                   r"(?: with (?:the|that|your) question)?" + _REPEAT_AGAIN),
+        ("repeat", r"come again(?: with (?:the|that|your) question)?"),
+        ("repeat", r"(?:i'?m|im|i am) not (?:able to )?(?:getting|get|hearing|hear|"
+                   r"understanding|understand|following|catching|catch) (?:you|it|that|this|"
+                   r"the question|your question|what you said|what you are saying)"
+                   r"(?: properly| clearly| fully| correctly)?"),
+        ("repeat", r"(?:i )?(?:did not|didn'?t|couldn'?t|could not|can'?t|cannot|was not able to|"
+                   r"wasn'?t able to) (?:get|catch|hear|understand|follow)"
+                   r"(?: you| that| it| this| the question| your question| what you said)?"
+                   r"(?: properly| clearly| fully| correctly)?"),
+        ("repeat", r"i (?:missed|lost) (?:that|it|the question|you|what you said)"),
+        ("repeat", r"(?:i )?beg your pardon"),
+        ("repeat", r"pardon(?: me)?" + _REPEAT_AGAIN),
+        ("repeat", r"what (?:was|is) (?:the|your|that) question"),
+        ("repeat", r"what did (?:you|u) (?:just )?(?:say|ask)"),
+        ("repeat", r"(?:one more time|once more|once again)"),
+        ("repeat", r"(?:phir se|dobara)(?: bolo| boliye| bataiye| batao| puchiye)?"),
+        ("repeat", r"(?:what|huh)"),
+        ("filler", _REPEAT_FILLER),
+    )
+)
+#: A control is short by construction; anything longer is candidate speech.
+_REPEAT_PRESENCE_MAX_WORDS = 16
+#: Answer-bearing tokens. They may lead an explicit repeat or line phrase
+#: ("Okay sorry, could you repeat it?"), but a greeting mixed with one
+#: ("Hello, yes", "Haan hello") may be a real answer to a yes/no question, so
+#: a presence-only match containing any of them keeps baseline routing.
+_REPEAT_PRESENCE_ANSWER_TOKENS = frozenset({
+    "yes", "yeah", "yep", "ya", "haan", "ji", "sure", "ok", "okay", "no",
+})
+#: Fix-C: the apology / pardon words that make a filler-only "...?" a pardon.
+_REPEAT_QUERY_FILLER_TOKENS = frozenset({"sorry", "excuse"})
+
+
+def phone_repeat_presence_kind(text: Any) -> str | None:
+    """Classify a SHORT, DIRECT repeat / line-quality / presence-only turn.
+
+    Returns ``"repeat"``, ``"line"``, ``"presence"`` or ``None``. Punctuation
+    and case are ignored ("Hello", "Hello?", "hello." are the same turn). The
+    whole turn must be made of recognised control phrases and fillers: any
+    other word (an answer, a number, "I handled ninety calls", a quoted sales
+    line, "Can I repeat again?") returns ``None`` and keeps baseline routing.
+    Pure; never reads the environment.
+    """
+    if not isinstance(text, str):
+        return None
+    tokens = re.findall(r"[a-z0-9']+", text.casefold().replace("’", "'"))
+    if not tokens or len(tokens) > _REPEAT_PRESENCE_MAX_WORDS:
+        return None
+    if any(ch.isdigit() for token in tokens for ch in token):
+        return None
+    rest = " ".join(tokens)
+    kinds: set[str] = set()
+    while rest:
+        for kind, pattern in _REPEAT_PRESENCE_PHRASES:
+            match = pattern.match(rest)
+            if match is not None and match.end() > 0:
+                if kind != "filler":
+                    kinds.add(kind)
+                rest = rest[match.end():].lstrip()
+                break
+        else:
+            return None
+    if "line" in kinds:
+        return "line"
+    if "repeat" in kinds:
+        return "repeat"
+    if "presence" in kinds and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens):
+        return "presence"
+    if (
+        not kinds and text.rstrip().endswith("?")
+        and _REPEAT_QUERY_FILLER_TOKENS.intersection(tokens)
+        and not _REPEAT_PRESENCE_ANSWER_TOKENS.intersection(tokens)
+    ):
+        # Fix-C: a filler-only turn ASKED with a question mark ("Sorry?",
+        # "Excuse me?", "Sorry ma'am?") is a pardon. Without the question mark
+        # ("Sorry", "I am so sorry") it stays a filler (baseline routing).
+        return "repeat"
+    return None
+
+
+#: Fix-C: the only words a "bare acknowledgement" turn may be made of.
+_REPEAT_LATE_ACK_TOKENS = frozenset({
+    "yeah", "yes", "ya", "yep", "haan", "han", "ji", "okay", "ok", "hmm", "hm",
+    "um", "umm", "uh", "sure", "right", "so", "hello", "hi", "ah", "oh",
+})
+
+
+def phone_repeat_late_hold_text(text: Any) -> bool:
+    """True for a bare acknowledgement ("Yeah", "Okay, yes", "Hmm").
+
+    Fix-C (S06): such a turn may be the candidate's "yes, I'm here" before
+    asking for the question again. Only these turns let their background
+    commit wait for a final the candidate is still speaking. Pure.
+    """
+    if not isinstance(text, str):
+        return False
+    tokens = re.findall(r"[a-z']+", text.casefold().replace("’", "'"))
+    return 0 < len(tokens) <= 3 and all(t in _REPEAT_LATE_ACK_TOKENS for t in tokens) \
+        and not any(ch.isdigit() for ch in text)
+
+
+# ── M036 S07: narrow essential-answer repair (dark) ───────────────────
+#
+# One narrow predicate registered in the S06 arbiter (rank 4): a DELIVERED
+# compensation / notice ask, a reply with no answer evidence, and content that
+# is independently established as unrelated. Valid short answers, partials,
+# declines, questions, continuations and numbers (however odd) never match.
+# The allowance below is shared with S13's later general follow-ups. Pure.
+
+PHONE_ESSENTIAL_REPAIR_KINDS = ("notice", "compensation")
+PHONE_CLARIFY_ESSENTIAL_HOLD = "essential_hold"
+PHONE_CLARIFY_ESSENTIAL_EXHAUSTED = "essential_exhausted"
+#: Shared bot-initiated probe pool (S07 now, S13 later): one per key, three
+#: per call; the essential subset is at most two per call. One source each.
+PHONE_SPONTANEOUS_PROBES_PER_KEY = 1
+PHONE_SPONTANEOUS_PROBES_PER_CALL = 3
+PHONE_ESSENTIAL_REPAIRS_PER_CALL = 2
+#: Shared time admission for a NEW bot-initiated probe (S07 now, S13 later):
+#: none at connected elapsed >= 420 s, none once the key's episode has used
+#: 45 s (15 s reserved from 60), none with < 30 s of known session left.
+PHONE_SPONTANEOUS_PROBE_MAX_CONNECTED_SEC = 420.0
+PHONE_SPONTANEOUS_PROBE_EPISODE_MAX_SEC = 45.0
+PHONE_SPONTANEOUS_PROBE_MIN_REMAINING_SEC = 30.0
+#: Warm, non-judging screening copy (not Legal-owned gate wording).
+PHONE_ESSENTIAL_REPAIR_LEAD = "Sorry, I didn't quite catch that."
+PHONE_ESSENTIAL_NOTICE_ASK = "Could you say your notice period once more?"
+#: Lane D: the lead when the reply corrected the PREVIOUS answer (the bot
+#: heard it; "didn't catch that" would be false). Ordinary copy, not Legal.
+PHONE_ESSENTIAL_CORRECTION_LEAD = "Thanks for correcting that."
+#: Lane D final review: after a correction the candidate has not given a
+#: notice period yet, so the ask is plain (never "once more").
+PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK = "Could you tell me your notice period?"
+
+_ESSENTIAL_NOTICE_PERIOD_RE = re.compile(r"\bnotice\s*[-–]?\s*period\b", re.IGNORECASE)
+#: Any of these words means the reply may be an essential answer, a partial,
+#: a decline, a stance, a hold request or a line/clarification issue: the
+#: predicate abstains. Numbers of any shape abstain too (no plausibility).
+_ESSENTIAL_ABSTAIN_WORDS = frozenset("""
+notice period serving served serve resign resigned resigning resignation relieved
+relieving relieve buyout buy bought negotiable negotiate negotiation negotiating
+flexible flexibility open immediate immediately asap join joining joined start
+starting available availability employed unemployed employment working work job
+jobs fresher freshers between break gap salary salaries ctc lpa lakh lakhs lac
+lacs crore crores cr thousand thousands k package pay paid paying payment wage
+wages fixed variable incentive incentives bonus hike increment percent percentage
+inhand hand home month months monthly year years yearly annum annual annually
+per week weeks weekly day days daily date dates company standard standards
+industry current currently expected expect expecting expectation expectations
+same nil nothing zero none depends depend dependent discuss discussion later
+decide decided think thinking hr offer offers policy contract freelance
+freelancing freelancer business self student studying college intern internship
+stipend earn earning earnings income rupees rs inr money amount figure range
+salary's ctc's question questions understand understood mean meaning explain
+call calling callback phone network line voice hear audible repeat wait hold
+second seconds minute minutes moment busy driving meeting sure idea know comfortable
+prefer rather share confidential private personal already told said mentioned
+earlier before yes no yeah yep nope haan han ji nahi nahin okay ok sure fine
+mahina mahine din saal hazaar hazar turant abhi
+one two three four five six seven eight nine ten eleven twelve thirteen fourteen
+fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty
+seventy eighty ninety hundred half quarter couple few
+market markets trend trends norm norms rate rates leave skip pass disclose reveal
+decide decides deciding jump raise appraisal
+january february march april may june july august september october november
+december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday
+thursday friday saturday sunday tomorrow today tonight fortnight whenever ready
+free mid end beginning early come coming onboard board
+first third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth
+fifteenth twentieth thirtieth
+works worked fine manageable manage suits suit suitable alright doable possible
+graduation graduate graduated degree study studies exam exams semester
+homemaker housewife housemaker preparing preparation pursuing course final
+you your yours you're aap aapko aapka aapki
+ek do teen tin char chaar paanch panch chhe che chheh saat aath nau das gyarah barah
+bees tees chalis pachas sau hafta hafte hafton kal parson lakhon
+hai hain hoon hun ho ka ki ke ko se mein mujhe mera mere meri hum humko kya theek thik
+chahiye sakta sakti sakte lenge denge dunga dungi karunga karungi wala wali log time
+ya yaa yah hmm haa acha accha achha
+better more higher increase improvement good decent reasonable great above below
+anything whatever drawn draw drawing now talk talking let let's lets thought check
+""".split())
+#: A reply opening on one of these refers back to the question (a part-answer
+#: such as "That works for me" or "It should be manageable"): abstain.
+_ESSENTIAL_ANAPHORIC_OPENERS = frozenset(("that", "that's", "thats", "it", "it's", "its", "this"))
+#: Below this many word tokens a reply is too short to establish "unrelated".
+PHONE_ESSENTIAL_MIN_TOKENS = 7
+#: A reply ending on one of these is unfinished (the candidate is mid-thought).
+_ESSENTIAL_CONTINUATION_TAILS = frozenset("""
+and so but because or then like that which who was were is are the a an to of my
+i um uh umm also actually basically if when with for in at on as about from
+""".split())
+
+
+def phone_essential_answer_repair_enabled() -> bool:
+    """S07 is phone-only and dark unless the master, its own switch AND its
+    S06 prerequisite (the arbiter and commit consumer) are all ON."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_ESSENTIAL_ANSWER_REPAIR") or "").strip().lower() == "on"
+    prerequisite_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    return master_on and child_on and prerequisite_on
+
+
+def phone_essential_objective_kind(objective_text: Any) -> str | None:
+    """``"compensation"`` / ``"notice"`` for the two supported essential asks."""
+    if phone_is_compensation_objective(objective_text):
+        return "compensation"
+    if phone_is_mandatory_objective(objective_text):
+        return "notice"
+    return None
+
+
+#: Lane D: an explicit self-correction marker ("correction", "I meant", ...).
+_ESSENTIAL_SELF_CORRECTION_RE = re.compile(
+    r"\b(?:correction|i\s+meant|i\s+misspoke|let\s+me\s+correct|i\s+made\s+a\s+mistake)\b",
+    re.IGNORECASE,
+)
+#: A correction naming any of these words may be about the essential topic
+#: itself (a notice or pay answer, or a correction of one): abstain.
+_ESSENTIAL_TOPIC_WORDS: dict[str, frozenset[str]] = {
+    "notice": frozenset("""
+notice serve serving served relieve relieved relieving relief release released join joining
+joined immediate immediately buyout lwd resign resigned resignation day days week weeks month
+months fortnight date dates start starting available availability hafte hafta din mahina mahine
+""".split()),
+    "compensation": frozenset("""
+ctc salary salaries lakh lakhs lac lacs lpa package pay paid paying payment thousand thousands k
+rupees rs inr crore crores cr fixed variable annum annual annually month months monthly hike
+increment inhand take home percent percentage compensation stipend income earning earnings
+drawn drawing expected expectation current band offer
+""".split()),
+}
+#: Units that make a number about the earlier answer, not the essential one.
+_ESSENTIAL_CORRECTION_UNITS = frozenset(("year", "years", "yr", "yrs", "experience"))
+#: Units a number must sit right before to count as an experience value.
+_ESSENTIAL_CORRECTION_VALUE_UNITS = frozenset(("year", "years", "yr", "yrs"))
+#: Words a correction is built from (the marker, fillers, function words):
+#: never content, never a tie, never answer evidence.
+_ESSENTIAL_CORRECTION_FILLER = frozenset("""
+sorry correction correct correcting corrected meant misspoke let me made mistake i i'm im am
+it it's its was is were be been being that this the a an of in on at for and or so oh uh um umm
+hmm actually no not wait okay ok just than to my have has had with also really basically
+""".split())
+#: Back-references a correction may use ("I said earlier"); allowed only once
+#: the reply is already tied to the earlier answer.
+_ESSENTIAL_CORRECTION_BACKREF = frozenset(("earlier", "said", "mentioned", "told"))
+#: A "mistake" about the call itself, not about an answer: abstain.
+_ESSENTIAL_CORRECTION_REFUSAL = frozenset("""
+continue interested withdraw stop quit cancel end want apply applying applied application
+""".split())
+#: English number words (a value; digits are values too).
+_ESSENTIAL_CORRECTION_NUMBER_WORDS = frozenset("""
+one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen
+sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety
+hundred half
+""".split())
+
+
+def _essential_correction_tokens(text: Any) -> list[str]:
+    folded = str(text or "").casefold().replace("’", "'")
+    return [tok.strip("'") for tok in re.findall(r"[a-z0-9']+", folded) if tok.strip("'")]
+
+
+def _essential_correction_is_value(token: str) -> bool:
+    return token.isdigit() or token in _ESSENTIAL_CORRECTION_NUMBER_WORDS
+
+
+def phone_essential_self_correction(
+    objective_text: Any, candidate_text: Any, *, previous_answer: Any = None,
+) -> str | None:
+    """Lane D: the essential kind when the reply CORRECTS AN EARLIER ANSWER.
+
+    The simulator's `real_correction` (provider mode, both arms): asked the
+    notice period, the candidate said "Sorry, correction: five years, not
+    six." about the previous question; it was committed as the notice answer
+    and the real notice answer landed in Q&A.
+
+    Every condition must hold, else ``None`` (the pre-lane path runs):
+    a supported essential objective; an explicit correction marker; no word
+    of the essential topic and no refusal word; no question, repeat /
+    presence control, clarification, decline, answer evidence or slot; and
+    the reply is TIED to an earlier answer (final review finding 1), by a
+    number right before an experience unit ("five years") or by a content
+    word it shares with ``previous_answer`` (the agent's previous exchange
+    text) that is not itself a possible essential answer word. A bare marker
+    ("Sorry, correction:") has no tie, so it never fires (finding 2). Every
+    other word must not be a possible essential answer word
+    (`_ESSENTIAL_ABSTAIN_WORDS`), and a number not tied to an experience
+    unit is allowed only as the contrast ("not six") or when the reply is
+    tied by a shared content word. Ambiguity abstains.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str):
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or "?" in clean or "%" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None
+    if not _ESSENTIAL_SELF_CORRECTION_RE.search(clean):
+        return None
+    tokens = _essential_correction_tokens(clean)
+    if any(tok in _ESSENTIAL_TOPIC_WORDS[kind] or tok in _ESSENTIAL_CORRECTION_REFUSAL
+           for tok in tokens):
+        return None
+    previous = set(_essential_correction_tokens(previous_answer)) if isinstance(previous_answer, str) else set()
+
+    def _answer_word(tok: str) -> bool:
+        return tok in _ESSENTIAL_ABSTAIN_WORDS or (
+            tok.endswith("'s") and tok[:-2] in _ESSENTIAL_ABSTAIN_WORDS)
+
+    anchored: set[int] = set()
+    for index, tok in enumerate(tokens):
+        if (_essential_correction_is_value(tok) and index + 1 < len(tokens)
+                and tokens[index + 1] in _ESSENTIAL_CORRECTION_VALUE_UNITS):
+            anchored.add(index)
+    shared_content = {
+        tok for tok in tokens
+        if tok in previous and tok not in _ESSENTIAL_CORRECTION_FILLER
+        and not _essential_correction_is_value(tok) and len(tok) >= 3
+        and tok.isalpha() and not _answer_word(tok)
+        and tok not in _ESSENTIAL_CORRECTION_UNITS and tok not in _ESSENTIAL_CORRECTION_BACKREF
+    }
+    if not anchored and not shared_content:
+        return None  # no tie to an earlier answer (a bare marker lands here)
+    for index, tok in enumerate(tokens):
+        if tok in _ESSENTIAL_CORRECTION_FILLER:
+            continue
+        if _essential_correction_is_value(tok):
+            if index in anchored or shared_content or tok in previous:
+                continue
+            if index > 0 and tokens[index - 1] in ("not", "than"):
+                continue
+            return None  # a bare number could be the essential answer itself
+        if tok in _ESSENTIAL_CORRECTION_UNITS or tok in _ESSENTIAL_CORRECTION_BACKREF:
+            continue
+        if _answer_word(tok):
+            return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (dims["candidate_question"] or dims["directed_question"]
+            or dims["clarification"] or dims["decline"]
+            or dims["answer_evidence"] or dims["slots"]):
+        return None
+    return kind
+
+
+def phone_essential_repair_kind(
+    objective_text: Any, candidate_text: Any, *, previous_answer: Any = None,
+) -> str | None:
+    """The essential kind when the reply is NARROWLY unrelated, else ``None``.
+
+    Lane D: a reply that explicitly corrects an EARLIER answer
+    (`phone_essential_self_correction`, tied to ``previous_answer`` or to an
+    experience value) is also a repair of the essential ask; it is checked
+    first because its digits / number words would otherwise make the narrow
+    predicate below abstain. ``previous_answer`` is read by that branch only.
+
+    Every condition must hold: a supported essential objective; not a repeat /
+    presence control (S06 owns those); the inherited dimensions say answered
+    with no answer evidence, no slots, no question, no clarification, no
+    decline and an unrelated topic; the reply is a complete substantive
+    declarative sentence (not a fragment and not ending mid-thought); and it
+    carries no digit and no word that could be an answer, a stance, a decline,
+    a hold request or a line problem. Ambiguity abstains. Never reads the
+    environment and never normalises or guesses a number.
+    """
+    correction = phone_essential_self_correction(
+        objective_text, candidate_text, previous_answer=previous_answer,
+    )
+    if correction is not None:
+        return correction
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str):
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isdigit() for ch in clean) or "%" in clean:
+        return None
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None  # non-Latin script: no English evidence of "unrelated"
+    tokens = re.findall(r"[a-z']+", clean.casefold().replace("’", "'"))
+    if len(tokens) < PHONE_ESSENTIAL_MIN_TOKENS:
+        return None
+    if tokens[0] in _ESSENTIAL_ANAPHORIC_OPENERS:
+        return None
+    if tokens[-1] in _ESSENTIAL_CONTINUATION_TAILS or clean.rstrip().endswith((",", "-", "…", "...")):
+        return None
+    if any(token.strip("'") in _ESSENTIAL_ABSTAIN_WORDS for token in tokens):
+        return None
+    if any(token.endswith("'s") and token[:-2] in _ESSENTIAL_ABSTAIN_WORDS for token in tokens):
+        return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (
+        dims["disposition"] != PHONE_ANSWER_ANSWERED
+        or dims["answer_evidence"] or dims["slots"]
+        or dims["candidate_question"] or dims["directed_question"]
+        or dims["clarification"] or dims["decline"]
+        or dims["topic_relation"] != "unrelated"
+    ):
+        return None
+    if not phone_turn_is_substantive_declarative(clean):
+        return None
+    return kind
+
+
+#: Fix integration 2 (F3): the lead when the reply answered the OTHER essential
+#: question (the bot heard it; "didn't catch that" would be false), and the
+#: lead after a thinking-aloud aside that followed the candidate's own request
+#: for a moment. Ordinary copy, not Legal, no numbers.
+PHONE_ESSENTIAL_OTHER_TOPIC_LEAD = "Thanks, I've noted that."
+PHONE_ESSENTIAL_ASIDE_LEAD = "No problem."
+#: Words that can only be about pay (never about notice or joining time): a
+#: reply carrying one is never read as a notice-only answer.
+_ESSENTIAL_PAY_ONLY_WORDS = frozenset("""
+ctc salary salaries lakh lakhs lac lacs lpa package pay paid paying payment thousand thousands k
+rupees rs inr crore crores cr compensation stipend income earning earnings inhand hike increment
+percent percentage band ctc's salary's
+""".split())
+#: Thinking-aloud words an aside after a hold request may carry ("I was
+#: thinking about my role"); every other possible answer word still abstains.
+_ESSENTIAL_ASIDE_ALLOWED = frozenset(("think", "thinking", "thought"))
+
+
+def phone_essential_other_topic_kind(objective_text: Any, candidate_text: Any) -> str | None:
+    """F3: the essential kind when the reply answers the OTHER essential ask.
+
+    Simulator split2 (fix integration 2): asked the CTC, the candidate said
+    "My notice period is thirty days."; the broad answer gate credited it as
+    the CTC answer and no CTC was ever collected. Every condition must hold,
+    else ``None`` (the inherited path runs):
+
+    * asked the pay question: the reply names the notice topic with a
+      duration or joining word (the same high-confidence evidence the notice
+      objective uses), has no labelled pay slot and no pay-only word;
+    * asked the notice question: the reply carries a labelled pay slot or a
+      pay-only word and no notice or joining word at all (so "thirty days,
+      and my CTC is ten lakhs" is never held);
+
+    and it is no question, clarification, decline or repeat / presence
+    control. Pure; never reads the environment. Ambiguity abstains.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str):
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or "?" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (dims["candidate_question"] or dims["directed_question"]
+            or dims["clarification"] or dims["decline"] or dims["answer_evidence"]):
+        return None
+    tokens = _essential_correction_tokens(clean)
+    pay_word = any(tok in _ESSENTIAL_PAY_ONLY_WORDS for tok in tokens)
+    if kind == "compensation":
+        if dims["slots"] or pay_word or "notice" not in tokens:
+            return None
+        if not phone_answer_covers_objective("What is your notice period?", clean):
+            return None
+        return kind
+    if not (phone_compensation_slots(clean) or pay_word):
+        return None
+    if "notice" in tokens or any(tok in _ESSENTIAL_TOPIC_WORDS["notice"] for tok in tokens):
+        return None
+    return kind
+
+
+def phone_essential_aside_kind(
+    objective_text: Any, hold_text: Any, candidate_text: Any,
+) -> str | None:
+    """F3: the essential kind for a thinking-aloud aside after a hold request.
+
+    Simulator split2 (fix integration 2): asked the notice period, the
+    candidate said "Sorry, give me a moment, I" (the bot: "Take your time."),
+    then "was thinking about my role."; the aside was credited as the notice
+    answer. ``hold_text`` is the candidate's immediately previous final for
+    the same question, which the patience gate held as thinking. The aside
+    must carry nothing that could be an answer: no digit, no possible answer
+    word (`_ESSENTIAL_ABSTAIN_WORDS`, thinking-aloud words aside), no question,
+    clarification, decline, answer evidence or slot. Pure; ambiguity abstains.
+    """
+    kind = phone_essential_objective_kind(objective_text)
+    if kind is None or not isinstance(candidate_text, str) or not isinstance(hold_text, str):
+        return None
+    if phone_turn_substance(hold_text) != PHONE_SUBSTANCE_THINKING:
+        return None
+    clean = " ".join(candidate_text.strip().split())
+    if not clean or "?" in clean or "%" in clean or phone_repeat_presence_kind(clean) is not None:
+        return None
+    if any(ch.isdigit() for ch in clean) or any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return None
+    tokens = _essential_correction_tokens(clean)
+    if not tokens:
+        return None
+    for tok in tokens:
+        if tok in _ESSENTIAL_ASIDE_ALLOWED:
+            continue
+        if tok in _ESSENTIAL_ABSTAIN_WORDS or (
+                tok.endswith("'s") and tok[:-2] in _ESSENTIAL_ABSTAIN_WORDS):
+            return None
+    dims = phone_turn_dimensions(
+        objective_text, "compensation" if kind == "compensation" else None, clean,
+    )
+    if (dims["candidate_question"] or dims["directed_question"]
+            or dims["clarification"] or dims["decline"]
+            or dims["answer_evidence"] or dims["slots"]):
+        return None
+    return kind
+
+
+#: Fix integration 2 (F6): module constants whose wording is Legal (the same
+#: name pattern the Legal-wording check reads) plus the fixed closings.
+_M036_PROTECTED_NAME_RE = re.compile(
+    r"DISCLOS|CONSENT|RECORD|OPT_?OUT|APPEAL|JURISDICTION|PRIVACY|LEGAL|WITHDRAW", re.I,
+)
+_M036_PROTECTED_LINES: list[tuple[str, ...]] = []
+
+
+def phone_m036_protected_line(first_fragment: Any) -> bool:
+    """F6: True when a reply's first clause opens Legal or protected copy.
+
+    S10's first-fragment padding cut stops reading a v4 clause's trailing
+    silence; a Legal line keeps every frame instead. Matched as a prefix of
+    the normalised wording of every Legal-named string constant of this
+    module and the fixed candidate-end / assessment closings. Pure.
+    """
+    text = " ".join(str(first_fragment or "").split()).casefold()
+    if not text:
+        return False
+    if not _M036_PROTECTED_LINES:
+        names = [
+            name for name, value in globals().items()
+            if isinstance(value, str) and name.isupper() and _M036_PROTECTED_NAME_RE.search(name)
+            and len(value.split()) >= 3
+        ] + ["PHONE_CANDIDATE_END_TEXT", "PHONE_ASSESSMENT_CLOSING_TEXT"]
+        _M036_PROTECTED_LINES.append(tuple(
+            " ".join(str(globals().get(name) or "").split()).casefold() for name in names
+            if globals().get(name)
+        ))
+    return any(line.startswith(text) for line in _M036_PROTECTED_LINES[0])
+
+
+def phone_essential_repair_line(
+    kind: str, spoken_question: Any, *, correction: bool = False, style: str | None = None,
+) -> str:
+    """The warm repair line: the lead plus ONLY the authorized essential ask.
+
+    A notice-period objective gets the targeted notice ask when it still
+    covers the objective; anything else repeats the owed question verbatim, so
+    the line can never ask a detail the plan did not authorize. ``correction``
+    (lane D): the reply corrected an earlier answer, so the lead thanks for
+    the correction instead of claiming the bot did not catch it. ``style``
+    (F3): ``"other_topic"`` / ``"aside"`` pick their own lead; the bot heard
+    the reply, and no notice period was given yet, so the ask is plain.
+    """
+    lead = PHONE_ESSENTIAL_CORRECTION_LEAD if correction else PHONE_ESSENTIAL_REPAIR_LEAD
+    ask = PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK if correction else PHONE_ESSENTIAL_NOTICE_ASK
+    if style == "other_topic":
+        lead, ask = PHONE_ESSENTIAL_OTHER_TOPIC_LEAD, PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK
+    elif style == "aside":
+        lead, ask = PHONE_ESSENTIAL_ASIDE_LEAD, PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK
+    question = " ".join(str(spoken_question or "").split())
+    if kind == "notice" and _ESSENTIAL_NOTICE_PERIOD_RE.search(question):
+        targeted = lead + " " + ask
+        if phone_generated_objective_covered(targeted, question):
+            return targeted
+    return (lead + " " + question).strip()
+
+
+def phone_spontaneous_probe_time_gate(
+    connected_elapsed_sec: Any, *, episode_sec: Any = None, remaining_sec: Any = None,
+) -> str:
+    """``admissible`` or the reason a NEW bot-initiated probe is refused.
+
+    ``time_unknown`` when the connected elapsed time is missing or invalid
+    (unknown time never admits a new probe); ``connected_elapsed``,
+    ``episode_elapsed`` and ``session_remaining`` for the three bounds. An
+    unknown episode / remaining value is not itself a refusal. Pure.
+    """
+    def _seconds(value: Any, *, signed: bool = False) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        if not math.isfinite(value) or (value < 0.0 and not signed):
+            return None
+        return value
+
+    connected = _seconds(connected_elapsed_sec)
+    if connected is None:
+        return "time_unknown"
+    if connected >= PHONE_SPONTANEOUS_PROBE_MAX_CONNECTED_SEC:
+        return "connected_elapsed"
+    episode = _seconds(episode_sec)
+    if episode is not None and episode >= PHONE_SPONTANEOUS_PROBE_EPISODE_MAX_SEC:
+        return "episode_elapsed"
+    remaining = _seconds(remaining_sec, signed=True)
+    if remaining is not None and remaining < PHONE_SPONTANEOUS_PROBE_MIN_REMAINING_SEC:
+        return "session_remaining"
+    return "admissible"
+
+
+class PhoneSpontaneousProbeLedger:
+    """Per-call allowance for BOT-initiated probes (S07 essential; S13 later).
+
+    Idempotent by action id: a split final, late callback or watchdog retry of
+    the same action never spends twice, and a spent (even unheard) attempt is
+    never refunded. In memory only; nothing here is persisted or logged.
+    """
+
+    __slots__ = ("_actions",)
+
+    def __init__(self) -> None:
+        self._actions: dict[str, tuple[str, bool]] = {}
+
+    def check(self, action_id: str, key: str, *, essential: bool) -> str:
+        """``admissible`` / ``already_reserved`` / ``action_conflict`` /
+        ``key_spent`` / ``call_spent`` / ``essential_spent``. Never mutates."""
+        if action_id in self._actions:
+            return "already_reserved" if self._actions[action_id][0] == key else "action_conflict"
+        if sum(1 for k, _ in self._actions.values() if k == key) >= PHONE_SPONTANEOUS_PROBES_PER_KEY:
+            return "key_spent"
+        if len(self._actions) >= PHONE_SPONTANEOUS_PROBES_PER_CALL:
+            return "call_spent"
+        if essential and sum(1 for _, e in self._actions.values() if e) >= PHONE_ESSENTIAL_REPAIRS_PER_CALL:
+            return "essential_spent"
+        return "admissible"
+
+    def reserve(self, action_id: str, key: str, *, essential: bool) -> bool:
+        """Record the attempt; True only when this call newly reserved it."""
+        if self.check(action_id, key, essential=essential) != "admissible":
+            return False
+        self._actions[action_id] = (key, bool(essential))
+        return True
+
+    def spent_for(self, key: str) -> int:
+        return sum(1 for k, _ in self._actions.values() if k == key)
+
+    @property
+    def total(self) -> int:
+        return len(self._actions)
+
+    @property
+    def essential_total(self) -> int:
+        return sum(1 for _, e in self._actions.values() if e)
+
+
+# ── M036 S13: bounded general missing-slot follow-ups (dark) ──────────
+#
+# Rank 5 of the S06 arbiter. The slot evidence comes from the pure
+# phone_question_slots module; this side only names the decision. Budgets
+# are the shared PhoneSpontaneousProbeLedger above (one per key, three per
+# call across S07 + S13) plus the existing answer / combined re-ask caps;
+# time admission is phone_spontaneous_probe_time_gate. No new constants.
+
+PHONE_CLARIFY_GENERAL_HOLD = "general_hold"
+PHONE_CLARIFY_GENERAL_EXHAUSTED = "general_exhausted"
+
+
+def phone_general_followups_enabled() -> bool:
+    """S13 is phone-only and dark unless the master, its own switch AND its
+    S06 prerequisite (the arbiter and commit consumer) are all ON."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_GENERAL_FOLLOWUPS") or "").strip().lower() == "on"
+    prerequisite_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    return master_on and child_on and prerequisite_on
+
+
+#: M036 S13 child configuration value `PHONE_FOLLOWUP_WORDING` (read only when
+#: S13 is effective). "model" (default): the code tells the model which part
+#: is missing and the model words the follow-up. "fixed": the rollback, the
+#: previous fixed follow-up lines byte for byte.
+PHONE_FOLLOWUP_WORDING_MODEL = "model"
+PHONE_FOLLOWUP_WORDING_FIXED = "fixed"
+
+
+def _phone_followup_wording_raw() -> str | None:
+    raw = os.getenv("PHONE_FOLLOWUP_WORDING")
+    return None if raw is None else raw.strip()
+
+
+def phone_followup_wording() -> str:
+    """Exact match (the bundle fingerprint hashes the stripped value): only
+    ``fixed`` selects the rollback; unset, ``model`` or anything else runs
+    ``model``."""
+    raw = _phone_followup_wording_raw()
+    return PHONE_FOLLOWUP_WORDING_FIXED if raw == PHONE_FOLLOWUP_WORDING_FIXED \
+        else PHONE_FOLLOWUP_WORDING_MODEL
+
+
+def phone_followup_wording_invalid() -> bool:
+    """True when the value is set but is neither ``model`` nor ``fixed``."""
+    raw = _phone_followup_wording_raw()
+    return raw is not None and raw not in (PHONE_FOLLOWUP_WORDING_MODEL, PHONE_FOLLOWUP_WORDING_FIXED)
+
+
+# ── M036 lane L: S07 / S13 probes on a restored or resumed leg ────────
+#
+# PHONE_RECONNECT_PROBES (a configuration value of the bundle, no child flag;
+# read once per coordinator and only while S07 or S13 is effective).
+# "fresh" (the default, owner choice 2026-11-29): a leg entered on restored
+# progress or on `consent.resumed` gets a fresh per-leg allowance inside the
+# unchanged per-leg caps; the time window counts from this leg's answer.
+# "none" (rollback; also off / false / 0): the earlier fail-closed rule, no
+# NEW S07 / S13 probe on such a leg. Any other value keeps "fresh" and is
+# reported unrecognized so the coordinator can warn (content-free).
+PHONE_RECONNECT_PROBES_FRESH = "fresh"
+PHONE_RECONNECT_PROBES_NONE = "none"
+_PHONE_RECONNECT_PROBES_NONE_VALUES = frozenset(("none", "off", "false", "0"))
+
+
+def phone_reconnect_probe_policy() -> tuple[str, bool]:
+    """``(policy, recognized)`` for ``PHONE_RECONNECT_PROBES`` (trimmed,
+    case-insensitive). Unset is the recognized default; set-but-empty or an
+    unknown value keeps the default but is not recognized."""
+    raw = os.getenv("PHONE_RECONNECT_PROBES")
+    value = (raw or "").strip().lower()
+    if value in _PHONE_RECONNECT_PROBES_NONE_VALUES:
+        return PHONE_RECONNECT_PROBES_NONE, True
+    return PHONE_RECONNECT_PROBES_FRESH, raw is None or value == PHONE_RECONNECT_PROBES_FRESH
 
 
 # ── The patience gate (X10, live call 23, 2026-08-29) ─────────────────
@@ -16079,6 +17985,7 @@ def phone_turn_substance(text: Any) -> str:
         # An empty final is not an answer; treat as hesitation so the bot waits
         # rather than replying to nothing.
         return PHONE_SUBSTANCE_HESITATION
+    clean = phone_v4_backchannel_spelling(clean)  # M036 S03 (lane G)
     # Explicit thinking statement → encourage, never suppress. Checked before the
     # substantive-short allowlist so a leading "okay" filler cannot mask it.
     if _THINKING_STATEMENT_RE.fullmatch(clean):
@@ -16282,6 +18189,20 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # happens; count surfaced on session close if cheap.
             self._developer_role_mapped = False
             self._developer_role_mapped_count = 0
+            # M036 S15 (lane A): fixed copy armed by the coordinator for the
+            # reply of THIS turn (see `arm_m036_fixed_reply`). None = inert.
+            self._m036_fixed_reply: str | None = None
+
+        def arm_m036_fixed_reply(self, text: Any) -> None:
+            """M036 S15: the next reply of this turn is ``text``, verbatim.
+
+            Only the S15 coordinator arms it (the fixed re-invite), so with
+            S15 off nothing changes. `llm_node` consumes it once and speaks
+            it with NO model call, but only when the reply's own context ends
+            with the instruction that quotes the line (proof the generation
+            belongs to the turn that armed it); otherwise it is dropped.
+            """
+            self._m036_fixed_reply = text if isinstance(text, str) and text.strip() else None
 
         def authorize_generation(
             self, objective_text: str | None, *, allow_closing: bool = False,
@@ -16316,6 +18237,41 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # recovery fallback.
             self._generation_prefix_released = False
 
+        def _m036_tail_gate(
+            self, stream_parts: list[str], objective: Any, consumed_all: bool,
+            *, text_of: Callable[[Any], str], generation: Any,
+        ) -> "PhoneStreamedTailGate | None":
+            """M036 S14: the ON tail gate, or None (OFF / nothing left to stream).
+
+            ``text_of`` is the node's own ``_chunk_text``; ``generation`` is the
+            reply generation captured when the node started."""
+            if consumed_all or not phone_streamed_tail_recovery_enabled():
+                return None
+            return PhoneStreamedTailGate(
+                "".join(stream_parts), objective,
+                control_text=self._generation_control_text,
+                candidate_text=self._generation_candidate_text, text_of=text_of,
+                generation=generation,
+            )
+
+        def _m036_report_tail_truncation(self, gate: Any) -> None:
+            """M036 S14: hand a truncated tail to the coordinator's recovery owner.
+
+            Only a gate (ON) reports. The record is content-free (reason, action,
+            generation, leg, prefix length). The hook never breaks the node."""
+            if not isinstance(gate, PhoneStreamedTailGate) or gate.reason is None:
+                return
+            hook = getattr(self, "_on_streamed_tail_truncated", None)
+            if not callable(hook):
+                return
+            try:
+                hook(gate.record(generation=gate.generation, leg=id(self)))
+            except Exception:  # noqa: BLE001 - reporting never breaks the node
+                _log.warn(
+                    "unknown_event", error_type="phone_m036_tail",
+                    error_category="tail_report_failed",
+                )
+
         def set_gate_opening(self, opening: bool) -> None:
             """Toggle the gate-opening stream window (see `_gate_opening`)."""
             self._gate_opening = bool(opening)
@@ -16340,6 +18296,231 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
         def set_turn_policy(self, policy: str) -> None:
             self._turn_policy = policy if policy in {"pre_consent", "opening", "substantive", "clarification", "callback", "closing"} else "substantive"
 
+        def _m036_model_followup_ready(self, speech: Any) -> None:
+            """M036 S13 (model wording only): hand a model-worded follow-up
+            that passed its checks to the coordinator, so a later yield, tail
+            or stall recovery replays the model's own question. Never called
+            for any other generation; never breaks the node."""
+            if getattr(self, "_m036_model_followup", False) is not True:
+                return
+            hook = getattr(self, "_on_model_followup_line", None)
+            if not callable(hook):
+                return
+            try:
+                hook(speech)
+            except Exception:  # noqa: BLE001 - reporting never breaks the node
+                _log.warn(
+                    "unknown_event", error_type="phone_general_followup",
+                    error_category="model_followup_hook_failed",
+                )
+
+        def _m036_audit_reply_claims(self, speech: Any) -> None:
+            """M036 S09: LOG-ONLY unsupported-claim audit of a generated reply.
+
+            A fixed category only (never the words). No-op unless
+            PHONE_WARM_FACTUAL_REPLIES is effective; never raises, never gates.
+            """
+            try:
+                category = phone_warm_facts.phone_audit_reply_claims(
+                    speech, getattr(self, "_m036_role_facts", None),
+                )
+            except Exception:  # noqa: BLE001
+                return
+            if category is not None:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_claim_audit",
+                    error_category=category,
+                )
+
+        def _m036_warm_output(self, result: Any, chat_ctx: Any) -> Any:
+            """M036 S09 (fix-C): deterministic guards on the generated text.
+
+            OFF: ``result`` itself (byte-identical stream). ON: a wrapper that
+            caps the candidate's name (greeting plus at most two uses, never
+            in consecutive replies) and, on an ordinary screening reply to an
+            answer, drops an acknowledgement clause that states its own
+            reading of notice, pay, location or dates. Runs before every
+            other phone guard reads the stream, so audio and transcript agree.
+            """
+            if not phone_warm_facts.phone_warm_factual_replies_enabled():
+                return result
+            try:
+                user_texts: list[str] = []
+                last_assistant = ""
+                for item in list(getattr(chat_ctx, "items", None) or []):
+                    role = getattr(item, "role", None)
+                    text = getattr(item, "text_content", None)
+                    if not isinstance(text, str):
+                        content = getattr(item, "content", None)
+                        text = " ".join(c for c in (content or []) if isinstance(c, str)) \
+                            if isinstance(content, list) else ""
+                    if role == "user" and text:
+                        user_texts.append(text)
+                    elif role == "assistant" and text:
+                        last_assistant = text
+                names = getattr(self, "_m036_name_tokens", None)
+                if not isinstance(names, set):
+                    names = set()
+                names |= phone_warm_facts.phone_warm_name_tokens(
+                    getattr(self, "_m036_record_first_name", None), user_texts,
+                )
+                self._m036_name_tokens = names
+                ledger = getattr(self, "_m036_name_ledger", None)
+                if not isinstance(ledger, dict):
+                    ledger = {"line": 0, "uses": 0, "last_use_line": None}
+                    self._m036_name_ledger = ledger
+                ledger["line"] = int(ledger.get("line") or 0) + 1
+                # Final review 2: the identity check, the clarification lines
+                # and every protected phase are never edited.
+                # M036 S13 (model wording): ONE model-worded follow-up
+                # generation gets the name cap and the ack guard although its
+                # policy is a clarification (fixed follow-ups are fixed copy).
+                model_followup = getattr(self, "_m036_model_followup", False) is True
+                name_filter = phone_warm_facts.PhoneWarmNameFilter(
+                    names if phone_warm_facts.phone_warm_name_filter_applies(
+                        self._generation_phase,
+                        "substantive" if model_followup else self._turn_policy,
+                    ) else (),
+                    allow_one=phone_warm_facts.phone_warm_name_allowed(ledger),
+                )
+                ack_guard = None
+                # M036 S23: a say-back of an earlier answer is armed for this
+                # reply (also on the Q&A invite that follows a last-key skip).
+                sayback = getattr(self, "_m036_early_sayback", None)
+                if (
+                    (
+                        (
+                            self._turn_policy == "substantive"
+                            and (
+                                self._generation_phase == "screening"
+                                or (sayback is not None and self._generation_phase == "wind_down")
+                            )
+                        )
+                        or (model_followup and self._generation_phase == "screening")
+                    )
+                    and not self._generation_allow_closing
+                    and phone_warm_facts.phone_warm_ack_guard_applies(
+                        self._generation_candidate_text,
+                    )
+                ):
+                    ack_guard = phone_warm_facts.PhoneWarmAckGuard(
+                        phone_warm_facts.phone_warm_ack_support(
+                            user_texts, self._generation_candidate_text,
+                            last_assistant, self._generation_objective,
+                        ),
+                        objective=self._generation_objective,
+                        candidate_texts=[*user_texts, self._generation_candidate_text],
+                        neutral=phone_warm_facts.phone_warm_neutral_ack(
+                            ledger.get("neutral"),
+                        ),
+                        last_answer=self._generation_candidate_text,
+                        asked=last_assistant,
+                        # M036 S13 tune: the follow-up judgement patterns
+                        # read a model follow-up's acknowledgement only; a
+                        # sentence naming the missing part is the question.
+                        followup=model_followup,
+                        followup_part=getattr(self, "_m036_model_followup_part", None)
+                        if model_followup else None,
+                        **({"extra_check": _m036_sayback_check(sayback)} if sayback is not None else {}),
+                    )
+                elif (
+                    sayback is not None and self._turn_policy == "substantive"
+                    and self._generation_phase in ("screening", "wind_down")
+                    and not self._generation_allow_closing
+                ):
+                    # M036 S23: the candidate's turn asked something, so S09
+                    # stands aside; the say-back fidelity check still runs, alone.
+                    ack_guard = phone_warm_facts.PhoneWarmAckGuard(
+                        set(), objective=self._generation_objective,
+                        extra_check=_m036_sayback_check(sayback), only_extra=True,
+                    )
+            except Exception:  # noqa: BLE001 - a guard must never break a reply
+                return result
+            if not name_filter.active and ack_guard is None:
+                return result
+            return self._m036_warm_stream(result, name_filter, ack_guard, ledger)
+
+        async def _m036_warm_stream(
+            self, source: Any, name_filter: Any, ack_guard: Any, ledger: dict[str, Any],
+        ) -> Any:
+            line = ledger.get("line")
+            counted = False
+
+            def _text(chunk: Any) -> str | None:
+                if isinstance(chunk, str):
+                    return chunk
+                delta = getattr(chunk, "delta", None)
+                if delta is None or getattr(delta, "tool_calls", None):
+                    return None
+                content = getattr(delta, "content", None)
+                return content if isinstance(content, str) else None
+
+            def _apply(text: str, *, final: bool = False) -> str:
+                nonlocal counted
+                out = name_filter.feed(text)
+                if final:
+                    out += name_filter.flush()
+                if name_filter.used and not counted:
+                    counted = True
+                    ledger["uses"] = int(ledger.get("uses") or 0) + 1
+                    ledger["last_use_line"] = line
+                if ack_guard is not None:
+                    out = ack_guard.feed(out)
+                    if final:
+                        out += ack_guard.flush()
+                return out
+
+            def _with_content(chunk: Any, out: str) -> Any:
+                """The provider chunk with its text replaced (keeps id/usage)."""
+                try:
+                    delta = chunk.delta.model_copy(update={"content": out})
+                    return chunk.model_copy(update={"delta": delta})
+                except Exception:  # noqa: BLE001 - plain text is still valid
+                    return None
+
+            try:
+                async for chunk in source:
+                    text = _text(chunk)
+                    if not text:
+                        yield chunk
+                        continue
+                    out = _apply(text)
+                    if isinstance(chunk, str):
+                        if out:
+                            yield out
+                        continue
+                    if out or getattr(chunk, "usage", None) is not None:
+                        # Final review 6: a chunk that also carries usage keeps it.
+                        replaced = _with_content(chunk, out)
+                        if replaced is not None:
+                            yield replaced
+                        elif out:
+                            yield out
+                tail = _apply("", final=True)
+                if tail:
+                    yield tail
+            finally:
+                # Final review 6: closing this wrapper (a downstream guard
+                # abandoning the reply) closes the provider stream at once.
+                close = getattr(source, "aclose", None)
+                if callable(close):
+                    try:
+                        await close()
+                    except Exception:  # noqa: BLE001 - best effort on teardown
+                        pass
+            if ack_guard is not None and ack_guard.used_neutral:
+                ledger["neutral"] = int(ledger.get("neutral") or 0) + 1
+            if name_filter.stripped:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_output",
+                    error_category="name_use_capped",
+                )
+            if ack_guard is not None and ack_guard.dropped:
+                _log.info(
+                    "unknown_event", error_type="phone_warm_output",
+                    error_category="ack_unsupported_dropped",
+                )
+
         @staticmethod
         def _tool_name(tool: Any) -> str:
             return str(getattr(tool, "name", None) or getattr(tool, "__name__", ""))
@@ -16363,6 +18544,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     return content
                 return chunk if isinstance(chunk, str) else ""
 
+            m036_tail_generation = self._reply_generation  # M036 S14: this node's generation
+
             # ── M013 S01 T08a: no stray pre-consent generation (roadmap 11) ──
             # Before consent the SDK still schedules a reply for every
             # committed candidate turn ("Hello?", the identity answer, the
@@ -16384,6 +18567,21 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 )
                 return
 
+            fixed_reply = self._m036_fixed_reply
+            if fixed_reply is not None:
+                # M036 S15 (lane A): consumed by the first generation after
+                # the arm, whatever it is, so it can never leak to a later turn.
+                self._m036_fixed_reply = None
+                if (
+                    not self._gate_opening
+                    and _phone_newest_instruction_text(chat_ctx).endswith(fixed_reply)
+                ):
+                    _log.info(
+                        "unknown_event", error_type="phone_llm_node",
+                        error_category="fixed_reply_streamed",
+                    )
+                    yield fixed_reply
+                    return
             generation_ctx = bounded_phone_chat_context(chat_ctx)
             # F-B: the phone OpenAI-compat lane (DeepSeek/Sarvam etc.) rejects the
             # `developer` role with a non-retryable 400. Rewrite it to `system`
@@ -16735,6 +18933,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             result = super().llm_node(generation_ctx, tools, model_settings)
             if inspect.isawaitable(result):
                 result = await result
+            # M036 S09 (fix-C): name cap + unsupported-acknowledgement guard
+            # on the text stream itself. OFF: the same object, unchanged.
+            result = self._m036_warm_output(result, generation_ctx)
             # (T08a) The pre-consent speculative generation that used to be
             # drained and discarded here no longer runs: `llm_node` returns at
             # its top before consent, so this point is reached only after
@@ -16956,7 +19157,24 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         self._generation_prefix_released = True
                         yield buffered
                     truncated_reason: str | None = None
-                    if not consumed_all:
+                    # M036 S14 (PHONE_STREAMED_TAIL_RECOVERY): clause-granular tail.
+                    tail_gate = self._m036_tail_gate(
+                        stream_parts, objective, consumed_all,
+                        text_of=_chunk_text, generation=m036_tail_generation,
+                    )
+                    if tail_gate is not None:
+                        async for chunk in result:
+                            for chunk_out in tail_gate.feed(chunk):
+                                self._generation_prefix_released = True
+                                yield chunk_out
+                            if tail_gate.reason is not None:
+                                break
+                        for chunk_out in tail_gate.flush():
+                            self._generation_prefix_released = True
+                            yield chunk_out
+                        stream_parts = [tail_gate.released]
+                        truncated_reason = tail_gate.reason
+                    elif not consumed_all:
                         async for chunk in result:
                             candidate_speech = (
                                 "".join(stream_parts) + _chunk_text(chunk)
@@ -16981,6 +19199,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             "unknown_event", error_type="phone_reply_soft_flag",
                             error_category="streamed_tail_hard_veto_truncated",
                         )
+                        self._m036_report_tail_truncation(tail_gate)  # M036 S14
                         return
                     # ADVISORY validation only for a reply that ALREADY SPOKE and
                     # streamed to completion — it never gates speech and never
@@ -17005,6 +19224,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             "unknown_event", error_type="phone_reply_soft_flag",
                             error_category="streamed_reply_advisory",
                         )
+                    self._m036_audit_reply_claims(speech)  # M036 S09, log-only
+                    if advisory_reason is None:
+                        self._m036_model_followup_ready(speech)  # M036 S13 (model only)
                     return
 
             async def _collect(stream: Any) -> tuple[list[Any], str]:
@@ -17069,8 +19291,10 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 enforce_objective=(self._generation_phase == "screening"),
             )
             if rejection_reason is None:
+                self._m036_model_followup_ready(speech)  # M036 S13 (model only), before audio
                 for chunk in held:
                     yield chunk
+                self._m036_audit_reply_claims(speech)  # M036 S09, log-only, after speech
                 return
 
             # Do not spend a second provider call repairing a response that the
@@ -17266,6 +19490,62 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             min_chars = phone_tts_flush_min_chars()
             first_frame_seen = False
             frame_generation = self._reply_generation
+            # M036 S10 (lane G): an over-long silent run inside a v4 reply is
+            # not played once speech follows it; a run no speech follows is
+            # released at the reply's end, unchanged (see
+            # `phone_tts.SilenceRunTrimmer`). Off: None, every frame as is.
+            trimmer = None
+            padding_sec = 0.0
+            if phone_bulbul_v4_enabled():
+                from phone_tts import V4_FIRST_FRAGMENT_PADDING_SEC, SilenceRunTrimmer
+                trimmer = SilenceRunTrimmer()
+                padding_sec = V4_FIRST_FRAGMENT_PADDING_SEC
+
+            def _m036_admit(frame: Any) -> list[Any]:
+                """The frames to send now for ``frame`` (itself when off)."""
+                if trimmer is None:
+                    return [frame]
+                runs = trimmer.runs_trimmed
+                out = trimmer.admit(frame)
+                if trimmer.runs_trimmed != runs:
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="silence_run_trimmed",
+                    )
+                return out
+
+            #: M036 S10 (lane G): per-reply state of the first-fragment padding cut.
+            m036_tts = {"abandoned": False, "body_voiced": False}
+
+            def _m036_stop_current_speech() -> None:
+                try:
+                    speech = getattr(getattr(self, "session", None), "current_speech", None)
+                except Exception:  # noqa: BLE001 - no live session (tests, teardown)
+                    speech = None
+                interrupt = getattr(speech, "interrupt", None)
+                if not callable(interrupt):
+                    return
+                try:
+                    interrupt(force=True)
+                except TypeError:
+                    try:
+                        interrupt()
+                    except Exception:  # noqa: BLE001 - best effort
+                        pass
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
+
+            def _m036_release() -> list[Any]:
+                """End of the reply: a held run no speech followed (S10 on)."""
+                if trimmer is None:
+                    return []
+                held = trimmer.release()
+                if held:
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="silence_run_released",
+                    )
+                return held
 
             def _generation_current() -> bool:
                 return (
@@ -17274,12 +19554,17 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     or frame_generation == self._reply_generation
                 )
 
+            def _m036_frame_vetoed() -> bool:
+                # M036 S04: a reply cancelled before any output releases no frame.
+                veto = getattr(self, "_m036_frame_veto", None)
+                return callable(veto) and bool(veto(frame_generation))
+
             async def _note_first_frame() -> bool:
                 nonlocal first_frame_seen
                 if not _generation_current():
                     return False
                 if first_frame_seen:
-                    return True
+                    return not _m036_frame_vetoed()  # M036 S04: stays shut once vetoed
                 first_frame_seen = True
                 callback = self._on_tts_first_frame
                 if callable(callback):
@@ -17290,6 +19575,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     )
                     if inspect.isawaitable(observed):
                         await observed
+                if _m036_frame_vetoed():  # M036 S04 (checked after the callback's tick)
+                    return False
                 return _generation_current()
 
             if min_chars <= 0:
@@ -17305,9 +19592,14 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 if inspect.isawaitable(result):
                     result = await result
                 async for frame in result:
+                    for out in _m036_admit(frame):
+                        if not await _note_first_frame():
+                            return
+                        yield out
+                for out in _m036_release():
                     if not await _note_first_frame():
                         return
-                    yield frame
+                    yield out
                 return
 
             async def _one_text(payload: str) -> Any:
@@ -17316,7 +19608,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # differently than a per-chunk strip would.
                 yield strip_markdown_for_speech(payload)
 
-            async def _drive(stream: Any) -> Any:
+            async def _drive(
+                stream: Any, *, first_fragment: bool = False, protected: bool = False,
+            ) -> Any:
                 # Run ONE downstream super().tts_node over `stream`, handling the
                 # awaitable-vs-async-iterable return exactly like the rollback
                 # path, and yield its frames in order. No new tasks — the two
@@ -17327,10 +19621,62 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 )
                 if inspect.isawaitable(result):
                     result = await result
+                voiced = False
                 async for frame in result:
+                    for out in _m036_admit(frame):
+                        if not await _note_first_frame():
+                            return
+                        yield out
+                    if trimmer is None:
+                        continue
+                    if trimmer.run == 0.0:
+                        voiced = True
+                        if not first_fragment:
+                            m036_tts["body_voiced"] = True
+                    elif (
+                        first_fragment and voiced and trimmer.run >= padding_sec
+                        and self._screening_authorized and not protected
+                    ):
+                        # M036 S10 (lane G): the first clause was voiced and its
+                        # own synthesis now streams only silence (v4 pads a
+                        # tiny standalone synthesis; rig pause_then_resume: an
+                        # 8.6 s underrun inside "Ah, my mistake, ..."). The
+                        # clause is spoken; stop reading its padding so the
+                        # body starts now. The held silence stays held: it is
+                        # dropped only if the body's speech follows. Screening
+                        # replies only: a pre-consent gate line (disclosure,
+                        # consent) keeps the read-everything timing.
+                        m036_tts["abandoned"] = True
+                        _log.warn(
+                            "unknown_event", error_type="phone_tts_silence",
+                            error_category="first_fragment_padding_abandoned",
+                        )
+                        closer = getattr(result, "aclose", None)
+                        if callable(closer):
+                            try:
+                                await closer()
+                            except Exception:  # noqa: BLE001 - best effort
+                                pass
+                        return
+
+            async def _release_held(*, body: bool = False) -> Any:
+                # M036 S10 (lane G): the reply's end. A held silent run no
+                # speech followed plays unchanged (S10 off: nothing held).
+                if body and m036_tts["abandoned"] and not m036_tts["body_voiced"]:
+                    # The first clause's padding was abandoned and the body
+                    # then voiced nothing: its words were never spoken. The
+                    # line must not end as if delivered: it is stopped as a cut
+                    # line (what the S02 playout bound did after the stall).
+                    _log.warn(
+                        "unknown_event", error_type="phone_tts_silence",
+                        error_category="first_fragment_body_unvoiced",
+                    )
+                    _m036_stop_current_speech()
+                    return
+                for out in _m036_release():
                     if not await _note_first_frame():
                         return
-                    yield frame
+                    yield out
 
             # FIRST-FRAGMENT-ONLY early flush. Read the source until the first
             # clause boundary (or `min_chars`) THAT ALSO CARRIES A LETTER; that
@@ -17441,6 +19787,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # it carries a letter (else nothing speakable).
                 if any(c.isalpha() for c in first):
                     async for frame in _drive(_one_text(first)):
+                        yield frame
+                    async for frame in _release_held():
                         yield frame
                 return
 
@@ -17587,7 +19935,12 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # 1) Synthesize the first speakable clause ALONE → fast first-audio.
                 #    `first` carries a letter and the fold never introduced a letter-
                 #    free sentence into it, so this call cannot hand Sarvam one.
-                async for frame in _drive(_one_text(first)):
+                async for frame in _drive(
+                    _one_text(first), first_fragment=True,
+                    # Fix integration 2 (F6): Legal / protected copy keeps
+                    # every frame of its first clause.
+                    protected=trimmer is not None and phone_m036_protected_line(first),
+                ):
                     yield frame
 
                 # 2) Synthesize the ENTIRE REMAINDER as ONE call → Sarvam native
@@ -17633,6 +19986,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
 
                     async for frame in _drive(_rest()):
                         yield frame
+                async for frame in _release_held(body=bool(lead)):
+                    yield frame
             finally:
                 _abandon_pending_chunk_task()
 

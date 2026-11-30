@@ -64,6 +64,49 @@ kill_timeout = 300
   dockerfile = "Dockerfile"
 
 [env]
+  # M036 bundle stays dark until the complete bundle qualifies; every child needs
+  # master ON. Simulation is a separate, test-only CLI.
+  PHONE_M036_BUNDLE = "off"
+  PHONE_M036_SIMULATION = "off"
+  PHONE_SAARAS_V4 = "off"
+  PHONE_BULBUL_V4 = "off"
+  PHONE_BULBUL_V4_VOICE = "simran_en_conversation"
+  PHONE_BULBUL_V4_PACE = "1.2"
+  PHONE_STT_FINAL_METRICS = "off"
+  PHONE_CARRIER_CALLBACK_GUARD = "off"
+  PHONE_INTERRUPTED_CREDIT_GUARD = "off"
+  PHONE_WATCHDOG_SPEECH_PAUSE = "off"
+  PHONE_STALE_REPLY_CANCEL = "off"
+  PHONE_STREAMED_TAIL_RECOVERY = "off"
+  PHONE_REPEAT_PRESENCE_REPAIR = "off"
+  PHONE_ESSENTIAL_ANSWER_REPAIR = "off"
+  PHONE_GENERAL_FOLLOWUPS = "off"
+  # S13 follow-up wording (rollback: "fixed").
+  PHONE_FOLLOWUP_WORDING = "model"
+  # S09 (rollback: "off"; the facts stay UNKNOWN until owner-verified).
+  PHONE_WARM_FACTUAL_REPLIES = "off"
+  PHONE_DATED_ROLE_FACTS = "off"
+  PHONE_ROLE_FACTS_PROFILE = "UNKNOWN"
+  PHONE_ROLE_JOINING_DATE = "UNKNOWN"
+  PHONE_ROLE_PAY_CEILING = "UNKNOWN"
+  # S16 natural reconnect + opening seam (rollback: "off").
+  PHONE_NATURAL_RECONNECT = "off"
+  PHONE_OPENING_SEAM = "off"
+  # S15 delivered Q&A invite + bounded goodbye (rollback: "off").
+  PHONE_DELIVERED_QNA_CLOSE = "off"
+  # M036 lane A per-turn instruction order in a bounded context (rollback: "off").
+  PHONE_TURN_INSTRUCTION_ORDER = "off"
+  # S18 sustained-speech yield + held short input (rollback: "off").
+  PHONE_SUSTAINED_SPEECH_YIELD = "off"
+  PHONE_ANSWER_ASSEMBLY = "off"
+  PHONE_REPAIR_BUDGET = "off"
+  PHONE_SPEECH_ADMISSION = "off"
+  # S23 early-answer mapping (rollback: "off").
+  PHONE_EARLY_ANSWER_MAPPING = "off"
+  PHONE_SPEECH_YIELD_SEC = "1.2"
+  PHONE_SPEECH_YIELD_MAX_FALSE = "2"
+  # M036 lane L: S07 / S13 probes after a reconnect (rollback: "none").
+  PHONE_RECONNECT_PROBES = "fresh"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

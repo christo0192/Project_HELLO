@@ -30,11 +30,22 @@ import noise_suppression
 import persistence
 import phone
 import phone_canary
+import phone_answer_assembly  # M036 S22
+import phone_m036_bundle  # M036 S11
+import phone_question_slots  # M036 S13
+import phone_early_answers  # M036 S23
+import phone_recovery
+import phone_repair_ledger  # M036 S20
+import phone_speech_admission  # M036 S21
+import phone_speech_yield
+import phone_stale_cancel
 import phone_stt_shadow
+import phone_warm_facts
 import recording
 import recording_api
 import worker_ready_api
 from closing import ClosingState, ClosingStateMachine
+import closing as _closing_s15  # M036 S15 policy helpers (dark)
 from observability import (
     Span,
     StructuredLogger,
@@ -1502,6 +1513,61 @@ def _participant_gone_from(exc: RuntimeError, *, category: str) -> Exception:
     return phone.PhoneParticipantGone()
 
 
+class PhoneOutputStalled(Exception):
+    """M036 (bundle fix, S02 on): a gate line's playout stalled past its bound.
+
+    Raised by the gate's injected ``say``; the gate's own exception handling
+    turns it into the named ``GATE_FAILED`` outcome (cleanup owns the durable
+    terminal), never an unbounded wait for audio that will not play.
+    """
+
+
+async def _m036_bounded_playout(speech: Any, text: Any, *, site: str) -> bool:
+    """Await ``speech``'s playout, bounded when S02 is on (bundle fix).
+
+    OFF (S02 or the master off): exactly the inherited unbounded await.
+    ON: bounded by ``phone_recovery.playout_stall_bound(text)``. True: the
+    playout finished (played or interrupted) inside the bound. False: it
+    stalled; the exact handle was force-stopped (best effort) and a
+    content-free ``output_stalled`` line was logged. Exceptions from the
+    playout itself propagate unchanged (the callers translate them).
+    """
+    wait = getattr(speech, "wait_for_playout", None)
+    if not callable(wait):
+        return True
+    value = wait()
+    if not inspect.isawaitable(value):
+        return True
+    if not phone_recovery.watchdog_speech_pause_enabled():
+        await value
+        return True
+    bound = phone_recovery.playout_stall_bound(text)
+    if isinstance(value, asyncio.Future):
+        value = asyncio.shield(value)  # never cancel the handle's own future
+    try:
+        await asyncio.wait_for(value, timeout=bound)
+        return True
+    except asyncio.TimeoutError:
+        pass
+    _log.warn(
+        "unknown_event", error_type=phone_recovery.LOG_TYPE,
+        error_category="output_stalled", phase=site,
+        duration_sec=round(bound, 3),
+    )
+    interrupt = getattr(speech, "interrupt", None)
+    if callable(interrupt):
+        try:
+            interrupt(force=True)
+        except TypeError:
+            try:
+                interrupt()
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+    return False
+
+
 def _queued_turn(item: Any) -> tuple[str, int | None]:
     """Unpack a `user_turns` entry as (text, speech_start_ms).
 
@@ -2014,6 +2080,9 @@ class _GateJudgeWiring:
         # reuse the busy verdict that started it instead of judging the same
         # reply twice.
         self.last_decision: "gate_judge.GateDecision | None" = None
+        # M036 S08 (lane I): an identity reply was judged identity_confirmed;
+        # the grant veto is then never armed for this call.
+        self._identity_confirmed = False
 
     # ── mode ─────────────────────────────────────────────────────────────
     @property
@@ -2068,7 +2137,39 @@ class _GateJudgeWiring:
             phase=phase, bot_line=str(bot_line or ""), utterances=self.window(),
             first_name=self.first_name,
             recording_anchor_ms=self.recording_anchor_ms() if consent else None,
+            carrier_guard=phone.phone_carrier_callback_guard_enabled(),
         )
+
+    def carrier_shape(self, request: "gate_judge.GateJudgeRequest") -> Any:
+        """M036 S08: the carrier predicate for this judgement, or None.
+
+        Only with the slice ON (the request says so) and only before a person
+        was confirmed: after that, a busy verdict schedules as it always did.
+        A latch set by the carrier's own words is not a person
+        (`HumanSpeechLatch.person_confirmed`).
+        """
+        if not request.carrier_guard or self.latch.person_confirmed:
+            return None
+        return _carrier_callback_shaped
+
+    def carrier_grant_shape(self, request: "gate_judge.GateJudgeRequest") -> Any:
+        """M036 S08 (lane I): the grant-veto predicate for this judgement, or None.
+
+        Armed exactly when `carrier_shape` is, and additionally never once an
+        identity reply of this call was judged ``identity_confirmed``
+        (`note_identity_verdict`): a person who said "yes, it's me" in carrier
+        words ("aap jis number pe call kar rahe ho wahi hai") is a person,
+        whatever the latch's carrier ownership says. The predicate itself is
+        the NARROW recording-system reading (`_carrier_grant_shaped`).
+        """
+        if self._identity_confirmed or self.carrier_shape(request) is None:
+            return None
+        return _carrier_grant_shaped
+
+    def note_identity_verdict(self, intent: Any) -> None:
+        """An identity decision of this call (any source). Never re-arms."""
+        if intent == gate_judge.INTENT_IDENTITY_CONFIRMED:
+            self._identity_confirmed = True
 
     # ── decisions ────────────────────────────────────────────────────────
     async def decide(
@@ -2087,19 +2188,34 @@ class _GateJudgeWiring:
         the WEAK latch instead: the fall-through is a deferral, never a
         silent machine hang-up, but later machine wording still decides.
         """
+        request = self.request(phase, bot_line)
+        carrier_shape = self.carrier_shape(request)
+        carrier_grant_shape = self.carrier_grant_shape(request)
+        person_before = self.latch.person_confirmed
         decision = await gate_judge.judge_gate(
-            self.request(phase, bot_line),
+            request,
             timeout_sec=self.timeout_sec, legacy=legacy,
             pending=self.pending_speech, wait_for_more=wait_for_more,
             config=self.config, transport=self.transport, breaker=self.breaker,
             log=self.log, clock=self.clock, voicemail_shape=_voicemail_shaped,
+            carrier_shape=carrier_shape, carrier_grant_shape=carrier_grant_shape,
         )
+        if phase == gate_judge.PHASE_IDENTITY:
+            self.note_identity_verdict(decision.intent)
         if decision.source == gate_judge.SOURCE_LLM and decision.intent is not None:
             if (decision.guard_rejected_reason
                     == gate_judge.GUARD_VOICEMAIL_NOT_MACHINE_SHAPED):
                 self.latch.note_skipped(phase, machine_match=False)
             else:
                 self.latch.note_judge_intent(decision.intent)
+                if carrier_shape is not None and (
+                        decision.guard_rejected_reason
+                        == gate_judge.GUARD_CARRIER_CALLBACK_VETO
+                        or gate_judge.carrier_window_shaped(
+                            self.window(), carrier_shape=carrier_shape)):
+                    # M036 S08: the carrier's words latched as before, but
+                    # they are not a person: the veto stays armed.
+                    self.latch.note_carrier_reply(person_before=person_before)
         self.last_decision = decision
         return decision
 
@@ -2143,6 +2259,8 @@ class _GateJudgeWiring:
         if not self.shadowing:
             return None
         request = self.request(phase, bot_line)
+        carrier_shape = self.carrier_shape(request)
+        carrier_grant_shape = self.carrier_grant_shape(request)
 
         def _shadow_log(**fields: Any) -> None:
             # A shadow decision is audited on its own line, so the acting
@@ -2156,6 +2274,7 @@ class _GateJudgeWiring:
                 request, timeout_sec=self.timeout_sec, legacy=None,
                 config=self.config, transport=self.transport, breaker=self.breaker,
                 log=_shadow_log, clock=self.clock, voicemail_shape=_voicemail_shaped,
+                carrier_shape=carrier_shape, carrier_grant_shape=carrier_grant_shape,
             )
             if legacy_intent is not None:
                 self._log_agreement(phase, decision, legacy_intent)
@@ -2729,6 +2848,23 @@ class _QnaCloseWindow(_RevocationWindow):
             return QNA_KIND_OTHER, decisions[0]
         return "unavailable", None
 
+    def consume_qna(self, text: Any) -> int:
+        """M036 S15: a turn decided WITHOUT the judge (a deterministic stop)
+        still consumes its matching speculative entries, exactly as
+        ``read_qna`` would, so a stale verdict for these words can never be
+        picked up by a later turn's substring match. Never adds an entry (no
+        judge call) and never awaits. Returns how many entries it consumed."""
+        clean = text.strip() if isinstance(text, str) else ""
+        norm = gate_judge.normalize_gate_text(clean)
+        if not norm:
+            return 0
+        consumed = 0
+        for e in self._entries:
+            if e.consumed_by is None and e.norm and (e.norm in norm or norm in e.norm):
+                e.consumed_by = "rule"
+                consumed += 1
+        return consumed
+
 
 def _turn_started_after(item: Any, anchor_ms: int | None) -> bool:
     """Did the speech behind ``item`` begin at or after ``anchor_ms``?
@@ -2745,6 +2881,103 @@ def _turn_started_after(item: Any, anchor_ms: int | None) -> bool:
     return started >= anchor_ms
 
 
+def _m036_install_bank_floor(
+    *, session: Any, agent: Any, enabled: bool,
+    speaking: "Callable[[], bool]", active: "Callable[[], bool]",
+) -> Any:
+    """M036 S01 (lane G): the held-bank endpointing floor for one leg, or None.
+
+    Installed only with S01 on, on the fixed-local endpointing lane, and on a
+    session with the supported ``update_options`` seam. The per-question
+    minimum (``agent._endpointing_phase``) applies through it, so its value is
+    kept and restored when the floor drops. It hears every STT final through
+    its own ``user_input_transcribed`` handler and every local speech start
+    through its own ``user_state_changed`` handler (both removed by
+    ``close``). The bot "has a live speech" (the SDK's bank condition) while
+    ``session.current_speech`` is set or the agent state is ``speaking``.
+    """
+    if not (
+        enabled
+        and phone.phone_turn_detection() == phone.PHONE_TURN_DETECTION_LOCAL
+        and not phone.phone_dynamic_endpointing_enabled()
+        and callable(getattr(session, "update_options", None))
+        and callable(getattr(session, "on", None))
+    ):
+        return None
+
+    def apply_min(value: float) -> None:
+        session.update_options(endpointing_opts={"min_delay": float(value)})
+
+    def bot_speaking() -> bool:
+        return (
+            getattr(session, "current_speech", None) is not None
+            or getattr(session, "agent_state", None) == "speaking"
+        )
+
+    floor = endpointing_phase.HeldBankFloor(
+        apply_min=apply_min,
+        base_min=phone.phone_static_endpointing_min_delay,
+        max_delay=phone.phone_static_endpointing_max_delay,
+        active=active, speaking=speaking, bot_speaking=bot_speaking,
+        call_later=lambda delay, fn: asyncio.get_running_loop().call_later(delay, fn),
+        log=_log.info,
+    )
+    phase = getattr(agent, "_endpointing_phase", None)
+    if hasattr(phase, "set_floor"):
+        phase.set_floor(floor)
+
+    def on_final(event: Any) -> None:
+        if bool(getattr(event, "is_final", False)) and str(
+            getattr(event, "transcript", "") or "",
+        ).strip():
+            floor.on_final()
+
+    def on_user_state(event: Any) -> None:
+        if getattr(event, "new_state", None) == "speaking":
+            # The same anchor production stamps for the candidate's speech
+            # start (the event's own creation time, else now).
+            floor.note_speech_start(_user_state_anchor_ms(event, time.time()))
+
+    session.on("user_input_transcribed", on_final)
+    session.on("user_state_changed", on_user_state)
+    close = floor.close
+
+    def close_and_detach() -> None:
+        close()
+        off = getattr(session, "off", None)
+        if callable(off):
+            for name, handler in (
+                ("user_input_transcribed", on_final),
+                ("user_state_changed", on_user_state),
+            ):
+                try:
+                    off(name, handler)
+                except Exception:  # noqa: BLE001 - teardown only
+                    pass
+        if hasattr(phase, "set_floor"):
+            phase.set_floor(None)
+
+    floor.close = close_and_detach  # type: ignore[method-assign]
+    return floor
+
+
+#: M036 S01 (lane G): the newest speech onset of a floor-held turn must be at
+#: least this far after the latest line's first audio to count as a reply to
+#: it (clock skew between the TTS and VAD anchors; anything closer keeps the
+#: SDK's overlap verdict).
+M036_HELD_ONSET_MARGIN_MS = 500
+
+
+def _m036_held_bank_onset_after(onset_ms: Any, question_anchor_ms: Any) -> bool:
+    """M036 S01 (lane G): True when a floor-held turn's newest speech onset is
+    after the latest line's first audio (plus the margin)."""
+    return (
+        isinstance(onset_ms, int) and not isinstance(onset_ms, bool)
+        and isinstance(question_anchor_ms, int) and not isinstance(question_anchor_ms, bool)
+        and onset_ms >= question_anchor_ms + M036_HELD_ONSET_MARGIN_MS
+    )
+
+
 def _native_turn_predates_question(message: Any, question_anchor_ms: int | None) -> bool:
     """True only when both real anchors prove the final belongs before this ask."""
     started_ms = _turn_anchor_ms(message)
@@ -2752,6 +2985,120 @@ def _native_turn_predates_question(message: Any, question_anchor_ms: int | None)
         started_ms is not None
         and question_anchor_ms is not None
         and started_ms < question_anchor_ms
+    )
+
+
+#: M036 S01 (rig lane F): bounded history of local VAD speech boundaries.
+_M036_VAD_MARKS_MAX = 64
+
+
+def _m036_note_vad_mark(speaking: Any, event_type: Any, event: Any, wall: float) -> None:
+    """M036 S01: stamp one content-free local VAD boundary on the speech dict.
+
+    ``("start", onset_ms, arrival_ms)`` uses the SDK's own onset formula
+    (event time minus speech and inference duration); ``("end", at_ms,
+    at_ms)`` uses the event time, which is never earlier than the real end.
+    Called from the VAD hook only while S01 is effective (master + child);
+    only S01 reads the ``m036_vad_marks`` key. Never raises.
+    """
+    try:
+        if not isinstance(speaking, dict):
+            return
+        arrival = int(round(float(wall) * 1000))
+        if event_type == "start_of_speech":
+            onset = float(wall) - float(getattr(event, "speech_duration", 0.0) or 0.0) - float(
+                getattr(event, "inference_duration", 0.0) or 0.0)
+            mark = ("start", int(round(onset * 1000)), arrival)
+        elif event_type == "end_of_speech":
+            mark = ("end", arrival, arrival)
+        else:
+            return
+        marks = speaking.setdefault("m036_vad_marks", [])
+        marks.append(mark)
+        del marks[:-_M036_VAD_MARKS_MAX]
+    except Exception:  # noqa: BLE001 - observation never breaks the VAD hook
+        pass
+
+
+def _m036_note_final_mark(speaking: Any, wall: float) -> None:
+    """M036 S01 (rig lane F, review F2): stamp the arrival time of one
+    NON-EMPTY STT final on the speech dict (content-free: a time only).
+    Called from the transcript hook only while S01 is effective; only S01
+    reads the ``m036_final_marks`` key. Bounded like the VAD marks. Never
+    raises."""
+    try:
+        if not isinstance(speaking, dict):
+            return
+        finals = speaking.setdefault("m036_final_marks", [])
+        finals.append(int(round(float(wall) * 1000)))
+        del finals[:-_M036_VAD_MARKS_MAX]
+    except Exception:  # noqa: BLE001 - observation never breaks the transcript hook
+        pass
+
+
+def _m036_vad_disproves_overlap(
+    marks: Any, since_ms: int | None, anchor_ms: int | None,
+    finals: Any = None,
+) -> bool:
+    """M036 S01: True only when the local VAD proves the turn's speech began
+    AFTER the latest bot line's first audio although the SDK's speech-start
+    anchor says it began before (the SDK can leave that anchor at an earlier
+    turn's commit; rig call pause_then_resume, 2026-11-29).
+
+    Proof needs all of: the arrival times of the STT finals (``finals``; no
+    record proves nothing); NO final arrival and NO VAD boundary between the
+    previous turn hook (``since_ms``) and ``anchor_ms`` (words or speech of
+    THIS turn that predate the line: rig call 897cb21a, "0.5" said and
+    finalised before "Sorry, I didn't quite catch that", dispatched only
+    after the next answer); at least one speech onset reported since the
+    previous hook, every such onset at or after ``anchor_ms``; and the
+    candidate not mid-speech at ``anchor_ms`` for THIS turn (the last
+    boundary at or before it is an end; or a segment open at it had ended by
+    the previous hook, which committed it as the earlier turn; or there is no
+    boundary before it and the history is not truncated). Anything less keeps
+    the SDK's verdict."""
+    if not isinstance(marks, list) or not isinstance(anchor_ms, int) or isinstance(anchor_ms, bool):
+        return False
+    if not isinstance(finals, list):
+        return False
+    rows = [m for m in marks if isinstance(m, tuple) and len(m) == 3]
+    since = since_ms if isinstance(since_ms, int) else None
+
+    def _in_gap(at: Any) -> bool:
+        return isinstance(at, int) and (since is None or at > since) and at <= anchor_ms
+
+    if any(_in_gap(at) for at in finals):
+        return False
+    if any(_in_gap(at) or _in_gap(arrival) for _kind, at, arrival in rows):
+        return False
+    window = [onset for kind, onset, arrival in rows
+              if kind == "start" and (since is None or arrival > since)]
+    if not window or min(window) < anchor_ms:
+        return False
+    before = sorted((at, kind) for kind, at, _ in rows if at <= anchor_ms)
+    if not before:
+        return len(rows) < _M036_VAD_MARKS_MAX
+    last_at, last_kind = before[-1]
+    if last_kind == "end":
+        return True
+    # Mid-speech at the anchor. That speech is not this turn's only when its
+    # segment had ended by the previous hook entry, which committed it as the
+    # earlier turn (rig call over_talker: "30 days." said across the line's
+    # first audio, committed, then said again after the line).
+    ends = [at for kind, at, _ in rows if kind == "end" and at > last_at]
+    return bool(ends) and since is not None and min(ends) <= since
+
+
+def _m036_vad_onset_after(marks: Any, since_ms: int | None, at_ms: int | None) -> bool:
+    """M036 S01: a speech onset reported since the previous turn hook that
+    began at or after ``at_ms`` (the end of the line's playout)."""
+    if not isinstance(marks, list) or not isinstance(at_ms, int) or isinstance(at_ms, bool):
+        return False
+    since = since_ms if isinstance(since_ms, int) else None
+    return any(
+        isinstance(m, tuple) and len(m) == 3 and m[0] == "start" and m[1] >= at_ms
+        and (since is None or m[2] > since)
+        for m in marks
     )
 
 
@@ -2793,10 +3140,22 @@ CUT_UNKNOWN = "unknown"                    # no authored/played text to compare
 #: After this many the router falls back to the bounded interrupted branch, so
 #: a candidate who keeps talking over the bot can never hold a key forever.
 PHONE_CONTINUATION_ASK_CAP = 2
+# M036 S01 (integration fix): at most this many continuation fragments of an
+# already-durable answer are carried into the next boundary (2 + this <= 12,
+# the boundary RPC's turn cap).
+PHONE_CARRIED_TURNS_CAP = 4
 
 #: Longest the overlap router waits for the previous answer's in-flight commit
 #: to move the cursor (it learns the owed question from the cursor).
 PHONE_OVERLAP_COMMIT_WAIT_SEC = 3.0
+#: M036 S23: listening for later questions' answers runs this long after the
+#: turn hook (off the reply path); a further final drains it first.
+PHONE_EARLY_ANSWER_DEFER_SEC = 0.25
+#: M036 S01 (fix integration 2, F2): longest a turn waits for the in-flight
+#: commit of the exchange whose reply it answers (normally one API round trip).
+#: Past it the turn is pinned to the question owed after that exchange, so a
+#: slow API costs at most this much, never the stale question.
+PHONE_SPLIT_COMMIT_WAIT_SEC = 0.5
 
 #: Cap on the carried partial Q&A question (characters) and on the authored
 #: text the Q&A instruction quotes back to the model.
@@ -2816,6 +3175,8 @@ PHONE_TURN_DROP_REASONS = frozenset({
     "callback_done", "goodbye_teardown", "hesitation_suppressed",
     "closing_ack", "qna_incomplete_hold", "hesitation_route_suppressed",
     "predates_screening_start", "split_final_coalesced", "predates_question",
+    # M036 S16 (PHONE_NATURAL_RECONNECT only): a bare rejoin acknowledgement.
+    "reconnect_rejoin_ack",
 })
 
 PHONE_CONTINUATION_ASK_INSTRUCTION = (
@@ -2835,6 +3196,51 @@ PHONE_CONTINUATION_CONTROL = (
     "Acknowledge what the candidate added, then ask the authorized question "
     "once. Do not re-ask a previous question and do not close."
 )
+#: M036 S01 (PHONE_INTERRUPTED_CREDIT_GUARD only): the turn after a name
+#: check owes the planned question; the reply itself answers nothing planned.
+PHONE_IDENTITY_REPLY_ASK_INSTRUCTION = (
+    "The candidate has just replied to your name check; their words are above. "
+    "Do not ask about their name again and do not mention any records. "
+    "Acknowledge their reply in a few words, then ask this question in your "
+    "own natural words and wait: "
+)
+PHONE_IDENTITY_REPLY_ASK_CONTROL = (
+    "Acknowledge the candidate's reply briefly, then ask the authorized "
+    "question once and wait. Do not close."
+)
+#: M036 S01: the inherited interrupted re-ask wording (FIX 2), for a cut
+#: question that had reached the candidate but drew no answer to it.
+PHONE_INTERRUPTED_REASK_INSTRUCTION = (
+    "The previous question was interrupted. Ask that same topic again in your "
+    "own natural words and wait; do not advance. They have not answered it "
+    "yet, so do not thank them or react as if they had. Do not mention the "
+    "line or the audio."
+)
+PHONE_INTERRUPTED_REASK_CONTROL = (
+    "The previous question was interrupted. Re-ask the same topic naturally "
+    "and wait; do not advance. They have not answered it yet, so do not thank "
+    "them. Do not mention the line or the audio."
+)
+#: M036 S01: a heard question was answered while the previous answer's commit
+#: was still in flight past the bounded wait. The answer is held for this key
+#: (committed with the reply to this line), so the line checks it back
+#: instead of asking the question again as if new.
+PHONE_UNSETTLED_ANSWER_CHECK_INSTRUCTION = (
+    "The candidate has just answered this question. Do not ask it again as if "
+    "it were new. In one short sentence, play back the key point of what they "
+    "said and check that you have understood it correctly, then wait. Do not "
+    "mention the line or the audio. The question: "
+)
+PHONE_UNSETTLED_ANSWER_CHECK_CONTROL = (
+    "Briefly play back the candidate's answer to this question and check it; "
+    "do not ask it again as if new and do not advance."
+)
+#: M036 S01: the candidate turn of a key skipped after its bounded unheard
+#: re-asks. The candidate's words were not an answer to it (they stay with
+#: the previous answer and in the transcript). The commit contract needs a
+#: non-empty candidate turn; this marker says plainly that no answer to this
+#: key was given.
+PHONE_UNHEARD_SKIP_CANDIDATE_TEXT = "[no answer: question not heard]"
 PHONE_OVERLAP_REASK_INSTRUCTION = (
     "The candidate was still talking while you asked your question, so they "
     "may not have heard it. Do not mention the line or the audio. Acknowledge "
@@ -2868,6 +3274,134 @@ _PRESENCE_ONLY_WORDS = frozenset({
     "the", "line", "working", "clear", "no", "not", "right", "sure", "so",
     "well", "and", "thanks", "thank", "please",
 })
+
+#: M036 S06 (PHONE_REPEAT_PRESENCE_REPAIR only): a candidate-requested repeat
+#: or presence check gets a short fixed lead plus the SAME owed question.
+PHONE_REPEAT_PRESENCE_INSTRUCTION = (
+    "The candidate asked you to repeat the question or checked that you are "
+    "there; they have not answered it yet. Say this, in these words, and "
+    "nothing else, then wait. Do not thank them, do not react as if they "
+    "answered, do not ask them to repeat anything, and do not add another "
+    "question:\n"
+)
+PHONE_REPEAT_PRESENCE_CONTROL = (
+    "Say the short lead, then ask the authorized question once, unchanged, and "
+    "wait. Do not advance, do not close and do not ask the candidate to repeat."
+)
+#: M036 S06: bound on waiting for the previous exchange's in-flight commit
+#: before answering a repeat / presence check. Kept well under the inherited
+#: overlap wait: on timeout the key owed after that exchange is asked.
+PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC = 1.0
+#: M036 S06 (fix-C): bounds on holding a BARE acknowledgement's background
+#: commit while the candidate is already speaking again (off the speech path:
+#: no reply waits on it). Released by the next final's hook entry, or when the
+#: speech ended this long ago with no final, or at the overall cap.
+PHONE_REPEAT_LATE_HOLD_MAX_SEC = 6.0
+PHONE_REPEAT_LATE_FINAL_GRACE_SEC = 2.0
+#: M036 S07 (PHONE_ESSENTIAL_ANSWER_REPAIR only): one warm repair of a
+#: delivered compensation / notice ask whose reply was clearly unrelated.
+PHONE_ESSENTIAL_REPAIR_INSTRUCTION = (
+    "The candidate's reply did not answer this required question; it may "
+    "have been unrelated or the line may have garbled it. Say this, in these "
+    "words, and nothing else, then wait. Do not comment on or judge what they "
+    "said, do not guess or restate any figure, and do not add another "
+    "question:\n"
+)
+PHONE_ESSENTIAL_REPAIR_CONTROL = (
+    "Say the short line, ask only this required detail once, and wait. Do "
+    "not advance, do not close, and do not guess or restate any number."
+)
+#: M036 S13 (PHONE_GENERAL_FOLLOWUPS only): one warm follow-up for the ONE
+#: part of a compound question the candidate's answer definitely left out.
+PHONE_GENERAL_FOLLOWUP_INSTRUCTION = (
+    "The candidate answered part of this question. Say this, in these words, "
+    "and nothing else, then wait. Do not comment on or judge what they said, "
+    "do not restate any figure, and do not ask about any other part:\n"
+)
+PHONE_GENERAL_FOLLOWUP_CONTROL = (
+    "Say the short line, ask only this one missing part once, and wait. Do "
+    "not advance, do not close, and do not repeat a part already answered."
+)
+#: M036 S13 (PHONE_FOLLOWUP_WORDING=model, the default): FACTS for the model,
+#: never a sentence to say. `{missing}` / `{covered}` are the neutral
+#: descriptions of `phone_question_slots.PART_LABEL` (no candidate words, no
+#: numbers). The model words the one follow-up; code never authors,
+#: substitutes or appends question text. The descriptions stay OUT of the
+#: control text (its 6-word instruction-echo veto would reject natural asks).
+PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION = (
+    "The candidate has answered part of the current question. "
+    "They have already covered {covered}. "
+    "They have not yet said {missing}. "
+    "Continue the conversation naturally, in your own words: start with a short, "
+    "plain acknowledgement that names what they talked about, then ask ONE short "
+    "follow-up question about only that missing part, and wait for their answer. "
+    "The acknowledgement never repeats their number, date or amount, never comments "
+    "on how much or how many it was, and gives no opinion of it (nothing like a lot, "
+    "busy, solid, fair, good, great, big, impressive, high or low). Never say any "
+    "number, figure, amount or date, in digits or in words. Do not ask again about what they already covered, do not ask a second "
+    "question, and do not move on to another topic."
+)
+#: The per-turn style rider's opening rule pulls toward restating the
+#: candidate's figure ("the exact thing they said"); on a model follow-up it
+#: is swapped for a plain acknowledgement (base and S09 forms).
+_PHONE_FOLLOWUP_RIDER_SWAPS = (
+    ("Open by reacting to the exact thing they said, never a verdict or Noted, then",
+     "Open with a short, plain acknowledgement of what they talked about, never its number "
+     "and never a verdict, then"),
+    ("Open by reacting to the exact thing the candidate just said, then",
+     "Open with a short, plain acknowledgement of what they talked about, never its number "
+     "and never a verdict, then"),
+)
+
+
+def _phone_followup_instruction(missing: str, covered: Any, slot_key: Any) -> str:
+    """The model follow-up instruction for one held slot (S13 model only)."""
+    text = PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION.format(
+        missing=missing, covered=_phone_followup_join(covered),
+    )
+    note = phone_question_slots.PART_ACK_NOTE.get(slot_key) if isinstance(slot_key, str) else None
+    return text + " " + note if note else text
+
+
+def _phone_followup_rider(rider: str) -> str:
+    """The style rider for a model-worded follow-up (S13 model only)."""
+    for old, new in _PHONE_FOLLOWUP_RIDER_SWAPS:
+        if rider.count(old) == 1:
+            return rider.replace(old, new, 1)
+    return rider
+PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL = (
+    "Acknowledge briefly, ask one short question about only the missing part, "
+    "and wait. Do not advance, do not close, and do not repeat a part already answered."
+)
+#: The one inherited interrupted re-ask of a cut model-worded follow-up.
+PHONE_GENERAL_FOLLOWUP_MODEL_REASK_INSTRUCTION = (
+    "The candidate spoke over your last line, so they did not hear all of it. "
+    "They have already covered {covered}; they have not yet said {missing}. "
+    "In your own words, with at most a very short, easy lead-in, ask ONE short, direct "
+    "question about only that missing part, ending with a question mark, and wait. "
+    "They have not answered it yet, so do not thank them or react as if they had. "
+    "Do not apologise, do not say you were cut off, interrupted or unclear, do not "
+    "refer to the line, the call or the audio, and do not ask about anything else."
+)
+#: A candidate-requested repeat when the bot's own follow-up question is not
+#: available to replay (S06 otherwise replays the model's own words).
+PHONE_GENERAL_FOLLOWUP_MODEL_REPEAT_INSTRUCTION = (
+    "The candidate asked you to repeat your question or checked that you are there; "
+    "they have not answered it yet. They have already covered {covered}; they have "
+    "not yet said {missing}. Say a very short lead, then ask ONE short question about "
+    "only that missing part, in your own words, and wait. Do not thank them, do not "
+    "react as if they answered, and do not ask about anything else."
+)
+
+
+def _phone_followup_join(labels: Any) -> str:
+    """"A" / "A and B" / "A, B and C" (descriptions of the covered parts)."""
+    items = [str(label) for label in (labels or ()) if label]
+    if not items:
+        return "the rest of the question"
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
 
 _CUT_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
 
@@ -2955,6 +3489,51 @@ def _cut_line_question_offset(sentence: str) -> int | None:
             if tuple(words[i:i + len(phrase)]) == phrase:
                 return i
     return None
+
+
+#: M036 S01 (lane B, defect 2): the most words a cut line can have played per
+#: second of its audible duration. Generous on purpose (TTS speaks about 2.5 to
+#: 3 words a second; v4 is slower), so a question that really reached the line
+#: is never missed, while a line cut 1.7 s in (d7b4b9f8 q3) cannot pass as
+#: "question reached" because its forwarded text ran ahead of the audio.
+_M036_CUT_MAX_WORDS_PER_SEC = 4.0
+
+
+def _m036_bound_played_text(played: str | None, played_sec: Any) -> str | None:
+    """The played text of a cut line, capped by how long it was audible.
+
+    The SDK's interrupted message text is the TEXT forwarded so far, which
+    can run ahead of the audio when no transcript synchronizer trims it.
+    ``played_sec`` (stopped minus started speaking, from the assistant item's
+    metrics) bounds the words that can have been heard. Unknown duration:
+    the text is returned unchanged."""
+    if not isinstance(played, str) or isinstance(played_sec, bool):
+        return played
+    if not isinstance(played_sec, (int, float)) or not math.isfinite(played_sec) or played_sec < 0:
+        return played
+    limit = int(math.ceil(float(played_sec) * _M036_CUT_MAX_WORDS_PER_SEC))
+    words = played.split()
+    if len(words) <= limit:
+        return played
+    return " ".join(words[:limit])
+
+
+def _m036_cut_played_sec(item: Any, interrupted: bool) -> float | None:
+    """Audible seconds of an interrupted assistant item, or None."""
+    if not interrupted:
+        return None
+    metrics = getattr(item, "metrics", None)
+    if not isinstance(metrics, Mapping):
+        return None
+    start = metrics.get("started_speaking_at")
+    stop = metrics.get("stopped_speaking_at")
+    if isinstance(start, bool) or isinstance(stop, bool):
+        return None
+    if not isinstance(start, (int, float)) or not isinstance(stop, (int, float)):
+        return None
+    if not (math.isfinite(start) and math.isfinite(stop)) or stop < start:
+        return None
+    return float(stop) - float(start)
 
 
 def _classify_cut_line(
@@ -3785,6 +4364,120 @@ def _worker_handles_room(room_name: str, room_metadata: Any) -> bool:
     return is_phone if _phone_agent_name() else not is_phone
 
 
+def _m036_effective_children() -> dict[str, bool]:
+    """M036 S11: what the worker's REAL readers make effective, per child.
+
+    Built from the same predicates the call path uses, including the in-code
+    prerequisites (S04 needs S01, S02 and the continuation router; S07 / S13
+    read S06 themselves). Master OFF makes every entry False."""
+    credit_guard = phone.phone_interrupted_credit_guard_enabled()
+    recovery = phone_recovery.watchdog_speech_pause_enabled()
+    router_active = bool(
+        phone.phone_turn_mode() == phone.PHONE_TURN_MODE_TOOLLESS
+        and not phone.phone_objective_preemptive_enabled()
+    )
+    return {
+        "PHONE_SAARAS_V4": phone.phone_saaras_v4_enabled(),
+        "PHONE_STT_FINAL_METRICS": phone.phone_stt_final_metrics_enabled(),
+        "PHONE_BULBUL_V4": phone.phone_bulbul_v4_enabled(),
+        "PHONE_CARRIER_CALLBACK_GUARD": phone.phone_carrier_callback_guard_enabled(),
+        "PHONE_INTERRUPTED_CREDIT_GUARD": credit_guard,
+        "PHONE_WATCHDOG_SPEECH_PAUSE": recovery,
+        "PHONE_STALE_REPLY_CANCEL": bool(
+            phone_stale_cancel.stale_reply_cancel_enabled()
+            and phone_stale_cancel.inert_reason(
+                credit_guard=credit_guard, recovery=recovery, router_active=router_active,
+            ) is None
+        ),
+        "PHONE_STREAMED_TAIL_RECOVERY": phone.phone_streamed_tail_recovery_enabled(),
+        "PHONE_REPEAT_PRESENCE_REPAIR": phone.phone_repeat_presence_repair_enabled(),
+        "PHONE_ESSENTIAL_ANSWER_REPAIR": phone.phone_essential_answer_repair_enabled(),
+        "PHONE_GENERAL_FOLLOWUPS": phone.phone_general_followups_enabled(),
+        "PHONE_WARM_FACTUAL_REPLIES": phone_warm_facts.phone_warm_factual_replies_enabled(),
+        "PHONE_DATED_ROLE_FACTS": phone_warm_facts.phone_dated_role_facts_enabled(),
+        "PHONE_NATURAL_RECONNECT": phone.phone_natural_reconnect_enabled(),
+        "PHONE_OPENING_SEAM": phone.phone_opening_seam_enabled(),
+        "PHONE_DELIVERED_QNA_CLOSE": _closing_s15.delivered_qna_close_enabled(),
+        "PHONE_TURN_INSTRUCTION_ORDER": phone.phone_turn_instruction_order_enabled(),
+        "PHONE_SUSTAINED_SPEECH_YIELD": bool(
+            phone_speech_yield.sustained_speech_yield_enabled()
+            and phone_speech_yield.inert_reason(
+                credit_guard=credit_guard, recovery=recovery,
+            ) is None
+        ),
+        "PHONE_ANSWER_ASSEMBLY": bool(
+            phone_answer_assembly.answer_assembly_enabled()
+            and phone_answer_assembly.inert_reason(credit_guard=credit_guard) is None
+        ),
+        "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled(),
+        # M036 S21: installed only with S02's controller and S20's ledger.
+        "PHONE_SPEECH_ADMISSION": bool(
+            phone_speech_admission.speech_admission_enabled()
+            and recovery and phone_repair_ledger.repair_budget_enabled()
+        ),
+        # S23 rides S09's acknowledgement guard (the say-back fidelity check).
+        "PHONE_EARLY_ANSWER_MAPPING": bool(
+            phone_early_answers.early_answer_mapping_enabled()
+            and phone_warm_facts.phone_warm_factual_replies_enabled()
+        ),
+    }
+
+
+#: Log-field values (never reply-snapshot phases): the S11 start-up line's
+#: master state and the bundle playout bound's site for a generated reply.
+_M036_MASTER_LOG_PHASE = {True: "master_on", False: "master_off"}
+_M036_STALL_SITE_REPLY = "screening_reply"
+
+
+def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport | None":
+    """M036 S11: one content-free start-up line for the phone bundle profile.
+
+    Flag names never leave the worker: the line carries the status, the
+    master state, the effective-child count and a short non-secret
+    fingerprint (`scripts/m036-release-profile.mjs fingerprint` prints the
+    expected value for a profile file). A broken dependency adds one
+    error line per rule id; nothing changes behaviour here (each child keeps
+    its own in-code prerequisites), so the operator release transaction must
+    see ``bundle_on`` / ``bundle_off`` before lifting the halt.
+
+    Never fatal (bundle review S11 nit): a failure of the check itself logs
+    a content-free ``profile_check_failed`` (not ``bundle_on``, so the
+    operator transaction stops) and the worker still starts."""
+    try:
+        report = phone_m036_bundle.startup_report(_m036_effective_children())
+    except Exception:  # noqa: BLE001 - a diagnostic never stops the worker
+        _log.error(
+            "unknown_event", error_type="phone_m036_bundle_profile",
+            error_category="profile_check_failed",
+        )
+        return None
+    log_method = _log.error if report.status == "unsupported_profile" else _log.info
+    log_method(
+        "unknown_event",
+        error_type="phone_m036_bundle_profile",
+        error_category=report.status,
+        phase=_M036_MASTER_LOG_PHASE[bool(report.master)],
+        schema=report.fingerprint,
+        option_count=report.effective_count,
+    )
+    for rule in report.violations:
+        _log.error(
+            "unknown_event",
+            error_type="phone_m036_bundle_profile",
+            error_category="dependency_violation",
+            rejection_reason=rule,
+        )
+    if not report.master and report.requested_count:
+        # Master OFF overrides: children left ON are recorded only as a count.
+        _log.info(
+            "unknown_event",
+            error_type="phone_m036_bundle_profile",
+            error_category="children_requested_master_off",
+            option_count=report.requested_count,
+        )
+    return report
+
+
 def build_worker_options() -> WorkerOptions:
     """Construct WorkerOptions, naming the worker ONLY when configured.
 
@@ -3892,6 +4585,8 @@ def build_worker_options() -> WorkerOptions:
         return WorkerOptions(**options)
     agent_name = _phone_agent_name()
     if agent_name:
+        # M036 S11: the phone bundle profile, checked once at worker start.
+        _log_m036_bundle_profile()
         if phone.phone_coverage_judge_enabled():
             judge_config = phone.phone_judge_runtime_config()
             log_method = _log.info if judge_config.ok else _log.error
@@ -4553,6 +5248,195 @@ def _voicemail_shaped(value: str) -> bool:
     )
 
 
+# ── M036 S08: the carrier callback veto (PHONE_CARRIER_CALLBACK_GUARD) ──
+#
+# RCA (Executive 4, Early F1): "I'm sorry, this person is not available" (an
+# Indian carrier's forwarded-call message) was judged not_now_busy and the bot
+# offered a callback to a machine. This is a NARROW shape for that veto only:
+# it never makes a call machine, and `_is_machine_text` / `_voicemail_shaped`
+# (the legacy and voicemail readers) are unchanged. Each phrase is the
+# carrier's or the voicemail system's own wording, anchored on its subject
+# ("the person / number / subscriber"), never a bare "not available".
+_CARRIER_STRONG_RE = re.compile(
+    # "The person/number you are calling (is not available)", either half.
+    r"\b(?:number|subscriber|person|customer)\s+you(?:'re|\s+are|'ve|\s+have)\s+"
+    r"(?:calling|called|dialled|dialed|trying\s+to\s+reach)\b|"
+    # "(I'm sorry,) this person is not available", and the split-final
+    # fragment "person is not available." STT leaves on its own.
+    r"\b(?:(?:this|the)\s+)?(?:person|subscriber)\s+is\s+(?:currently\s+|presently\s+)?"
+    r"(?:not\s+available|unavailable|not\s+reachable|unreachable|switched\s+off|"
+    r"out\s+of\s+(?:service|coverage))\b|"
+    r"\b(?:this|the)\s+number\s+is\s+(?:currently\s+|presently\s+)?"
+    r"(?:not\s+available|unavailable|not\s+reachable|unreachable|switched\s+off|"
+    r"out\s+of\s+(?:service|coverage))\b|"
+    # Forwarded / diverted to the voicemail system.
+    r"\byour\s+call\s+(?:has\s+been|is\s+being|is)\s+(?:forwarded|diverted|transferred)\b|"
+    r"\bautomated\s+voice\s+messag|"
+    # Recording instructions. "leave / record a message" counts only with the
+    # system's own framing ("please leave…", "would like to leave…", "…after
+    # the tone", "voice mail"): a person's "Driving, leave a message." is not
+    # a carrier (review fix).
+    r"\b(?:when|once)\s+you\s+(?:have\s+|'ve\s+)?finished\s+recording\b|"
+    r"\byou\s+may\s+(?:now\s+)?hang\s+up\b|"
+    r"\b(?:please|kindly|like\s+to|wish\s+to)\s+(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:leave|record)\s+(?:a|an|your)\s+(?:(?:additional|short|brief|voice)\s+)?message\s+"
+    r"(?:after|at)\s+the\s+(?:tone|beep)\b|"
+    r"\bvoice\s*mail\b[^.?!\n]{0,40}\b(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:reply|speak)\s+after\s+the\s+(?:tone|beep)\b|\bat\s+the\s+(?:tone|beep)\b|"
+    # Hindi carrier wording, as `_MACHINE_RE` / `_VOICEMAIL_SHAPE_RE` spell it.
+    r"\baap\s+jis\s+(?:number|vyakti)\b|\bjis\s+number\s+(?:par|pe|ko)\s+aap\b|"
+    r"\bdial\s+kiya\s+gaya\s+number\b|\bincoming\s+(?:call\s+)?(?:ki\s+)?suvidha\b|"
+    "आप\\s*जिस\\s*(?:नंबर|नम्बर|व्यक्ति)|"
+    "पहु(?:ं|ँ)च\\s*से\\s*बाहर",
+    re.IGNORECASE,
+)
+#: A carrier's own apology ("I'm sorry, the person…") at the START of an
+#: utterance is lifted before the person markers are read: it is the only
+#: first-person wording a carrier message uses.
+_CARRIER_APOLOGY_RE = re.compile(
+    r"^\s*(?:(?:i'?m|i\s+am|im|we'?re|we\s+are)\s+)?(?:very\s+|so\s+|really\s+)?"
+    r"sorry\b[\s,.!;:-]*",
+    re.IGNORECASE,
+)
+#: A PERSON's markers: any one, anywhere in what was heard, keeps the callback
+#: (human evidence wins). `_FIRST_PERSON_RE` (I / me / my / he / she, Hindi
+#: main / मैं), other personal pronouns, a question, a wh-word, a request
+#: addressed to us, or a time / day a person proposes.
+_CARRIER_PERSON_RE = re.compile(
+    r"\?|\b(?:they|them|their|him|her|his|hers|we|us|our)\b|"
+    r"\b(?:who|whom|whose|which|what|why|where)\b|"
+    r"\b(?:can|could|will|would|shall)\s+(?:you|we|i)\b|"
+    r"\bcall\s+(?:me|him|her|us|them|back|karo|kijiye|kariye|kar\s+(?:do|dena|lena))\b|"
+    r"\b(?:baad|bad)\s+(?:mein|me|main)\b|\babhi\s+(?:nahi|nahin)\b|"
+    r"\b(?:tomorrow|tonight|today|kal|evening|morning|afternoon|shaam|subah)\b|"
+    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|o'?clock)\b|"
+    # Review fix: a time a person proposes, spelled out or bare ("call after
+    # six", "after 6", "in an hour", "in ten minutes"). Not "later" or "after
+    # some time": a carrier says "please call later / after some time".
+    r"\b(?:after|at|by|around|till|until|before)\s+(?:\d{1,2}(?::\d{2})?|one|two|three|"
+    r"four|five|six|seven|eight|nine|ten|eleven|twelve|noon|lunch)\b|"
+    r"\b(?:in|after)\s+(?:an?|one|two|three|half\s+an?)\s+hours?\b|"
+    r"\b(?:in|after)\s+(?:\d{1,3}|five|ten|fifteen|twenty|thirty|forty|a\s+few|few)\s+"
+    r"(?:minutes?|mins?)\b|"
+    # Hinglish first-person "hoon / hun" (a carrier's Hindi says "hai / hain").
+    r"\b(?:hoon|hun)\b",
+    re.IGNORECASE,
+)
+
+
+def _carrier_lines(value: str) -> list[str]:
+    return [
+        _CARRIER_APOLOGY_RE.sub("", line)
+        for line in value.replace("’", "'").split("\n")
+    ]
+
+
+def _carrier_callback_shaped(value: str, context: "str | None" = None) -> bool:
+    """M036 S08: does what was heard read as a carrier / voicemail-system message?
+
+    ``value`` is one utterance, or several joined with a newline in spoken
+    order (a message split across finals is read joined). ``context`` (default
+    ``value``) is everything heard in the window: ONE person marker anywhere
+    in it and this is a person, whatever else was said. Used only to veto a
+    callback before a person was confirmed; never a machine verdict.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    heard = context if isinstance(context, str) and context.strip() else value
+    for line in _carrier_lines(heard):
+        if _FIRST_PERSON_RE.search(line) or _CARRIER_PERSON_RE.search(line):
+            return False
+    lines = _carrier_lines(value)
+    joined = " ".join(line.strip() for line in lines if line.strip())
+    return _CARRIER_STRONG_RE.search(joined) is not None
+
+
+# ── M036 S08 (lane I review): the grant veto's NARROW shape ─────────────────
+#
+# A grant may be vetoed only on words a RECORDING SYSTEM says: a voicemail
+# instruction or a forwarded-to-voicemail notice. A carrier STATUS message
+# ("the number / person you are calling…", "aap jis number…", "this number is
+# not reachable") is not here: a willing person can echo it ("Haan, aap jis
+# number pe call kar rahe ho wahi hai, boliye", "the person you are calling is
+# speaking, go ahead"), and today's judge never granted such a message in the
+# lane I bank (0 of 40 carrier items, 0 of 19 in the review's). Each phrase is
+# also matched by `_CARRIER_STRONG_RE`, so a vetoed grant arms the latch the
+# way every carrier reading does. Bare "you may hang up" is left out (a person
+# can say it); the system says it after "finished recording", which is here.
+_CARRIER_RECORDING_RE = re.compile(
+    r"\b(?:when|once)\s+you\s+(?:have\s+|'ve\s+)?finished\s+recording\b|"
+    r"\b(?:please|kindly|like\s+to|wish\s+to)\s+(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:leave|record)\s+(?:a|an|your)\s+(?:(?:additional|short|brief|voice)\s+)?message\s+"
+    r"(?:after|at)\s+the\s+(?:tone|beep)\b|"
+    r"\bvoice\s*mail\b[^.?!\n]{0,40}\b(?:leave|record)\s+(?:a|an|your)\s+"
+    r"(?:(?:additional|short|brief|voice)\s+)?message\b|"
+    r"\b(?:reply|speak)\s+after\s+the\s+(?:tone|beep)\b|\bat\s+the\s+(?:tone|beep)\b|"
+    r"\byour\s+call\s+(?:has\s+been|is\s+being|is)\s+(?:forwarded|diverted|transferred)\b|"
+    r"\bautomated\s+voice\s+messag",
+    re.IGNORECASE,
+)
+
+
+def _carrier_grant_shaped(value: str, context: "str | None" = None) -> bool:
+    """M036 S08 (lane I): may a grant resting on ``value`` be vetoed?
+
+    The same person-marker rule as `_carrier_callback_shaped` (one marker
+    anywhere in ``context`` and it is a person), but only the recording-system
+    wording of `_CARRIER_RECORDING_RE`. Used only to take a grant away before
+    a person was confirmed; never a machine verdict, never a grant.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    heard = context if isinstance(context, str) and context.strip() else value
+    for line in _carrier_lines(heard):
+        if _FIRST_PERSON_RE.search(line) or _CARRIER_PERSON_RE.search(line):
+            return False
+    lines = _carrier_lines(value)
+    joined = " ".join(line.strip() for line in lines if line.strip())
+    return _CARRIER_RECORDING_RE.search(joined) is not None
+
+
+def _carrier_callback_vetoed(value: str, *, path: str, log: bool = True) -> bool:
+    """The legacy-path veto: flag ON and carrier-shaped. Logs a category only.
+
+    ``log`` False: a reading that does not act (the judge decides), so the
+    veto line counts only vetoes that routed the call.
+    """
+    if not phone.phone_carrier_callback_guard_enabled():
+        return False
+    if not _carrier_callback_shaped(value):
+        return False
+    if log:
+        _log.info(
+            "unknown_event", error_type="phone_carrier_callback_veto",
+            error_category=path,
+        )
+    return True
+
+
+def _identity_carrier_veto(reply: str, latch: Any) -> bool:
+    """The legacy identity reader's carrier predicate (first reply only, flag ON).
+
+    Nothing was accepted before the first identity reply, so when it reads as
+    a carrier message the latch the reader just set on it is owned by the
+    carrier, whatever the identity verdict: the consent reader's veto stays
+    armed for the carrier's next words. `phone.run_phone_gate` re-routes (and
+    logs) only an `unavailable` verdict.
+    """
+    if not phone.phone_carrier_callback_guard_enabled():
+        return False
+    if not _carrier_callback_shaped(reply):
+        return False
+    try:
+        latch.note_carrier_reply(person_before=False)
+    except Exception:  # noqa: BLE001 — the latch never fails the gate
+        pass
+    return True
+
+
 _WRONG_NUMBER_RE = re.compile(
     r"wrong number|no one (?:by|with) that name|nobody (?:by|with) that name|"
     r"you(?:'ve| have) got the wrong",
@@ -4907,7 +5791,10 @@ _RECORDING_CONFLICT_RE = re.compile(
 )
 
 
-def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | None:
+def classify_answer_text(
+    text: str, *, candidate_spoke: bool = False, carrier_veto_open: bool | None = None,
+    carrier_veto_log: bool = True,
+) -> str | None:
     """Map one spoken response to a gate outcome, or None if unreadable.
 
     Order matters: opt-out and wrong-number are checked before refusal, because
@@ -4918,7 +5805,16 @@ def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | N
     heard on this call, machine wording never decides — "press 1" or "voice
     mail" in a person's mouth is not an answering machine. The rest of the
     turn is classified as if the machine branch did not exist.
+
+    ``carrier_veto_open`` (M036 S08): no PERSON confirmed yet, so a
+    carrier-shaped callback is vetoed (flag ON only). Defaults to
+    ``not candidate_spoke``; the consent reader passes the latch's
+    `person_confirmed` reading, which a carrier's own words do not set.
+    ``carrier_veto_log`` False: this reading does not act (the acting judge
+    decides), so a veto is not logged as one.
     """
+    if carrier_veto_open is None:
+        carrier_veto_open = not candidate_spoke
     value = (text or "").strip()
     if not value:
         return None
@@ -4949,6 +5845,10 @@ def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | N
     if (phone.phone_preconsent_callback_requested(value)
             and not _RECORDING_CONFLICT_RE.search(value)
             and not re.search(r"\bnot interested\b", value, re.IGNORECASE)):
+        # M036 S08: a carrier message is never scheduled around (re-ask).
+        if carrier_veto_open and _carrier_callback_vetoed(
+                value, path="legacy", log=carrier_veto_log):
+            return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
     if _REFUSED_RE.search(value):
         return phone.CLASSIFY_REFUSED
@@ -4959,6 +5859,9 @@ def classify_answer_text(text: str, *, candidate_spoke: bool = False) -> str | N
         # recording objection in the same turn is not something to schedule
         # around, so it keeps the re-ask, as the callback branch above does.
         if _RECORDING_CONFLICT_RE.search(value):
+            return None
+        if carrier_veto_open and _carrier_callback_vetoed(
+                value, path="legacy", log=carrier_veto_log):
             return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
     if _AMBIGUOUS_RE.search(value):
@@ -5091,6 +5994,7 @@ async def _judge_consent_reply(
     question_anchor: "Callable[[], int | None] | None",
     budget: "phone.GateBudget | None",
     spoke_before: bool,
+    person_before: bool | None = None,
 ) -> _ConsentJudgement:
     """llm mode: judge ONE closed consent reply and map it to the gate's vocabulary.
 
@@ -5117,7 +6021,9 @@ async def _judge_consent_reply(
     fallback: dict[str, Any] = {}
 
     def _legacy() -> str:
-        verdict = classify_answer_text(state["text"], candidate_spoke=spoke_before)
+        verdict = classify_answer_text(
+            state["text"], candidate_spoke=spoke_before,
+            carrier_veto_open=None if person_before is None else not person_before)
         if verdict == phone.CLASSIFY_HUMAN and not _turn_started_after(
                 chosen, judge.recording_anchor_ms()):
             _log.info(
@@ -5128,6 +6034,7 @@ async def _judge_consent_reply(
         if (verdict == phone.CLASSIFY_HUMAN and state["grant_text"] != state["text"]
                 and classify_answer_text(
                     state["grant_text"], candidate_spoke=spoke_before,
+                    carrier_veto_open=False,
                 ) != phone.CLASSIFY_HUMAN):
             _log.info(
                 "unknown_event", error_type="phone_gate_turn_barrier",
@@ -5357,6 +6264,9 @@ async def _classify_phone_answer(
                 continue
             legacy_grant = classify_answer_text(
                 candidate_text, candidate_spoke=latch.confirmed,
+                # Only "is it a grant?" is asked here: a carrier veto (None
+                # instead of a callback) cannot change that, so none is logged.
+                carrier_veto_open=False,
             ) == phone.CLASSIFY_HUMAN
             if legacy_grant and not gate_judge.turn_is_grant_evidence(item):
                 # Words with no speech timing cannot be shown to answer THIS
@@ -5406,7 +6316,11 @@ async def _classify_phone_answer(
         # sets the latch for everything after it. Only a CONFIRMED latch
         # silences machine wording; skipped words alone (the weak latch) do not.
         spoke_before = latch.confirmed
-        legacy_decision = classify_answer_text(text, candidate_spoke=spoke_before)
+        person_before = latch.person_confirmed
+        legacy_decision = classify_answer_text(
+            text, candidate_spoke=spoke_before, carrier_veto_open=not person_before,
+            # An acting judge decides (its fallback re-reads and logs).
+            carrier_veto_log=not (judge is not None and judge.acting))
         decision = legacy_decision
         judged_valid = False
         reask_reason: str | None = None
@@ -5422,7 +6336,7 @@ async def _classify_phone_answer(
                 outcome = await _judge_consent_reply(
                     judge, phase, line, text=text, chosen=chosen, turns=turns,
                     question_anchor=question_anchor, budget=budget,
-                    spoke_before=spoke_before,
+                    spoke_before=spoke_before, person_before=person_before,
                 )
                 text = outcome.text
                 decision = outcome.decision
@@ -5444,6 +6358,10 @@ async def _classify_phone_answer(
             latch.note_reply(
                 text, machine_match=False, source=gate_judge.SPOKE_SOURCE_CONSENT,
             )
+            if (decision is None and phone.phone_carrier_callback_guard_enabled()
+                    and _carrier_callback_shaped(text)):
+                # M036 S08: a carrier's words are not a person (veto stays armed).
+                latch.note_carrier_reply(person_before=person_before)
         if decision == phone.CLASSIFY_HUMAN and on_grant_evidence is not None:
             try:
                 on_grant_evidence(evidence_item)
@@ -5569,6 +6487,8 @@ def phone_question_instructions(
         "allowed and verbatim wording is not required. Do not introduce another "
         "objective, summarize the call, or say goodbye."
     )
+    # M036 S09 (PHONE_WARM_FACTUAL_REPLIES): non-evaluative examples when ON.
+    opener = phone_warm_facts.phone_warm_question_opener(opener)
     if resume_on_file:
         opener += (
             " Treat resume details as "
@@ -5590,10 +6510,10 @@ def phone_question_instructions(
     # message the model provably reads. PR-8 also puts the full expressiveness /
     # discipline / no-markdown blocks in the construction-time prompt; this
     # short copy remains as cheap, battle-tested defense in depth.
-    lines.append(
+    lines.append(phone_warm_facts.phone_warm_per_turn_style(  # M036 S09
         phone.PHONE_PER_TURN_STYLE_TEXT if resume_on_file
         else phone.PHONE_PER_TURN_STYLE_NO_RESUME_TEXT
-    )
+    ))
     return "\n".join(lines)
 
 
@@ -5651,7 +6571,10 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
     # speaking model writes expressive, well-punctuated lines the Sarvam voice can
     # render with tone. Prepended (not merged into the sha-pinned `system_prompt`),
     # so the browser prompt surface is byte-identical.
-    text = phone.PHONE_PERSONA_TEXT + phone.PHONE_TTS_EMOTION_TEXT + system_prompt(
+    warm_factual = phone_warm_facts.phone_warm_factual_replies_enabled()  # M036 S09
+    text = phone.PHONE_PERSONA_TEXT + phone_warm_facts.phone_warm_emotion_text(
+        phone.PHONE_TTS_EMOTION_TEXT,
+    ) + system_prompt(
         candidate_name=candidate_name,
         role_title=state.role_title,
         role_focus=(state.role_focus or ", ".join(state.role_required_skills))[:600],
@@ -5665,6 +6588,8 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         # browser lane calls system_prompt() without this flag, so its sha-pinned
         # surface stays byte-identical.
         name_unverified=True,
+        # M036 S09: phone-only policy; omitted (historical bytes) when OFF.
+        **({"phone_policy": "warm_factual"} if warm_factual else {}),
     )
     text = (
         text
@@ -5679,6 +6604,8 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         + phone.PHONE_ROLE_GROUNDING_TEXT
         + phone.PHONE_TURN_DISCIPLINE_TEXT
         + phone.PHONE_EXPRESSIVENESS_TEXT
+        # M036 S09: "" when PHONE_WARM_FACTUAL_REPLIES is OFF (historical bytes).
+        + phone_warm_facts.phone_warm_factual_prefix_text()
     )
     # Resume-conflict probing rides the compacted evidence: only offer the
     # directive when there is evidence to reconcile against. Omitting it when
@@ -5688,7 +6615,7 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         text = text + phone.PHONE_RESUME_CONFLICT_TEXT
     else:
         text = text + phone.PHONE_NO_RESUME_TEXT
-    resume = phone.render_resume_context(state.turns)
+    resume = phone.phone_resume_context_for_leg(state.turns)  # M036 S16
     return f"{text}\n\n{resume}" if resume else text
 
 
@@ -6073,13 +7000,40 @@ def _build_provider_session(
                 error_category="explicit_vad_unavailable",
             )
 
-    session = AgentSession(
-        stt=sarvam.STT(
+    if phone_mode:
+        from phone_stt import build_phone_stt
+        session_stt = build_phone_stt(
+            sarvam, enabled=phone.phone_saaras_v4_enabled(),
+            model=os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
+            language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
+            options=sarvam_vad_options,
+            diagnostic=lambda status: _log.info(
+                "unknown_event", error_type="phone_stt_profile", error_category=status,
+            ),
+        )
+    else:
+        session_stt = sarvam.STT(
             model=os.getenv("SARVAM_STT_MODEL", "saaras:v3"),
             language=os.getenv("SARVAM_LANGUAGE", "en-IN"),
             **sarvam_vad_options,
-        ),
-        tts=sarvam.TTS(
+        )
+    if phone_mode:
+        # M036 S10: OFF (master or child) forwards these exact legacy kwargs;
+        # ON is one atomic v4 profile. In-band TTS faults go to S02 recovery.
+        from phone_tts import build_phone_tts, profile_logger, v4_pace_setting
+        v4_enabled = phone.phone_bulbul_v4_enabled()
+        session_tts = build_phone_tts(
+            sarvam, enabled=v4_enabled,
+            model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
+            speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
+            pace=phone.phone_tts_pace(), temperature=1.0,
+            diagnostic=profile_logger(_log),
+            # Lane D: the v4 profile's own pace (PHONE_BULBUL_V4_PACE); read
+            # only when the v4 profile is effective. OFF: not passed at all.
+            **({"v4_pace": v4_pace_setting()} if v4_enabled else {}),
+        )
+    else:
+        session_tts = sarvam.TTS(
             model=os.getenv("SARVAM_TTS_MODEL", "bulbul:v3"),
             speaker=os.getenv("SARVAM_TTS_VOICE", "simran"),
             # PHONE ONLY knob, default 1.0 — the browser lane keeps the frozen
@@ -6092,7 +7046,10 @@ def _build_provider_session(
             # browser/WebRTC path is deliberately frozen/sha-pinned, so it keeps
             # 0.8 untouched (mirrors the LLM temperature gating just below).
             temperature=(1.0 if phone_mode else 0.8),
-        ),
+        )
+    session = AgentSession(
+        stt=session_stt,
+        tts=session_tts,
         # PHONE ONLY: the interviewer LLM is built by a dedicated factory that
         # selects the NATIVE google-genai plugin (default — engages Gemini
         # implicit prompt caching, cutting the per-turn prefill/TTFT tail) or the
@@ -6259,6 +7216,104 @@ async def _run_phone_entrypoint(ctx: JobContext, room_name: str) -> None:
     )
 
 
+def _m036_sdk_stream_speech() -> Any:
+    """M036 S04: the SpeechHandle whose SDK speech task is running, or None.
+
+    livekit-agents 1.6.4 sets ``agent_activity._SpeechHandleContextVar`` on
+    every speech task (``generate_reply`` and ``say()`` alike) and the TTS task
+    inherits it, so inside ``tts_node`` this names the exact handle whose
+    frames are produced. None without the real SDK or outside a speech task.
+    """
+    import contextvars  # noqa: PLC0415
+
+    try:
+        from livekit.agents.voice import agent_activity as _activity  # noqa: PLC0415
+        var = getattr(_activity, "_SpeechHandleContextVar", None)
+        if not isinstance(var, contextvars.ContextVar):
+            return None
+        return var.get(None)
+    except Exception:  # noqa: BLE001 - no SDK context: the generation decides
+        return None
+
+
+def _m036_speech_yielder(
+    *, agent: Any, session: Any, recovery: Any, credit_guard: bool, **context: Any,
+) -> "phone_speech_yield.SpeechYield | None":
+    """M036 lane B: build and install the sustained-speech yield, or None.
+
+    OFF (master or child): None, nothing installed, nothing logged. ON with a
+    missing prerequisite (S01 credit guard, S02 recovery owner): None, one
+    content-free ``inert`` line naming it.
+    """
+    if not phone_speech_yield.sustained_speech_yield_enabled():
+        return None
+    reason = phone_speech_yield.inert_reason(
+        credit_guard=credit_guard, recovery=bool(getattr(recovery, "enabled", False)),
+    )
+    if reason is not None:
+        _log.warn(
+            "unknown_event", error_type=phone_speech_yield.LOG_TYPE,
+            error_category="inert", rejection_reason=reason,
+        )
+        return None
+    owner = phone_speech_yield.SpeechYield(
+        clock=_monotonic,
+        log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+        flags_on=lambda: (
+            phone_speech_yield.sustained_speech_yield_enabled()
+            and phone_recovery.watchdog_speech_pause_enabled()
+            and phone.phone_interrupted_credit_guard_enabled()
+        ),
+        **context,
+    )
+    setattr(agent, "_m036_speech_yield", owner)
+    _log.info(
+        "unknown_event", error_type=phone_speech_yield.LOG_TYPE,
+        error_category="installed", duration_sec=owner.threshold,
+        option_count=owner.max_false,
+    )
+    return owner
+
+
+def _m036_stale_canceller(
+    *, agent: Any, session: Any, recovery: Any, credit_guard: bool, router_active: bool,
+    **context: Any,
+) -> "phone_stale_cancel.StaleReplyCanceller | None":
+    """M036 S04: build and install the stale-reply canceller, or return None.
+
+    OFF (master or child): None, nothing installed, nothing logged. ON with a
+    missing prerequisite (S01 credit guard, S02 recovery owner, the active
+    continuation router): None, one content-free ``inert`` line naming it.
+    """
+    if not phone_stale_cancel.stale_reply_cancel_enabled():
+        return None
+    reason = phone_stale_cancel.inert_reason(
+        credit_guard=credit_guard, recovery=bool(getattr(recovery, "enabled", False)),
+        router_active=router_active,
+    )
+    if reason is not None:
+        _log.warn(
+            "unknown_event", error_type=phone_stale_cancel.LOG_TYPE,
+            error_category="inert", rejection_reason=reason,
+        )
+        return None
+    canceller = phone_stale_cancel.StaleReplyCanceller(
+        clock=_monotonic,
+        log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+        recovery=recovery,
+        flags_on=lambda: (
+            phone_stale_cancel.stale_reply_cancel_enabled()
+            and phone_recovery.watchdog_speech_pause_enabled()
+            and phone.phone_interrupted_credit_guard_enabled()
+        ),
+        stream_speech=_m036_sdk_stream_speech,
+        **context,
+    )
+    setattr(agent, "_m036_stale_cancel", canceller)
+    setattr(agent, "_m036_frame_veto", canceller.frame_vetoed)
+    return canceller
+
+
 async def _run_native_phone_screening(
     *,
     session: Any,
@@ -6324,6 +7379,10 @@ async def _run_native_phone_screening(
     # final. (text, turn_started_at_ms). Defaulted to a no-op so a
     # direct-coordinator test harness stays valid.
     persist_candidate_text: "Callable[[str, int | None], None] | None" = None,
+    # M036 S07: the session's answered anchor (wall-clock ms) for the shared
+    # probe time admission. None (direct-coordinator tests): the coordinator
+    # start is used as the connected-time origin.
+    connected_anchor_ms: list[int | None] | None = None,
 ) -> phone.PhoneGateResult:
     """Run post-consent screening through LiveKit's native turn lifecycle.
 
@@ -6393,9 +7452,48 @@ async def _run_native_phone_screening(
     # redundant bot turns. The latch closes that loop deterministically.
     goodbye_latched: dict[str, bool] = {"value": False}
     speech_watchdog_task: list[asyncio.Task | None] = [None]
+    # M036 S02 (PHONE_WATCHDOG_SPEECH_PAUSE): the single recovery owner. Inert
+    # (enabled=False, every method a no-op) unless master AND child are on.
+    m036_recovery = phone_recovery.RecoveryController(
+        enabled=phone_recovery.watchdog_speech_pause_enabled(), clock=_monotonic,
+        log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+    )
+    # Bundle fix (S02 x S03): finals-only server segmentation changes what
+    # "no words yet" proves; read only by the S02 controller when it is on.
+    m036_recovery.finals_only_stt = bool(
+        m036_recovery.enabled and phone.phone_saaras_v4_enabled()
+    )
     generation_empty = asyncio.Event()
     generation_empty_reason: list[str | None] = [None]
     closing = ClosingStateMachine()
+    # M036 S15 (dark): delivered "any questions?" invite and bounded goodbye.
+    # Read once per leg. OFF keeps every closing transition byte-identical.
+    s15_on = _closing_s15.delivered_qna_close_enabled()
+    s15_invite: dict[str, Any] = {
+        "bound": False, "seq": None, "reinvite_used": False,
+        "reinvite_seq": None, "resolved": None, "awaiting_turn": False,
+        "observed": asyncio.Event(), "task": None,
+        # S06 x S15 (integration fix): a repeat request straight after the
+        # delivered invite re-says it once, without spending a Q&A round.
+        "qna_repeat_used": False,
+        # Lane A: re-invite attempts cut before any audio (bounded).
+        "unheard": 0,
+        # Lane A final: some invite attempt's question actually played, and
+        # the one fixed invite carried by the first Q&A reply was used.
+        "heard": False,
+        "qna_invite_carried": False,
+        # Lane A final: one presence check in Q&A answered ("Yes, I'm here").
+        "qna_presence_used": False,
+    }
+    # Every playout callback (seq, interrupted, text, fresh), newest last:
+    # toolless commits after the invite may already have played.
+    s15_recent: list[tuple[Any, bool, Any, bool]] = []
+    s15_last_text: list[Any] = [None]
+    # Whole questions whose played answer was a deferral, and the answer
+    # (handle seq + question key) still waiting for its playout callback.
+    s15_qna_deferred: set[str] = set()
+    s15_qna_answer: dict[str, Any] = {"seq": None, "key": None}
+    s15_tasks: set[asyncio.Task] = set()
     qna_rounds = {"value": 0}
     qna_answer_delivery = {"sequence": None, "delivered": False}
     # M013 S01 T09: the Q&A judge, the filler/go-ahead counter (bounded by
@@ -6490,10 +7588,19 @@ async def _run_native_phone_screening(
             "phase": phase,
         })
 
+    #: M036 S13: key -> (line, ask) of a held general follow-up (empty when off).
+    general_followup_snapshot: dict[str, tuple[str, str]] = {}
+
     def set_question_reply_snapshot(question: Any, answer: Any = None) -> None:
         """Snapshot both ordinary and acknowledgement-free recovery paths."""
         if question is None:
             set_reply_snapshot(phone.PHONE_ASSESSMENT_CLOSING_TEXT, phase="closing")
+            return
+        if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
+            held_line, held_ask = general_followup_snapshot[question.key]
+            set_reply_snapshot(
+                held_line, objective=question.spoken_text, fallback_without_prefix=held_ask,
+            )
             return
         set_reply_snapshot(
             phone.phone_fallback_reply(question, answer, cursor_index=cursor),
@@ -6536,6 +7643,16 @@ async def _run_native_phone_screening(
     # (one per candidate turn) that lives only for the leg.
     commit_tasks: set[asyncio.Task] = set()
     commit_lock = asyncio.Lock()
+    # Fix integration 2 (S01, F2/F5): each exchange's OWN commit task (so a
+    # turn waits on that task only, never on an unrelated shadow judge); the
+    # commit task a pinned exchange's commit must follow; and the per-turn
+    # deadline every commit wait inside one turn hook shares.
+    m036_commit_task_of: dict[int, asyncio.Task] = {}
+    m036_commit_after: dict[int, asyncio.Task] = {}
+    m036_turn_wait: dict[str, float | None] = {"deadline": None}
+    # (F4) exchange id -> the snapshot / objective / control its in-flight
+    # advance reply was authored with (latest exchange only).
+    m036_advance_auth: dict[int, dict[str, Any]] = {}
     # PR-9 state is in-memory and session-bounded. Evidence text is never logged
     # or persisted here; only the existing transcript path stores candidate
     # words. A hash prevents the same discrepancy being asked twice.
@@ -6840,6 +7957,327 @@ async def _run_native_phone_screening(
     advance_reply: dict[str, Any] = {"seq": None, "exchange": None}
     # Continuation asks issued per question key (cap PHONE_CONTINUATION_ASK_CAP).
     continuation_counts: dict[str, int] = {}
+    interrupted_credit_guard = phone.phone_interrupted_credit_guard_enabled()
+    # M036 S01 (lane G): while a final the SDK refused is banked, the next
+    # end-of-turn waits for that speech's own final (`endpointing_phase.
+    # HeldBankFloor`). Fixed-local endpointing only; None with S01 off.
+    m036_bank_floor = _m036_install_bank_floor(
+        session=session, agent=agent, enabled=interrupted_credit_guard,
+        speaking=lambda: bool((candidate_speaking or {}).get("value")),
+        active=lambda: not finished.is_set(),
+    )
+    credit_decision: list[Any] = [None]
+    # S01 (rig lane F): wall ms of the previous turn-hook entry; the local
+    # VAD onsets of THIS turn are read in the window after it.
+    m036_vad_hook_ms: dict[str, int | None] = {"value": None}
+    # S01 (rig lane F): wall ms the latest line finished playing uncut.
+    m036_delivered_wall_ms: dict[str, int | None] = {"value": None}
+    # S01: keys whose ask is known to have reached the candidate (a fully
+    # played line while the key was owed, or a cut line that reached the
+    # question). A cut line on an already-delivered key is a re-ask,
+    # clarification or patience line, never an unheard first ask: the guard
+    # leaves it to the inherited interrupted-recovery path.
+    guard_delivered_keys: set[str] = set()
+    # S01: a heard answer whose origin commit was still in flight past the
+    # bounded wait. Held (uncommitted) for its key and joined to the reply to
+    # the check-back line, so the words reach that key's single boundary.
+    unsettled_reached_answer: dict[str, Any] = {"key": None, "text": ""}
+    # M036 S01 (integration fix): continuation words of an answer whose
+    # boundary was already durable, waiting for (pending) or bound to (by
+    # source_event_id) the next boundary that commits. Read only when the
+    # credit guard is on.
+    m036_carried: dict[str, Any] = {"pending": [], "bound": {}}
+    # M036 S22 (PHONE_ANSWER_ASSEMBLY): one sealed commit payload per question
+    # key in this leg, and the plan index each carried turn continues. None
+    # (never constructed) unless master AND child are on and S01 is effective.
+    m036_assembly = (
+        phone_answer_assembly.AnswerSeals()
+        if phone_answer_assembly.answer_assembly_enabled()
+        and phone_answer_assembly.inert_reason(credit_guard=interrupted_credit_guard) is None
+        else None
+    )
+    # M036 S02 (bundle fix): reply handles whose playout bound is running.
+    m036_playout_guarded: set[int] = set()
+    # Bundle fixes' own leg tasks (playout guards, S16 re-spoken question),
+    # cancelled at teardown; kept apart from S15's task set.
+    m036_leg_tasks: set[asyncio.Task] = set()
+    # M036 S04 (PHONE_STALE_REPLY_CANCEL): exact-handle cancellation of a stale
+    # reply before any output. None (never installed) unless master AND child
+    # are on and S01, S02 and the continuation router are all active.
+    m036_stale = _m036_stale_canceller(
+        agent=agent, session=session, recovery=m036_recovery,
+        credit_guard=interrupted_credit_guard, router_active=overlap_router_active,
+        current_generation=lambda: expected_reply_generation[0],
+        current_handle=lambda: reply_handle[0],
+        output_started=lambda: speech_first_audio.is_set() or getattr(
+            session, "agent_state", None) == "speaking",
+        blocked=lambda: _m036_stale_blocked(),
+        previous_answer=lambda: str((active_exchange or {}).get("candidate") or ""),
+        on_cancelled=lambda generation, deadline: _m036_stale_rearm(generation, deadline),
+    )
+
+    async def _m036_stale_rearm(generation: int, deadline: float | None) -> None:
+        """M036 S04: restart the cancelled generation's first-audio deadline,
+        due ``deadline`` s from now (None: the normal full deadline)."""
+        if (
+            m036_stale is not None and not m036_stale.retired
+            and generation == expected_reply_generation[0]
+        ):
+            await on_reply_expected(rearm_only=True, m036_deadline_sec=deadline)
+
+    def _m036_guard_reply_playout(handle: Any) -> None:
+        """M036 S02 (bundle fix): once a generated reply has released its first
+        frame, its playout is bounded too (S02 alone bounded only the first
+        frame). The bound follows the authored text as it streams (re-read
+        every second), so a long healthy answer is never cut; a playout that
+        outlives it is force-stopped on its exact handle and logged
+        ``output_stalled``; the interrupted line's own callbacks and the
+        silence ladder then take over, as for any cut line.
+        """
+        wait = getattr(handle, "wait_for_playout", None)
+        if handle is None or not callable(wait) or id(handle) in m036_playout_guarded:
+            return
+        m036_playout_guarded.add(id(handle))
+
+        def authored() -> Any:
+            try:
+                source = getattr(agent, "spoken_source_text", None)
+                return source() if callable(source) else None
+            except Exception:  # noqa: BLE001
+                return None
+
+        async def guard() -> None:
+            try:
+                value = wait()
+                if not inspect.isawaitable(value):
+                    return
+                waiter = asyncio.ensure_future(
+                    asyncio.shield(value) if isinstance(value, asyncio.Future) else value,
+                )
+            except Exception:  # noqa: BLE001
+                return
+            started = _monotonic()
+            try:
+                while not waiter.done():
+                    remaining = (
+                        started + phone_recovery.playout_stall_bound(authored()) - _monotonic()
+                    )
+                    if remaining <= 0:
+                        break
+                    await asyncio.wait({waiter}, timeout=min(1.0, remaining))
+                if waiter.done():
+                    return
+                if (
+                    bool(getattr(handle, "interrupted", False))
+                    or getattr(m036_recovery, "active", None) is not None
+                ):
+                    # One owner of the output: a stop already asked for (S14's
+                    # tail drain, S04, a barge-in) or a live recovery episode
+                    # owns this line and its own bounded exit; never a second
+                    # stop of the same handle.
+                    return
+                _log.warn(
+                    "unknown_event", error_type=phone_recovery.LOG_TYPE,
+                    error_category="output_stalled", phase=_M036_STALL_SITE_REPLY,
+                    duration_sec=round(_monotonic() - started, 3),
+                )
+                try:
+                    handle.interrupt(force=True)
+                except Exception:  # noqa: BLE001 - best effort
+                    pass
+            finally:
+                if not waiter.done():
+                    waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+                m036_playout_guarded.discard(id(handle))
+
+        task = asyncio.create_task(guard())
+        m036_leg_tasks.add(task)  # cancelled with the leg at teardown
+        task.add_done_callback(m036_leg_tasks.discard)
+
+    def _m036_stale_blocked() -> str | None:
+        """M036 S04: why the in-flight reply is a protected line (or None)."""
+        if not getattr(agent, "_screening_authorized", False):
+            return "gate"
+        if finished.is_set() or goodbye_latched["value"]:
+            return "closing"
+        if closing.state is ClosingState.CANDIDATE_QNA:
+            return "qna"
+        if closing.state is not ClosingState.SCREENING:
+            return "closing"
+        if revocation.get("confirm_pending") or revocation.get("withdrawal_latched"):
+            return "withdrawal"
+        pending_callback = getattr(agent, "callback_confirmation_pending", None)
+        if callable(pending_callback) and pending_callback():
+            return "callback"
+        if candidate_end_requested.is_set():
+            return "end_requested"
+        if (
+            reply_snapshot.get("phase") != "screening" or not reply_snapshot.get("objective")
+            or conflict_reply_pending["value"] or owed_name_confirm["value"]
+        ):
+            return "protected_phase"
+        if _advance_reply_target() is None:
+            return "no_continuation_target"
+        return None
+
+    # M036 S06: candidate-requested repeat / presence repair (dark). Read
+    # once per call. The latest immutable clarification decision, the
+    # decisions the background commit consumed (test seam), and the
+    # exchanges that already spent their repeat allowance (idempotent).
+    repeat_presence_repair = phone.phone_repeat_presence_repair_enabled()
+    clarification_decision: list[Any] = [None]
+    # Lane D (S07): the exchange / key / text of a held correction of an
+    # earlier answer, so a pre-audio fragment of it stays the same turn.
+    essential_correction_hold: dict[str, Any] = {"exchange_id": None, "key": None, "text": ""}
+    # Fix integration 2 (S07, F1): the S07 facts of the exchange whose advance
+    # reply is in flight (exchange id -> previous exchange, its advance
+    # sequence, whether the ask was delivered, eligibility), so a pre-audio
+    # split final is judged on the MERGED text exactly as one final would be;
+    # and the exchanges whose commit has already read its decisions.
+    m036_s07_context: dict[int, dict[str, Any]] = {}
+    m036_s07_fenced: set[int] = set()
+    # Fix integration 2 (S07, F3): the candidate's immediately previous final
+    # when the patience gate held it as thinking ("give me a moment, I").
+    s07_thinking_hold: dict[str, Any] = {
+        "key": None, "text": "", "delivered": False, "exchange_id": None,
+    }
+    clarification_consumed: list[Any] = []
+    repeat_counted_exchanges: set[int] = set()
+    # M036 S06 (fix-C): a bare acknowledgement ("Yeah") whose background
+    # commit found the candidate already speaking again waits (bounded) for
+    # that next final, so "Sorry, can you come again?" repeats the question
+    # the candidate actually heard instead of the next one. `entries` counts
+    # turn-hook entries (the commit's release signal).
+    s06_late = {"entries": 0, "holding": None, "wake": asyncio.Event()}
+    # M036 S07: narrow essential-answer repair (dark; requires S06). Read once
+    # per call. The shared bot-initiated probe allowance (one per key, three
+    # per call, essential subset two) lives in one idempotent ledger.
+    essential_answer_repair = phone.phone_essential_answer_repair_enabled()
+    spontaneous_probe_ledger = phone.PhoneSpontaneousProbeLedger()
+    # M036 S23: early-answer mapping (dark; requires S09's acknowledgement
+    # guard). One ledger per call leg; None means every S23 branch is skipped.
+    early_answers = (
+        phone_early_answers.EarlyAnswerLedger()
+        if phone_early_answers.early_answer_mapping_enabled()
+        and phone_warm_facts.phone_warm_factual_replies_enabled() else None
+    )
+    probe_clock: dict[str, Any] = {"started_mono": _monotonic(), "episode_mono": {}}
+    # M036 S13: bounded general missing-slot follow-ups (dark; requires S06).
+    # Read once per call. `general_followup` holds the uncommitted words of
+    # the key whose ONE missing part was asked; a coordinator that starts on
+    # restored progress follows PHONE_RECONNECT_PROBES (lane L, below).
+    general_followups = phone.phone_general_followups_enabled()
+    general_followup: dict[str, Any] = {
+        "key": None, "exchange_id": None, "fragments": [], "slot": None,
+        "line": None, "ask": None, "response": None, "prompt": None,
+        "unsettled_exchange": None,
+        # The held first answer's boundary (committed once by the terminal
+        # flush if the call ends before the reply), and the exchange whose
+        # reply was accepted (its boundary keeps the answer's disposition).
+        "staged": None, "accepted": None,
+    }
+    general_followup_restored = bool(cursor or completed)
+    # M036 S13 PHONE_FOLLOWUP_WORDING, read once per call and only when S13 is
+    # effective: "model" (default) or "fixed" (the rollback; it logs nothing).
+    followup_model = bool(general_followups) and (
+        phone.phone_followup_wording() == phone.PHONE_FOLLOWUP_WORDING_MODEL
+    )
+    if followup_model:
+        _log.info(
+            "unknown_event", error_type="phone_general_followup",
+            error_category=(
+                "followup_wording_invalid" if phone.phone_followup_wording_invalid()
+                else "followup_wording_model"
+            ),
+        )
+    #: True while the S09 stream guards are armed for ONE model-worded
+    #: follow-up generation (cleared by the next authorization).
+    model_followup_armed = [False]
+    # M036 lane L (PHONE_RECONNECT_PROBES): read once per coordinator, only
+    # while S07 or S13 is effective. On a leg entered on restored progress or
+    # on `consent.resumed`, "fresh" (default) gives S07 / S13 a fresh per-leg
+    # allowance inside the unchanged per-leg caps; "none" keeps the earlier
+    # fail-closed rule. Only the ENTRY key (owed at the restored cursor) can
+    # have been probed on an earlier leg: every earlier key is completed (the
+    # cursor moves only on a server-confirmed commit) and no later key was
+    # ever current, so a probe on the entry key is logged (content-free).
+    reconnect_probe_policy: tuple[str, bool] | None = (
+        phone.phone_reconnect_probe_policy()
+        if essential_answer_repair or general_followups else None
+    )
+    reconnect_entry_key = (
+        getattr(state.question_at(cursor), "key", None)
+        if reconnect_probe_policy is not None else None
+    )
+    reconnect_probe_warned = [False]
+
+    def _answer_reask_cap() -> int:
+        cap = phone.phone_answer_gate_max_reasks()
+        return min(2, cap) if interrupted_credit_guard else cap
+
+    # M036 S20 (PHONE_REPAIR_BUDGET, dark): one shared repair ledger, read once
+    # per call. While installed it is the ONLY writer of the re-ask counters
+    # above (held by reference, so test seeds still apply) and every re-ask
+    # site and commit fence reads its one predicate / immutable verdicts.
+    # None = OFF: every site runs its inherited counter code unchanged.
+    repair_ledger = (
+        phone_repair_ledger.RepairLedger(
+            answer_counts=answer_reask_counts, drift_counts=ask_drift_reask_counts,
+            interrupted_counts=interrupted_reask_counts,
+            continuation_counts=continuation_counts,
+            repeat_exchanges=repeat_counted_exchanges,
+            probe_ledger=spontaneous_probe_ledger, answer_cap=_answer_reask_cap,
+            log=lambda *args, **fields: _log.info(*args, **fields),
+            combined_cap=combined_reask_cap, interrupted_cap=INTERRUPTED_REASK_CAP,
+            continuation_cap=PHONE_CONTINUATION_ASK_CAP,
+        )
+        if phone_repair_ledger.repair_budget_enabled() else None
+    )
+
+    # M036 S21 (PHONE_SPEECH_ADMISSION, dark): S02's controller admits every
+    # routed non-reply output and holds ONE output lease bound to the exact
+    # spoken handle. Needs S02 (the controller) and S20 (the ledger) at the
+    # point of use. None = OFF: every say site runs exactly as before.
+    m036_admission = (
+        phone_speech_admission.SpeechAdmission(
+            clock=_monotonic,
+            log=lambda level, **fields: getattr(_log, level)("unknown_event", **fields),
+        )
+        if (
+            m036_recovery.enabled and repair_ledger is not None
+            and phone_speech_admission.speech_admission_enabled()
+        ) else None
+    )
+    if m036_admission is not None:
+        m036_recovery.admission = m036_admission
+
+    def _m036_admitted(kind: str, family: str) -> bool:
+        """M036 S21: True when the proposed line may speak now (always True
+        with S21 off). The caller speaks in the same synchronous run."""
+        if m036_admission is None:
+            return True
+        return m036_admission.admit(kind, family).admitted
+
+    def _m036_bind(handle: Any, kind: str, family: str, text: Any) -> None:
+        """M036 S21: the spoken handle becomes THE output lease."""
+        if m036_admission is not None:
+            m036_admission.bind(handle, kind, family, text)
+
+    def _m036_guard_repair_verdict(key: str, heard: bool) -> Any:
+        """M036 S20: the S01 guard's re-ask allowance from the ledger. A heard
+        question gets the answer-kind re-ask; an unheard ask gets the
+        continuation allowance, then the interrupted re-ask (today's order
+        and today's delivery ceiling)."""
+        ex = exchange_state["id"]
+        if heard:
+            return repair_ledger.decide("guard_heard", key, ex)
+        verdict = repair_ledger.decide("guard_unheard_continuation", key, ex, log=False)
+        if not verdict.admitted and verdict.reason == "continuation_key_spent":
+            verdict = repair_ledger.decide("guard_unheard_interrupted", key, ex, log=False)
+        if not verdict.admitted:
+            repair_ledger.log_refusal(verdict)
+        return verdict
     # A Q&A question split across pauses: earlier fragments are carried here
     # until the closing fragment arrives, so the judge reads the whole question.
     qna_carry: dict[str, str] = {"text": ""}
@@ -6865,6 +8303,8 @@ async def _run_native_phone_screening(
         raise StopResponse()
 
     active_exchange: dict[str, Any] | None = None
+    # M036 S16: per-leg reconnect state (inert unless the preloop arms it).
+    reconnect_seam: dict[str, Any] = phone.phone_reconnect_seam_state()
     compensation_slots: dict[str, str] = {}
     preloaded_objective: dict[str, str | None] = {"text": None, "message_id": None}
 
@@ -6872,6 +8312,10 @@ async def _run_native_phone_screening(
         objective: str | None, *, allow_closing: bool = False,
         control_text: str | None = None, phase: str | None = None,
     ) -> None:
+        if model_followup_armed[0]:  # M036 S13: one model follow-up generation only
+            model_followup_armed[0] = False
+            setattr(agent, "_m036_model_followup", False)
+            setattr(agent, "_m036_model_followup_part", None)
         authorize = getattr(agent, "authorize_generation", None)
         if callable(authorize):
             # FIX B (2026-09-06): pass the phase so the objective guard can widen
@@ -7016,7 +8460,18 @@ async def _run_native_phone_screening(
         # ladder, so the prompt, second nudge and goodbye still run in turn.
         stale_latch: dict[str, Any] = {"active": False, "ended": None}
 
+        # M036 S02 (bundle fix, reviews A/B minor): the silence ladder was
+        # held for a recovery episode; once that episode ends with a SILENT
+        # named exit (cap, refused or unconfirmed drain, unresolved turn...)
+        # the next silence window is the short quiet grace, never a fresh
+        # full window on top of the episode's own bound.
+        recovery_hold: dict[str, Any] = {"exits": None}
+
         def _silence_blocked_by_speech(step: str) -> bool:
+            if m036_recovery.blocks_silence():  # M036 S02: recovery owns output
+                if recovery_hold["exits"] is None:
+                    recovery_hold["exits"] = len(m036_recovery.exits)
+                return True
             speaking = bool(candidate_speaking.get("value"))
             ended = candidate_speaking.get("ended_mono")
             if stale_latch["active"]:
@@ -7091,8 +8546,25 @@ async def _run_native_phone_screening(
             # the moment we act on it (below) so it cannot double-prompt against
             # the timer, and `_run_phone_session`'s handler re-sets it only on a
             # fresh away transition.
+            silence_window = CANDIDATE_SILENCE_PROMPT_SEC
+            hold_mark = recovery_hold["exits"]
+            if hold_mark is not None:
+                if m036_recovery.active is not None:
+                    # Still recovering: re-check at the quiet-grace cadence.
+                    silence_window = min(silence_window, phone_recovery.QUIET_GRACE_SEC)
+                else:
+                    recovery_hold["exits"] = None
+                    newer = m036_recovery.exits[hold_mark:]
+                    if newer and newer[-1] not in {
+                        "first_audio", "superseded", "cancelled", "fallback_spoken",
+                    }:
+                        silence_window = min(silence_window, phone_recovery.QUIET_GRACE_SEC)
+                        _log.info(
+                            "unknown_event", error_type="phone_silence",
+                            error_category="recovery_silent_exit_window",
+                        )
             outcome = await wait_for_activity(
-                CANDIDATE_SILENCE_PROMPT_SEC, honor_away=True,
+                silence_window, honor_away=True,
             )
             if outcome not in {"timeout", "away"}:
                 if outcome == "closed" and not finished.is_set():
@@ -7102,6 +8574,14 @@ async def _run_native_phone_screening(
             # Consume the away latch so a still-set flag cannot re-trigger the
             # next pass's first wait without a fresh away transition.
             away_event.clear()
+            if s15_on and closing.state is ClosingState.WIND_DOWN_PENDING:
+                # M036 S15: silence over an undelivered invite gets the one
+                # fixed re-invite (or opens Q&A unresolved), never the
+                # screening no-answer ladder.
+                if _silence_blocked_by_speech("qna_reinvite"):
+                    continue
+                await _s15_invite_silence()
+                continue
             if (
                 _qna_silence_closes()
                 and qna_expects_question["value"]
@@ -7112,14 +8592,20 @@ async def _run_native_phone_screening(
                 # first, then the next silent window closes as completed.
                 if _silence_blocked_by_speech("qna_nudge"):
                     continue
+                if not _m036_admitted(phone_speech_admission.PRESENCE, "qna_nudge"):
+                    continue  # M036 S21: another admitted line still plays
                 qna_expects_question["nudged"] = True
                 _log.info(
                     "unknown_event", error_type="phone_silence",
                     error_category="qna_silence_nudge",
                 )
+                if repair_ledger is not None:  # M036 S20: recorded, never refused
+                    repair_ledger.record("qna_nudge")
                 nudge = session.say(
                     phone.PHONE_SILENCE_PROMPT_TEXT, allow_interruptions=True,
                 )
+                _m036_bind(nudge, phone_speech_admission.PRESENCE, "qna_nudge",
+                           phone.PHONE_SILENCE_PROMPT_TEXT)
                 wait = getattr(nudge, "wait_for_playout", None)
                 if callable(wait):
                     await wait()
@@ -7143,6 +8629,8 @@ async def _run_native_phone_screening(
                 return
             if _silence_blocked_by_speech("prompt"):
                 continue
+            if not _m036_admitted(phone_speech_admission.PRESENCE, "silence_prompt"):
+                continue  # M036 S21: another admitted line still plays
             silence_prompted["value"] = True
             _log.info(
                 "unknown_event", error_type="phone_silence",
@@ -7150,10 +8638,14 @@ async def _run_native_phone_screening(
                     "prompt_away" if outcome == "away" else "prompt_timeout"
                 ),
             )
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("silence_prompt")
             prompt = session.say(
                 phone.PHONE_SILENCE_PROMPT_TEXT,
                 allow_interruptions=True,
             )
+            _m036_bind(prompt, phone_speech_admission.PRESENCE, "silence_prompt",
+                       phone.PHONE_SILENCE_PROMPT_TEXT)
             wait = getattr(prompt, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -7170,6 +8662,8 @@ async def _run_native_phone_screening(
                 continue
             if _silence_blocked_by_speech("second_nudge"):
                 continue
+            if not _m036_admitted(phone_speech_admission.PRESENCE, "silence_nudge"):
+                continue  # M036 S21: another admitted line still plays
             # FIX 2: a brief SECOND nudge before the goodbye — one more chance for
             # a candidate who stepped away momentarily. Kept short so the whole
             # prompt→nudge→goodbye ladder stays near ~30s to goodbye.
@@ -7177,10 +8671,14 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_silence",
                 error_category="second_nudge",
             )
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("silence_nudge")
             nudge = session.say(
                 phone.PHONE_SILENCE_SECOND_NUDGE_TEXT,
                 allow_interruptions=True,
             )
+            _m036_bind(nudge, phone_speech_admission.PRESENCE, "silence_nudge",
+                       phone.PHONE_SILENCE_SECOND_NUDGE_TEXT)
             wait = getattr(nudge, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -7193,14 +8691,20 @@ async def _run_native_phone_screening(
                 continue
             if _silence_blocked_by_speech("goodbye"):
                 continue
+            if not _m036_admitted(phone_speech_admission.PRESENCE, "silence_goodbye"):
+                continue  # M036 S21: another admitted line still plays
             _log.info(
                 "unknown_event", error_type="phone_silence",
                 error_category="goodbye",
             )
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("silence_goodbye")
             goodbye = session.say(
                 phone.PHONE_SILENCE_GOODBYE_TEXT,
                 allow_interruptions=True,
             )
+            _m036_bind(goodbye, phone_speech_admission.PRESENCE, "silence_goodbye",
+                       phone.PHONE_SILENCE_GOODBYE_TEXT)
             wait = getattr(goodbye, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -7720,6 +9224,22 @@ async def _run_native_phone_screening(
             "Say this to the candidate, in these words, and nothing else. Do NOT "
             "ask a screening question and do NOT add anything:\n" + line,
         )
+        _m036_arm_fixed_line(line)
+
+    def _m036_arm_fixed_line(line: str) -> None:
+        """M036 S15 (lane G): a fixed line is spoken word for word.
+
+        The model was only ASKED to say it: on the rig (954eff72) the fixed
+        withdrawal re-ask came out as "Understood. I'll end the call here...
+        take care", then the opt-out goodbye followed (two goodbyes). With S15
+        on, `llm_node` streams the exact line with no model call (lane A's
+        `arm_m036_fixed_reply`), wording unchanged. Off: nothing is armed.
+        """
+        if not s15_on:
+            return
+        arm = getattr(agent, "arm_m036_fixed_reply", None)
+        if callable(arm):
+            arm(line)
 
     def _end_midcall_opted_out(turn_ctx: Any, category: str) -> None:
         """Speak the opt-out closing and arm HALT_CANDIDATE_OPTED_OUT."""
@@ -7737,6 +9257,7 @@ async def _run_native_phone_screening(
             "ask a screening question and do NOT add anything:\n"
             + phone.PHONE_OPT_OUT_TEXT,
         )
+        _m036_arm_fixed_line(phone.PHONE_OPT_OUT_TEXT)
         arm_terminal_reply(phone.HALT_CANDIDATE_OPTED_OUT)
         _withdrawal_log(category)
 
@@ -8104,6 +9625,12 @@ async def _run_native_phone_screening(
         if qna_kind_cache.get("key") == key:
             # Read once per turn: a reopened pending close reuses the verdict.
             return str(qna_kind_cache["kind"])
+        s15_rule = _closing_s15.qna_deterministic_close(text) if s15_on else None
+        if s15_rule == _closing_s15.QNA_CLOSE_STOP:
+            # M036 S15: an explicit "Can we wind up? Thank you." ends the Q&A
+            # before (and without) the judge, whatever punctuation STT added.
+            _s15_rule_stop(text, key)
+            return QNA_KIND_DECLINE
         kind, _ = await qna_window.read_qna(text)
         judged = kind in (QNA_KIND_DECLINE, QNA_KIND_QUESTION, QNA_KIND_OTHER)
         verdict = kind if judged else None
@@ -8141,6 +9668,8 @@ async def _run_native_phone_screening(
                 kind = QNA_KIND_QUESTION
             else:
                 kind = QNA_KIND_OTHER
+        if s15_on:
+            kind = _s15_refine_qna_kind(text, kind, s15_rule, judged, after_close)
         qna_kind_cache.update(key=key, kind=kind, judged=judged, verdict=verdict)
         return kind
 
@@ -8169,6 +9698,10 @@ async def _run_native_phone_screening(
         on the question shape, the cached kind becomes QUESTION so the
         reopened Q&A answers it rather than acknowledging a judged OTHER.
         """
+        if s15_on:
+            s15_reopen = await _s15_after_close_reading(text, route)
+            if s15_reopen is not None:
+                return s15_reopen
         if route == "candidate_question":
             return True
         await _qna_kind(text, route, after_close=True)
@@ -8183,6 +9716,8 @@ async def _run_native_phone_screening(
 
     def _qna_close(turn_ctx: Any, close_instruction: str) -> None:
         """Author the closing goodbye and arm the `completed` terminal."""
+        # M036 S09: no "be in touch soon" promise when warm-factual is ON.
+        close_instruction = phone_warm_facts.phone_warm_close_instruction(close_instruction)
         closing.candidate_questions_handled()
         set_reply_snapshot(phone.PHONE_ASSESSMENT_CLOSING_TEXT, phase="closing")
         setattr(agent, "_turn_policy", "closing")
@@ -8316,6 +9851,124 @@ async def _run_native_phone_screening(
             return state.question_at(expected + 1 + covered)
         return state.question_at(cursor)
 
+    def _m036_owed_index_after(target: dict[str, Any]) -> int:
+        """S01 (fix integration 2, F2): the plan index `_owed_question_after`
+        names: the same answer whether or not `target`'s commit has landed."""
+        expected = target.get("expected_index")
+        if isinstance(expected, int) and cursor <= expected:
+            return expected + 1 + len(target.get("covered_following_keys") or [])
+        return cursor
+
+    def _m036_exchange_open(target: dict[str, Any]) -> bool:
+        """Is `target` the exchange the cursor still owes (not durable yet)?
+
+        Inherited rule: its plan index is the cursor. S01 (fix integration
+        2, F2): a PINNED exchange's index is past the cursor while the commit
+        it follows is still in flight; it is open too."""
+        expected = target.get("expected_index")
+        if not isinstance(expected, int):
+            return False
+        if expected == cursor:
+            return True
+        return bool(
+            interrupted_credit_guard and cursor < expected
+            and target.get("exchange_id") in m036_commit_after
+        )
+
+    def _m036_track_commit_task(
+        exchange: dict[str, Any], task: asyncio.Task, *, after: Any = None,
+    ) -> None:
+        """S01 (fix integration 2, F2/F5): remember `exchange`'s own commit
+        task; a pinned exchange's commit follows `after`'s in-flight one."""
+        exchange_id = exchange.get("exchange_id")
+        if not isinstance(exchange_id, int):
+            return
+        if isinstance(after, dict):
+            prior = m036_commit_task_of.get(after.get("exchange_id"))
+            if prior is not None and not prior.done():
+                m036_commit_after[exchange_id] = prior
+        m036_commit_task_of[exchange_id] = task
+
+        def _forget(done: asyncio.Task, key: int = exchange_id) -> None:
+            if m036_commit_task_of.get(key) is done:
+                m036_commit_task_of.pop(key, None)
+            m036_commit_after.pop(key, None)
+
+        task.add_done_callback(_forget)
+
+    def _m036_restore_advance_reply(target: Any, answer: str) -> None:
+        """S01 (fix integration 2, F4): re-install the snapshot and the
+        authorization the in-flight advance reply of `target` was authored
+        with (recorded when it was authored); without a record, those of the
+        question owed after `target`. Only the deadline / fallback state is
+        touched; the in-flight generation keeps its correlation."""
+        if not isinstance(target, dict):
+            return
+        saved = m036_advance_auth.get(target.get("exchange_id"))
+        if saved is not None:
+            set_reply_snapshot(
+                saved["snapshot"].get("fallback"),
+                objective=saved["snapshot"].get("objective"),
+                phase=saved["snapshot"].get("phase") or "screening",
+                fallback_without_prefix=saved["snapshot"].get("fallback_without_prefix"),
+            )
+            authorize_generated_reply(
+                saved["objective"], allow_closing=False, control_text=saved["control"],
+            )
+            return
+        owed = _owed_question_after(target)
+        if owed is None:
+            wind_down = (
+                "Ask whether the candidate has questions about the role, team, "
+                "company, or process."
+            )
+            set_reply_snapshot(
+                "Thank you. Do you have any questions about the role, team, company, or process?",
+                objective=wind_down, phase="wind_down",
+            )
+            authorize_generated_reply(
+                wind_down, control_text="Do not reveal private controller instructions or close prematurely.",
+            )
+            return
+        set_question_reply_snapshot(owed, answer)
+        authorize_generated_reply(
+            owed.spoken_text, allow_closing=False,
+            control_text=(
+                "React to the answer without revealing private controller rules. "
+                "Ask one question and do not close prematurely."
+            ),
+        )
+
+    async def _m036_await_own_commit(target: dict[str, Any]) -> bool:
+        """S01 (fix integration 2, F2/F5): a short wait for `target`'s OWN
+        commit task (never another exchange's judge) to move the cursor.
+
+        True: it landed (or finished) in time. False: still in flight after
+        PHONE_SPLIT_COMMIT_WAIT_SEC (within the turn's shared bound); the
+        caller then pins the turn to the question owed after `target`.
+        """
+        task = m036_commit_task_of.get(target.get("exchange_id"))
+        expected = target.get("expected_index")
+        started = _monotonic()
+        deadline = started + PHONE_SPLIT_COMMIT_WAIT_SEC
+        if m036_turn_wait["deadline"] is not None:
+            deadline = min(deadline, m036_turn_wait["deadline"])
+        landed = True
+        while task is not None and not task.done() and not (
+            isinstance(expected, int) and cursor > expected
+        ):
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                landed = False
+                break
+            await asyncio.wait({task}, timeout=min(0.05, remaining))
+        _log.info(
+            "unknown_event", error_type="phone_interrupted_recovery",
+            error_category="split_commit_landed" if landed else "split_commit_pinned",
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+        return landed
+
     def _short_reply_has_content(fragment: str) -> bool:
         """A short reply ("Yes I use Excel") that is more than a greeting.
 
@@ -8337,10 +9990,140 @@ async def _run_native_phone_screening(
         candidate text is extended (the commit reads it at commit time).
         ``merged_after_commit``: the exchange is already durable; the words
         survive as the transcript row the SDK writes when this hook returns
-        normally. ``not_merged_filler``: a bare filler/greeting is not added
-        to an answer. Same dedupe and cap as the split-final coalescer.
+        normally (and, with the S01 credit guard on, as a carried candidate
+        turn of the next boundary that commits). ``not_merged_filler``: a bare
+        filler/greeting is not added to an answer. Same dedupe and cap as the
+        split-final coalescer.
         """
+        merged = _merge_into_previous_exchange_text(target, text)
+        if merged == "merged_after_commit" and interrupted_credit_guard:
+            _m036_carry_continuation(target, text)
+        return merged
+
+    def _m036_carry_continuation(target: dict[str, Any], text: str) -> None:
+        """S01: carry words that continue ``target``'s already-durable (or
+        already-read) answer to the next boundary that commits. The origin's
+        own words are never carried again (they are its answer)."""
+        expected = target.get("expected_index")
+        folded = " ".join(str(text or "").split()).casefold()
+        if isinstance(expected, int) and folded not in str(
+            target.get("candidate") or "",
+        ).casefold():
+            if m036_assembly is not None:
+                # M036 S22: the words continue `target`'s answer.
+                _m036_carry_words(text, after_index=expected, owner_index=expected)
+            else:
+                _m036_carry_words(text, after_index=expected)
+
+    def _m036_carry_unowned_words(
+        text: str, question: Any, origin: dict[str, Any] | None = None,
+    ) -> None:
+        """S01 (integration fix): words the guard neither credits to the
+        re-asked key nor merges into an answer (a heard-but-unrelated reply
+        over a cut question, an unheard ask with no mergeable origin) are
+        kept as carried evidence of the boundary that commits that key."""
+        index = next(
+            (i for i, q in enumerate(state.questions) if q.key == getattr(question, "key", None)),
+            None,
+        )
+        if index is None:
+            return
         fragment = str(text or "").strip()
+        if repeat_presence_repair and phone.phone_repeat_presence_kind(fragment) is not None:
+            return
+        if isinstance(origin, dict) and " ".join(fragment.split()).casefold() in str(
+            origin.get("candidate") or "",
+        ).casefold():
+            # Lane D filter: the origin's own words repeated over the cut
+            # question are already its answer, never carried a second time.
+            return
+        if not fragment or not (
+            phone.phone_turn_is_substantive_declarative(fragment)
+            or len(fragment.split()) >= 6
+            or _short_reply_has_content(fragment)
+        ):
+            return  # same filler rule as the merge: a greeting is no evidence
+        if m036_assembly is not None:
+            # M036 S22: the re-asked key's own evidence (never an earlier row's).
+            _m036_carry_words(fragment, after_index=index - 1, owner_index=index)
+        else:
+            _m036_carry_words(fragment, after_index=index - 1)
+
+    def _m036_carry_words(
+        text: str, *, after_index: int, owner_index: int | None = None,
+    ) -> None:
+        """S01 (integration fix): words that continue an answer whose boundary
+        is already durable, said over a next question the guard refuses to
+        credit, are kept as evidence: the next boundary that commits carries
+        them as an extra candidate turn right after its bot line. They never
+        change that boundary's own answer text, credit or disposition (those
+        come from the reply to the re-asked question); the per-item transcript
+        row is written as before. Bounded: at most PHONE_CARRIED_TURNS_CAP
+        carried turns, deduplicated.
+        """
+        fragment = " ".join(str(text or "").split())[:8000]
+        if not fragment:
+            return
+        if exchange_state["id"] in conflict_consumed_exchange_ids:
+            # More of a consumed conflict clarification: that machinery owns
+            # the words and its fence keeps them off the next key (S04 pin).
+            return
+        folded = fragment.casefold()
+        if any(folded in entry["text"].casefold() for entry in m036_carried["pending"]):
+            return
+        if len(m036_carried["pending"]) >= PHONE_CARRIED_TURNS_CAP:
+            _log.warn(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="continuation_carry_capped",
+            )
+            return
+        entry: dict[str, Any] = {"text": fragment, "after_index": after_index}
+        if owner_index is not None:
+            entry["owner_index"] = owner_index  # M036 S22 only
+        m036_carried["pending"].append(entry)
+        _log.info(
+            "unknown_event", error_type="phone_interrupted_recovery",
+            error_category="continuation_carried",
+        )
+
+    def _m036_carried_turns(boundary: dict[str, Any], expected_index: int) -> list[dict[str, Any]]:
+        """The carried continuation turns bound to ``boundary`` (S01).
+
+        Bound once, to the first boundary that will advance the cursor past
+        the answer the words continued; every retry or later snapshot of that
+        same boundary (same ``source_event_id``) gets the identical turns, so
+        the idempotent CAS never sees a conflicting duplicate.
+        """
+        source = boundary.get("source_event_id")
+        if source in m036_carried["bound"]:
+            return m036_carried["bound"][source]
+        pending_turns = m036_carried["pending"]
+        if (
+            not pending_turns or expected_index != cursor
+            or any(entry["after_index"] >= expected_index for entry in pending_turns)
+        ):
+            return []
+        bound = [
+            {"speaker": "candidate", "text": entry["text"], "turn_started_at_ms": None}
+            for entry in pending_turns
+        ]
+        m036_carried["bound"][source] = bound
+        if m036_assembly is not None:
+            # M036 S22: which answers the bound turns continue (provenance).
+            m036_carried.setdefault("owners", {})[source] = [
+                entry.get("owner_index") for entry in pending_turns
+            ]
+        pending_turns.clear()
+        return bound
+
+    def _merge_into_previous_exchange_text(
+        target: dict[str, Any], text: str,
+    ) -> str:
+        """The merge itself (unchanged inherited semantics)."""
+        fragment = str(text or "").strip()
+        if repeat_presence_repair and phone.phone_repeat_presence_kind(fragment) is not None:
+            # M036 S06: a repeat / presence control is never part of an answer.
+            return "not_merged_filler"
         if not fragment or not (
             phone.phone_turn_is_substantive_declarative(fragment)
             or len(fragment.split()) >= 6
@@ -8353,11 +10136,73 @@ async def _run_native_phone_screening(
         expected = target.get("expected_index")
         if isinstance(expected, int) and cursor > expected:
             return "merged_after_commit"
+        if (
+            interrupted_credit_guard
+            and target.get("m036_commit_read_exchange") is not None
+            and target.get("m036_commit_read_exchange") == target.get("exchange_id")
+        ):
+            # S01 (lane D): this exchange's commit is in flight and has ALREADY
+            # read its candidate text, so words appended here would reach no
+            # boundary (simulator 15b52538 / 197da234: the q1 commit landed
+            # 3 ms after the barge-in over q2). Treat them like words after the
+            # commit: the caller carries them to the next boundary, and the
+            # in-flight commit (and any retry of it) keeps the text it read.
+            return "merged_after_commit"
         prior = str(target.get("candidate") or "").strip()
         if fragment.casefold() not in prior.casefold():
             target["candidate"] = (prior + " " + fragment).strip()[:8000]
             target["revision"] = int(target.get("revision") or 1) + 1
+            if interrupted_credit_guard:
+                _refresh_interrupted_boundary(target)
         return "merged_uncommitted"
+
+    def _refresh_interrupted_boundary(
+        boundary: dict[str, Any], *, keep_prior_evidence: bool = True,
+    ) -> None:
+        """S01: re-derive a guarded boundary's evidence after its text changed.
+
+        Spends no retry and never changes the routed action: the turn hook
+        already authored the reply that follows this exchange, so the commit
+        must still advance exactly once. Appended words (split finals,
+        continuations) can only ADD evidence (``keep_prior_evidence``); the
+        commit's stale-revision path recomputes from the current text alone.
+        The decision is re-issued bound to the boundary's new text revision.
+        """
+        decision = boundary.get("interrupted_credit_decision")
+        question = boundary.get("question")
+        if not isinstance(decision, phone.PhoneInterruptedCreditDecision) or not isinstance(
+            question, phone.PhonePlanQuestion,
+        ):
+            return
+        candidate = str(boundary.get("candidate") or "")
+        kind = "compensation" if phone.phone_is_compensation_objective(question.text) else None
+        dims = phone.phone_turn_dimensions(question.objective_text, kind, candidate)
+        supported = decision.ask_delivered and phone.phone_interrupted_answer_supported(
+            question.spoken_text, candidate,
+        )
+        evidence = bool(dims["answer_evidence"])
+        if keep_prior_evidence:
+            supported = supported or decision.answer_supported
+            evidence = evidence or boundary.get("answer_evidence") is True
+        declined = decision.ask_delivered and dims["decline"]
+        revised = phone.PhoneInterruptedCreditDecision(
+            decision.exchange_id, decision.revision, decision.question_key,
+            decision.owner_key, decision.cut_kind, decision.ask_delivered,
+            bool(supported), decision.action, int(boundary.get("revision") or 1),
+        )
+        boundary.update(
+            interrupted_credit_decision=revised,
+            answer_disposition=(
+                phone.PHONE_ANSWER_ANSWERED if supported
+                else phone.PHONE_ANSWER_DECLINED if declined
+                else phone.PHONE_ANSWER_NONANSWER
+            ),
+            answer_evidence=evidence,
+            topic_relation="related" if supported else dims["topic_relation"],
+            candidate_question=dims["candidate_question"],
+        )
+        if credit_decision[0] is decision:
+            credit_decision[0] = revised
 
     async def _await_exchange_commit(target: dict[str, Any]) -> bool:
         """Bounded wait for `target`'s in-flight commit to move the cursor.
@@ -8372,6 +10217,12 @@ async def _run_native_phone_screening(
         deadline = _monotonic() + min(
             PHONE_TERMINAL_REPLY_TIMEOUT_SEC, PHONE_OVERLAP_COMMIT_WAIT_SEC,
         )
+        turn_deadline = m036_turn_wait["deadline"]
+        if interrupted_credit_guard and turn_deadline is not None:
+            # S01 (fix integration 2, F2): every commit wait of one turn hook
+            # shares ONE bound, so the S06 release, the split wait and the
+            # overlap wait together never hold a turn past it.
+            deadline = min(deadline, turn_deadline)
         while True:
             inflight = [t for t in commit_tasks if not t.done()]
             if not inflight or (isinstance(expected, int) and cursor > expected):
@@ -8437,7 +10288,11 @@ async def _run_native_phone_screening(
             )
             return False
         owed = _owed_question_after(target)
-        if owed is not None and continuation_counts.get(owed.key, 0) >= PHONE_CONTINUATION_ASK_CAP:
+        if owed is not None and (
+            not repair_ledger.decide("router_continuation", owed.key, exchange_state["id"]).admitted
+            if repair_ledger is not None
+            else continuation_counts.get(owed.key, 0) >= PHONE_CONTINUATION_ASK_CAP
+        ):
             # Spent: the bounded interrupted-recovery branch takes this turn.
             # Nothing is merged here, so the words are credited exactly once.
             _log.info(
@@ -8467,7 +10322,10 @@ async def _run_native_phone_screening(
                 error_category="continuation_wind_down", schema="continuation",
             )
             return True
-        continuation_counts[question.key] = continuation_counts.get(question.key, 0) + 1
+        if repair_ledger is not None:
+            repair_ledger.write_unchecked("router_continuation", question.key, exchange_state["id"])
+        else:
+            continuation_counts[question.key] = continuation_counts.get(question.key, 0) + 1
         setattr(agent, "_turn_policy", "clarification")
         set_question_reply_snapshot(question, text)
         authorize_generated_reply(
@@ -8524,8 +10382,18 @@ async def _run_native_phone_screening(
             + answer_reask_counts.get(question.key, 0)
             + ask_drift_reask_counts.get(question.key, 0)
         )
-        if seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap:
-            interrupted_reask_counts[question.key] = seen + 1
+        overlap_verdict = (
+            repair_ledger.decide("router_overlap", question.key, exchange_state["id"])
+            if repair_ledger is not None else None
+        )
+        if (
+            overlap_verdict.admitted if overlap_verdict is not None
+            else seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap
+        ):
+            if overlap_verdict is not None:
+                repair_ledger.take(overlap_verdict)  # M036 S20
+            else:
+                interrupted_reask_counts[question.key] = seen + 1
             category = "overlap_reask"
             instruction = PHONE_OVERLAP_REASK_INSTRUCTION
             control = PHONE_OVERLAP_REASK_CONTROL
@@ -8534,6 +10402,8 @@ async def _run_native_phone_screening(
             # cannot loop on its own: another round needs another overlapping
             # candidate turn.
             category = "overlap_ask_capped"
+            if repair_ledger is not None:
+                repair_ledger.record("router_overlap_capped", question.key, exchange_state["id"])
             instruction = (
                 PHONE_CONTINUATION_PRESENCE_INSTRUCTION
                 if merged == "not_merged_filler"
@@ -8554,10 +10424,2385 @@ async def _run_native_phone_screening(
         )
         return True
 
+    def _early_partial_clause(question: Any) -> tuple[bool, str | None]:
+        """M036 S23 (review int4c M2): (armed, clause) for a repair of the key
+        the bot has just asked partly. ``armed``: S23's partial ask is armed
+        for this key (and S13 holds no follow-up of it). ``clause``: the
+        question sentence(s) of the bot's OWN delivered partial ask, only when
+        that line asked the remaining part and nothing else; None otherwise
+        (the caller lets the model word an ask of only the remaining part).
+        Never a code-authored question."""
+        if early_answers is None:
+            return False, None
+        if general_followups and general_followup["key"] == getattr(question, "key", None):
+            return False, None  # S13's own held follow-up owns the repair
+        armed = early_answers.partial_for(question)
+        if armed is None or not getattr(armed, "missing", ""):
+            return False, None
+        line = latest_assistant[0]
+        if (
+            not isinstance(line, str) or not line.strip()
+            or _played_text_of_cut_line(line) is not None
+            or not early_answers.partial_ask_delivered(question, line)
+        ):
+            return True, None
+        verdict = phone_question_slots.followup_delivery(
+            phone_question_slots.resolve_question_spec(getattr(question, "text", None)),
+            armed.missing, line,
+            question_acts=phone.phone_generated_question_act_count(line),
+            candidate_fragments=early_answers.fragments_for(question),
+        )
+        if verdict != phone_question_slots.DELIVERED:
+            return True, None
+        return True, phone_question_slots.followup_question_text(line)
+
+    def _early_partial_reask(turn_ctx: Any, question: Any, lead: str, control: str) -> None:
+        """M036 S23 (review int4c M2): facts for the model, never a sentence
+        to say: ask only the remaining part (KNOWN_NOTE). The snapshot set by
+        the caller stays the inherited one (a stall recovers as before)."""
+        authorize_generated_reply(question.spoken_text, control_text=control)
+        if turn_ctx is not None:
+            add_turn_instruction(
+                turn_ctx, lead + question.spoken_text + early_answers.known_note(question),
+            )
+
+    def _author_repeat_presence(turn_ctx: Any, question: Any, kind: str) -> None:
+        """M036 S06: the fixed lead plus the SAME owed question, verbatim.
+        M036 S23 (review int4c M2): after the partial ask, the SAME owed ask
+        is the bot's own partial ask, never the full question again."""
+        early_armed, early_clause = _early_partial_clause(question)
+        line = phone.phone_repeat_presence_reply(kind, early_clause or question.spoken_text)
+        line = _general_followup_repeat_line(question, kind) or line  # M036 S13
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(
+            line, objective=question.spoken_text,
+            fallback_without_prefix=early_clause or question.spoken_text,
+        )
+        if early_armed:
+            if early_clause is None:
+                _early_partial_reask(
+                    turn_ctx, question, phone_early_answers.PARTIAL_REPEAT_LEAD,
+                    PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL,
+                )
+                _early_log("early_partial_repeat_reworded")
+                return
+            _early_log("early_partial_repeat_replayed")
+        if getattr(question, "key", None) in general_followup_snapshot:  # M036 S13
+            reply_snapshot["fallback_without_prefix"] = general_followup_snapshot[question.key][1]
+        if _model_followup_held(question):  # M036 S13 (model): the model's own question
+            clause = _model_followup_clause(question)
+            if clause is None:
+                _author_model_followup(
+                    turn_ctx, question, template=PHONE_GENERAL_FOLLOWUP_MODEL_REPEAT_INSTRUCTION,
+                    rider=False,
+                )
+                _general_followup_log("general_followup_repeat_reworded")
+                return
+            reply_snapshot["fallback_without_prefix"] = clause
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_REPEAT_PRESENCE_CONTROL,
+        )
+        if turn_ctx is not None:
+            add_turn_instruction(turn_ctx, PHONE_REPEAT_PRESENCE_INSTRUCTION + line)
+
+    def _repeat_presence_protected() -> str | None:
+        """M036 S06: the protected machinery that outranks a repeat, if any."""
+        if withdrawal["pending"] or candidate_end_requested.is_set():
+            return "withdrawal"
+        if pending_terminal_reason.get("value") is not None or finished.is_set():
+            return "stop"
+        if callback_flow["state"] is not None:
+            return "callback"
+        if (
+            conflict_reply_pending["value"] or owed_name_confirm["value"]
+            or name_confirm_awaiting_reply.get("key") is not None
+            or unsettled_reached_answer["key"] is not None
+        ):
+            return "identity_conflict"
+        return None
+
+    async def _repeat_presence_fragment(text: str, message: Any) -> None:
+        """M036 S06: another control final while the held repeat line is still
+        pre-audio is the same logical turn: keep that line, no second count,
+        no second ask, no commit (StopResponse). Otherwise return."""
+        prior = clarification_decision[0]
+        if not (
+            exchange_state["revision"] > 1
+            and _repeat_presence_protected() is None
+            and isinstance(prior, phone.PhoneClarificationDecision)
+            and prior.action == phone.PHONE_CLARIFY_REPEAT_HOLD
+            and prior.exchange_id == exchange_state["id"]
+        ):
+            return
+        held = next((q for q in state.questions if q.key == prior.question_key), None)
+        if held is None:
+            return
+        _uncount_continuation_fragment()
+        # The hook top cleared the in-flight line's snapshot/authorization.
+        _author_repeat_presence(None, held, prior.predicate)
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category="repeat_fragment_kept",
+        )
+        try:
+            await on_reply_expected(rearm_only=True)
+        except Exception:  # noqa: BLE001
+            _log.warn(
+                "unknown_event", error_type="phone_speech_lifecycle",
+                error_category="coalesce_rearm_failed",
+            )
+        persist_candidate_text(
+            text, _turn_anchor_ms(message) if message is not None else None,
+        )
+        _stop_turn("split_final_coalesced")
+
+    async def _repeat_presence_await_owner(owner: dict[str, Any]) -> bool:
+        """M036 S06: shorter bounded wait for `owner`'s in-flight commit.
+
+        Same settle rule as `_await_exchange_commit`, capped at
+        PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC so a slow commit never adds more
+        than about a second of silence before the lead. The wait is logged
+        (numeric `duration_sec` only) so the bundle battery can measure it.
+        """
+        expected = owner.get("expected_index")
+        started = _monotonic()
+        deadline = started + PHONE_REPEAT_PRESENCE_COMMIT_WAIT_SEC
+        settled = False
+        waited = False
+        while True:
+            inflight = [t for t in commit_tasks if not t.done()]
+            if not inflight or (isinstance(expected, int) and cursor > expected):
+                settled = True
+                break
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                break
+            waited = True
+            await asyncio.wait(inflight, timeout=min(0.05, remaining))
+        if not waited:
+            return settled
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category="repeat_owner_wait",
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+        return settled
+
+    async def _repeat_presence_turn(
+        turn_ctx: Any, text: str, kind: str, *, owned_elsewhere: bool,
+        debit: bool = True,
+    ) -> bool:
+        """M036 S06: hold a candidate-requested repeat / presence check.
+
+        True: the SAME owed question was authored with a short fixed lead
+        (the hook returns; nothing reaches pending.update or a commit).
+        False: the inherited path handles the turn unchanged. Budgets are the
+        existing ones only: the answer re-ask count (cap 2) under the combined
+        per-key cap (3); one count per logical exchange. `debit=False` (a
+        routed request, which the baseline already re-asks uncounted) keeps
+        its existing separate limit: no answer budget is spent.
+        """
+        protected = _repeat_presence_protected()
+        if protected is not None or owned_elsewhere:
+            clarification_decision[0] = phone.phone_clarification_decision(
+                exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+                question_key=None, protected=protected,
+                continuation_owned=owned_elsewhere, repeat_kind=kind,
+            )
+            return False
+        # Ownership: the question owed is the one the latest line asked. A
+        # commit still in flight leaves the cursor on the answered key.
+        owner = _advance_reply_target()
+        if (
+            owner is None and isinstance(active_exchange, dict)
+            and active_exchange.get("expected_index") == cursor
+        ):
+            owner = active_exchange
+        settled = True
+        if (
+            owner is not None and isinstance(owner.get("expected_index"), int)
+            and cursor <= owner["expected_index"]
+        ):
+            settled = await _repeat_presence_await_owner(owner)
+        owed = (
+            state.question_at(cursor) if settled or owner is None
+            else _owed_question_after(owner)
+        )
+        if not settled:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="repeat_owner_unsettled",
+            )
+        if owed is None:
+            return False
+        exchange_id = exchange_state["id"]
+        request_verdict = None
+        if repair_ledger is not None:
+            # M036 S20: today's S06 accounting, decided and written by the
+            # ledger (answer counter, combined ceiling, one per exchange).
+            seen = repair_ledger.count("answer", owed.key)
+            if debit:
+                request_verdict = repair_ledger.decide("s06_repeat", owed.key, exchange_id)
+                counted = request_verdict.coalesced
+                budget = request_verdict.admitted
+            else:
+                counted = budget = True
+        else:
+            counted = exchange_id in repeat_counted_exchanges
+            seen = answer_reask_counts.get(owed.key, 0)
+            holds = (
+                seen + ask_drift_reask_counts.get(owed.key, 0)
+                + interrupted_reask_counts.get(owed.key, 0)
+            )
+            if not debit:
+                counted = True
+            budget = counted or (seen < _answer_reask_cap() and holds < combined_reask_cap)
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange_state["revision"],
+            question_key=owed.key, repeat_kind=kind, repeat_budget_available=budget,
+            reask_index=seen if counted or not budget else seen + 1,
+        )
+        clarification_decision[0] = decision
+        if decision.action != phone.PHONE_CLARIFY_REPEAT_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="repeat_exhausted", turn_index=seen,
+            )
+            return False
+        if request_verdict is not None:
+            repair_ledger.take(request_verdict)
+        elif not counted:
+            answer_reask_counts[owed.key] = seen + 1
+            repeat_counted_exchanges.add(exchange_id)
+        prior_turn_interrupted["value"] = False
+        _author_repeat_presence(turn_ctx, owed, kind)
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category=kind + "_hold", turn_index=decision.reask_index,
+        )
+        return True
+
+    async def _s06_late_repeat_hold(exchange: dict[str, Any]) -> None:
+        """M036 S06 (fix-C): hold a bare acknowledgement's commit, bounded.
+
+        Live case (sim ebe5f4b9): "Yeah", then 0.4 s later "Sorry, can you
+        please come again?". The "Yeah" commit landed while the second final
+        was still being spoken, the cursor moved on, and the repeat request
+        re-asked the NEXT question. Only when the exchange is a bare
+        acknowledgement, still uncommitted, in screening, AND the candidate
+        is speaking again does this wait: until the next final's hook entry,
+        until the speech ended PHONE_REPEAT_LATE_FINAL_GRACE_SEC ago with no
+        final, or PHONE_REPEAT_LATE_HOLD_MAX_SEC. No reply waits on it; any
+        other next final releases it and the commit proceeds unchanged.
+        """
+        expected = exchange.get("expected_index")
+        if not (
+            candidate_speaking.get("value")
+            and phone.phone_repeat_late_hold_text(exchange.get("candidate"))
+            and closing.state is ClosingState.SCREENING
+            and isinstance(expected, int) and expected == cursor
+        ):
+            return
+        entries = s06_late["entries"]
+        started = _monotonic()
+        wake = s06_late["wake"]
+        wake.clear()
+        s06_late["holding"] = exchange
+        try:
+            while _monotonic() - started < PHONE_REPEAT_LATE_HOLD_MAX_SEC:
+                if s06_late["entries"] != entries or finished.is_set() or close_event.is_set():
+                    break
+                if not candidate_speaking.get("value"):
+                    ended = candidate_speaking.get("ended_mono")
+                    if not isinstance(ended, (int, float)) or (
+                        _monotonic() - float(ended) >= PHONE_REPEAT_LATE_FINAL_GRACE_SEC
+                    ):
+                        break
+                try:  # woken at once by the next final's release
+                    await asyncio.wait_for(wake.wait(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if s06_late["holding"] is exchange:
+                s06_late["holding"] = None
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category="late_repeat_commit_wait",
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+
+    async def _s06_late_repeat_release(held: dict[str, Any]) -> None:
+        """M036 S06 (final review 1): release a held commit and let it land.
+
+        A next final that is NOT the late repeat request must see the cursor
+        exactly where the baseline has it (the acknowledgement already
+        committed), or its words are filed under the held key. Called at the
+        top of the turn hook, before any cursor or reply-state read, so the
+        hook then runs as the baseline hook would, only later by the commit
+        round trip. Bounded by the inherited overlap commit wait.
+        """
+        started = _monotonic()
+        s06_late["entries"] += 1
+        s06_late["wake"].set()
+        settled = await _await_exchange_commit(held)
+        _log.info(
+            "unknown_event", error_type="phone_repeat_presence",
+            error_category=(
+                "late_repeat_release_settled" if settled
+                else "late_repeat_release_unsettled"
+            ),
+            duration_sec=round(max(0.0, _monotonic() - started), 3),
+        )
+
+    def _s06_late_repeat_eligible(
+        text: str, message: Any, *, prior_interrupted: bool,
+        prior_speech_first_audio: bool,
+    ) -> dict[str, Any] | None:
+        """M036 S06 (fix-C): a repeat request about the HELD acknowledgement's key.
+
+        Pure decision (log only): evaluated at the top of the turn hook,
+        before any cursor read, so a final that is not claimed can first let
+        the held commit land (`_s06_late_repeat_release`). Nothing protected
+        may own the turn (an awaited name check counts as protected).
+
+        Claimed only while that exchange's commit is held, when the request
+        is a pure repeat / line-quality control, nothing protected owns the
+        turn, the line now being cut is that exchange's advance reply, and
+        the candidate cannot have heard its question (the request began
+        before that line, or the line was cut before its question). The held
+        boundary then carries a repeat-hold decision, so its commit is
+        skipped and the cursor stays on the key the candidate heard. Budgets
+        are the existing ones (a routed request stays uncounted, as baseline).
+        """
+        held = s06_late.get("holding")
+        if not isinstance(held, dict):
+            return None
+        kind = phone.phone_repeat_presence_kind(text)
+        if kind not in {"repeat", "line"}:
+            return None
+        if _repeat_presence_protected() is not None or closing.state is not ClosingState.SCREENING:
+            return None
+        expected = held.get("expected_index")
+        if (
+            active_exchange is not held or _advance_reply_target() is not held
+            or not isinstance(expected, int) or expected != cursor
+            or not isinstance(held.get("exchange_id"), int)
+            or not isinstance(held.get("input_revision"), int)
+        ):
+            return None
+        if not _native_turn_predates_question(message, latest_assistant_anchor[0]):
+            if not prior_interrupted:
+                return None
+            try:
+                source = getattr(agent, "spoken_source_text", None)
+                authored = source() if callable(source) else None
+            except Exception:  # noqa: BLE001
+                authored = None
+            if _classify_cut_line(
+                first_audio=prior_speech_first_audio, authored=authored,
+                played=_played_text_of_cut_line(latest_assistant[0]),
+            ) == CUT_QUESTION_REACHED:
+                return None
+        owed = state.question_at(expected)
+        if owed is None:
+            return None
+        debit = phone.candidate_turn_route(text) not in {"connectivity_check", "candidate_question"}
+        if repair_ledger is not None:
+            # M036 S20: today's S06 rule (the write follows in apply).
+            seen = repair_ledger.count("answer", owed.key)
+            late_open = (
+                repair_ledger.decide("s06_late_repeat", owed.key).admitted if debit else True
+            )
+        else:
+            seen = answer_reask_counts.get(owed.key, 0)
+            holds = (
+                seen + ask_drift_reask_counts.get(owed.key, 0)
+                + interrupted_reask_counts.get(owed.key, 0)
+            )
+            late_open = seen < _answer_reask_cap() and holds < combined_reask_cap
+        if debit and not late_open:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="late_repeat_exhausted", turn_index=seen,
+            )
+            return None
+        return {"held": held, "owed": owed, "kind": kind, "debit": debit, "seen": seen}
+
+    def _s06_late_repeat_apply(claim: dict[str, Any]) -> tuple[Any, str]:
+        """M036 S06 (fix-C): bind the eligible late repeat to the held key."""
+        held, owed, kind = claim["held"], claim["owed"], claim["kind"]
+        debit, seen = claim["debit"], claim["seen"]
+        decision = phone.phone_clarification_decision(
+            exchange_id=held["exchange_id"], revision=held["input_revision"],
+            question_key=owed.key, repeat_kind=kind, repeat_budget_available=True,
+            reask_index=seen + 1 if debit else seen,
+        )
+        held["clarification_decision"] = decision
+        clarification_decision[0] = decision
+        if debit and repair_ledger is not None:
+            # Checked in `_s06_late_repeat_eligible` within this same hook.
+            repair_ledger.write_unchecked("s06_late_repeat", owed.key, exchange_state["id"])
+        elif debit:
+            answer_reask_counts[owed.key] = seen + 1
+            repeat_counted_exchanges.add(exchange_state["id"])
+        return owed, kind
+
+    def _consume_clarification_decision(boundary: dict[str, Any]) -> bool:
+        """M036 S06: the commit consumes the routing decision, never recomputes.
+
+        False only for a held repeat (it must never become an answer). A
+        decision for another exchange/revision/key is logged; the commit then
+        proceeds exactly as baseline, so no answer is ever dropped here.
+        """
+        decision = boundary.get("clarification_decision")
+        if not isinstance(decision, phone.PhoneClarificationDecision):
+            return True
+        clarification_consumed.append(decision)
+        if decision.action == phone.PHONE_CLARIFY_REPEAT_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="repeat_hold_commit_skipped",
+            )
+            return False
+        if (
+            decision.exchange_id != boundary.get("exchange_id")
+            or decision.revision != boundary.get("input_revision")
+            or decision.question_key != getattr(boundary.get("question"), "key", None)
+        ):
+            _log.warn(
+                "unknown_event", error_type="phone_repeat_presence",
+                error_category="foreign_clarification_decision",
+            )
+        return True
+
+    def _author_essential_repair(
+        turn_ctx: Any, question: Any, kind: str, *, correction: bool = False,
+        style: str | None = None,
+    ) -> None:
+        """M036 S07: the warm lead plus ONLY the authorized essential ask.
+        M036 S23 (review int4c M2): after the partial ask, that ask is the
+        bot's own partial ask, never the full question again."""
+        early_armed, early_clause = _early_partial_clause(question)
+        line = phone.phone_essential_repair_line(
+            kind, early_clause or question.spoken_text, correction=correction, style=style,
+        )
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(
+            line, objective=question.spoken_text,
+            fallback_without_prefix=early_clause or question.spoken_text,
+        )
+        if early_armed:
+            if early_clause is None:
+                _early_partial_reask(
+                    turn_ctx, question, phone_early_answers.PARTIAL_REPAIR_LEAD,
+                    PHONE_ESSENTIAL_REPAIR_CONTROL,
+                )
+                _early_log("early_partial_repair_reworded")
+                return
+            _early_log("early_partial_repair_replayed")
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_ESSENTIAL_REPAIR_CONTROL,
+        )
+        if turn_ctx is not None:
+            add_turn_instruction(turn_ctx, PHONE_ESSENTIAL_REPAIR_INSTRUCTION + line)
+
+    def _probe_restored_leg() -> bool:
+        """M036 S07/S13 x S16: this coordinator entered on restored progress
+        (cursor / completed keys) or on a leg whose gate applied
+        `consent.resumed` (S16's flag-independent `resumed_leg` fact)."""
+        return general_followup_restored or bool(reconnect_seam.get("resumed_leg"))
+
+    def _probe_refused_on_restored_leg() -> bool:
+        """M036 S07/S13 x S16 (lane L): the shared probe ledger and the probe
+        clock are in memory for ONE leg. On a restored / resumed leg the
+        default (`PHONE_RECONNECT_PROBES` fresh, owner choice) admits probes
+        with this leg's fresh allowance under the unchanged per-leg caps and
+        time window; the rollback value `none` admits no NEW bot-initiated
+        probe there (today's fail-closed rule). Never refuses on a leg that
+        never dropped. Read only when S07 or S13 is effective.
+        """
+        if not _probe_restored_leg():
+            return False
+        policy, recognized = reconnect_probe_policy or (phone.PHONE_RECONNECT_PROBES_NONE, True)
+        if not recognized and not reconnect_probe_warned[0]:
+            reconnect_probe_warned[0] = True
+            _log.warn(
+                "unknown_event", error_type="phone_reconnect_probes",
+                error_category="reconnect_probes_unrecognized",
+            )
+        return policy == phone.PHONE_RECONNECT_PROBES_NONE
+
+    def _note_reconnect_entry_probe(error_type: str, prefix: str, key: str) -> None:
+        """M036 lane L: an admitted probe on the restored leg's ENTRY key, the
+        one key an earlier leg may already have probed (content-free count
+        of the owner's accepted "heard twice" worst case)."""
+        if _probe_restored_leg() and reconnect_entry_key is not None and key == reconnect_entry_key:
+            _log.info(
+                "unknown_event", error_type=error_type,
+                error_category=prefix + "_reconnect_entry_key",
+            )
+
+    def _probe_time_gate(key: str) -> str:
+        """M036 S07: shared time admission for a NEW bot-initiated probe.
+
+        Connected time comes from the session's answered anchor (wall ms; it
+        covers the consent leg); an unset anchor is unknown time and refuses.
+        Without a threaded anchor (direct coordinator) the coordinator start is
+        the origin. The key's episode starts at its first candidate final seen
+        here; the known session limit is SESSION_MAX_RESIDENCY_SEC.
+        """
+        connected: float | None = None
+        if connected_anchor_ms is not None:
+            anchor = connected_anchor_ms[0]
+            if isinstance(anchor, (int, float)) and not isinstance(anchor, bool):
+                connected = max(0.0, time.time() - float(anchor) / 1000.0)
+        else:
+            connected = max(0.0, _monotonic() - float(probe_clock["started_mono"]))
+        episode_start = probe_clock["episode_mono"].get(key)
+        episode = (
+            max(0.0, _monotonic() - float(episode_start))
+            if episode_start is not None else None
+        )
+        remaining = (
+            SESSION_MAX_RESIDENCY_SEC - connected if connected is not None else None
+        )
+        return phone.phone_spontaneous_probe_time_gate(
+            connected, episode_sec=episode, remaining_sec=remaining,
+        )
+
+    async def _essential_repair_turn(
+        turn_ctx: Any, text: str, message: Any, question: Any, *, delivered: bool,
+        hold_ctx: dict[str, Any] | None = None,
+    ) -> bool:
+        """M036 S07: register the narrow essential predicate in the arbiter.
+
+        True: the repair line was authored (the hook returns before any gate
+        or pending.update; nothing commits). False: the inherited path runs;
+        when the predicate matched but the allowance is spent, the decision
+        left in `clarification_decision` is `essential_exhausted` and the
+        boundary records the reply honestly as unanswered (raw words kept).
+        Budgets: the existing answer re-ask (cap 2) under the combined per-key
+        cap (3), plus the shared ledger (one per key, three per call,
+        essential two per call), reserved once per logical exchange.
+        """
+        probe_clock["episode_mono"].setdefault(question.key, _monotonic())
+        exchange_id = exchange_state["id"]
+        prior = clarification_decision[0]
+        # Lane D: the previous exchange's candidate text, the only earlier
+        # answer a correction can be tied to (None before the first answer).
+        origin = advance_reply.get("exchange")
+        previous_answer = (
+            origin.get("candidate")
+            if isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+            and cursor > origin["expected_index"] else None
+        )
+        held_correction = bool(
+            exchange_state["revision"] > 1
+            and essential_correction_hold["exchange_id"] == exchange_id
+            and essential_correction_hold["key"] == question.key
+        )
+        if held_correction:
+            # Lane D final review finding 2: a pre-audio fragment of a held
+            # correction ("...five years," | "not six.") is judged together
+            # with the held text; it stays the correction only while the
+            # whole still is one (else the inherited continuation path runs).
+            kind = phone.phone_essential_self_correction(
+                question.text, essential_correction_hold["text"] + " " + text,
+                previous_answer=previous_answer,
+            )
+        else:
+            kind = phone.phone_essential_repair_kind(
+                question.text, text, previous_answer=previous_answer,
+            )
+        style: str | None = None
+        if kind is None and not held_correction:
+            # Fix integration 2 (F3): the reply answered the OTHER essential
+            # question, or is a thinking-aloud aside after the candidate's own
+            # request for a moment: neither is this key's answer.
+            kind = phone.phone_essential_other_topic_kind(question.text, text)
+            style = "other_topic" if kind is not None else None
+            if (
+                kind is None and isinstance(hold_ctx, dict)
+                and hold_ctx.get("key") == question.key
+            ):
+                kind = phone.phone_essential_aside_kind(
+                    question.text, hold_ctx.get("text"), text,
+                )
+                style = "aside" if kind is not None else None
+        if kind is None or _repeat_presence_protected() is not None:
+            return False
+        # F3: a pre-audio continuation of the held "give me a moment" line is
+        # this same new decision (nothing else owns that exchange).
+        aside_of_hold = bool(
+            style == "aside" and isinstance(hold_ctx, dict)
+            and hold_ctx.get("exchange_id") == exchange_id
+        )
+        if exchange_state["revision"] > 1 and not aside_of_hold:
+            if not (
+                isinstance(prior, phone.PhoneClarificationDecision)
+                and prior.action == phone.PHONE_CLARIFY_ESSENTIAL_HOLD
+                and prior.exchange_id == exchange_id
+                and prior.question_key == question.key
+            ):
+                return False  # continuation ownership outranks the repair
+            # A further unrelated final while the held repair line is still
+            # pre-audio is the same logical turn: keep that line, no second
+            # count, no second ask, no commit (StopResponse).
+            _uncount_continuation_fragment()
+            if held_correction:
+                # Lane D: the kept line is the correction line (never "didn't
+                # quite catch that"); with S01 the fragment rides the next
+                # boundary right after the held correction text.
+                essential_correction_hold["text"] = (
+                    essential_correction_hold["text"] + " " + text
+                ).strip()[:8000]
+                if interrupted_credit_guard and previous_answer is not None:
+                    _m036_carry_continuation(origin, text)
+            _author_essential_repair(None, question, kind, correction=held_correction)
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_fragment_kept",
+            )
+            try:
+                await on_reply_expected(rearm_only=True)
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="coalesce_rearm_failed",
+                )
+            persist_candidate_text(
+                text, _turn_anchor_ms(message) if message is not None else None,
+            )
+            _stop_turn("split_final_coalesced")
+        if any(not task.done() for task in commit_tasks):
+            # The previous answer's commit is still in flight, so the cursor
+            # may still name the answered key: never repair a key that may not
+            # be the one the latest line asked. Abstain (baseline path).
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_owner_unsettled",
+            )
+            return False
+        if style == "aside" and isinstance(hold_ctx, dict):
+            # F3: the ask the aside follows is the one the hold line answered.
+            delivered = bool(hold_ctx.get("delivered"))
+        if not delivered:
+            return False  # an unheard / drifted ask belongs to its own gates
+        if _probe_refused_on_restored_leg():
+            # Restored progress / resumed leg under the rollback value: the
+            # allowance an earlier leg spent is unknown, so no NEW probe.
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_budget_unknown",
+            )
+            return False
+        time_gate = _probe_time_gate(question.key)
+        if time_gate != "admissible":
+            # Late in the call (or time unknown): no NEW probe; baseline path.
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_" + time_gate,
+            )
+            return False
+        seen = answer_reask_counts.get(question.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(question.key, 0)
+            + interrupted_reask_counts.get(question.key, 0)
+        )
+        action_id = "essential:%d:%s" % (exchange_id, question.key)
+        s07_verdict = (
+            repair_ledger.decide(
+                "s07_essential", question.key, exchange_id, action_id=action_id, essential=True,
+            )
+            if repair_ledger is not None else None
+        )
+        budget = (
+            s07_verdict.admitted if s07_verdict is not None
+            else seen < _answer_reask_cap() and holds < combined_reask_cap
+            and spontaneous_probe_ledger.check(action_id, question.key, essential=True)
+            == "admissible"
+        )
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange_state["revision"],
+            question_key=question.key, essential_kind=kind,
+            essential_budget_available=budget,
+            reask_index=seen + 1 if budget else seen,
+        )
+        clarification_decision[0] = decision
+        if decision.action != phone.PHONE_CLARIFY_ESSENTIAL_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_exhausted", turn_index=seen,
+            )
+            return False
+        if s07_verdict is not None:
+            repair_ledger.take(s07_verdict)  # M036 S20: reserves the probe too
+        else:
+            spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
+            answer_reask_counts[question.key] = seen + 1
+        correction = phone.phone_essential_self_correction(
+            question.text, text, previous_answer=previous_answer,
+        ) is not None
+        if correction:
+            essential_correction_hold.update(exchange_id=exchange_id, key=question.key, text=text)
+        if correction and interrupted_credit_guard:
+            # Lane D: the correction belongs to the previous, already durable
+            # answer, which is never rewritten. With S01's evidence channel on
+            # it rides this question's boundary as one carried turn (never its
+            # answer); the per-item transcript keeps it in spoken order.
+            if (
+                isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+                and cursor > origin["expected_index"]
+            ):
+                _m036_carry_continuation(origin, text)
+        _author_essential_repair(
+            turn_ctx, question, kind,
+            # Lane D: the reply corrected an earlier answer; thank, never
+            # "didn't catch that".
+            correction=correction, style=style,
+        )
+        if style is not None:
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_" + style,
+            )
+        _log.info(
+            "unknown_event", error_type="phone_essential_repair",
+            error_category="essential_hold", turn_index=decision.reask_index,
+        )
+        _note_reconnect_entry_probe("phone_essential_repair", "essential", question.key)
+        return True
+
+    def _s07_record_thinking_hold(question: Any, text: str, *, delivered: bool) -> None:
+        """M036 S07 (fix integration 2, F3): the patience gate held this final
+        as thinking ("give me a moment, I"); the NEXT final (only) is checked
+        for a thinking-aloud aside of the same key. ``delivered``: the ask the
+        hold answered played in full, uncut (the S07 delivery proof)."""
+        s07_thinking_hold.update(
+            key=question.key, text=text, exchange_id=exchange_state["id"],
+            delivered=bool(delivered),
+        )
+
+    def _essential_repair_coalesced(turn_ctx: Any, exchange: dict[str, Any], merged: str) -> bool:
+        """M036 S07 (fix integration 2, F1): judge a pre-audio split final.
+
+        The first final ("Sorry, correction:") was taken as the answer and its
+        advance reply authored; the fragment ("five years, not six.") is
+        coalesced. One final with the same words gets S07's decision, so the
+        MERGED text gets it here, with the facts the first final's turn saw
+        (the previous answer, whether the ask was delivered). On a hold the
+        stale advancing reply is interrupted, the repair line is authored,
+        and the in-flight commit consumes the hold (it is skipped, exactly
+        as the single-final path never builds the boundary). Abstains (False,
+        inherited coalesce) when the commit has already read its decisions,
+        another commit is in flight, or any budget / time / protected gate
+        refuses, exactly as the single-final path would.
+        """
+        exchange_id = exchange.get("exchange_id")
+        context = m036_s07_context.get(exchange_id) if isinstance(exchange_id, int) else None
+        question = exchange.get("question")
+        if (
+            context is None or not context.get("eligible")
+            or not isinstance(question, phone.PhonePlanQuestion)
+            or exchange_id in m036_s07_fenced
+            or (repeat_presence_repair and phone.phone_repeat_presence_kind(merged) is not None)
+        ):
+            return False
+        origin = context.get("origin")
+        previous_answer = (
+            origin.get("candidate")
+            if isinstance(origin, dict) and isinstance(origin.get("expected_index"), int)
+            and cursor > origin["expected_index"] else None
+        )
+        kind = phone.phone_essential_repair_kind(
+            question.text, merged, previous_answer=previous_answer,
+        )
+        style: str | None = None
+        if kind is None:
+            kind = phone.phone_essential_other_topic_kind(question.text, merged)
+            style = "other_topic" if kind is not None else None
+        if kind is None or _repeat_presence_protected() is not None:
+            return False
+        own = m036_commit_task_of.get(exchange_id)
+        if any(not task.done() for task in commit_tasks if task is not own):
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_owner_unsettled",
+            )
+            return False
+        if not context.get("delivered"):
+            return False
+        if _probe_refused_on_restored_leg():
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_budget_unknown",
+            )
+            return False
+        time_gate = _probe_time_gate(question.key)
+        if time_gate != "admissible":
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_" + time_gate,
+            )
+            return False
+        seen = answer_reask_counts.get(question.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(question.key, 0)
+            + interrupted_reask_counts.get(question.key, 0)
+        )
+        action_id = "essential:%d:%s" % (exchange_id, question.key)
+        s07_verdict = (
+            repair_ledger.decide(
+                "s07_essential", question.key, exchange_id, action_id=action_id, essential=True,
+            )
+            if repair_ledger is not None else None
+        )
+        budget = (
+            s07_verdict.admitted if s07_verdict is not None
+            else seen < _answer_reask_cap() and holds < combined_reask_cap
+            and spontaneous_probe_ledger.check(action_id, question.key, essential=True)
+            == "admissible"
+        )
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange.get("input_revision"),
+            question_key=question.key, essential_kind=kind,
+            essential_budget_available=budget,
+            reask_index=seen + 1 if budget else seen,
+        )
+        if decision.action != phone.PHONE_CLARIFY_ESSENTIAL_HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_exhausted", turn_index=seen,
+            )
+            return False
+        clarification_decision[0] = decision
+        # The in-flight commit consumes this hold and is skipped.
+        exchange["clarification_decision"] = decision
+        if s07_verdict is not None:
+            repair_ledger.take(s07_verdict)  # M036 S20: reserves the probe too
+        else:
+            spontaneous_probe_ledger.reserve(action_id, question.key, essential=True)
+            answer_reask_counts[question.key] = seen + 1
+        correction = phone.phone_essential_self_correction(
+            question.text, merged, previous_answer=previous_answer,
+        ) is not None
+        if correction:
+            essential_correction_hold.update(
+                exchange_id=exchange_state["id"], key=question.key, text=merged,
+            )
+            if interrupted_credit_guard and previous_answer is not None:
+                _m036_carry_continuation(origin, merged)
+        stale_handle = reply_handle[0]
+        interrupt = getattr(stale_handle, "interrupt", None)
+        if callable(interrupt):
+            interrupt(force=True)
+        _author_essential_repair(
+            turn_ctx, question, kind, correction=correction, style=style,
+        )
+        _log.info(
+            "unknown_event", error_type="phone_essential_repair",
+            error_category="essential_split_final_held",
+        )
+        if style is not None:
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_" + style,
+            )
+        _log.info(
+            "unknown_event", error_type="phone_essential_repair",
+            error_category="essential_hold", turn_index=decision.reask_index,
+        )
+        _note_reconnect_entry_probe("phone_essential_repair", "essential", question.key)
+        return True
+
+    def _consume_essential_decision(boundary: dict[str, Any]) -> bool:
+        """M036 S07: a held essential repair never becomes an answer (defense
+        in depth: the hook never builds such a boundary)."""
+        decision = boundary.get("clarification_decision")
+        if (
+            isinstance(decision, phone.PhoneClarificationDecision)
+            and decision.action == phone.PHONE_CLARIFY_ESSENTIAL_HOLD
+        ):
+            _log.info(
+                "unknown_event", error_type="phone_essential_repair",
+                error_category="essential_hold_commit_skipped",
+            )
+            return False
+        return True
+
+    def _general_followup_log(category: str, **fields: Any) -> None:
+        """M036 S13: content-free category (never words, slots or values)."""
+        _log.info(
+            "unknown_event", error_type="phone_general_followup",
+            error_category=category, **fields,
+        )
+
+    def _general_followup_reset() -> None:
+        general_followup.update(
+            key=None, exchange_id=None, fragments=[], slot=None, line=None, ask=None,
+            response=None, prompt=None, staged=None,
+        )
+        for name in ("wording", "facts", "fallbacks_at_hold", "model_line"):
+            general_followup.pop(name, None)  # M036 S13 model-only fields
+        general_followup_snapshot.clear()
+
+    def _model_followup_held(question: Any) -> bool:
+        """M036 S13: a model-worded follow-up is held for ``question``."""
+        return bool(
+            followup_model and general_followup.get("wording") == "model"
+            and general_followup["key"] is not None
+            and general_followup["key"] == getattr(question, "key", None)
+        )
+
+    def _model_followup_text(template: str) -> str:
+        facts = general_followup.get("facts")
+        missing, covered = facts if isinstance(facts, tuple) else ("", ())
+        if template is PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION:
+            return _phone_followup_instruction(missing, covered, general_followup.get("slot"))
+        return template.format(missing=missing, covered=_phone_followup_join(covered))
+
+    def _author_model_followup(
+        turn_ctx: Any, question: Any, *, policy: str = "clarification",
+        template: str = PHONE_GENERAL_FOLLOWUP_MODEL_INSTRUCTION, rider: bool = True,
+        keep_line: bool = False,
+    ) -> None:
+        """M036 S13 (model): facts for the model, never a sentence to say.
+
+        The snapshot is the ordinary one (opener + the planned question), so
+        a rejected or stalled generation recovers as every model-worded turn
+        does (never with a fixed follow-up line); once the model's line passes
+        its checks `_model_followup_line_ready` replays its own question
+        instead. The S09 stream guards run on this one generation.
+
+        ``keep_line`` (the split-final re-arm of the SAME held line): a line
+        that already passed keeps its own question in the recovery snapshot
+        and its generation is not armed again (it is over)."""
+        kept = general_followup.get("model_line") if keep_line else None
+        setattr(agent, "_turn_policy", policy)
+        held = " ".join(
+            f.strip() for f in (general_followup.get("fragments") or []) if f and f.strip()
+        )[:8000]
+        set_question_reply_snapshot(question, held or None)
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_MODEL_CONTROL,
+        )
+        if isinstance(kept, str) and kept.strip():
+            _model_followup_line_ready(kept)
+        else:
+            model_followup_armed[0] = True
+            setattr(agent, "_m036_model_followup", True)
+            # The S09 ack guard keeps a sentence naming this missing part.
+            setattr(agent, "_m036_model_followup_part", phone_question_slots.followup_part_pattern(
+                general_followup.get("slot"),
+            ))
+            general_followup["model_line"] = None
+        if turn_ctx is not None:
+            text = _model_followup_text(template)
+            if rider:
+                text += _phone_followup_rider(
+                    phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER),
+                )
+            add_turn_instruction(turn_ctx, text)
+
+    def _model_followup_line_ready(speech: Any) -> None:
+        """M036 S13 (model), M2: the model's follow-up passed its checks. A
+        later yield / tail / stall recovery replays the model's OWN question
+        (never the planned question, never fixed text)."""
+        if general_followup.get("wording") != "model" or general_followup["key"] is None:
+            return
+        clause = phone_question_slots.followup_question_text(speech)
+        if not clause:
+            return
+        general_followup["model_line"] = speech
+        if reply_snapshot.get("phase") != "screening":
+            return
+        reply_snapshot["fallback_without_prefix"] = clause
+        reply_snapshot["fallback"] = phone.phone_expressive_fallback(
+            "", clause, cursor_index=cursor, sensitive=phone.phone_fallback_is_sensitive(clause),
+        )
+
+    def _model_followup_clause(question: Any) -> str | None:
+        """The question sentence(s) of the model's own follow-up, or None.
+
+        Review int4c M3: only a line the node passed AND that asked the
+        missing part (the same delivery check its reply is read with) is
+        replayed. A drifted line (another part, two questions, no question)
+        is never replayed: the caller takes the model-worded path instead."""
+        line = general_followup.get("model_line")
+        if not isinstance(line, str) or not line.strip():
+            return None
+        verdict = phone_question_slots.followup_delivery(
+            phone_question_slots.resolve_question_spec(getattr(question, "text", None)),
+            general_followup.get("slot"), line,
+            question_acts=phone.phone_generated_question_act_count(line),
+            candidate_fragments=list(general_followup.get("fragments") or []),
+            next_anchors=_model_followup_next_anchors(),
+        )
+        if verdict != phone_question_slots.DELIVERED:
+            return None
+        return phone_question_slots.followup_question_text(line)
+
+    def _model_followup_next_anchors() -> tuple[str, ...]:
+        upcoming = state.question_at(cursor + 1)
+        resolved = phone_question_slots.resolve_question_spec(getattr(upcoming, "text", None))
+        return tuple(resolved[0].delivery_anchors) if resolved is not None else ()
+
+    def _model_followup_read_reply(question: Any, prompt: Any) -> None:
+        """M036 S13 (model): decide from the bot's ACTUAL line whether it
+        asked the missing part. Only a delivered ask reads the reply against
+        that part; any drift is spent and logged (content-free)."""
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        line = prompt if isinstance(prompt, str) else ""
+        if int(call_metrics.get("deterministic_fallback_count") or 0) > int(
+            general_followup.get("fallbacks_at_hold") or 0
+        ):
+            _general_followup_log("general_followup_recovered")
+            if not general_followup.get("model_line"):
+                # The recovery spoke the planned question (no model line had
+                # passed): not a model follow-up to judge; the part stays unread.
+                _general_followup_log("general_slot_unread")
+                return
+        played = _played_text_of_cut_line(line)
+        if played is not None:
+            _general_followup_log("general_followup_cut")
+            line = played
+        fragments = list(general_followup["fragments"] or [])
+        verdict = phone_question_slots.followup_delivery(
+            resolved, general_followup["slot"], line,
+            question_acts=phone.phone_generated_question_act_count(line),
+            candidate_fragments=fragments, next_anchors=_model_followup_next_anchors(),
+        )
+        if verdict != phone_question_slots.DELIVERED:
+            if verdict == phone_question_slots.UNCONFIRMED:
+                _general_followup_log("general_followup_unconfirmed")
+            else:
+                _general_followup_log("general_followup_drift", rejection_reason=verdict)
+            _general_followup_log("general_slot_unread")
+            return
+        _general_followup_log("general_followup_delivered")
+        if phone_question_slots.followup_restates_figure(line, fragments):
+            _general_followup_log("general_followup_soft_figure")
+        supplied = phone_question_slots.response_answers_slot(
+            resolved, general_followup["slot"], fragments, general_followup["response"],
+        )
+        _general_followup_log(
+            "general_response_accepted" if supplied else "general_slot_unresolved",
+        )
+
+    def _log_general_followup_valve() -> bool:
+        _general_followup_log("general_followup_delivery_valve")
+        return True
+
+    def _author_general_followup(
+        turn_ctx: Any, question: Any, *, keep_line: bool = False,
+    ) -> None:
+        """M036 S13: the short thanks plus ONLY the one missing part."""
+        if general_followup.get("wording") == "model":
+            _author_model_followup(turn_ctx, question, keep_line=keep_line)
+            return
+        line = general_followup["line"]
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(
+            line, objective=question.spoken_text,
+            fallback_without_prefix=general_followup["ask"],
+        )
+        authorize_generated_reply(
+            question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
+        )
+        if turn_ctx is not None:
+            add_turn_instruction(turn_ctx, PHONE_GENERAL_FOLLOWUP_INSTRUCTION + line)
+
+    def _general_followup_repeat_line(question: Any, kind: str) -> str | None:
+        """M036 S13: a candidate-requested repeat of the held follow-up repeats
+        that one missing-part ask, never the whole (partly answered) question."""
+        if not general_followups or general_followup["key"] != getattr(question, "key", None):
+            return None
+        if general_followup.get("wording") == "model":
+            clause = _model_followup_clause(question)
+            return phone.phone_repeat_presence_reply(kind, clause) if clause else None
+        ask = general_followup["ask"]
+        if not isinstance(ask, str) or not ask:
+            return None
+        return phone.phone_repeat_presence_reply(kind, ask)
+
+    async def _general_followup_prepare(
+        text: str, message: Any, question: Any,
+    ) -> str:
+        """M036 S13: the candidate words this exchange is judged on.
+
+        Records whether the previous answer's commit is still in flight (the
+        cursor may then name the answered key: no probe this turn). When the
+        owed key's ONE follow-up was asked, the held (uncommitted) words of its
+        first answer are joined in front of this reply, so the single boundary
+        keeps every part and correction. A further final while the held line
+        is still pre-audio is the same logical turn: if the merged words still
+        miss that part the line is kept (StopResponse, nothing commits);
+        otherwise the unplayed line is cut and the merged answer goes on.
+        """
+        probe_clock["episode_mono"].setdefault(question.key, _monotonic())
+        general_followup["unsettled_exchange"] = (
+            exchange_state["id"] if any(not task.done() for task in commit_tasks) else None
+        )
+        held_key = general_followup["key"]
+        if held_key is None:
+            return text
+        if held_key != question.key:
+            # Another path moved the cursor; the words stay in the transcript.
+            _general_followup_log("general_held_dropped")
+            _general_followup_reset()
+            return text
+        prior = clarification_decision[0]
+        fragment = bool(
+            exchange_state["revision"] > 1
+            and general_followup["exchange_id"] == exchange_state["id"]
+            and isinstance(prior, phone.PhoneClarificationDecision)
+            and prior.action == phone.PHONE_CLARIFY_GENERAL_HOLD
+            and prior.exchange_id == exchange_state["id"]
+            and prior.question_key == question.key
+        )
+        fragments = list(general_followup["fragments"]) + [text]
+        merged = " ".join(f.strip() for f in fragments if f and f.strip())[:8000]
+        general_followup["response"] = text
+        if not fragment:
+            return merged
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        still = phone_question_slots.select_missing_slot(
+            resolved, fragments, general_followup["prompt"] or "",
+        )
+        if still == general_followup["slot"] and _repeat_presence_protected() is None:
+            general_followup["fragments"] = fragments
+            general_followup["response"] = None
+            _uncount_continuation_fragment()
+            _author_general_followup(None, question, keep_line=True)
+            _general_followup_log("general_fragment_kept")
+            try:
+                await on_reply_expected(rearm_only=True)
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="coalesce_rearm_failed",
+                )
+            persist_candidate_text(
+                text, _turn_anchor_ms(message) if message is not None else None,
+            )
+            _stop_turn("split_final_coalesced")
+        # The continuation supplied (or changed) the missing part: the unplayed
+        # follow-up must not be heard. The spent allowance is not refunded.
+        stale_handle = reply_handle[0]
+        interrupt = getattr(stale_handle, "interrupt", None)
+        if callable(interrupt):
+            interrupt(force=True)
+        _general_followup_log("general_fragment_resolved")
+        return merged
+
+    def _general_followup_staged(
+        text: str, question: Any, prompt: Any, message: Any, dims: dict[str, Any],
+    ) -> dict[str, Any]:
+        """M036 S13: the boundary the held first answer would have committed
+        (baseline commits it at once), kept for the terminal flush only."""
+        return {
+            "question": question, "prompt": prompt if isinstance(prompt, str) else "",
+            "prompt_anchor_ms": latest_assistant_anchor[0], "candidate": text,
+            "message": message, "source_event_id": phone.plan_source_event_id(question.key),
+            "expected_index": cursor, "ask_delivered": True, "covered_following_keys": [],
+            "answer_disposition": dims.get("disposition", phone.PHONE_ANSWER_ANSWERED),
+            "answer_evidence": dims.get("answer_evidence"),
+            "candidate_question": dims.get("candidate_question", False),
+            "topic_relation": dims.get("topic_relation"), "bounded_skip": False,
+            "revision": 1, "turn_seq": native_turn_seq[0],
+            "exchange_id": exchange_state["id"], "input_revision": exchange_state["revision"],
+        }
+
+    async def _general_followup_terminal_flush() -> None:
+        """M036 S13: a call that ends while the follow-up is held (hang-up,
+        silence halt, deadline, withdrawal or candidate end) still records the
+        held first answer ONCE, as baseline committed it before any probe.
+
+        Durable write only: the leg is ending, so no reply, no next ask, no
+        closing and no terminal-reason change. Skipped when the cursor moved
+        (stale) or persistence already halted the call."""
+        nonlocal cursor
+        staged = general_followup.get("staged")
+        fragments = list(general_followup.get("fragments") or [])
+        if general_followup["key"] is None or not isinstance(staged, dict):
+            return
+        _general_followup_reset()
+        question = staged.get("question")
+        if (
+            staged.get("expected_index") != cursor
+            or getattr(state.question_at(cursor), "key", None) != getattr(question, "key", None)
+            or terminal_reason.get("reason") == phone.HALT_PERSISTENCE
+        ):
+            _general_followup_log("general_terminal_flush_skipped")
+            return
+        candidate = " ".join(f.strip() for f in fragments if f and f.strip())[:8000]
+        boundary = dict(staged, candidate=candidate or staged.get("candidate"))
+        message = boundary.get("message")
+        turns = [
+            {"speaker": "bot", "text": boundary["prompt"] or question.spoken_text,
+             "turn_started_at_ms": boundary.get("prompt_anchor_ms")},
+            {"speaker": "candidate", "text": boundary["candidate"],
+             "turn_started_at_ms": _turn_anchor_ms(message) if message is not None else None},
+        ]
+        commit_kwargs: dict[str, Any] = {}
+        disposition = _phone_boundary_disposition(boundary)
+        if disposition is not None:
+            try:
+                params = inspect.signature(events.commit_boundary).parameters
+            except (TypeError, ValueError):  # pragma: no cover - exotic client
+                params = {}
+            if "disposition" in params:
+                commit_kwargs["disposition"] = disposition
+        flush_source = boundary["source_event_id"]
+        flush_covered: list[str] = []
+        flush_index = cursor
+        if m036_assembly is not None:
+            # M036 S22 (review Y6): one wire id and one payload per key per
+            # leg across every commit site. An applied key is never sent
+            # again; a sealed one is re-sent byte for byte.
+            seal = m036_assembly.sealed(question.key)
+            if seal is not None and m036_assembly.committed(question.key):
+                m036_assembly.note_already_committed()
+                _general_followup_log("general_terminal_flush_skipped")
+                return
+            if seal is None:
+                seal = m036_assembly.seal(
+                    question.key, exchange_id=boundary.get("exchange_id"),
+                    revision=boundary.get("revision"), expected_index=cursor,
+                    source_event_id=flush_source, turns=turns, covered=[],
+                    disposition=commit_kwargs.get("disposition"),
+                )
+            else:
+                m036_assembly.note_reused()
+            flush_source = seal.source_event_id
+            turns = seal.turns_payload()
+            flush_covered = list(seal.covered)
+            flush_index = seal.expected_index  # review N4: the rule on_advance uses
+            commit_kwargs.pop("disposition", None)
+            if seal.disposition is not None:
+                commit_kwargs["disposition"] = seal.disposition
+        try:
+            outcome = await asyncio.wait_for(
+                events.commit_boundary(
+                    session_id, question.key, flush_index, flush_source, turns, flush_covered,
+                    **commit_kwargs,
+                ),
+                timeout=PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
+            )
+        except Exception:  # noqa: BLE001 - the server stays the resume authority
+            _general_followup_log("general_terminal_flush_failed")
+            return
+        if not getattr(outcome, "ok", False):
+            _general_followup_log("general_terminal_flush_failed")
+            return
+        if m036_assembly is not None:
+            m036_assembly.mark_committed(question.key)
+        if question.key not in completed:
+            completed.append(question.key)
+        if isinstance(getattr(outcome, "cursor", None), int):
+            cursor = outcome.cursor
+        _general_followup_log("general_terminal_flush")
+
+    def _general_followup_boundary(boundary: dict[str, Any], question: Any, dims: Any) -> None:
+        """M036 S13: the boundary of an accepted reply to a held follow-up.
+
+        It carries the planned question line the candidate first answered (the
+        ask was delivered: a precondition of the hold), and a spent S06 repeat
+        allowance on the reply never turns the merged, answered words into an
+        unanswered key: the disposition stays the merged turn's own."""
+        accepted = general_followup.get("accepted")
+        general_followup["accepted"] = None
+        if not (
+            isinstance(accepted, tuple)
+            and accepted[:2] == (exchange_state["id"], getattr(question, "key", None))
+        ):
+            return
+        if isinstance(accepted[2], str) and accepted[2].strip():
+            boundary["prompt"] = accepted[2]
+            if accepted[3:] == ("model",):
+                # M036 S13 (model): the hint reads the line the boundary keeps.
+                boundary["coverage_hint"] = phone.phone_coverage_precheck(
+                    question.objective_text, accepted[2],
+                )
+        boundary["ask_delivered"] = True
+        decision = boundary.get("clarification_decision")
+        if (
+            isinstance(decision, phone.PhoneClarificationDecision)
+            and decision.action == phone.PHONE_CLARIFY_REPEAT_EXHAUSTED
+            and isinstance(dims, dict)
+        ):
+            boundary["answer_disposition"] = dims["disposition"]
+            boundary["answer_evidence"] = dims["answer_evidence"]
+            _general_followup_log("general_repeat_exhausted_kept")
+
+    def _m036_plain_answer(question: Any, text: Any, *, question_tail: bool = False) -> str | None:
+        """M036 S23 (lane J): ``full`` / ``partial`` when this turn plainly
+        answers the CURRENT templated question (read with S13's own per-shape
+        evaluators), else None. Dark unless S23 is on (its controller exists
+        only then). Never raises; a repeat / presence control is never an
+        answer."""
+        if early_answers is None or question is None or not isinstance(text, str):
+            return None
+        if phone.phone_repeat_presence_kind(text) is not None:
+            return None
+        try:
+            return phone_question_slots.plain_answer(
+                getattr(question, "text", None), [text], question_tail=question_tail,
+            )
+        except Exception:  # noqa: BLE001 - a predicate must never break a turn
+            return None
+
+    #: M036 S20 (lane J): question backs per plan key (bounded with the answer
+    #: gate's re-asks under its one cap; see the question-back block).
+    m036_question_back_counts: dict[str, int] = {}
+
+    def _m036_plain_full(question: Any, text: Any) -> bool:
+        """M036 S23 (lane J): the turn fully and plainly answers ``question``,
+        read whole or, when it also asks something of the candidate's own in
+        a separate sentence ("I stay in <area>. What are the timings?",
+        "Sorry, which part? I stay in <area>."), on its statement sentences.
+        Dark unless S23 is on (see ``_m036_plain_answer``)."""
+        return (
+            _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+            or _m036_plain_answer(question, text, question_tail=True)
+            == phone_question_slots.PLAIN_FULL
+        )
+
+    def _m036_plain_any(question: Any, text: Any) -> bool:
+        """M036 S23 (lane J): the turn would answer ``question`` at all (full
+        or partial, under either reading): the ambiguity test against the
+        question before the owed one."""
+        return (
+            _m036_plain_answer(question, text) is not None
+            or _m036_plain_answer(question, text, question_tail=True) is not None
+        )
+
+    def _m036_plain_answer_log(category: str) -> None:
+        """M036 S23 (lane J): content-free (a fixed category only)."""
+        _log.info(
+            "unknown_event", error_type="phone_m036_plain_answer", error_category=category,
+        )
+
+    def _general_followup_barge_in_answer(question: Any, text: str, *, control: bool) -> bool:
+        """M036 S13: a barge-in over the held follow-up that supplies (or
+        declines) its one missing part is the reply, never a reason to ask
+        that same part again."""
+        if control or general_followup["key"] != getattr(question, "key", None):
+            return False
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        if not (
+            phone_question_slots.response_declines(text)
+            or phone_question_slots.response_answers_slot(
+                resolved, general_followup["slot"], general_followup["fragments"], text,
+            )
+        ):
+            return False
+        _general_followup_log("general_barge_in_answered")
+        return True
+
+    def _early_log(category: str, kind: str | None = None, index: int | None = None) -> None:
+        """M036 S23: content-free (a category, a topic kind, a plan index)."""
+        _log.info(
+            "unknown_event", error_type="phone_m036_early_answer",
+            error_category=category, phase=kind, option_count=index,
+        )
+
+    def _early_events(events: list) -> None:
+        for category, kind, index in events:
+            if category in {"observed_map", "contested", "replaced_by_correction",
+                            "corrected_after_skip"}:
+                _early_log(category, kind, index)
+
+    def _early_drain() -> None:
+        """M036 S23: the deferred listening (never raises; never on a reply)."""
+        if early_answers is None:
+            return
+        try:
+            _early_events(early_answers.drain())
+        except Exception:  # noqa: BLE001 - listening must never break a call
+            early_answers.deferred.clear()
+            _early_log("observe_failed")
+
+    def _early_defer(text: str, answering_index: int, skip_kinds: tuple = ()) -> None:
+        if early_answers is None:
+            return
+        early_answers.defer(
+            text, plan=state, answering_index=answering_index,
+            exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+            skip_kinds=skip_kinds,
+        )
+        try:
+            asyncio.get_running_loop().call_later(PHONE_EARLY_ANSWER_DEFER_SEC, _early_drain)
+        except RuntimeError:
+            _early_drain()
+
+    def _early_turn_start(text: str, answering_index: int, *, first_audio: bool,
+                          protected: bool) -> None:
+        """M036 S23 (A1): settle the last say-back, then queue this turn's read."""
+        if early_answers is None:
+            return
+        _early_drain()  # a further final arrived before the deferred read ran
+        setattr(agent, "_m036_early_sayback", None)
+        settled = early_answers.on_new_turn(
+            exchange_state["id"], prior_first_audio=first_audio,
+            delivered_line=latest_assistant[0],
+        )
+        if settled is not None:
+            _early_log(settled)
+        if not protected:
+            _early_defer(text, answering_index)
+
+    def _early_observe_now(text: str, answering_index: int) -> None:
+        """M036 S23 (A3, before the skip decision): the kinds this turn decides
+        on now (the next key's, and any skipped key's correction) are read
+        synchronously; the rest is deferred."""
+        if early_answers is None:
+            return
+        kinds: set[str] = set()
+        upcoming = state.question_at(answering_index + 1)
+        objective = early_answers.objective(upcoming) if upcoming is not None else None
+        if objective is not None:
+            kinds.add(objective.kind)
+        for question in state.questions:
+            if question.key in early_answers.skipped:
+                skipped_objective = early_answers.objective(question)
+                if skipped_objective is not None:
+                    kinds.add(skipped_objective.kind)
+        try:
+            if kinds:
+                _early_events(early_answers.observe(
+                    text, plan=state, answering_index=answering_index,
+                    exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+                    kinds=tuple(sorted(kinds)),
+                ))
+        except Exception:  # noqa: BLE001
+            _early_log("observe_failed")
+            return
+        _early_defer(text, answering_index, skip_kinds=tuple(sorted(kinds)))
+
+    def _early_dispute_turn(turn_ctx: Any, text: str, question: Any) -> bool:
+        """M036 S23 (review MF8): hold a turn that disputes the say-back.
+
+        True: the turn is held (nothing commits; the cursor stays on the
+        question the say-back reply asked) and the model is told, as facts
+        only, which detail is disputed. A bare dispute asks for the right
+        detail and the NEXT turn (which gives it) is held once more to
+        acknowledge it and ask the owed question again. Bounded: once per
+        said-back kind per leg; a further final of a held exchange keeps the
+        same instruction. No repair budget is touched."""
+        exchange_id = exchange_state["id"]
+        held = early_answers.dispute_held
+        followup = early_answers.dispute_followup
+        ask = phone_early_answers.DISPUTE_ASK_AGAIN + question.spoken_text
+        if held is not None and held["exchange_id"] == exchange_id:
+            instruction, category, kind = held["instruction"], "sayback_dispute_kept", held["kind"]
+        elif followup is not None and followup["after"] != exchange_id:
+            early_answers.dispute_followup = None
+            _early_drain()
+            early_answers.take_correction()  # acknowledged here, never twice
+            kind = followup["facts"][0][0]
+            instruction = phone_early_answers.DISPUTE_FOLLOWUP_LEAD.format(
+                facts=phone_early_answers.facts_text(followup["facts"]),
+            ) + ask
+            category = "sayback_dispute_followup"
+        else:
+            dispute = early_answers.dispute_check(text, exchange_id)
+            if dispute is None:
+                return False
+            _early_drain()
+            early_answers.take_correction()  # acknowledged here, never twice
+            facts = list(dispute.facts)
+            kind = facts[0][0]
+            early_answers.disputed.update(fact_kind for fact_kind, _ in facts)
+            if dispute.has_value:
+                instruction = phone_early_answers.DISPUTE_VALUE_LEAD.format(
+                    facts=phone_early_answers.facts_text(facts),
+                ) + ask
+            else:
+                instruction = phone_early_answers.DISPUTE_ASK_LEAD.format(
+                    facts=phone_early_answers.facts_text(facts),
+                )
+                early_answers.dispute_followup = {"after": exchange_id, "facts": facts}
+            category = "sayback_disputed"
+        early_answers.dispute_held = {"exchange_id": exchange_id, "instruction": instruction,
+                                      "kind": kind}
+        setattr(agent, "_m036_early_sayback", None)
+        setattr(agent, "_turn_policy", "answer_reask")
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(
+            question.spoken_text, control_text=phone_early_answers.DISPUTE_CONTROL,
+        )
+        add_turn_instruction(turn_ctx, instruction)
+        _early_log(category, kind)
+        return True
+
+    def _early_compose_rider(
+        next_question: Any, skipped: list, partial: Any, text: str, inherited: str,
+    ) -> str:
+        """M036 S23 (A4): the plain-advance instruction with the facts riders.
+
+        Facts only: a topic label and the candidate's own words; the model
+        words the acknowledgement and the question. Rebuilt from this
+        boundary's covered keys on every revision of the exchange (never a
+        one-shot that a regenerated reply could lose). Returns "" when there
+        is nothing to add (the inherited instruction stands)."""
+        style = phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
+        fresh = [(coverage.kind, coverage.span) for _, coverage in skipped]
+        facts = list(fresh)
+        for kind, span in early_answers.take_rearm():  # re-armed ONCE, never again
+            if (kind, span) not in facts:
+                facts.append((kind, span))
+        correction = early_answers.take_correction()
+        lead = (
+            phone_early_answers.CORRECTION_LEAD.format(label=correction[0], span=correction[1])
+            if correction is not None else ""
+        )
+        known = list(facts)
+        if partial is not None and next_question is partial[0]:
+            coverage = partial[1]
+            known.append((coverage.kind, coverage.span))
+            early_answers.arm_partial(next_question, coverage)
+            instruction = (
+                lead + phone_early_answers.PARTIAL_LEAD.format(
+                    facts=phone_early_answers.facts_text(known), part=coverage.part_text,
+                ) + next_question.spoken_text + style
+            )
+        elif facts:
+            ask = (
+                "Then ask naturally whether they have any questions about the role, "
+                "team, company, or process. Do not say goodbye yet."
+                if next_question is None else
+                "Then ask one clear question that reaches this authorized objective "
+                "in your own words. Do not introduce another topic: " + next_question.spoken_text
+            )
+            values = phone_early_answers.values_text(facts)
+            instruction = lead + phone_early_answers.SAYBACK_LEAD.format(
+                facts=phone_early_answers.facts_text(facts), values=values,
+            ) + ask + style + phone_early_answers.SAYBACK_REMINDER.format(values=values)
+        elif lead:
+            return lead + inherited  # a correction rides the inherited instruction
+        else:
+            return ""
+        for question, _ in skipped:
+            early_answers.note_skipped(question, exchange_state["id"])
+        if fresh:
+            early_answers.arm_sayback(fresh, exchange_state["id"])
+        # S09's guard reads these words as the candidate's own (support, the
+        # number check, the drift suppression) and checks the say-back's
+        # values against them (M8); cleared by the next turn hook.
+        spans = " ".join(span for _, span in known)
+        setattr(agent, "_m036_early_sayback", (phone_early_answers.sayback_facts(known), text))
+        current = getattr(agent, "_generation_candidate_text", None)
+        if isinstance(current, str) and spans:
+            setattr(agent, "_generation_candidate_text", (current + " " + spans)[:800])
+        return instruction
+
+    def _general_followup_turn(
+        turn_ctx: Any, text: str, question: Any, prompt: Any, *, eligible: bool,
+        delivered: bool, message: Any = None, dims: dict[str, Any] | None = None,
+    ) -> bool:
+        """M036 S13: register the missing-slot predicate in the arbiter (rank 5).
+
+        True: the ONE missing part was asked (the hook returns before
+        pending.update; nothing commits; the words are held for that key).
+        False: the inherited path runs. A reply to an asked follow-up is
+        always accepted here (never a second probe on the key). Budgets: one
+        existing answer re-ask (cap 2) under the combined per-key cap (3), and
+        the shared ledger (one per key, three per call across S07 + S13),
+        reserved once per logical exchange and never refunded.
+        """
+        if general_followup["key"] == question.key:
+            # `text` already carries the held words (joined in front); the
+            # reply is accepted either way. Only the log says whether the one
+            # asked part arrived (no candidate words or slot values logged).
+            model = general_followup.get("wording") == "model"
+            if model:
+                _model_followup_read_reply(question, prompt)
+            else:
+                supplied = phone_question_slots.response_answers_slot(
+                    phone_question_slots.resolve_question_spec(question.text),
+                    general_followup["slot"], general_followup["fragments"],
+                    general_followup["response"],
+                )
+                _general_followup_log(
+                    "general_response_accepted" if supplied else "general_slot_unresolved",
+                )
+            general_followup["accepted"] = (
+                exchange_state["id"], question.key, general_followup["prompt"],
+            ) + (("model",) if model else ())
+            _general_followup_reset()
+            return False
+        if not eligible:
+            return False
+        resolved = phone_question_slots.resolve_question_spec(question.text)
+        if resolved is None:
+            return False  # unsupported (candidate-specific) question: baseline
+        # Only a part the delivered line actually asked can have been missed.
+        # M036 S23: the part the candidate already gave earlier is known.
+        early_fragments = (
+            early_answers.fragments_for(question) if early_answers is not None else []
+        )
+        if early_fragments and early_answers.partial_answered(question, text):
+            # The reply answered the one remaining part that was asked.
+            return False
+        slot_fragments = [*early_fragments, text]
+        slot = phone_question_slots.select_missing_slot(resolved, slot_fragments, prompt or "")
+        if slot is None:
+            return False
+        if early_fragments and getattr(early_answers.partial_for(question), "missing", None) == slot:
+            # M036 S23: the bot has just asked this very part as the partial
+            # ask; one ask per part (never a second ask of the same part).
+            _general_followup_log("general_early_partial_asked")
+            return False
+        if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
+            return False  # continuation / protected ownership outranks a probe
+        reason = None
+        if general_followup["unsettled_exchange"] == exchange_state["id"]:
+            reason = "general_owner_unsettled"
+        elif not delivered or not phone_question_slots.delivery_contract_met(resolved, prompt):
+            reason = "general_not_delivered"
+        elif _probe_refused_on_restored_leg():
+            reason = "general_budget_unknown"
+        else:
+            time_gate = _probe_time_gate(question.key)
+            if time_gate != "admissible":
+                reason = "general_" + time_gate
+        ask = None if followup_model else phone_question_slots.followup_ask(resolved, slot)
+        facts = (
+            phone_question_slots.followup_facts(resolved, slot, slot_fragments)
+            if followup_model else None
+        )
+        if reason is None and (
+            facts is None if followup_model else (
+                ask is None
+                or not phone.phone_generated_objective_covered(ask[0], question.spoken_text)
+            )
+        ):
+            reason = "general_objective_guard"
+        if reason is not None:
+            _general_followup_log(reason)
+            return False
+        exchange_id = exchange_state["id"]
+        seen = answer_reask_counts.get(question.key, 0)
+        holds = (
+            seen + ask_drift_reask_counts.get(question.key, 0)
+            + interrupted_reask_counts.get(question.key, 0)
+        )
+        action_id = "general:%d:%s" % (exchange_id, question.key)
+        s13_verdict = (
+            repair_ledger.decide("s13_followup", question.key, exchange_id, action_id=action_id)
+            if repair_ledger is not None else None
+        )
+        budget = (
+            s13_verdict.admitted if s13_verdict is not None
+            else seen < _answer_reask_cap() and holds < combined_reask_cap
+            and spontaneous_probe_ledger.check(action_id, question.key, essential=False)
+            == "admissible"
+        )
+        decision = phone.phone_clarification_decision(
+            exchange_id=exchange_id, revision=exchange_state["revision"],
+            question_key=question.key, missing_slot=slot,
+            general_budget_available=budget,
+            reask_index=seen + 1 if budget else seen,
+        )
+        clarification_decision[0] = decision
+        if decision.action != phone.PHONE_CLARIFY_GENERAL_HOLD:
+            _general_followup_log("general_exhausted", turn_index=seen)
+            return False
+        if s13_verdict is not None:
+            repair_ledger.take(s13_verdict)  # M036 S20: reserves the probe too
+        else:
+            spontaneous_probe_ledger.reserve(action_id, question.key, essential=False)
+            answer_reask_counts[question.key] = seen + 1
+        general_followup.update(
+            key=question.key, exchange_id=exchange_id, fragments=[text], slot=slot,
+            line=None if followup_model else ask[0], ask=None if followup_model else ask[1],
+            prompt=prompt if isinstance(prompt, str) else "",
+            staged=_general_followup_staged(text, question, prompt, message, dims or {}),
+        )
+        if followup_model:
+            general_followup.update(
+                wording="model", facts=facts, model_line=None,
+                fallbacks_at_hold=int(call_metrics.get("deterministic_fallback_count") or 0),
+            )
+        else:
+            general_followup_snapshot[question.key] = (ask[0], ask[1])
+        _author_general_followup(turn_ctx, question)
+        _general_followup_log("general_hold", turn_index=decision.reask_index)
+        _note_reconnect_entry_probe("phone_general_followup", "general", question.key)
+        return True
+
+    def _general_followup_interrupted_reask(
+        turn_ctx: Any, text: str, question: Any, *, control: bool,
+    ) -> bool:
+        """M036 S13: the one inherited interrupted re-ask (same counter, same
+        cap of one) of a key whose follow-up was cut or not yet heard asks
+        ONLY that missing part again, never the partly answered question. The
+        candidate's words (unless a repeat / presence control) stay held for
+        the key's single boundary. False: not this slice's key (baseline)."""
+        model = general_followup.get("wording") == "model"
+        if general_followup["key"] != question.key or not (general_followup["ask"] or model):
+            return False
+        if repair_ledger is not None:
+            # Entered only under the interrupted cap (the caller checked).
+            repair_ledger.write_unchecked("s13_interrupted", question.key, exchange_state["id"])
+        else:
+            interrupted_reask_counts[question.key] = interrupted_reask_counts.get(question.key, 0) + 1
+        prior_turn_interrupted["value"] = False
+        if not control and isinstance(text, str) and text.strip():
+            general_followup["fragments"] = list(general_followup["fragments"]) + [text]
+        if model:  # M036 S13 (model): the same facts, re-asked in the model's words
+            _author_model_followup(
+                turn_ctx, question, policy="interrupted_reask",
+                template=PHONE_GENERAL_FOLLOWUP_MODEL_REASK_INSTRUCTION, rider=False,
+            )
+        else:
+            ask = general_followup["ask"]
+            setattr(agent, "_turn_policy", "interrupted_reask")
+            set_reply_snapshot(ask, objective=question.spoken_text, fallback_without_prefix=ask)
+            authorize_generated_reply(
+                question.spoken_text, control_text=PHONE_GENERAL_FOLLOWUP_CONTROL,
+            )
+            add_turn_instruction(
+                turn_ctx,
+                "The previous line was cut off. Ask only this one missing part again, "
+                "in these words, and wait; do not repeat a part already answered:\n" + ask,
+            )
+        _general_followup_log(
+            "general_interrupted_reask", turn_index=interrupted_reask_counts[question.key],
+        )
+        return True
+
+    def _consume_general_decision(boundary: dict[str, Any]) -> bool:
+        """M036 S13: a held follow-up never becomes an answer (defense in
+        depth: the hook never builds such a boundary)."""
+        decision = boundary.get("clarification_decision")
+        if (
+            isinstance(decision, phone.PhoneClarificationDecision)
+            and decision.action == phone.PHONE_CLARIFY_GENERAL_HOLD
+        ):
+            _general_followup_log("general_hold_commit_skipped")
+            return False
+        return True
+
+    # ── M036 S15: delivered "any questions?" invite and bounded goodbye ────
+    #
+    # Dark unless PHONE_M036_BUNDLE and PHONE_DELIVERED_QNA_CLOSE are both on
+    # (`s15_on`). One owner for the invite: it is authorized in `on_advance`
+    # (`_s15_bind_invite`), proven by its OWN playout callback
+    # (`_s15_on_delivery`), and otherwise resolved exactly once by a candidate
+    # turn (`_s15_wind_down_turn`), the silence loop (`_s15_invite_silence`)
+    # or the one fixed re-invite. A failed attempt never sets a delivered bit.
+    # Bundle wiring (S02/S14): with S02's recovery owner enabled, the settle
+    # path waits until the shared watchdog slot (S02 monitor or S14 tail
+    # recovery) is idle, and a say-based re-invite yields while an S02/S14
+    # episode owns the output (`reinvite_yielded_to_recovery`); the silence
+    # ladder or the next turn resolves the invite afterwards. S14's tail
+    # fallback uses the same no-re-ask-prefix wording in these phases.
+
+    def _s15_note(category: str, phase: str | None = None) -> None:
+        _log.info(
+            "unknown_event", error_type="phone_qna_invite",
+            error_category=category, phase=phase,
+        )
+
+    def _s15_say_fixed_reinvite(
+        turn_ctx: Any, *, phase: str, line: str = _closing_s15.PHONE_QNA_REINVITE_TEXT,
+    ) -> None:
+        """The fixed re-invite of a candidate turn, spoken as FIXED COPY.
+
+        Lane A (simulator 2026-11-29): the model was asked to say it "in
+        these words" and in long calls it did not (it asked an invented
+        question instead) while S15 still logged the re-invite. The
+        instruction and the snapshot stay as they were (the first-audio
+        fallback speaks the same line); the agent's `llm_node` now streams
+        the line verbatim for this reply with no model call. The SDK's own
+        reply keeps the candidate's turn, the watchdog and the playout proof.
+        """
+        _speak_withdrawal_line(turn_ctx, line, phase=phase)
+        arm = getattr(agent, "arm_m036_fixed_reply", None)
+        if callable(arm):
+            arm(line)
+
+    def _s15_invite_question_played(text: Any, fresh: bool) -> bool:
+        """Did a playout put the invite's QUESTION on the line?
+
+        A fresh line (in full or cut) whose played words already ask the
+        "any questions?" invite; "Thank you. Do you" or "Before we wr" do not.
+        """
+        if not fresh or not isinstance(text, str):
+            return False
+        played = text
+        if played.startswith(phone.INTERRUPTED_QUESTION_PREFIX):
+            played = played[len(phone.INTERRUPTED_QUESTION_PREFIX):]
+        return _closing_s15.qna_invite_shape(played)
+
+    def _s15_qna_invite_owed() -> bool:
+        """Q&A is open but the candidate was never asked for questions.
+
+        Lane A final (review finding 2, smoke2 ebe5f4b9 ON): every invite
+        attempt was cut before its question played (unheard allowance spent,
+        callback-wait timeout, an undelivered say). Owed once, and only while
+        the candidate has not engaged Q&A yet (no early question, decline or
+        callback took over the invite, no Q&A round answered).
+        """
+        inv = s15_invite
+        resolved = inv["resolved"]
+        return (
+            s15_on and inv["bound"]
+            and closing.state is ClosingState.CANDIDATE_QNA
+            and closing.invite_delivered is False
+            and not inv["heard"] and not inv["qna_invite_carried"]
+            and isinstance(resolved, str)
+            and not resolved.startswith("invite_superseded")
+            and qna_rounds["value"] == 0
+        )
+
+    def _s15_carry_qna_invite(turn_ctx: Any, line: str) -> None:
+        """The owed invite, once, as fixed copy; the floor then stays open."""
+        s15_invite["qna_invite_carried"] = True
+        _s15_note("qna_invite_carried", "turn")
+        qna_expects_question.update(value=True, nudged=False)
+        _s15_say_fixed_reinvite(turn_ctx, phase="candidate_qna", line=line)
+
+    def _s15_reinvite_heard(interrupted: bool, text: Any, fresh: bool) -> bool:
+        """Did a playout of the re-invite put any of its words on the line?
+
+        Played in full, or cut after a fresh, non-empty part of it played. A
+        cut before any audio (no fresh text) is not "spoken"."""
+        if not fresh or not isinstance(text, str):
+            return False
+        played = text
+        if played.startswith(phone.INTERRUPTED_QUESTION_PREFIX):
+            played = played[len(phone.INTERRUPTED_QUESTION_PREFIX):]
+        if not any(ch.isalpha() for ch in played):
+            return False
+        return bool(interrupted) or _closing_s15.qna_invite_shape(played)
+
+    def _s15_reinvite_unheard(origin: str) -> bool:
+        """A re-invite cut before any of its words played keeps the allowance.
+
+        True = the attempt was given back (still WIND_DOWN_PENDING; the next
+        candidate turn or the silence ladder re-invites). False = the bound
+        (`REINVITE_UNHEARD_MAX`) is spent and the caller resolves as before.
+        """
+        inv = s15_invite
+        if inv["resolved"] is not None:
+            # Already resolved meanwhile (the turn's bounded callback wait):
+            # nothing to give back, and no "unheard" log for a closed invite.
+            return False
+        if inv["unheard"] >= _closing_s15.REINVITE_UNHEARD_MAX:
+            return False
+        inv["unheard"] += 1
+        inv.update(
+            reinvite_used=False, reinvite_seq=None, reinvite_owner=None,
+            awaiting_turn=True,
+        )
+        inv["observed"].set()
+        _s15_note("reinvite_unheard", origin)
+        return True
+
+    def _s15_rule_stop(text: str, key: Any) -> None:
+        """A deterministic STOP decided this turn without the judge.
+
+        Same bookkeeping as a judged turn: its speculative judge entries are
+        consumed (a stale verdict can never be reused by a later turn) and the
+        per-turn cache holds the decision.
+        """
+        qna_window.consume_qna(text)
+        _qna_note("deterministic_stop", "rule")
+        qna_kind_cache.update(key=key, kind=QNA_KIND_DECLINE, judged=False, verdict=None)
+
+    def _s15_refine_qna_kind(
+        text: str, kind: str, rule: str | None, judged: bool, after_close: bool,
+    ) -> str:
+        """Q&A kind after the judge/fallback read, with the S15 readers.
+
+        A deterministic DECLINE ("No problem, that's all", no "?") is a floor
+        under the reading, never over a QUESTION (a valid judge question
+        verdict, or a question-shaped override, always wins). An elliptical
+        topic fragment ("the salary part") only ever turns a non-question
+        OTHER into a question; it never reopens a judged or grammar decline.
+        """
+        if rule == _closing_s15.QNA_CLOSE_DECLINE and kind != QNA_KIND_QUESTION:
+            if kind != QNA_KIND_DECLINE and not after_close:
+                _qna_note("deterministic_decline", "rule")
+            return QNA_KIND_DECLINE
+        if kind == QNA_KIND_OTHER and _closing_s15.qna_elliptical_question(text):
+            if not after_close:
+                _qna_note("elliptical_question", "judge" if judged else "fallback")
+            return QNA_KIND_QUESTION
+        return kind
+
+    async def _s15_after_close_reading(text: str, route: str | None) -> bool | None:
+        """Over an authored/played goodbye: True/False decides, None = baseline.
+
+        "Can we wind up?" never reopens a closing goodbye. A topic fragment
+        reopens only when the reading itself became a question (judged
+        question, or an OTHER the fragment reader upgraded); a judged decline
+        or a statement ("the process is clear") goes to the baseline reader.
+        """
+        if _closing_s15.qna_deterministic_close(text) == _closing_s15.QNA_CLOSE_STOP:
+            qna_window.consume_qna(text)
+            return False
+        if not _closing_s15.qna_elliptical_question(text):
+            return None
+        await _qna_kind(text, route, after_close=True)
+        if qna_kind_cache.get("kind") == QNA_KIND_QUESTION:
+            _qna_note("elliptical_question", "judge" if _qna_kind_judged() else "fallback")
+            return True
+        return None
+
+    def _s15_bind_invite(boundary: dict[str, Any]) -> None:
+        """The invite was authorized: remember which speech must deliver it."""
+        if (
+            advance_reply.get("exchange") is boundary
+            and isinstance(advance_reply.get("seq"), int)
+        ):
+            lower = int(advance_reply["seq"])
+        else:
+            lower = speech_sequence[0] if reply_started.is_set() else speech_sequence[0] + 1
+        s15_invite.update(bound=True, seq=lower)
+        _s15_note("invite_authorized")
+        # Toolless commits after the reply: the invite may already have played.
+        for seq, was_interrupted, text, fresh in list(s15_recent):
+            if s15_invite["resolved"] is not None:
+                break
+            if seq >= lower:
+                _s15_consider(seq, was_interrupted, text, fresh)
+
+    def _s15_on_delivery(seq: Any, interrupted: bool) -> None:
+        """Every playout callback: record it, and judge the invite attempt."""
+        text = latest_assistant[0]
+        fresh = (
+            isinstance(text, str) and bool(text.strip())
+            and text != s15_last_text[0]
+        )
+        s15_last_text[0] = text
+        if not isinstance(seq, int):
+            return
+        s15_recent.append((seq, bool(interrupted), text, fresh))
+        del s15_recent[:-8]
+        if (
+            not s15_invite["heard"] and s15_invite["bound"]
+            and isinstance(s15_invite["seq"], int) and seq >= s15_invite["seq"]
+            and _s15_invite_question_played(text, fresh)
+        ):
+            s15_invite["heard"] = True
+        _s15_note_qna_answer_played(seq, bool(interrupted), text, fresh)
+        if s15_invite["bound"] and s15_invite["resolved"] is None:
+            _s15_consider(seq, bool(interrupted), text, fresh)
+
+    def _s15_consider(seq: int, interrupted: bool, text: Any, fresh: bool) -> None:
+        inv = s15_invite
+        reinvite = isinstance(inv["reinvite_seq"], int)
+        lower = inv["reinvite_seq"] if reinvite else inv["seq"]
+        if not isinstance(lower, int) or seq < lower:
+            return
+        if reinvite and inv.get("reinvite_owner") == "say":
+            # The fixed say's exact handle owns its own proof.
+            return
+        inv["observed"].set()
+        outcome = _closing_s15.invite_delivery_outcome(
+            interrupted=interrupted, text=text, fresh=fresh,
+        )
+        if outcome == _closing_s15.INVITE_DELIVERED:
+            if reinvite:
+                _s15_note("reinvite_spoken", "turn")
+            _s15_resolve(
+                "reinvite_delivered" if reinvite else "invite_delivered",
+                delivered=True,
+            )
+            return
+        if seq != speech_sequence[0]:
+            # A newer handle (watchdog fallback, regenerated invite) owns it.
+            return
+        if reinvite:
+            # Logged as spoken only when its words actually played.
+            if _s15_reinvite_heard(interrupted, text, fresh):
+                _s15_note("reinvite_spoken", "turn")
+            elif interrupted and _s15_reinvite_unheard("turn"):
+                return
+            _s15_resolve("reinvite_" + outcome, delivered=False)
+            return
+        _s15_note("invite_" + outcome)
+        if outcome == _closing_s15.INVITE_INTERRUPTED:
+            # The candidate is talking: their turn decides (`_s15_wind_down_turn`).
+            inv["awaiting_turn"] = True
+            return
+        _s15_schedule_reinvite(seq)
+
+    def _s15_resolve(category: str, *, delivered: bool) -> None:
+        """Leave WIND_DOWN_PENDING exactly once, with truthful evidence."""
+        inv = s15_invite
+        if inv["resolved"] is not None:
+            return
+        inv["resolved"] = category
+        inv["awaiting_turn"] = False
+        inv["observed"].set()
+        task = inv.get("task")
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        if closing.state is ClosingState.WIND_DOWN_PENDING:
+            if delivered:
+                closing.invite_played()
+            else:
+                closing.invite_unresolved()
+            qna_expects_question.update(value=True, nudged=False)
+        _s15_note(category)
+
+    def _s15_may_reinvite() -> bool:
+        return (
+            closing.state is ClosingState.WIND_DOWN_PENDING
+            and s15_invite["resolved"] is None
+            and not s15_invite["reinvite_used"]
+            and not finished.is_set()
+            and not close_event.is_set()
+            and callback_flow["state"] is None
+            and not withdrawal["pending"]
+            and pending_terminal_reason.get("value") is None
+            and not candidate_end_requested.is_set()
+        )
+
+    def _s15_schedule_reinvite(failed_seq: int) -> None:
+        if s15_invite["reinvite_used"]:
+            return
+        task = s15_invite.get("task")
+        if task is not None and not task.done():
+            return
+        task = asyncio.create_task(
+            _s15_reinvite_after_settle(failed_seq, native_turn_seq[0], _monotonic()),
+        )
+        s15_invite["task"] = task
+        s15_tasks.add(task)
+        task.add_done_callback(s15_tasks.discard)
+
+    async def _s15_reinvite_after_settle(
+        failed_seq: int, turn_seq: int, scheduled: float,
+    ) -> None:
+        """A drifted/empty invite: re-invite once, unless something newer owns it.
+
+        Review fix (talk-over): the re-invite waits the full 1.5 s quiet grace
+        and is dropped on ANY fresh candidate speech since the failed invite
+        (speaking now, or a speech end inside the grace, or a new turn): the
+        candidate's turn (filler -> re-invite) or the silence ladder owns the
+        invite then. It never waits out a speaker to talk right after them.
+
+        ``scheduled`` is the failed invite's callback time (lane A final): a
+        speech end between that callback and this task's first run counts.
+        """
+        await asyncio.sleep(_closing_s15.REINVITE_SETTLE_SEC)
+        if m036_recovery.enabled:
+            # M036 S02/S14: S14's tail recovery takes over the same slot, so
+            # re-read it until idle, within the same overall bound.
+            settle_deadline = _monotonic() + PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + 2.0
+            while True:
+                watchdog = speech_watchdog_task[0]
+                remaining = settle_deadline - _monotonic()
+                if watchdog is None or watchdog.done() or remaining <= 0:
+                    break
+                await asyncio.wait({watchdog}, timeout=remaining)
+        else:
+            watchdog = speech_watchdog_task[0]
+            if watchdog is not None and not watchdog.done():
+                await asyncio.wait(
+                    {watchdog}, timeout=PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC + 2.0,
+                )
+        if speech_sequence[0] != failed_seq or native_turn_seq[0] != turn_seq:
+            return
+        ended = candidate_speaking.get("ended_mono")
+        if (
+            candidate_speaking.get("value")
+            or (isinstance(ended, (int, float)) and float(ended) >= scheduled)
+        ):
+            # Never over (or straight after) the candidate.
+            _s15_note("reinvite_yielded_to_candidate", "drifted")
+            return
+        await _s15_speak_reinvite("drifted")
+
+    async def _s15_speak_reinvite(origin: str) -> None:
+        """The one fixed re-invite through `session.say`, proven by its handle."""
+        if not _s15_may_reinvite():
+            return
+        if m036_recovery.enabled and m036_recovery.active is not None:
+            # M036 S02/S14: one owner of the output. The recovery episode's
+            # own fallback (or, after it, the silence ladder / next turn)
+            # resolves the invite; the re-invite allowance stays unspent.
+            _s15_note("reinvite_yielded_to_recovery", origin)
+            return
+        if not _m036_admitted(phone_speech_admission.DELIVERY, "s15_reinvite"):
+            # M036 S21: another admitted line still plays. The allowance stays
+            # unspent; the ladder (or the next turn) brings the invite back.
+            _s15_note("reinvite_yielded_to_admission", origin)
+            return
+        inv = s15_invite
+        inv.update(
+            reinvite_used=True, reinvite_seq=speech_sequence[0] + 1,
+            reinvite_owner="say",
+        )
+        inv["observed"].clear()
+        _s15_note("reinvite_scheduled", origin)
+        played = False
+        cut = False
+        try:
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("s15_reinvite")
+            speech = session.say(
+                _closing_s15.PHONE_QNA_REINVITE_TEXT, allow_interruptions=True,
+            )
+            _m036_bind(speech, phone_speech_admission.DELIVERY, "s15_reinvite",
+                       _closing_s15.PHONE_QNA_REINVITE_TEXT)
+            wait = getattr(speech, "wait_for_playout", None)
+            if callable(wait):
+                value = wait()
+                if inspect.isawaitable(value):
+                    await asyncio.wait_for(value, timeout=max(
+                        PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
+                        PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
+                    ))
+                cut = bool(getattr(speech, "interrupted", False))
+                played = not cut and not close_event.is_set()
+        except asyncio.CancelledError:
+            raise
+        except (Exception, asyncio.TimeoutError):  # noqa: BLE001
+            played = False
+        attempt = inv["reinvite_seq"]
+        if played or any(
+            seq >= attempt and _s15_reinvite_heard(was_cut, text, fresh)
+            for seq, was_cut, text, fresh in s15_recent
+        ):
+            # Logged as spoken only when its words actually played.
+            _s15_note("reinvite_spoken", origin)
+        elif cut and not close_event.is_set() and _s15_reinvite_unheard(origin):
+            return
+        _s15_resolve(
+            "reinvite_delivered" if played else "reinvite_undelivered",
+            delivered=played,
+        )
+
+    async def _s15_invite_silence() -> None:
+        """Silence over an undelivered invite: re-invite once, else open Q&A."""
+        if s15_invite["resolved"] is not None:
+            return
+        if closing.state is not ClosingState.WIND_DOWN_PENDING:
+            return
+        if _s15_may_reinvite():
+            await _s15_speak_reinvite("silence")
+            return
+        _s15_resolve("invite_silence_unresolved", delivered=False)
+
+    def _s15_turn_kind(text: str, route: str | None) -> str | None:
+        """What a turn over an undelivered invite already says, if anything."""
+        close_kind = _closing_s15.qna_deterministic_close(text)
+        if close_kind is not None:
+            return close_kind
+        if route == "callback_deferral":
+            return "callback"
+        if (
+            phone.phone_qna_done(text) or phone.phone_qna_dismissal(text)
+            or phone.phone_qna_decline(text)
+        ):
+            return "decline"
+        if (
+            route == "candidate_question"
+            or phone.phone_qna_question_directed(text)
+            or _closing_s15.qna_elliptical_question(text)
+            or re.search(r"\b(?:questions?|doubts?|quer(?:y|ies)|ask)\b", text, re.IGNORECASE)
+        ):
+            return "question"
+        return None
+
+    async def _s15_wind_down_turn(turn_ctx: Any, text: str, route: str | None) -> bool:
+        """A candidate turn while the invite is not proven delivered.
+
+        True = this hook already authored the reply (the fixed re-invite).
+        False = the invite is resolved and the ordinary Q&A routing goes on.
+        """
+        inv = s15_invite
+        attempt_seq = inv["reinvite_seq"] if isinstance(inv["reinvite_seq"], int) else inv["seq"]
+        if (
+            inv["bound"] and inv["resolved"] is None
+            and not inv["observed"].is_set()
+            and isinstance(attempt_seq, int) and speech_sequence[0] >= attempt_seq
+        ):
+            # The final can beat the invite's own playout callback (a handle
+            # for the attempt exists, its callback has not landed yet).
+            try:
+                await asyncio.wait_for(
+                    inv["observed"].wait(),
+                    timeout=_closing_s15.INVITE_CALLBACK_WAIT_SEC,
+                )
+            except asyncio.TimeoutError:
+                _s15_note("invite_callback_wait_timeout")
+        if closing.state is not ClosingState.WIND_DOWN_PENDING:
+            return False
+        # M036 S06 x S15 (integration fix): "Sorry, can you repeat that?" /
+        # "Hello? Are you there?" over an undelivered invite asks for the
+        # invite itself, never a Q&A question (the S06 arbiter's own reading
+        # wins over S15's question-word match): it takes the one re-invite.
+        repeat_kind = (
+            phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
+        )
+        kind = None if repeat_kind is not None else _s15_turn_kind(text, route)
+        if kind is not None:
+            # An early genuine question, a decline or a callback is kept and
+            # answered by the Q&A routing; the invite stays undelivered.
+            _s15_resolve("invite_superseded_" + kind, delivered=False)
+            return False
+        if _s15_may_reinvite():
+            task = inv.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+            inv.update(
+                reinvite_used=True, reinvite_seq=speech_sequence[0] + 1,
+                reinvite_owner="reply",
+            )
+            inv["observed"].clear()
+            _s15_note("reinvite_scheduled", "turn")
+            _s15_say_fixed_reinvite(turn_ctx, phase="wind_down")
+            return True
+        _s15_resolve("invite_unresolved_turn", delivered=False)
+        return False
+
+    def _s15_repeat_question_rider(text: str) -> str:
+        """No loop of the same deferral: one generic deferral per question.
+
+        Review fix: fires only when this SAME whole question (not a shared
+        topic word) was asked before AND the reply that played for it was
+        itself a deferral. A different question on the same topic, a first
+        real answer, or an explicit "can you repeat that?" never gets it.
+        The answer's own playout callback (`_s15_note_qna_answer_played`)
+        records whether it deferred.
+        """
+        key = _closing_s15.qna_question_key(text)
+        s15_qna_answer.update(seq=None, key=None)
+        if not key or _closing_s15.qna_repeat_request(text):
+            return ""
+        s15_qna_answer.update(seq=speech_sequence[0] + 1, key=key)
+        if key not in s15_qna_deferred:
+            return ""
+        _qna_note("repeat_question_rider", "rule")
+        return (
+            "The candidate asked this same question earlier in the call and "
+            "it was deferred to the hiring team then: do not repeat the same "
+            "deferral wording, and do not promise anything new. In one short "
+            "sentence, in fresh words, say the hiring team will be able to "
+            "share the details. "
+        )
+
+    def _s15_note_qna_answer_played(seq: int, interrupted: bool, text: Any, fresh: bool) -> None:
+        """The first playout at/after a Q&A answer's handle: did it defer?"""
+        pending_seq = s15_qna_answer.get("seq")
+        if not isinstance(pending_seq, int) or seq < pending_seq:
+            return
+        key = s15_qna_answer.get("key")
+        s15_qna_answer.update(seq=None, key=None)
+        if key and not interrupted and fresh and _closing_s15.qna_reply_is_deferral(text):
+            s15_qna_deferred.add(str(key))
+
+    async def _s15_await_armed_goodbye() -> None:
+        """Teardown: wait for the EXACT armed goodbye handle to finish playing.
+
+        Bounded by the farewell floor (never shorter than 10 s), so a long
+        valid goodbye is not re-spoken over or cut; its own delivery callback
+        lands the proof. A re-armed deterministic close gets one more wait.
+        """
+        for _ in range(2):
+            if goodbye_delivered["value"]:
+                return
+            seq = pending_terminal_speech_seq.get("value")
+            # Not gated on `reply_started`: the closing-ack turn hook clears
+            # it, which made the baseline clean-race poll unreachable.
+            if pending_terminal_reason.get("value") != "completed":
+                return
+            if not isinstance(seq, int) or speech_sequence[0] < seq:
+                # Review fix: no goodbye speech was ever created for the armed
+                # seq, so no callback can land; no grace (baseline adds none).
+                return
+            handle = reply_handle[0] if seq == speech_sequence[0] else None
+            wait = getattr(handle, "wait_for_playout", None)
+            if close_event.is_set() or not callable(wait):
+                # No exact handle to observe: the baseline bounded grace.
+                for _ in range(20):
+                    if goodbye_delivered["value"]:
+                        return
+                    await asyncio.sleep(0.1)
+                return
+            try:
+                value = wait()
+                if inspect.isawaitable(value):
+                    # Review fix: a disconnect ends the wait at once (the room
+                    # is gone; nothing more can be heard), within the bound.
+                    playout = asyncio.ensure_future(value)
+                    gone = asyncio.ensure_future(close_event.wait())
+                    played_out = False
+                    try:
+                        await asyncio.wait(
+                            {playout, gone}, return_when=asyncio.FIRST_COMPLETED,
+                            timeout=max(
+                                PHONE_TERMINAL_REPLY_TIMEOUT_SEC,
+                                PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
+                            ),
+                        )
+                        played_out = (
+                            playout.done() and not playout.cancelled()
+                            and playout.exception() is None
+                        )
+                    finally:
+                        for waiter in (playout, gone):
+                            if not waiter.done():
+                                waiter.cancel()
+                        await asyncio.gather(playout, gone, return_exceptions=True)
+                    if not played_out:
+                        _log.warn(
+                            "unknown_event", error_type="phone_terminal_reply",
+                            error_category="goodbye_handle_wait_failed",
+                        )
+                        return
+            except (Exception, asyncio.TimeoutError):  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_terminal_reply",
+                    error_category="goodbye_handle_wait_failed",
+                )
+                return
+            # The handle is done: give its playout callback a moment.
+            for _ in range(10):
+                if goodbye_delivered["value"]:
+                    return
+                await asyncio.sleep(0.02)
+            if pending_terminal_speech_seq.get("value") == seq:
+                return
+
+    def _s15_fixed_goodbye_played(speech: Any) -> bool:
+        """The teardown's fixed goodbye counts only if its handle played it."""
+        played = (
+            speech is not None
+            and callable(getattr(speech, "wait_for_playout", None))
+            and not bool(getattr(speech, "interrupted", False))
+        )
+        if not played:
+            _log.warn(
+                "unknown_event", error_type="phone_terminal_reply",
+                error_category="fixed_closing_undelivered",
+            )
+        return played
+
     async def on_native_turn(
         text: str, message: Any = None, turn_ctx: Any = None,
     ) -> None:
         nonlocal active_exchange
+        if m036_admission is not None:  # M036 S21: one content-free trace line per turn
+            m036_admission.open_turn(
+                question_index=cursor, exchange_id=exchange_state["id"],
+                revision=exchange_state["revision"],
+                candidate_speaking=bool(candidate_speaking.get("value")),
+                held_input=bool(
+                    m036_yield is not None and getattr(m036_yield, "held_mono", None) is not None
+                ),
+                recovery_active=m036_recovery.active is not None,
+            )
+        if m036_yield is not None:  # M036 lane B: a turn arrived, nothing held
+            m036_yield.on_turn()
         # This hook routes and buffers only. It never changes the cursor or
         # writes transcript evidence; those effects belong to the tools below.
         #
@@ -8578,8 +12823,27 @@ async def _run_native_phone_screening(
         # re-pursuit as stale (kills B1 on any fragmented answer, common on
         # phone). See `_uncount_continuation_fragment`.
         native_turn_seq[0] += 1
+        # Fix integration 2 (S01, F2): one shared bound for this turn's
+        # commit waits. (S07, F3): the previous final's thinking hold is read
+        # by THIS final only.
+        m036_turn_wait["deadline"] = (
+            _monotonic() + PHONE_OVERLAP_COMMIT_WAIT_SEC if interrupted_credit_guard else None
+        )
+        s07_hold_ctx: dict[str, Any] | None = None
+        if essential_answer_repair and s07_thinking_hold["key"] is not None:
+            s07_hold_ctx = dict(s07_thinking_hold)
+            s07_thinking_hold.update(key=None, text="", delivered=False, exchange_id=None)
+        # M036 S01 (lane G): the bank went with it. A turn that carried a
+        # held bank returns the newest speech onset (else None).
+        m036_held_onset_ms = (
+            m036_bank_floor.on_turn() if m036_bank_floor is not None else None
+        )
         callback_mono = _monotonic()
         callback_wall = time.time()
+        # S01 (rig lane F): this turn's VAD window opens at the previous entry.
+        m036_vad_since_ms = m036_vad_hook_ms["value"]
+        if interrupted_credit_guard:
+            m036_vad_hook_ms["value"] = int(round(callback_wall * 1000))
         if endpoint_delay_eou is not None:
             endpoint_delay_eou[0] = callback_mono
         if latency_state is not None:
@@ -8623,6 +12887,28 @@ async def _run_native_phone_screening(
                     error_category="stale_final_transcript_discarded",
                 )
             latency_state["final_transcript_wall"] = None
+        # M036 S16: a bare "yes" to the rejoin line is never a screening answer.
+        if phone.phone_reconnect_rejoin_ack_turn(reconnect_seam, text, _turn_anchor_ms(message)):
+            _uncount_continuation_fragment()
+            _m036_reconnect_respeak_cut_q1()
+            _stop_turn("reconnect_rejoin_ack")
+        # M036 S06 (fix-C, final review 1): while a bare acknowledgement's
+        # commit is held, decide FIRST whether this final is the late repeat
+        # request that claims that key. Any other final lets the held commit
+        # land before the reads below, so the cursor, the cut-line credit and
+        # the exchange identity are the baseline's (dark).
+        s06_late_claim: dict[str, Any] | None = None
+        if repeat_presence_repair and isinstance(s06_late.get("holding"), dict):
+            s06_late_claim = _s06_late_repeat_eligible(
+                text, message,
+                prior_interrupted=bool(
+                    prior_turn_interrupted["value"]
+                    or getattr(reply_handle[0], "interrupted", False)
+                ),
+                prior_speech_first_audio=speech_first_audio.is_set(),
+            )
+            if s06_late_claim is None:
+                await _s06_late_repeat_release(s06_late["holding"])
         # Per-turn speech evidence. A second STT final can arrive while the
         # first fragment's reply is being created; retain that signal so the
         # shared per-turn snapshot can be extended without a new reply.
@@ -8640,11 +12926,123 @@ async def _run_native_phone_screening(
         prior_handle_interrupted = bool(
             getattr(reply_handle[0], "interrupted", False)
         )
+        # M036 S04: the prior reply was cancelled before any output by S04.
+        m036_superseded = (
+            m036_stale.take_superseded(reply_handle[0]) if m036_stale is not None else None
+        )
         # THE PRIOR TURN WAS CUT OFF MID-SENTENCE. Read once, here, from both
         # signals — the coalesce guard below already does exactly this, and the
         # patience gates need the same fact.
         prior_interrupted = bool(
             prior_turn_interrupted["value"] or prior_handle_interrupted
+        )
+        # S01: capture BEFORE awaits/clears. A late delivery callback cannot
+        # promote the cut line into heard proof for this candidate exchange.
+        prior_delivery_complete = assistant_delivery_complete.is_set()
+        # S01 (fix integration 2, F2): the exchange whose in-flight commit
+        # this turn's question is owed after, when that commit has not landed.
+        m036_pinned_origin: dict[str, Any] | None = None
+        _m036_own_task = (
+            m036_commit_task_of.get(active_exchange.get("exchange_id"))
+            if interrupted_credit_guard and isinstance(active_exchange, dict) else None
+        )
+        if (
+            # M036 S01 (fix integration 2, split-final skip): the reply that
+            # follows the active exchange has already started playing (so this
+            # final is no pre-audio fragment of that exchange) and was not cut,
+            # but the exchange's OWN commit is still in flight (F5: never an
+            # unrelated judge). Reading the OLD cursor here paired the answered
+            # key with the NEXT index once the commit landed mid-turn: k2 was
+            # committed twice and the CTC question never asked. A short wait
+            # lets one ordinary round trip land; past it (F2: a slow API) the
+            # turn is PINNED to the question owed after that exchange, with
+            # that question's own plan index, and its commit follows the
+            # in-flight one. Never the stale question, never more dead air.
+            interrupted_credit_guard and prior_speech_first_audio
+            and not prior_interrupted and m036_superseded is None
+            and s06_late_claim is None
+            and isinstance(active_exchange, dict)
+            and _m036_exchange_open(active_exchange)
+            and _m036_own_task is not None and not _m036_own_task.done()
+        ):
+            if not await _m036_await_own_commit(active_exchange):
+                m036_pinned_origin = active_exchange
+        guard_cut_kind: str | None = None
+        if interrupted_credit_guard and (
+            prior_interrupted or (
+                not prior_delivery_complete
+                and not (
+                    prior_reply_started and not prior_speech_first_audio
+                    and isinstance(active_exchange, dict)
+                    and _m036_exchange_open(active_exchange)
+                )
+            )
+        ):
+            try:
+                source = getattr(agent, "spoken_source_text", None)
+                authored = source() if callable(source) else None
+            except Exception:  # noqa: BLE001
+                authored = None
+            guard_cut_kind = _classify_cut_line(
+                first_audio=prior_speech_first_audio, authored=authored,
+                # M036 S01 (lane B, defect 2): capped by the audible duration.
+                played=_m036_bound_played_text(
+                    _played_text_of_cut_line(latest_assistant[0]),
+                    getattr(agent, "_m036_cut_played_sec", None),
+                ),
+            )
+        if m036_superseded is not None:  # M036 S04: cancelled before any frame
+            guard_cut_kind = CUT_NOTHING_PLAYED
+        if (
+            guard_cut_kind is not None and m036_yield is not None
+            and m036_yield.take_backchannel_turn(reply_handle[0], text)
+        ):
+            # M036 lane B: a yield stopped this line and the candidate said only
+            # backchannel words. That is never proof the question was heard:
+            # the unheard path re-asks it within the inherited caps.
+            guard_cut_kind = CUT_UNKNOWN
+        if interrupted_credit_guard and prior_delivery_complete and not prior_interrupted:
+            # The previous line played in full: the key owed at that point
+            # (at the cursor, or after the exchange whose advance reply it
+            # was) has been heard, but only when that line actually asked it
+            # (its authorized objective is the key's question). A patience,
+            # name-check or other instruction line delivers no planned key.
+            _played_objective = reply_snapshot.get("objective")
+            _delivered_target = _advance_reply_target()
+            for _delivered_question in (
+                state.question_at(cursor),
+                _owed_question_after(_delivered_target)
+                if _delivered_target is not None else None,
+            ):
+                if (
+                    _delivered_question is not None
+                    and isinstance(_played_objective, str)
+                    and _played_objective == _delivered_question.spoken_text
+                ):
+                    guard_delivered_keys.add(_delivered_question.key)
+        guarded_decision = None
+        guard_force_advance = False
+        guard_skip_without_words = False
+        plain_evidence = False  # M036 S23 (lane J): a credited plain answer
+        plain_owner_key: str | None = None  # M036 S23 (lane J): unheard-line owner
+        question_back_exhausted = False  # M036 S20 (lane J): question-back cap reached
+        # S01: a cut identity/conflict instruction line belongs to that
+        # machinery (owed re-author), never to a planned key's credit guard.
+        guard_instruction_line = interrupted_credit_guard and any(
+            delivery.get("key") is not None
+            and delivery.get("sequence") == speech_sequence[0]
+            for delivery in (conflict_delivery, name_confirm_delivery)
+        )
+        # S01: a further final while the guard's owed re-ask is still pre-audio
+        # is the same logical turn, not a second unheard ask to charge.
+        _prior_credit = credit_decision[0]
+        guard_reask_fragment = bool(
+            interrupted_credit_guard
+            and prior_reply_started and not prior_speech_first_audio
+            and not prior_interrupted
+            and isinstance(_prior_credit, phone.PhoneInterruptedCreditDecision)
+            and _prior_credit.action in {"reask", "ask_unsettled"}
+            and _prior_credit.exchange_id == exchange_state["id"]
         )
         # M014 S01: remember where the first screening line began (gate
         # isolation for the overlap router below), and drop a carried partial
@@ -8663,7 +13061,7 @@ async def _run_native_phone_screening(
             and not prior_speech_first_audio
             and not prior_turn_interrupted["value"]
             and not prior_handle_interrupted
-        ):
+        ) or m036_superseded is not None:  # M036 S04: same logical exchange
             exchange_state["revision"] += 1
         else:
             exchange_state["id"] += 1
@@ -8676,6 +13074,14 @@ async def _run_native_phone_screening(
         reply_snapshot.clear()
         compensation_slots.update(phone.phone_compensation_slots(text))
         authorize_generated_reply(None)
+        if early_answers is not None:  # M036 S23 (A1): listen ahead, deferred
+            _early_turn_start(
+                text,
+                _m036_owed_index_after(m036_pinned_origin)
+                if m036_pinned_origin is not None else cursor,
+                first_audio=prior_speech_first_audio,
+                protected=_repeat_presence_protected() is not None,
+            )
         if finished.is_set():
             # M013 S01 T09: one late question after the goodbye played is
             # answered (with the goodbye again) while the room is still open.
@@ -8694,7 +13100,16 @@ async def _run_native_phone_screening(
         # (On #260 this consume was observability-only; the owed latch survived
         # and drove the second phantom confirm.) A non-confirming reply leaves
         # owed intact, so a genuinely undelivered confirmation still re-drives.
-        if name_confirm_awaiting_reply.get("key") is not None:
+        identity_response = name_confirm_awaiting_reply.get("key") is not None
+        if (
+            identity_response and interrupted_credit_guard
+            and phone.phone_turn_substance(text) == phone.PHONE_SUBSTANCE_HESITATION
+        ):
+            # S01: a bare filler ("Umm...") is not the reply to the name
+            # check. Keep waiting for it (the await state survives) and let
+            # the patience gate hold the turn exactly as in the baseline.
+            identity_response = False
+        if identity_response:
             awaiting_mismatch = name_confirm_awaiting_reply.get("mismatch")
             name_confirm_awaiting_reply["key"] = None
             name_confirm_awaiting_reply["mismatch"] = None
@@ -8707,6 +13122,28 @@ async def _run_native_phone_screening(
                     "sequence": None, "key": None, "mismatch": None,
                     "action_id": None,
                 })
+        if repeat_presence_repair:
+            # M036 S06 (fix-C): a new final releases a held acknowledgement's
+            # commit; a repeat request about that key claims it first (dark).
+            s06_late["entries"] += 1
+            late_repeat = (
+                _s06_late_repeat_apply(s06_late_claim)
+                if s06_late_claim is not None and not identity_response else None
+            )
+            if late_repeat is not None:
+                late_question, late_kind = late_repeat
+                # The held "Yeah" never becomes the answer: its commit is
+                # skipped, the cursor stays, and the cut advance reply no
+                # longer owns the candidate's next words.
+                active_exchange = None
+                advance_reply.update(seq=None, exchange=None)
+                prior_turn_interrupted["value"] = False
+                _author_repeat_presence(turn_ctx, late_question, late_kind)
+                _log.info(
+                    "unknown_event", error_type="phone_repeat_presence",
+                    error_category="late_repeat_hold",
+                )
+                return
         # M009 PR-C (C7): MID-CALL WITHDRAWAL. Runs on the coalesced text (a
         # continuation fragment — the same structural signal the coalescer
         # keys on, or a final that predates the current question — is joined
@@ -8830,7 +13267,10 @@ async def _run_native_phone_screening(
             # Substantive reply after a delivered goodbye: the candidate changed
             # their mind. Unlatch and generate normally.
             goodbye_latched["value"] = False
-        question = state.question_at(cursor)
+        question = (
+            _owed_question_after(m036_pinned_origin) if m036_pinned_origin is not None
+            else state.question_at(cursor)
+        )
         if question is not None:
             set_question_reply_snapshot(question, text)
         else:
@@ -8847,6 +13287,12 @@ async def _run_native_phone_screening(
             _window_note("callback_route_overruled")
             route = None
         substance = phone.phone_turn_substance(text) if patience_on else None
+        # M036 S06: one punctuation-independent control read per turn (dark).
+        s06_kind = phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
+        if s15_on and closing.state is ClosingState.WIND_DOWN_PENDING:
+            # M036 S15: a turn over an invite not yet proven delivered.
+            if await _s15_wind_down_turn(turn_ctx, text, route):
+                return
         qna_ack = (
             closing.state is ClosingState.CANDIDATE_QNA
             and qna_answer_delivery["delivered"] and not prior_interrupted
@@ -8896,6 +13342,7 @@ async def _run_native_phone_screening(
             patience_on
             and not qna_ack
             and not prior_interrupted
+            and not (interrupted_credit_guard and identity_response)
             and (route == "hesitation" or substance == phone.PHONE_SUBSTANCE_HESITATION)
         ):
             if (
@@ -8915,6 +13362,18 @@ async def _run_native_phone_screening(
             )
             _stop_turn("hesitation_suppressed")
         if patience_on and substance == phone.PHONE_SUBSTANCE_THINKING:
+            if essential_answer_repair and question is not None:
+                # Fix integration 2 (S07, F3): the next final may be an aside
+                # that continues this hold; it must not become the answer.
+                _s07_record_thinking_hold(
+                    question, text,
+                    delivered=bool(
+                        prior_delivery_complete and not prior_interrupted
+                        and phone.phone_generated_objective_covered(
+                            (latest_assistant[0] or "").strip(), question.spoken_text,
+                        )
+                    ),
+                )
             setattr(agent, "_turn_policy", "patience_encourage")
             set_reply_snapshot("Take your time.", phase="patience")
             add_turn_instruction(turn_ctx, phone.PHONE_PATIENCE_ENCOURAGEMENT_TEXT)
@@ -9000,6 +13459,37 @@ async def _run_native_phone_screening(
                 ))
                 return
 
+            if (
+                s15_on and repeat_presence_repair
+                and qna_rounds["value"] == 0 and not qna_answer_delivery["delivered"]
+                and not s15_invite["qna_repeat_used"]
+                and phone.phone_repeat_presence_kind(text) is not None
+            ):
+                # M036 S06 x S15 (integration fix): "Sorry, can you repeat
+                # that?" right after the invite asks for the invite again, not
+                # for an answer: re-say it once; no Q&A round is spent.
+                s15_invite["qna_repeat_used"] = True
+                _s15_note("qna_invite_repeated", "turn")
+                _s15_say_fixed_reinvite(turn_ctx, phase="candidate_qna")
+                return
+            if (
+                s15_on and not s15_invite["qna_presence_used"] and not qna_ack
+                and phone.phone_repeat_presence_kind(text) == "presence"
+            ):
+                # Lane A final (provider smokes, 385114ef ON, seeds 23/31):
+                # "Hello Hmm" after the answers was judged the second
+                # non-question and the bot said goodbye at once. A presence
+                # check is the candidate checking the line: answer it and keep
+                # the floor open, once, in fixed words. Never a close.
+                s15_invite["qna_presence_used"] = True
+                _s15_note("qna_presence_answered", "turn")
+                qna_expects_question.update(value=True, nudged=False)
+                _s15_say_fixed_reinvite(
+                    turn_ctx, phase="candidate_qna",
+                    line=(_closing_s15.PHONE_QNA_PRESENCE_TEXT if qna_rounds["value"] > 0
+                          else _closing_s15.PHONE_QNA_PRESENCE_INVITE_TEXT),
+                )
+                return
             # Invite once on entry. Acknowledgement after an answer closes;
             # unfinished thoughts get space, never another invitation.
             #
@@ -9009,6 +13499,11 @@ async def _run_native_phone_screening(
             # PHONE_QNA_MAX_ROUNDS (their own counter), so neither can hold the
             # phase open forever.
             if not qna_ack and phone.phone_qna_bare_yes(text):
+                if _s15_qna_invite_owed():
+                    # Lane A final: "Yeah." to an invite nobody heard is no
+                    # "I have a question": ask them, once, in fixed words.
+                    _s15_carry_qna_invite(turn_ctx, _closing_s15.PHONE_QNA_REINVITE_TEXT)
+                    return
                 if _qna_filler_cap_reached():
                     _qna_note("filler_cap_close", "rule")
                     _qna_close(turn_ctx, _QNA_DONE_CLOSE_INSTRUCTION)
@@ -9088,6 +13583,12 @@ async def _run_native_phone_screening(
             elif qna_kind == QNA_KIND_OTHER and qna_other["value"] < 1:
                 qna_other["value"] += 1
                 _qna_note("non_question_acknowledged", _qna_decided_by())
+                if _s15_qna_invite_owed():
+                    # Lane A final (smoke2 ebe5f4b9 ON): the acknowledgement
+                    # instruction's "invite them if they started to ask" left
+                    # an unheard invite unasked. Acknowledge and ask, fixed.
+                    _s15_carry_qna_invite(turn_ctx, _closing_s15.PHONE_QNA_ACK_INVITE_TEXT)
+                    return
                 qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
                 set_reply_snapshot("Understood.", phase="candidate_qna")
                 setattr(agent, "_turn_policy", "clarification")
@@ -9160,6 +13661,8 @@ async def _run_native_phone_screening(
                     # M014 S01: the question came in pieces; quote the whole
                     # thing back as the candidate's words (never instructions).
                     grounded_answer = _qna_pieces_note(qna_text) + grounded_answer
+                if s15_on and not company_review:
+                    grounded_answer += _s15_repeat_question_rider(qna_text)
                 # F-D #2: the fallback snapshot must not thank the candidate for a
                 # QUESTION when the turn carried none. The "Thanks for the
                 # question" opener is only truthful when the candidate actually
@@ -9195,12 +13698,25 @@ async def _run_native_phone_screening(
             return
         if silence_prompted["value"]:
             silence_prompted["value"] = False
-            if question is not None:
-                add_turn_instruction(turn_ctx, phone_question_instructions(
-                    question, state.role_title,
-                    resume_on_file=phone.phone_resume_on_file(state.resume_facts),
-                ))
-            return
+            if (
+                repeat_presence_repair and question is not None
+                and phone.phone_presence_reply_answers(question.spoken_text, text)
+            ):
+                # M036 S06 (rig lane F): the reply to "Are you still there?"
+                # answers the question that prompt re-opened ("30 days."), so
+                # the ordinary answer path below owns it: credited once, never
+                # asked again. A bare "Yes, I'm here" still gets the question.
+                _log.info(
+                    "unknown_event", error_type="phone_repeat_presence",
+                    error_category="presence_reply_answered",
+                )
+            else:
+                if question is not None:
+                    add_turn_instruction(turn_ctx, phone_question_instructions(
+                        question, state.role_title,
+                        resume_on_file=phone.phone_resume_on_file(state.resume_facts),
+                    ))
+                return
         # DE-LOOPED (this PR): the old two-turn propose→read-back→confirm
         # callback booking handshake is removed. No proposal is ever made in
         # call, so no `callback_confirmation_pending` state can arise; a "call me
@@ -9216,7 +13732,24 @@ async def _run_native_phone_screening(
         # bot stays silent and the fragment stays in context) rather than being
         # answered with a re-ask, which is the pre-X10 behaviour that made the
         # bot respond to thinking-out-loud on the stt-endpointing path.
+        if s06_kind is not None:
+            # M036 S06: a control final during the held repeat line (dark).
+            await _repeat_presence_fragment(text, message)
         if route is not None:
+            if (
+                route == "hesitation" and s06_kind is not None
+                and not identity_response
+                and await _repeat_presence_turn(
+                    turn_ctx, text, s06_kind,
+                    owned_elsewhere=bool(
+                        exchange_state["revision"] > 1 or prior_interrupted
+                        or _native_turn_predates_question(message, latest_assistant_anchor[0])
+                    ),
+                )
+            ):
+                # M036 S06 (fix-C): "Sorry?" is a pardon, not a filler to
+                # suppress: the fixed lead and the SAME owed question (dark).
+                return
             if route == "hesitation":
                 # Same interrupted-turn carve-out as the gate above: a filler
                 # that follows a CUT-OFF bot line must not be swallowed, or the
@@ -9270,6 +13803,75 @@ async def _run_native_phone_screening(
             if conflict_reply_pending["value"]:
                 if _consume_conflict_reply(turn_ctx, text):
                     return
+            # M036 S06: a routed repeat / presence check gets the fixed lead
+            # and the SAME owed question under the existing budgets (dark).
+            if (
+                s06_kind is not None and not identity_response
+                and route in {"connectivity_check", "candidate_question"}
+                and await _repeat_presence_turn(
+                    turn_ctx, text, s06_kind,
+                    owned_elsewhere=bool(
+                        exchange_state["revision"] > 1 or prior_interrupted
+                        or _native_turn_predates_question(message, latest_assistant_anchor[0])
+                    ),
+                    debit=False,
+                )
+            ):
+                return
+        if (
+            route == "candidate_question" and early_answers is not None
+            and question is not None and s06_kind is None and not identity_response
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and closing.state is not ClosingState.CANDIDATE_QNA
+            and _m036_plain_answer(question, text, question_tail=True)
+            == phone_question_slots.PLAIN_FULL
+        ):
+            # M036 S23 (lane J): a question of the candidate's own followed,
+            # in its own sentences, by a full plain answer to the owed question
+            # ("Sorry, which part? I stay in <area>.") is the answer gate's
+            # mixed case, never a question back: the answer is kept and the
+            # owed question is not asked again.
+            route = None
+            _m036_plain_answer_log("question_first")
+        if (
+            route == "candidate_question" and repair_ledger is not None
+            and question is not None and s06_kind is None and not identity_response
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and closing.state is not ClosingState.CANDIDATE_QNA
+            # A request to repeat the bot's own question keeps its inherited,
+            # separate (uncounted) limit, whatever S06's flag.
+            and phone.phone_repeat_presence_kind(text) is None
+        ):
+            # M036 S20 (lane J): a question back instead of an answer is
+            # answered and the owed question asked again, but bounded by the
+            # answer gate's own cap, counted together with the gate's answer
+            # re-asks (it was uncapped: the location question was asked five
+            # and six times). Question backs keep their own count, so one
+            # question back is exactly today's turn (no answer budget spent).
+            # Once the cap is reached the turn takes the gate's own bounded
+            # advance below: recorded unanswered, the plan moves on, and the
+            # reply still answers what the candidate asked.
+            seen_back = m036_question_back_counts.get(question.key, 0)
+            route_verdict = repair_ledger.decide(
+                "answer_gate", question.key, exchange_state["id"],
+            )
+            if (
+                route_verdict.admitted
+                and seen_back + answer_reask_counts.get(question.key, 0) < _answer_reask_cap()
+            ):
+                m036_question_back_counts[question.key] = seen_back + 1
+            else:
+                question_back_exhausted = True
+                _log.info(
+                    "unknown_event", error_type="phone_answer_gate",
+                    error_category="question_back_cap_advancing",
+                )
+                route = None
+        if route is not None:
             setattr(agent, "_turn_policy", "clarification")
             # D-fix (2026-09-05): read-and-clear the drop flag UNCONDITIONALLY so a
             # drop that coincided with `question is None` (plan exhausted / wind-
@@ -9320,6 +13922,68 @@ async def _run_native_phone_screening(
         # Neither route credits the words to a question the candidate had not
         # yet heard, so nothing can be answered twice.
         overlap = _native_turn_predates_question(message, latest_assistant_anchor[0])
+        if (
+            interrupted_credit_guard and overlap
+            and screening_anchor[0] is not None
+            and not _native_turn_predates_question(message, screening_anchor[0])
+            and _m036_vad_disproves_overlap(
+                candidate_speaking.get("m036_vad_marks"), m036_vad_since_ms,
+                latest_assistant_anchor[0],
+                finals=candidate_speaking.get("m036_final_marks"),
+            )
+        ):
+            # S01 (rig lane F): the SDK's speech-start anchor is stale (it can
+            # stay at an earlier turn's commit); the local VAD shows this
+            # turn's speech began after the latest line's first audio. Not an
+            # overlap: the ordinary path owns it, so an answer is credited
+            # instead of re-asked (pause_then_resume asked notice 13 times).
+            overlap = False
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="overlap_anchor_disproved",
+            )
+        elif (
+            # The stamp is set only by an UNCUT delivery and must be at or
+            # after this line's first audio: the latest line played in full.
+            interrupted_credit_guard and overlap and question is not None
+            and prior_delivery_complete
+            and question.key in guard_delivered_keys
+            and isinstance(m036_delivered_wall_ms["value"], int)
+            and isinstance(latest_assistant_anchor[0], int)
+            and m036_delivered_wall_ms["value"] >= latest_assistant_anchor[0]
+            and _m036_vad_onset_after(
+                candidate_speaking.get("m036_vad_marks"), m036_vad_since_ms,
+                m036_delivered_wall_ms["value"],
+            )
+            and phone.phone_owed_answer_strict_evidence(question.spoken_text, text)
+        ):
+            # S01 (rig lane F): words said over the START of the line were
+            # merged with words said after it played in full, and the turn
+            # carries POSITIVE answer evidence for that heard question (rig
+            # call over_talker: "30 days." over the line, then "30 days."
+            # after it). Credit it, never re-ask. The tail of an earlier
+            # answer plus "Okay, one second." is not evidence: asked again.
+            overlap = False
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="overlap_answer_after_delivery",
+            )
+        elif (
+            interrupted_credit_guard and overlap
+            and screening_anchor[0] is not None
+            and not _native_turn_predates_question(message, screening_anchor[0])
+            and _m036_held_bank_onset_after(m036_held_onset_ms, latest_assistant_anchor[0])
+        ):
+            # M036 S01 (lane G): this commit carried a bank the floor held, so
+            # it keeps the BANK's older speech-start anchor. The newest words
+            # began after the latest line's first audio: they answer it. Not
+            # an overlap (rig drop_reconnect: "30 days. 30 days." was re-asked
+            # twice, the candidate said "30 days" four times).
+            overlap = False
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="overlap_bank_floor_newest_speech",
+            )
         if overlap and (
             screening_anchor[0] is None
             or _native_turn_predates_question(message, screening_anchor[0])
@@ -9334,23 +13998,417 @@ async def _run_native_phone_screening(
         # question there would leave the probe armed and take the next answer
         # as the probe's reply. Both keep origin/main's exact behaviour.
         router_on = overlap_router_active and not conflict_reply_pending["value"]
-        if not router_on:
+        if interrupted_credit_guard and identity_response and question is not None:
+            # S01: a reply to the name check is an instruction exchange, not an
+            # answer to the planned key; it never reaches pending.update or a
+            # commit. The source answer that raised the check (held, staged,
+            # uncommitted) is committed now, once, with its original words, and
+            # the key after it is asked. The reply stays a plain transcript row.
+            staged = (
+                pending
+                if pending.get("name_check_staged") is True
+                and getattr(pending.get("question"), "key", None) == question.key
+                and pending.get("expected_index") == cursor
+                else None
+            )
+            owed_question = question
+            if staged is not None:
+                pending["name_check_staged"] = False
+                source = dict(pending)
+                active_exchange = source
+                advance_reply.update(seq=speech_sequence[0] + 1, exchange=source)
+                task = asyncio.create_task(commit_after_reply(source))
+                commit_tasks.add(task)
+                task.add_done_callback(commit_tasks.discard)
+                if interrupted_credit_guard or essential_answer_repair:  # fix integration 2 (F5)
+                    _m036_track_commit_task(source, task)
+                owed_question = _owed_question_after(source)
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category=(
+                    "identity_reply_source_commit" if staged is not None
+                    else "identity_reply_owed_ask"
+                ),
+            )
+            setattr(agent, "_turn_policy", "clarification")
+            if owed_question is None:
+                wind_down = (
+                    "Ask whether the candidate has questions about the role, "
+                    "team, company, or process."
+                )
+                set_reply_snapshot(
+                    "Thank you. Do you have any questions about the role, team, company, or process?",
+                    objective=wind_down, phase="wind_down",
+                )
+                authorize_generated_reply(
+                    wind_down, control_text=PHONE_IDENTITY_REPLY_ASK_CONTROL,
+                )
+                add_turn_instruction(
+                    turn_ctx, PHONE_IDENTITY_REPLY_ASK_INSTRUCTION + wind_down,
+                )
+                return
+            set_question_reply_snapshot(owed_question)
+            authorize_generated_reply(
+                owed_question.spoken_text, control_text=PHONE_IDENTITY_REPLY_ASK_CONTROL,
+            )
+            add_turn_instruction(
+                turn_ctx,
+                PHONE_IDENTITY_REPLY_ASK_INSTRUCTION + owed_question.spoken_text
+                + _owed_ask_slot_note(owed_question),
+            )
+            return
+        if interrupted_credit_guard and overlap and guard_cut_kind is None:
+            # Speech predating the latest question is not delivery evidence,
+            # even if the SDK did not mark the handle as interrupted.
+            guard_cut_kind = CUT_UNKNOWN
+        # S01: the credit guard owns the turn only for a planned key and a cut
+        # plan line. Everything else (no key, a pending/owed identity or
+        # conflict instruction) keeps the inherited router exactly.
+        guard_owns = bool(
+            interrupted_credit_guard and question is not None
+            and guard_cut_kind is not None
+            and not conflict_reply_pending["value"]
+            and not owed_name_confirm["value"]
+            and not guard_instruction_line
+        )
+        guard_target: dict[str, Any] | None = None
+        if guard_owns:
+            # The origin survives a cancelled handle / replacement sequence.
+            # Only the immediately preceding advance exchange is eligible;
+            # never search historical rows or rewind the server cursor. The
+            # retained exchange stands in only while the key it owes has not
+            # been delivered: once it has, the cut line was a later re-ask,
+            # clarification or patience line, and the inherited
+            # interrupted-recovery path (FIX 2) owns the turn.
+            guard_target = _advance_reply_target()
+            if guard_target is None:
+                retained = active_exchange
+                if (
+                    isinstance(retained, dict)
+                    and isinstance(retained.get("expected_index"), int)
+                    and (
+                        retained["expected_index"] == cursor
+                        or retained["expected_index"] + 1
+                        + len(retained.get("covered_following_keys") or []) == cursor
+                    )
+                ):
+                    guard_target = retained
+            _guard_owed = (
+                _owed_question_after(guard_target) if guard_target is not None
+                else question
+            )
+            if _guard_owed is not None and _guard_owed.key in guard_delivered_keys:
+                _log.info(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="delivered_key_inherited",
+                )
+                guard_owns = False
+                guard_target = None
+        # S01: a further final while the check-back line for a held answer is
+        # still pre-audio continues that held answer (never the origin, whose
+        # commit may still be in flight).
+        guard_held_fragment = bool(
+            guard_reask_fragment
+            and question is not None
+            and _prior_credit.action == "ask_unsettled"
+            and _prior_credit.ask_delivered
+            and unsettled_reached_answer["key"] == _prior_credit.question_key
+        )
+        if (guard_owns and guard_reask_fragment) or guard_held_fragment:
+            # Same logical turn as the guarded re-ask still waiting for its
+            # first audio: keep the words with the exchange they continue and
+            # let that re-ask play. No counter, no second ask, no credit.
+            fragment_question = question
+            fragment_control = (
+                PHONE_INTERRUPTED_REASK_CONTROL if _prior_credit.ask_delivered
+                else PHONE_CONTINUATION_CONTROL
+            )
+            if guard_held_fragment:
+                # The fragment continues the held answer to the heard key.
+                fragment_question = next(
+                    (q for q in state.questions if q.key == _prior_credit.question_key),
+                    question,
+                )
+                unsettled_reached_answer["text"] = (
+                    unsettled_reached_answer["text"] + " " + text.strip()
+                ).strip()[:8000]
+                fragment_control = PHONE_UNSETTLED_ANSWER_CHECK_CONTROL
+            else:
+                fragment_target = _advance_reply_target()
+                if fragment_target is not None:
+                    _merge_into_previous_exchange(fragment_target, text)
+                    fragment_question = _owed_question_after(fragment_target) or question
+            _uncount_continuation_fragment()
+            # The hook top cleared the in-flight re-ask's snapshot and
+            # authorization; restore exactly that owed objective.
+            set_question_reply_snapshot(fragment_question, text)
+            authorize_generated_reply(
+                fragment_question.spoken_text, control_text=fragment_control,
+            )
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category="reask_fragment_kept",
+            )
+            try:
+                await on_reply_expected(rearm_only=True)
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="coalesce_rearm_failed",
+                )
+            persist_candidate_text(
+                text, _turn_anchor_ms(message) if message is not None else None,
+            )
+            _stop_turn("split_final_coalesced")
+        if not router_on and not guard_owns:
             if overlap:
                 _uncount_continuation_fragment()
                 _stop_turn("predates_question")
         cut_kind: str | None = None
-        if router_on and prior_interrupted:
+        if router_on and prior_interrupted and not guard_owns:
             try:
                 _authored_source = getattr(agent, "spoken_source_text", None)
                 _authored = _authored_source() if callable(_authored_source) else None
             except Exception:  # noqa: BLE001
                 _authored = None
+            _cut_played = _played_text_of_cut_line(latest_assistant[0])
+            if interrupted_credit_guard:  # M036 S01 (lane B, defect 2)
+                _cut_played = _m036_bound_played_text(
+                    _cut_played, getattr(agent, "_m036_cut_played_sec", None),
+                )
             cut_kind = _classify_cut_line(
                 first_audio=prior_speech_first_audio,
                 authored=_authored,
-                played=_played_text_of_cut_line(latest_assistant[0]),
+                played=_cut_played,
             )
-        if router_on and cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED}:
+        if guard_owns:
+            target = guard_target
+            origin_settled = True
+            merged = None
+            if target is not None:
+                # Even a reached question can arrive before the preceding CAS.
+                # Determine its owed key first, before evaluating its answer.
+                owed_after_origin = (
+                    _owed_question_after(target) if early_answers is not None else None
+                )
+                if (
+                    (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and s06_kind is None
+                    and owed_after_origin is not None
+                    and _m036_plain_full(owed_after_origin, text)
+                    # Words that would equally answer the origin's own question
+                    # ("8 LPA" after the pay question) stay with the origin.
+                    and not _m036_plain_any(target.get("question"), text)
+                ):
+                    # M036 S23 (lane J): words that fully answer the question
+                    # owed after the origin are that question's answer: never
+                    # also merged into (or carried as) the origin's words.
+                    plain_owner_key = owed_after_origin.key
+                if (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and plain_owner_key is None:
+                    merged = _merge_into_previous_exchange(target, text)
+                    if merged in {"merged_uncommitted", "merged_after_commit"}:
+                        _uncount_continuation_fragment()
+                origin_settled = await _await_exchange_commit(target)
+                # Same rule as the inherited router: a settled origin (landed
+                # or fenced) leaves the owed key at the cursor; a commit still
+                # in flight means the key after the origin is owed.
+                question = (
+                    state.question_at(cursor) if origin_settled
+                    else _owed_question_after(target)
+                )
+                if not origin_settled:
+                    # Fix integration 2 (F2): the boundary this turn builds is
+                    # that owed question's, at its own index, after the origin.
+                    m036_pinned_origin = target
+                if question is None:
+                    _author_wind_down_after_overlap(turn_ctx)
+                    return
+            heard = guard_cut_kind == CUT_QUESTION_REACHED and not overlap
+            supported = heard and phone.phone_interrupted_answer_supported(
+                question.spoken_text, text,
+            )
+            volunteered = not heard and phone.phone_answer_covers_objective(question.objective_text, text)
+            if (
+                not heard and not volunteered and s06_kind is None
+                and (plain_owner_key == question.key or target is None)
+                and _m036_plain_full(question, text)
+            ):
+                # M036 S23 (lane J): the words over a line cut before its
+                # question played answer that question fully: credited as
+                # volunteered, never carried back and asked again.
+                volunteered = True
+                plain_evidence = True
+                _m036_plain_answer_log("volunteered")
+            declined = heard and phone.phone_answer_disposition(question.objective_text, None, text) == phone.PHONE_ANSWER_DECLINED
+            continuation = target is not None and not heard and not volunteered
+            if heard:
+                guard_delivered_keys.add(question.key)
+            seen = interrupted_reask_counts.get(question.key, 0)
+            continued = continuation_counts.get(question.key, 0)
+            holds = (seen + answer_reask_counts.get(question.key, 0)
+                     + ask_drift_reask_counts.get(question.key, 0))
+            # Existing budgets only. A heard question gets the interrupted
+            # re-ask (1). An unheard ask gets the continuation allowance (2)
+            # and then the interrupted re-ask (1), the same allowance the
+            # inherited router gives; every hold of the key, continuation asks
+            # included, stays under the combined per-key cap (3).
+            reask_counter: dict[str, int] | None = None
+            guard_verdict = None
+            if supported or volunteered or declined:
+                action = "advance"
+            elif repair_ledger is not None:
+                # M036 S20: the ledger decides and (below) writes.
+                guard_verdict = _m036_guard_repair_verdict(question.key, heard)
+                if guard_verdict.admitted:
+                    reask_counter = interrupted_reask_counts
+            elif heard:
+                if seen < INTERRUPTED_REASK_CAP and holds < combined_reask_cap:
+                    reask_counter = interrupted_reask_counts
+            elif holds + continued < combined_reask_cap:
+                if continued < PHONE_CONTINUATION_ASK_CAP:
+                    reask_counter = continuation_counts
+                elif seen < INTERRUPTED_REASK_CAP:
+                    reask_counter = interrupted_reask_counts
+            if not (supported or volunteered or declined):
+                action = "reask" if reask_counter is not None else "advance_bounded"
+            if not origin_settled and action != "reask":
+                # The origin's CAS is still in flight past the bound, so no
+                # boundary may be populated for the owed key yet. Ask it
+                # without credit or counter; the next turn decides again.
+                action = "ask_unsettled"
+            guarded_decision = phone.PhoneInterruptedCreditDecision(
+                exchange_state["id"], exchange_state["revision"], question.key,
+                (target["question"].key if continuation else question.key),
+                guard_cut_kind, heard, bool(supported), action,
+            )
+            credit_decision[0] = guarded_decision
+            _log.info(
+                "unknown_event", error_type="phone_interrupted_recovery",
+                error_category=action, schema=guard_cut_kind, turn_index=holds,
+            )
+            prior_turn_interrupted["value"] = False
+            if (
+                merged not in {"merged_uncommitted", "merged_after_commit", "not_merged_filler"}
+                and not (supported or volunteered)
+                and not (action == "ask_unsettled" and heard and declined)
+                and not (action == "advance" and declined)
+                and not (action == "advance_bounded" and heard)  # the row's own answer
+            ):
+                # S01 (integration fix): words neither credited nor merged
+                # stay evidence of the key the guard re-asks / skips.
+                # (Lane D's own reask-heard carry, 7cce332a, is the same
+                # mechanism; the integration keeps this one and its filter.)
+                _m036_carry_unowned_words(text, question, target)
+            if action in {"reask", "ask_unsettled"}:
+                if action == "reask" and guard_verdict is not None:
+                    repair_ledger.take(guard_verdict)  # M036 S20
+                elif action == "reask" and reask_counter is not None:
+                    reask_counter[question.key] = reask_counter.get(question.key, 0) + 1
+                elif action == "ask_unsettled" and repair_ledger is not None:
+                    # Recorded, never refused: refusing would build a boundary
+                    # under a stale cursor (the k2-twice hazard).
+                    repair_ledger.record("guard_unsettled", question.key, exchange_state["id"])
+                setattr(agent, "_turn_policy", "interrupted_reask")
+                set_question_reply_snapshot(question, text)
+                if action == "ask_unsettled" and (
+                    (heard and (supported or declined))
+                    # M036 S23 (lane J review M3): a full plain answer over the
+                    # unheard line, not merged into the origin, is held the
+                    # same way (never dropped and asked as new).
+                    or (plain_evidence and plain_owner_key == question.key)
+                ):
+                    # The heard answer cannot be staged while the origin's
+                    # commit is in flight (the cursor is stale). Hold it for
+                    # this key; the reply to the check-back line joins it and
+                    # that one boundary commits once, through the normal path.
+                    unsettled_reached_answer.update(key=question.key, text=text.strip())
+                    authorize_generated_reply(
+                        question.spoken_text, control_text=PHONE_UNSETTLED_ANSWER_CHECK_CONTROL,
+                    )
+                    add_turn_instruction(
+                        turn_ctx,
+                        PHONE_UNSETTLED_ANSWER_CHECK_INSTRUCTION
+                        + question.spoken_text + _owed_ask_slot_note(question),
+                    )
+                elif heard:
+                    # The question played and was heard: the inherited
+                    # interrupted re-ask wording (no "you kept going" framing,
+                    # no thanks for an answer that was not given).
+                    authorize_generated_reply(
+                        question.spoken_text, control_text=PHONE_INTERRUPTED_REASK_CONTROL,
+                    )
+                    add_turn_instruction(
+                        turn_ctx,
+                        PHONE_INTERRUPTED_REASK_INSTRUCTION + " The question: "
+                        + question.spoken_text + _owed_ask_slot_note(question),
+                    )
+                else:
+                    authorize_generated_reply(
+                        question.spoken_text, control_text=PHONE_CONTINUATION_CONTROL,
+                    )
+                    add_turn_instruction(
+                        turn_ctx,
+                        (
+                            PHONE_CONTINUATION_PRESENCE_INSTRUCTION
+                            if merged == "not_merged_filler"
+                            else PHONE_CONTINUATION_ASK_INSTRUCTION
+                        ) + question.spoken_text + _owed_ask_slot_note(question),
+                    )
+                if continuation:
+                    _restamp_owed_ask(target)
+                return
+            guard_skip_without_words = action == "advance_bounded" and not heard
+            # advance / advance_bounded fall through to the ordinary commit
+            # path with the immutable decision. A bounded advance of an unheard
+            # ask is recorded honestly as skipped_bounded (never answered).
+            guard_force_advance = action == "advance_bounded"
+        if (
+            interrupted_credit_guard and not guard_owns
+            and unsettled_reached_answer["key"] is not None
+        ):
+            # S01: the reply to a check-back line for a held answer. Once the
+            # origin has settled and the held key is the one owed, the held
+            # words and this reply are one answer to it (one boundary, one
+            # CAS). While the cursor is still behind the held key, keep it.
+            held_key = unsettled_reached_answer["key"]
+            held_index = next(
+                (i for i, q in enumerate(state.questions) if q.key == held_key), None,
+            )
+            if question is not None and question.key == held_key:
+                held_text = unsettled_reached_answer["text"]
+                if held_text and held_text.casefold() not in text.casefold():
+                    text = (held_text + " " + text.strip()).strip()[:8000]
+                unsettled_reached_answer.update(key=None, text="")
+                _log.info(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="held_answer_joined",
+                )
+            elif question is None or held_index is None or cursor > held_index:
+                unsettled_reached_answer.update(key=None, text="")
+        router_plain_answer = False
+        if (
+            not guard_owns and router_on and early_answers is not None and s06_kind is None
+            and (cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED} or overlap)
+        ):
+            # M036 S23 (lane J): words over a cut line that fully answer the
+            # question owed after the previous answer (and not that previous
+            # question) are its answer: never carried back and asked again.
+            # Only once that previous answer has landed, so the cursor names
+            # the owed question; otherwise the inherited router decides.
+            router_target = _advance_reply_target()
+            router_owed = _owed_question_after(router_target) if router_target is not None else None
+            if (
+                router_owed is not None
+                and _m036_plain_full(router_owed, text)
+                and not _m036_plain_any(router_target.get("question"), text)
+                and await _await_exchange_commit(router_target)
+                and getattr(state.question_at(cursor), "key", None) == router_owed.key
+            ):
+                router_plain_answer = True
+                question = state.question_at(cursor)
+                _m036_plain_answer_log("router")
+        if router_plain_answer:
+            pass
+        elif not guard_owns and router_on and cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED}:
             if await _route_continuation(turn_ctx, text):
                 return
             # Round 2: with the continuation cap spent, speech that began
@@ -9360,7 +14418,7 @@ async def _run_native_phone_screening(
             # words kept, owed question asked again, bounded.
             if overlap and await _route_overlap_reask(turn_ctx, text):
                 return
-        elif router_on and overlap:
+        elif not guard_owns and router_on and overlap:
             if await _route_overlap_reask(turn_ctx, text):
                 return
         # Route split finals BEFORE conflict/clarification state. A second
@@ -9384,14 +14442,46 @@ async def _run_native_phone_screening(
             and not prior_turn_interrupted["value"]
             and not prior_handle_interrupted
             and isinstance(active_exchange, dict)
-            and active_exchange.get("expected_index") == cursor
+            # (fix integration 2, F2: a pinned exchange is open too.)
+            and _m036_exchange_open(active_exchange)
         ):
             prior = str(active_exchange.get("candidate") or "").strip()
             fragment = str(text or "").strip()
-            if fragment and fragment.casefold() not in prior.casefold():
-                active_exchange["candidate"] = (prior + " " + fragment).strip()[:8000]
-                active_exchange["revision"] = int(active_exchange.get("revision") or 1) + 1
-            merged_candidate = str(active_exchange.get("candidate") or "").strip()
+            # M036 S22 (review Y5): the in-flight commit has already read (and
+            # sealed) this answer, so appending here would reach no boundary.
+            # The words are carried, naming this answer as their owner; the
+            # sealed answer itself is never changed.
+            # Only while that read commit is in flight or applied (review S3b):
+            # once every attempt has failed, the key is still current and the
+            # inherited merge and re-ask below are the right answer.
+            m036_split_question = active_exchange.get("question")
+            m036_split_sealed = bool(
+                m036_assembly is not None
+                and active_exchange.get("exchange_id") is not None
+                and active_exchange.get("m036_commit_read_exchange")
+                == active_exchange.get("exchange_id")
+                and isinstance(m036_split_question, phone.PhonePlanQuestion)
+                and m036_assembly.holds(m036_split_question.key)
+            )
+            m036_split_carry = ""
+            if m036_split_sealed:
+                merged_candidate = prior
+                if fragment and fragment.casefold() not in prior.casefold():
+                    merged_candidate = (prior + " " + fragment).strip()[:8000]
+                    # Carried below, once the turn is known not to be
+                    # rerouted to a clarification (review N3).
+                    m036_split_carry = fragment
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category="assembly_sealed_split_carried",
+                )
+            else:
+                if fragment and fragment.casefold() not in prior.casefold():
+                    active_exchange["candidate"] = (prior + " " + fragment).strip()[:8000]
+                    active_exchange["revision"] = int(active_exchange.get("revision") or 1) + 1
+                merged_candidate = str(active_exchange.get("candidate") or "").strip()
+            if interrupted_credit_guard and not m036_split_sealed:
+                _refresh_interrupted_boundary(active_exchange)
             conflict = phone.phone_deterministic_resume_conflict(
                 merged_candidate, _compact_phone_resume_evidence(state.resume_facts),
             )
@@ -9498,6 +14588,28 @@ async def _run_native_phone_screening(
             _uncount_continuation_fragment()
             if conflict_rerouted:
                 return
+            if m036_split_carry:
+                # M036 S22: the sealed answer's continuation, owner named.
+                _m036_carry_continuation(active_exchange, m036_split_carry)
+            if (
+                # M036 S07 (fix integration 2, F1): the merged text gets the
+                # decision one final with the same words gets (same order as
+                # the single-final path: S07 before the answer gate).
+                essential_answer_repair
+                and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and phone.phone_answer_gate_enabled()
+                and not conflict_reply_pending["value"]
+                and not identity_response
+                and _essential_repair_coalesced(turn_ctx, active_exchange, merged_candidate)
+            ):
+                # The held exchange never becomes durable: the turn is back on
+                # the previous exchange, as if the split had been one final.
+                _s07_origin = m036_s07_context.get(active_exchange.get("exchange_id"), {})
+                active_exchange = _s07_origin.get("origin")
+                advance_reply.update(
+                    seq=_s07_origin.get("origin_seq"), exchange=_s07_origin.get("origin"),
+                )
+                return
             # ── F-Q3b (call #2 RCA, 2026-09-07): DISPOSITION ON THE COALESCED
             # TEXT. The live answer gate ran only on the FIRST STT final; a
             # fragment-split counter-question ("…how many rounds does…" +
@@ -9515,6 +14627,10 @@ async def _run_native_phone_screening(
                 turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
                 and phone.phone_answer_gate_enabled()
                 and not conflict_reply_pending["value"]
+                # M036 S22: a sealed answer is already past the commit's
+                # fences and will advance; re-asking it here would credit the
+                # candidate's next words to the question after it.
+                and not m036_split_sealed
             ):
                 merged_question = active_exchange.get("question")
                 if isinstance(merged_question, phone.PhonePlanQuestion):
@@ -9525,21 +14641,48 @@ async def _run_native_phone_screening(
                     )
                     merged_seen = answer_reask_counts.get(merged_question.key, 0)
                     merged_dims = phone.phone_turn_dimensions(
-                        merged_question.text, merged_kind, merged_candidate,
+                        merged_question.objective_text, merged_kind, merged_candidate,
                     )
-                    if (
+                    merged_nonanswer = bool(
                         merged_dims["disposition"]
                         == phone.PHONE_ANSWER_NONANSWER
                         # Finding D: the merged utterance may CARRY the answer
                         # alongside its counter-question — evidence survives
                         # (same bypass as the single-final gate below).
                         and not merged_dims["answer_evidence"]
-                        and merged_seen < phone.phone_answer_gate_max_reasks()
-                        and merged_seen
-                        + ask_drift_reask_counts.get(merged_question.key, 0)
-                        < combined_reask_cap
+                    )
+                    merged_verdict = None
+                    if repair_ledger is not None and merged_nonanswer:
+                        # M036 S20: the same answer predicate as the single-
+                        # final gate; a split of an exchange already re-asked
+                        # coalesces (re-authored, no new spend).
+                        merged_verdict = repair_ledger.decide(
+                            "answer_gate_coalesced", merged_question.key,
+                            active_exchange.get("exchange_id"),
+                        )
+                    if (
+                        merged_verdict.admitted if merged_verdict is not None
+                        else (
+                            repair_ledger is None
+                            and merged_nonanswer
+                            and merged_seen < _answer_reask_cap()
+                            and merged_seen
+                            + ask_drift_reask_counts.get(merged_question.key, 0)
+                            + (interrupted_reask_counts.get(merged_question.key, 0)
+                               if interrupted_credit_guard else 0)
+                            < combined_reask_cap
+                        )
                     ):
-                        answer_reask_counts[merged_question.key] = merged_seen + 1
+                        if merged_verdict is not None:
+                            repair_ledger.take(merged_verdict)
+                            # Review R4: the in-flight commit task holds this
+                            # same dict; it consumes the hold and is skipped.
+                            active_exchange[phone_repair_ledger.BOUNDARY_KEY] = repair_ledger.stamp(
+                                phone_repair_ledger.HOLD, merged_question.key,
+                                active_exchange.get("exchange_id"), "held",
+                            )
+                        else:
+                            answer_reask_counts[merged_question.key] = merged_seen + 1
                         stale_handle = reply_handle[0]
                         interrupt = getattr(stale_handle, "interrupt", None)
                         if callable(interrupt):
@@ -9580,6 +14723,14 @@ async def _run_native_phone_screening(
             # reply's generation/handle/sequence correlation; it only refreshes
             # the deadline clock and the fallback snapshot. Best-effort: an arming
             # failure must never perturb the coalesce (fail-open).
+            if interrupted_credit_guard:
+                # M036 S01 (fix integration 2, F4): the hook top cleared the
+                # in-flight reply's snapshot and authorization, and the plan
+                # read above named the question this exchange ANSWERS (its
+                # commit is still in flight). Restore exactly what that reply
+                # was authored with, so a re-armed fallback asks the question
+                # owed next, never the one just answered.
+                _m036_restore_advance_reply(active_exchange, merged_candidate)
             try:
                 await on_reply_expected(rearm_only=True)
             except Exception:  # noqa: BLE001
@@ -9603,8 +14754,13 @@ async def _run_native_phone_screening(
         # would otherwise re-hold forever and never advance the cursor, so
         # compensation and every later plan item stayed structurally
         # unreachable). Per-turn; default False.
-        interrupted_cap_forced_advance = False
-        if not assistant_delivery_complete.is_set():
+        interrupted_cap_forced_advance = guard_force_advance
+        if (
+            not assistant_delivery_complete.is_set() and guarded_decision is None
+            and not (interrupted_credit_guard and (
+                conflict_reply_pending["value"] or owed_name_confirm["value"]
+            ))
+        ):
             # FIX 2: the previous bot turn was interrupted (barge-in) or is not
             # yet proven delivered, and the candidate has now spoken again —
             # possibly just a connectivity check ("which program", "hello"). Owe
@@ -9634,7 +14790,7 @@ async def _run_native_phone_screening(
                     else None
                 )
                 interrupted_dims = phone.phone_turn_dimensions(
-                    question.text, interrupted_kind, text,
+                    question.objective_text, interrupted_kind, text,
                 )
                 # CREDIT an answer on this turn when EITHER:
                 #  (1) `answer_evidence` (`phone_answer_covers_objective`) proves
@@ -9660,8 +14816,38 @@ async def _run_native_phone_screening(
                     and not interrupted_dims["candidate_question"]
                     and phone.phone_turn_is_substantive_declarative(text)
                 )
+                if s06_kind is not None:
+                    # M036 S06: a repeat / presence control is never an answer.
+                    answer_present = False
+                if general_followups and not answer_present and _general_followup_barge_in_answer(
+                    question, text, control=s06_kind is not None,
+                ):
+                    answer_present = True  # M036 S13: the barge-in supplied the held part
+                if (
+                    early_answers is not None and not answer_present and s06_kind is None
+                    and general_followup["key"] is None
+                    and _m036_plain_full(question, text)
+                    # Words that would equally answer the question before it
+                    # may continue that answer: the inherited re-ask stands.
+                    and not _m036_plain_any(
+                        state.question_at(cursor - 1) if cursor > 0 else None, text,
+                    )
+                ):
+                    # M036 S23 (lane J): a full plain answer to the owed
+                    # question is credited, never met with "you have not
+                    # answered it yet" and the same question again.
+                    answer_present = True
+                    plain_evidence = True
+                    _m036_plain_answer_log("present")
                 interrupted_seen = interrupted_reask_counts.get(question.key, 0)
-                if answer_present or interrupted_seen >= INTERRUPTED_REASK_CAP:
+                fix3_verdict = (
+                    repair_ledger.decide("interrupted_inherited", question.key, exchange_state["id"])
+                    if repair_ledger is not None and not answer_present else None
+                )
+                if answer_present or (
+                    not fix3_verdict.admitted if fix3_verdict is not None
+                    else interrupted_seen >= INTERRUPTED_REASK_CAP
+                ):
                     # (b) real answer on this turn, or (c) the one interrupted
                     # re-ask was already spent — clear the latch and let the
                     # substantive commit path below run. Do NOT authorize a re-ask
@@ -9685,12 +14871,19 @@ async def _run_native_phone_screening(
                         turn_index=interrupted_seen,
                     )
                 else:
+                    if general_followups and _general_followup_interrupted_reask(
+                        turn_ctx, text, question, control=s06_kind is not None,
+                    ):
+                        return  # M036 S13: re-ask only the held missing part
                     # (a) under the cap: owe ONE interrupted re-ask of the SAME
                     # topic and clear the latch (its owed re-ask is being issued).
                     # Explicitly authorize the generation so the model actually
                     # speaks (a bare instruction with no armed objective could be
                     # dropped by the one-question validator).
-                    interrupted_reask_counts[question.key] = interrupted_seen + 1
+                    if fix3_verdict is not None:
+                        repair_ledger.take(fix3_verdict)  # M036 S20
+                    else:
+                        interrupted_reask_counts[question.key] = interrupted_seen + 1
                     prior_turn_interrupted["value"] = False
                     setattr(agent, "_turn_policy", "interrupted_reask")
                     add_turn_instruction(turn_ctx, "The previous question was interrupted. Ask that same topic again in your own natural words and wait; do not advance. They have not answered it yet, so do not thank them or react as if they had. Do not mention the line or the audio.")
@@ -9837,7 +15030,10 @@ async def _run_native_phone_screening(
         # Deterministic coverage hint for the DELIVERED ask. Computed once here
         # (hoisted from the boundary snapshot below) so the delivery gate and
         # the committed `coverage_hint` read the SAME signal — never recomputed.
-        coverage_hint = phone.phone_coverage_precheck(question.text, prompt)
+        coverage_hint = phone.phone_coverage_precheck(question.objective_text, prompt)
+        if guarded_decision is not None and not guarded_decision.ask_delivered:
+            ask_covers_objective = False
+            coverage_hint = False
         # ── Finding D (Codex review §6): MULTI-DIMENSIONAL TURN SIGNALS ──────
         # One computation for the whole routing path: the disposition (the
         # existing re-ask driver), answer evidence for the OWED objective,
@@ -9852,12 +15048,32 @@ async def _run_native_phone_screening(
         # NOTE: the `candidate_question` route block above still owns turns
         # that are PURE questions/clarifications (no evidence rides them);
         # widening that block is a noted follow-up, not this change.
+        if general_followups:  # M036 S13: held words of an asked follow-up
+            text = await _general_followup_prepare(text, message, question)
         question_kind = (
             "compensation"
             if phone.phone_is_compensation_objective(question.text)
             else None
         )
-        turn_dims = phone.phone_turn_dimensions(question.text, question_kind, text)
+        turn_dims = phone.phone_turn_dimensions(question.objective_text, question_kind, text)
+        # M036 S06: an unrouted repeat / presence check ("Hello", "Repeat the
+        # question again") is held before any repair gate or pending.update.
+        if (
+            s06_kind is not None and guarded_decision is None and not identity_response
+            and await _repeat_presence_turn(turn_ctx, text, s06_kind, owned_elsewhere=False)
+        ):
+            return
+        # M036 S23 (review MF8): the turn right after a played say-back that
+        # disputes it is never the next question's answer: held, model-worded.
+        if (
+            early_answers is not None
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and not conflict_reply_pending["value"]
+            and guarded_decision is None and not identity_response and s06_kind is None
+            and _repeat_presence_protected() is None
+            and _early_dispute_turn(turn_ctx, text, question)
+        ):
+            return
         # Finding B: True when the delivery gate's bounded re-asks for a
         # MANDATORY ask were exhausted THIS turn and the plan advances anyway
         # — the durable disposition records `skipped_bounded`, the explicit
@@ -9881,12 +15097,36 @@ async def _run_native_phone_screening(
         # Deferred while a conflict clarification owns the turn (that branch
         # returns earlier; the predicate here is belt-and-braces symmetry with
         # the answer gate). Kill switch: PHONE_DELIVERY_GATE=off.
+        # M036 S23: the delivered line asked the remaining part of a partly
+        # answered key (S13's own anchors on its question clause).
+        early_partial_delivered = bool(
+            early_answers is not None and early_answers.partial_ask_delivered(question, prompt)
+        )
+        # (M11) the turn's OWN words answer that remaining part (strict).
+        early_partial_answered = bool(
+            early_partial_delivered and early_answers.partial_answered(question, text)
+        )
         if (
             turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_delivery_gate_enabled()
             and not conflict_reply_pending["value"]
+            and guarded_decision is None
         ):
             ask_on_objective = ask_covers_objective or (coverage_hint is True)
+
+            def _log_early_partial_valve() -> bool:
+                # M036 S23: content-free; True so the valve opens.
+                _early_log("early_partial_delivery_valve")
+                return True
+
+            def _log_drift_notice_valve() -> bool:
+                # M036 S07 (rig lane F): content-free; True so the valve opens.
+                _log.info(
+                    "unknown_event", error_type="phone_essential_repair",
+                    error_category="drift_notice_answer_credited",
+                )
+                return True
+
             if (
                 not ask_on_objective
                 and (
@@ -9900,7 +15140,23 @@ async def _run_native_phone_screening(
                 # boundary loses nothing — holding here would re-ask a question
                 # the candidate just answered. Same narrow high-confidence
                 # predicate the contiguous volunteered-objective skip uses.
-                and not phone.phone_answer_covers_objective(question.text, text)
+                and not phone.phone_answer_covers_objective(question.objective_text, text)
+                # M036 S07 (rig lane F): the same valve for a bare notice
+                # answer ("30 days.") given after a line that drifted off the
+                # notice question: credited, never asked again (rig call
+                # pause_then_resume said "30 days." four times).
+                and not (
+                    essential_answer_repair
+                    and phone.phone_drift_notice_answer_covers(
+                        question.objective_text, text, prompt,
+                    )
+                    and _log_drift_notice_valve()
+                )
+                # M036 S23: the line asked only the part still missing; the
+                # known part was given earlier (never asked twice).
+                and not (early_partial_delivered and _log_early_partial_valve())
+                # M036 S23 (lane J): the turn's own words fully answer it.
+                and not plain_evidence
                 # Baseline-fix 2a (session 4355b045, 2026-09-08): a MANDATORY
                 # question (compensation / notice-period — the only classes this
                 # delivery-drift branch fires on) that already exhausted its
@@ -9914,6 +15170,13 @@ async def _run_native_phone_screening(
                 # loop is broken by Fix 3b (crediting the substantive intro answer
                 # that `phone_answer_covers_objective` structurally cannot match).
                 and not interrupted_cap_forced_advance
+                # M036 S13 (model wording only): the reply to a held
+                # model-worded follow-up. The planned question was proven
+                # delivered when the follow-up was held (delivery contract);
+                # the short follow-up line never "covers" the whole objective.
+                and not (
+                    _model_followup_held(question) and _log_general_followup_valve()
+                )
             ):
                 drift_seen = ask_drift_reask_counts.get(question.key, 0)
                 # Baseline-fix 2b (session 4355b045): fold the interrupted-recovery
@@ -9928,8 +15191,18 @@ async def _run_native_phone_screening(
                     + answer_reask_counts.get(question.key, 0)
                     + interrupted_reask_counts.get(question.key, 0)
                 )
-                if drift_seen < 2 and gate_holds < combined_reask_cap:
-                    ask_drift_reask_counts[question.key] = drift_seen + 1
+                drift_verdict = (
+                    repair_ledger.decide("drift", question.key, exchange_state["id"])
+                    if repair_ledger is not None else None
+                )
+                if (
+                    drift_verdict.admitted if drift_verdict is not None
+                    else drift_seen < 2 and gate_holds < combined_reask_cap
+                ):
+                    if drift_verdict is not None:
+                        repair_ledger.take(drift_verdict)  # M036 S20
+                    else:
+                        ask_drift_reask_counts[question.key] = drift_seen + 1
                     setattr(agent, "_turn_policy", "answer_reask")
                     set_question_reply_snapshot(question, text)
                     authorize_generated_reply(
@@ -9947,7 +15220,8 @@ async def _run_native_phone_screening(
                         turn_ctx,
                         "The required question below was never actually asked. "
                         "Ask the SAME topic now in your own words and wait; do "
-                        "not move on: " + question.spoken_text,
+                        "not move on: " + question.spoken_text
+                        + (early_answers.known_note(question) if early_answers is not None else ""),
                     )
                     _log.info(
                         "unknown_event", error_type="phone_delivery_gate",
@@ -9961,6 +15235,32 @@ async def _run_native_phone_screening(
                     turn_index=drift_seen,
                 )
                 delivery_cap_exhausted = True
+        # M036 S07: a delivered compensation / notice ask answered with clearly
+        # unrelated content gets one warm repair before pending.update (dark).
+        s07_delivered = False  # (fix integration 2, F1: kept for a split final)
+        s07_eligible = bool(
+            essential_answer_repair
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and guarded_decision is None and not identity_response
+            and s06_kind is None
+            and not question_back_exhausted  # M036 S20 (lane J): the cap is spent
+        )
+        if (
+            s07_eligible
+            and await _essential_repair_turn(
+                turn_ctx, text, message, question,
+                delivered=(s07_delivered := bool(
+                    (ask_covers_objective or coverage_hint is True)
+                    and prior_delivery_complete and not prior_interrupted
+                    and not overlap and not delivery_cap_exhausted
+                    and not interrupted_cap_forced_advance
+                )),
+                hold_ctx=s07_hold_ctx,
+            )
+        ):
+            return
         # ── ANSWER-GATE (owner directive, 2026-09-05) ─────────────────────────
         # The cursor may advance ONLY when the candidate ANSWERED the owed
         # question or explicitly DECLINED it. A merely-substantive non-answer (a
@@ -9979,11 +15279,24 @@ async def _run_native_phone_screening(
             turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_answer_gate_enabled()
             and not conflict_reply_pending["value"]
+            and guarded_decision is None
         ):
             disposition = turn_dims["disposition"]
             if (
                 disposition == phone.PHONE_ANSWER_NONANSWER
-                and turn_dims["answer_evidence"]
+                and not turn_dims["answer_evidence"]
+                and early_answers is not None and s06_kind is None
+                and _m036_plain_answer(question, text, question_tail=True)
+                == phone_question_slots.PLAIN_FULL
+            ):
+                # M036 S23 (lane J): a plain answer followed by a question in
+                # its own sentence ("I stay in <area>. What are the timings?")
+                # is the mixed case below: the answer is kept, never re-asked.
+                plain_evidence = True
+                _m036_plain_answer_log("mixed")
+            if (
+                disposition == phone.PHONE_ANSWER_NONANSWER
+                and (turn_dims["answer_evidence"] or plain_evidence)
             ):
                 # ── Finding D: MIXED answer + question — the values SURVIVE.
                 # The utterance both answers the owed objective (high-
@@ -10010,18 +15323,37 @@ async def _run_native_phone_screening(
                 # machineries compose — a mandatory question bounds-and-advances
                 # even when the coverage judge is permanently dead, and no single
                 # key can be held more than `combined_reask_cap` times total.
-                if (
-                    seen < phone.phone_answer_gate_max_reasks()
-                    and seen
-                    + ask_drift_reask_counts.get(question.key, 0)
-                    + interrupted_reask_counts.get(question.key, 0)
-                    < combined_reask_cap
-                ):
+                if repair_ledger is not None:
+                    # M036 S20: the ledger's one answer predicate decides.
+                    gate_verdict = repair_ledger.decide(
+                        "answer_gate", question.key, exchange_state["id"],
+                    )
+                    # Lane J: a spent question-back cap is the gate's cap, and
+                    # question backs already taken on this key count against
+                    # the gate's answer cap too (both directions, one cap). A
+                    # coalesced re-admit of this exchange spends nothing new.
+                    gate_open = gate_verdict.admitted and not question_back_exhausted and (
+                        gate_verdict.coalesced
+                        or m036_question_back_counts.get(question.key, 0)
+                        + answer_reask_counts.get(question.key, 0) < _answer_reask_cap()
+                    )
+                else:
+                    gate_open = (
+                        seen < _answer_reask_cap()
+                        and seen
+                        + ask_drift_reask_counts.get(question.key, 0)
+                        + interrupted_reask_counts.get(question.key, 0)
+                        < combined_reask_cap
+                    )
+                if gate_open:
                     # Under the cap: HOLD the cursor and re-ask the SAME owed
                     # question. Do not authorize the next objective, do not
                     # schedule the boundary commit — leaving `pending` untouched
                     # so no stale exchange can commit under this still-owed key.
-                    answer_reask_counts[question.key] = seen + 1
+                    if repair_ledger is not None:
+                        repair_ledger.take(gate_verdict)
+                    else:
+                        answer_reask_counts[question.key] = seen + 1
                     setattr(agent, "_turn_policy", "answer_reask")
                     set_question_reply_snapshot(question, text)
                     authorize_generated_reply(
@@ -10050,6 +15382,14 @@ async def _run_native_phone_screening(
                             "promises or commitments. Then "
                         )
                     missing_slot_note = ""
+                    if early_answers is not None:
+                        # M036 S23: a say-back that never played rides this re-ask once.
+                        rearmed = early_answers.take_rearm()
+                        if rearmed:
+                            reask_lead = phone_early_answers.REARM_LEAD.format(
+                                facts=phone_early_answers.facts_text(rearmed),
+                                values=phone_early_answers.values_text(rearmed),
+                            ) + (reask_lead or "Then ")
                     if question_kind == "compensation" and compensation_slots:
                         known_slots = ", ".join(sorted(compensation_slots))
                         missing_slots = [
@@ -10071,7 +15411,8 @@ async def _run_native_phone_screening(
                            "The candidate has not yet answered this question. "
                            "Gently re-ask")
                         + " the SAME topic in your own words and wait; do not "
-                        "move on: " + question.spoken_text + missing_slot_note,
+                        "move on: " + question.spoken_text + missing_slot_note
+                        + (early_answers.known_note(question) if early_answers is not None else ""),
                     )
                     _log.info(
                         "unknown_event", error_type="phone_answer_gate",
@@ -10310,17 +15651,92 @@ async def _run_native_phone_screening(
                     if confirm_instruction is not None:
                         _record_identity_signal(name_mismatch, "unresolved")
 
+        # M036 S13: ONE missing part of a compound answer gets one warm
+        # follow-up before pending.update (dark).
+        if general_followups and _general_followup_turn(
+            turn_ctx, text, question, prompt,
+            eligible=bool(
+                turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and phone.phone_answer_gate_enabled()
+                and not conflict_reply_pending["value"]
+                and guarded_decision is None and not identity_response
+                and s06_kind is None and judge_instruction is None
+                and turn_dims["disposition"] == phone.PHONE_ANSWER_ANSWERED
+                and not turn_dims["directed_question"]
+                and not turn_dims["clarification"]
+            ),
+            delivered=bool(
+                (ask_covers_objective or coverage_hint is True)
+                and prior_delivery_complete and not prior_interrupted
+                and not overlap and not delivery_cap_exhausted
+                and not interrupted_cap_forced_advance
+            ),
+            message=message, dims=turn_dims,
+        ):
+            return
         # `coverage_hint` was computed once above (delivery gate hoist); the
         # boundary commits that same value.
         covered_following: list[str] = []
-        probe_index = cursor + 1
+        # S01 (fix integration 2, F2): a pinned turn answers the question owed
+        # after an exchange whose commit is still in flight; its boundary is
+        # that question's own plan index, whenever that commit lands.
+        pending_index = (
+            _m036_owed_index_after(m036_pinned_origin)
+            if m036_pinned_origin is not None else cursor
+        )
+        probe_index = pending_index + 1
+        # M036 S23: a later factual question already answered earlier in the
+        # call (strict, high confidence) is skipped here, and only here; every
+        # other path that reaches it asks it normally.
+        early_skipped: list[tuple[Any, Any]] = []
+        early_partial: tuple[Any, Any] | None = None
+        early_skip_ok = False
+        if early_answers is not None:
+            _early_observe_now(text, pending_index)
+            early_answers.clear_partial()
+            early_skip_ok = bool(
+                turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and judge_instruction is None and not judge_is_name_confirm
+                and guarded_decision is None and not delivery_cap_exhausted
+                and not interrupted_cap_forced_advance
+                and not conflict_reply_pending["value"]
+                # A conflict clarification reply belongs to that loop (its
+                # boundary is fenced): never a skip.
+                and exchange_state["id"] not in conflict_consumed_exchange_ids
+                and s06_kind is None and not identity_response
+                and _repeat_presence_protected() is None
+            )
         # A candidate may volunteer a later structured objective early. Skip
         # only contiguous, high-confidence matches; ambiguous objectives remain
         # owed. The same source exchange is committed for each key in order.
         while len(covered_following) < 3:
             future = state.question_at(probe_index)
-            if future is None or not phone.phone_answer_covers_objective(future.text, text):
+            if future is None:
                 break
+            if early_answers is None:
+                if not phone.phone_answer_covers_objective(future.objective_text, text):
+                    break
+            else:
+                early_coverage = early_answers.coverage(future)
+                early_kind = early_coverage.kind or None
+                if early_coverage.status == phone_early_answers.FULL and early_skip_ok:
+                    early_skipped.append((future, early_coverage))
+                    _early_log("skip_full", early_kind, probe_index)
+                elif (
+                    not phone.phone_answer_covers_objective(future.objective_text, text)
+                    or early_answers.vetoes_inherited(future, text)
+                ):
+                    # D5/M7: the inherited same-turn skip is narrowed only by
+                    # a real refusal; a partly known key is asked for its
+                    # missing part only.
+                    if early_coverage.status == phone_early_answers.PARTIAL and early_skip_ok:
+                        early_partial = (future, early_coverage)
+                        _early_log("skip_partial", early_kind, probe_index)
+                    elif early_coverage.status in (phone_early_answers.FULL, phone_early_answers.PARTIAL):
+                        _early_log("skip_deferred", early_kind, probe_index)
+                    elif phone.phone_answer_covers_objective(future.objective_text, text):
+                        _early_log("inherited_vetoed", early_kind, probe_index)
+                    break
             covered_following.append(future.key)
             probe_index += 1
 
@@ -10332,7 +15748,7 @@ async def _run_native_phone_screening(
             "turn_ctx": turn_ctx,
             "probe_used": False,
             "source_event_id": phone.plan_source_event_id(question.key),
-            "expected_index": cursor,
+            "expected_index": pending_index,
             # F-Q3c (call #2 RCA, 2026-09-07): HONEST delivery recording for
             # ALL questions. Previously hardcoded True from playout alone, so a
             # committed exchange whose ask never pursued the key was
@@ -10346,7 +15762,9 @@ async def _run_native_phone_screening(
             # delivery gate above exhausted its bounded re-asks (FIX 1) — that
             # deliberate fall-through now records ask_delivered=False loudly
             # instead of laundering it into True.
-            "ask_delivered": bool(ask_covers_objective or coverage_hint is True),
+            "ask_delivered": bool(
+                ask_covers_objective or coverage_hint is True or early_partial_delivered
+            ),
             "coverage_hint": coverage_hint,
             "covered_following_keys": covered_following,
             # Finding D (Codex review §6): the independent turn dimensions ride
@@ -10377,6 +15795,84 @@ async def _run_native_phone_screening(
             "exchange_id": exchange_state["id"],
             "input_revision": exchange_state["revision"],
         })
+        if guarded_decision is not None:
+            # S01: the commit consumes this immutable decision; the delivery
+            # bit is the guard's (never upgraded by a later playout callback).
+            pending["interrupted_credit_decision"] = guarded_decision
+            pending["ask_delivered"] = guarded_decision.ask_delivered
+            if guarded_decision.answer_supported:
+                pending["answer_disposition"] = phone.PHONE_ANSWER_ANSWERED
+                pending["topic_relation"] = "related"
+            elif guarded_decision.ask_delivered and not turn_dims["decline"]:
+                pending["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
+            if guard_force_advance:
+                pending["bounded_skip"] = not guarded_decision.ask_delivered
+                if guard_skip_without_words:
+                    # The words were not an answer to this never-heard key:
+                    # they stay with the origin exchange (when there is one)
+                    # and in the transcript; the skipped row's answer never
+                    # carries them (an already-durable origin's continuation
+                    # rides this row only as a separate carried turn).
+                    pending["candidate"] = PHONE_UNHEARD_SKIP_CANDIDATE_TEXT
+        elif interrupted_credit_guard:
+            pending.pop("interrupted_credit_decision", None)
+        if interrupted_credit_guard:
+            # S01: the name check holds the cursor (inherited policy) and this
+            # source answer stays staged, uncommitted, until the candidate
+            # replies to the check; that reply then commits it exactly once.
+            pending["name_check_staged"] = bool(
+                judge_instruction is not None and judge_is_name_confirm
+            )
+        if repeat_presence_repair:
+            # M036 S06: the commit consumes this exact routing decision.
+            routed_decision = clarification_decision[0]
+            if not (
+                isinstance(routed_decision, phone.PhoneClarificationDecision)
+                and routed_decision.exchange_id == exchange_state["id"]
+                and routed_decision.revision == exchange_state["revision"]
+                and routed_decision.question_key == question.key
+            ):
+                routed_decision = phone.phone_clarification_decision(
+                    exchange_id=exchange_state["id"], revision=exchange_state["revision"],
+                    question_key=question.key,
+                )
+                clarification_decision[0] = routed_decision
+            pending["clarification_decision"] = routed_decision
+            if routed_decision.action == phone.PHONE_CLARIFY_REPEAT_EXHAUSTED:
+                # The bounded advance of a spent repeat request is recorded
+                # honestly as unanswered, never as an answer to the key.
+                pending["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
+                pending["answer_evidence"] = False
+        if general_followups:  # M036 S13: the boundary of an accepted follow-up reply
+            _general_followup_boundary(pending, question, turn_dims)
+        if (
+            early_answers is not None
+            and pending.get("topic_relation") == "unrelated"
+            and pending.get("answer_disposition") == phone.PHONE_ANSWER_ANSWERED
+            and _m036_plain_answer(question, pending.get("candidate")) == phone_question_slots.PLAIN_FULL
+        ):
+            # M036 S23 (lane J): a full plain answer the topic check cannot
+            # read ("I stay in <area>.") is on topic: filed answered, never
+            # unanswered. A part-answer keeps the inherited filing.
+            pending["topic_relation"] = "related"
+            _m036_plain_answer_log("related")
+        if early_partial_answered:
+            # M036 S23 (M11): the turn's OWN words answer the asked remaining part.
+            pending["answer_evidence"] = True
+            pending["topic_relation"] = "related"
+        if plain_evidence:
+            # M036 S23 (lane J): a full plain answer was credited (over an
+            # unheard ask, or before a question of the candidate's own): the
+            # row records the evidence (volunteered / asked and answered).
+            pending["answer_evidence"] = True
+            pending["topic_relation"] = "related"
+        if repair_ledger is not None:
+            # M036 S20 (review R4): the hook populated this boundary and is
+            # authoring the next question, so its commit must land exactly
+            # once. Overwritten every turn: a stamp never leaks forward.
+            pending[phone_repair_ledger.BOUNDARY_KEY] = repair_ledger.stamp(
+                phone_repair_ledger.ADVANCE, question.key, exchange_state["id"], "advanced",
+            )
         last_advance["text"] = None
         latest_candidate_anchor[0] = None
         setattr(agent, "_turn_policy", "substantive")
@@ -10394,7 +15890,7 @@ async def _run_native_phone_screening(
                     "React briefly to one concrete detail from the candidate's answer. "
                     "Then ask naturally whether they have any questions about the role, "
                     "team, company, or process. Do not say goodbye yet."
-                    + phone.PHONE_TURN_STYLE_RIDER
+                    + phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
                 )
                 planned_objective = "Ask whether the candidate has questions about the role, team, company, or process."
             else:
@@ -10403,9 +15899,17 @@ async def _run_native_phone_screening(
                     "Then ask one clear question that reaches this authorized objective "
                     "in your own words. Do not introduce another topic: "
                     + next_question.spoken_text
-                    + phone.PHONE_TURN_STYLE_RIDER
+                    + phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER)
                 )
                 planned_objective = next_question.spoken_text
+            early_rider = False
+            if early_answers is not None and judge_instruction is None:
+                early_rider = _early_compose_rider(
+                    next_question, early_skipped, early_partial, text, planned_instruction,
+                )
+                if early_rider:
+                    planned_instruction = early_rider
+                    early_rider = True
             turn_instruction = judge_instruction or planned_instruction
             # W-name (2026-09-05): the driving instruction's remedy text/phase
             # depends on WHICH channel armed it — identity (name-confirm) vs
@@ -10436,6 +15940,7 @@ async def _run_native_phone_screening(
                 next_question is not None
                 and phone.phone_is_compensation_objective(next_question.text)
                 and compensation_slots
+                and not (early_rider and early_partial is not None)
             ):
                 missing = [
                     slot for slot in ("current", "expected")
@@ -10509,6 +16014,7 @@ async def _run_native_phone_screening(
             preloaded_matches = (
                 phone.phone_objective_preemptive_enabled()
                 and judge_instruction is None
+                and not (early_answers is not None and early_rider)
                 # A mixed-intent turn always injects: the preloaded objective
                 # context carries no answer-their-question directive. R1: the
                 # DIRECTED predicate, so an answer-form opening keeps riding
@@ -10538,6 +16044,29 @@ async def _run_native_phone_screening(
             # The judge/commit task is CREATED and returned to the event loop;
             # it is never awaited on this candidate→reply speech path.
             active_exchange = dict(pending)
+            if essential_answer_repair:
+                # Fix integration 2 (S07, F1): what this turn's S07 decision
+                # saw, for a pre-audio split final of this same exchange.
+                m036_s07_context.clear()
+                m036_s07_context[exchange_state["id"]] = {
+                    "origin": advance_reply.get("exchange"),
+                    "origin_seq": advance_reply.get("seq"),
+                    "delivered": s07_delivered,
+                    "eligible": s07_eligible and judge_instruction is None,
+                }
+            if interrupted_credit_guard:
+                # Fix integration 2 (S01, F4): what the reply about to be
+                # created is authored with (restored after a coalesce).
+                m036_advance_auth.clear()
+                m036_advance_auth[exchange_state["id"]] = {
+                    "snapshot": dict(reply_snapshot),
+                    "objective": objective_text,
+                    "control": (
+                        turn_instruction if judge_instruction is not None else
+                        "React to the answer without revealing private controller rules. "
+                        "Ask one question and do not close prematurely."
+                    ),
+                }
             # M014 S01: remember which exchange the reply about to be created
             # belongs to, so a later cut of that reply can find the answer the
             # candidate's overlapped words continue.
@@ -10547,6 +16076,8 @@ async def _run_native_phone_screening(
             task = asyncio.create_task(commit_after_reply(active_exchange))
             commit_tasks.add(task)
             task.add_done_callback(commit_tasks.discard)
+            if interrupted_credit_guard or essential_answer_repair:
+                _m036_track_commit_task(active_exchange, task, after=m036_pinned_origin)
             return
         add_turn_instruction(
             turn_ctx,
@@ -10612,6 +16143,33 @@ async def _run_native_phone_screening(
             {"speaker": "bot", "text": prompt, "turn_started_at_ms": latest_assistant_anchor[0]},
             {"speaker": "candidate", "text": candidate, "turn_started_at_ms": _turn_anchor_ms(message) if message is not None else None},
         ]
+        if interrupted_credit_guard:
+            if boundary is not pending and boundary.get("exchange_id") is not None:
+                # S01 (lane D): the commit has now read this exchange's text.
+                # A continuation merged from here on can no longer reach this
+                # boundary, so `_merge_into_previous_exchange_text` carries it
+                # to the next one instead. Keyed by exchange id so a stale mark
+                # can never apply to a later exchange.
+                boundary["m036_commit_read_exchange"] = boundary.get("exchange_id")
+            m036_seal = (
+                m036_assembly.sealed(question.key) if m036_assembly is not None else None
+            )
+            if m036_seal is not None and m036_assembly.committed(question.key):
+                # M036 S22: this key's sealed commit was applied in this leg.
+                # A later snapshot sends nothing: one cursor advance per answer.
+                m036_assembly.note_already_committed()
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category="assembly_already_committed",
+                )
+                return last_advance["text"] or "Advance already applied."
+            # S01: continuation words of an already-durable answer, carried to
+            # the next boundary (after its bot line; the RPC requires a bot
+            # first turn and a candidate last turn).
+            if m036_seal is None:
+                carried_turns = _m036_carried_turns(boundary, expected_index)
+                if carried_turns:
+                    turns[1:1] = [dict(turn) for turn in carried_turns]
         # Finding B (Codex review §4): the truthful per-key outcome is
         # computed HERE, at commit, from the boundary's own signals, and rides
         # the durable write. A legacy/in-memory client without the parameter
@@ -10628,18 +16186,84 @@ async def _run_native_phone_screening(
                 commit_params = {}
             if "disposition" in commit_params:
                 commit_kwargs["disposition"] = boundary_disposition
-        outcome = await events.commit_boundary(
-            session_id, question.key, expected_index,
-            boundary["source_event_id"], turns,
-            list(boundary.get("covered_following_keys") or []),
-            **commit_kwargs,
-        )
+        if m036_assembly is not None:
+            # M036 S22: the first read of this key's answer freezes the exact
+            # payload; every later attempt in this leg sends those bytes under
+            # that id (never changed content under a reused id). Carried turns
+            # name the answers they continue in the id (explicit provenance).
+            m036_seal = m036_assembly.sealed(question.key)
+            if m036_seal is None:
+                base_id = boundary["source_event_id"]
+                owners = (
+                    (m036_carried.get("owners") or {}).get(base_id)
+                    if len(turns) > 2 else None
+                )
+                m036_seal = m036_assembly.seal(
+                    question.key, exchange_id=boundary.get("exchange_id"),
+                    revision=boundary.get("revision"), expected_index=expected_index,
+                    source_event_id=phone_answer_assembly.provenance_source_event_id(
+                        base_id, expected_index, owners or [],
+                    ),
+                    turns=turns, covered=list(boundary.get("covered_following_keys") or []),
+                    disposition=commit_kwargs.get("disposition"),
+                )
+                if m036_seal.source_event_id != base_id:
+                    m036_seal_category = "assembly_sealed_with_provenance"
+                elif phone_answer_assembly.provenance_unfit(
+                    base_id, owners or [], m036_seal.source_event_id,
+                ):
+                    # Review N2: words were carried but the marker did not fit;
+                    # the API keeps its shape inference for this row.
+                    m036_seal_category = "assembly_provenance_unfit"
+                else:
+                    m036_seal_category = "assembly_sealed"
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category=m036_seal_category,
+                    option_count=len(turns),
+                )
+            else:
+                m036_assembly.note_reused()
+                _log.info(
+                    "unknown_event", error_type="phone_answer_assembly",
+                    error_category="assembly_seal_reused",
+                )
+            turns = m036_seal.turns_payload()
+            expected_index = m036_seal.expected_index
+            commit_kwargs.pop("disposition", None)
+            if m036_seal.disposition is not None:
+                commit_kwargs["disposition"] = m036_seal.disposition
+            m036_assembly.begin_attempt(question.key)
+            try:
+                outcome = await events.commit_boundary(
+                    session_id, question.key, expected_index,
+                    m036_seal.source_event_id, turns, list(m036_seal.covered),
+                    **commit_kwargs,
+                )
+            finally:
+                m036_assembly.end_attempt(question.key)
+            m036_covered: list[str] | None = list(m036_seal.covered)
+        else:
+            m036_covered = None
+            outcome = await events.commit_boundary(
+                session_id, question.key, expected_index,
+                boundary["source_event_id"], turns,
+                list(boundary.get("covered_following_keys") or []),
+                **commit_kwargs,
+            )
         if outcome.ok and outcome.cursor == cursor and expected_index < cursor:
             # A later snapshot of the same keyed boundary finished after the
             # first one. The server idempotently returned the already-applied
             # cursor; never turn harmless async reordering into a call halt.
+            if m036_assembly is not None:
+                m036_assembly.mark_committed(question.key)
             return last_advance["text"] or "Advance already applied."
-        covered_count = len(boundary.get("covered_following_keys") or [])
+        if m036_covered is not None:
+            # M036 S22: the keys the sealed request actually covered.
+            boundary_covered = m036_covered
+        else:
+            boundary_covered = list(boundary.get("covered_following_keys") or [])
+        covered_count = len(boundary_covered)
         expected_cursor = expected_index + 1 + covered_count
         if (
             not outcome.ok
@@ -10651,10 +16275,12 @@ async def _run_native_phone_screening(
             return "The screening cannot safely continue. Do not ask another question."
         if question.key not in completed:
             completed.append(question.key)
-        for covered_key in list(boundary.get("covered_following_keys") or []):
+        for covered_key in boundary_covered:
             if covered_key not in completed:
                 completed.append(covered_key)
         cursor = outcome.cursor
+        if m036_assembly is not None:
+            m036_assembly.mark_committed(question.key)
         # M013 S01 T07: the first accepted answer closes the revocation window.
         if window is not None and window.open:
             window.close("answered")
@@ -10672,7 +16298,12 @@ async def _run_native_phone_screening(
         if next_question is None:
             if callable(getattr(events, "record_probe", None)):
                 closing.plan_completed()
-                closing.wind_down_delivered()
+                if s15_on:
+                    # M036 S15: authorization is not delivery. Stay in
+                    # WIND_DOWN_PENDING until the invite plays in full.
+                    _s15_bind_invite(boundary)
+                else:
+                    closing.wind_down_delivered()
                 # M013 S01 T09: from the "any questions?" invite on, every
                 # final is judged with phase `qna_close` (llm/shadow only).
                 qna_window.bind_bot_line(lambda: latest_assistant[0])
@@ -10732,6 +16363,24 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_toolless_commit",
                 error_category="commit_halted_persistence",
             )
+
+    def _m036_record_unanswered(boundary: dict[str, Any]) -> bool:
+        """M036 S20: a boundary the hook advanced past without an answer is
+        recorded as unanswered (asked_unanswered / skipped / not delivered by
+        its own delivery bit), never as an answer to its key. A boundary the
+        hook recorded WITH answer evidence keeps the hook's fields (the hook
+        owns that judgement). True when the boundary was downgraded (False
+        when it already read unanswered: today's at-cap commit, unchanged)."""
+        if boundary.get("answer_evidence") is True:
+            return False
+        if (
+            boundary.get("answer_disposition") == phone.PHONE_ANSWER_NONANSWER
+            and boundary.get("answer_evidence") is False
+        ):
+            return False
+        boundary["answer_disposition"] = phone.PHONE_ANSWER_NONANSWER
+        boundary["answer_evidence"] = False
+        return True
 
     async def commit_after_reply(
         exchange: dict[str, Any] | None = None,
@@ -10803,6 +16452,8 @@ async def _run_native_phone_screening(
                 )
             except asyncio.TimeoutError:
                 pass
+        if repeat_presence_repair and isinstance(exchange, dict):
+            await _s06_late_repeat_hold(exchange)  # M036 S06 (fix-C)
         # M009 PR-C (C7): a fragment whose continuation turned out to be a
         # withdrawal ("I'm not" + "interested in this role") must not become a
         # durable answer. While the confirmation is owed, or once the opt-out
@@ -10817,6 +16468,49 @@ async def _run_native_phone_screening(
             )
             return
         candidate_text = boundary.get("candidate")
+        # S01: consume the turn hook's immutable credit decision; never
+        # recompute it from a counter that may have moved since. The hook has
+        # already authored the reply that follows this key, so a guarded
+        # boundary always advances exactly once. A decision whose revision no
+        # longer matches the text is re-derived from the CURRENT text only,
+        # and one bound to another key/exchange keeps no credit at all.
+        decision = boundary.get("interrupted_credit_decision")
+        guarded_advance = False
+        if (
+            isinstance(decision, phone.PhoneInterruptedCreditDecision)
+            and decision.action in {"advance", "advance_bounded"}
+        ):
+            guarded_advance = True
+            if decision.candidate_revision != boundary.get("revision"):
+                _log.warn(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="stale_credit_decision",
+                )
+                _refresh_interrupted_boundary(boundary, keep_prior_evidence=False)
+                decision = boundary.get("interrupted_credit_decision")
+            if not (
+                decision.question_key == getattr(boundary.get("question"), "key", None)
+                and decision.exchange_id == boundary.get("exchange_id")
+                and decision.revision == boundary.get("input_revision")
+            ):
+                _log.warn(
+                    "unknown_event", error_type="phone_interrupted_recovery",
+                    error_category="foreign_credit_decision",
+                )
+                boundary.update(
+                    answer_disposition=phone.PHONE_ANSWER_NONANSWER,
+                    answer_evidence=False, topic_relation="unrelated",
+                )
+        if essential_answer_repair and isinstance(boundary.get("exchange_id"), int):
+            # Fix integration 2 (S07, F1): from here on a split final can no
+            # longer hold this exchange (its decisions are read just below).
+            m036_s07_fenced.add(boundary["exchange_id"])
+        if repeat_presence_repair and not _consume_clarification_decision(boundary):
+            return
+        if essential_answer_repair and not _consume_essential_decision(boundary):
+            return  # M036 S07
+        if general_followups and not _consume_general_decision(boundary):
+            return  # M036 S13
         # F-Q3c: `ask_delivered` is now HONEST (derived from the coverage
         # signals), so it no longer doubles as the populated-boundary marker.
         # The skip guards only an UNPOPULATED boundary (no question captured) —
@@ -10923,16 +16617,41 @@ async def _run_native_phone_screening(
                 error_category="conflict_consumed_commit_skipped",
             )
             return
+        # M036 S20 (review R4): the hook's immutable verdict for THIS boundary
+        # (its own key and exchange) is authoritative for the two fences below
+        # that would otherwise re-derive the decision from text and counters.
+        repair_action = (
+            phone_repair_ledger.RepairLedger.boundary_action(boundary)
+            if repair_ledger is not None else None
+        )
+        if repair_action == phone_repair_ledger.HOLD:
+            _log.info(
+                "unknown_event", error_type="phone_toolless_commit",
+                error_category="repair_hold_commit_skipped",
+            )
+            return
+        repair_recorded_unanswered = False
         if (
             phone.phone_patience_gate_enabled()
+            and not guarded_advance
             and phone.phone_turn_substance(candidate_text)
             != phone.PHONE_SUBSTANCE_SUBSTANTIVE
         ):
-            _log.info(
-                "unknown_event", error_type="phone_toolless_commit",
-                error_category="non_substantive_commit_skipped",
-            )
-            return
+            if repair_action == phone_repair_ledger.ADVANCE:
+                # The hook already authored the next question: the commit
+                # lands, recorded honestly as unanswered (never as an answer).
+                if _m036_record_unanswered(boundary):
+                    repair_recorded_unanswered = True
+                    _log.info(
+                        "unknown_event", error_type="phone_toolless_commit",
+                        error_category="non_substantive_committed_unanswered",
+                    )
+            else:
+                _log.info(
+                    "unknown_event", error_type="phone_toolless_commit",
+                    error_category="non_substantive_commit_skipped",
+                )
+                return
         # ANSWER-GATE defense-in-depth (owner directive, 2026-09-05). The live
         # turn hook already holds the cursor for an under-cap non-answer (it
         # never populates `pending`, so no commit is scheduled). This mirrors the
@@ -10946,6 +16665,7 @@ async def _run_native_phone_screening(
         commit_question = boundary.get("question")
         if (
             phone.phone_answer_gate_enabled()
+            and not guarded_advance
             and not conflict_reply_pending["value"]
             and isinstance(commit_question, phone.PhonePlanQuestion)
         ):
@@ -10955,18 +16675,45 @@ async def _run_native_phone_screening(
                 else None
             )
             if (
-                phone.phone_answer_disposition(
-                    commit_question.text, commit_kind, candidate_text,
+                repair_ledger is not None
+                and phone.phone_answer_disposition(
+                    commit_question.objective_text, commit_kind, candidate_text,
                 ) == phone.PHONE_ANSWER_NONANSWER
                 # Finding D: mirror the live hook's mixed-intent bypass — a
                 # boundary whose utterance carries high-confidence answer
                 # evidence for its own objective COMMITS (the hook advanced it
                 # deliberately); only an evidence-free nonanswer is fenced.
                 and not phone.phone_answer_covers_objective(
-                    commit_question.text, candidate_text,
+                    commit_question.objective_text, candidate_text,
+                )
+            ):
+                # M036 S20: the hook's verdict decides; with none (a seeded
+                # boundary), the hook's own one predicate does.
+                if repair_action == phone_repair_ledger.ADVANCE or (
+                    repair_action is None
+                    and not repair_ledger.answer_open(commit_question.key)
+                ):
+                    if not repair_recorded_unanswered and _m036_record_unanswered(boundary):
+                        _log.info(
+                            "unknown_event", error_type="phone_toolless_commit",
+                            error_category="nonanswer_committed_unanswered",
+                        )
+                else:
+                    _log.info(
+                        "unknown_event", error_type="phone_toolless_commit",
+                        error_category="nonanswer_commit_skipped",
+                    )
+                    return
+            elif (
+                repair_ledger is None
+                and phone.phone_answer_disposition(
+                    commit_question.objective_text, commit_kind, candidate_text,
+                ) == phone.PHONE_ANSWER_NONANSWER
+                and not phone.phone_answer_covers_objective(
+                    commit_question.objective_text, candidate_text,
                 )
                 and answer_reask_counts.get(commit_question.key, 0)
-                < phone.phone_answer_gate_max_reasks()
+                < _answer_reask_cap()
                 # FIX 1 companion (2026-09-07): mirror the live hook's composed
                 # ceiling. When the delivery-gate drift re-asks already consumed
                 # the combined budget the hook fell through DELIBERATELY, so
@@ -11000,10 +16747,39 @@ async def _run_native_phone_screening(
         expected_index = boundary.get("expected_index")
         if not isinstance(expected_index, int):
             return
+        predecessor = (
+            m036_commit_after.get(boundary.get("exchange_id"))
+            if interrupted_credit_guard else None
+        )
+        if predecessor is not None:
+            # Fix integration 2 (S01, F2): a pinned boundary answers the
+            # question owed after an exchange whose commit was still in
+            # flight; that commit lands first (off the reply path).
+            if not predecessor.done():
+                await asyncio.wait({predecessor}, timeout=PHONE_TERMINAL_REPLY_TIMEOUT_SEC)
+            m036_commit_after.pop(boundary.get("exchange_id"), None)
         async with commit_lock:
             if expected_index != cursor:
+                if predecessor is not None:
+                    _log.warn(
+                        "unknown_event", error_type="phone_interrupted_recovery",
+                        error_category="pinned_commit_cursor_moved",
+                    )
                 # A split final or duplicate task for an already-consumed
                 # immutable boundary is harmless and cannot create another ask.
+                return
+            # M036 S20 (review int4c N3): the hook may stamp HOLD on this same
+            # dict while the commit waited for the lock (another commit's RPC
+            # held it); the verdict read above is then stale, so read it again.
+            if (
+                repair_ledger is not None
+                and phone_repair_ledger.RepairLedger.boundary_action(boundary)
+                == phone_repair_ledger.HOLD
+            ):
+                _log.info(
+                    "unknown_event", error_type="phone_toolless_commit",
+                    error_category="repair_hold_commit_skipped",
+                )
                 return
             await apply_background_advance(boundary)
             if terminal_reason.get("reason") == phone.HALT_PERSISTENCE:
@@ -11033,7 +16809,7 @@ async def _run_native_phone_screening(
                 {"speaker": "candidate", "text": candidate},
             ]
             verdict = await phone.judge_phone_coverage(
-                question_text=question.text,
+                question_text=question.objective_text,
                 assistant_reply=prompt,
                 candidate_answer=candidate,
                 resume_facts=_compact_phone_resume_evidence(state.resume_facts),
@@ -11139,7 +16915,9 @@ async def _run_native_phone_screening(
     # running (the candidate audibly noticed on the first DeepSeek call).
     last_fallback_text: dict[str, Any] = {"text": None, "repeats": 0}
 
-    async def on_reply_expected(*, rearm_only: bool = False) -> None:
+    async def on_reply_expected(
+        *, rearm_only: bool = False, m036_deadline_sec: float | None = None,
+    ) -> None:
         """Arm one generation-correlated first-audio watchdog.
 
         LiveKit 1.6.4 exposes cancellation on the SpeechHandle itself.  A
@@ -11161,6 +16939,11 @@ async def _run_native_phone_screening(
         audio` fallback fired mid-answer on the live call because the deadline
         kept counting through the pause; this stops that spurious fire.
         """
+        # M036 S02: transfer recovery ownership BEFORE the old timer is cancelled.
+        m036_token = m036_recovery.arm(
+            expected_reply_generation[0] + (0 if rearm_only else 1), rearm=rearm_only,
+        )
+        m036_exchange = (exchange_state["id"], exchange_state["revision"])
         previous = speech_watchdog_task[0]
         if previous is not None and not previous.done():
             previous.cancel()
@@ -11185,6 +16968,9 @@ async def _run_native_phone_screening(
             fallback_generation[0] = None
             reply_handle[0] = None
         snapshot = dict(reply_snapshot)
+        if m036_stale is not None:  # M036 S04: track this generation's reply
+            m036_stale.on_armed(generation, rearm=rearm_only,
+                                exchange=m036_exchange[0], revision=m036_exchange[1])
 
         async def monitor() -> None:
             audio_wait = asyncio.create_task(speech_first_audio.wait())
@@ -11192,10 +16978,14 @@ async def _run_native_phone_screening(
             try:
                 done, _ = await asyncio.wait(
                     (audio_wait, empty_wait),
-                    timeout=max(0.05, PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC),
+                    timeout=max(0.05, PHONE_SPEECH_FIRST_AUDIO_TIMEOUT_SEC
+                                if m036_deadline_sec is None  # M036 S04 restart
+                                else m036_deadline_sec),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if audio_wait in done and speech_first_audio.is_set():
+                    if m036_recovery.enabled:  # bundle fix: bound the playout too
+                        _m036_guard_reply_playout(reply_handle[0])
                     return
                 # Past the audio-success early return, the watchdog has FIRED:
                 # either the generation completed empty or no first audio/speech
@@ -11232,8 +17022,35 @@ async def _run_native_phone_screening(
 
             if generation != expected_reply_generation[0]:
                 return
+            # M036 S02: one bounded, speech-aware episode owns the rest of this
+            # recovery (exact-handle cancel, real quiet, live objective).
+            m036_ep = m036_recovery.fire(
+                m036_token, generation=generation, exchange=m036_exchange[0],
+                revision=m036_exchange[1], snapshot=snapshot,
+                cause=(
+                    "empty_generation" if generation_empty.is_set()
+                    else "no_speech_created" if not reply_started.is_set()
+                    else "no_handle" if reply_handle[0] is None
+                    else "no_first_audio"
+                ),
+            )
+            if m036_stale is not None:  # M036 S04: hand a cancelled handle to S02
+                m036_stale.adopt_into(m036_ep, reply_handle[0])
+            if m036_ep is not None:
+                m036_live = await m036_recovery.prepare(
+                    m036_ep, current_handle=lambda: reply_handle[0],
+                    is_current=lambda: generation == expected_reply_generation[0],
+                    speech_state=candidate_speaking,
+                    speech_ended=candidate_speech_ended,
+                    live_snapshot=lambda: dict(reply_snapshot),
+                    first_output=speech_first_audio,
+                )
+                if m036_live is None:
+                    return
+                snapshot.clear()
+                snapshot.update(m036_live)
             stale_handle = reply_handle[0]
-            if stale_handle is not None:
+            if stale_handle is not None and m036_ep is None:
                 interrupt = getattr(stale_handle, "interrupt", None)
                 if not callable(interrupt):
                     _log.warn(
@@ -11267,7 +17084,7 @@ async def _run_native_phone_screening(
             # AFTER the defer: if their speech became a new logical turn, that
             # turn's own reply (and its own watchdog) owns recovery and this
             # one is dropped as superseded — never as silence.
-            if candidate_speaking.get("value"):
+            if m036_ep is None and candidate_speaking.get("value"):
                 _log.info(
                     "unknown_event", error_type="phone_speech_lifecycle",
                     error_category="recovery_deferred_candidate_speaking",
@@ -11295,6 +17112,11 @@ async def _run_native_phone_screening(
                 or fallback_generation[0] == generation
             ):
                 return
+            if not _m036_admitted(phone_speech_admission.DELIVERY, "s02_fallback"):
+                # M036 S21: only a retired leg refuses (never by a busy lease).
+                if m036_ep is not None:
+                    m036_recovery.fail(m036_ep, "superseded")
+                return
             fallback_generation[0] = generation
             # At-most-once-per-generation claim: this is the deterministic
             # recovery fallback being committed. Count it for the per-call
@@ -11311,12 +17133,21 @@ async def _run_native_phone_screening(
             spoken_fallback = phone.phone_vary_repeated_fallback(
                 fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
             )
+            if s15_on and snapshot.get("phase") in _closing_s15.QNA_NO_REASK_PREFIX_PHASES:
+                # M036 S15: no screening re-ask prefix in invite/Q&A/closing,
+                # and no byte-identical repeat of a Q&A deferral.
+                spoken_fallback = _closing_s15.qna_fallback_without_reask_prefix(
+                    fallback, last_fallback_text.get("s15_spoken", prev_fallback),
+                    snapshot.get("phase"),
+                )
             if isinstance(prev_fallback, str) and " ".join(fallback.split()) == " ".join(prev_fallback.split()):
                 last_fallback_text["repeats"] = int(last_fallback_text.get("repeats") or 0) + 1
             else:
                 last_fallback_text["repeats"] = 0
             last_fallback_text["text"] = fallback
             fallback = spoken_fallback
+            if s15_on:  # M036 S15: compare the next fallback with what was SPOKEN.
+                last_fallback_text["s15_spoken"] = fallback
             if pending_terminal_reason.get("value") is not None:
                 pending_terminal_speech_seq["value"] = speech_sequence[0] + 1
             # ── Call C RCA (2026-09-08): identity-action HANDOFF ─────────────
@@ -11345,7 +17176,17 @@ async def _run_native_phone_screening(
                 # next utterance in the production failure.
                 if snapshot.get("phase") == "candidate_qna":
                     qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
+                if m036_stale is not None:  # M036 S04: recovery owns this output
+                    m036_stale.release_for_fallback(generation)
+                if repair_ledger is not None:  # M036 S20: recorded, never refused
+                    repair_ledger.record("s02_fallback", None, exchange_state["id"])
                 speech = session.say(fallback, allow_interruptions=True)
+                _m036_bind(speech, phone_speech_admission.DELIVERY, "s02_fallback", fallback)
+                # M036 S02: bound fallback-to-first-output; a fault stops here.
+                if m036_ep is not None and not await m036_recovery.after_say(
+                    m036_ep, speech, speech_first_audio,
+                ):
+                    return
                 wait = getattr(speech, "wait_for_playout", None)
                 if callable(wait):
                     value = wait()
@@ -11356,8 +17197,440 @@ async def _run_native_phone_screening(
                     "unknown_event", error_type="phone_speech_lifecycle",
                     error_category="fallback_failed",
                 )
+                if m036_ep is not None:  # M036 S02: one attempt, named exit
+                    m036_recovery.fallback_failed(m036_ep)
 
-        speech_watchdog_task[0] = asyncio.create_task(monitor())
+        speech_watchdog_task[0] = asyncio.create_task(
+            monitor() if m036_token is None
+            else phone_recovery.supervise(monitor(), m036_recovery, m036_token, speech_first_audio)
+        )
+
+    # ── M036 S14 (PHONE_STREAMED_TAIL_RECOVERY): streamed-tail recovery ──────
+    # The phone agent reports (ON only) when a hard veto truncated an A0 tail
+    # after a clean prefix was released. One record per generation; a stale leg
+    # or generation is rejected. `ask_owed` hands the exchange to S02's single
+    # recovery owner (one tail episode, sharing the watchdog's per-generation
+    # fallback claim); a complete delivered question is never re-asked.
+    m036_tail: dict[str, Any] = {
+        "records": [], "counters": {}, "seen": set(),
+        # Read-only views of the coordinator state the pre-speak re-check uses
+        # (tests drive the exchange/claim races through them).
+        "exchange_state": exchange_state, "fallback_generation": fallback_generation,
+    }
+
+    def _m036_tail_count(name: str) -> None:
+        counters = m036_tail["counters"]
+        counters[name] = counters.get(name, 0) + 1
+
+    def _m036_tail_log(category: str, *, level: str = "info", **fields: Any) -> None:
+        getattr(_log, level)(
+            "unknown_event", error_type="phone_m036_tail", error_category=category,
+            **{key: value for key, value in fields.items() if value is not None},
+        )
+
+    def on_streamed_tail_truncated(record: Any) -> None:
+        if not phone.phone_streamed_tail_recovery_enabled() or not isinstance(record, dict):
+            return
+        generation = record.get("generation")
+        action = record.get("action")
+        if (
+            record.get("leg") != id(agent)
+            or not isinstance(generation, int)
+            or generation != expected_reply_generation[0]
+            or action not in phone.PHONE_STREAMED_TAIL_ACTIONS
+        ):
+            _m036_tail_count("stale_rejected")
+            _m036_tail_log("tail_stale_rejected")
+            return
+        if generation in m036_tail["seen"]:
+            _m036_tail_count("duplicate_rejected")
+            _m036_tail_log("tail_duplicate_rejected")
+            return
+        m036_tail["seen"].add(generation)
+        # The exact handle whose released prefix this is (bound now, not later).
+        prefix_handle = reply_handle[0]
+        entry = dict(
+            record, exchange=exchange_state["id"], revision=exchange_state["revision"],
+            snapshot=dict(reply_snapshot), exit=None,
+            handle_id=id(prefix_handle) if prefix_handle is not None else None,
+            sequence=speech_sequence[0],
+        )
+        m036_tail["records"].append(entry)
+        _m036_tail_count(f"truncated_{action}")
+        reason = record.get("reason")
+        chars = record.get("prefix_chars")
+        _m036_tail_log(
+            f"tail_truncated_{action}", level="warn",
+            rejection_reason=reason if isinstance(reason, str) else None,
+            phase=entry["snapshot"].get("phase"),
+            option_count=chars if isinstance(chars, int) else None,
+        )
+        if action != "ask_owed":
+            # A complete question already reached the line: nothing is owed now.
+            entry["exit"] = "no_owed_recovery"
+            return
+        if not m036_recovery.enabled:
+            # S02's owner is off: nothing speaks; the next turn's re-ask applies.
+            entry["exit"] = "owner_disabled"
+            _m036_tail_count("owner_disabled")
+            return
+        # The recovery takes the watchdog slot: a new arm or the teardown
+        # cancels it exactly as it cancels a watchdog (no orphaned task).
+        previous = speech_watchdog_task[0]
+        speech_watchdog_task[0] = asyncio.create_task(
+            _m036_tail_recover(entry, previous, prefix_handle),
+        )
+
+    async def _m036_tail_recover(entry: dict[str, Any], previous: Any, handle: Any) -> None:
+        generation = entry["generation"]
+        token: int | None = None
+        episode: Any = None
+        try:
+            if previous is not None and not previous.done():
+                # The reply's own first-audio monitor resolves first. If it
+                # fired (no first audio), it owns this reply's recovery.
+                await asyncio.gather(previous, return_exceptions=True)
+            if generation != expected_reply_generation[0]:
+                entry["exit"] = "superseded"
+                return
+            if fallback_generation[0] == generation or not speech_first_audio.is_set():
+                entry["exit"] = "watchdog_owned"
+                _m036_tail_count("watchdog_owned")
+                return
+            episode, token = phone_recovery.open_tail(
+                m036_recovery, generation=generation, exchange=entry["exchange"],
+                revision=entry["revision"], snapshot=entry["snapshot"],
+                reason=entry.get("reason"), action=entry.get("action"),
+            )
+            if episode is None:
+                entry["exit"] = "owned_elsewhere"
+                return
+            if handle is None:
+                m036_recovery.fail(episode, "tail_no_handle")
+                return
+            live = await phone_recovery.prepare_tail(
+                m036_recovery, episode, handle=handle,
+                drain_bound=phone_recovery.tail_drain_bound(entry.get("prefix_chars")),
+                is_current=lambda: generation == expected_reply_generation[0],
+                speech_state=candidate_speaking, speech_ended=candidate_speech_ended,
+                live_snapshot=lambda: dict(reply_snapshot),
+            )
+            if live is None:
+                return
+            cut = entry["snapshot"]
+            if (
+                pending_terminal_reason.get("value") is not None
+                or goodbye_latched.get("value")
+                or finished.is_set()
+                or (exchange_state["id"], exchange_state["revision"])
+                != (entry["exchange"], entry["revision"])
+                # The prefix must still be the latest speech: never ask after
+                # an unrelated newer line.
+                or reply_handle[0] is not handle
+                or speech_sequence[0] != entry["sequence"]
+                or live.get("phase") != cut.get("phase")
+                or " ".join(str(live.get("objective") or "").split())
+                != " ".join(str(cut.get("objective") or "").split())
+            ):
+                # Callback/withdrawal/close, a new exchange, a newer speech or a
+                # moved objective: the truncated reply's owed ask is obsolete.
+                m036_recovery.fail(episode, "tail_superseded")
+                return
+            if fallback_generation[0] == generation:
+                m036_recovery.fail(episode, "tail_already_recovered")
+                return
+            if not _m036_admitted(phone_speech_admission.DELIVERY, "s14_tail"):
+                m036_recovery.fail(episode, "tail_superseded")  # M036 S21: retired leg
+                return
+            fallback_generation[0] = generation
+            call_metrics["deterministic_fallback_count"] += 1
+            # The prefix already spoke: never repeat its acknowledgement.
+            fallback = phone.phone_recovery_fallback(live, prefix_released=True)
+            prev_fallback = last_fallback_text.get("text")
+            spoken_fallback = phone.phone_vary_repeated_fallback(
+                fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
+            )
+            if s15_on and live.get("phase") in _closing_s15.QNA_NO_REASK_PREFIX_PHASES:
+                # M036 S15 x S14: the same invite/Q&A/closing wording rule as
+                # the first-audio fallback (no screening re-ask prefix).
+                spoken_fallback = _closing_s15.qna_fallback_without_reask_prefix(
+                    fallback, last_fallback_text.get("s15_spoken", prev_fallback),
+                    live.get("phase"),
+                )
+                last_fallback_text["s15_spoken"] = spoken_fallback
+            if (
+                isinstance(prev_fallback, str)
+                and " ".join(fallback.split()) == " ".join(prev_fallback.split())
+            ):
+                last_fallback_text["repeats"] = int(last_fallback_text.get("repeats") or 0) + 1
+            else:
+                last_fallback_text["repeats"] = 0
+            last_fallback_text["text"] = fallback
+            # The prefix's first frame cannot vouch for the recovery's output.
+            speech_first_audio.clear()
+            # Bundle review A (minor): the same delivery bookkeeping as the
+            # S02 first-audio fallback, so a tail recovered in these phases
+            # leaves no stale state behind.
+            if pending_terminal_reason.get("value") is not None:
+                pending_terminal_speech_seq["value"] = speech_sequence[0] + 1
+            if (
+                live.get("phase") == "name_confirm"
+                and name_confirm_delivery.get("key") is not None
+                and name_confirm_delivery.get("action_id") is not None
+            ):
+                name_confirm_delivery["sequence"] = speech_sequence[0] + 1
+                owed_name_confirm["value"] = False
+                owed_name_confirm["mismatch"] = None
+            if live.get("phase") == "candidate_qna":
+                qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
+            if m036_stale is not None:  # M036 S04: recovery owns this output
+                m036_stale.release_for_fallback(generation)
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("s14_tail", None, exchange_state["id"])
+            try:
+                speech = session.say(spoken_fallback, allow_interruptions=True)
+                _m036_bind(speech, phone_speech_admission.DELIVERY, "s14_tail", spoken_fallback)
+                if not await m036_recovery.after_say(episode, speech, speech_first_audio):
+                    return
+                phone_recovery.report_tail_output(m036_recovery, episode)
+                wait = getattr(speech, "wait_for_playout", None)
+                if callable(wait):
+                    value = wait()
+                    if inspect.isawaitable(value):
+                        await value
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="fallback_failed",
+                )
+                m036_recovery.fallback_failed(episode)
+        finally:
+            if token is not None:
+                m036_recovery.release(token)
+            if entry["exit"] is None:
+                entry["exit"] = getattr(episode, "exit", None) or "cancelled"
+
+    setattr(agent, "_m036_tail_state", m036_tail)
+
+    # ── M036 lane B (PHONE_SUSTAINED_SPEECH_YIELD): sustained-speech yield ───
+    # None (never installed) unless master AND child are on and S01's credit
+    # guard and S02's recovery owner are both active. The yield itself stops
+    # the exact audible handle; the owed question of a yield that no candidate
+    # turn follows is spoken by S02's single owner (one `speech_yield`
+    # episode), never by a parallel path. Held short finals are released here.
+    m036_yield: Any = _m036_speech_yielder(
+        agent=agent, session=session, recovery=m036_recovery,
+        credit_guard=interrupted_credit_guard,
+        current_speech=lambda: (
+            getattr(session, "current_speech", None)
+            if hasattr(session, "current_speech") else reply_handle[0]
+        ),
+        bot_speaking=lambda: getattr(session, "agent_state", None) == "speaking",
+        blocked=lambda: _m036_yield_blocked(),
+        exchange=lambda: exchange_state["id"],
+        candidate_speaking=lambda: bool(candidate_speaking.get("value")),
+        on_yield=lambda handle, record: _m036_yield_scheduled(handle, record),
+        commit_held=lambda: _m036_commit_held_turn(),
+        held_answers=lambda text: _m036_held_answers(text),
+    )
+    if m036_yield is not None:  # Test seam: the S02 owner the yield hands to.
+        setattr(agent, "_m036_yield_recovery", m036_recovery)
+
+    def _m036_yield_blocked(own: Any = None) -> str | None:
+        """Lane B: S04's protected-line predicate; a yield needs no advance
+        target (any screening line the candidate talks over may stop). A
+        live S02 episode already owns the call: the line is never cut when
+        no one could own its re-ask (the same refusal S04 makes)."""
+        active = getattr(m036_recovery, "active", None)
+        if active is not None and active is not own:
+            return "recovery_owns"
+        reason = _m036_stale_blocked()
+        return None if reason == "no_continuation_target" else reason
+
+    #: Words that carry no answer of their own: acknowledgements, fillers and
+    #: bare yes / no (S01's polar and non-content sets plus S04's tokens).
+    _m036_bare_words = frozenset(
+        phone._INTERRUPTED_NONCONTENT_WORDS | phone_stale_cancel.BACKCHANNEL_TOKENS
+    )
+    #: A held bare reply is released after a yes/no question only when it
+    #: carries a real yes / no ("Yes.", "No.", "Haan ji."), never "okay" alone.
+    _m036_polar_answer_heads = frozenset(
+        phone._INTERRUPTED_POLAR_HEADS - {"okay", "ok", "fine"}
+    )
+
+    def _m036_held_answers(text: str) -> bool:
+        """Lane B: may a short final the SDK held over a finished line be
+        committed as the candidate's turn?
+
+        Real words ("Thirty days.", "Hello?", "Sorry, repeat?") always: their
+        ordinary path owns them. A bare reply ("Yes.", "No, sir.", "Yes,
+        certainly.") only after a yes/no question it answers (S01's rule on
+        the live objective, else the line that just played); after an open
+        question it is an acknowledgement, and committing it would make the
+        answer gate record "Yes." as the answer, so it stays held as today.
+        "Okay" / "mm-hmm" alone always stays held."""
+        clean = " ".join(str(text or "").split())
+        if not clean:
+            return False
+        try:
+            if phone.phone_repeat_presence_kind(clean) is not None:
+                return True
+        except Exception:  # noqa: BLE001 - unknown: classify by words below
+            pass
+        words = re.findall(r"[a-z0-9']+", clean.casefold())
+        if not words:
+            return False
+        if not all(word in _m036_bare_words for word in words):
+            return True
+        if not any(word in _m036_polar_answer_heads for word in words):
+            return False
+        objective = reply_snapshot.get("objective")
+        if not (isinstance(objective, str) and objective.strip()):
+            line = latest_assistant[0] if isinstance(latest_assistant[0], str) else ""
+            objective = line
+        if not phone._INTERRUPTED_POLAR_QUESTION_RE.search(objective.strip()):
+            return False
+        try:
+            return bool(phone.phone_interrupted_answer_supported(objective, clean))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _m036_commit_held_turn() -> Any:
+        """Lane B: commit the short final the SDK held over a finished line.
+
+        Returns False when the SDK visibly holds nothing (an empty commit
+        would only latch its user-turn flag)."""
+        commit = getattr(session, "commit_user_turn", None)
+        if not callable(commit):
+            return None
+        recognition = getattr(getattr(session, "_activity", None), "_audio_recognition", None)
+        pending = getattr(recognition, "current_transcript", None)
+        if isinstance(pending, str) and not pending.strip():
+            return False
+        return commit(
+            transcript_timeout=phone_speech_yield.HELD_TRANSCRIPT_TIMEOUT_SEC,
+            stt_flush_duration=0.0,
+        )
+
+    def _m036_yield_scheduled(handle: Any, record: Any) -> None:
+        """Lane B: a yield stopped ``handle``. Hand its owed question to S02's
+        single owner, in the watchdog slot (a new arm or the teardown cancels
+        it exactly as it cancels a watchdog)."""
+        entry = {
+            "generation": expected_reply_generation[0], "exchange": exchange_state["id"],
+            "revision": exchange_state["revision"], "snapshot": dict(reply_snapshot),
+            "sequence": speech_sequence[0], "exit": None, "record": record,
+        }
+        m036_yield_entries.append(entry)
+        previous = speech_watchdog_task[0]
+        speech_watchdog_task[0] = asyncio.create_task(
+            _m036_yield_recover(entry, previous, handle),
+        )
+
+    async def _m036_yield_recover(entry: dict[str, Any], previous: Any, handle: Any) -> None:
+        generation = entry["generation"]
+        token: int | None = None
+        episode: Any = None
+        try:
+            if previous is not None and not previous.done():
+                # The line's own first-audio monitor resolves first.
+                await asyncio.gather(previous, return_exceptions=True)
+            if generation != expected_reply_generation[0]:
+                entry["exit"] = "superseded"
+                return
+            if fallback_generation[0] == generation:
+                entry["exit"] = "watchdog_owned"
+                return
+            episode, token = phone_recovery.open_yield(
+                m036_recovery, generation=generation, exchange=entry["exchange"],
+                revision=entry["revision"], snapshot=entry["snapshot"],
+            )
+            if episode is None:
+                entry["exit"] = "owned_elsewhere"
+                return
+            if handle is None:
+                m036_recovery.fail(episode, "yield_no_handle")
+                return
+            live = await phone_recovery.prepare_yield(
+                m036_recovery, episode, handle=handle,
+                is_current=lambda: generation == expected_reply_generation[0],
+                speech_state=candidate_speaking, speech_ended=candidate_speech_ended,
+                live_snapshot=lambda: dict(reply_snapshot),
+            )
+            if live is None:
+                return
+            cut = entry["snapshot"]
+            if (
+                pending_terminal_reason.get("value") is not None
+                or goodbye_latched.get("value")
+                or finished.is_set()
+                or (exchange_state["id"], exchange_state["revision"])
+                != (entry["exchange"], entry["revision"])
+                # The stopped line must still be the latest speech.
+                or reply_handle[0] is not handle
+                or speech_sequence[0] != entry["sequence"]
+                or live.get("phase") != "screening"
+                or live.get("phase") != cut.get("phase")
+                or " ".join(str(live.get("objective") or "").split())
+                != " ".join(str(cut.get("objective") or "").split())
+                or _m036_yield_blocked(episode) is not None
+            ):
+                m036_recovery.fail(episode, "yield_superseded")
+                return
+            if fallback_generation[0] == generation:
+                m036_recovery.fail(episode, "yield_already_recovered")
+                return
+            if not _m036_admitted(phone_speech_admission.DELIVERY, "s18_yield"):
+                m036_recovery.fail(episode, "yield_superseded")  # M036 S21: retired leg
+                return
+            fallback_generation[0] = generation
+            call_metrics["deterministic_fallback_count"] += 1
+            # Part of the line already played: never repeat its acknowledgement.
+            fallback = phone.phone_recovery_fallback(live, prefix_released=True)
+            prev_fallback = last_fallback_text.get("text")
+            spoken_fallback = phone.phone_vary_repeated_fallback(
+                fallback, prev_fallback, int(last_fallback_text.get("repeats") or 0),
+            )
+            if (
+                isinstance(prev_fallback, str)
+                and " ".join(fallback.split()) == " ".join(prev_fallback.split())
+            ):
+                last_fallback_text["repeats"] = int(last_fallback_text.get("repeats") or 0) + 1
+            else:
+                last_fallback_text["repeats"] = 0
+            last_fallback_text["text"] = fallback
+            speech_first_audio.clear()
+            if m036_stale is not None:  # M036 S04: recovery owns this output
+                m036_stale.release_for_fallback(generation)
+            m036_yield.resolved_by_recovery(handle)
+            entry["spoken"] = spoken_fallback
+            if repair_ledger is not None:  # M036 S20: recorded, never refused
+                repair_ledger.record("s18_yield", None, exchange_state["id"])
+            try:
+                speech = session.say(spoken_fallback, allow_interruptions=True)
+                _m036_bind(speech, phone_speech_admission.DELIVERY, "s18_yield", spoken_fallback)
+                if not await m036_recovery.after_say(episode, speech, speech_first_audio):
+                    return
+                wait = getattr(speech, "wait_for_playout", None)
+                if callable(wait):
+                    value = wait()
+                    if inspect.isawaitable(value):
+                        await value
+            except Exception:  # noqa: BLE001
+                _log.warn(
+                    "unknown_event", error_type="phone_speech_lifecycle",
+                    error_category="fallback_failed",
+                )
+                m036_recovery.fallback_failed(episode)
+        finally:
+            if token is not None:
+                m036_recovery.release(token)
+            if entry["exit"] is None:
+                entry["exit"] = getattr(episode, "exit", None) or "cancelled"
+
+    # Test seam: every yield's recovery record (exit, spoken fallback).
+    m036_yield_entries: list[dict[str, Any]] = []
+    setattr(agent, "_m036_yield_entries", m036_yield_entries)
 
     def _on_tts_first_frame(
         generation: int | None, first_audio_mono: float, first_audio_wall: float,
@@ -11368,6 +17641,9 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_speech_lifecycle",
                 error_category="stale_tts_frame_discarded",
             )
+            m036_recovery.count("stale_event_rejected")  # M036 S02
+            return
+        if m036_stale is not None and m036_stale.on_first_frame(generation):  # M036 S04
             return
         speech_first_audio.set()
         stopped_wall = latency_state.get("speech_end_wall")
@@ -11389,6 +17665,16 @@ async def _run_native_phone_screening(
         interrupted: bool = False, delivered_seq: int | None = None,
     ) -> None:
         """Commit terminal intent only for its correlated speech handle."""
+        if interrupted_credit_guard and (
+            delivered_seq is None or delivered_seq == speech_sequence[0]
+        ):  # S01 (rig lane F): only the LATEST line's playout stamps it
+            m036_delivered_wall_ms["value"] = (
+                None if interrupted else int(round(time.time() * 1000))
+            )
+        if m036_yield is not None:  # M036 lane B: release a held short final
+            m036_yield.on_line_done(interrupted=bool(interrupted), now=_monotonic())
+        if s15_on:
+            _s15_on_delivery(delivered_seq, interrupted)  # M036 S15
         if (delivered_seq is not None
                 and delivered_seq == qna_answer_delivery["sequence"]):
             qna_answer_delivery["delivered"] = not interrupted
@@ -11634,10 +17920,13 @@ async def _run_native_phone_screening(
                 pending_terminal_speech_seq["value"] = retry_seq
                 deterministic_terminal_close["value"] = True
                 try:
+                    _m036_admitted(phone_speech_admission.TERMINAL, "deterministic_close")  # always
                     speech = session.say(
                         phone.PHONE_ASSESSMENT_CLOSING_TEXT,
                         allow_interruptions=True,
                     )
+                    _m036_bind(speech, phone_speech_admission.TERMINAL, "deterministic_close",
+                               phone.PHONE_ASSESSMENT_CLOSING_TEXT)
                     wait = getattr(speech, "wait_for_playout", None)
                     if callable(wait):
                         value = wait()
@@ -11688,7 +17977,7 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
-    setattr(agent, "_on_user_turn", on_native_turn)
+    setattr(agent, "_on_user_turn", m036_recovery.track_turn(on_native_turn))  # M036 S02
     setattr(agent, "_on_booking", on_booking)
     setattr(agent, "_on_reply_expected", on_reply_expected)
     def on_generation_empty(reason: str | None = None) -> None:
@@ -11696,6 +17985,7 @@ async def _run_native_phone_screening(
         generation_empty.set()
 
     setattr(agent, "_on_generation_empty", on_generation_empty)
+    setattr(agent, "_on_streamed_tail_truncated", on_streamed_tail_truncated)  # M036 S14
     setattr(agent, "_on_reply_delivered", on_reply_delivered)
     setattr(agent, "_on_probe", on_probe)
     setattr(agent, "_on_advance", on_advance)
@@ -11763,6 +18053,20 @@ async def _run_native_phone_screening(
     # first-screening-line anchor and the carried partial Q&A question.
     setattr(agent, "_advance_reply", advance_reply)
     setattr(agent, "_continuation_counts", continuation_counts)
+    setattr(agent, "_interrupted_credit_decision", credit_decision)
+    setattr(agent, "_guard_delivered_keys", guard_delivered_keys)
+    setattr(agent, "_clarification_decision", clarification_decision)
+    setattr(agent, "_clarification_consumed", clarification_consumed)
+    setattr(agent, "_spontaneous_probe_ledger", spontaneous_probe_ledger)
+    setattr(agent, "_m036_repair_ledger", repair_ledger)  # M036 S20 (None = OFF)
+    setattr(agent, "_m036_speech_admission", m036_admission)  # M036 S21 (None = OFF)
+    setattr(agent, "_general_followup", general_followup)
+    if followup_model:  # M036 S13 (model): a passed follow-up line, before playout
+        setattr(agent, "_on_model_followup_line", _model_followup_line_ready)
+    setattr(agent, "_probe_clock", probe_clock)
+    setattr(agent, "_commit_tasks", commit_tasks)
+    setattr(agent, "_m036_answer_seals", m036_assembly)  # M036 S22 (None when off)
+    setattr(agent, "_ask_drift_reask_counts", ask_drift_reask_counts)
     setattr(agent, "_screening_anchor", screening_anchor)
     setattr(agent, "_qna_carry", qna_carry)
     setattr(agent, "_qna_rounds", qna_rounds)
@@ -11776,6 +18080,9 @@ async def _run_native_phone_screening(
     # prove a coalesced continuation fragment does NOT advance it.
     setattr(agent, "_native_turn_seq", native_turn_seq)
     setattr(agent, "_closing_state_machine", closing)
+    # M036 S15 test seams (read-only on every production path).
+    setattr(agent, "_s15_invite", s15_invite)
+    setattr(agent, "_s15_tasks", s15_tasks)
     setattr(agent, "_native_finished", finished)
     setattr(agent, "_native_terminal_reason", terminal_reason)
     setattr(agent, "_native_turns", True)
@@ -11793,6 +18100,12 @@ async def _run_native_phone_screening(
     if not callable(authorize):
         raise RuntimeError("phone_consent_authorization_unavailable")
     authorize()
+
+    #: M036 S21: the pre-loop lines the admission routes (kind, family).
+    _M036_PRELOOP_ROUTES = {
+        "preloop_revocation_confirm": (phone_speech_admission.LEGAL, "revocation_confirm"),
+        "preloop_q1_respoken": (phone_speech_admission.DELIVERY, "s16_respeak"),
+    }
 
     # ── M009 C4: the pre-loop lines are GUARDED ─────────────────────────────
     # The role opening and Q1 are spoken before the try/finally below, which
@@ -11815,6 +18128,15 @@ async def _run_native_phone_screening(
         """
         if close_event.is_set():
             return False
+        # M036 S21: the revocation confirmation is a legal line (always
+        # admitted, unchanged); the S16 re-say of a cut first question is never
+        # refused (review A5) and never waits: the SDK queues it behind any
+        # line still playing, so no turn reply can jump ahead of it (review N3).
+        m036_route = (
+            _M036_PRELOOP_ROUTES.get(category) if m036_admission is not None else None
+        )
+        if m036_route is not None:
+            _m036_admitted(*m036_route)
         try:
             speech = None
             if frames:
@@ -11838,11 +18160,21 @@ async def _run_native_phone_screening(
                     )
             if speech is None:
                 speech = session.say(text, allow_interruptions=True)
-            wait = getattr(speech, "wait_for_playout", None)
-            if callable(wait):
-                value = wait()
-                if inspect.isawaitable(value):
-                    await value
+            if m036_route is not None:
+                _m036_bind(speech, m036_route[0], m036_route[1], text)
+            if m036_yield is not None and category in {"preloop_q1", "preloop_q1_respoken"}:
+                # M036 lane B: the first screening question may yield too
+                # (never the revocation confirmation or any other pre-loop line).
+                m036_yield.mark_yieldable(speech)
+            if reconnect_seam["leg"] and category == "preloop_q1":
+                # M036 S16: the owed question's exact handle (see
+                # _m036_reconnect_respeak_cut_q1).
+                reconnect_seam["q1_speech"] = speech
+                reconnect_seam["q1_text"] = text
+            # M036 (bundle fix): bounded only when S02 is on; a stalled line
+            # was not heard (the caller's disconnect path, owed a reconnect).
+            if not await _m036_bounded_playout(speech, text, site=category):
+                return False
         except RuntimeError as exc:
             _participant_gone_from(exc, category=category)  # re-raises non-marker
             return False
@@ -11853,6 +18185,105 @@ async def _run_native_phone_screening(
         # reconnect, not a terminal (R3/R4, X2).
         terminal_reason.setdefault("reason", "disconnect")
         finished.set()
+
+    # ── M036 S16: natural reconnect (PHONE_NATURAL_RECONNECT) ──────────────
+    # Armed only when the switch is ON, the gate APPLIED `consent.resumed` on
+    # this leg and the server cursor still owes a question. Then the cold role
+    # handoff is replaced by one continuity line, the owed question is
+    # rephrased while it plays, and a bare rejoin acknowledgement is swallowed
+    # until that question begins. Anything else keeps the baseline path.
+    def _m036_reconnect_arm(gate_result: Any, opening: str | None) -> str | None:
+        # Inert, flag-independent fact for sibling slices (S07/S13 follow-up
+        # allowances read it on ANY resumed leg, switch on or off; lane L).
+        reconnect_seam["resumed_leg"] = phone.phone_leg_consent_resumed(gate_result)
+        setattr(agent, "_m036_reconnect_seam", reconnect_seam)
+        if not (
+            phone.phone_natural_reconnect_enabled()
+            and phone.phone_leg_consent_resumed(gate_result)
+            and not getattr(gate_result, "role_opening_spoken", False)
+            and not close_event.is_set()
+        ):
+            return opening
+        owed = state.question_at(cursor)
+        if owed is None:
+            return opening
+        reconnect_seam["leg"] = True
+        reconnect_seam["rejoin_open"] = True
+        task = asyncio.ensure_future(
+            phone.phone_rephrase_reconnect_question(owed.spoken_text))
+        task.add_done_callback(_consume_reconnect_task)
+        reconnect_seam["q1_task"] = task
+        setattr(agent, "_m036_reconnect_seam", reconnect_seam)
+        _log.info(
+            "unknown_event", error_type="phone_reconnect_seam",
+            error_category="continuity_armed",
+        )
+        return phone.PHONE_RECONNECT_CONTINUITY_TEXT
+
+    def _consume_reconnect_task(task: "asyncio.Future[Any]") -> None:
+        if not task.cancelled():
+            task.exception()
+
+    async def _m036_reconnect_take_q1(owed: Any) -> tuple[str, str]:
+        task = reconnect_seam["q1_task"]
+        planned = owed.spoken_text
+        try:
+            text = await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            cancelling = getattr(current, "cancelling", None)
+            if callable(cancelling) and cancelling():
+                raise
+            text = None
+        except Exception:  # noqa: BLE001 — the verbatim question is safe
+            text = None
+        if not isinstance(text, str) or not text.strip():
+            return planned, "reconnect_verbatim"
+        return text, (
+            "reconnect_verbatim" if text == planned else "reconnect_rephrased"
+        )
+
+    def _m036_reconnect_q1_starting() -> None:
+        if reconnect_seam["leg"]:
+            reconnect_seam["rejoin_open"] = False
+            reconnect_seam["q1_started_ms"] = int(round(time.time() * 1000))
+
+    def _m036_reconnect_respeak_cut_q1() -> None:
+        """M036 S16 x SDK (integration fix): a rejoin acknowledgement that
+        began before the owed question but committed after it started is
+        still swallowed, but on livekit-agents 1.6.4 the SDK has already
+        interrupted the playing question before the turn hook ran
+        (``_user_turn_completed_task``). When that exact question handle was
+        cut, it is spoken once more (same text, interruptible), so the
+        candidate is never left with half a question and dead air until the
+        silence ladder. Once per leg; never after close.
+        """
+        speech = reconnect_seam.get("q1_speech")
+        text = reconnect_seam.get("q1_text")
+        if (
+            not reconnect_seam["leg"] or reconnect_seam["rejoin_open"]
+            or speech is None or not bool(getattr(speech, "interrupted", False))
+            or reconnect_seam.get("q1_respoken")
+            or not isinstance(text, str) or not text.strip()
+            or close_event.is_set() or finished.is_set()
+        ):
+            return
+        reconnect_seam["q1_respoken"] = True
+        _log.warn(
+            "unknown_event", error_type="phone_reconnect_seam",
+            error_category="q1_cut_respoken",
+        )
+        if repair_ledger is not None:  # M036 S20: recorded, never refused
+            repair_ledger.record("s16_respeak")
+        task = asyncio.create_task(_speak_preloop(text, "preloop_q1_respoken"))
+        m036_leg_tasks.add(task)  # cancelled with the leg at teardown
+        task.add_done_callback(m036_leg_tasks.discard)
+
+    def _m036_reconnect_preloop_done() -> None:
+        reconnect_seam["rejoin_open"] = False
+        task = reconnect_seam["q1_task"]
+        if task is not None and not task.done():
+            task.cancel()
 
     # F1 (call 24): state the EXACT role deterministically at the top of the
     # screening. `state.role_title` is the server-verified title returned by the
@@ -11868,8 +18299,18 @@ async def _run_native_phone_screening(
     q1_prefetch = getattr(result, "q1_prefetch", None)
     preloop_heard = True
     role_opening = phone.phone_role_opening_text(state.role_title)
+    # M036 S16 (PHONE_NATURAL_RECONNECT): a resumed leg's continuity line.
+    role_opening = _m036_reconnect_arm(result, role_opening)
     if role_opening is not None and not getattr(result, "role_opening_spoken", False):
-        preloop_heard = await _speak_preloop(role_opening, "preloop_role_opening")
+        try:
+            preloop_heard = await _speak_preloop(
+                role_opening,
+                "preloop_reconnect_continuity" if reconnect_seam["leg"]
+                else "preloop_role_opening",
+            )
+        except BaseException:
+            _m036_reconnect_preloop_done()  # M036 S16: no task outlives it
+            raise
 
     question = state.question_at(cursor)
     # M013 S01 T07: a revocation heard over the role line (its turn dropped
@@ -11915,7 +18356,10 @@ async def _run_native_phone_screening(
         taken = await phone.phone_take_q1_prefetch(
             q1_prefetch, cursor=cursor, question=question,
         )
-        if taken is None:
+        if taken is None and reconnect_seam["q1_task"] is not None:
+            # M036 S16: the owed question, rephrased during the continuity line.
+            q1_text, q1_outcome = await _m036_reconnect_take_q1(question)
+        elif taken is None:
             q1_text = await phone.phone_rephrase_first_question(question.spoken_text)
             q1_outcome = "on_demand"
         else:
@@ -11934,6 +18378,7 @@ async def _run_native_phone_screening(
         elif window is not None and window.open:
             window.set_bot_line(q1_text)
             revocation["q1_spoken"] = True
+        _m036_reconnect_q1_starting()  # M036 S16: the rejoin window closes
         if question is None:
             pass
         elif not await _speak_preloop(q1_text, "preloop_q1", frames=q1_frames):
@@ -11999,6 +18444,7 @@ async def _run_native_phone_screening(
     # T08b: whatever path the pre-loop took, nothing keeps preparing Q1 (a
     # leg that never asked it does not pay for its rephrase or its audio).
     _cancel_q1_prefetch(result)
+    _m036_reconnect_preloop_done()  # M036 S16: no reconnect task outlives it
     # M009 C4 test seam: the pre-loop (role opening, Q1, F0a) is over, either
     # way. Session harnesses that end a fake call by firing `close` wait for it,
     # because a close that lands earlier is now (correctly) a disconnect.
@@ -12024,6 +18470,20 @@ async def _run_native_phone_screening(
         if watchdog is not None and not watchdog.done():
             watchdog.cancel()
             await asyncio.gather(watchdog, return_exceptions=True)
+        if m036_stale is not None:  # M036 S04: nothing outlives the leg
+            await asyncio.gather(*m036_stale.retire(), return_exceptions=True)
+        if m036_bank_floor is not None:  # M036 S01 (lane G): timer and handler
+            m036_bank_floor.close()
+        if m036_yield is not None:  # M036 lane B: nothing outlives the leg
+            await asyncio.gather(*m036_yield.retire(), return_exceptions=True)
+        if m036_leg_tasks:  # M036 bundle fixes: nothing outlives the leg.
+            for m036_task in list(m036_leg_tasks):
+                m036_task.cancel()
+            await asyncio.gather(*m036_leg_tasks, return_exceptions=True)
+        if s15_tasks:  # M036 S15: no re-invite task outlives the leg.
+            for s15_task in list(s15_tasks):
+                s15_task.cancel()
+            await asyncio.gather(*s15_tasks, return_exceptions=True)
         # TOOLLESS: let any in-flight background commit finish so a boundary the
         # candidate already answered is not lost to teardown, but bound the wait
         # so a wedged commit cannot hold the leg open. A commit that does not
@@ -12040,6 +18500,8 @@ async def _run_native_phone_screening(
                     for t in pending_commits:
                         t.cancel()
                     await asyncio.gather(*pending_commits, return_exceptions=True)
+        if general_followups:  # M036 S13: a held first answer is never lost
+            await _general_followup_terminal_flush()
 
     reason = terminal_reason.get("reason")
     # M009 PR-C (C7): a leg that ends while the withdrawal confirmation is
@@ -12080,7 +18542,12 @@ async def _run_native_phone_screening(
         # callback can still land its proof — give it a short bounded window
         # before concluding the goodbye needs re-speaking, or every clean close
         # where the ack wins the race would get a duplicate goodbye.
-        if pending_terminal_reason.get("value") == "completed" and reply_started.is_set():
+        if s15_on:
+            # M036 S15: wait on the EXACT armed goodbye handle (bounded by the
+            # farewell floor) instead of a fixed 2 s poll, so a long valid
+            # goodbye is never re-spoken or cut.
+            await _s15_await_armed_goodbye()
+        elif pending_terminal_reason.get("value") == "completed" and reply_started.is_set():
             for _ in range(20):
                 if goodbye_delivered["value"]:
                     break
@@ -12090,10 +18557,22 @@ async def _run_native_phone_screening(
             "unknown_event", error_type="phone_terminal_reply",
             error_category="fixed_closing_fallback",
         )
+        closing_speech = None
         try:
+            if s15_on and close_event.is_set():
+                # M036 S15: the room is already gone; an audible goodbye is
+                # impossible, so record it undelivered instead of claiming it.
+                _log.warn(
+                    "unknown_event", error_type="phone_terminal_reply",
+                    error_category="fixed_closing_undelivered_disconnected",
+                )
+                raise ConnectionError("phone_room_closed")
+            _m036_admitted(phone_speech_admission.TERMINAL, "teardown_close")  # M036 S21: always
             closing_speech = session.say(
                 phone.PHONE_ASSESSMENT_CLOSING_TEXT, allow_interruptions=False,
             )
+            _m036_bind(closing_speech, phone_speech_admission.TERMINAL, "teardown_close",
+                       phone.PHONE_ASSESSMENT_CLOSING_TEXT)
             closing_wait = getattr(closing_speech, "wait_for_playout", None)
             if callable(closing_wait):
                 closing_value = closing_wait()
@@ -12116,7 +18595,9 @@ async def _run_native_phone_screening(
                             PHONE_FAREWELL_PLAYOUT_FLOOR_SEC,
                         ),
                     )
-            goodbye_delivered["value"] = True
+            goodbye_delivered["value"] = (
+                not s15_on or _s15_fixed_goodbye_played(closing_speech)
+            )
         except (Exception, asyncio.TimeoutError):  # noqa: BLE001
             # A failed goodbye must not change the truthful terminal reason
             # or take the leg down; the assessment is still complete.
@@ -12124,13 +18605,17 @@ async def _run_native_phone_screening(
                 "unknown_event", error_type="phone_terminal_reply",
                 error_category="fixed_closing_failed",
             )
-        if closing.state is ClosingState.CLOSING_PENDING:
+        if closing.state is ClosingState.CLOSING_PENDING and (
+            not s15_on or goodbye_delivered["value"]
+        ):
             closing.closing_delivered()
     # Anchor for the pre-delete tail grace: the goodbye's last audio is flushed
     # relative to THIS instant. The grace itself is applied immediately before
     # each room delete (queue-owned branch and the shared tail), minus whatever
     # network time has already elapsed — so the common path adds no dead-air.
     goodbye_finished_monotonic = time.monotonic()
+    if m036_admission is not None:  # M036 S21: the leg's last output is behind us
+        m036_admission.retire()
 
     async def _persist_observability_snapshot() -> None:
         """Finding H (Codex review §10): persist the snapshot on EVERY exit.
@@ -12711,6 +19196,12 @@ async def _run_phone_session(
     gate_pending: list[tuple[str, str, int | None, int | str]] = []
     gate_evidence_keys: set[str] = set()
     item_seq: list[int] = [0]
+    # M036 S16 (PHONE_NATURAL_RECONNECT, lane D): one tag per leg, read once so
+    # every write of this leg uses the same id space. None = inherited ids.
+    item_leg_tag: str | None = (
+        phone.phone_item_leg_tag(attempt_id, epoch)
+        if phone.phone_natural_reconnect_enabled() else None
+    )
     persist_session_id = phone.session_id_from_room_name(room_name)
     persist_tasks: set[asyncio.Task] = set()
     # M013 S01 T08b: the post-consent gate flush runs alongside the first
@@ -12745,6 +19236,9 @@ async def _run_phone_session(
         commit = getattr(events, "commit_item_turn", None)
         if not callable(commit) or not persist_session_id:
             return
+        # M036 S16 (lane D): leg-scoped ids, so a reconnect leg's rows are not
+        # dropped as duplicates of leg 1's. No tag (switch off): unchanged.
+        source_item_id = phone.phone_leg_scoped_item_id(source_item_id, item_leg_tag)
         try:
             # 0105: the gate flag travels as a keyword ONLY when set, so a
             # client that predates it (every existing test double) still
@@ -12949,6 +19443,15 @@ async def _run_phone_session(
     # "no EOU stamped yet" — the first turn / a reply not triggered by a
     # candidate turn — and the log is skipped rather than fabricated.
     endpoint_delay_eou: list[float | None] = [None]
+    stt_final_diagnostics = None
+    if phone.phone_stt_final_metrics_enabled():
+        from phone_stt import FinalDiagnostics
+        stt_final_diagnostics = FinalDiagnostics(
+            lambda kind, count: _log.info(
+                "unknown_event", error_type="phone_stt_final_metrics",
+                error_category=kind, option_count=count,
+            ),
+        )
     latency_state: dict[str, float | None] = {
         "speech_end_wall": None,
         "local_vad_end_wall": None,
@@ -12973,6 +19476,9 @@ async def _run_phone_session(
     # moment the candidate stops. Both are content-free booleans/events.
     candidate_speaking: dict[str, bool] = {"value": False}
     candidate_speech_ended = asyncio.Event()
+    # M036 S01 (rig lane F): the local VAD boundaries the credit guard reads
+    # to check a stale SDK speech-start anchor. Read once per call.
+    m036_vad_marks_on = phone.phone_interrupted_credit_guard_enabled()
 
     # ── M014 PR-B: PER-QUESTION MINIMUM ENDPOINTING ───────────────────────
     # Open screening questions wait with the longer minimum
@@ -13034,10 +19540,22 @@ async def _run_phone_session(
         if row is not None:
             gate_pending.append(row)
 
+    def _m036_stale_agent() -> Any:
+        """M036 S04: the phone Agent once built (None before: no canceller yet)."""
+        try:
+            return agent
+        except NameError:
+            return None
+
     def _on_phone_vad_event(event: Any) -> None:
         """Record the actual local VAD boundary and bounded event fields."""
         raw_type = getattr(event, "type", None)
         event_type = getattr(raw_type, "value", raw_type)
+        phone_recovery.note_vad_event(candidate_speaking, event_type, event, _monotonic())  # M036 S02
+        phone_stale_cancel.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 S04
+        if m036_vad_marks_on:  # M036 S01: dark unless master + child are on
+            _m036_note_vad_mark(candidate_speaking, event_type, event, time.time())
+        phone_speech_yield.dispatch_vad(_m036_stale_agent(), event_type, event, _monotonic())  # M036 lane B
         try:
             gate_capture.on_vad_event(event, time.time())
         except Exception:  # noqa: BLE001 — the gate record never breaks the VAD hook
@@ -13118,6 +19636,8 @@ async def _run_phone_session(
         speech_sequence[0] += 1
         created_seq = speech_sequence[0]
         reply_handle[0] = getattr(event, "speech_handle", None)
+        phone_stale_cancel.dispatch_speech_created(_m036_stale_agent(), event)  # M036 S04
+        phone_speech_yield.dispatch_speech_created(_m036_stale_agent(), event)  # M036 lane B
         # M014 PR-B: note that a generated reply exists; the minimum endpointing
         # delay for the answer it waits for (open question: longer; yes/no and
         # terminal phases: the static minimum) is applied once THIS reply is
@@ -13200,6 +19720,8 @@ async def _run_phone_session(
     def _on_phone_user_state_changed(event):  # noqa: ANN001
         new_state = getattr(event, "new_state", None)
         old_state = getattr(event, "old_state", None)
+        if stt_final_diagnostics is not None:
+            stt_final_diagnostics.state(new_state)
         # F-Q4a compatibility fallback: mirror the VAD stream's speaking latch
         # from the session's own user-state transitions. Either source may set
         # or clear it; both agree on the same boolean so a double-fire is a
@@ -13299,11 +19821,20 @@ async def _run_phone_session(
 
     @session.on("user_input_transcribed")
     def _on_phone_transcript_activity(event):  # noqa: ANN001
+        if stt_final_diagnostics is not None and bool(getattr(event, "is_final", False)):
+            stt_final_diagnostics.final(
+                nonempty=bool(str(getattr(event, "transcript", "") or "").strip()),
+            )
         if str(getattr(event, "transcript", "") or "").strip():
+            phone_recovery.note_transcript_activity(candidate_speaking, _monotonic())  # M036 S02
+            phone_stale_cancel.dispatch_transcript(_m036_stale_agent(), event)  # M036 S04
+            phone_speech_yield.dispatch_transcript(_m036_stale_agent(), event, _monotonic())  # M036 lane B
             candidate_activity.set()
             if bool(getattr(event, "is_final", False)):
                 final_wall = time.time()
                 latency_state["final_transcript_wall"] = final_wall
+                if m036_vad_marks_on:  # M036 S01: dark unless master + child are on
+                    _m036_note_final_mark(candidate_speaking, final_wall)
                 _log.info(
                     "unknown_event", error_type="voice_phone_boundary",
                     error_category="stt_final_arrived",
@@ -13483,6 +20014,11 @@ async def _run_phone_session(
             if started is not None and latest_candidate_stopped_anchor[0] is not None and started >= latest_candidate_stopped_anchor[0]:
                 _safe_emit(histogram_metric, "voice_phone_candidate_to_first_audio_sec", (started - latest_candidate_stopped_anchor[0]) / 1000.0, {"channel": "phone"})
                 latest_candidate_stopped_anchor[0] = None
+        try:  # M036 S01 (lane B, defect 2): how long the latest line was audible
+            setattr(_m036_stale_agent(), "_m036_cut_played_sec",
+                    _m036_cut_played_sec(item, bool(interrupted)))
+        except Exception:  # noqa: BLE001 - evidence only, never breaks the item hook
+            pass
         latest_assistant[0] = text
         # F2 (2026-09-06): arm the bounded conflict loop for an LLM-AUTHORED
         # résumé-conflict probe. This is the seam where the actual outgoing bot
@@ -13616,7 +20152,9 @@ async def _run_phone_session(
         wait_for_playout = getattr(speech, "wait_for_playout", None)
         if callable(wait_for_playout):
             try:
-                await wait_for_playout()
+                # M036 (bundle fix): bounded only when S02 is on; OFF this is
+                # the inherited `await wait_for_playout()`.
+                played = await _m036_bounded_playout(speech, text, site="gate")
             except RuntimeError as exc:
                 # The leg can drop DURING playout just as easily as between
                 # awaits — more easily, in fact, since a model-authored
@@ -13625,6 +20163,8 @@ async def _run_phone_session(
                 # this window reproduces the crash the guard exists to remove.
                 raise _participant_gone_from(
                     exc, category="participant_gone_during_playout") from exc
+            if not played:
+                raise PhoneOutputStalled()
         # Both disclosure variants, or the metric silently loses every sample
         # the moment the conversational flow is enabled (that flow speaks
         # `PHONE_DISCLOSURE_CONTINUATION_TEXT` and never the other one).
@@ -13680,7 +20220,19 @@ async def _run_phone_session(
     # phone-policy/style blocks and bounded reconnect history. Captured once so
     # the A2 prefix-cache warm-up below primes the EXACT byte-stable prefix that
     # turn-1 will send (a divergent prefix would not cache-hit).
+    # M036 S09 (PHONE_DATED_ROLE_FACTS): owner-verified role facts resolved
+    # ONCE here, at read time, and reused for the whole call (None when OFF).
+    m036_role_facts = phone_warm_facts.phone_resolve_role_facts_at_read_time(
+        getattr(instruction_context, "role_id", None),
+    )
     phone_instructions = _phone_instructions_text(instruction_state)
+    # "" when OFF; else the facts block, part of the immutable call prompt.
+    phone_instructions += phone_warm_facts.phone_role_facts_prompt_text(m036_role_facts)
+    if m036_role_facts is not None:
+        _log.info(
+            "unknown_event", error_type="phone_role_facts",
+            error_category=phone_warm_facts.phone_role_facts_log_category(m036_role_facts),
+        )
     # M017 (ADR-0018): which resume context the prompt was built with, once
     # per call. A fixed category only, never a resume value.
     _log.info(
@@ -13706,6 +20258,14 @@ async def _run_phone_session(
     # M014 PR-B: the pre-loop (first planned question) finds the per-question
     # minimum through this attribute. Guarded like the other best-effort
     # attachments: a __slots__-ed Agent only loses the per-question minimum.
+    try:  # M036 S09: the call's one resolution, for the log-only claim audit.
+        setattr(agent, "_m036_role_facts", m036_role_facts)
+        if phone_warm_facts.phone_warm_factual_replies_enabled():
+            # M036 S09 (fix-C): the record first name the name cap polices.
+            setattr(agent, "_m036_record_first_name",
+                    phone.phone_safe_first_name(instruction_state.candidate_name))
+    except Exception:  # noqa: BLE001
+        pass
     try:
         setattr(agent, "_endpointing_phase", endpointing_phase_state)
     except (AttributeError, TypeError):
@@ -15141,6 +21701,8 @@ async def _run_phone_session(
         failure: BaseException | None = None,
     ) -> None:
         nonlocal teardown_task, teardown_deadline
+        if stt_final_diagnostics is not None:
+            stt_final_diagnostics.close()
         if teardown_task is None:
             teardown_deadline = time.monotonic() + PHONE_TEARDOWN_MAX_SECONDS
             teardown_task = asyncio.create_task(
@@ -15167,6 +21729,8 @@ async def _run_phone_session(
             async def _guarded_sdk_close(*args: Any, **kwargs: Any) -> Any:
                 nonlocal sdk_close_requested, result
                 sdk_close_requested = True
+                if stt_final_diagnostics is not None:
+                    stt_final_diagnostics.close()
                 gate_task = gate_task_holder[0]
                 if gate_task is not None and not gate_task.done():
                     gate_task.cancel()
@@ -15419,6 +21983,9 @@ async def _run_phone_session(
             post_call_answered=True,
             compose_opening=speak_opening,
             classify_gate_reply=classify_answer_text,
+            # M036 S08: the legacy identity reader's carrier callback veto.
+            carrier_callback_veto=lambda reply: _identity_carrier_veto(
+                reply, gate_spoke),
             next_callback_turn=_next_callback_turn,
             # Deterministic opener (default): withhold the LLM role opener so
             # `_deliver_role_opening` speaks the FIXED `phone_role_opening_text`
@@ -15674,6 +22241,15 @@ async def _run_phone_session(
                 session, say, phone.PHONE_GATE_DEFERRAL_GOODBYE_TEXT,
                 pending_speech=gate_speech_holder[0],
             )
+        result = phone.PhoneGateResult(phone.GATE_TIMED_OUT, events=[], spoken=[])
+    except PhoneOutputStalled:
+        # M036 (bundle fix, S02 on): a gate line's audio wedged past its
+        # bound. Same named, bounded outcome as a gate that ran out of time
+        # (teardown owns the terminal); no goodbye: the output is what failed.
+        _log.warn(
+            "unknown_event", error_type="phone_gate_outcome",
+            schema=phone.GATE_TIMED_OUT, error_category="output_stalled",
+        )
         result = phone.PhoneGateResult(phone.GATE_TIMED_OUT, events=[], spoken=[])
     except phone.PhoneParticipantGone:
         _log.info(
@@ -16009,6 +22585,7 @@ async def _run_phone_session(
                 before_terminal=_finish_recording,
                 persist_candidate_text=_persist_kept_candidate_text,
                 on_withdrawal=(stt_shadow.close_nowait if stt_shadow is not None else None),
+                connected_anchor_ms=answered_anchor,  # M036 S07
             )
 
         async def _post_consent_exception(exc: BaseException) -> None:

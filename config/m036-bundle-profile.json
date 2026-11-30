@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "description": "M036 phone bundle: the committed, non-secret list of masters, child switches, child configuration values and dependency rules. Every child is effective only with its app's master ON. Read by scripts/m036-release-profile.mjs; mirrored and pinned by app/voice-livekit/phone_m036_bundle.py and app/api/src/lib/scorecards/phone-bundle.ts.",
+  "master": "PHONE_M036_BUNDLE",
+  "scorerPolicyVersion": "phone-evidence-v1",
+  "apps": {
+    "voice": {
+      "flyApp": "project-hello-phone-voice",
+      "manifest": "app/voice-livekit/fly.phone.toml",
+      "stoppedBeforeChange": ["project-hello-phone-voice", "project-hello-voice"],
+      "children": [
+        { "name": "PHONE_SAARAS_V4", "slice": "S03", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_STT_FINAL_METRICS", "slice": "S03", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_BULBUL_V4", "slice": "S10", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_CARRIER_CALLBACK_GUARD", "slice": "S08", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_INTERRUPTED_CREDIT_GUARD", "slice": "S01", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_WATCHDOG_SPEECH_PAUSE", "slice": "S02", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_STALE_REPLY_CANCEL", "slice": "S04", "requires": ["PHONE_INTERRUPTED_CREDIT_GUARD", "PHONE_WATCHDOG_SPEECH_PAUSE"], "profileRequires": [] },
+        { "name": "PHONE_STREAMED_TAIL_RECOVERY", "slice": "S14", "requires": [], "profileRequires": ["PHONE_WATCHDOG_SPEECH_PAUSE"] },
+        { "name": "PHONE_REPEAT_PRESENCE_REPAIR", "slice": "S06", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_ESSENTIAL_ANSWER_REPAIR", "slice": "S07", "requires": ["PHONE_REPEAT_PRESENCE_REPAIR"], "profileRequires": [] },
+        { "name": "PHONE_GENERAL_FOLLOWUPS", "slice": "S13", "requires": ["PHONE_REPEAT_PRESENCE_REPAIR"], "profileRequires": [] },
+        { "name": "PHONE_WARM_FACTUAL_REPLIES", "slice": "S09", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_DATED_ROLE_FACTS", "slice": "S09", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_NATURAL_RECONNECT", "slice": "S16", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_OPENING_SEAM", "slice": "S16", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_DELIVERED_QNA_CLOSE", "slice": "S15", "requires": [], "profileRequires": ["PHONE_WATCHDOG_SPEECH_PAUSE"] },
+        { "name": "PHONE_TURN_INSTRUCTION_ORDER", "slice": "S19", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_SUSTAINED_SPEECH_YIELD", "slice": "S18", "requires": ["PHONE_INTERRUPTED_CREDIT_GUARD", "PHONE_WATCHDOG_SPEECH_PAUSE"], "profileRequires": [] },
+        { "name": "PHONE_ANSWER_ASSEMBLY", "slice": "S22", "requires": ["PHONE_INTERRUPTED_CREDIT_GUARD"], "profileRequires": [] },
+        { "name": "PHONE_REPAIR_BUDGET", "slice": "S20", "requires": [], "profileRequires": [] },
+        { "name": "PHONE_SPEECH_ADMISSION", "slice": "S21", "requires": ["PHONE_WATCHDOG_SPEECH_PAUSE", "PHONE_REPAIR_BUDGET"], "profileRequires": [] },
+        { "name": "PHONE_EARLY_ANSWER_MAPPING", "slice": "S23", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] }
+      ],
+      "config": {
+        "PHONE_BULBUL_V4_VOICE": "simran_en_conversation",
+        "PHONE_BULBUL_V4_PACE": "1.2",
+        "PHONE_ROLE_FACTS_PROFILE": "UNKNOWN",
+        "PHONE_ROLE_JOINING_DATE": "UNKNOWN",
+        "PHONE_ROLE_PAY_CEILING": "UNKNOWN",
+        "PHONE_SPEECH_YIELD_SEC": "1.2",
+        "PHONE_SPEECH_YIELD_MAX_FALSE": "2",
+        "PHONE_FOLLOWUP_WORDING": "model",
+        "PHONE_RECONNECT_PROBES": "fresh"
+      },
+      "configRollback": {
+        "PHONE_FOLLOWUP_WORDING": "fixed",
+        "PHONE_RECONNECT_PROBES": "none"
+      }
+    },
+    "api": {
+      "flyApp": "project-hello-api",
+      "manifest": "app/api/fly.toml",
+      "children": [
+        { "name": "PHONE_SCORE_STT_AWARE", "slice": "S05", "requires": ["PHONE_DATED_ROLE_FACTS"], "profileRequires": [] },
+        { "name": "PHONE_DATED_ROLE_FACTS", "slice": "S09", "requires": [], "profileRequires": ["PHONE_SCORE_STT_AWARE"] },
+        { "name": "PHONE_SCORE_CARRIED_ANSWERS", "slice": "S01", "requires": [], "profileRequires": [] }
+      ],
+      "config": {}
+    }
+  },
+  "crossApp": [
+    {
+      "rule": "s09_s05_pair",
+      "description": "The voice date policy and the API scorer policy move together: effective voice PHONE_DATED_ROLE_FACTS must equal effective API PHONE_SCORE_STT_AWARE.",
+      "voice": "PHONE_DATED_ROLE_FACTS",
+      "api": "PHONE_SCORE_STT_AWARE"
+    }
+  ],
+  "testOnly": ["PHONE_M036_SIMULATION"]
+}

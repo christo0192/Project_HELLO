@@ -325,8 +325,26 @@ class TestTurnStyleRider(unittest.TestCase):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(here, "agent.py"), encoding="utf-8") as fh:
             src = fh.read()
-        # both toolless planned-instruction branches carry the rider
-        self.assertEqual(src.count("phone.PHONE_TURN_STYLE_RIDER"), 2)
+        # both toolless planned-instruction branches carry the rider, and so
+        # does M036 S23's replacement of that planned instruction (the say-back
+        # / partial-ask rider in `_early_compose_rider`), and so does M036
+        # S13's model-worded follow-up (`_author_model_followup`, the rider with
+        # its opening swapped by `_phone_followup_rider`); nowhere else.
+        self.assertEqual(src.count("phone.PHONE_TURN_STYLE_RIDER"), 4)
+        start = src.find("next_question = state.question_at(probe_index)")
+        end = src.find("early_rider = False", start)
+        self.assertTrue(0 <= start < end)
+        self.assertEqual(src[start:end].count("phone.PHONE_TURN_STYLE_RIDER"), 2)
+        s23_start = src.find("    def _early_compose_rider(")
+        s23_end = src.find("\n    def ", s23_start + 1)
+        self.assertTrue(0 <= s23_start < s23_end)
+        self.assertEqual(src[s23_start:s23_end].count("phone.PHONE_TURN_STYLE_RIDER"), 1)
+        s13_start = src.find("    def _author_model_followup(")
+        s13_end = src.find("\n    def ", s13_start + 1)
+        self.assertTrue(0 <= s13_start < s13_end)
+        s13_src = src[s13_start:s13_end]
+        self.assertEqual(s13_src.count("phone.PHONE_TURN_STYLE_RIDER"), 1)
+        self.assertIn("_phone_followup_rider(", s13_src)
         # the qna_done close instruction must NOT carry it (ship note 2)
         close_region = src[src.find("qna_done"):src.find("qna_done") + 4000]
         self.assertNotIn("PHONE_TURN_STYLE_RIDER", close_region)

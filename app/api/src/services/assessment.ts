@@ -12,8 +12,15 @@ import { scoreWithScorecard } from '../lib/scorecards/scorer.js';
 import { ScorecardValidationError } from '../lib/scorecards/domain.js';
 import { analyzeResumeIntegrity } from '../lib/scorecards/integrity.js';
 import {
+  appendPhoneScoringPolicy,
+  buildPhoneScoringContext,
+  phoneCarriedAnswerCreditEnabled,
+  phoneSttScoringEnabled,
+} from '../lib/scorecards/phone-policy.js';
+import {
   ANSWERED_DISPOSITIONS,
   EVIDENCE_COLUMN_NAMES,
+  carriedAnswerOwners,
   canAutoReject,
   evidenceColumns,
   gradeEvidence,
@@ -252,6 +259,18 @@ async function runAssessmentImpl(
     throw new Error(ERR_SESSION_NOT_COMPLETED);
   }
 
+  // M036 S05: future initial phone assessments only (never a rescore, never
+  // browser). When ON, reuse a persisted row even if its assessment_done stamp
+  // has not landed yet, so no new-policy inference is spent on a call that is
+  // already scored. Best effort, like the legacy reuse: on a failed read the
+  // insert-time 23505 reuse below stays the authority, so an existing row is
+  // never replaced and a transient read error never costs the call its card.
+  const phonePolicyEnabled = phoneSttScoringEnabled({ channel: isPhone ? 'phone' : 'browser', isRescore });
+  if (phonePolicyEnabled) {
+    const existing = await loadPhoneAssessment(sessionId);
+    if (existing) return existing;
+  }
+
   // 0067: the PRE-CONSENT (gate) turns — the greeting and consent exchange —
   // are flagged `is_gate = true` and are NOT part of the scored screening. They
   // exist for the recruiter transcript, not for the model. Excluded here so the
@@ -363,11 +382,45 @@ async function runAssessmentImpl(
   let basePayload: Record<string, unknown>;
 
   if (activeScorecard) {
+    // Only immutable server progress records establish boundary provenance.
+    // Missing/failed reads mean UNKNOWN, never proof of non-delivery. The
+    // first/last_turn_index columns are deliberately NOT read: under per-item
+    // persistence they name where boundary turns would have been inserted, not
+    // the exchange that answered the question, so they cannot link a boundary
+    // to transcript turns.
+    let deliveryEvidence: unknown;
+    if (phonePolicyEnabled) {
+      try {
+        const { data, error } = await supabase
+          .from('phone_session_progress')
+          .select('question_key,question_index,disposition')
+          .eq('session_id', sessionId)
+          .order('question_index', { ascending: true });
+        if (!error) deliveryEvidence = data;
+      } catch {
+        // Existing evidence grading retains its own fail-closed read below.
+      }
+    }
+    const phoneScoring = phonePolicyEnabled ? buildPhoneScoringContext({
+      channel: 'phone',
+      isRescore,
+      roleId: session.role_id ?? null,
+      callTimestampIso,
+      // S09 has no verified server profile on this base. Never promote role
+      // rubrics, candidate parses or stored questions to verified role facts.
+      deliveryEvidence,
+    }, { master: 'on', sttAware: 'on', datedFacts: 'on' }) : undefined;
     // ── SCHEMA v2: role-configured scorecard scoring ────────────────────
     let scored: Awaited<ReturnType<typeof scoreWithScorecard>>;
     try {
       scored = await scoreWithScorecard(
-        {},
+        phoneScoring ? { infer: async (prompt: string) => {
+          const { data } = await runClaudeJSONWithProvenance<unknown>(
+            appendPhoneScoringPolicy(prompt, phoneScoring),
+            { model: env.deepseekScoringModel },
+          );
+          return data;
+        } } : {},
         {
           scorecard: activeScorecard,
           roleTitle,
@@ -422,7 +475,7 @@ async function runAssessmentImpl(
     const integrity = transcript.some((turn) => turn.speaker !== 'bot')
       ? await analyzeResumeIntegrity(
           {},
-          { roleTitle, candidateName, transcript, resumeFacts, callTimestampIso },
+          { roleTitle, candidateName, transcript, resumeFacts, callTimestampIso, phoneScoring },
         )
       : { roleFit: null, resumeConflicts: [] };
     // M017: with no resume on file there is nothing to conflict with, so any
@@ -573,7 +626,11 @@ async function runAssessmentImpl(
           partial: isPartial,
           candidateTurns,
           disconnectReason: isPartial ? (options?.disconnectReason ?? 'disconnected') : null,
-          measurement: await readEvidenceMeasurement(sessionId),
+          // M036 lane E: a FIRST phone score may credit an answer S01 carried
+          // onto the next boundary (master + PHONE_SCORE_CARRIED_ANSWERS).
+          measurement: await readEvidenceMeasurement(sessionId, {
+            carriedAnswers: phoneCarriedAnswerCreditEnabled({ channel: 'phone', isRescore }),
+          }),
         });
   if (isPhone) {
     Object.assign(basePayload, evidenceColumns(evidence));
@@ -993,7 +1050,12 @@ function stripEvidenceOnStaleSchema(
  */
 async function readEvidenceMeasurement(
   sessionId: string,
+  options: { readonly carriedAnswers?: boolean } = {},
 ): Promise<EvidenceMeasurement | 'read_failed'> {
+  // M036 lane E: the carried-answer credit also needs each row's position,
+  // source id (to skip 0086 coverage rows) and turn count. Off: the read is
+  // the unchanged single-column select.
+  const carried = options.carriedAnswers === true;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const { data: plan, error: planError } = await supabase
@@ -1004,7 +1066,7 @@ async function readEvidenceMeasurement(
       if (planError) continue;
       const { data: rows, error: rowsError } = await supabase
         .from('phone_session_progress')
-        .select('disposition')
+        .select(carried ? 'disposition,question_index,source_event_id,turn_count' : 'disposition')
         .eq('session_id', sessionId);
       if (rowsError) continue;
       const list = Array.isArray(rows) ? (rows as Array<{ disposition?: unknown }>) : [];
@@ -1014,7 +1076,7 @@ async function readEvidenceMeasurement(
         progressRows: list.length,
         answeredRows: list.filter(
           (r) => typeof r.disposition === 'string' && ANSWERED_DISPOSITIONS.includes(r.disposition),
-        ).length,
+        ).length + (carried ? carriedAnswerOwners(list).length : 0),
         nullDispositionRows: list.filter((r) => r.disposition == null).length,
       };
     } catch {

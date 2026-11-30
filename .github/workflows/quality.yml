@@ -64,6 +64,8 @@ jobs:
         run: node scripts/deploy-fly-workflow.test.mjs
       - name: Validate voice worker app configs (browser vs phone isolation)
         run: node scripts/validate-voice-worker-apps.mjs && node scripts/validate-voice-worker-apps.test.mjs
+      - name: Validate M036 bundle release profile contract
+        run: node scripts/m036-release-profile.mjs check-repo && node scripts/m036-release-profile.test.mjs
       - name: Validate isolated R1 LiveKit SFU spike config
         run: node scripts/validate-livekit-r1-sfu.mjs && node scripts/validate-livekit-r1-sfu.test.mjs && node infra/livekit-r1/entrypoint.test.mjs
       - name: Validate architecture decision records
@@ -199,7 +201,7 @@ jobs:
           path: ~/.cache/pip
           key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
       - name: Compile LiveKit worker
-        run: python3 -m py_compile app/voice-livekit/agent.py app/voice-livekit/gate_judge.py app/voice-livekit/noise_suppression.py app/voice-livekit/endpointing_phase.py app/voice-livekit/phone.py app/voice-livekit/phone_canary.py app/voice-livekit/phone_stt_shadow.py app/voice-livekit/persistence.py app/voice-livekit/prompting.py app/voice-livekit/observability.py app/voice-livekit/provenance.py app/voice-livekit/provider_resilience.py app/voice-livekit/r1_context.py app/voice-livekit/r1_lines.py app/voice-livekit/r1_llm.py app/voice-livekit/r1_persistence.py app/voice-livekit/r1_phases.py app/voice-livekit/r1_routing.py app/voice-livekit/r1_session.py app/voice-livekit/r1_commitment.py app/voice-livekit/r1_content.py app/voice-livekit/r1_stages.py app/voice-livekit/r1_staged_content.py app/voice-livekit/r1_end_intent.py app/voice-livekit/r1_turn_reader.py app/voice-livekit/r1_guard.py app/voice-livekit/r1_icebreaker.py app/voice-livekit/r1_negotiation.py app/voice-livekit/r1_personas.py app/voice-livekit/r1_temperament.py app/voice-livekit/r1_prompts.py app/voice-livekit/r1_roleplay.py app/voice-livekit/r1_scheduler.py app/voice-livekit/r1_script.py app/voice-livekit/r1_text.py app/voice-livekit/r1_tracker.py app/voice-livekit/r1_world.py app/voice-livekit/r1_replies.py app/voice-livekit/r1_latency.py app/voice-livekit/r1_linecache.py app/voice-livekit/r1_tts.py app/voice-livekit/r1_sarvam.py app/voice-livekit/r1_recorder.py app/voice-livekit/r1_video_encoder.py app/voice-livekit/r1_speculate.py app/voice-livekit/r1_meet.py
+        run: python3 -m py_compile app/voice-livekit/agent.py app/voice-livekit/gate_judge.py app/voice-livekit/noise_suppression.py app/voice-livekit/endpointing_phase.py app/voice-livekit/phone.py app/voice-livekit/phone_canary.py app/voice-livekit/phone_m036_bundle.py app/voice-livekit/phone_question_slots.py app/voice-livekit/phone_recovery.py app/voice-livekit/phone_repair_ledger.py app/voice-livekit/phone_speech_admission.py app/voice-livekit/phone_speech_yield.py app/voice-livekit/phone_answer_assembly.py app/voice-livekit/phone_early_answers.py app/voice-livekit/phone_stale_cancel.py app/voice-livekit/phone_stt.py app/voice-livekit/phone_tts.py app/voice-livekit/phone_stt_shadow.py app/voice-livekit/phone_warm_facts.py app/voice-livekit/persistence.py app/voice-livekit/prompting.py app/voice-livekit/observability.py app/voice-livekit/provenance.py app/voice-livekit/provider_resilience.py app/voice-livekit/r1_context.py app/voice-livekit/r1_lines.py app/voice-livekit/r1_llm.py app/voice-livekit/r1_persistence.py app/voice-livekit/r1_phases.py app/voice-livekit/r1_routing.py app/voice-livekit/r1_session.py app/voice-livekit/r1_commitment.py app/voice-livekit/r1_content.py app/voice-livekit/r1_stages.py app/voice-livekit/r1_staged_content.py app/voice-livekit/r1_end_intent.py app/voice-livekit/r1_turn_reader.py app/voice-livekit/r1_guard.py app/voice-livekit/r1_icebreaker.py app/voice-livekit/r1_negotiation.py app/voice-livekit/r1_personas.py app/voice-livekit/r1_temperament.py app/voice-livekit/r1_prompts.py app/voice-livekit/r1_roleplay.py app/voice-livekit/r1_scheduler.py app/voice-livekit/r1_script.py app/voice-livekit/r1_text.py app/voice-livekit/r1_tracker.py app/voice-livekit/r1_world.py app/voice-livekit/r1_replies.py app/voice-livekit/r1_latency.py app/voice-livekit/r1_linecache.py app/voice-livekit/r1_tts.py app/voice-livekit/r1_sarvam.py app/voice-livekit/r1_recorder.py app/voice-livekit/r1_video_encoder.py app/voice-livekit/r1_speculate.py app/voice-livekit/r1_meet.py app/voice-livekit/tools/m036_phone_simulator.py app/voice-livekit/tools/m036_simulator_session.py app/voice-livekit/tools/m036_simulator_sdk.py app/voice-livekit/tools/m036_simulator_api.py app/voice-livekit/tools/m036_simulator_audit.py app/voice-livekit/tools/m036_simulator_provider.py app/voice-livekit/tools/m036_simulator_scenarios.py app/voice-livekit/tools/m036_simulator_evidence.py app/voice-livekit/tools/m036_simulator_clock.py app/voice-livekit/tools/m036_simulator_eval.py app/voice-livekit/tools/m036_live_audio.py app/voice-livekit/tools/m036_live_evidence.py app/voice-livekit/tools/m036_live_providers.py app/voice-livekit/tools/m036_live_rig.py app/voice-livekit/tools/m036_live_scenarios.py app/voice-livekit/tools/m036_caller_validity.py app/voice-livekit/tools/m036_caller_persona.py app/voice-livekit/tools/m036_caller_generate.py app/voice-livekit/tools/m036_caller_responsive.py app/voice-livekit/tools/m036_caller_audit.py app/voice-livekit/tools/m036_caller_cards.py app/voice-livekit/tools/m036_caller_rig.py
       # Phone RNNoise (noise_suppression.py): bare-python worker discovery SKIPS
       # its DSP tests (no numpy/livekit/librnnoise), so the FIFO, frame-length
       # and real-library equivalence tests would otherwise never run in CI. Run
@@ -266,6 +268,132 @@ jobs:
           STT_SHADOW_SDK_CONTRACT_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_stt_shadow_sdk_contract -v > /tmp/stt-shadow-contract.log 2>&1 || { cat /tmp/stt-shadow-contract.log; exit 1; }
           cat /tmp/stt-shadow-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/stt-shadow-contract.log; then echo "::error::STT shadow SDK contract tests skipped"; exit 1; fi
+      # M036 S12 phone A-to-Z simulator: full conversations through the
+      # production _run_phone_session on the REAL livekit-agents 1.6.4
+      # AgentSession (in-memory audio/room/API, fake provider). A skip is a failure.
+      - name: M036 phone simulator real-SDK suite (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          M036_SIMULATOR_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_simulator_sdk -v > /tmp/m036-sim.log 2>&1 || { cat /tmp/m036-sim.log | grep -v '^{"timestamp' ; exit 1; }
+          grep -v '^{"timestamp' /tmp/m036-sim.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-sim.log; then echo "::error::M036 simulator SDK tests skipped"; exit 1; fi
+
+      # M036 responsive caller (test tools only): the simulator caller that
+      # answers what the bot actually said, on the REAL SDK (deterministic fake
+      # provider), the rig path with vendor fakes, and the card CLI with a fake
+      # transport. One module per process; a skip is a failure.
+      - name: M036 responsive caller real-SDK suites (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do
+            M036_CALLER_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.$module -v > /tmp/m036-caller.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-caller.log; exit 1; }
+            grep -v '^{"timestamp' /tmp/m036-caller.log
+            if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-caller.log; then echo "::error::M036 responsive caller tests skipped"; exit 1; fi
+          done
+
+      # M036 S15 fixed re-invite (lane A): `llm_node` streams fixed copy as a
+      # plain `str` chunk through the SDK's own perform_llm_inference and reads
+      # the newest instruction via ChatMessage.text_content. Checked against the
+      # REAL pinned SDK in the same venv. The unheard-invite replay runs the
+      # production session (S12 simulator) through a re-invite cut before its
+      # first frame. Two processes: the fixed-reply module imports the
+      # test_phone_gate helpers, whose plugin stubs must not reach the
+      # session replay. A skip is a failure.
+      - name: S15 fixed-reply and unheard-invite real-SDK tests (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          M036_FIXED_REPLY_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_s15_fixed_reinvite_sdk -v > /tmp/m036-fixed-reply.log 2>&1 || { cat /tmp/m036-fixed-reply.log; exit 1; }
+          cat /tmp/m036-fixed-reply.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-fixed-reply.log; then echo "::error::S15 fixed-reply SDK contract tests skipped"; exit 1; fi
+          M036_UNHEARD_INVITE_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_s15_unheard_invite_sdk -v > /tmp/m036-unheard-invite.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-unheard-invite.log; exit 1; }
+          grep -v '^{"timestamp' /tmp/m036-unheard-invite.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-unheard-invite.log; then echo "::error::S15 unheard-invite SDK replay skipped"; exit 1; fi
+
+      # M036 S03 uses private copies of pinned Sarvam functions. Exercise the
+      # actual stream URL path without a provider; required coverage cannot skip.
+      - name: Saaras v4 phone real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          PHONE_SAARAS_V4_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_saaras_v4_sdk -v > /tmp/saaras-v4-contract.log 2>&1 || { cat /tmp/saaras-v4-contract.log; exit 1; }
+          cat /tmp/saaras-v4-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/saaras-v4-contract.log; then echo "::error::Saaras v4 phone SDK contract tests skipped"; exit 1; fi
+
+      # M036 S10: real payloads and stream lifecycle with in-memory I/O only.
+      - name: Bulbul v4 phone real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          PHONE_BULBUL_V4_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_bulbul_v4_sdk -v > /tmp/bulbul-v4-contract.log 2>&1 || { cat /tmp/bulbul-v4-contract.log; exit 1; }
+          cat /tmp/bulbul-v4-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/bulbul-v4-contract.log; then echo "::error::Bulbul v4 phone SDK contract tests skipped"; exit 1; fi
+
+      # M036 S04 stale-reply cancellation (phone_stale_cancel.py): rests on
+      # livekit-agents 1.6.4 SpeechHandle.interrupt(force=False) semantics, the
+      # order inside on_final_transcript and the phone tts_node frame seam.
+      # Checked against the REAL pinned SDK in the same venv; a skip is a failure.
+      - name: Stale-reply cancellation real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          PHONE_STALE_REPLY_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_stale_reply_sdk -v > /tmp/stale-reply-contract.log 2>&1 || { cat /tmp/stale-reply-contract.log; exit 1; }
+          cat /tmp/stale-reply-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/stale-reply-contract.log; then echo "::error::stale-reply SDK contract tests skipped"; exit 1; fi
+
+      # M036 S14 streamed-tail recovery: an early-returning reply still marks its
+      # handle done, `interrupted` after a barge-in vs a natural end, and the
+      # inherited speech-handle context variable is never read by say() or
+      # wait_for_playout(). Checked against the REAL pinned SDK in the same venv;
+      # a skip is a failure.
+      - name: Tail recovery real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          M036_TAIL_SDK_CONTRACT_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_tail_sdk_contract -v > /tmp/m036-tail-contract.log 2>&1 || { cat /tmp/m036-tail-contract.log; exit 1; }
+          cat /tmp/m036-tail-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-tail-contract.log; then echo "::error::tail recovery SDK contract tests skipped"; exit 1; fi
+
+      # M036 lane B sustained-speech yield (phone_speech_yield.py): a held short
+      # final commits once through commit_user_turn, an empty commit latches the
+      # turn flag (so the coordinator never makes one), the SDK hold rule the
+      # owner mirrors, and interrupt(force=False) on the exact real handle.
+      # Checked against the REAL pinned SDK in the same venv; a skip is a failure.
+      - name: Speech yield real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          PHONE_SPEECH_YIELD_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_speech_yield_sdk -v > /tmp/speech-yield-contract.log 2>&1 || { cat /tmp/speech-yield-contract.log; exit 1; }
+          cat /tmp/speech-yield-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/speech-yield-contract.log; then echo "::error::speech yield SDK contract tests skipped"; exit 1; fi
+
+      # M036 S21 speech admission (phone_speech_admission.SpeechAdmission): the real
+      # SpeechHandle facts its one output lease rests on (done() is a boolean
+      # that stays False until the SDK marks the line done, the interruption
+      # failsafe ends it, and the lease observer never cancels or completes the
+      # real handle). Same venv; a skip is a failure.
+      - name: Speech admission real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          PHONE_SPEECH_ADMISSION_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_speech_admission_sdk -v > /tmp/speech-admission-contract.log 2>&1 || { cat /tmp/speech-admission-contract.log; exit 1; }
+          cat /tmp/speech-admission-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/speech-admission-contract.log; then echo "::error::speech admission SDK contract tests skipped"; exit 1; fi
+
+      # M036 S17 live-like audio rig (tools/m036_live_*.py): a whole phone call on
+      # the REAL livekit-agents 1.6.4 AgentSession with production's provider
+      # session builder, phone Agent, gate and native coordinator; only the vendors
+      # are fakes (offline, no keys). Pins full duplex barge-in timing, the per-turn
+      # timeline and the arm profile refusal. Same venv as above; a skip is a failure.
+      - name: Live audio rig real-SDK test (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          M036_LIVE_RIG_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_live_rig_sdk tests.test_m036_g_rig_playout_sdk -v > /tmp/live-rig-sdk.log 2>&1 || { cat /tmp/live-rig-sdk.log; exit 1; }
+          cat /tmp/live-rig-sdk.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/live-rig-sdk.log; then echo "::error::live audio rig SDK tests skipped"; exit 1; fi
 
   voice-r1:
     name: quality-voice-r1

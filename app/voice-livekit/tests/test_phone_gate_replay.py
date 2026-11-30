@@ -153,7 +153,11 @@ class TestReplayGlueMatchesAgent(unittest.TestCase):
 
     def test_vad_events_and_stt_finals_reach_the_capture(self):
         vad = self.src[self.src.index("def _on_phone_vad_event"):]
-        self.assertIn("gate_capture.on_vad_event(event, time.time())", vad[:700])
+        # Bounded by the hook's own body (the next nested def), not a fixed
+        # character window: the M036 S01/S02/S04/S18 dispatch lines above the
+        # capture call grow the prefix, and the call must still be THIS hook's.
+        vad_body = vad[:re.search(r"\n    (?:async )?def ", vad[1:]).start() + 1]
+        self.assertIn("gate_capture.on_vad_event(event, time.time())", vad_body)
         transcript = self.src[self.src.index("def _on_phone_transcript_activity"):]
         self.assertIn("gate_capture.on_final(", transcript[:1400])
         self.assertIn('bool(getattr(event, "is_final", False))', transcript[:1400])
@@ -230,8 +234,23 @@ class TestReplayGlueMatchesAgent(unittest.TestCase):
         self.assertIn("mark_recording_sentence=_mark_recording_sentence,", gate)
 
     def test_the_speaking_latch_follows_the_vad_stream(self):
-        vad = self.src[self.src.index("def _on_phone_vad_event"):]
-        self.assertIn('candidate_speaking["value"] = True', vad[:600])
+        # Scoped to the handler itself, not a character window: M036 S02 and
+        # S04 each stamp one content-free line at its top, which pushed the
+        # start branch past the old 600-character window.
+        import ast
+        tree = ast.parse(self.src)
+        handlers = [node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "_on_phone_vad_event"]
+        self.assertEqual(len(handlers), 1)
+        starts = [node for node in ast.walk(handlers[0])
+                  if isinstance(node, ast.If)
+                  and ast.unparse(node.test) == "event_type == 'start_of_speech'"]
+        self.assertEqual(len(starts), 1)
+        # The latch is the first thing the start branch does.
+        self.assertEqual(ast.unparse(starts[0].body[0]), "candidate_speaking['value'] = True")
+        # And the start branch is a top-level statement of the handler, so no
+        # earlier branch can return before it for a start event.
+        self.assertIn(starts[0], handlers[0].body)
 
     def test_gate_lines_are_non_interruptible_which_the_drop_model_assumes(self):
         self.assertIn("session.say(text, allow_interruptions=False)", self.src)

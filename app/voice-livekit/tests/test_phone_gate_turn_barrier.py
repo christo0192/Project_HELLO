@@ -762,10 +762,86 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             line for line in src.splitlines()
             if "not prior_interrupted" in line and not line.lstrip().startswith("#")
         )
+        # M036 S01 adds latch reads of its own, each one an operand of a
+        # condition directly gated by `interrupted_credit_guard` (flag-off they
+        # never evaluate). Those are not patience suppressions, so they are
+        # counted apart: the patience gates must still be exactly three.
+        import ast
+        import textwrap
+        tree = ast.parse(textwrap.dedent(src))
+        # M036 S07's and S13's delivery proofs are the `delivered=` argument
+        # of their probe calls (a bot-initiated repair / follow-up may only run
+        # on a fully heard, uninterrupted ask). Not suppressions either; their
+        # own suites own them (test_m036_essential_repair delivery-proof cases,
+        # test_m036_general_followups interrupted-probe cases).
+        # Fix integration 2 (F3): S07's thinking-hold record carries the same
+        # delivery proof for the ask the hold answered (a record, never a
+        # suppression: the patience reply is unchanged).
+        probe_delivery = {
+            id(node)
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id in {
+                "_essential_repair_turn", "_general_followup_turn", "_s07_record_thinking_hold",
+            }
+            for kw in call.keywords if kw.arg == "delivered"
+            for node in ast.walk(kw.value)
+        }
+        # M036 S06 (fix-C): the late repeat request is claimed only when the
+        # candidate cannot have heard the question; a request that began after
+        # the line started needs that line to have been CUT. When it was not,
+        # `_s06_late_repeat_eligible` returns None and the baseline path runs:
+        # a "do not claim" read, never a suppression. Pinned to exactly one.
+        s06_late_proofs = sum(
+            1
+            for fn in ast.walk(tree)
+            if isinstance(fn, ast.FunctionDef) and fn.name == "_s06_late_repeat_eligible"
+            for node in ast.walk(fn)
+            if isinstance(node, ast.If) and isinstance(node.test, ast.UnaryOp)
+            and isinstance(node.test.op, ast.Not) and isinstance(node.test.operand, ast.Name)
+            and node.test.operand.id == "prior_interrupted"
+            and len(node.body) == 1 and isinstance(node.body[0], ast.Return)
+            and isinstance(node.body[0].value, ast.Constant) and node.body[0].value.value is None
+        )
+        gated, ungated, probe_proofs = 0, 0, 0
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.BoolOp) or not isinstance(node.op, ast.And):
+                continue
+            reads = sum(
+                1 for operand in node.values
+                if isinstance(operand, ast.UnaryOp) and isinstance(operand.op, ast.Not)
+                and isinstance(operand.operand, ast.Name)
+                and operand.operand.id == "prior_interrupted"
+            )
+            if not reads:
+                continue
+            if id(node) in probe_delivery:
+                probe_proofs += reads
+            elif any(isinstance(operand, ast.Name) and operand.id == "interrupted_credit_guard"
+                     for operand in node.values):
+                gated += reads
+            else:
+                ungated += reads
         self.assertEqual(
-            code.count("not prior_interrupted"), 3,
+            ungated, 3,
             f"a patience suppression still swallows an interrupted turn:\n{code}",
         )
+        self.assertEqual(
+            code.count("not prior_interrupted"), ungated + gated + probe_proofs + s06_late_proofs,
+            f"a latch read sits outside a recognised condition:\n{code}",
+        )
+        self.assertEqual(s06_late_proofs, 1, "M036 S06's late-repeat claim reads the latch once")
+        self.assertEqual(
+            probe_proofs, 3,
+            "M036 S07's and S13's delivery proofs and S07's thinking-hold record read the latch once each",
+        )
+        # Bundle review B (nit): the S01 guard's own reads are pinned too, so a
+        # NEW suppression written as `interrupted_credit_guard and ... and not
+        # prior_interrupted` cannot hide among the "gated" reads.
+        # Fix integration 2: the third S01 read lets an in-flight commit land
+        # before the plan is read (split-final skip); it waits, never
+        # suppresses a turn, and only for a line that was NOT cut.
+        self.assertEqual(gated, 3, "exactly the three M036 S01 credit-guard reads")
         # And the sibling coalesce guard still reads the raw signals.
         self.assertIn('not prior_turn_interrupted["value"]', src)
 
