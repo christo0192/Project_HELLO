@@ -11,6 +11,10 @@ anonymised real calls and their replays:
   candidate kept talking over the bot) was treated as the previous answer's
   continuation and the question asked again, up to four times, although the
   words answered it fully (products and tech courses);
+* an answer said together with a question of the candidate's own ("Sorry,
+  which part? I stay in <area>.", or the answer first and the question
+  after, over a cut line) was read as a question back or carried to the
+  previous answer, and the question asked three and four times;
 * a candidate who asks a question back instead of answering was answered
   and re-asked with no cap at all: the location question was asked five and
   six times (call 70e01100's shape, replayed by the responsive caller).
@@ -224,12 +228,7 @@ class TestQuestionBackIsBounded(_Flow):
         self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_answered"])
 
 
-class TestAnswerOverACutLine(_Flow):
-    """27be1ff3's shape: the products / tech question's line is cut before its
-    question plays (the candidate talks over it) and the candidate's words
-    answer that question fully. Today they are carried to the previous answer
-    and the question is asked again."""
-
+class _CutLine(_Flow):
     def cut_call(self, profile, answer, cut_after=8, heard_before=False):
         """``cut_after``: the candidate turn whose reply line is cut; the
         next turn is ``answer``, then the plain answers continue."""
@@ -279,6 +278,13 @@ class TestAnswerOverACutLine(_Flow):
             finally:
                 await self.close(hooks)
         return self.run_virtual(scenario, {**h.CONFIG, **profile})
+
+
+class TestAnswerOverACutLine(_CutLine):
+    """27be1ff3's shape: the products / tech question's line is cut before its
+    question plays (the candidate talks over it) and the candidate's words
+    answer that question fully. Today they are carried to the previous answer
+    and the question is asked again."""
 
     def test_a_full_answer_over_a_cut_line_is_credited(self):
         on = self.cut_call(h.ON, PLAIN[h.Q10])
@@ -333,6 +339,149 @@ class TestAnswerOverACutLine(_Flow):
     def test_child_off_keeps_the_inherited_reask(self):
         child_off = self.cut_call(S23_OFF, PLAIN[h.Q10])
         self.assertIn(h.Q10, child_off["trace"][-1]["delivered"], "the inherited defect, kept OFF")
+
+
+#: An answer said together with a question of the candidate's own, in its own
+#: sentence (generic wording; the shapes of simulated calls e52ab7ce and
+#: 70e01100, where the answer was lost and the question asked three and four
+#: times).
+QUESTION_FIRST = (
+    "Sorry, which part? I stay in HSR Layout.",
+    "Is the office in Koramangala? I live in Whitefield.",
+)
+ANSWER_THEN_QUESTION = "I stay in Koramangala. What are the working days?"
+
+
+class TestAnswerWithAQuestionOfTheirOwn(_CutLine):
+    def test_a_question_first_then_a_full_answer_is_credited(self):
+        for reply in QUESTION_FIRST:
+            with self.subTest(reply=reply):
+                self.assertEqual(slots.plain_answer(h.Q9, reply, question_tail=True), slots.PLAIN_FULL)
+                script = _script({h.Q9: [reply, PLAIN[h.Q9]]})
+                on = self.run_call(h.ON, script)
+                self.assertEqual(len(self.asked(on, h.Q9)), 1, "answered: never asked again")
+                self.assertEqual([c["disposition"] for c in _q9_row(on)], ["asked_answered"])
+                self.assertIn("q10", [c["key"] for c in on["commits"]])
+
+    def test_child_off_keeps_the_inherited_question_back(self):
+        script = _script({h.Q9: [QUESTION_FIRST[0], PLAIN[h.Q9]]})
+        child_off = self.run_call(S23_OFF, script)
+        self.assertEqual(len(self.asked(child_off, h.Q9)), 2, "the inherited re-ask, kept OFF")
+        self.assertEqual(self.run_call(h.MASTER_OFF, script), self.run_call(h.OFF, script))
+
+    def test_an_answer_and_a_question_over_a_cut_line_is_credited(self):
+        # The location line is cut before its question plays; the candidate's
+        # words answer it and then ask something: credited, never carried back
+        # to the notice answer and asked again (e52ab7ce's shape).
+        for heard_before in (False, True):
+            with self.subTest(heard_before=heard_before):
+                on = self.cut_call(h.ON, ANSWER_THEN_QUESTION, cut_after=7, heard_before=heard_before)
+                self.assertNotIn(h.Q9, on["trace"][8]["delivered"], "the location question is not asked again")
+                self.assertIn(h.Q10, on["trace"][8]["delivered"])
+                q9 = [c for c in on["commits"] if c["key"] == "q9"]
+                self.assertEqual(len(q9), 1)
+                self.assertIn(q9[0]["disposition"], {"volunteered_with_evidence", "asked_answered"})
+                self.assertIn(ANSWER_THEN_QUESTION, q9[0]["words"])
+                q8 = [c for c in on["commits"] if c["key"] == "q8"]
+                self.assertNotIn(ANSWER_THEN_QUESTION, " ".join(q8[0]["words"]))
+                child_off = self.cut_call(S23_OFF, ANSWER_THEN_QUESTION, cut_after=7, heard_before=heard_before)
+                self.assertIn(h.Q9, child_off["trace"][8]["delivered"], "the inherited re-ask, kept OFF")
+
+    def test_a_question_first_answer_over_a_cut_line_is_credited(self):
+        reply = QUESTION_FIRST[0]
+        on = self.cut_call(h.ON, reply, cut_after=7)
+        self.assertNotIn(h.Q9, on["trace"][8]["delivered"], "the location question is not asked again")
+        q9 = [c for c in on["commits"] if c["key"] == "q9"]
+        self.assertEqual(len(q9), 1)
+        self.assertIn(q9[0]["disposition"], {"volunteered_with_evidence", "asked_answered"})
+
+    def test_a_question_with_no_full_answer_keeps_the_question_back(self):
+        # A part-answer or no answer beside the question: today's handling.
+        for reply in ("Sorry, which part? Bangalore only.", "How many working days are there? I am fine with it."):
+            with self.subTest(reply=reply):
+                self.assertNotEqual(slots.plain_answer(h.Q9, reply, question_tail=True), slots.PLAIN_FULL)
+                script = _script({h.Q9: [reply, PLAIN[h.Q9]]})
+                on = self.run_call(h.ON, script)
+                self.assertGreaterEqual(len(self.asked(on, h.Q9)), 1)
+                self.assertNotIn("question_first", self.plain_logs(on))
+
+    @staticmethod
+    def plain_logs(result):
+        return [dict(log[1]).get("error_category") for log in result["logs"]
+                if dict(log[1]).get("error_type") == "phone_m036_plain_answer"]
+
+
+class TestPartialAnswerGetsTheOneFollowUp(_Flow):
+    """A part-answer to a two-part question gets S13's one follow-up for the
+    missing part, never a re-ask of the whole question and never a credit."""
+
+    CASES = (
+        (h.Q9, "Yes, Bangalore only.", "I stay in Koramangala."),
+        (h.Q10, "UG and PG courses", "Yes, I have sold tech courses too."),
+    )
+
+    def test_the_missing_part_is_asked_once_not_the_whole_question(self):
+        for question, part, rest in self.CASES:
+            with self.subTest(question=question[:30]):
+                self.assertEqual(slots.plain_answer(question, part), slots.PLAIN_PARTIAL)
+                on = self.run_call(h.ON, _script({question: [part, rest]}))
+                self.assertEqual(len(self.asked(on, question)), 1, "the whole question is asked once")
+                index = next(i for i, t in enumerate(on["trace"]) if t["candidate"] == part)
+                follow_up = on["trace"][index]["delivered"]
+                self.assertTrue(follow_up, "a follow-up was asked")
+                self.assertNotIn(question, follow_up)
+                nxt = h.PLAN[h.PLAN.index(question) + 1] if question != h.PLAN[-1] else None
+                if nxt is not None:
+                    self.assertNotIn(nxt, follow_up, "the plan did not move on past the missing part")
+                key = "q%d" % (h.PLAN.index(question) + 1)
+                rows = [c for c in on["commits"] if c["key"] == key]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["disposition"], "asked_answered")
+
+
+#: Real non-answers (generic wording): never credited, and S23's plain-answer
+#: credit changes nothing about how they are handled (the child-off arm).
+NON_ANSWER_BANK = {
+    h.Q9: ("How many working days are there?", "What?", "Sorry?", "Hello?", "Okay",
+           "I don't know", "I enjoy cooking Italian food on weekends.", "Can you repeat the question?"),
+    h.Q8_OPEN: ("Yes", "Why do you ask?", "Hmm"),
+    h.Q10: ("Yes", "What do you mean?", "I stay in Koramangala."),
+    h.Q3: ("Yes", "Sorry, come again?"),
+}
+
+
+class TestNonAnswerBank(_Flow):
+    def test_the_predicate_never_credits_a_non_answer(self):
+        for question, replies in NON_ANSWER_BANK.items():
+            for reply in replies + ("", "   "):
+                with self.subTest(question=question[:30], reply=reply):
+                    self.assertIsNone(slots.plain_answer(question, reply))
+                    self.assertIsNone(slots.plain_answer(question, reply, question_tail=True))
+        self.assertIsNone(slots.plain_answer(h.Q9, []))
+
+    def test_a_non_answer_is_handled_exactly_as_with_the_child_off(self):
+        for question, replies in NON_ANSWER_BANK.items():
+            key = "q%d" % (h.PLAN.index(question) + 1)
+            for reply in replies:
+                with self.subTest(question=question[:30], reply=reply):
+                    script = _script({question: [reply, PLAIN[question]]})
+                    on = self.run_call(h.ON, script)
+                    child_off = self.run_call(S23_OFF, script)
+                    self.assertEqual(len(self.asked(on, question)), len(self.asked(child_off, question)))
+                    self.assertLessEqual(len(self.asked(on, question)), 3, "within today's caps")
+                    reply_turn = next(i for i, t in enumerate(on["trace"]) if t["candidate"] == reply)
+                    self.assertEqual(on["trace"][reply_turn]["delivered"],
+                                     child_off["trace"][reply_turn]["delivered"])
+                    # Never credited: a row filed answered got its answer from
+                    # the later plain answer, after the bot stayed on the key.
+                    on_rows = [c["disposition"] for c in on["commits"] if c["key"] == key]
+                    if on_rows == ["asked_answered"]:
+                        if question == h.PLAN[-1]:
+                            self.assertNotEqual(on["trace"][reply_turn]["delivered"], "",
+                                                "the bot stayed on the last key")
+                        else:
+                            nxt = h.PLAN[h.PLAN.index(question) + 1]
+                            self.assertNotIn(nxt, on["trace"][reply_turn]["delivered"])
 
 
 if __name__ == "__main__":

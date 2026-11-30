@@ -11370,6 +11370,27 @@ async def _run_native_phone_screening(
         except Exception:  # noqa: BLE001 - a predicate must never break a turn
             return None
 
+    def _m036_plain_full(question: Any, text: Any) -> bool:
+        """M036 S23 (lane J): the turn fully and plainly answers ``question``,
+        read whole or, when it also asks something of the candidate's own in
+        a separate sentence ("I stay in <area>. What are the timings?",
+        "Sorry, which part? I stay in <area>."), on its statement sentences.
+        Dark unless S23 is on (see ``_m036_plain_answer``)."""
+        return (
+            _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+            or _m036_plain_answer(question, text, question_tail=True)
+            == phone_question_slots.PLAIN_FULL
+        )
+
+    def _m036_plain_any(question: Any, text: Any) -> bool:
+        """M036 S23 (lane J): the turn would answer ``question`` at all (full
+        or partial, under either reading): the ambiguity test against the
+        question before the owed one."""
+        return (
+            _m036_plain_answer(question, text) is not None
+            or _m036_plain_answer(question, text, question_tail=True) is not None
+        )
+
     def _m036_plain_answer_log(category: str) -> None:
         """M036 S23 (lane J): content-free (a fixed category only)."""
         _log.info(
@@ -13381,6 +13402,23 @@ async def _run_native_phone_screening(
             ):
                 return
         if (
+            route == "candidate_question" and early_answers is not None
+            and question is not None and s06_kind is None and not identity_response
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and closing.state is not ClosingState.CANDIDATE_QNA
+            and _m036_plain_answer(question, text, question_tail=True)
+            == phone_question_slots.PLAIN_FULL
+        ):
+            # M036 S23 (lane J): a question of the candidate's own followed,
+            # in its own sentences, by a full plain answer to the owed question
+            # ("Sorry, which part? I stay in <area>.") is the answer gate's
+            # mixed case, never a question back: the answer is kept and the
+            # owed question is not asked again.
+            route = None
+            _m036_plain_answer_log("question_first")
+        if (
             route == "candidate_question" and repair_ledger is not None
             and question is not None and s06_kind is None and not identity_response
             and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
@@ -13729,10 +13767,10 @@ async def _run_native_phone_screening(
                 if (
                     (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and s06_kind is None
                     and owed_after_origin is not None
-                    and _m036_plain_answer(owed_after_origin, text) == phone_question_slots.PLAIN_FULL
+                    and _m036_plain_full(owed_after_origin, text)
                     # Words that would equally answer the origin's own question
                     # ("8 LPA" after the pay question) stay with the origin.
-                    and _m036_plain_answer(target.get("question"), text) is None
+                    and not _m036_plain_any(target.get("question"), text)
                 ):
                     # M036 S23 (lane J): words that fully answer the question
                     # owed after the origin are that question's answer: never
@@ -13765,7 +13803,7 @@ async def _run_native_phone_screening(
             if (
                 not heard and not volunteered and s06_kind is None
                 and (plain_owner_key == question.key or target is None)
-                and _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+                and _m036_plain_full(question, text)
             ):
                 # M036 S23 (lane J): the words over a line cut before its
                 # question played answer that question fully: credited as
@@ -13927,8 +13965,8 @@ async def _run_native_phone_screening(
             router_owed = _owed_question_after(router_target) if router_target is not None else None
             if (
                 router_owed is not None
-                and _m036_plain_answer(router_owed, text) == phone_question_slots.PLAIN_FULL
-                and _m036_plain_answer(router_target.get("question"), text) is None
+                and _m036_plain_full(router_owed, text)
+                and not _m036_plain_any(router_target.get("question"), text)
                 and await _await_exchange_commit(router_target)
                 and getattr(state.question_at(cursor), "key", None) == router_owed.key
             ):
@@ -14355,12 +14393,12 @@ async def _run_native_phone_screening(
                 if (
                     early_answers is not None and not answer_present and s06_kind is None
                     and general_followup["key"] is None
-                    and _m036_plain_answer(question, text) == phone_question_slots.PLAIN_FULL
+                    and _m036_plain_full(question, text)
                     # Words that would equally answer the question before it
                     # may continue that answer: the inherited re-ask stands.
-                    and _m036_plain_answer(
+                    and not _m036_plain_any(
                         state.question_at(cursor - 1) if cursor > 0 else None, text,
-                    ) is None
+                    )
                 ):
                     # M036 S23 (lane J): a full plain answer to the owed
                     # question is credited, never met with "you have not

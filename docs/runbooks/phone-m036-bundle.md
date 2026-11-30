@@ -143,11 +143,15 @@ and asked again (the S01 guard, the inherited post-cut router and the
 interrupted re-ask all read it; words that would equally answer the previous
 question, such as "8 LPA" after the pay question, stay with that answer);
 followed by a question of the candidate's own in a separate sentence, it is
-kept (the answer gate's mixed case). A question back, a
+kept (the answer gate's mixed case); the same holds when the candidate's own
+question comes first ("Sorry, which part? I stay in <area>.": no longer a
+question back) and when either shape is said over a cut line (the S01 guard,
+the post-cut router and the interrupted re-ask read the statement sentences
+too). A question back, a
 decline, a bare yes / no, a repeat request, a part-answer or a location with
 only a generic "in <word>" keeps today's handling. Log line
 `phone_m036_plain_answer` (content-free: `related`, `volunteered`, `present`,
-`router`, `mixed`).
+`router`, `mixed`, `question_first`).
 
 `PHONE_REPAIR_BUDGET` (S20) also bounds a question back: a candidate who asks
 something instead of answering is answered and the owed question asked again
