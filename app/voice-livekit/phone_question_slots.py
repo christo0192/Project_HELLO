@@ -849,7 +849,8 @@ PART_ACK_NOTE: dict[str, str] = {
     "q4.prior_day_shift": (
         "Do not describe the office, the area or the commute beyond what they said themselves, "
         "and never say how near, far, easy or convenient a place is from the office unless they "
-        "said so: pick up what they said instead."
+        "said so: pick up what they said instead, such as the area they named or how they will "
+        "get there."
     ),
     "q5.reasons": (
         "Do not comment on how long they stayed anywhere (nothing like a long, steady, decent "
