@@ -904,6 +904,7 @@ describe('the booking contract checker', () => {
     });
     expect(bookContractProblems(missing, new Set(), ANSWERING)).toEqual([
       'POST /api/r1/book: the spec does not name consent_stale',
+      'POST /api/r1/book: the spec does not name choose_application',
     ]);
     const elsewhere = syntheticBookSpec((name, parts) => {
       if (name === 'move') parts.refusals.set(409, ['slot_unavailable']);
@@ -984,11 +985,12 @@ describe('the pending allowance and the error words', () => {
     expect([...BOOK_PENDING].sort()).toEqual([...NAMES].sort());
   });
 
-  it('acts on exactly the nine error words of contract section 6', () => {
+  it('acts on exactly the ten error words of contract section 6 (choose_application: the duplicates release)', () => {
     expect([...R1_BOOK_ERROR_WORDS]).toEqual([
       'already_booked',
       'booking_disabled',
       'cancel_not_allowed',
+      'choose_application',
       'consent_stale',
       'invalid_request',
       'move_not_allowed',

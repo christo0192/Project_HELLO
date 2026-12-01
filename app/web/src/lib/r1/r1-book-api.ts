@@ -38,7 +38,7 @@
 
 import { ApiError } from '../api-client';
 import { isIstDate, istDateOf, type IstDate } from '../ist-datetime';
-import { parseConsentTemplate, r1Request, type R1ConsentTemplate } from './r1-api';
+import { parseConsentTemplate, r1Request, R1ApiError, type R1ChooseOption, type R1ConsentTemplate } from './r1-api';
 
 export const R1_BOOK_ROUTES = Object.freeze({
   consentTemplate: '/api/r1/book/consent-template',
@@ -119,6 +119,7 @@ export const R1_BOOK_CONTRACT: Readonly<Record<R1BookRouteName, R1BookRouteContr
         'grid_token',
         'consent',
         'website',
+        'option',
       ],
       consentKeys: CONSENT_KEYS,
       response: ['status', 'start_at', 'end_at'],
@@ -128,6 +129,7 @@ export const R1_BOOK_CONTRACT: Readonly<Record<R1BookRouteName, R1BookRouteContr
         [409, 'already_booked'],
         [409, 'slot_unavailable'],
         [409, 'consent_stale'],
+        [409, 'choose_application'],
         [400, 'invalid_request'],
         [503, 'temporarily_unavailable'],
         [503, 'booking_disabled'],
@@ -277,6 +279,8 @@ export interface R1BookSubmission {
   consent: R1BookConsentInput;
   /** The honeypot's value: always sent, `''` for people. */
   website: string;
+  /** The option the person picked on the choice step; always sent, `''` before any choice. */
+  option?: string;
 }
 
 // ── Strict parsers ────────────────────────────────────────────────────────────────────────────
@@ -439,7 +443,9 @@ export type R1BookFailure =
   | 'slot_unavailable'
   | 'consent_stale'
   | 'invalid'
-  | 'not_allowed';
+  | 'not_allowed'
+  /** Several applications: the person picks one (`r1BookChooseOptions` reads them). */
+  | 'choose';
 
 const FAILURE_OF_WORD: Readonly<Record<string, R1BookFailure>> = Object.freeze({
   booking_disabled: 'disabled',
@@ -451,7 +457,15 @@ const FAILURE_OF_WORD: Readonly<Record<string, R1BookFailure>> = Object.freeze({
   invalid_request: 'invalid',
   move_not_allowed: 'not_allowed',
   cancel_not_allowed: 'not_allowed',
+  choose_application: 'choose',
 });
+
+export type { R1ChooseOption };
+
+/** The options of a `choose` failure (a 409 `choose_application`), or null for anything else. */
+export function r1BookChooseOptions(error: unknown): readonly R1ChooseOption[] | null {
+  return error instanceof R1ApiError && error.message === 'choose_application' ? error.chooseOptions : null;
+}
 
 /** A dropped request or a gateway failure: the server may or may not have acted. */
 const UNSURE_STATUSES: readonly number[] = [0, 500, 502, 504];
@@ -503,6 +517,7 @@ function bookBody(submission: R1BookSubmission): Json {
     grid_token: submission.grid_token,
     consent: consentBody(submission.consent),
     website: submission.website,
+    option: typeof submission.option === 'string' ? submission.option : '',
   };
 }
 

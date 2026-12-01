@@ -1674,6 +1674,10 @@ paths:
                   type: string
                   maxLength: 200
                   description: The honeypot. A person leaves it empty.
+                option:
+                  type: string
+                  maxLength: 64
+                  description: 'Optional (0151, duplicates never block). The option the person picked from a 409 choose_application answer, sent with the SAME form; an empty string before any choice. Opaque: the server recomputes the eligible applications and accepts it only when it is the current option of one of them for the same typed email (it lives 30 to 60 min); anything else answers the choice again.'
       responses:
         '201':
           description: Booked, or the replay of the booking this request_id already made (the same body). The invitation follows by email.
@@ -1736,7 +1740,7 @@ paths:
                     type: string
                     enum: [not_found]
         '409':
-          description: 'already_booked: this person already holds a live booking (a new request_id while booked); exactly {error}, no time and no detail, held to at least 2000 ms like not_found. slot_unavailable: the slot is not an available start of the current grid (taken, full, past its notice, beyond the horizon, the day or month full), or the grid_token is older than 30 min or cannot be verified by this server (a wrong MAC or a future issue time); load the grid again. consent_stale: the notice changed; template_version names the current one.'
+          description: 'already_booked: this person already holds a live booking or live R1 round on ANY of their candidate rows (0151; a new request_id while booked); exactly {error}, no time and no detail, held to at least 2000 ms like not_found. choose_application (0151): the person (the typed email; every Ashby record of it pooled, duplicates never refuse) has several bookable applications; options lists 2 to 10 {option, title} (an opaque option and the Ashby job title or the mapping label, never an id); resubmit the same form with one option. Held to at least 2000 ms. slot_unavailable: the slot is not an available start of the current grid (taken, full, past its notice, beyond the horizon, the day or month full), or the grid_token is older than 30 min or cannot be verified by this server (a wrong MAC or a future issue time); load the grid again. consent_stale: the notice changed; template_version names the current one.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -1752,12 +1756,29 @@ paths:
                 properties:
                   error:
                     type: string
-                    enum: [already_booked, slot_unavailable, consent_stale]
+                    enum: [already_booked, slot_unavailable, consent_stale, choose_application]
                   template_version:
                     type: string
                     minLength: 1
                     maxLength: 64
                     description: Only with consent_stale, the version of the current notice.
+                  options:
+                    type: array
+                    minItems: 2
+                    maxItems: 10
+                    description: Only with choose_application, in a stable order.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [option, title]
+                      properties:
+                        option:
+                          type: string
+                          pattern: '^o1\.[A-Za-z0-9_-]{43}$'
+                        title:
+                          type: string
+                          minLength: 1
+                          maxLength: 120
         '429':
           description: 'Rate limited by the app before anything is read: the global per-IP limiter, or the per-IP bucket of every /api/r1 route. The body is the shared rate_limit_exceeded envelope, not a booking word (the pages read it as unavailable). The booking throttles are durable and answer 503 temporarily_unavailable instead.'
           headers:

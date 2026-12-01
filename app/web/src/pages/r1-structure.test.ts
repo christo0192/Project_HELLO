@@ -519,7 +519,10 @@ describe('the public booking pages', () => {
     // The one named control on the page (the referrer meta aside): a typed field with a name
     // could reach a native submit.
     const named = [...page.matchAll(/\sname=["{]([^"}]*)/g)].map((match) => match[1]);
-    expect(named.sort()).toEqual(['referrer', 'website']);
+    // r1-book-application: the choice step's radio group (duplicates release). It renders in its
+    // own card INSTEAD of the form, so it can never reach a native submit; the name only groups
+    // the radios for the keyboard.
+    expect(named.sort()).toEqual(['r1-book-application', 'referrer', 'website']);
   });
 
   it('declares a no-referrer policy and a form a native submit cannot leak', () => {
