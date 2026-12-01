@@ -149,7 +149,8 @@ describe('0130 registration and frame', () => {
     // 0140_ashby_business_impact.sql (M031 S5, the business-impact read model) only adds two Ashby tables, one view and six functions — no phone body — so it is exempt by exact name too.
     // 0141_ashby_progress_nudge.sql (M031 S4, the webhook nudge) only creates one function over the progress table — no phone body — so it is exempt by exact name too.
     // 0150_scorecard_communication_rubric.sql (new communication rubric, 2026-12-01) only rewrites the communication library row and inserts scorecard versions — no phone body — so it is exempt by exact name too.
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$/.test(f));
+    // 0152_ashby_ai_interview_mappings.sql (AI Interview job mappings) adds a mapping kind and lifts only Ashby screening functions (profile claim, snapshot import, operation claim, tag, invite reopen, mapping writers) — no phone body — so it is exempt by exact name too.
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$/.test(f));
     expect(nonR1[nonR1.length - 1]).toBe(base);
   });
 

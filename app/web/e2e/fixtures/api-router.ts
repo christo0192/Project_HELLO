@@ -587,8 +587,14 @@ const ROUTES: Array<[string, string, Handler]> = [
   })],
   ['POST', `${ASHBY}/mappings`, ({ body }, db) => {
     const id = mintId();
-    db.ashby.mappings.push({ id, externalJobId: String(body?.external_job_id ?? ''), status: 'paused', statusReason: null, deliveryMode: String(body?.delivery_mode ?? 'email'), hasAiStage: true, hasTaStage: true, label: (body?.label as string | null) ?? null, roleId: String(body?.role_id ?? ''), updatedAt: nowIso() });
+    db.ashby.mappings.push({ id, externalJobId: String(body?.external_job_id ?? ''), status: 'paused', statusReason: null, deliveryMode: String(body?.delivery_mode ?? 'email'), hasAiStage: true, hasTaStage: true, label: (body?.label as string | null) ?? null, roleId: String(body?.role_id ?? ''), kind: 'screening', updatedAt: nowIso() });
     return ok({ ok: true, id, status: 'paused' });
+  }],
+  // 0152: an AI Interview mapping: no role, no stages, live at once.
+  ['POST', `${ASHBY}/mappings/interview`, ({ body }, db) => {
+    const id = mintId();
+    db.ashby.mappings.push({ id, externalJobId: String(body?.external_job_id ?? ''), status: 'enabled', statusReason: null, deliveryMode: 'manual', hasAiStage: false, hasTaStage: false, label: (body?.label as string | null) ?? null, roleId: null, kind: 'r1_interview', updatedAt: nowIso() });
+    return { status: 201, json: { ok: true, id, status: 'enabled', kind: 'r1_interview' } };
   }],
   ['POST', `${ASHBY}/mappings/:id/pause`, ({ params }, db) => {
     const m = db.ashby.mappings.find((x) => x.id === params.id);

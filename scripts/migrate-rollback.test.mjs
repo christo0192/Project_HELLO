@@ -396,6 +396,26 @@ function analyzeMigrations(files) {
             ok(migration, stmt, "SANCTIONED_DROP_NOT_NULL", "0143 public-booking Ashby ids: nullable only behind chk_r1_meet_bookings_source_ids, added and validated first (every Ashby row stays as strict)");
             continue;
           }
+          // 0152 (AI Interview job mappings) lets an r1_interview mapping have no role. It drops
+          // the NOT NULL of exactly ashby_job_mappings.role_id, and only after it has added AND
+          // validated chk_ashby_job_mappings_kind_shape, whose screening branch keeps every
+          // screening row exactly as strict (role_id is not null). Exact and migration-local, like
+          // 0143: the marker, this one statement, and the CHECK (with the screening branch) added
+          // and validated BEFORE the drop, on comment-stripped statements.
+          const sanctionedInterviewRole =
+            migration.startsWith('0152_ashby_ai_interview_mappings') &&
+            tblName === 'ashby_job_mappings' &&
+            /AI-INTERVIEW-ROLE SANCTION/.test(sql) &&
+            /^alter\s+table\s+(?:screening_v2\.)?ashby_job_mappings\s+alter\s+column\s+role_id\s+drop\s+not\s+null\s*$/i.test(stmt) &&
+            (() => {
+              const add = statements.findIndex((s) => /add\s+constraint\s+chk_ashby_job_mappings_kind_shape\s+check\s*\(\s*\(\s*mapping_kind\s*=\s*'screening'\s+and\s+role_id\s+is\s+not\s+null\s*\)/i.test(s));
+              const validate = statements.findIndex((s) => /validate\s+constraint\s+chk_ashby_job_mappings_kind_shape\b/i.test(s));
+              return add >= 0 && validate > add && validate < stmtIndex;
+            })();
+          if (sanctionedInterviewRole) {
+            ok(migration, stmt, "SANCTIONED_DROP_NOT_NULL", "0152 AI interview mappings: role_id nullable only behind chk_ashby_job_mappings_kind_shape, added and validated first (every screening row keeps its role)");
+            continue;
+          }
           red(migration, stmt, "DESTRUCTIVE_DROP_NOT_NULL", "Dropping a NOT NULL constraint is a contract change without reverse SQL");
           continue;
         }

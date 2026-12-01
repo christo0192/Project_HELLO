@@ -39,12 +39,14 @@ export function createAshbyBacklogImportStore(db: SupabaseClient, provider: Ashb
   return {
     async preview(mappingId, actorId) {
       const { data, error } = await db.from('ashby_job_mappings')
-        .select('id, external_job_id, ai_screening_stage_id, config_version, activation_epoch, status')
+        .select('id, external_job_id, ai_screening_stage_id, config_version, activation_epoch, status, mapping_kind')
         .eq('provider', 'ashby').eq('id', mappingId).maybeSingle();
       if (error) throw new Error('ashby_backlog_mapping_read_error');
       const mapping = data as Record<string, unknown> | null;
       if (!mapping) throw new Error('not_found');
       if (mapping.status !== 'enabled') throw new Error('mapping_not_enabled');
+      // 0152: an AI Interview mapping never imports a backlog (the SQL refuses it as well).
+      if (mapping.mapping_kind === 'r1_interview') throw new Error('mapping_incomplete');
       const jobId = typeof mapping.external_job_id === 'string' ? mapping.external_job_id : '';
       const stageId = typeof mapping.ai_screening_stage_id === 'string' ? mapping.ai_screening_stage_id : '';
       const configVersion = typeof mapping.config_version === 'number' ? mapping.config_version : 0;

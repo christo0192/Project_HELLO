@@ -787,7 +787,9 @@ describe('OpenAPI document integrity', () => {
     // POST /api/r1/book, POST /api/r1/book/manage, POST /api/r1/book/manage/move, POST
     // /api/r1/book/manage/cancel and POST /api/r1/book/manage/consent. One verb per path, inline
     // bodies, no new schema. 191 + 7 = 198.
-    expect(Object.keys(paths).length).toBe(198);
+    // 0152 adds POST /api/integrations/ashby/mission-control/mappings/interview (AI Interview
+    // mappings; inline bodies, no new schema). 198 + 1 = 199.
+    expect(Object.keys(paths).length).toBe(199);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

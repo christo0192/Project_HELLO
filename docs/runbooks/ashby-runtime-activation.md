@@ -1239,3 +1239,36 @@ from the R1 result. There is no tool to send an import back to Christy, by desig
 import was a mistake (for example someone typed another applicant's email), screen
 that person by hand and tell engineering. Do not edit `intake_type` in SQL: the
 trigger refuses it.
+
+## 13. AI Interview job mappings (migration 0152)
+
+Ashby Live Jobs has a toggle at the top right: **AI Screening | AI Interview**.
+
+- **AI Screening** is the page as it always was: a mapping names a role (agent) and the
+  screening stages, starts paused, and once resumed drives the screening flow (import, resume
+  parsing, Christy calls, write-back).
+- **AI Interview** lists jobs whose candidates may book the R1 interview with Lexy on the public
+  page, with no agent. "Add mapping" there offers only jobs Ashby lists as **Open** (the server
+  checks again) and makes the job live at once. Rows have Pause, Resume and More > Delete (only
+  when paused, as on the screening list).
+
+What an AI Interview mapping is in the database: `ashby_job_mappings.mapping_kind =
+'r1_interview'`, no role, no stages, no feedback form. One live mapping per job across both
+lists: a job live in one list shows as "Already in AI Screening" / "Already in AI Interview" in
+the other's picker. To move a job from one list to the other, pause and delete it, then add it
+in the other list (the kind never changes; a trigger refuses it).
+
+It never starts screening, and this is enforced, not assumed:
+
+- the screening resolvers treat it as no mapping (`resolveMappingByJobId`, the signal worker's
+  resolver, reconciliation's enabled-mapping loader, backlog preview, the stage catalogue);
+- the database lifts the screening decisions with an explicit `mapping_kind = 'screening'`
+  (profile claim, backlog snapshot functions, Ashby operation claim, Christy tag, invite reopen);
+- BEFORE INSERT guards on `phone_engagements`, `ashby_resume_ingestions` and `ashby_operations`
+  refuse any row of a link on an AI Interview mapping (`r1_interview: an AI interview mapping
+  never gets screening work`). Seeing that message in a log means something tried to screen an
+  AI Interview job and was stopped; tell engineering.
+
+Candidates book R1 on a job that is live in **either** list (the public booking page accepts any
+live enabled mapping of the application's job). Pausing or deleting an AI Interview job stops new
+bookings for it; bookings already made stay.

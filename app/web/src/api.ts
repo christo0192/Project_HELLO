@@ -705,6 +705,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  /**
+   * 0152: make an Open Ashby job live for AI interviews (no agent, no stages, live at once). The
+   * server checks the job is Open; refusals throw `ApiError` with the route's code (409
+   * `already_mapped`, `job_not_open`, `job_unknown`; 502 `probe_unavailable`).
+   */
+  createAshbyInterviewMapping: (body: { external_job_id: string; label?: string }) =>
+    request<{ ok: boolean; id: string; status: 'enabled'; kind: 'r1_interview' }>(
+      '/api/integrations/ashby/mission-control/mappings/interview',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   pauseAshbyMapping: (id: string, reason?: string) =>
     request<AshbyMcActionResponse>(`/api/integrations/ashby/mission-control/mappings/${id}/pause`, {
       method: 'POST',

@@ -546,7 +546,7 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
   async function resolveMappingByJobId(externalJobId: string): Promise<ResolvedMapping> {
     const { data, error } = await supabase
       .from('ashby_job_mappings')
-      .select('id, status, ai_screening_stage_id, delivery_mode, screening_mode, activation_at, activation_epoch, config_version')
+      .select('id, status, ai_screening_stage_id, delivery_mode, screening_mode, activation_at, activation_epoch, config_version, mapping_kind')
       .eq('provider', 'ashby')
       .eq('external_job_id', externalJobId)
       // LIVE rows only (0109). An archived ("deleted") mapping keeps its row,
@@ -561,6 +561,9 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
     if (error) throw new Error('ashby_mapping_read_error');
     if (!data) return { status: 'unknown', id: null, deliveryMode: 'manual' };
     const r = data as Record<string, unknown>;
+    // 0152: an AI Interview mapping exists only so candidates can book R1. To the screening flow
+    // it is no mapping at all, so no import, ingestion, profile step or call can start from it.
+    if (r.mapping_kind === 'r1_interview') return { status: 'unknown', id: null, deliveryMode: 'manual' };
     const status = r.status;
     const mode = r.delivery_mode;
     return {
@@ -581,7 +584,7 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
   async function resolveMappingForLink(applicationLinkId: string): Promise<MaterializationMapping | null> {
     const { data, error } = await supabase
       .from('ashby_application_links')
-      .select('job_mapping_id, ashby_job_mappings ( id, role_id, owner_id, delivery_mode, status )')
+      .select('job_mapping_id, ashby_job_mappings ( id, role_id, owner_id, delivery_mode, status, mapping_kind )')
       .eq('id', applicationLinkId)
       .maybeSingle();
     if (error || !data) return null;
@@ -591,10 +594,13 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
     // Only an ENABLED mapping may drive materialization. A pause landing
     // mid-flight therefore stops new work at execution time, not just at enqueue.
     if (m.status !== 'enabled') return null;
+    // 0152: an AI Interview mapping never materializes screening rows, and a missing role is never
+    // turned into the string "null".
+    if (m.mapping_kind === 'r1_interview' || typeof m.role_id !== 'string' || m.role_id === '') return null;
     const mode = m.delivery_mode;
     return {
       id: String(m.id),
-      roleId: String(m.role_id),
+      roleId: m.role_id,
       ownerId: String(m.owner_id),
       deliveryMode: mode === 'email' || mode === 'both' ? (mode as 'email' | 'both') : 'manual',
     };
