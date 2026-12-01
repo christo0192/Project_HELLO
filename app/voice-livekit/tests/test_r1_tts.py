@@ -29,6 +29,14 @@ from r1_tts import (
 )
 
 
+def v4_default(test):
+    """Run ``test`` with v4 as the default voice profile (the default until 2026-12-01).
+
+    The test pins the Bulbul v4 set; the default is now the Bulbul v3 two-voice set (``v3duo``).
+    """
+    return mock.patch.object(r1_tts, "PROFILE_DEFAULT", r1_tts.PROFILE_V4)(test)
+
+
 def split_all(text: str, size: int, min_chars: int = 60) -> tuple[str, str] | None:
     """Feed ``text`` in ``size``-character chunks; return (fragment, everything after it)."""
     scanner = FirstFragmentScanner(min_chars)
@@ -451,6 +459,79 @@ class TestVoices(unittest.TestCase):
         self.assertEqual(voices.speaker("interviewer"), "anushka")
         self.assertEqual(voices.model, "bulbul:v2")
 
+    def test_an_unset_profile_is_bulbul_v3_in_two_voices(self) -> None:
+        """Owner 2026-12-01: R1 speaks with Bulbul v3, Lexy on Simran and the learner on Kavya."""
+        os.environ["SARVAM_TTS_MODEL"] = "bulbul:v2"  # the screener's voice: ignored by the duo
+        os.environ["SARVAM_TTS_VOICE"] = "anushka"
+        for raw in (None, "", "v3duo", " V3DUO ", "v3duo\n"):
+            with self.subTest(raw=raw):
+                if raw is None:
+                    os.environ.pop("R1_TTS_PROFILE", None)
+                else:
+                    os.environ["R1_TTS_PROFILE"] = raw
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.profile, "v3duo")
+                self.assertEqual(voices.kwargs("interviewer"), {
+                    "model": "bulbul:v3", "speaker": "simran", "pace": 1.0, "temperature": 0.8})
+                self.assertEqual(voices.kwargs("learner"), {
+                    "model": "bulbul:v3", "speaker": "kavya", "pace": 1.0, "temperature": 0.8})
+                self.assertEqual(voices.model, "bulbul:v3")
+                self.assertEqual(voices.notes, ())
+                self.assertTrue(voices.distinct)
+        self.assertEqual(r1_tts.PROFILE_DEFAULT, "v3duo")
+
+    def test_the_duo_overrides_take_bulbul_v3_names_only(self) -> None:
+        os.environ["R1_TTS_LEARNER_VOICE"] = "ritu"
+        os.environ["R1_TTS_INTERVIEWER_VOICE"] = " priya "
+        voices = r1_tts.r1_voice_set()
+        self.assertEqual(voices.profile, "v3duo")
+        self.assertEqual(voices.speaker("learner"), "ritu")
+        self.assertEqual(voices.speaker("interviewer"), "priya")
+        self.assertEqual(voices.notes, ())
+        # A v4 id (for example a leftover secret from the v4 days), a typo or a blank is refused.
+        for bad in ("simran_en_conversation", "zarina_en_conversation", "nobody", "  ", "Kavya"):
+            with self.subTest(bad=bad):
+                os.environ["R1_TTS_LEARNER_VOICE"] = bad
+                os.environ["R1_TTS_INTERVIEWER_VOICE"] = bad
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.speaker("interviewer"), "simran")
+                self.assertEqual(voices.speaker("learner"), "kavya")
+                self.assertEqual(
+                    voices.notes, ("interviewer_voice_rejected", "learner_voice_rejected")
+                )
+                self.assertEqual(voices.model, "bulbul:v3")
+
+    def test_the_duo_never_mixes_models_or_takes_a_v4_id(self) -> None:
+        overrides = (None, "", "simran", "kavya", "neha_en_customer", "nobody_en_test")
+        for interviewer in overrides:
+            for learner in overrides:
+                for key, value in (("R1_TTS_INTERVIEWER_VOICE", interviewer),
+                                   ("R1_TTS_LEARNER_VOICE", learner)):
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+                voices = r1_tts.r1_voice_set()
+                with self.subTest(interviewer=interviewer, learner=learner):
+                    self.assertEqual(voices.model, "bulbul:v3")
+                    for role in r1_tts.VOICES:
+                        self.assertEqual(voices.kwargs(role)["model"], "bulbul:v3")
+                        self.assertIn(voices.speaker(role), r1_tts.V3_SPEAKERS)
+                        self.assertNotIn(voices.speaker(role), r1_tts.V4_SPEAKERS)
+
+    def test_the_bulbul_v3_speaker_lists(self) -> None:
+        self.assertEqual(r1_tts.V3_MODEL, "bulbul:v3")
+        self.assertEqual(dict(r1_tts.V3_LEXY_SPEAKERS),
+                         {"interviewer": "simran", "learner": "kavya"})
+        for speaker in r1_tts.V3_LEXY_SPEAKERS.values():
+            self.assertIn(speaker, r1_tts.V3_FEMALE_SPEAKERS)
+        self.assertEqual(r1_tts.V3_FEMALE_SPEAKERS & r1_tts.V3_MALE_SPEAKERS, frozenset())
+        self.assertEqual(r1_tts.V3_SPEAKERS, r1_tts.V3_FEMALE_SPEAKERS | r1_tts.V3_MALE_SPEAKERS)
+        self.assertEqual(r1_tts.V3_SPEAKERS & r1_tts.V4_SPEAKERS, frozenset())
+        for speaker in r1_tts.V3_SPEAKERS:
+            self.assertRegex(speaker, r"^[a-z]+$")  # plain names, no styled variants
+
+    @v4_default
     def test_an_unset_profile_is_v4_with_the_owner_voices(self) -> None:
         os.environ["SARVAM_TTS_MODEL"] = "bulbul:v3"  # the screener's voice: ignored by v4
         os.environ["SARVAM_TTS_VOICE"] = "simran"
@@ -487,6 +568,7 @@ class TestVoices(unittest.TestCase):
                 self.assertEqual(voices.kwargs("learner"), TODAY)
                 self.assertEqual(voices.notes, ("profile_unknown",))
 
+    @v4_default
     def test_voice_overrides_apply_in_v4_only_and_only_from_the_allowlist(self) -> None:
         os.environ["R1_TTS_LEARNER_VOICE"] = "neha_en_customer"
         os.environ["R1_TTS_INTERVIEWER_VOICE"] = " shalini_en_customer "
@@ -510,6 +592,7 @@ class TestVoices(unittest.TestCase):
         self.assertEqual(voices.notes, ())
         self.assertEqual(voices.speaker("learner"), "zarina_en_conversation")
 
+    @v4_default
     def test_both_voices_always_share_one_model(self) -> None:
         profiles = (None, "", "v4", "v3", "V3", "bogus")
         overrides = (None, "", "simran", "neha_en_customer", "nobody_en_test")
@@ -566,6 +649,7 @@ class TestVoices(unittest.TestCase):
         for speaker in r1_tts.V4_SPEAKERS:
             self.assertRegex(speaker, r"^[a-z]+_en(hi)?_[a-z_]+$")
 
+    @v4_default
     def test_a_voice_set_hands_out_copies_and_an_unknown_role_is_the_interviewer(self) -> None:
         voices = r1_tts.r1_voice_set()
         copy = voices.kwargs("learner")
@@ -625,6 +709,29 @@ class TestInterviewerVoiceMismatch(unittest.TestCase):
         self.assertIn(r1_tts.V4_LEXY_SPEAKERS[r1_tts.INTERVIEWER], r1_tts.V4_FEMALE_SPEAKERS)
         self.assertEqual(r1_tts.V4_FEMALE_SPEAKERS & r1_tts.V4_MALE_SPEAKERS, frozenset())
 
+    def test_mismatches_on_the_bulbul_v3_duo(self):
+        dex = {"R1_INTERVIEWER_LEXY": "0"}
+        cases = [
+            # Lexy (the default) on Simran: female, no mismatch.
+            ({}, None),
+            ({"R1_TTS_PROFILE": "v3duo"}, None),
+            ({"R1_TTS_INTERVIEWER_VOICE": "priya"}, None),
+            ({"R1_TTS_INTERVIEWER_VOICE": "rohan"}, "voice_not_female"),
+            # A leftover v4 id is refused, so Lexy keeps Simran.
+            ({"R1_TTS_INTERVIEWER_VOICE": "simran_en_conversation"}, None),
+            # Dex has no Bulbul v3 voice of his own: the default is flagged until one is set.
+            (dex, "voice_not_male"),
+            ({**dex, "R1_TTS_INTERVIEWER_VOICE": "rohan"}, None),
+            # Christy: never a mismatch.
+            ({"R1_INTERVIEWER_DEX": "0"}, None),
+        ]
+        for env, expected in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                voices = r1_tts.r1_voice_set()
+                self.assertEqual(voices.profile, "v3duo")
+                self.assertEqual(r1_tts.interviewer_voice_mismatch(voices), expected)
+
+    @v4_default
     def test_mismatches(self):
         dex = {"R1_INTERVIEWER_LEXY": "0"}
         cases = [

@@ -65,6 +65,16 @@ try:  # Import once at module load so the first async test is not flagged as slo
 except ImportError:
     _sarvam_plugin = None
 
+import r1_tts  # noqa: E402
+
+
+def v4_default(test):
+    """Run ``test`` with v4 as the default voice profile (the default until 2026-12-01).
+
+    The test pins the Bulbul v4 set; the default is now the Bulbul v3 two-voice set (``v3duo``).
+    """
+    return mock.patch.object(r1_tts, "PROFILE_DEFAULT", r1_tts.PROFILE_V4)(test)
+
 
 @unittest.skipUnless(AgentSession is not None, "livekit-agents is not installed (bare CI)")
 class TestR1SdkContract(unittest.TestCase):
@@ -2153,6 +2163,63 @@ class TestR1VoicesOnTheRealSdk(unittest.IsolatedAsyncioTestCase):
         ):
             os.environ.pop(key, None)
 
+    async def test_default_factory_gives_bulbul_v3_voices_and_keeps_saaras_v4(self) -> None:
+        """Owner 2026-12-01: speech is Bulbul v3 (Simran, Kavya); speech recognition stays on
+        Saaras v4.  The plugin's own speaker table must agree with R1's copy."""
+        import livekit.agents as agents
+        from livekit.plugins import sarvam
+        from livekit.plugins.sarvam import tts as plugin_tts
+
+        import r1_llm
+        import r1_session
+        import r1_tts
+        from tests.test_r1_core import capture_r1_logs
+
+        table = plugin_tts.MODEL_SPEAKER_COMPATIBILITY["bulbul:v3"]
+        self.assertEqual(frozenset(table["female"]), r1_tts.V3_FEMALE_SPEAKERS)
+        self.assertEqual(frozenset(table["male"]), r1_tts.V3_MALE_SPEAKERS)
+        self.assertEqual(frozenset(table["all"]), r1_tts.V3_SPEAKERS)
+
+        captured: dict = {}
+
+        class RecordingSession:
+            def __init__(self, **kwargs) -> None:
+                captured.update(kwargs)
+
+        # A leftover v4 id from the v4 days is refused by name and never reaches the socket.
+        os.environ["R1_TTS_INTERVIEWER_VOICE"] = "simran_en_conversation"
+        with capture_r1_logs() as lines, mock.patch.object(
+            agents, "AgentSession", RecordingSession
+        ), mock.patch.object(sarvam, "STT", lambda **kwargs: ("stt", kwargs)), mock.patch.object(
+            r1_llm, "build_r1_llm", lambda: "llm"
+        ):
+            await r1_session._default_session_factory(None, {})
+        tts = captured["tts"]
+        try:
+            self.assertIsInstance(tts, sarvam.TTS)
+            self.assertEqual(type(tts).__name__, "R1SarvamTTS")
+            self.assertEqual(tts.r1_voice_set.profile, "v3duo")
+            self.assertEqual(tts.model, "bulbul:v3")
+            self.assertEqual(tts._opts.speaker, "simran")
+            self.assertEqual(tts._opts.temperature, 0.8)
+            self.assertEqual(tts.r1_voice_set.speaker("learner"), "kavya")
+            self.assertEqual(captured["stt"], ("stt", {"model": "saaras:v4", "language": "en-IN"}))
+        finally:
+            await tts.aclose()
+        events = [(line.get("error_type"), line.get("error_category")) for line in lines]
+        self.assertIn(("r1_tts_setting_rejected", "interviewer_voice_rejected"), events)
+        self.assertIn(("r1_tts_profile", "v3duo"), events)
+        self.assertNotIn("r1_interviewer_voice_mismatch", [event for event, _ in events])
+        voices = {
+            line["error_category"]: line.get("schema")
+            for line in lines
+            if line.get("error_type") == "r1_tts_voice"
+        }
+        self.assertEqual(voices, {"interviewer": "simran", "learner": "kavya"})
+        profile = next(line for line in lines if line.get("error_type") == "r1_tts_profile")
+        self.assertEqual(profile.get("model"), "bulbul:v3")
+
+    @v4_default
     async def test_default_factory_v4_gives_the_session_one_voiced_tts(self) -> None:
         import livekit.agents as agents
         from livekit.plugins import sarvam

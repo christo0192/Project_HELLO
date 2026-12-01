@@ -49,6 +49,7 @@ from typing import Any, Callable
 
 from r1_tts import (
     INTERVIEWER,
+    PROFILE_V3_DUO,
     PROFILE_V4,
     R1VoiceSet,
     current_voice,
@@ -94,14 +95,15 @@ def build_r1_tts(
 ) -> Any:
     """The session's TTS for ``voice_set``.
 
-    v3 (or no set) is literally ``sarvam.TTS(**r1_tts_kwargs())``: today's class and today's
-    kwargs.  v4 is one ``R1SarvamTTS``; if building it raises, ``on_fallback(exc)`` is told and
-    this session gets the plain v3 TTS instead, so the session (and the line cache, which reads
-    the voice set off the TTS) is wholly in today's voice.
+    The single-voice ``v3`` set (or no set) is literally ``sarvam.TTS(**r1_tts_kwargs())``: the
+    plugin's class and the browser screener's kwargs.  A two-voice set (``v3duo``, the default
+    since 2026-12-01, or ``v4``) is one ``R1SarvamTTS``; if building it raises,
+    ``on_fallback(exc)`` is told and this session gets the plain single-voice TTS instead, so the
+    session (and the line cache, which reads the voice set off the TTS) is wholly in one voice.
     """
     from livekit.plugins import sarvam
 
-    if voice_set is None or voice_set.profile != PROFILE_V4:
+    if voice_set is None or voice_set.profile not in (PROFILE_V4, PROFILE_V3_DUO):
         return sarvam.TTS(**r1_tts_kwargs())
     try:
         return _voiced_tts_class()(voice_set)

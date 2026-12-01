@@ -1958,10 +1958,10 @@ Switches (optional; timing of reads is noted for the M033 switches):
 | `R1_TTS_FLUSH_MIN_CHARS` | 60 | Early-flush length cap; `0` turns the early-flush `tts_node` off |
 | `R1_LINE_CACHE` | on | `off` speaks every scripted line live, as before PR-4c |
 | `R1_SYNTH_PER_MIN` | 5 | Background Sarvam syntheses started per minute (1-30); raise only after the Sarvam tier is confirmed (D13) |
-| `R1_TTS_PROFILE` | v4 | R1's voices, both at once (read once per session): `v4` is Bulbul v4 Flash (the interviewer Lexy `simran_en_conversation`, Dex `deven_en_conversation` with `R1_INTERVIEWER_LEXY=0`, or Christy `simran_en_customer` with `R1_INTERVIEWER_DEX=0`; the learner `zarina_en_conversation`), `v3` is the old voice (`SARVAM_TTS_MODEL` / `SARVAM_TTS_VOICE`) for both; any other value is v3. A Fly **secret** only. **Rollback: `fly secrets set R1_TTS_PROFILE=v3 R1_INTERVIEWER_DEX=0 -a project-hello-voice`** in a zero-live window. See "Voices: Bulbul v4 Flash" below |
+| `R1_TTS_PROFILE` | v3duo | R1's voices, both at once (read once per session). Owner 2026-12-01: the default (empty or `v3duo`) is Bulbul v3 in two voices, the interviewer Lexy `simran` and the learner `kavya`; speech recognition is separate and stays on Saaras v4 (`R1_STT_MODEL`). **Back to the v4 voices: `fly secrets set R1_TTS_PROFILE=v4 -a project-hello-voice`** in a zero-live window. `v4` is Bulbul v4 Flash (the interviewer Lexy `simran_en_conversation`, Dex `deven_en_conversation` with `R1_INTERVIEWER_LEXY=0`, or Christy `simran_en_customer` with `R1_INTERVIEWER_DEX=0`; the learner `zarina_en_conversation`), `v3` is the old voice (`SARVAM_TTS_MODEL` / `SARVAM_TTS_VOICE`) for both; any other value is v3. A Fly **secret** only. **Rollback: `fly secrets set R1_TTS_PROFILE=v3 R1_INTERVIEWER_DEX=0 -a project-hello-voice`** in a zero-live window. See "Voices: Bulbul v4 Flash" below |
 | `R1_INTERVIEWER_DEX` | 1 | The interviewer is not Christy: Dex (male) in spoken lines, prompts and the default interviewer voice `deven_en_conversation`, or Lexy while `R1_INTERVIEWER_LEXY` is on; 0 = Christy and `simran_en_customer` exactly as before, whatever `R1_INTERVIEWER_LEXY` says. Rollback to Christy: `fly secrets set R1_INTERVIEWER_DEX=0 -a project-hello-voice` in a zero-live window. Voice worker only, like the Dex rollback |
 | `R1_INTERVIEWER_LEXY` | 1 | Owner 2026-11-27, only with `R1_INTERVIEWER_DEX`: Lexy (female, she/her) in spoken lines, prompts and the default interviewer voice `simran_en_conversation` since 2026-11-30 (bulbul:v4-flash; `roopa_en_conversational` from 2026-11-27, and `R1_TTS_INTERVIEWER_VOICE=roopa_en_conversational` gives it back; the learner keeps `zarina_en_conversation`); the name and the voice switch together. 0 = Dex exactly as before (content revision 54's texts, `deven_en_conversation`). Rollback to Dex: `fly secrets set R1_INTERVIEWER_LEXY=0 -a project-hello-voice` in a zero-live window. Voice worker only: the Meet chat disclosure, the Ashby feedback card and the staff web still say Lexy (see "The interviewer: Lexy") |
-| `R1_TTS_INTERVIEWER_VOICE` / `R1_TTS_LEARNER_VOICE` | empty | v4 only: swap one voice for another id in `r1_tts.V4_SPEAKERS`; anything else is ignored with `r1_tts_setting_rejected`. Fly secrets only |
+| `R1_TTS_INTERVIEWER_VOICE` / `R1_TTS_LEARNER_VOICE` | empty | The two-voice sets only: swap one voice for another speaker of that set's model (`r1_tts.V3_SPEAKERS` under the default, `r1_tts.V4_SPEAKERS` under `v4`); anything else, a leftover id of the other model included, is ignored with `r1_tts_setting_rejected`. Fly secrets only |
 | `R1_STT_MODEL` | empty (`saaras:v4`) | R1's STT model: `saaras:v4` (default) or `saaras:v3` (the rollback); anything else falls back to `SARVAM_STT_MODEL` with `r1_stt_setting_rejected` |
 
 ### Interrupting with final-only speech recognition
@@ -3518,7 +3518,12 @@ The learner's voice is the same whoever the interviewer is. The Simran and Zarin
 confirmed on Sarvam's Voices page and in the live server's own speaker list on 2026-10-29, and both synthesised live on the pinned plugin (livekit-plugins-sarvam 1.6.4) over the
 two routes R1 uses: the WebSocket stream for live speech, REST for the line cache. No SDK upgrade.
 
-**How it works.** `R1_TTS_PROFILE` (default `v4`) picks a whole voice set, once per session
+**Since 2026-12-01 the default is Bulbul v3 in two voices** (`v3duo`: Lexy `simran`, the learner
+`kavya`, pace 1.0 and temperature 0.8, built by the same `R1SarvamTTS` with one speaker per
+stream); `R1_TTS_PROFILE=v4` selects the v4 set this section describes. Speech recognition is a
+separate setting (`R1_STT_MODEL`, Saaras v4) and does not move with the voices.
+
+**How it works.** `R1_TTS_PROFILE` (default `v3duo`) picks a whole voice set, once per session
 (`r1_tts.r1_voice_set`). The session gets ONE Sarvam TTS (`r1_sarvam.R1SarvamTTS`) whose every
 stream speaks the voice bound to its speech: a scripted line by its line table, an LLM reply by the
 plan it was created for (a role-play reply is the learner's even if the phase moves on before it is

@@ -44,6 +44,14 @@ VOICE_ENV = (
 )
 
 
+def v4_default(test):
+    """Run ``test`` with v4 as the default voice profile (the default until 2026-12-01).
+
+    The test pins the Bulbul v4 set; the default is now the Bulbul v3 two-voice set (``v3duo``).
+    """
+    return mock.patch.object(r1_tts, "PROFILE_DEFAULT", r1_tts.PROFILE_V4)(test)
+
+
 class EnvCase(unittest.TestCase):
     def setUp(self) -> None:
         patcher = mock.patch.dict(os.environ, {}, clear=False)
@@ -138,6 +146,32 @@ class TestBuildR1Tts(EnvCase):
         self.assertIs(type(real), sarvam.TTS)  # today's class, not the subclass
         self.assertFalse(hasattr(real, "r1_voice_set"))
 
+    def test_the_default_builds_one_voiced_tts_on_bulbul_v3(self) -> None:
+        """Owner 2026-12-01: Bulbul v3 in two voices needs the per-stream speaker too."""
+        voices = r1_tts.r1_voice_set()
+        self.assertEqual(voices.profile, "v3duo")
+        tts = r1_sarvam.build_r1_tts(voices)
+        self.assertIsInstance(tts, sarvam.TTS)
+        self.assertEqual(type(tts).__name__, "R1SarvamTTS")
+        self.assertEqual(tts.model, "bulbul:v3")
+        self.assertEqual(tts._opts.speaker, "simran")
+        self.assertEqual(tts._opts.pace, 1.0)
+        self.assertEqual(tts._opts.temperature, 0.8)
+        self.assertEqual(str(tts._opts.target_language_code), "en-IN")
+        self.assertEqual((tts.sample_rate, tts.num_channels), (22050, 1))
+        self.assertTrue(tts.capabilities.streaming)
+        self.assertIs(tts.r1_voice_set, voices)
+
+    def test_a_duo_build_failure_falls_back_to_the_single_voice(self) -> None:
+        seen: list[BaseException] = []
+        boom = RuntimeError("synthetic build failure")
+        with mock.patch.object(r1_sarvam, "_voiced_tts_class", side_effect=boom):
+            tts = r1_sarvam.build_r1_tts(r1_tts.r1_voice_set(), on_fallback=seen.append)
+        self.assertIs(type(tts), sarvam.TTS)
+        self.assertFalse(hasattr(tts, "r1_voice_set"))
+        self.assertEqual(seen, [boom])
+
+    @v4_default
     def test_v4_builds_one_voiced_tts(self) -> None:
         voices = r1_tts.r1_voice_set()
         tts = r1_sarvam.build_r1_tts(voices)
@@ -190,12 +224,16 @@ class TestBuildR1Tts(EnvCase):
 
 @unittest.skipUnless(sarvam is not None, "livekit-plugins-sarvam is not installed (bare CI)")
 class TestVoicedStreams(unittest.IsolatedAsyncioTestCase):
+    PROFILE: str | None = "v4"  # these streams pin the v4 set; the duo's follow below
+
     async def asyncSetUp(self) -> None:
         patcher = mock.patch.dict(os.environ, {"SARVAM_API_KEY": "test-key-not-real"})
         patcher.start()
         self.addCleanup(patcher.stop)
         for key in VOICE_ENV:
             os.environ.pop(key, None)
+        if self.PROFILE is not None:
+            os.environ["R1_TTS_PROFILE"] = self.PROFILE
         self.tts = r1_sarvam.build_r1_tts(r1_tts.r1_voice_set())
 
         async def no_network(_timeout: float):
@@ -261,6 +299,62 @@ class TestVoicedStreams(unittest.IsolatedAsyncioTestCase):
             return self.open()._opts.speaker
 
         self.assertEqual(await asyncio.create_task(speech()), "neha_en_customer")
+
+
+@unittest.skipUnless(sarvam is not None, "livekit-plugins-sarvam is not installed (bare CI)")
+class TestVoicedStreamsOnBulbulV3(TestVoicedStreams):
+    """The same streams on the default set (owner 2026-12-01): Simran and Kavya on bulbul:v3."""
+
+    PROFILE = None
+
+    async def test_each_stream_speaks_the_voice_bound_in_its_task(self) -> None:
+        async def speech(voice):
+            if voice is not None:
+                r1_tts.bind_voice(voice)
+            return self.open()._opts.speaker
+
+        self.assertEqual(await asyncio.create_task(speech("learner")), "kavya")
+        self.assertEqual(await asyncio.create_task(speech("interviewer")), "simran")
+        self.assertEqual(await asyncio.create_task(speech(None)), "simran")
+        self.assertEqual(self.tts._opts.speaker, "simran")
+        self.assertEqual(self.tts._opts.model, "bulbul:v3")
+        for stream in self.streams:
+            self.assertEqual(stream._opts.model, "bulbul:v3")
+            self.assertEqual(stream._opts.temperature, 0.8)
+            self.assertEqual(stream._opts.pace, 1.0)
+
+    async def test_two_speeches_in_flight_never_mix_voices(self) -> None:
+        both_first = asyncio.Event()
+        ready = []
+
+        async def speech(voice: str) -> list[str]:
+            r1_tts.bind_voice(voice)
+            first = self.open()
+            ready.append(voice)
+            if len(ready) == 2:
+                both_first.set()
+            await both_first.wait()
+            await asyncio.sleep(0)
+            second = self.open()
+            return [first._opts.speaker, second._opts.speaker]
+
+        learner, interviewer = await asyncio.gather(
+            asyncio.create_task(speech("learner")), asyncio.create_task(speech("interviewer"))
+        )
+        self.assertEqual(learner, ["kavya"] * 2)
+        self.assertEqual(interviewer, ["simran"] * 2)
+        self.assertEqual(self.tts._opts.speaker, "simran")
+
+    async def test_an_override_voice_is_what_the_stream_speaks(self) -> None:
+        os.environ["R1_TTS_LEARNER_VOICE"] = "ritu"
+        await self.tts.aclose()
+        self.tts = r1_sarvam.build_r1_tts(r1_tts.r1_voice_set())
+
+        async def speech():
+            r1_tts.bind_voice("learner")
+            return self.open()._opts.speaker
+
+        self.assertEqual(await asyncio.create_task(speech()), "ritu")
 
 
 @unittest.skipUnless(sarvam is not None, "livekit-agents is not installed (bare CI)")

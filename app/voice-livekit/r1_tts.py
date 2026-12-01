@@ -30,25 +30,30 @@ prosody per call and a two-letter first fragment sounds choppy.
 
 R1's two voices (owner decision 2026-10-30) are resolved here too, in pure code:
 
-* ``R1_TTS_PROFILE`` picks a WHOLE voice set, atomically.  ``v4`` (the default) is Bulbul v4
+* ``R1_TTS_PROFILE`` picks a WHOLE voice set, atomically.  The default since 2026-12-01
+  (``v3duo``, owner decision) is Bulbul v3 in two voices, Lexy as ``simran`` and the learner as
+  ``kavya``; speech recognition is a separate setting and stays on Saaras v4.  ``v4`` is Bulbul v4
   Flash with Lexy as ``simran_en_conversation`` since 2026-11-30 (``roopa_en_conversational``
   from 2026-11-27; Dex as
   ``deven_en_conversation`` with ``R1_INTERVIEWER_LEXY=0``, Christy as ``simran_en_customer`` with
   ``R1_INTERVIEWER_DEX=0``) and the learner as ``zarina_en_conversation`` whoever the interviewer
-  is; ``v3`` is exactly today's voice (``r1_tts_kwargs``, the browser screener's Simran) for both.
+  is; ``v3`` is the single-voice legacy set (``r1_tts_kwargs``, the browser screener's Simran)
+  for both.
   A model and a speaker are never set apart, because each half-applied flip fails badly on
   plugin 1.6.4 (measured live 2026-10-29): bulbul:v3 with a v4 id raises ``ValueError`` when
   the TTS is built, and bulbul:v4-flash with ``simran`` fails EVERY utterance in-band with a
   400 that the plugin surfaces as a retryable status 500 (dead air, retried three times).
 * The plugin does not validate speakers for a model it does not know (``bulbul:v4-flash`` is
-  not in its compatibility table), so R1 allowlists its v4 ids itself (``V4_SPEAKERS``).
+  not in its compatibility table), so R1 allowlists its v4 ids itself (``V4_SPEAKERS``).  A
+  stream's speaker is set after the plugin's own check, so R1 allowlists the v3 names too
+  (``V3_SPEAKERS``, a copy of the plugin's table).
 * Who is speaking is bound per speech, in a ``ContextVar`` of the speech's own TTS task
   (``bind_voice``): ``r1_sarvam.R1SarvamTTS.stream`` reads it, so concurrent speeches never
   cross voices and the session's TTS instance is never mutated.
 
-The interviewer's name and voice always switch together: under Lexy or Dex the v3 rollback must
-be paired with ``R1_INTERVIEWER_DEX=0`` (v3 is Christy's Simran), and a mismatch (the legacy voice,
-a male voice for Lexy, a non-male voice for Dex) is logged by r1_session as
+The interviewer's name and voice always switch together: under Lexy or Dex the single-voice
+``v3`` set must be paired with ``R1_INTERVIEWER_DEX=0`` (it is Christy's Simran), and a mismatch
+(that legacy voice, a male voice for Lexy, a non-male voice for Dex) is logged by r1_session as
 ``r1_interviewer_voice_mismatch``.
 
 This module logs nothing and imports no R1 module except the stdlib-only r1_script (the persona
@@ -107,7 +112,30 @@ VOICES = (INTERVIEWER, LEARNER)
 
 PROFILE_V4 = "v4"
 PROFILE_V3 = "v3"
-PROFILE_DEFAULT = PROFILE_V4
+# Owner 2026-12-01: R1 speaks with Bulbul v3 again, in two voices (Lexy on Simran, the learner on
+# Kavya).  ``v4`` is the way back to the v4 voices; ``v3`` stays the single-voice legacy set.
+PROFILE_V3_DUO = "v3duo"
+PROFILE_DEFAULT = PROFILE_V3_DUO
+
+V3_MODEL = "bulbul:v3"
+V3_PACE = 1.0
+V3_TEMPERATURE = 0.8
+# Bulbul v3 voices are plain names (no styled variants such as "_en_conversation").
+V3_LEXY_SPEAKERS: Mapping[str, str] = {
+    INTERVIEWER: "simran",
+    LEARNER: "kavya",
+}
+# The speakers plugin 1.6.4 lists for bulbul:v3 (``MODEL_SPEAKER_COMPATIBILITY``), by gender;
+# ``test_r1_sdk_contract`` pins this copy to the installed plugin.
+V3_FEMALE_SPEAKERS = frozenset({
+    "amelia", "ishita", "kavitha", "kavya", "neha", "pooja", "priya", "ritu", "roopa", "rupali",
+    "shreya", "shruti", "simran", "sophia", "suhani", "tanya",
+})
+V3_MALE_SPEAKERS = frozenset({
+    "aayan", "aditya", "advait", "amit", "ashutosh", "dev", "kabir", "manan", "rahul", "ratan",
+    "rohan", "shubh", "sumit", "varun",
+})
+V3_SPEAKERS = V3_FEMALE_SPEAKERS | V3_MALE_SPEAKERS
 
 # The API model id.  There is no plain "bulbul:v4"; v4 Flash is the only v4 the API serves.
 V4_MODEL = "bulbul:v4-flash"
@@ -257,7 +285,8 @@ class R1VoiceSet:
 
     @property
     def distinct(self) -> bool:
-        """True when the two roles really are two voices (v4), False when they share one (v3)."""
+        """True when the two roles really are two voices (v3duo, v4), False when they share one
+        (the legacy v3 set)."""
         return self.interviewer != self.learner
 
 
@@ -275,47 +304,71 @@ def v4_default_speakers() -> Mapping[str, str]:
     )
 
 
-def _v4_speaker(role: str, raw: str | None, notes: list[str]) -> str:
-    """An override of ``role``'s v4 id, if it is allowlisted; otherwise the owner's default.
+def _speaker(
+    role: str, raw: str | None, notes: list[str], allowed: frozenset[str],
+    defaults: Mapping[str, str],
+) -> str:
+    """An override of ``role``'s speaker, if the profile's model allows it; else the default.
 
     Unset or empty is the default with no note.  A value is stripped; one that is blank or not
-    in ``V4_SPEAKERS`` (``simran``, a typo) keeps the default and notes ``<role>_voice_rejected``.
+    in ``allowed`` (a typo, or another model's id such as ``simran`` under v4 or
+    ``simran_en_conversation`` under v3duo) keeps the default and notes ``<role>_voice_rejected``.
     """
     if raw is None or raw == "":
-        return v4_default_speakers()[role]
+        return defaults[role]
     value = raw.strip()
-    if value in V4_SPEAKERS:
+    if value in allowed:
         return value
     notes.append(f"{role}_voice_rejected")
-    return v4_default_speakers()[role]
+    return defaults[role]
+
+
+def _v4_speaker(role: str, raw: str | None, notes: list[str]) -> str:
+    """An override of ``role``'s v4 id, if it is allowlisted; otherwise the owner's default."""
+    return _speaker(role, raw, notes, V4_SPEAKERS, v4_default_speakers())
 
 
 def r1_voice_set() -> R1VoiceSet:
     """R1's voices for this session, read from the environment (once per session).
 
-    The v4 defaults follow the persona (``R1_INTERVIEWER_LEXY``, ``R1_INTERVIEWER_DEX``).
-    Under Lexy or Dex the v3 rollback must be paired with ``R1_INTERVIEWER_DEX=0`` (v3 is
-    Christy's Simran); a mismatch is logged by r1_session as ``r1_interviewer_voice_mismatch``.
+    ``R1_TTS_PROFILE`` unset, empty or ``v3duo`` is the default (owner 2026-12-01): Bulbul v3 in
+    two voices, the interviewer on ``simran`` and the learner on ``kavya``, at today's pace and
+    temperature.  ``v4`` is the Bulbul v4 Flash set, whose defaults follow the persona
+    (``R1_INTERVIEWER_LEXY``, ``R1_INTERVIEWER_DEX``); it sends no temperature (the plugin never
+    sends one for a non-v3 model).  ``v3`` is the single-voice legacy set (the browser screener's
+    ``SARVAM_TTS_*`` voice for both roles), and any other value is that set too, noted
+    ``profile_unknown`` (an unknown value is most likely a typo made during a rollback, so the
+    known-good voice wins).  A name and voice that disagree are logged by r1_session as
+    ``r1_interviewer_voice_mismatch``.
 
-    ``R1_TTS_PROFILE`` unset, empty or ``v4`` is the v4 set; ``v3`` is the legacy set; any other
-    value is the legacy set too, noted ``profile_unknown`` (an unknown value is most likely a
-    typo made during a rollback, so the known-good voice wins).  The overrides
-    ``R1_TTS_INTERVIEWER_VOICE`` and ``R1_TTS_LEARNER_VOICE`` apply in v4 only, and v4 ignores
-    ``SARVAM_TTS_*`` (those stay the browser screener's voice).  v4 sends no temperature (the
-    plugin never sends one for a non-v3 model) and keeps the plugin's en-IN and 22050 Hz.
+    The overrides ``R1_TTS_INTERVIEWER_VOICE`` and ``R1_TTS_LEARNER_VOICE`` apply to the two-voice
+    sets only, each against its own model's speakers (``V3_SPEAKERS``, ``V4_SPEAKERS``).  Both
+    sets keep the plugin's en-IN and 22050 Hz, and neither reads ``SARVAM_TTS_*``.
     """
-    profile = (os.getenv("R1_TTS_PROFILE") or "").strip().lower()
+    profile = (os.getenv("R1_TTS_PROFILE") or "").strip().lower() or PROFILE_DEFAULT
     if profile == PROFILE_V3:
         return legacy_voice_set()
-    if profile not in ("", PROFILE_V4):
+    if profile not in (PROFILE_V4, PROFILE_V3_DUO):
         return legacy_voice_set((NOTE_PROFILE_UNKNOWN,))
     notes: list[str] = []
-    interviewer = _v4_speaker(INTERVIEWER, os.getenv("R1_TTS_INTERVIEWER_VOICE"), notes)
-    learner = _v4_speaker(LEARNER, os.getenv("R1_TTS_LEARNER_VOICE"), notes)
+    interviewer_raw = os.getenv("R1_TTS_INTERVIEWER_VOICE")
+    learner_raw = os.getenv("R1_TTS_LEARNER_VOICE")
+    if profile == PROFILE_V4:
+        interviewer = _v4_speaker(INTERVIEWER, interviewer_raw, notes)
+        learner = _v4_speaker(LEARNER, learner_raw, notes)
+        return R1VoiceSet(
+            PROFILE_V4,
+            {"model": V4_MODEL, "speaker": interviewer, "pace": V4_PACE},
+            {"model": V4_MODEL, "speaker": learner, "pace": V4_PACE},
+            tuple(notes),
+        )
+    interviewer = _speaker(INTERVIEWER, interviewer_raw, notes, V3_SPEAKERS, V3_LEXY_SPEAKERS)
+    learner = _speaker(LEARNER, learner_raw, notes, V3_SPEAKERS, V3_LEXY_SPEAKERS)
+    base = {"model": V3_MODEL, "pace": V3_PACE, "temperature": V3_TEMPERATURE}
     return R1VoiceSet(
-        PROFILE_V4,
-        {"model": V4_MODEL, "speaker": interviewer, "pace": V4_PACE},
-        {"model": V4_MODEL, "speaker": learner, "pace": V4_PACE},
+        PROFILE_V3_DUO,
+        {**base, "speaker": interviewer},
+        {**base, "speaker": learner},
         tuple(notes),
     )
 
@@ -332,12 +385,16 @@ def interviewer_voice_mismatch(voice_set: R1VoiceSet) -> str | None:
     persona = interviewer_persona()
     if persona not in (PERSONA_LEXY, PERSONA_DEX):
         return None
-    if voice_set.profile != PROFILE_V4:
+    if voice_set.profile == PROFILE_V3_DUO:
+        female, male = V3_FEMALE_SPEAKERS, V3_MALE_SPEAKERS
+    elif voice_set.profile == PROFILE_V4:
+        female, male = V4_FEMALE_SPEAKERS, V4_MALE_SPEAKERS
+    else:
         return NOTE_DEX_LEGACY_VOICE
     speaker = voice_set.speaker(INTERVIEWER)
     if persona == PERSONA_LEXY:
-        return None if speaker in V4_FEMALE_SPEAKERS else NOTE_LEXY_VOICE_NOT_FEMALE
-    return None if speaker in V4_MALE_SPEAKERS else NOTE_DEX_VOICE_NOT_MALE
+        return None if speaker in female else NOTE_LEXY_VOICE_NOT_FEMALE
+    return None if speaker in male else NOTE_DEX_VOICE_NOT_MALE
 
 
 # Whose line the TTS of THIS task is speaking.  Set by ``r1_session`` at the top of its
