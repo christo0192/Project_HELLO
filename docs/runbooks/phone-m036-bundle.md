@@ -226,15 +226,17 @@ behaviour: each child keeps its own in-code prerequisites. The transaction in
 section 4 must see `bundle_on` (release) or `bundle_off` (rollback) with the
 expected fingerprint before the halt is lifted.
 
-Expected fingerprints for the complete profiles and the tabled rollback / launch states:
+Expected fingerprints for the complete profiles and the tabled rollback / launch states
+(the API fingerprint folds in the scorer policy version, `phone-evidence-v2` since
+2026-12-01, so every API value changed when that policy text changed):
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `0770-5740-9d6c-341a` | `e796-9c22-f19e-b8df` |
-| baseline / rollback (`all-off`, and an unset profile) | `82e2-935d-3507-569a` | `c2fa-d0f5-fafc-cdb6` |
-| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `5527-ccae-baa4-a9b8` | `e796-9c22-f19e-b8df` |
-| complete bundle ON with no new S07 / S13 probe on a resumed leg (`rollback:PHONE_RECONNECT_PROBES`) | `5727-106c-a2af-1f9f` | `e796-9c22-f19e-b8df` |
-| owner launch state: bundle ON, API carried-answer scoring OFF (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`) | `0770-5740-9d6c-341a` | `e284-5946-9497-00a2` |
+| complete bundle ON (`all-on`) | `0770-5740-9d6c-341a` | `bea3-d9d0-57a9-c66b` |
+| baseline / rollback (`all-off`, and an unset profile) | `82e2-935d-3507-569a` | `af19-cd98-e4dd-0069` |
+| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `5527-ccae-baa4-a9b8` | `bea3-d9d0-57a9-c66b` |
+| complete bundle ON with no new S07 / S13 probe on a resumed leg (`rollback:PHONE_RECONNECT_PROBES`) | `5727-106c-a2af-1f9f` | `bea3-d9d0-57a9-c66b` |
+| owner launch state: bundle ON, API carried-answer scoring OFF (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`) | `0770-5740-9d6c-341a` | `453a-1278-1963-4237` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -371,8 +373,8 @@ the halt is ever lifted.
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      One machine short of that is a partial failure (step 6). The API line must
-     show `bundle_on` with `schema=e284-5946-9497-00a2` for the launch state
-     (carried-answer scoring off), or `schema=e796-9c22-f19e-b8df` if the
+     show `bundle_on` with `schema=453a-1278-1963-4237` for the launch state
+     (carried-answer scoring off), or `schema=bea3-d9d0-57a9-c66b` if the
      complete bundle (`all-on`) was released.
    - The first owner call's `phone_stt_profile` line is `selected_v4` and its
      `phone_tts_profile` line `selected_v4` with `simran_en_conversation`; any
@@ -409,7 +411,7 @@ Emergency (any first-day halt trigger in section 6):
    ```
 
 4. Verify `bundle_off` with `schema=82e2-935d-3507-569a` (phone worker) and
-   `schema=c2fa-d0f5-fafc-cdb6` (API); the next call's `phone_stt_profile` /
+   `schema=af19-cd98-e4dd-0069` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
 5. Resume admissions only when healthy. Later, to return to the manifests'

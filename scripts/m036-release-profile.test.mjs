@@ -20,8 +20,8 @@ function check(name, fn) {
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
 const VOICE_ALL_ON = '0770-5740-9d6c-341a';
 const VOICE_ALL_OFF = '82e2-935d-3507-569a';
-const API_ALL_ON = 'e796-9c22-f19e-b8df';
-const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
+const API_ALL_ON = 'bea3-d9d0-57a9-c66b';
+const API_ALL_OFF = 'af19-cd98-e4dd-0069';
 
 const profile = (target, app) => renderProfile(targetProfiles(target, contract)[app]);
 const voiceChildren = contract.apps.voice.children.map((c) => c.name);
@@ -345,7 +345,7 @@ check('the launch state surgical-off:PHONE_SCORE_CARRIED_ANSWERS is supported: v
   const result = validatePair(profile(target, 'voice'), api, { contract });
   assert.deepEqual(result.errors, []);
   assert.equal(result.voice.fingerprint, VOICE_ALL_ON);
-  assert.equal(result.api.fingerprint, 'e284-5946-9497-00a2');
+  assert.equal(result.api.fingerprint, '453a-1278-1963-4237');
 });
 
 check('the bundle runbook is plain text and its rollback commands name real paths', () => {

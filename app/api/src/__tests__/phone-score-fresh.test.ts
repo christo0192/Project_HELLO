@@ -170,7 +170,7 @@ describe('M036 fresh-inference simulator scorer', () => {
     const prompts = seen.map((r) => r.body.messages.at(-1)!.content);
     const scorecardPrompts = prompts.filter((p) => !p.includes('resume_conflicts'));
     // baseline (flag off) then stt-aware (flag on), per case.
-    expect(scorecardPrompts.map((p) => p.includes('PHONE EVIDENCE POLICY v1'))).toEqual([false, true, false, true]);
+    expect(scorecardPrompts.map((p) => p.includes('PHONE EVIDENCE POLICY v2'))).toEqual([false, true, false, true]);
     // The ON transcript keeps the carried half in time order, right after the
     // fragment it continues and before the answered next question.
     const onPrompt = scorecardPrompts[3];

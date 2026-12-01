@@ -11,6 +11,7 @@ on:
       - 'scripts/test-verify-phone-reason.sh'
       - 'scripts/test-scorecard-partial.sh'
       - 'scripts/test-scorecard-scale.sh'
+      - 'scripts/test-scorecard-communication.sh'
       - 'scripts/test-candidate-questions.sh'
       - 'scripts/test-gate-transcript.sh'
       - 'scripts/test-r1-foundation.sh'
@@ -45,6 +46,7 @@ on:
       - 'scripts/test-verify-phone-reason.sh'
       - 'scripts/test-scorecard-partial.sh'
       - 'scripts/test-scorecard-scale.sh'
+      - 'scripts/test-scorecard-communication.sh'
       - 'scripts/test-candidate-questions.sh'
       - 'scripts/test-gate-transcript.sh'
       - 'scripts/test-r1-foundation.sh'
@@ -164,6 +166,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Scorecard 0093 rubric rescale 1-5 to 1-4 (isolated real Postgres)
         run: bash scripts/test-scorecard-scale.sh
+
+  scorecard-communication-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scorecard 0150 communication rubric for every role (isolated real Postgres)
+        run: bash scripts/test-scorecard-communication.sh
 
   role-drafts-index-test:
     runs-on: ubuntu-latest

@@ -50,8 +50,10 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
     'lib/scorecards/integrity.ts': '44909631044957e406bd657dbbdd03443c2276be3e0ea918a56d02b628a1a94b',
     // M036 S11: the scorer needs its paired date policy; the master moved to phone-bundle.ts.
     // M036 fix lane E: phoneCarriedAnswerCreditEnabled() and the new API child (default off).
-    'lib/scorecards/phone-policy.ts': '249045f3443fe7fcada1e8ee0ae74253e4feee9b3f40b09867022224f4e9608e',
-    'lib/scorecards/phone-bundle.ts': '28acb9b88084117a559edc08f064916a9a1f46bb59bb9328ff18ce2746765a84',
+    // phone-evidence-v2 (owner decision 2026-12-01): scorecard-typed role requirements are
+    // verified; the role-facts profile is no longer printed; the policy version is bumped.
+    'lib/scorecards/phone-policy.ts': '356ab80135ee7aec860b8298acfead00744b4d78b6969dc7de7d6c974cb4ba5d',
+    'lib/scorecards/phone-bundle.ts': 'c2b569205f14fd41a5fd20bbff8d9844be9acb08cbfe92b76cb315c0aac14541',
     'lib/prompts.ts': '639765ed9b4a1ae8cfbfc40541ae916609b4cd6b8e2016c070f43d5f35475a2c',
   };
 
