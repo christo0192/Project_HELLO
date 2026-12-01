@@ -42,6 +42,21 @@ describe('ordered selected-person flow', () => {
     expect(operations.filter((op) => op === 'application.info').length).toBeGreaterThanOrEqual(2);
     expect(h.w.db.tables.r1_meet_bookings).toEqual([]);
   });
+  it('an email row whose link has no Ashby person id, and an email Ashby no longer lists: application.info names the person', async () => {
+    const h = fixture();
+    h.w.db.tables.candidates[0]!.email = h.w.typed.email;
+    h.w.db.tables.ashby_application_links[0]!.external_candidate_id = null;
+    // Ashby no longer carries the typed email on the person (it was changed there after the import).
+    h.person.primaryEmailAddress = { value: 'changed-in-ashby@example.invalid' }; h.person.emailAddresses = [];
+    const answer = await h.run();
+    expect(answer).toEqual(selected(h));
+    const operations = h.w.ashbyCalls.map((c) => c.operation);
+    expect(operations[0]).toBe('candidate.search');
+    expect(operations[1]).toBe('application.info');
+    // The phone lookup is never used: the email named a local row.
+    expect(h.w.db.calls.filter((c) => c.name === 'r1_meet_public_local_rows').map((c) => c.args)).toEqual([
+      { p_email: h.w.typed.email, p_phone: null, p_limit: 21 }]);
+  });
   it('uses local on-file fallback independently of a new typed email', async () => {
     const h = fixture(); h.local(); delete h.person.primaryEmailAddress; h.person.emailAddresses = [];
     expect(await h.run()).toEqual(selected(h));

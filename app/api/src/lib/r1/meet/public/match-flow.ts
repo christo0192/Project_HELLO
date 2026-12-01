@@ -8,7 +8,9 @@
  *      decision block on any of them refuses; their Ashby candidate ids and application ids are
  *      hints (an old or paused application is never a refusal);
  *   2. `candidate.search` on the typed email, ALWAYS: every record that carries exactly the email;
- *   3. the pool = those records + the email rows' Ashby ids (at most 5);
+ *   3. the pool = those records + the email rows' Ashby ids (at most 5); when there is neither (an
+ *      email row whose link has no Ashby person id, an email Ashby no longer lists), the owners of
+ *      the email rows' applications by `application.info`;
  *   4. only when the email named nobody: the local rows of the typed PHONE only, and exactly one
  *      distinct Ashby person behind them, or not_found.
  * Then every pooled record is read (the search entry, or `candidate.info` for an id known only
@@ -42,7 +44,7 @@ import { createR1PublicMatchFactsStore, R1PublicFactsAmbiguous, sanitizeR1Public
 import { decideR1PublicEmailRows, decideR1PublicPhoneRows, readR1PublicAshbyCandidate, readR1PublicAshbySearch,
   pickR1PublicAshbyPool, buildR1PublicPool, decideR1PublicPoolFlags, decideR1PublicApplications,
   decideR1PublicCandidateFlags, resolveR1PublicOnFileEmail, r1PublicMatchAlert, R1_PUBLIC_MATCH_LIMIT_ALERT,
-  R1_PUBLIC_MAX_POOL_APPLICATIONS, type R1PublicMatchRefusal, type R1PublicMatchUnavailable,
+  R1_PUBLIC_MAX_POOL, R1_PUBLIC_MAX_POOL_APPLICATIONS, type R1PublicMatchRefusal, type R1PublicMatchUnavailable,
   type R1PublicAshbyCandidateHit } from './match.js';
 import { matchR1MeetChoiceOption, mintR1MeetChoiceOption } from './tokens.js';
 
@@ -152,7 +154,15 @@ export async function matchR1PublicBooking(deps: R1PublicMatchFlowDeps, input: {
         if (phone.kind === 'unavailable') return limit(phone.reason);
         poolIds = Object.freeze([phone.ashbyCandidateId]);
       } else {
-        const pool = buildR1PublicPool(exact, emailRows.ashbyCandidateIds);
+        let localIds = emailRows.ashbyCandidateIds;
+        // An email row whose link carries no Ashby person id (some older imports), and an email Ashby
+        // no longer lists: application.info of the row's applications names the person.
+        if (exact.length === 0 && localIds.length === 0) {
+          const owners: string[] = [];
+          for (const id of emailRows.applicationIds.slice(0, R1_PUBLIC_MAX_POOL)) { deps.check(); owners.push((await application(id)).candidateId); }
+          localIds = owners;
+        }
+        const pool = buildR1PublicPool(exact, localIds);
         if (pool.kind === 'unavailable') return limit(pool.reason);
         poolIds = pool.ids;
       }
