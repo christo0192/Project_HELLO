@@ -270,7 +270,7 @@
 /* The choice step: one radio per application, each a full-width row with a 44px target. */
 .r1-book__choices { display: grid; gap: 8px; margin: 20px 0; padding: 0; border: 0; min-width: 0; }
 .r1-book__choices > legend { margin: 0 0 8px; padding: 0; color: var(--c-ink); font-size: 14px; font-weight: 600; line-height: 20px; }
-.r1-book__choice { display: flex; min-height: 44px; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--c-control-border); border-radius: var(--radius-control); color: var(--c-ink); font-size: 15px; line-height: 22px; cursor: pointer; }
+.r1-book__choice { display: flex; min-height: 44px; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--c-control-border); border-radius: var(--radius-control); color: var(--c-ink); font-size: 14px; line-height: 20px; cursor: pointer; }
 .r1-book__choice:has(input:checked) { padding: 9px 13px; border: 2px solid var(--c-ink); font-weight: 600; }
 .r1-book__choice:has(input:disabled) { cursor: not-allowed; color: var(--c-ink-muted); }
 .r1-book__choice:focus-within { outline: 2px solid var(--c-ink); outline-offset: 2px; }

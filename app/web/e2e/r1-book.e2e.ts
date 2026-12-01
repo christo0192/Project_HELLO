@@ -34,6 +34,7 @@ import { expectMobileFits, heading } from './fixtures/candidate-flows';
 import {
   BOOK_GRID_TOKEN,
   MANAGE_TOKEN,
+  R1_BOOK_CHOICE_OPTIONS,
   R1_BOOK_FAKE_ROUTES as ROUTES,
   R1_BOOK_TEMPLATE,
   bookSlotStart,
@@ -49,7 +50,7 @@ const TYPED_VALUES = [TYPED.name, TYPED.email, TYPED.phone, '98765'];
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SLOT_TAKEN = 'That time was just taken. Please pick another time.';
 const GETS_ON_LOAD = [`GET ${ROUTES.consentTemplate}`, `GET ${ROUTES.slots}`];
-const BOOK_KEYS = ['consent', 'email', 'grid_token', 'name', 'phone', 'request_id', 'slot_start', 'website'];
+const BOOK_KEYS = ['consent', 'email', 'grid_token', 'name', 'option', 'phone', 'request_id', 'slot_start', 'website'];
 
 /** The consent every booking and re-consent sends: the template's purposes, in order, and India. */
 const CONSENT = {
@@ -195,7 +196,7 @@ test.describe('the booking page (/book)', () => {
     ).toBeVisible();
     await expect(page.getByText('If you do not see it soon, check your spam or junk folder.')).toBeVisible();
 
-    // One POST, with exactly the eight declared keys.
+    // One POST, with exactly the nine declared keys (`option` is '' before any choice).
     const posts = book.state.requests.filter((request) => request.method === 'POST');
     expect(posts.map((request) => `${request.path}${request.query}`)).toEqual([ROUTES.book]);
     const body = posts[0]?.body ?? {};
@@ -209,6 +210,7 @@ test.describe('the booking page (/book)', () => {
       grid_token: BOOK_GRID_TOKEN,
       consent: CONSENT,
       website: '',
+      option: '',
     });
 
     // Nothing typed is shown back or kept: not in the page, not in web storage.
@@ -221,6 +223,50 @@ test.describe('the booking page (/book)', () => {
     await expectBookHygiene(book, TYPED_VALUES);
     await expectMobileFits(page, testInfo);
     await auditA11y(page, testInfo, 'r1-book-booked', { strict: true });
+    book.expectHealthy();
+  });
+
+  test('several applications: the person picks the role, and the same form is sent again with that option', async ({ book }) => {
+    book.state.bookOutcome = 'choose';
+    const { page } = book;
+    await openBook(book);
+    await fillForm(page);
+    await page.getByRole('button', { name: 'Book my interview' }).click();
+
+    // The choice step: both roles as radios, nothing picked, focus on the heading.
+    await expect(heading(page, 'Which role is this interview for?')).toBeVisible(AFTER_SUBMIT);
+    const group = page.getByRole('group', { name: 'Your applications' });
+    await expect(group.getByRole('radio')).toHaveCount(2);
+    await expect(group.getByRole('radio', { name: 'Sales Associate', exact: true })).not.toBeChecked();
+    await expect(group.getByRole('radio', { name: 'Senior Sales Associate', exact: true })).not.toBeChecked();
+
+    // Continue without a pick: an error, and nothing is sent.
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Choose one of your applications.' })).toBeVisible();
+    expect(bodiesOf(book, 'book')).toHaveLength(1);
+
+    // Pick with the keyboard, continue: booked on the same slot.
+    await group.getByRole('radio', { name: 'Senior Sales Associate', exact: true }).focus();
+    await page.keyboard.press('Space');
+    await expect(group.getByRole('radio', { name: 'Senior Sales Associate', exact: true })).toBeChecked();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(heading(page, BOOKED_TITLE)).toBeVisible(AFTER_SUBMIT);
+    await expect(page.locator('.r1-book__when')).toContainText('10:00–10:45 IST');
+
+    // Two POSTs of the same form: the first without a choice, the second with the picked option.
+    const bodies = bodiesOf(book, 'book');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.option).toBe('');
+    expect(bodies[1]?.option).toBe(R1_BOOK_CHOICE_OPTIONS[1]!.option);
+    const formOf = (body: Record<string, unknown> | null | undefined): Record<string, unknown> => {
+      const form = { ...(body ?? {}) };
+      delete form.option;
+      delete form.request_id;
+      return form;
+    };
+    expect(formOf(bodies[1])).toEqual(formOf(bodies[0]));
+    await expectBookHygiene(book, TYPED_VALUES);
+    dropNetworkLogLines(book, 409);
     book.expectHealthy();
   });
 
