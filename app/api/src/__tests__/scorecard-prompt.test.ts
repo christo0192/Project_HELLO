@@ -192,7 +192,9 @@ describe('M036 phone prompt policy', () => {
     expect(prompt).toContain('clear correction supersedes');
     expect(prompt).toContain('not a communication defect');
     expect(prompt).toContain('Do not add a compensating score bump');
-    expect(prompt).toContain('only verified joining deadline/pay ceiling');
+    // phone-evidence-v2: the scorecard's typed facts are the verified requirements.
+    expect(prompt).not.toContain('only verified joining deadline/pay ceiling');
+    expect(prompt).toContain('is a verified, current role requirement for this call');
     expect(prompt).toContain('existing insufficient_evidence/null contract');
     expect(prompt).toContain('"callDateIst":"2026-11-28"');
   });

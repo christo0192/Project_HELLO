@@ -22,7 +22,7 @@ The API switches default to `off` in `app/api/.env.example`:
 | Switch | Effective behavior |
 | --- | --- |
 | `PHONE_M036_BUNDLE` | Master gate. `on` permits opted-in child behavior. |
-| `PHONE_SCORE_STT_AWARE` | With the master ON, appends the same STT evidence policy, resolved role facts and delivery provenance to the v2 metric and supplementary integrity prompts for initial phone scoring. |
+| `PHONE_SCORE_STT_AWARE` | With the master ON, appends the same STT evidence policy, the IST call date and delivery provenance to the v2 metric and supplementary integrity prompts for initial phone scoring. |
 | `PHONE_DATED_ROLE_FACTS` (API mirror, S11) | Required by the scorer since S11: with the master and `PHONE_SCORE_STT_AWARE` ON but this mirror OFF, the scorer stays on the legacy policy (start-up line `s05_requires_s09`). It must equal the voice app's `PHONE_DATED_ROLE_FACTS` (cross-app pair `s09_s05_pair`); the release tool sets all three. |
 
 Only a trimmed case-insensitive `on` enables either switch. Missing, empty,
@@ -56,30 +56,37 @@ remain separate. Missing evidence uses existing null/insufficient-evidence
 semantics; there is no score bump or decision-engine change. Integrity remains
 supplementary.
 
-`phone-policy.ts` exports version 1 of `PhoneRoleFactsProfile` and
-`ResolvedPhoneRoleFacts` for the S09 integration. Resolution requires matching
-role ID, owner verification, version, strict full-year calendar dates and an
-effective/expiry window covering the call date in IST. There is no wall-clock
-fallback. A joining date before the call's IST date is expired; today/future
-dates can remain known. Missing-year, invalid and unverified dates are UNKNOWN.
-Pay is a finite positive annual INR amount only when verified. UNKNOWN ceiling
-cannot be replaced with a historical rubric ceiling or used to invent a salary
-violation. Old dated rubric requirements remain unresolved without verified
-current facts.
+**Role requirements come from the scorecard (policy `phone-evidence-v2`, owner
+decision 2026-12-01).** Everything a recruiter typed in the role's scorecard
+metric instructions and rubrics (a pay ceiling, a joining date, a shift, a
+location, anything else) is a verified, current role requirement and is applied
+exactly as written. The policy says so in its first bullet and never calls a
+scorecard fact unknown, unverified, historical, expired or overridden. There is
+no expiry handling for typed dates: the owner maintains the scorecard and
+removes a date he no longer wants. When the scorecard names no figure a metric
+needs, that metric's own instruction decides (the library compensation text
+marks insufficient evidence when either side is not available). What the
+interviewer says, stored questions and the resume are not role requirements.
+
+`phone-evidence-v1` (2026-11-30) instead treated a separate resolved role-facts
+profile as the only verified ceiling/joining date and printed it as JSON.
+Production supplies no profile, so every ceiling resolved UNKNOWN and
+compensation fit went `insufficient_evidence` on every call even when the
+scorecard said "ceiling is 10LPA CTC". v2 prints only `CALL CONTEXT v2`
+(`{"callDateIst": ...}`); `PhoneRoleFactsProfile` / `resolvePhoneRoleFacts` are
+still exported and tested but their result is never printed.
 
 The legacy prompt says only the recruiter instructions above the transcript
 govern scoring, while the policy is appended after the transcript fence. When
 ON, the policy therefore opens with a PRECEDENCE line: the server-authored
-block is part of the recruiter instructions, is not candidate data, and for the
-items it names (such as a rubric joining date or pay ceiling) overrides the
-above-the-transcript clause. Look-alike text inside an untrusted fence remains
-candidate data. OFF bytes are unchanged.
+block is part of the recruiter instructions and is not candidate data; it
+governs how candidate evidence is read and never replaces, weakens or overrides
+a role requirement written in the scorecard. Look-alike text inside an
+untrusted fence remains candidate data. OFF bytes are unchanged.
 
-**S09 integration is still required.** This base has no authenticated role-facts
-reader/profile. Production wiring therefore supplies no profile and both facts
-resolve to UNKNOWN. Do not promote candidate parses, interviewer assertions,
-stored plans or rubric text to owner-verified facts. S09 must use this same
-versioned resolution contract or reconcile it explicitly during stacking.
+A change to the policy text bumps `PHONE_SCORER_POLICY_VERSION`
+(`phone-bundle.ts`, mirrored in `config/m036-bundle-profile.json`), which
+changes the API start-up fingerprint (`docs/runbooks/phone-m036-bundle.md`).
 
 Enabled scoring reads the question key, question index and disposition of
 existing `phone_session_progress` rows. Provenance carries the existing six
@@ -261,7 +268,8 @@ contract, complete all-ON/surgical-OFF simulations, fresh inference over the 115
 calls and labelled controls, human adjudication, CI/coverage and the production
 owner-call comparison. The fresh-inference run must specifically check that
 the policy is followed: dated joining and pay-ceiling cases stay unresolved
-rather than judged on an old ceiling, and no low score (including shift) rests
+rather than judged on an old ceiling (superseded 2026-12-01 by
+`phone-evidence-v2`: scorecard-typed facts are verified), and no low score (including shift) rests
 on garbled speech or a disposition label alone. An unresolved severe scoring
 problem blocks release. No flag was activated; nothing was merged or deployed.
 

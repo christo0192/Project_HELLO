@@ -2,7 +2,7 @@
   "version": 1,
   "description": "M036 phone bundle: the committed, non-secret list of masters, child switches, child configuration values and dependency rules. Every child is effective only with its app's master ON. Read by scripts/m036-release-profile.mjs; mirrored and pinned by app/voice-livekit/phone_m036_bundle.py and app/api/src/lib/scorecards/phone-bundle.ts.",
   "master": "PHONE_M036_BUNDLE",
-  "scorerPolicyVersion": "phone-evidence-v1",
+  "scorerPolicyVersion": "phone-evidence-v2",
   "apps": {
     "voice": {
       "flyApp": "project-hello-phone-voice",

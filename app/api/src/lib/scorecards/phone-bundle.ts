@@ -12,8 +12,14 @@ import type { createLogger } from '../logger.js';
 
 export const PHONE_M036_MASTER = 'PHONE_M036_BUNDLE';
 
-/** Version of the future-assessment scorer policy the bundle activates. */
-export const PHONE_SCORER_POLICY_VERSION = 'phone-evidence-v1';
+/**
+ * Version of the future-assessment scorer policy the bundle activates. Bumped
+ * with every change to the policy text (phone-policy.ts), so the start-up
+ * fingerprint names the policy a deployment scores with. v2 (2026-12-01): the
+ * scorecard's typed role requirements are verified; no role-facts profile is
+ * printed.
+ */
+export const PHONE_SCORER_POLICY_VERSION = 'phone-evidence-v2';
 
 /** The bundle's on/off convention: trimmed, case-insensitive `on`. */
 export function bundleSwitchOn(value: unknown): boolean {

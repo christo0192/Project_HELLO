@@ -11,8 +11,8 @@ const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, 
 const contract = JSON.parse(read('../../../../config/m036-bundle-profile.json'));
 
 // Pinned in scripts/m036-release-profile.test.mjs too: one canonical text.
-const API_ALL_ON = 'e796-9c22-f19e-b8df';
-const API_ALL_OFF = 'c2fa-d0f5-fafc-cdb6';
+const API_ALL_ON = 'bea3-d9d0-57a9-c66b';
+const API_ALL_OFF = 'af19-cd98-e4dd-0069';
 const ALL_ON = { PHONE_M036_BUNDLE: 'on', PHONE_SCORE_STT_AWARE: 'on', PHONE_DATED_ROLE_FACTS: 'on',
   PHONE_SCORE_CARRIED_ANSWERS: 'on' };
 
