@@ -61,6 +61,14 @@ _MALE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
 _DEX_WORD = re.compile(r"\bdex\b", re.IGNORECASE)
 
 
+def v4_default(test):
+    """Run ``test`` with v4 as the default voice profile (the default until 2026-12-01).
+
+    The test pins the Bulbul v4 set; the default is now the Bulbul v3 two-voice set (``v3duo``).
+    """
+    return mock.patch.object(r1_tts, "PROFILE_DEFAULT", r1_tts.PROFILE_V4)(test)
+
+
 class TestInterviewerPersona(unittest.TestCase):
     """Dex (``R1_INTERVIEWER_LEXY=0``): today's texts, byte for byte."""
 
@@ -202,6 +210,7 @@ class TestPersonaPrompts(unittest.TestCase):
             self.assertEqual(r1_turn_reader.transition_context(), r1_turn_reader.TRANSITION_CONTEXT)
             self.assertTrue(r1_session.r1_agent_instructions().startswith("You are Christy."))
 
+    @v4_default
     def test_voice_personas_and_overrides(self):
         for env, expected in ((DEX, "deven_en_conversation"), (CHRISTY, "simran_en_customer"),
                               ({**CHRISTY, **DEX}, "simran_en_customer"),
@@ -214,6 +223,7 @@ class TestPersonaPrompts(unittest.TestCase):
                 self.assertEqual(voices.interviewer["model"], "bulbul:v4-flash")
                 self.assertEqual(voices.learner["model"], "bulbul:v4-flash")
 
+    @v4_default
     def test_voice_override_rejection_and_v3(self):
         for env, default, override in ((DEX, "deven_en_conversation", "simran_en_customer"),
                                        (CHRISTY, "simran_en_customer", "deven_en_conversation"),
@@ -319,6 +329,7 @@ class TestLexyInterviewer(unittest.TestCase):
                     if ident not in IDS:
                         self.assertEqual(r1_script.persona_text(ident), text)
 
+    @v4_default
     def test_lexy_off_is_todays_dex_byte_for_byte(self):
         for off in ("0", "off", "false", "no", " OFF "):
             for dex in (None, "1", " on "):
@@ -365,6 +376,7 @@ class TestLexyInterviewer(unittest.TestCase):
                     self.assertEqual(sim_persona.fill("{name} {NAME} {he} {him} {his} {He}"),
                                      "Dex DEX he him his He")
 
+    @v4_default
     def test_christy_with_dex_off_whatever_lexy_says(self):
         for lexy in (None, "1", "0"):
             env = dict(CHRISTY)
@@ -429,6 +441,7 @@ class TestLexyInterviewer(unittest.TestCase):
             self.assertIsNone(re.search(r"\b(?:lexy|dex|christy)\b", r1_prompts.learner_prefix(persona),
                                         re.IGNORECASE))
 
+    @v4_default
     def test_lexy_voice_is_simran_conversation_and_the_learner_is_unchanged(self):
         self.assertIn("simran_en_conversation", r1_tts.V4_SPEAKERS)
         self.assertEqual(dict(r1_tts.V4_LEXY_SPEAKERS),
@@ -470,6 +483,7 @@ class TestLexyInterviewer(unittest.TestCase):
             self.assertIn(speaker, female)
         self.assertNotIn("deven_en_conversation", female)
 
+    @v4_default
     def test_voice_mismatch(self):
         cases = [
             ({}, False, None),
@@ -628,6 +642,7 @@ class TestInterviewerAddressDetectors(unittest.TestCase):
 
 
 class TestSessionVoiceMismatch(unittest.TestCase):
+    @v4_default
     def test_session_warnings(self):
         cases = [
             ({}, True, "legacy_voice"),

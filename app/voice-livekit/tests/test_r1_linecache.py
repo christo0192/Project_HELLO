@@ -41,6 +41,16 @@ from r1_linecache import (
 
 RATE = 22050
 
+import r1_tts  # noqa: E402
+
+
+def v4_default(test):
+    """Run ``test`` with v4 as the default voice profile (the default until 2026-12-01).
+
+    The test pins the Bulbul v4 set; the default is now the Bulbul v3 two-voice set (``v3duo``).
+    """
+    return mock.patch.object(r1_tts, "PROFILE_DEFAULT", r1_tts.PROFILE_V4)(test)
+
 
 class FakeTime:
     """A manual clock whose ``sleep`` advances it, so waits cost nothing and can be read back."""
@@ -519,6 +529,7 @@ class TestLineCacheWarm(unittest.IsolatedAsyncioTestCase):
             christy = r1_script.line("L-OPEN-HI", first_name="Asha")
         self.assertEqual(len({cache.key(lexy), cache.key(dex), cache.key(christy)}), 3)
 
+    @v4_default
     async def test_persona_voice_separates_disk_cache(self) -> None:
         import r1_script
         import r1_tts
@@ -1021,6 +1032,7 @@ class TestBuildLineCacheVoices(unittest.TestCase):
         self.seen.append(dict(kwargs))
         return FakeSynthesizer()
 
+    @v4_default
     def test_build_line_cache_takes_the_voices_from_the_session_tts(self) -> None:
         import r1_tts
 
@@ -1056,6 +1068,7 @@ class TestBuildLineCacheVoices(unittest.TestCase):
         build_line_cache(SimpleNamespace(tts=odd), synthesizer_factory=self.factory)
         self.assertEqual(self.seen, [V3])
 
+    @v4_default
     def test_a_roopa_clip_is_never_served_for_simran_lexy(self) -> None:
         """Owner 2026-11-30: Lexy moved from Roopa to Simran conversation.  The key holds the
         speaker, so a clip warmed under Roopa (memory or a machine's disk) is another key; the
@@ -1083,6 +1096,28 @@ class TestBuildLineCacheVoices(unittest.TestCase):
         with mock.patch.dict(os.environ, {"R1_TTS_INTERVIEWER_VOICE": "roopa_en_conversational"}):
             self.assertEqual(r1_tts.r1_voice_set().kwargs("interviewer"), roopa)
 
+    def test_the_default_cache_builds_two_bulbul_v3_synthesizers(self) -> None:
+        """Owner 2026-12-01: Simran and Kavya on bulbul:v3 are two voices, so two synthesizers
+        and two cache keys for the same line."""
+        import r1_tts
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("R1_TTS_PROFILE", "R1_TTS_INTERVIEWER_VOICE", "R1_TTS_LEARNER_VOICE"):
+                os.environ.pop(key, None)
+            voices = r1_tts.r1_voice_set()
+        self.assertEqual(voices.profile, "v3duo")
+        tts = SimpleNamespace(sample_rate=RATE, num_channels=1, r1_voice_set=voices)
+        cache = build_line_cache(SimpleNamespace(tts=tts))
+        synths = {role: cache._synthesizers[role] for role in r1_tts.VOICES}
+        self.assertIsNot(synths["learner"], synths["interviewer"])
+        self.assertEqual(synths["interviewer"]._kwargs, {
+            "model": "bulbul:v3", "speaker": "simran", "pace": 1.0, "temperature": 0.8})
+        self.assertEqual(synths["learner"]._kwargs, {
+            "model": "bulbul:v3", "speaker": "kavya", "pace": 1.0, "temperature": 0.8})
+        self.assertNotEqual(cache.key("Hello there.", "interviewer"),
+                            cache.key("Hello there.", "learner"))
+
+    @v4_default
     def test_the_v4_cache_builds_two_rest_synthesizers_and_v3_one(self) -> None:
         import r1_tts
 
