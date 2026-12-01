@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { matchR1PublicBooking } from '../lib/r1/meet/public/match-flow.js';
 import { bindR1PublicDbDeadline, createR1PublicMatchFactsStore } from '../lib/r1/meet/public/match-facts-store.js';
 import { R1_PUBLIC_IMPORT_REFUSAL_CODES } from '../lib/r1/meet/public/import-store.js';
+import { decideR1PublicApplications } from '../lib/r1/meet/public/match.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { fixtureId } from './support/r1-meet-harness.js';
 
@@ -252,6 +253,95 @@ describe('facts and deadline boundary', () => {
       const result = Promise.resolve(query).catch(() => { returned = true; });
       await Promise.resolve(); await Promise.resolve(); expect(returned).toBe(false);
       finish(); await result; expect(settled).toBe(true); expect(returned).toBe(true);
+    } finally { bound.dispose(); }
+  });
+});
+
+// Production 2026-12-01: one Ashby job held an archived paused mapping (August) beside the live
+// enabled one (0109's partial unique index allows any number of archived rows per job). The by-job
+// read of an UNLINKED application must see only the live row: archived rows never make it ambiguous.
+// An archived row is always paused in production (0109 chk_ashby_job_mappings_archived_not_enabled);
+// the `enabled` archived rows below model drift, to prove an archived row is never picked either way.
+describe('archived job mappings beside the live one', () => {
+  const archivedAt = '2026-08-01T00:00:00.000Z';
+  const archived = (h: ReturnType<typeof fixture>, status: string) => {
+    const row = { id: fixtureId(), provider: 'ashby', external_job_id: 'world-job', status, archived_at: archivedAt };
+    h.w.db.tables.ashby_job_mappings.unshift(row); // first, so a "first row wins" reader would pick it
+    return row;
+  };
+  const live = (h: ReturnType<typeof fixture>) => h.w.db.tables.ashby_job_mappings.find((m) => m.id === h.w.mappingId)!;
+  const view = (h: ReturnType<typeof fixture>) => ({ applicationId: h.w.applicationId, candidateId: h.w.personId,
+    status: 'Active', jobId: 'world-job', stageId: null });
+  const categories = (h: ReturnType<typeof fixture>) => h.w.logs.map((l) => l.meta.error_category);
+
+  it.each(['paused', 'enabled'])('an archived %s row beside the live enabled row: unlinked application imports', async (status) => {
+    const h = fixture(); h.unlinked(); archived(h, status);
+    const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
+    expect(facts).toEqual([{ applicationId: h.w.applicationId, status: 'Active', jobId: 'world-job', stageId: null,
+      stageMilestone: null, mappingEnabled: true, link: null }]);
+    expect(decideR1PublicApplications(facts, { requireR1Stage: false })).toEqual({ kind: 'import', applicationId: h.w.applicationId });
+    const answer = await h.run();
+    expect(answer.status).toBe('selected');
+    expect(categories(h)).not.toContain('r1_meet_public_ambiguous_match');
+    // The import bound the link to the LIVE mapping, never the archived one.
+    expect(h.w.db.tables.ashby_application_links).toHaveLength(1);
+    expect(h.w.db.tables.ashby_application_links[0]).toMatchObject({ intake_type: 'r1_public_booking', job_mapping_id: h.w.mappingId });
+  });
+
+  it.each([1, 2])('only archived rows (%i) for the job: not mapped, never ambiguous', async (count) => {
+    const h = fixture(); h.unlinked(); Object.assign(live(h), { status: 'paused', archived_at: archivedAt });
+    for (let i = 1; i < count; i++) archived(h, 'paused');
+    const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
+    expect(facts[0]).toMatchObject({ mappingEnabled: false, link: null });
+    expect(decideR1PublicApplications(facts, { requireR1Stage: false })).toEqual({ kind: 'not_found', reason: 'unmapped_job' });
+    expect(await h.run()).toEqual({ status: 'not_found' });
+    expect(categories(h)).toContain('r1_meet_public_unmapped_job');
+    expect(categories(h)).not.toContain('r1_meet_public_ambiguous_match');
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_application')).toBe(false);
+  });
+
+  it.each(['paused', 'enabled'])('an archived %s row beside a live PAUSED row: not enabled, never ambiguous', async (status) => {
+    const h = fixture(); h.unlinked(); live(h).status = 'paused'; archived(h, status);
+    const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
+    expect(facts[0]).toMatchObject({ mappingEnabled: false, link: null });
+    expect(decideR1PublicApplications(facts, { requireR1Stage: false })).toEqual({ kind: 'not_found', reason: 'unmapped_job' });
+    expect(await h.run()).toEqual({ status: 'not_found' });
+    expect(categories(h)).toContain('r1_meet_public_unmapped_job');
+    expect(categories(h)).not.toContain('r1_meet_public_ambiguous_match');
+  });
+
+  it('two LIVE rows for one job (impossible under 0109) stay ambiguous', async () => {
+    const h = fixture(); h.unlinked();
+    h.w.db.tables.ashby_job_mappings.push({ id: fixtureId(), provider: 'ashby', external_job_id: 'world-job', status: 'enabled', archived_at: null });
+    await expect(createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false)).rejects.toThrow('r1_public_facts_ambiguous');
+  });
+
+  it('a linked application keeps its own mapping: an archived link mapping is not enabled, the live job row is ignored', async () => {
+    const h = fixture(); const old = archived(h, 'enabled');
+    h.w.db.tables.ashby_application_links[0]!.job_mapping_id = old.id;
+    const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
+    expect(facts[0]).toMatchObject({ mappingEnabled: false, link: { candidateId: h.w.candidateId, terminal: false } });
+  });
+
+  it('real PostgREST: the by-job read asks for live rows only, and an archived row in the answer fails closed', async () => {
+    const h = fixture(); const urls: URL[] = []; let mappings: unknown[] = [];
+    const db = createClient('https://db.world.example.invalid', 'fake-' + 's'.repeat(24), { auth: { persistSession: false }, global: {
+      fetch: async (input) => {
+        const url = new URL(String(input)); urls.push(url);
+        const data = url.pathname.endsWith('/ashby_application_links') ? [] : mappings;
+        return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+    } });
+    const bound = bindR1PublicDbDeadline(db as any, { monotonicNow: h.w.monotonicNow, deadlineAt: 20000 });
+    try {
+      const facts = createR1PublicMatchFactsStore(bound.db);
+      mappings = [{ id: h.w.mappingId, external_job_id: 'world-job', status: 'enabled', archived_at: null }];
+      expect((await facts.facts([view(h)], false))[0]?.mappingEnabled).toBe(true);
+      expect(urls).toHaveLength(2);
+      expect(urls[1]?.searchParams.get('external_job_id')).toBe('in.(world-job)');
+      expect(urls[1]?.searchParams.get('archived_at')).toBe('is.null');
+      mappings = [{ id: fixtureId(), external_job_id: 'world-job', status: 'paused', archived_at: archivedAt }];
+      await expect(facts.facts([view(h)], false)).rejects.toThrow('r1_meet_db_error');
     } finally { bound.dispose(); }
   });
 });
