@@ -1202,8 +1202,10 @@ describe('migration 0144: SQL test wiring (T3)', () => {
     const suite0143 = read(rel);
     const declared = [...lc.matchAll(/create or replace function screening_v2\.(r1_meet_public_[a-z0-9_]+)\(/g)].map((m) => m[1]!);
     expect(declared).toEqual(['r1_meet_public_local_rows', 'r1_meet_public_import_application', 'r1_meet_public_person_r1_check']);
+    // 0151 adds two more, pinned by this suite's section J and left out of the guard the same way.
     const exclusion =
-      `        and x.proname not in (${[...declared, 'r1_meet_public_calendar_fence'].map((n) => `'${n}'`).join(', ')})\n`
+      `        and x.proname not in (${[...declared, 'r1_meet_public_calendar_fence'].map((n) => `'${n}'`).join(', ')},\n`
+      + "                              'r1_meet_public_import_person_application', 'r1_meet_public_person_check')\n"
       + "        and x.proname like 'r1\\_meet\\_public\\_%')";
     expect(suite0143.split(exclusion)).toHaveLength(2);
     expect(suite0143.split('x.proname not in (')).toHaveLength(2);
