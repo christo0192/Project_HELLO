@@ -52,7 +52,7 @@ describe('phone scorer byte-identity fence (PR-5)', () => {
     // M036 fix lane E: phoneCarriedAnswerCreditEnabled() and the new API child (default off).
     // phone-evidence-v2 (owner decision 2026-12-01): scorecard-typed role requirements are
     // verified; the role-facts profile is no longer printed; the policy version is bumped.
-    'lib/scorecards/phone-policy.ts': '2617e1fb8b817f2e6790fec195f039f4cdaf1fbed59a01e6f7948d4d6948099e',
+    'lib/scorecards/phone-policy.ts': '356ab80135ee7aec860b8298acfead00744b4d78b6969dc7de7d6c974cb4ba5d',
     'lib/scorecards/phone-bundle.ts': 'c2b569205f14fd41a5fd20bbff8d9844be9acb08cbfe92b76cb315c0aac14541',
     'lib/prompts.ts': '639765ed9b4a1ae8cfbfc40541ae916609b4cd6b8e2016c070f43d5f35475a2c',
   };

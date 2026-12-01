@@ -406,8 +406,10 @@ async function runAssessmentImpl(
       isRescore,
       roleId: session.role_id ?? null,
       callTimestampIso,
-      // S09 has no verified server profile on this base. Never promote role
-      // rubrics, candidate parses or stored questions to verified role facts.
+      // phone-evidence-v2: the role's scorecard text (metric instructions and
+      // rubrics) IS the verified role requirement. No separate role-facts
+      // profile is supplied, and only the call date from the resolved facts is
+      // printed. Candidate parses and stored questions are never requirements.
       deliveryEvidence,
     }, { master: 'on', sttAware: 'on', datedFacts: 'on' }) : undefined;
     // ── SCHEMA v2: role-configured scorecard scoring ────────────────────

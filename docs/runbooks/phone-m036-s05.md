@@ -79,10 +79,17 @@ still exported and tested but their result is never printed.
 The legacy prompt says only the recruiter instructions above the transcript
 govern scoring, while the policy is appended after the transcript fence. When
 ON, the policy therefore opens with a PRECEDENCE line: the server-authored
-block is part of the recruiter instructions and is not candidate data; it
-governs how candidate evidence is read and never replaces, weakens or overrides
-a role requirement written in the scorecard. Look-alike text inside an
-untrusted fence remains candidate data. OFF bytes are unchanged.
+block is part of the recruiter instructions and is not candidate data; for how
+candidate evidence is read (speech-to-text garble, line checks, bot-caused
+repetition, delivery records) it takes precedence over any earlier instruction,
+and it never replaces, weakens or overrides a role requirement written in the
+scorecard. The line names no "rule above", so it reads correctly in the
+resume-integrity prompt too. Look-alike text inside an untrusted fence remains
+candidate data. OFF bytes are unchanged.
+
+A scorecard date typed without a year (for example "joining by 10th
+November") means the occurrence of that date closest to the IST call date; the
+policy forbids moving it a year later to make it reachable.
 
 A change to the policy text bumps `PHONE_SCORER_POLICY_VERSION`
 (`phone-bundle.ts`, mirrored in `config/m036-bundle-profile.json`), which
