@@ -661,6 +661,33 @@ describe('2b. duplicates never block a booking', () => {
     expect(j.alerts()).toEqual([]);
   });
 
+  it.each(['AI Interview', 'AI Screening'] as const)('(0152) one person, an application on a screening job and one on an AI-Interview-only job: the choice offers both, picking the %s one books, nothing of the screening flow is queued', async (pick) => {
+    const j = journey(); const { w } = j;
+    w.db.tables.ashby_application_links.length = 0;
+    w.db.tables.candidates.length = 0;
+    // The world job is the screening one; a second job is live for AI interviews only.
+    const interviewMapping = fixtureId();
+    w.db.tables.ashby_job_mappings.push({ id: interviewMapping, provider: 'ashby', external_job_id: 'interview-job', status: 'enabled',
+      archived_at: null, mapping_kind: 'r1_interview', role_id: null, ai_screening_stage_id: null, ta_screening_stage_id: null });
+    (w.applications.get(w.applicationId) as Record<string, unknown>).job = { id: 'world-job', title: 'Sales Associate (screening)' };
+    const second = newApplication(j, 'interview-job', 'Inside Sales (AI interview)');
+    const choose = await j.post('/api/r1/book', j.bookBody());
+    expect(choose.status, choose.text).toBe(409);
+    const options = (choose.body as { options: { option: string; title: string }[] }).options;
+    expect(options.map((o) => o.title).sort()).toEqual(['Inside Sales (AI interview)', 'Sales Associate (screening)']);
+    const title = pick === 'AI Interview' ? 'Inside Sales (AI interview)' : 'Sales Associate (screening)';
+    booked(await j.post('/api/r1/book', j.bookBody({ option: options.find((o) => o.title === title)!.option })));
+    const chosen = pick === 'AI Interview' ? second : w.applicationId;
+    expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
+    expect(w.db.tables.r1_meet_bookings[0]).toMatchObject({ ashby_application_id: chosen });
+    expect(w.db.tables.ashby_application_links).toHaveLength(1);
+    expect(w.db.tables.ashby_application_links[0]).toMatchObject({ external_application_id: chosen, intake_type: 'r1_public_booking',
+      job_mapping_id: pick === 'AI Interview' ? interviewMapping : w.mappingId });
+    expect(w.db.tables.job_queue.every((x) => x.name === 'r1-meet')).toBe(true);
+    for (const name of new Set(j.ops.map((o) => o.name))) expect(name, name).not.toMatch(/phone_engagement|resume|ingestion|ashby_operation|profile/);
+    expect(j.alerts()).toEqual([]);
+  });
+
   it('(11) more Ashby records than the pool bound: 503 with the limit alert', async () => {
     const j = journey(); const { w } = j;
     for (let i = 0; i < 5; i++) {

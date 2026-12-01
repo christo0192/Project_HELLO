@@ -396,6 +396,34 @@ test.describe('key states', () => {
     app.expectHealthy();
   });
 
+  test('Ashby Live Jobs: an AI Interview job can be paused, resumed and deleted (Delete only once paused)', async ({ app, page }) => {
+    const job = app.db.ashby.jobs.find((j) => j.status === 'Open' && !app.db.ashby.mappings.some((m) => m.externalJobId === j.id))!;
+    app.db.ashby.mappings.push({ id: 'e2e-interview-1', externalJobId: job.id, status: 'enabled', statusReason: null, deliveryMode: 'manual',
+      hasAiStage: false, hasTaStage: false, label: job.title, roleId: null, kind: 'r1_interview', updatedAt: '2026-12-01T00:00:00.000Z' } as never);
+    await app.goto('/ashby-mission-control');
+    await page.getByRole('button', { name: 'AI Interview' }).click();
+    const list = page.getByRole('list', { name: 'AI interview jobs' });
+    const row = list.getByRole('listitem').first();
+    await expect(row.getByText('Live', { exact: true })).toBeVisible();
+    // Delete is off while live.
+    await row.getByRole('button', { name: /^More actions for / }).click();
+    await expect(page.getByRole('menuitem', { name: /Delete/ })).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Escape');
+    await row.getByRole('button', { name: 'Pause' }).click();
+    await expect(row.getByText('Paused', { exact: true })).toBeVisible();
+    await row.getByRole('button', { name: 'Resume' }).click();
+    await expect(row.getByText('Live', { exact: true })).toBeVisible();
+    await row.getByRole('button', { name: 'Pause' }).click();
+    await expect(row.getByText('Paused', { exact: true })).toBeVisible();
+    await row.getByRole('button', { name: /^More actions for / }).click();
+    await page.getByRole('menuitem', { name: /Delete/ }).click();
+    const confirm = page.getByRole('dialog', { name: 'Delete this AI interview job?' });
+    await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByText('No jobs are open for AI interviews yet.')).toBeVisible();
+    expect(app.db.ashby.mappings.some((m) => m.id === 'e2e-interview-1')).toBe(false);
+    app.expectHealthy();
+  });
+
   test('Ashby Live Jobs says when a list is cut, and when a row could not be read', async ({ app, page }, testInfo) => {
     const [first] = app.db.ashby.workflows;
     app.db.ashby.mappingsTruncated = true;

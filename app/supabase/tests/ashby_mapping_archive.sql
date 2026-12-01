@@ -291,4 +291,113 @@ begin
   if v_code = 'mapping_unavailable' then raise exception '0152 the refusal treats an interview mapping as unmapped'; end if;
   raise notice '0152 PASS: interview mappings created live without a role, screening rules unchanged, no screening work, public import accepted';
 end $$;
+-- 0152 regression side: with a screening mapping AND an AI Interview mapping present, the
+-- screening voice path still works end to end for a screening link (ensure opens the
+-- engagement, admit admits the dial, an ingestion and an Ashby operation are written: the three
+-- guards return NEW), a link with no mapping is not refused by them either, and a NULL link is
+-- refused only by its NOT NULL (never by a guard). The mirror: the same calls for a hand-made,
+-- non-public link on the AI Interview mapping raise the guard.
+do $$
+declare
+  v_role uuid := (select id from screening_v2.roles where title = '0109 archive role A');
+  v_actor uuid := '00000000-0000-4000-8000-000000000152';
+  v_now constant timestamptz := '2026-09-23T12:00:00+05:30';
+  v_res jsonb; v_scr uuid; v_int uuid; v_cand uuid; v_cand_i uuid; v_link uuid; v_link_i uuid; v_link_none uuid;
+  v_eng uuid; v_state text;
+begin
+  insert into auth.users (id, email) values (v_actor, 'sql0152-owner@example.test') on conflict (id) do nothing;
+  -- One screening mapping (enabled, phone_primary) and one AI Interview mapping, both live.
+  v_res := screening_v2.upsert_ashby_job_mapping(null, 'sql0152p-screen', v_role, 'sql0152p-ai', 'sql0152p-ta',
+    null, null, null, v_actor, 'manual', 24, 'paused', null, v_actor);
+  v_scr := (v_res->>'id')::uuid;
+  v_res := screening_v2.set_ashby_mapping_status(v_scr, 'enabled', null, v_actor);
+  if v_res->>'status' <> 'ok' then raise exception '0152p setup: enable screening %', v_res; end if;
+  update screening_v2.ashby_job_mappings set screening_mode = 'phone_primary' where id = v_scr;
+  v_res := screening_v2.create_ashby_interview_mapping('sql0152p-interview', null, v_actor, v_actor);
+  v_int := (v_res->>'id')::uuid;
+  if v_res->>'status' <> 'ok' then raise exception '0152p setup: interview %', v_res; end if;
+
+  -- A screening candidate with a dialable number and consent, on a phone_parsing link (no resume).
+  insert into screening_v2.candidates (role_id, name, email, phone_e164, phone_valid)
+    values (v_role, 'sql0152p screening', 'sql0152p-s@example.test', '+919811520152', true) returning id into v_cand;
+  insert into screening_v2.consent_records (candidate_id, status, consents, version)
+    values (v_cand, 'granted', '{ai_interview,recording,purpose,data_processing,retention,rights}'::screening_v2.consent_type[], '2026-08-04.1');
+  insert into screening_v2.ashby_application_links (external_application_id, external_job_id, job_mapping_id, candidate_id, intake_type, submitted_at)
+    values ('sql0152p-app-s', 'sql0152p-screen', v_scr, v_cand, 'phone_parsing', v_now - interval '1 day') returning id into v_link;
+
+  -- ensure opens the engagement, admit admits the first dial.
+  v_res := screening_v2.ensure_ashby_phone_engagement(v_link, v_now);
+  select id, state into v_eng, v_state from screening_v2.phone_engagements where application_link_id = v_link;
+  if v_eng is null then raise exception '0152p regression: ensure opened no engagement for a screening link: %', v_res; end if;
+  if v_state <> 'eligible' then raise exception '0152p regression: the engagement is % (%), not eligible', v_state, v_res; end if;
+  v_res := screening_v2.admit_phone_attempt(v_eng, 'initial', 'sql0152p', 60, v_now);
+  if v_res->>'status' <> 'ok' then raise exception '0152p regression: admit refused a screening dial: %', v_res; end if;
+  if not exists (select 1 from screening_v2.phone_call_attempts where engagement_id = v_eng) then
+    raise exception '0152p regression: admit wrote no attempt';
+  end if;
+  -- The other two guards return NEW for a screening link.
+  perform screening_v2.advance_ashby_ingestion(v_link, 'queued', null, null, null, null, v_now);
+  if not exists (select 1 from screening_v2.ashby_resume_ingestions where application_link_id = v_link) then
+    raise exception '0152p regression: no ingestion row for a screening link';
+  end if;
+  v_res := screening_v2.enqueue_ashby_operation(v_link, 'scorecard_write', 'sql0152p-op-s', null, null, v_actor);
+  if not exists (select 1 from screening_v2.ashby_operations where application_link_id = v_link) then
+    raise exception '0152p regression: no Ashby operation for a screening link: %', v_res;
+  end if;
+
+  -- A link with NO mapping is not the guards' business either.
+  insert into screening_v2.ashby_application_links (external_application_id, external_job_id, job_mapping_id)
+    values ('sql0152p-app-none', 'sql0152p-nojob', null) returning id into v_link_none;
+  insert into screening_v2.ashby_operations (application_link_id, operation_type, operation_key)
+    values (v_link_none, 'scorecard_write', 'sql0152p-op-none');
+  perform screening_v2.advance_ashby_ingestion(v_link_none, 'queued', null, null, null, null, v_now);
+
+  -- A NULL link is refused by its NOT NULL (23502), never by a guard (P0001) — all three columns are NOT NULL.
+  begin insert into screening_v2.ashby_operations (application_link_id, operation_type, operation_key) values (null, 'scorecard_write', 'sql0152p-null');
+    raise exception '0152p a NULL link was accepted';
+  exception when not_null_violation then null; end;
+  begin insert into screening_v2.ashby_resume_ingestions (application_link_id) values (null);
+    raise exception '0152p a NULL link was accepted';
+  exception when not_null_violation then null; end;
+  begin insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id, state) values (null, v_cand, v_role, 'eligible');
+    raise exception '0152p a NULL link was accepted';
+  exception when not_null_violation then null; end;
+
+  -- The mirror: a hand-made, NON-public link on the AI Interview mapping.
+  insert into screening_v2.candidates (role_id, name, email, phone_e164, phone_valid)
+    values (null, 'sql0152p interview', 'sql0152p-i@example.test', '+919811520153', true) returning id into v_cand_i;
+  insert into screening_v2.consent_records (candidate_id, status, consents, version)
+    values (v_cand_i, 'granted', '{ai_interview,recording,purpose,data_processing,retention,rights}'::screening_v2.consent_type[], '2026-08-04.1');
+  insert into screening_v2.ashby_application_links (external_application_id, external_job_id, job_mapping_id, candidate_id, intake_type, submitted_at)
+    values ('sql0152p-app-i', 'sql0152p-interview', v_int, v_cand_i, 'phone_parsing', v_now - interval '1 day') returning id into v_link_i;
+  begin
+    v_res := screening_v2.ensure_ashby_phone_engagement(v_link_i, v_now);
+    if exists (select 1 from screening_v2.phone_engagements where application_link_id = v_link_i) then
+      raise exception '0152p ensure opened an engagement for an AI interview link: %', v_res;
+    end if;
+  exception when sqlstate 'P0001' then
+    if sqlerrm like '0152p%' then raise; end if;
+    if sqlerrm <> 'r1_interview: an AI interview mapping never gets screening work' then raise; end if;
+  end;
+  begin perform screening_v2.advance_ashby_ingestion(v_link_i, 'queued', null, null, null, null, v_now);
+    raise exception '0152p an ingestion was written for an AI interview link';
+  exception when sqlstate 'P0001' then
+    if sqlerrm <> 'r1_interview: an AI interview mapping never gets screening work' then raise; end if;
+  end;
+  -- enqueue_ashby_operation (0134) maps ANY P0001 from an insert trigger to blocked_terminal (its
+  -- terminal-link guard's word), so the guard surfaces as that refusal and nothing is written.
+  v_res := screening_v2.enqueue_ashby_operation(v_link_i, 'scorecard_write', 'sql0152p-op-i', null, null, v_actor);
+  if v_res->>'status' <> 'blocked_terminal' then raise exception '0152p enqueue_ashby_operation accepted an AI interview link: %', v_res; end if;
+  begin insert into screening_v2.ashby_operations (application_link_id, operation_type, operation_key) values (v_link_i, 'scorecard_write', 'sql0152p-op-i2');
+    raise exception '0152p an Ashby operation was written for an AI interview link';
+  exception when sqlstate 'P0001' then
+    if sqlerrm <> 'r1_interview: an AI interview mapping never gets screening work' then raise; end if;
+  end;
+  if exists (select 1 from screening_v2.phone_engagements where application_link_id = v_link_i)
+     or exists (select 1 from screening_v2.ashby_resume_ingestions where application_link_id = v_link_i)
+     or exists (select 1 from screening_v2.ashby_operations where application_link_id = v_link_i) then
+    raise exception '0152p screening work exists for an AI interview link';
+  end if;
+  raise notice '0152 PASS: the screening voice path works beside an AI Interview mapping; the AI Interview link gets none of it';
+end $$;
 rollback;
