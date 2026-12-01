@@ -2,9 +2,9 @@
  * The database side of the public booking page's on-the-spot import (M035 S12, dark; S12-PLAN R18).
  *
  * WHAT IT SENDS. `callR1PublicImportRpc(db, input)` makes ONE call over the service-role client
- * (`db.rpc`, a POST): `screening_v2.r1_meet_public_import_application(p_ashby_application_id text,
- * p_ashby_candidate_id text, p_ashby_job_id text, p_ashby_stage_id text, p_name text, p_email text,
- * p_phone_e164 text, p_now timestamptz default now())` of migration 0144, with exactly those eight
+ * (`db.rpc`, a POST): `screening_v2.r1_meet_public_import_person_application(p_ashby_application_id text,
+ * p_ashby_candidate_id text, p_ashby_candidate_ids text[] (0151), p_ashby_job_id text, p_ashby_stage_id text, p_name text, p_email text,
+ * p_phone_e164 text, p_now timestamptz default now())` of migration 0151, with exactly those nine
  * keys in that order, each taken from the matching named field of the input and nothing else (an
  * extra key on the input never reaches the call). Every value comes from the caller's two Ashby
  * reads (import.ts); this module never sees a typed form value. The values travel in the POST body
@@ -34,8 +34,11 @@ import { R1MeetJobError, R1_MEET_DB_ERROR } from '../jobs.js';
 
 type Db = typeof supabase;
 
-/** The import RPC (migration 0144 §7). */
-export const R1_PUBLIC_IMPORT_RPC = 'r1_meet_public_import_application';
+/**
+ * The import RPC: migration 0151 §2, the 0144 §7 import with the whole person (the pool of Ashby
+ * records; holds and one R1 per person read every one). 0144's function is no longer called.
+ */
+export const R1_PUBLIC_IMPORT_RPC = 'r1_meet_public_import_person_application';
 
 /** The RPC's refusal codes, in its order of precedence (0144 §7). Frozen. */
 export const R1_PUBLIC_IMPORT_REFUSAL_CODES = Object.freeze([
@@ -51,6 +54,7 @@ export type R1PublicImportRefusalCode = (typeof R1_PUBLIC_IMPORT_REFUSAL_CODES)[
 export const R1_PUBLIC_IMPORT_INVALID_FIELDS = Object.freeze([
   'application_id',
   'ashby_candidate_id',
+  'ashby_candidate_ids',
   'job_id',
   'stage_id',
   'name',
@@ -64,6 +68,8 @@ export type R1PublicImportInvalidField = (typeof R1_PUBLIC_IMPORT_INVALID_FIELDS
 export interface R1PublicImportRpcInput {
   readonly applicationId: string;
   readonly ashbyCandidateId: string;
+  /** Every Ashby record of the person (1..10 UUID-shaped ids; 0151). */
+  readonly ashbyCandidateIds: readonly string[];
   readonly jobId: string;
   readonly stageId: string | null;
   readonly name: string | null;
@@ -152,7 +158,7 @@ function readAnswer(raw: unknown): R1PublicImportRpcAnswer {
 // ── The call ────────────────────────────────────────────────────────────────
 
 /**
- * Import one Ashby application through the 0144 RPC (see the header). Throws
+ * Import one Ashby application through the 0151 RPC (see the header). Throws
  * `R1MeetJobError('r1_meet_db_error')` on any failure.
  */
 export async function callR1PublicImportRpc(db: Db, input: R1PublicImportRpcInput): Promise<R1PublicImportRpcAnswer> {
@@ -160,6 +166,7 @@ export async function callR1PublicImportRpc(db: Db, input: R1PublicImportRpcInpu
     db.rpc(R1_PUBLIC_IMPORT_RPC, {
       p_ashby_application_id: input.applicationId,
       p_ashby_candidate_id: input.ashbyCandidateId,
+      p_ashby_candidate_ids: [...input.ashbyCandidateIds],
       p_ashby_job_id: input.jobId,
       p_ashby_stage_id: input.stageId,
       p_name: input.name,

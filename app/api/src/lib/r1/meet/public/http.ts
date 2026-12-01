@@ -6,10 +6,12 @@ import type { R1PublicSlotGrid } from './slots.js';
 
 export const R1_PUBLIC_PRIVACY_FLOOR_MS = 2000;
 export type R1PublicError = 'booking_disabled' | 'temporarily_unavailable' | 'invalid_request' | 'not_found'
-  | 'already_booked' | 'slot_unavailable' | 'consent_stale' | 'move_not_allowed' | 'cancel_not_allowed';
+  | 'already_booked' | 'slot_unavailable' | 'consent_stale' | 'move_not_allowed' | 'cancel_not_allowed'
+  | 'choose_application';
 const statuses: Record<R1PublicError, number> = {
   booking_disabled: 503, temporarily_unavailable: 503, invalid_request: 400, not_found: 404,
   already_booked: 409, slot_unavailable: 409, consent_stale: 409, move_not_allowed: 409, cancel_not_allowed: 409,
+  choose_application: 409,
 };
 export interface R1PublicHttpAnswer { readonly status: number; readonly headers: Readonly<Record<string, string>>; readonly body: Readonly<Record<string, unknown>> }
 export interface R1PublicTiming { readonly startedAt: number; readonly monotonicNow: () => number; readonly sleep: (ms: number) => Promise<void> }
@@ -22,6 +24,8 @@ function answer(status: number, body: Record<string, unknown>, retry = false): R
 export function r1PublicError(error: R1PublicError, templateVersion?: string): R1PublicHttpAnswer {
   // Runtime callers cannot turn an unknown SQL code into a public error word.
   if (!Object.prototype.hasOwnProperty.call(statuses, error)) return r1PublicError('temporarily_unavailable');
+  // Only r1PublicChoose may answer this word (it carries the options).
+  if (error === 'choose_application') return r1PublicError('temporarily_unavailable');
   if (error === 'consent_stale') {
     if (typeof templateVersion !== 'string' || templateVersion.length < 1 || templateVersion.length > 64) return r1PublicError('temporarily_unavailable');
     return answer(409, { error, template_version: templateVersion });
@@ -49,6 +53,22 @@ export async function r1PublicRefuse(error: R1PublicError, timing: R1PublicTimin
 export function sendR1PublicAnswer(res: Response, result: R1PublicHttpAnswer): void {
   for (const [key, value] of Object.entries(result.headers)) res.setHeader(key, value);
   res.status(result.status).json(result.body);
+}
+/**
+ * The choice step (duplicates release): one person, several eligible applications. 409
+ * `choose_application` with at most 10 `{ option, title }` in a stable order; `option` is opaque
+ * (tokens.ts), `title` the Ashby job title or the mapping's label (the owner accepted that whoever
+ * types the email sees them). Answered after the same 2 s floor as a refusal.
+ */
+export async function r1PublicChoose(options: readonly { option: string; title: string }[], timing: R1PublicTiming): Promise<R1PublicHttpAnswer> {
+  if (!Array.isArray(options) || options.length < 2 || options.length > 10
+    || !options.every((o) => typeof o?.option === 'string' && /^o1\.[A-Za-z0-9_-]{43}$/.test(o.option)
+      && typeof o.title === 'string' && o.title.length >= 1 && o.title.length <= 120)) {
+    return r1PublicError('temporarily_unavailable');
+  }
+  await r1PublicPrivacyFloor(timing);
+  return answer(409, { error: 'choose_application',
+    options: Object.freeze(options.map((o) => Object.freeze({ option: o.option, title: o.title }))) });
 }
 export function r1PublicBooked(slot: R1PublicReplay): R1PublicHttpAnswer {
   return answer(201, { status: 'booked', start_at: slot.start_at, end_at: slot.end_at });

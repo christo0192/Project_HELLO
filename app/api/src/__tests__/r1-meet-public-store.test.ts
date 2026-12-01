@@ -133,8 +133,8 @@ describe('0143 strict service-role wrappers', () => {
   });
   it('audits import arguments independently of permissive fake tables', async () => {
     const { w, i } = setup();
-    w.scriptRpc('r1_meet_public_import_application', { data: { status: 'imported', candidate_id: i.candidateId, application_link_id: w.mappingId }, error: null });
-    await callR1PublicImportRpc(w.client, { applicationId: i.applicationId, ashbyCandidateId: w.personId,
+    w.scriptRpc('r1_meet_public_import_person_application', { data: { status: 'imported', candidate_id: i.candidateId, application_link_id: w.mappingId }, error: null });
+    await callR1PublicImportRpc(w.client, { applicationId: i.applicationId, ashbyCandidateId: w.personId, ashbyCandidateIds: [w.personId],
       jobId: 'world-job', stageId: null, name: w.onFile.name, email: w.onFile.email, phoneE164: w.onFile.phone, nowIso: i.nowIso });
     const args = w.db.calls.at(-1)!.args;
     expect(args!.p_name).toBe(w.onFile.name);

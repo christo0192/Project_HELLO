@@ -40,6 +40,10 @@
 --   I r1_meet_public_person_r1_check: the book path's one-R1-per-person lookup (S12 fix round
 --     F3): every invalid input, application_unknown, r1_completed only for the person's OTHER
 --     candidates, the exact answers, no write, and the privileges.
+--   J 0151 (duplicates never block): r1_meet_public_person_check over the pool of Ashby records
+--     (every invalid input, application_unknown, dsar_hold, candidate_ineligible, already_booked,
+--     r1_completed, eligible, no write, privileges), the pooled import
+--     r1_meet_public_import_person_application, and the two r1_meet_public_refusal hunks.
 --
 -- The clock is pinned: p_now = 2026-12-01 04:00 UTC everywhere; nothing asserts on now(). Fixture
 -- ids live in 7f144000-0000-4000-8000-<kind:4><n:8> (unused elsewhere): 1 auth users, 2 roles,
@@ -1869,6 +1873,177 @@ begin
   v := _r1_mpi_tests.runs_as('service_role', 'I r1_meet_public_person_r1_check', v_sql);
   perform _r1_mpi_tests.assert('I service_role: the lookup answers r1_completed',
     v = '{"status":"refused","code":"r1_completed"}'::jsonb, v::text);
+end;
+$$;
+
+-- =================================================================================================
+-- J. 0151 (duplicates never block): r1_meet_public_person_check over the pool, the pooled import
+--    r1_meet_public_import_person_application, and the two r1_meet_public_refusal hunks.
+-- =================================================================================================
+-- Fixtures 360..389 (candidates id(10, n), applications id(22, n), Ashby people id(26, n), rounds
+-- id(27, n), DSAR id(14, n)). The person check and the refusal write nothing; the pooled import
+-- writes one link and one shell, as 0144's does.
+do $$
+declare
+  k_m1 constant uuid := _r1_mpi_tests.id(13, 1);
+  k_m5 constant uuid := _r1_mpi_tests.id(13, 5);
+  k_m6 constant uuid := _r1_mpi_tests.id(13, 6);
+  k_t0 constant timestamptz := _r1_mpi_tests.t0();
+  v jsonb;
+  v_before jsonb;
+  v_c uuid;
+  v_code text;
+  v_role text;
+  v_sql text;
+  v_pool text[];
+begin
+  -- Person 360 (to be booked through candidate 360) and a DUPLICATE Ashby record 361 of the same
+  -- human, whose own local candidate 362 completed R1.
+  v_c := _r1_mpi_tests.cand(360);
+  perform _r1_mpi_tests.link(360, k_m1, v_c);
+  v_c := _r1_mpi_tests.cand(362);
+  perform _r1_mpi_tests.link(362, k_m1, v_c, p_person => 361);
+  perform _r1_mpi_tests.sales_round(362, v_c, 'completed', 1);
+  -- Person 363, duplicate record 364 whose candidate 365 has a DSAR hold (and 366 a decision block
+  -- under record 367).
+  v_c := _r1_mpi_tests.cand(363);
+  perform _r1_mpi_tests.link(363, k_m1, v_c);
+  v_c := _r1_mpi_tests.cand(365);
+  perform _r1_mpi_tests.link(365, k_m1, v_c, p_person => 364);
+  perform _r1_mpi_tests.dsar(365, v_c, 'restrict', 'pending');
+  v_c := _r1_mpi_tests.cand(366);
+  perform _r1_mpi_tests.link(366, k_m1, v_c, p_person => 367);
+  update screening_v2.candidates set decision_use_blocked_at = k_t0 where id = v_c;
+  -- Person 368 with another row 369 (same Ashby id) holding a LIVE invited round.
+  v_c := _r1_mpi_tests.cand(368);
+  perform _r1_mpi_tests.link(368, k_m1, v_c);
+  v_c := _r1_mpi_tests.cand(369);
+  perform _r1_mpi_tests.link(369, k_m1, v_c, p_person => 368);
+  perform _r1_mpi_tests.sales_round(369, v_c, 'invited', 0);
+  -- Candidate 370: a link whose OWN mapping is archived (M6, mpi-job-6) while the job has the live
+  -- enabled M7; candidate 371: a link on archived M5 (mpi-job-5 has no live mapping).
+  v_c := _r1_mpi_tests.cand(370);
+  perform _r1_mpi_tests.link(370, k_m6, v_c);
+  v_c := _r1_mpi_tests.cand(371);
+  perform _r1_mpi_tests.link(371, k_m5, v_c);
+
+  v_before := _r1_mpi_tests.counts();
+
+  -- Invalid input: a closed field, in order; nothing read.
+  v := screening_v2.r1_meet_public_person_check(null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('J person_check invalid_request: candidate_id first', v = '{"status":"invalid_request","field":"candidate_id"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), 'not-a-uuid', array[_r1_mpi_tests.id(26, 360)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check invalid_request: application_id', v = '{"status":"invalid_request","field":"application_id"}'::jsonb, v::text);
+  foreach v_code in array array['null', 'empty', 'eleven', 'not a uuid', 'a null element'] loop
+    v_pool := case v_code
+      when 'null' then null
+      when 'empty' then array[]::text[]
+      when 'eleven' then array(select _r1_mpi_tests.id(26, 900 + g)::text from generate_series(1, 11) g)
+      when 'not a uuid' then array['mpi-person']
+      else array[null::text] end;
+    v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text, v_pool, k_t0);
+    perform _r1_mpi_tests.assert('J person_check invalid_request: ashby_candidate_ids ' || v_code,
+      v = '{"status":"invalid_request","field":"ashby_candidate_ids"}'::jsonb, v::text);
+  end loop;
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text,
+    array[_r1_mpi_tests.id(26, 360)::text], null);
+  perform _r1_mpi_tests.assert('J person_check invalid_request: now', v = '{"status":"invalid_request","field":"now"}'::jsonb, v::text);
+
+  -- application_unknown.
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 362)::text,
+    array[_r1_mpi_tests.id(26, 360)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check application_unknown: the link is bound to another candidate',
+    v = '{"status":"refused","code":"application_unknown"}'::jsonb, v::text);
+
+  -- The pool decides: the duplicate record's completed R1 counts only when the record is pooled.
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text,
+    array[_r1_mpi_tests.id(26, 360)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check eligible: the duplicate record is not in the pool', v = '{"status":"eligible"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text,
+    array[upper(_r1_mpi_tests.id(26, 361)::text), _r1_mpi_tests.id(26, 360)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check r1_completed: a completed R1 on a pooled duplicate record (case ignored)',
+    v = '{"status":"refused","code":"r1_completed"}'::jsonb, v::text);
+
+  -- Holds over the pool.
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 363), _r1_mpi_tests.id(22, 363)::text,
+    array[_r1_mpi_tests.id(26, 363)::text, _r1_mpi_tests.id(26, 364)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check dsar_hold: a DSAR hold on a pooled duplicate record',
+    v = '{"status":"refused","code":"dsar_hold"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 363), _r1_mpi_tests.id(22, 363)::text,
+    array[_r1_mpi_tests.id(26, 363)::text, _r1_mpi_tests.id(26, 367)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check candidate_ineligible: a decision block on a pooled duplicate record',
+    v = '{"status":"refused","code":"candidate_ineligible"}'::jsonb, v::text);
+
+  -- One live R1 per person: a live round on ANOTHER row of the person.
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 368), _r1_mpi_tests.id(22, 368)::text,
+    array[_r1_mpi_tests.id(26, 368)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check already_booked: a live round on another row of the person',
+    v = '{"status":"refused","code":"already_booked"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 369), _r1_mpi_tests.id(22, 369)::text,
+    array[_r1_mpi_tests.id(26, 368)::text], k_t0);
+  perform _r1_mpi_tests.assert('J person_check eligible: the candidate''s OWN live round is the precheck''s',
+    v = '{"status":"eligible"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 368), _r1_mpi_tests.id(22, 368)::text,
+    array[_r1_mpi_tests.id(26, 368)::text], timestamptz '2099-06-01 00:00:00+00');
+  perform _r1_mpi_tests.assert('J person_check eligible: a lapsed invited round elsewhere is not live',
+    v = '{"status":"eligible"}'::jsonb, v::text);
+
+  -- The refusal hunks (internal function, read directly).
+  v_code := screening_v2.r1_meet_public_refusal(_r1_mpi_tests.id(10, 370), _r1_mpi_tests.id(22, 370)::text, k_t0);
+  perform _r1_mpi_tests.assert('J refusal M035-DUP-a: an archived link mapping of a job with a live enabled mapping is mapped',
+    v_code is distinct from 'mapping_unavailable', coalesce(v_code, 'null'));
+  v_code := screening_v2.r1_meet_public_refusal(_r1_mpi_tests.id(10, 371), _r1_mpi_tests.id(22, 371)::text, k_t0);
+  perform _r1_mpi_tests.assert('J refusal M035-DUP-a: an archived link mapping of a job with no live mapping is mapping_unavailable',
+    v_code = 'mapping_unavailable', coalesce(v_code, 'null'));
+  v_code := screening_v2.r1_meet_public_refusal(_r1_mpi_tests.id(10, 368), _r1_mpi_tests.id(22, 368)::text, k_t0);
+  perform _r1_mpi_tests.assert('J refusal M035-DUP-b: a live round on another row of the same Ashby person is already_booked',
+    v_code = 'already_booked', coalesce(v_code, 'null'));
+  v_code := screening_v2.r1_meet_public_refusal(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text, k_t0);
+  perform _r1_mpi_tests.assert('J refusal M035-DUP-b: no live round elsewhere is not already_booked',
+    v_code is distinct from 'already_booked', coalesce(v_code, 'null'));
+
+  perform _r1_mpi_tests.assert('J the person check and the refusal wrote nothing', _r1_mpi_tests.counts() = v_before);
+
+  -- The pooled import: invalid pool, the pool's one-R1 rule, and an import onto the live mapping.
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
+    array['mpi-person'], 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('J import invalid_request: ashby_candidate_ids', v = '{"status":"invalid_request","field":"ashby_candidate_ids"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
+    array[_r1_mpi_tests.id(26, 380)::text, _r1_mpi_tests.id(26, 361)::text], 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('J import candidate_ineligible: a completed R1 on a pooled duplicate record',
+    v = '{"status":"refused","code":"candidate_ineligible"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
+    array[_r1_mpi_tests.id(26, 380)::text, _r1_mpi_tests.id(26, 364)::text], 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('J import dsar_hold: a DSAR hold on a pooled duplicate record',
+    v = '{"status":"refused","code":"dsar_hold"}'::jsonb, v::text);
+  perform _r1_mpi_tests.assert('J the refused imports wrote nothing', _r1_mpi_tests.counts() = v_before);
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
+    array[_r1_mpi_tests.id(26, 380)::text], 'mpi-job-6', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('J import imported onto the live mapping of a job that also has an archived one',
+    v ->> 'status' = 'imported'
+    and (select l.job_mapping_id from screening_v2.ashby_application_links l
+          where l.external_application_id = _r1_mpi_tests.id(22, 380)::text) = _r1_mpi_tests.id(13, 7), v::text);
+
+  -- Privileges, by trying.
+  v_sql := format('select screening_v2.r1_meet_public_person_check(%L::uuid, %L, array[%L], %L::timestamptz)',
+                  _r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text, _r1_mpi_tests.id(26, 360)::text, k_t0);
+  foreach v_role in array array['anon', 'authenticated'] loop
+    perform _r1_mpi_tests.raises_as(v_role, 'J r1_meet_public_person_check', v_sql, '42501');
+  end loop;
+  v := _r1_mpi_tests.runs_as('service_role', 'J r1_meet_public_person_check', v_sql);
+  perform _r1_mpi_tests.assert('J service_role: the person check answers', v = '{"status":"eligible"}'::jsonb, v::text);
+  v_sql := format('select screening_v2.r1_meet_public_import_person_application(%L, %L, array[%L], %L, null, null, null, null, %L::timestamptz)',
+                  _r1_mpi_tests.id(22, 381)::text, _r1_mpi_tests.id(26, 381)::text, _r1_mpi_tests.id(26, 381)::text, 'mpi-job-1', k_t0);
+  foreach v_role in array array['anon', 'authenticated'] loop
+    perform _r1_mpi_tests.raises_as(v_role, 'J r1_meet_public_import_person_application', v_sql, '42501');
+  end loop;
+  v := _r1_mpi_tests.runs_as('service_role', 'J r1_meet_public_import_person_application', v_sql);
+  perform _r1_mpi_tests.assert('J service_role: the pooled import answers', v ->> 'status' = 'imported', v::text);
+  v_sql := format('select screening_v2.r1_meet_public_refusal(%L::uuid, %L, %L::timestamptz)',
+                  _r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text, k_t0);
+  foreach v_role in array array['anon', 'authenticated', 'service_role'] loop
+    perform _r1_mpi_tests.raises_as(v_role, 'J r1_meet_public_refusal stays internal', v_sql, '42501');
+  end loop;
 end;
 $$;
 

@@ -12,7 +12,7 @@ import { fixtureId } from './support/r1-meet-harness.js';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { cleanups.splice(0).forEach((f) => f()); });
-const CREATE = 'r1_meet_create_round_from_public', PRECHECK = 'r1_meet_public_precheck', PERSON = 'r1_meet_public_person_r1_check';
+const CREATE = 'r1_meet_create_round_from_public', PRECHECK = 'r1_meet_public_precheck', PERSON = 'r1_meet_public_person_check';
 const EVENTS = new URL(GOOGLE_CALENDAR_EVENTS_URL).pathname;
 const ok = (data: unknown) => ({ data, error: null });
 function fixture() {
@@ -39,10 +39,13 @@ function expected(h: Harness) { return { status: 201, headers: { 'Cache-Control'
 function assertPersonPrecheck(h: Harness) {
   const names = h.w.db.calls.map((c) => c.name); const at = names.indexOf(PERSON);
   expect(names[at + 1]).toBe(PRECHECK);
+  // 0151: the person check carries the pool of Ashby records and the same clock as the precheck.
   expect(h.calls(PERSON)[0]?.args).toEqual(h.calls(PRECHECK)[0]?.args && {
     p_candidate_id: h.calls(PRECHECK)[0]!.args!.p_candidate_id,
-    p_ashby_application_id: h.calls(PRECHECK)[0]!.args!.p_ashby_application_id });
-  if (h.calls(CREATE).length) expect(h.calls(CREATE)[0]!.args).toMatchObject(h.calls(PERSON)[0]!.args!);
+    p_ashby_application_id: h.calls(PRECHECK)[0]!.args!.p_ashby_application_id,
+    p_ashby_candidate_ids: [h.w.personId], p_now: h.calls(PRECHECK)[0]!.args!.p_now });
+  if (h.calls(CREATE).length) expect(h.calls(CREATE)[0]!.args).toMatchObject({
+    p_candidate_id: h.calls(PERSON)[0]!.args!.p_candidate_id, p_ashby_application_id: h.calls(PERSON)[0]!.args!.p_ashby_application_id });
 }
 function assertSafe(h: Harness, answer: unknown) {
   const persistentCalls = h.w.db.calls.filter((c) => c.name !== 'r1_meet_public_local_rows');
@@ -181,7 +184,7 @@ describe('person, precheck, booking throttle and race refusal mapping', () => {
   it('an import exists race checks the adopted candidate immediately before precheck', async () => {
     const h = fixture(); const link = h.w.db.tables.ashby_application_links[0]!;
     h.w.db.tables.ashby_application_links.length = 0;
-    h.w.scriptRpc('r1_meet_public_import_application', async (_a, next) => { h.w.db.tables.ashby_application_links.push(link); return next(); });
+    h.w.scriptRpc('r1_meet_public_import_person_application', async (_a, next) => { h.w.db.tables.ashby_application_links.push(link); return next(); });
     expect(await h.run()).toEqual(expected(h)); assertPersonPrecheck(h);
   });
   it.each(['hold', 'block'])('a %s on another local candidate of the person refuses before Google', async (mode) => {

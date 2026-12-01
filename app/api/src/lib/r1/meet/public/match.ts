@@ -1,73 +1,49 @@
 /**
- * The match and eligibility decisions of the public booking form (M035 S04, dark; D-S04-7..D-S04-13).
+ * The match and eligibility decisions of the public booking form (M035 S04, dark; D-S04-7..D-S04-13;
+ * rewritten by the duplicates release, migration 0151).
  *
- * THE RULE. "Only people already in Ashby can take it", and NEVER GUESS: zero matches, several
- * matches or any input this module cannot read is a refusal, never a pick. Every refusal is one of
- * {@link R1_PUBLIC_MATCH_REFUSALS}; the public page shows one uniform not_found for all of them (S06),
- * so the reason is for our logs and alerts only.
+ * THE RULE. "Only people already in Ashby can take it", and (owner, 2026-12-01) "there will be many
+ * candidates with duplicates that doesn't mean the r1 interview should get blocked". So the TYPED
+ * EMAIL decides the person and every Ashby record of that person is pooled; duplicates never refuse.
+ * What still refuses: no person, no eligible application, do-not-contact, a fraud flag, no on-file
+ * email, a DSAR hold or decision block, one R1 per person and a live booking of the person (the last
+ * three in SQL, 0151). Every refusal is one of {@link R1_PUBLIC_MATCH_REFUSALS}; the public page
+ * shows one uniform not_found for all of them, so the reason is for our logs only. A read we cannot
+ * trust or bound is one of {@link R1_PUBLIC_MATCH_UNAVAILABLE}: 503 with an alert, never a 404.
  *
- * decideR1PublicLocal(rows), the local rows of `findR1PublicLocalRows`, in this order:
- *   0. the rows are not an array, a row is malformed, or there are more than 20 rows -> ambiguous;
- *   1. no rows -> search_ashby (no phone identity);
- *   2. E = candidates matched by email (`email`, `both`), P = by phone (`phone`, `both`); both
- *      non-empty and disjoint -> conflicting_identity (the email names one person, the phone another);
- *   3. a DSAR hold or a decision block on ANY matched row -> no_bookable_application. Never a search
- *      of Ashby and never a pick around it: the held person could otherwise be imported again as a
- *      new shell from another of their Ashby applications (an erasure or restriction bypassed);
- *   4. chosen = E and P intersected when both are non-empty, else the side that matched;
- *   5. kept = links of the chosen candidates that have an application, are not terminal and sit on
- *      an enabled non-archived mapping, deduplicated by application id (two rows of one application
- *      that disagree on the person -> ambiguous);
- *   6. nothing kept: no email-matched candidate -> search_ashby, carrying the Ashby candidate ids of
- *      the phone-matched rows; an email-matched candidate -> no_bookable_application (Ashby is
- *      searched only when the typed email matches nobody here);
- *   7. more than 5 kept -> ambiguous;
- *   8. more than one kept and they are not all one known Ashby candidate -> ambiguous;
- *   9. check, with the application ids sorted, the one Ashby candidate id they share (null for a
- *      single link with none) and `emailMatched` (false when the decision rests on the phone alone).
+ * The person (S06 match-flow.ts drives it):
+ *   1. decideR1PublicEmailRows(rows asked by the typed EMAIL only): a hold or block on any of them
+ *      -> person_held; else their Ashby candidate ids and application ids (any state: a paused job
+ *      or an old application is a hint, never a refusal). More than 20 rows -> local_rows_limit.
+ *   2. candidate.search on the typed email, ALWAYS; readR1PublicAshbySearch reads the page (more
+ *      than 20 results or moreDataAvailable -> search_limit; an unreadable entry that may be the
+ *      person -> search_unreadable; both 503). pickR1PublicAshbyPool keeps the exact-email hits.
+ *   3. buildR1PublicPool = exact hits + the email rows' Ashby ids, at most 5 (pool_limit).
+ *   4. The email named nobody (no exact hit, no email row): the FALLBACK
+ *      decideR1PublicPhoneRows(rows asked by the typed PHONE only): exactly one distinct Ashby person
+ *      -> that person; none -> no_match; several -> phone_several_people.
+ * Then every pooled record is read (candidate.info) and decideR1PublicPoolFlags refuses on a
+ * do-not-contact or fraud flag on ANY of them; the applications are the union over the pool (at most
+ * 25, pool_applications_limit), each read fresh (application.info is the truth for which person an
+ * application belongs to: an Ashby merge is not a refusal).
  *
- * After `check`, S06 reads that Ashby candidate (`candidate.info`) and:
- *   - scopeR1PublicCheck(check, hit) widens the decision to EVERY application of the person (the
- *     same set the search path decides over), so "exactly one Active application" never depends on
- *     which applications we happened to import; a kept id Ashby does not list -> ambiguous;
- *   - when `emailMatched` is false, confirmR1PublicTypedEmail(email, hits, id) checks the typed email
- *     against a `candidate.search`: an exact hit that is another Ashby person -> conflicting_identity
- *     (the form names two people); no exact hit, or the same person -> go on.
- *
- * readR1PublicAshbyCandidate / readR1PublicAshbySearch read Ashby `Candidate` JSON (a `candidate.info`
- * result or a `candidate.search` entry) into a bounded hit, failing closed: `doNotContact` is false
- * only when Ashby says exactly `false`; more data beyond the page means an exact match may be past it
- * -> ambiguous. An entry that is not an object makes the page malformed (S06 answers 503). An object
- * entry that fails the strict read makes the page malformed when no typed email is given; with the
- * typed email it is skipped when none of its addresses is that email (it could never be picked), and
- * it makes the page ambiguous when one is, or when its addresses cannot be scanned.
- *
- * pickR1PublicAshbyCandidate(email, hits, o?):
- *   1. the typed email does not normalise -> no_match;
- *   2. more than 20 hits, or a hit or phone-id list that is not well formed -> ambiguous;
- *   3. exact = hits (deduplicated by id) with one of their emails equal to the typed email after
- *      normalisation (Ashby's own exact/partial behaviour is unverified, so we filter ourselves);
- *      none -> no_match; more than one -> ambiguous;
- *   4. the hit has more than 10 applications -> ambiguous;
- *   5. the typed phone matched local rows of other Ashby candidates -> conflicting_identity;
- *   6. one.
- *
- * decideR1PublicApplications(facts, o), the fresh Ashby reads of one person's applications:
+ * decideR1PublicApplications(facts, o), the fresh facts of the union:
  *   eligible = status exactly `Active`, the R1 stage when `requireR1Stage` (milestone `r1`), an
- *   enabled mapping, and either no link (import) or a live link bound to a candidate (book).
- *   1. a malformed fact, more than 10 facts or a duplicate application id -> ambiguous;
+ *   enabled live mapping of the JOB (the link's own mapping, or the job's live row when the link's
+ *   mapping was archived; match-facts-store.ts), and either no link (import) or a live link bound to
+ *   a candidate (book). Everything else is ignored, never a refusal while another one is eligible.
+ *   1. a malformed fact, more than 25 facts or a duplicate application id -> ambiguous (drift);
  *   2. exactly one eligible -> book (linked) or import (unlinked);
- *   3. more than one eligible -> ambiguous;
- *   4. an Active one (R1 stage when required) only on an unmapped job -> unmapped_job;
- *   5. an Active one off the R1 stage -> stage_not_r1;
- *   6. an Active one whose link is terminal or not bound to a candidate -> no_bookable_application;
- *   7. some facts, none Active -> not_active; no facts -> no_bookable_application.
+ *   3. several eligible -> choose (the candidate picks; the ids sorted, at most 10 offered);
+ *   4. none: an Active one only on an unmapped job -> unmapped_job; off the R1 stage ->
+ *      stage_not_r1; Active but terminal or unbound -> no_bookable_application; some facts, none
+ *      Active -> not_active; no facts -> no_bookable_application.
  *
  * decideR1PublicCandidateFlags: `doNotContact` other than false -> do_not_contact; a fraud status of
  * Fraudulent, Unsure or any value we do not know -> fraud_flag (NotFraudulent, Unreviewed,
  * PassedFraudCheck and null pass; compared case-insensitively); no usable on-file email ->
  * no_on_file_email. resolveR1PublicOnFileEmail: Ashby's `primaryEmailAddress`, else the local email;
- * the `emailAddresses` list is never used for the invite address.
+ * the `emailAddresses` list is never used for the invite address, and never a typed value.
  *
  * PII. Decisions carry ids and reason codes only. A hit carries the Ashby on-file emails, so it is
  * frozen and serialises to a fixed marker (a non-enumerable `toJSON`), never to its contents.
@@ -79,10 +55,11 @@
 import { ASHBY_CANDIDATE_SEARCH_LIMIT } from '../../../../integrations/ashby/types.js';
 import { normalizePublicEmail } from './normalize.js';
 
-/** Every reason a public booking form is refused (contracts 7.2 order). */
+/** Every reason a public booking form is refused (logged as the closed `error_type`). */
 export const R1_PUBLIC_MATCH_REFUSALS = Object.freeze([
   'no_match',
-  'conflicting_identity',
+  'phone_several_people',
+  'person_held',
   'ambiguous',
   'no_bookable_application',
   'unmapped_job',
@@ -94,12 +71,25 @@ export const R1_PUBLIC_MATCH_REFUSALS = Object.freeze([
 ] as const);
 export type R1PublicMatchRefusal = (typeof R1_PUBLIC_MATCH_REFUSALS)[number];
 
-/** More local rows than this is too many people to pick from: ambiguous. */
+/** Every read the matcher cannot trust or bound: 503 with an alert, never a pick and never a 404. */
+export const R1_PUBLIC_MATCH_UNAVAILABLE = Object.freeze([
+  'malformed',
+  'local_rows_limit',
+  'search_limit',
+  'search_unreadable',
+  'pool_limit',
+  'pool_applications_limit',
+] as const);
+export type R1PublicMatchUnavailable = (typeof R1_PUBLIC_MATCH_UNAVAILABLE)[number];
+
+/** More local rows than this cannot be read whole: unavailable. */
 export const R1_PUBLIC_LOCAL_ROW_LIMIT = 20;
-/** At most this many local links are read in Ashby for one form. */
-export const R1_PUBLIC_MAX_CHECK_LINKS = 5;
-/** A person with more Ashby applications than this is not decided automatically. */
-export const R1_PUBLIC_MAX_ASHBY_APPLICATIONS = 10;
+/** At most this many Ashby records are pooled as one person. */
+export const R1_PUBLIC_MAX_POOL = 5;
+/** At most this many applications over the whole pool are read and decided. */
+export const R1_PUBLIC_MAX_POOL_APPLICATIONS = 25;
+/** At most this many applications are offered to choose from (the first ones by id). */
+export const R1_PUBLIC_MAX_CHOICES = 10;
 
 /** At most this many email entries on one Ashby candidate. */
 const MAX_HIT_EMAIL_ENTRIES = 20;
@@ -160,10 +150,17 @@ export interface R1PublicLocalRow {
   decisionBlocked: boolean;
 }
 
-export type R1PublicLocalDecision =
-  | { kind: 'check'; applicationIds: readonly string[]; ashbyCandidateId: string | null; emailMatched: boolean }
-  | { kind: 'search_ashby'; phoneAshbyCandidateIds: readonly string[] | null }
-  | { kind: 'not_found'; reason: R1PublicMatchRefusal };
+/** What the rows matched by the typed EMAIL add to the person (step 1 of the header). */
+export type R1PublicEmailRowsDecision =
+  | { kind: 'ok'; matched: boolean; ashbyCandidateIds: readonly string[]; applicationIds: readonly string[] }
+  | { kind: 'not_found'; reason: R1PublicMatchRefusal }
+  | { kind: 'unavailable'; reason: R1PublicMatchUnavailable };
+
+/** What the rows matched by the typed PHONE name, when the email named nobody (the fallback). */
+export type R1PublicPhoneRowsDecision =
+  | { kind: 'one'; ashbyCandidateId: string }
+  | { kind: 'not_found'; reason: R1PublicMatchRefusal }
+  | { kind: 'unavailable'; reason: R1PublicMatchUnavailable };
 
 function isLocalRow(value: unknown): value is R1PublicLocalRow {
   const row = asObject(value);
@@ -178,63 +175,50 @@ function isLocalRow(value: unknown): value is R1PublicLocalRow {
     && typeof row.decisionBlocked === 'boolean';
 }
 
-/** Decide what the local rows allow: read some links in Ashby, search Ashby, or refuse. */
-export function decideR1PublicLocal(rows: readonly R1PublicLocalRow[]): R1PublicLocalDecision {
-  if (!Array.isArray(rows) || rows.length > R1_PUBLIC_LOCAL_ROW_LIMIT) return refuse('ambiguous');
-  if (!rows.every(isLocalRow)) return refuse('ambiguous');
-  if (rows.length === 0) return Object.freeze({ kind: 'search_ashby' as const, phoneAshbyCandidateIds: null });
+/** Rows the lookup could not read or bound: never a pick. */
+function readRows(rows: readonly R1PublicLocalRow[]): R1PublicMatchUnavailable | null {
+  if (!Array.isArray(rows) || !rows.every(isLocalRow)) return 'malformed';
+  return rows.length > R1_PUBLIC_LOCAL_ROW_LIMIT ? 'local_rows_limit' : null;
+}
 
-  const byEmail = new Set<string>();
-  const byPhone = new Set<string>();
-  for (const row of rows) {
-    if (row.matchedBy !== 'phone') byEmail.add(key(row.candidateId));
-    if (row.matchedBy !== 'email') byPhone.add(key(row.candidateId));
-  }
-  const both = [...byEmail].filter((id) => byPhone.has(id));
-  if (byEmail.size > 0 && byPhone.size > 0 && both.length === 0) return refuse('conflicting_identity');
-  // A hold or block on anyone the form matched refuses the form: no search, no import around it.
-  if (rows.some((row) => row.dsarHold || row.decisionBlocked)) return refuse('no_bookable_application');
-  const chosen = byEmail.size > 0 && byPhone.size > 0 ? new Set(both) : byEmail.size > 0 ? byEmail : byPhone;
-
-  const kept = new Map<string, R1PublicLocalRow>();
-  for (const row of rows) {
-    const candidate = key(row.candidateId);
-    if (!chosen.has(candidate)) continue;
-    if (row.applicationId === null || row.linkTerminal || !row.mappingEnabled) continue;
-    const previous = kept.get(key(row.applicationId));
-    if (previous === undefined) {
-      kept.set(key(row.applicationId), row);
-      continue;
-    }
-    const samePerson = key(previous.candidateId) === candidate
-      && (previous.ashbyCandidateId === null ? null : key(previous.ashbyCandidateId))
-        === (row.ashbyCandidateId === null ? null : key(row.ashbyCandidateId));
-    if (!samePerson) return refuse('ambiguous');
-  }
-
-  if (kept.size === 0) {
-    if (byEmail.size > 0) return refuse('no_bookable_application');
-    const phoneIds = rows
-      .filter((row) => row.matchedBy !== 'email' && row.ashbyCandidateId !== null)
-      .map((row) => row.ashbyCandidateId as string);
-    return Object.freeze({
-      kind: 'search_ashby' as const,
-      phoneAshbyCandidateIds: phoneIds.length === 0 ? null : distinctSorted(phoneIds),
-    });
-  }
-  if (kept.size > R1_PUBLIC_MAX_CHECK_LINKS) return refuse('ambiguous');
-  const links = [...kept.values()];
-  if (links.length > 1) {
-    if (links.some((row) => row.ashbyCandidateId === null)) return refuse('ambiguous');
-    if (new Set(links.map((row) => key(row.ashbyCandidateId as string))).size > 1) return refuse('ambiguous');
-  }
-  const ashbyIds = distinctSorted(links.flatMap((row) => (row.ashbyCandidateId === null ? [] : [row.ashbyCandidateId])));
+/**
+ * The rows of `findR1PublicLocalRows` asked with the typed EMAIL only. Rows matched only by a
+ * phone are ignored here (the phone never refuses when the email names someone). A DSAR hold or a
+ * decision block on ANY email row refuses (`person_held`): the held person is never searched in
+ * Ashby or imported around the hold. Otherwise the Ashby candidate ids and application ids of the
+ * email rows (any state: an old, paused or terminal application is not a refusal, only a hint).
+ */
+export function decideR1PublicEmailRows(rows: readonly R1PublicLocalRow[]): R1PublicEmailRowsDecision {
+  const bad = readRows(rows);
+  if (bad !== null) return Object.freeze({ kind: 'unavailable' as const, reason: bad });
+  const mine = rows.filter((row) => row.matchedBy !== 'phone');
+  if (mine.some((row) => row.dsarHold || row.decisionBlocked)) return refuse('person_held');
+  const people = mine.flatMap((row) => (row.ashbyCandidateId === null ? [] : [row.ashbyCandidateId]));
+  const applications = mine.flatMap((row) => (row.applicationId === null ? [] : [row.applicationId]));
   return Object.freeze({
-    kind: 'check' as const,
-    applicationIds: Object.freeze(links.map((row) => row.applicationId as string).sort()),
-    ashbyCandidateId: ashbyIds[0] ?? null,
-    emailMatched: byEmail.size > 0,
+    kind: 'ok' as const,
+    matched: mine.length > 0,
+    ashbyCandidateIds: distinctSorted(people),
+    applicationIds: distinctSorted(applications),
   });
+}
+
+/**
+ * The FALLBACK, only when the typed email is unknown everywhere (no exact Ashby hit and no local
+ * email row): the rows asked with the typed PHONE only. Exactly one distinct Ashby person behind
+ * them -> that person. None -> `no_match`; several -> `phone_several_people` (we cannot tell who
+ * typed: no identification, not a block for duplicates). Holds are the SQL person checks' (they
+ * cover every row of that Ashby person).
+ */
+export function decideR1PublicPhoneRows(rows: readonly R1PublicLocalRow[]): R1PublicPhoneRowsDecision {
+  const bad = readRows(rows);
+  if (bad !== null) return Object.freeze({ kind: 'unavailable' as const, reason: bad });
+  const people = distinctSorted(rows
+    .filter((row) => row.matchedBy !== 'email')
+    .flatMap((row) => (row.ashbyCandidateId === null ? [] : [row.ashbyCandidateId])));
+  if (people.length === 0) return refuse('no_match');
+  if (people.length > 1) return refuse('phone_several_people');
+  return Object.freeze({ kind: 'one' as const, ashbyCandidateId: people[0]! });
 }
 
 // ── Ashby candidates ────────────────────────────────────────────────────────────────────────────
@@ -307,13 +291,13 @@ export function readR1PublicAshbySearch(
   o?: { email?: string | null },
 ):
   | { ok: true; hits: readonly R1PublicAshbyCandidateHit[] }
-  | { ok: false; reason: 'ambiguous' | 'malformed' } {
+  | { ok: false; reason: 'search_limit' | 'search_unreadable' | 'malformed' } {
   const envelope = asObject(page);
   if (!envelope || !Array.isArray(envelope.results)) return Object.freeze({ ok: false as const, reason: 'malformed' as const });
   const more = envelope.moreDataAvailable;
   if (more !== undefined && typeof more !== 'boolean') return Object.freeze({ ok: false as const, reason: 'malformed' as const });
   if (more === true || envelope.results.length > ASHBY_CANDIDATE_SEARCH_LIMIT) {
-    return Object.freeze({ ok: false as const, reason: 'ambiguous' as const });
+    return Object.freeze({ ok: false as const, reason: 'search_limit' as const });
   }
   const typed = typeof o?.email === 'string' ? normalizePublicEmail(o.email) : null;
   const hits: R1PublicAshbyCandidateHit[] = [];
@@ -329,7 +313,7 @@ export function readR1PublicAshbySearch(
     // Unreadable, but maybe the person: never pick around it.
     if (mayCarryEmail(object, typed)) unreadable = true;
   }
-  if (unreadable) return Object.freeze({ ok: false as const, reason: 'ambiguous' as const });
+  if (unreadable) return Object.freeze({ ok: false as const, reason: 'search_unreadable' as const });
   return Object.freeze({ ok: true as const, hits: Object.freeze(hits) });
 }
 
@@ -341,78 +325,40 @@ function isHit(value: unknown): value is R1PublicAshbyCandidateHit {
     && Array.isArray(hit.applicationIds);
 }
 
-/** Pick the one Ashby candidate whose on-file email is exactly the typed one, or refuse. */
-export function pickR1PublicAshbyCandidate(
+/**
+ * The Ashby records that carry EXACTLY the typed email (after normalisation; Ashby's own
+ * exact/partial behaviour is unverified, so we filter ourselves), deduplicated by id and sorted.
+ * Several records are one person (duplicates are pooled, never a refusal). A typed email that does
+ * not normalise, or a hit list that is not well formed -> `malformed` (fail closed, 503).
+ */
+export function pickR1PublicAshbyPool(
   email: string,
   hits: readonly R1PublicAshbyCandidateHit[],
-  o?: { phoneAshbyCandidateIds?: readonly string[] | null },
-): { kind: 'one'; hit: R1PublicAshbyCandidateHit } | { kind: 'not_found'; reason: R1PublicMatchRefusal } {
+): { kind: 'pool'; ids: readonly string[] } | { kind: 'unavailable'; reason: R1PublicMatchUnavailable } {
   const typed = typeof email === 'string' ? normalizePublicEmail(email) : null;
-  if (typed === null) return refuse('no_match');
-  if (!Array.isArray(hits) || hits.length > ASHBY_CANDIDATE_SEARCH_LIMIT) return refuse('ambiguous');
-  if (!hits.every(isHit)) return refuse('ambiguous');
-
-  const exact = new Map<string, R1PublicAshbyCandidateHit>();
-  for (const hit of hits) {
-    if (exact.has(key(hit.id))) continue;
-    const matches = hit.emails.some(
-      (value) => typeof value === 'string' && normalizePublicEmail(value) === typed,
-    );
-    if (matches) exact.set(key(hit.id), hit);
+  if (typed === null || !Array.isArray(hits) || hits.length > ASHBY_CANDIDATE_SEARCH_LIMIT || !hits.every(isHit)) {
+    return Object.freeze({ kind: 'unavailable' as const, reason: 'malformed' as const });
   }
-  if (exact.size === 0) return refuse('no_match');
-  if (exact.size > 1) return refuse('ambiguous');
-  const [hit] = [...exact.values()] as [R1PublicAshbyCandidateHit];
-  if (hit.applicationIds.length > R1_PUBLIC_MAX_ASHBY_APPLICATIONS) return refuse('ambiguous');
-
-  const phoneIds = o?.phoneAshbyCandidateIds;
-  if (phoneIds !== undefined && phoneIds !== null && !Array.isArray(phoneIds)) return refuse('ambiguous');
-  if (Array.isArray(phoneIds) && phoneIds.length > 0) {
-    const known = phoneIds.some((id) => typeof id === 'string' && key(id) === key(hit.id));
-    if (!known) return refuse('conflicting_identity');
-  }
-  return Object.freeze({ kind: 'one' as const, hit });
+  const exact = hits
+    .filter((hit) => hit.emails.some((value) => typeof value === 'string' && normalizePublicEmail(value) === typed))
+    .map((hit) => hit.id);
+  return Object.freeze({ kind: 'pool' as const, ids: distinctSorted(exact) });
 }
 
 /**
- * Widen a `check` to every application of the person: the ids S06 reads in Ashby and decides over
- * with `decideR1PublicApplications`, the same set the search path uses. `hit` is the person's
- * `candidate.info` (read by `check.ashbyCandidateId`, or for a single link with none, by the
- * `candidate.id` of its `application.info`). A different person, a kept id Ashby does not list, or
- * more than 10 applications -> ambiguous.
+ * The person's pool: the exact Ashby hits plus the Ashby ids of the local EMAIL rows, deduplicated
+ * (case ignored) and sorted. More than {@link R1_PUBLIC_MAX_POOL} records -> `pool_limit`.
  */
-export function scopeR1PublicCheck(
-  check: { applicationIds: readonly string[]; ashbyCandidateId: string | null },
-  hit: R1PublicAshbyCandidateHit,
-): { kind: 'read'; applicationIds: readonly string[] } | { kind: 'not_found'; reason: R1PublicMatchRefusal } {
-  const local = asObject(check)?.applicationIds;
-  const expected = asObject(check)?.ashbyCandidateId;
-  if (!Array.isArray(local) || local.length === 0 || local.length > R1_PUBLIC_MAX_CHECK_LINKS) return refuse('ambiguous');
-  if (!local.every(isAshbyId) || !(expected === null || isAshbyId(expected))) return refuse('ambiguous');
-  if (!isHit(hit) || !isAshbyId(hit.id) || !hit.applicationIds.every(isAshbyId)) return refuse('ambiguous');
-  if (expected !== null && key(expected) !== key(hit.id)) return refuse('ambiguous');
-  const all = distinctSorted(hit.applicationIds);
-  if (all.length > R1_PUBLIC_MAX_ASHBY_APPLICATIONS) return refuse('ambiguous');
-  const listed = new Set(all.map(key));
-  if (!local.every((id) => listed.has(key(id)))) return refuse('ambiguous');
-  return Object.freeze({ kind: 'read' as const, applicationIds: all });
-}
-
-/**
- * A `check` that rests on the phone alone (`emailMatched` false): does the typed email name ANOTHER
- * Ashby person? `hits` is the read `candidate.search` page for the typed email; `ashbyCandidateId`
- * the person the phone matched. An exact hit that is someone else -> conflicting_identity; several
- * exact hits -> ambiguous; no exact hit (the email is new to Ashby) or the same person -> ok.
- */
-export function confirmR1PublicTypedEmail(
-  email: string,
-  hits: readonly R1PublicAshbyCandidateHit[],
-  ashbyCandidateId: string,
-): { ok: true } | { ok: false; reason: R1PublicMatchRefusal } {
-  if (!isAshbyId(ashbyCandidateId)) return Object.freeze({ ok: false as const, reason: 'ambiguous' as const });
-  const picked = pickR1PublicAshbyCandidate(email, hits, { phoneAshbyCandidateIds: [ashbyCandidateId] });
-  if (picked.kind === 'one' || picked.reason === 'no_match') return Object.freeze({ ok: true as const });
-  return Object.freeze({ ok: false as const, reason: picked.reason });
+export function buildR1PublicPool(
+  exactIds: readonly string[],
+  localIds: readonly string[],
+): { kind: 'pool'; ids: readonly string[] } | { kind: 'unavailable'; reason: R1PublicMatchUnavailable } {
+  if (!Array.isArray(exactIds) || !Array.isArray(localIds) || ![...exactIds, ...localIds].every(isAshbyId)) {
+    return Object.freeze({ kind: 'unavailable' as const, reason: 'malformed' as const });
+  }
+  const ids = distinctSorted([...exactIds, ...localIds]);
+  if (ids.length > R1_PUBLIC_MAX_POOL) return Object.freeze({ kind: 'unavailable' as const, reason: 'pool_limit' as const });
+  return Object.freeze({ kind: 'pool' as const, ids });
 }
 
 // ── Applications ────────────────────────────────────────────────────────────────────────────────
@@ -442,15 +388,18 @@ function isFacts(value: unknown): value is R1PublicApplicationFacts {
     && typeof link.terminal === 'boolean';
 }
 
-/** Decide which of one person's applications the form books (or imports), or refuse. */
+export type R1PublicApplicationsDecision =
+  | { kind: 'book'; candidateId: string; applicationId: string }
+  | { kind: 'import'; applicationId: string }
+  | { kind: 'choose'; applicationIds: readonly string[] }
+  | { kind: 'not_found'; reason: R1PublicMatchRefusal };
+
+/** Decide which of one person's applications the form books (or imports), offers, or refuse. */
 export function decideR1PublicApplications(
   facts: readonly R1PublicApplicationFacts[],
   o: { requireR1Stage: boolean },
-):
-  | { kind: 'book'; candidateId: string; applicationId: string }
-  | { kind: 'import'; applicationId: string }
-  | { kind: 'not_found'; reason: R1PublicMatchRefusal } {
-  if (!Array.isArray(facts) || facts.length > R1_PUBLIC_MAX_ASHBY_APPLICATIONS) return refuse('ambiguous');
+): R1PublicApplicationsDecision {
+  if (!Array.isArray(facts) || facts.length > R1_PUBLIC_MAX_POOL_APPLICATIONS) return refuse('ambiguous');
   if (!facts.every(isFacts)) return refuse('ambiguous');
   if (new Set(facts.map((fact) => key(fact.applicationId))).size !== facts.length) return refuse('ambiguous');
 
@@ -472,7 +421,11 @@ export function decideR1PublicApplications(
       applicationId: fact.applicationId,
     });
   }
-  if (eligible.length > 1) return refuse('ambiguous');
+  if (eligible.length > 1) {
+    // The candidate chooses (owner, 2026-12-01); never a guess, never a refusal.
+    const ids = [...eligible.map((fact) => fact.applicationId)].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    return Object.freeze({ kind: 'choose' as const, applicationIds: Object.freeze(ids.slice(0, R1_PUBLIC_MAX_CHOICES)) });
+  }
   if (facts.some((fact) => active(fact) && stageOk(fact) && !fact.mappingEnabled && fact.link?.terminal !== true)) {
     return refuse('unmapped_job');
   }
@@ -512,15 +465,40 @@ export function resolveR1PublicOnFileEmail(candidateInfoResults: unknown, localE
   return typeof localEmail === 'string' ? normalizePublicEmail(localEmail) : null;
 }
 
+/**
+ * The flags over the WHOLE pool: a do-not-contact or fraud flag on ANY pooled record refuses (a
+ * duplicate record carrying the flag is the same person). The on-file email is checked separately,
+ * on the record that owns the chosen application.
+ */
+export function decideR1PublicPoolFlags(
+  hits: readonly Pick<R1PublicAshbyCandidateHit, 'doNotContact' | 'fraudStatus'>[],
+): { ok: true } | { ok: false; reason: R1PublicMatchRefusal } {
+  if (!Array.isArray(hits) || hits.length === 0) return Object.freeze({ ok: false as const, reason: 'no_match' as const });
+  for (const hit of hits) {
+    if (asObject(hit) === undefined || hit.doNotContact !== false) {
+      return Object.freeze({ ok: false as const, reason: 'do_not_contact' as const });
+    }
+  }
+  for (const hit of hits) {
+    const fraud = hit.fraudStatus;
+    if (fraud !== null && (typeof fraud !== 'string' || !FRAUD_PASS.has(fraud.toLowerCase()))) {
+      return Object.freeze({ ok: false as const, reason: 'fraud_flag' as const });
+    }
+  }
+  return Object.freeze({ ok: true as const });
+}
+
 // ── Alerts ──────────────────────────────────────────────────────────────────────────────────────
 
 export type R1PublicMatchAlert = 'r1_meet_public_ambiguous_match' | 'r1_meet_public_unmapped_job';
+
+/** The alert of a read the matcher could not trust or bound (always raised: it answers 503). */
+export const R1_PUBLIC_MATCH_LIMIT_ALERT = 'r1_meet_public_match_limit';
 
 /** The alert S06 raises for a refusal, or null (a plain miss or a flag is not alert-worthy). */
 export function r1PublicMatchAlert(reason: R1PublicMatchRefusal): R1PublicMatchAlert | null {
   switch (reason) {
     case 'ambiguous':
-    case 'conflicting_identity':
       return 'r1_meet_public_ambiguous_match';
     case 'unmapped_job':
       return 'r1_meet_public_unmapped_job';

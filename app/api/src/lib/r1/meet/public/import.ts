@@ -25,7 +25,7 @@
  *   8. the contact profile (`extractAshbyCandidateProfile`): the sanitised name and email, and the
  *      number only when `deriveAshbyProfilePhone` says `dialable` (a placeholder, an invalid or a
  *      foreign number, or none, is sent as null);
- *   9. the 0144 RPC (import-store.ts) with the ids AS application.info returned them (verbatim, as
+ *   9. the 0151 RPC (import-store.ts; the 0144 import with the pool) with the ids AS application.info returned them (verbatim, as
  *      the Ashby import stores them), the job, the stage (or null), the name, the email, the number
  *      and the clock's instant.
  *
@@ -110,10 +110,15 @@ export interface R1PublicImportDeps {
   readonly log?: R1MeetLog;
 }
 
-/** The two Ashby ids of the application to import. No typed form value. */
+/** The two Ashby ids of the application to import, and the person's pool. No typed form value. */
 export interface R1PublicImportInput {
   readonly applicationId: string;
   readonly ashbyCandidateId: string;
+  /**
+   * Every Ashby record of the person (0151): the RPC's holds and one R1 per person read all of
+   * them. Omitted: the application's own Ashby candidate alone.
+   */
+  readonly ashbyCandidateIds?: readonly string[];
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -192,7 +197,9 @@ export async function importR1PublicApplication(
   const applicationId = asObject(input)?.applicationId;
   const ashbyCandidateId = asObject(input)?.ashbyCandidateId;
   const nowIso = clockIso(deps.now);
-  if (!isUuid(applicationId) || !isUuid(ashbyCandidateId) || nowIso === null) {
+  const pool = asObject(input)?.ashbyCandidateIds ?? [ashbyCandidateId];
+  if (!isUuid(applicationId) || !isUuid(ashbyCandidateId) || nowIso === null
+    || !Array.isArray(pool) || pool.length < 1 || pool.length > 10 || !pool.every(isUuid)) {
     failed(log, 'input_invalid');
     return refused('invalid');
   }
@@ -267,6 +274,7 @@ export async function importR1PublicApplication(
     answer = await callR1PublicImportRpc(deps.db, {
       applicationId: ashbyApplicationId,
       ashbyCandidateId: ashbyPersonId,
+      ashbyCandidateIds: pool as string[],
       jobId,
       stageId: view.currentStageId ?? null,
       name: profile.name,

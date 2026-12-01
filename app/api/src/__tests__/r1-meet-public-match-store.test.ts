@@ -23,7 +23,7 @@ import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import type { supabase } from '../lib/supabase.js';
 import { R1MeetJobError } from '../lib/r1/meet/jobs.js';
-import { decideR1PublicLocal, type R1PublicLocalRow } from '../lib/r1/meet/public/match.js';
+import { decideR1PublicEmailRows, type R1PublicLocalRow } from '../lib/r1/meet/public/match.js';
 import {
   R1_PUBLIC_DSAR_HOLD_STATUSES,
   R1_PUBLIC_DSAR_HOLD_TYPES,
@@ -310,16 +310,16 @@ describe('the rows (D-S04-18)', () => {
 describe('bounds: at most 21 rows, and the 21st means "more than 20"', () => {
   const people = (n: number) => Array.from({ length: n }, (_, i) => noLinkRow({ candidate_id: cand(100 + i), matched_by: 'email' }));
 
-  it('21 rows are read, and the decision is ambiguous', async () => {
+  it('21 rows are read, and the decision is local_rows_limit (503 with an alert, never a silent 404)', async () => {
     const out = await findR1PublicLocalRows(fakeDb(ok(people(21))).db, TYPED);
     expect(out).toHaveLength(21);
-    expect(decideR1PublicLocal(out)).toEqual({ kind: 'not_found', reason: 'ambiguous' });
+    expect(decideR1PublicEmailRows(out)).toEqual({ kind: 'unavailable', reason: 'local_rows_limit' });
   });
 
-  it('20 rows: the count alone is not a refusal', async () => {
+  it('20 rows: the count alone is not a refusal (no-link rows: matched, nothing to pool)', async () => {
     const out = await findR1PublicLocalRows(fakeDb(ok(people(20))).db, TYPED);
     expect(out).toHaveLength(20);
-    expect(decideR1PublicLocal(out)).toEqual({ kind: 'not_found', reason: 'no_bookable_application' });
+    expect(decideR1PublicEmailRows(out)).toEqual({ kind: 'ok', matched: true, ashbyCandidateIds: [], applicationIds: [] });
   });
 
   it('22 rows break the RPC contract: r1_meet_db_error', async () => {

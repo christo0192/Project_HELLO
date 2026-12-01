@@ -5579,9 +5579,27 @@ R1-stage rule is off by default (`R1_MEET_PUBLIC_REQUIRE_R1_STAGE`).
 The job's mapping is its one live mapping in Mission Control: an archived (deleted) mapping of the
 same job is ignored, so a job that was deleted and added again matches on its new mapping. An
 application we already linked keeps the mapping it was linked under (archiving never re-points
-history), so one linked under a mapping that was later archived cannot be booked: the form is refused
-(`r1_meet_public_unmapped_job` when Ashby was searched, no alert when the typed email matched our
-candidate row).
+history); since migration 0151 it still books when the SAME job has a live enabled mapping.
+
+Duplicates never block (migration 0151, owner rule 2026-12-01):
+
+- The typed EMAIL finds the person. Ashby is always searched, and every Ashby record that carries
+  exactly that email is pooled as one person, with the records our candidate rows of that email link
+  to (at most 5 records and 25 applications; past that the form answers 503 with
+  `r1_meet_public_match_limit`).
+- The typed phone never refuses. It is used only when the email is unknown everywhere: if the local
+  rows of that phone name exactly one Ashby person, that person books; several people answer
+  `not_found` (`phone_several_people`).
+- Applications that cannot book (not Active, paused or unmapped job, terminal link) are ignored. With
+  several bookable ones the page asks "Which role is this interview for?" (409
+  `choose_application`, opaque options, the Ashby job title or the mapping's label) and the candidate
+  picks one.
+- Still refused, over every pooled record: do-not-contact, a fraud flag, a DSAR hold or erasure, a
+  decision block, a done R1, and a live booking or live R1 round of the person on any of their
+  candidate rows (`already_booked`).
+- Every refusal logs one line `r1_meet_public_refused` (warn) with the closed code as `error_type`
+  (`person_*` from the person check, `book_*` from the precheck or create, `import_*` from the
+  import); a choice logs `r1_meet_public_choice_offered` with `options_<n>`.
 
 A person Ashby knows but we do not is imported on the spot (S12): a shell candidate and exactly one
 Active application on an enabled mapping, from Ashby's own values. No resume is fetched and no phone
@@ -5679,7 +5697,8 @@ No alert carries a typed value, an id, a URL, a token or a digest.
 
 | `error_category` | `error_type` | Meaning and action |
 | --- | --- | --- |
-| `r1_meet_public_ambiguous_match` | absent | A form matched more than one person or application, so nothing was booked. HR can clean the duplicate in Ashby. |
+| `r1_meet_public_ambiguous_match` | the refusal code | Data drift only since 0151 (two links of one application, two live mappings of one job, a fresh re-read that changed owner). Duplicates no longer raise it. |
+| `r1_meet_public_match_limit` | `local_rows_limit`, `search_limit`, `search_unreadable`, `pool_limit`, `pool_applications_limit`, `malformed` | A person too large to decide safely (503, nothing booked). Look at the Ashby records of that email. |
 | `r1_meet_public_unmapped_job` | absent | The application's job has no enabled mapping. Map the job in Mission Control if it should take R1. |
 | `r1_meet_public_ashby_unavailable` | absent | Ashby could not be read and the form answered 503. Check the Ashby key and Ashby's status. |
 | `r1_meet_public_throttle_global` | `lookup` or `book` | The cap of 300 lookups or 40 bookings an hour was hit. Look for abuse before raising anything. |

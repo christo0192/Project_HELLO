@@ -83,6 +83,7 @@ const INPUT: R1PublicImportInput = { applicationId: APP, ashbyCandidateId: PERSO
 const RPC_KEYS = [
   'p_ashby_application_id',
   'p_ashby_candidate_id',
+  'p_ashby_candidate_ids',
   'p_ashby_job_id',
   'p_ashby_stage_id',
   'p_name',
@@ -251,7 +252,7 @@ const refusedWith = (reason: string) => ({ status: 'refused', reason });
 /** The args of the one RPC call, and that there was exactly one. */
 function onlyRpcArgs(rpcCalls: readonly RpcCall[]): Record<string, unknown> {
   expect(rpcCalls).toHaveLength(1);
-  expect(rpcCalls[0]!.name).toBe('r1_meet_public_import_application');
+  expect(rpcCalls[0]!.name).toBe('r1_meet_public_import_person_application');
   return rpcCalls[0]!.args;
 }
 
@@ -291,6 +292,7 @@ describe('(1) importing one application', () => {
     expect(args).toEqual({
       p_ashby_application_id: APP,
       p_ashby_candidate_id: PERSON,
+      p_ashby_candidate_ids: [PERSON],
       p_ashby_job_id: JOB,
       p_ashby_stage_id: STAGE,
       p_name: NAME,
@@ -404,11 +406,12 @@ describe('(2) a typed form value never reaches the RPC or a log', () => {
     expect(typeof typeOnly).toBe('function');
   });
 
-  it('the store sends only the eight named fields, never an extra key of its input', async () => {
+  it('the store sends only the nine named fields, never an extra key of its input', async () => {
     const db = fakeDb(answer(IMPORTED));
     const input = {
       applicationId: APP,
       ashbyCandidateId: PERSON,
+      ashbyCandidateIds: [PERSON],
       jobId: JOB,
       stageId: null,
       name: null,
@@ -654,6 +657,7 @@ describe('(5) a database failure or an answer outside the contract throws r1_mee
     const base: R1PublicImportRpcInput = {
       applicationId: APP,
       ashbyCandidateId: PERSON,
+      ashbyCandidateIds: [PERSON],
       jobId: JOB,
       stageId: STAGE,
       name: NAME,
@@ -702,7 +706,7 @@ describe('(6) the call as the real Supabase client sends it', () => {
     return { db: client as unknown as typeof supabase, requests };
   }
 
-  it('one POST to the RPC; the eight keys in the body, nothing in the URL', async () => {
+  it('one POST to the RPC; the nine keys in the body, nothing in the URL', async () => {
     const { db, requests } = realDb(IMPORTED);
     const w = world();
     const result = await importR1PublicApplication({ ...w.deps, db }, { ...INPUT, ...TYPED } as unknown as R1PublicImportInput);
@@ -711,7 +715,7 @@ describe('(6) the call as the real Supabase client sends it', () => {
     expect(requests).toHaveLength(1);
     const [request] = requests as [(typeof requests)[number]];
     expect(request.method).toBe('POST');
-    expect(request.url.pathname).toBe('/rest/v1/rpc/r1_meet_public_import_application');
+    expect(request.url.pathname).toBe('/rest/v1/rpc/r1_meet_public_import_person_application');
     expect(request.url.search).toBe('');
     const url = decodeURIComponent(request.url.href);
     for (const fragment of [...TYPED_FRAGMENTS, NAME, EMAIL, '9812345670', APP, PERSON, JOB]) {
@@ -722,6 +726,7 @@ describe('(6) the call as the real Supabase client sends it', () => {
     expect(body).toEqual({
       p_ashby_application_id: APP,
       p_ashby_candidate_id: PERSON,
+      p_ashby_candidate_ids: [PERSON],
       p_ashby_job_id: JOB,
       p_ashby_stage_id: STAGE,
       p_name: NAME,
@@ -838,17 +843,17 @@ describe('(7) every log line is closed and carries no personal data', () => {
   });
 });
 
-// ── (8) Parity with migration 0144 ───────────────────────────────────────────
+// ── (8) Parity with migration 0151 (the 0144 import with the pool) ─────────────
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const M0144 = readFileSync(
-  path.resolve(here, '../../../supabase/migrations/0144_r1_meet_public_import.sql'),
+  path.resolve(here, '../../../supabase/migrations/0151_r1_meet_public_duplicates.sql'),
   'utf8',
 ).replace(/\r\n/g, '\n');
 
 /** The import RPC's text, header to `$$;`, with SQL line comments removed. */
 function importFunction(): string {
-  const start = M0144.indexOf('create or replace function screening_v2.r1_meet_public_import_application(');
+  const start = M0144.indexOf('create or replace function screening_v2.r1_meet_public_import_person_application(');
   expect(start).toBeGreaterThan(0);
   const end = M0144.indexOf('\n$$;\n', start);
   expect(end).toBeGreaterThan(start);
@@ -857,12 +862,12 @@ function importFunction(): string {
 
 const distinct = (values: string[]): string[] => [...new Set(values)];
 
-describe('(8) parity with migration 0144', () => {
+describe('(8) parity with migration 0151', () => {
   it('the RPC name, and its parameters in signature order are the keys the store sends', async () => {
-    expect(R1_PUBLIC_IMPORT_RPC).toBe('r1_meet_public_import_application');
+    expect(R1_PUBLIC_IMPORT_RPC).toBe('r1_meet_public_import_person_application');
     const text = importFunction();
     const header = text.slice(0, text.indexOf('returns jsonb'));
-    const params = [...header.matchAll(/^\s+(p_[a-z0-9_]+)\s+(?:text|timestamptz)\b/gm)].map((m) => m[1]!);
+    const params = [...header.matchAll(/^\s+(p_[a-z0-9_]+)\s+(?:text\[\]|text|timestamptz)(?![a-z])/gm)].map((m) => m[1]!);
     expect(params).toEqual([...RPC_KEYS]);
     expect(header).toContain('p_now timestamptz default now()');
 

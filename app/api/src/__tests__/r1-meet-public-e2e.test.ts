@@ -249,11 +249,14 @@ function journey() {
   const sends = () => w.googleFake.calls.filter((c) => c.method !== 'GET' && c.query.sendUpdates === 'all');
   const tokenOf = (call: { body: unknown }) => /#m=([A-Za-z0-9_-]{43})/.exec((call.body as { description: string }).description)![1]!;
   const tagWrites = () => tags.requests.filter((r) => r.path === '/candidate.addTag' || r.path === '/candidate.removeTag');
-  const alerts = () => metas.filter((m) => /^r1_meet_public_/.test(String(m.error_category))).map((m) => m.error_category);
+  // Alerts only: the closed refusal and choice lines of the duplicates release are not alerts.
+  const alerts = () => metas.filter((m) => /^r1_meet_public_/.test(String(m.error_category))
+    && !['r1_meet_public_refused', 'r1_meet_public_choice_offered'].includes(String(m.error_category))).map((m) => m.error_category);
+  const refusals = () => metas.filter((m) => m.error_category === 'r1_meet_public_refused').map((m) => m.error_type);
   const recallCreates = () => w.recallFake.calls.filter((c) => c.method === 'POST' && c.path === '/api/v1/bot/');
 
   return {
-    w, app, deps, db, ops, runtime, flow, calendar, ashbyTag, dispatcher, tags, lexyTagId, metas, lines, audits, answers, enqueued,
+    w, app, deps, db, ops, runtime, flow, calendar, ashbyTag, dispatcher, tags, lexyTagId, metas, lines, audits, answers, enqueued, refusals,
     bookingIds, runJobs, send, post, grid, consent, bookBody, jobs, pendingJobs, googleWrites, sends, tokenOf, tagWrites, alerts, recallCreates,
     setPublic(on: boolean) { publicOn = on; },
     setMeet(on: boolean) { meetOn = on; },
@@ -428,7 +431,7 @@ describe('2. on-the-spot import from Ashby', () => {
     expect(w.db.tables.ashby_application_links).toHaveLength(1);
     expect(w.db.tables.ashby_application_links[0]).toMatchObject({ candidate_id: shell.id, external_application_id: w.applicationId,
       external_candidate_id: w.personId, job_mapping_id: w.mappingId, intake_type: 'r1_public_booking', terminal_state: null });
-    const importCalls = j.ops.filter((o) => o.kind === 'rpc' && o.name === 'r1_meet_public_import_application');
+    const importCalls = j.ops.filter((o) => o.kind === 'rpc' && o.name === 'r1_meet_public_import_person_application');
     expect(importCalls).toHaveLength(1);
     expect(importCalls[0]!.args).toMatchObject({ p_ashby_application_id: w.applicationId, p_ashby_candidate_id: w.personId,
       p_ashby_job_id: 'world-job', p_email: w.onFile.email });
@@ -481,11 +484,6 @@ describe('2. on-the-spot import from Ashby', () => {
       j.w.db.tables.ashby_job_mappings.push({ id: fixtureId(), provider: 'ashby', external_job_id: 'world-job', status: 'paused',
         archived_at: '2029-08-01T00:00:00.000Z' });
     }, 'r1_meet_public_unmapped_job'],
-    ['two Active applications on the mapped job', (j) => {
-      const second = fixtureId();
-      j.w.applications.set(second, { id: second, status: 'Active', candidate: { id: j.w.personId }, job: { id: 'world-job' } });
-      (j.w.people.get(j.w.personId) as { applicationIds: string[] }).applicationIds.push(second);
-    }, 'r1_meet_public_ambiguous_match'],
   ];
 
   it.each(REFUSALS)('%s: the uniform not_found, nothing imported or booked, and the contracted alert', async (_label, prepare, alert) => {
@@ -501,9 +499,167 @@ describe('2. on-the-spot import from Ashby', () => {
     expect(j.w.db.tables.ashby_application_links).toEqual([]);
     expect(j.w.db.tables.r1_meet_bookings).toEqual([]);
     expect(j.jobs()).toEqual([]);
-    expect(j.ops.some((o) => o.name === 'r1_meet_public_import_application')).toBe(false);
+    expect(j.ops.some((o) => o.name === 'r1_meet_public_import_person_application')).toBe(false);
     expect(j.w.googleFake.calls).toEqual([]);
     expect(j.alerts()).toEqual(alert === null ? [] : [alert]);
+  });
+});
+
+// ── 2b. Duplicates never block (owner, 2026-12-01; migration 0151) ─────────
+
+describe('2b. duplicates never block a booking', () => {
+  const person = (j: Journey) => j.w.people.get(j.w.personId) as { applicationIds: string[]; emailAddresses: { value: string }[]; doNotContact: boolean; fraudStatus: string | null };
+  /** A new Active application of the world person on the enabled world job, unknown to our database. */
+  const newApplication = (j: Journey, job = 'world-job', title?: string) => {
+    const id = fixtureId();
+    j.w.applications.set(id, { id, status: 'Active', candidate: { id: j.w.personId }, job: title ? { id: job, title } : { id: job } });
+    person(j).applicationIds.push(id); j.tags.applications.set(id, j.w.personId);
+    return id;
+  };
+  const booked = (response: { status: number; text: string }) => expect(response.status, response.text).toBe(201);
+
+  it('(1) owner case (i): the typed email is on a local row whose job is paused; Ashby has an Active application on an enabled job: booked', async () => {
+    const j = journey(); const { w } = j;
+    w.db.tables.candidates[0]!.email = w.typed.email;
+    const paused = fixtureId();
+    w.db.tables.ashby_job_mappings.push({ id: paused, provider: 'ashby', external_job_id: 'paused-job', status: 'paused', archived_at: null });
+    w.db.tables.ashby_application_links[0]!.job_mapping_id = paused;
+    (w.applications.get(w.applicationId) as Record<string, unknown>).job = { id: 'paused-job' };
+    const fresh = newApplication(j);
+    booked(await j.post('/api/r1/book', j.bookBody()));
+    expect(w.db.tables.r1_meet_bookings[0]).toMatchObject({ ashby_application_id: fresh });
+    expect(w.db.tables.ashby_application_links.find((l) => l.external_application_id === fresh)).toMatchObject({ intake_type: 'r1_public_booking' });
+  });
+
+  it('(2) owner case (ii): a new email Ashby knows + a phone on four local candidates of three Ashby people: booked on the email\'s person', async () => {
+    const j = journey(); const { w } = j;
+    for (let i = 0; i < 4; i++) {
+      const c = fixtureId();
+      w.db.seedCandidate({ id: c, name: `Tester ${i}`, email: `tester${i}@example.invalid`, phone_e164: w.typed.phone, decision_use_blocked_at: null });
+      Object.assign(w.db.linkApplication(fixtureId(), c), { id: fixtureId(), external_candidate_id: i < 2 ? fixtureId() : fixtureId(), job_mapping_id: w.mappingId });
+    }
+    booked(await j.post('/api/r1/book', j.bookBody()));
+    expect(w.db.tables.r1_meet_bookings[0]).toMatchObject({ candidate_id: w.candidateId, ashby_application_id: w.applicationId });
+    expect(j.alerts()).toEqual([]);
+  });
+
+  it('(3) two Ashby records with the same email, one eligible application: booked', async () => {
+    const j = journey(); const { w } = j;
+    const dup = fixtureId(), dupApp = fixtureId();
+    w.applications.set(dupApp, { id: dupApp, status: 'Archived', candidate: { id: dup }, job: { id: 'world-job' } });
+    w.people.set(dup, { id: dup, name: 'Duplicate Record', primaryEmailAddress: { value: w.typed.email }, emailAddresses: [{ value: w.typed.email }],
+      applicationIds: [dupApp], doNotContact: false, fraudStatus: null });
+    booked(await j.post('/api/r1/book', j.bookBody()));
+    expect(w.db.tables.r1_meet_bookings[0]).toMatchObject({ candidate_id: w.candidateId, ashby_application_id: w.applicationId });
+    // The person check carried both records.
+    const check = j.ops.find((o) => o.name === 'r1_meet_public_person_check')!;
+    expect([...((check.args as Record<string, unknown>).p_ashby_candidate_ids as string[])].sort()).toEqual([dup, w.personId].sort());
+  });
+
+  it('(4) two Active applications on enabled jobs: 409 choose_application with two titles, the chosen one books, a second attempt is already_booked', async () => {
+    const j = journey(); const { w } = j;
+    const second = newApplication(j, 'world-job', 'Senior Sales Associate');
+    const choose = await j.post('/api/r1/book', j.bookBody());
+    expect(choose.status, choose.text).toBe(409);
+    const body = choose.body as { error: string; options: { option: string; title: string }[] };
+    expect(body.error).toBe('choose_application');
+    expect(body.options.map((o) => o.title).sort()).toEqual(['Application 1', 'Senior Sales Associate'].sort());
+    for (const id of [second, w.applicationId, w.personId]) expect(choose.text).not.toContain(id);
+    expect(w.db.tables.r1_meet_bookings).toEqual([]);
+    expect(j.ops.some((o) => o.name === 'r1_meet_public_import_person_application')).toBe(false);
+    const option = body.options.find((o) => o.title === 'Senior Sales Associate')!.option;
+    booked(await j.post('/api/r1/book', j.bookBody({ option })));
+    expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
+    expect(w.db.tables.r1_meet_bookings[0]).toMatchObject({ ashby_application_id: second });
+    // One person, one live booking: the other application is refused as already booked.
+    const other = body.options.find((o) => o.title === 'Application 1')!.option;
+    const again = await j.post('/api/r1/book', j.bookBody({ option: other }));
+    expect(again.status, again.text).toBe(409);
+    expect(again.body).toEqual({ error: 'already_booked' });
+    expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
+  });
+
+  it('(5) a forged or stale option is never a booking: the choice is offered again', async () => {
+    const j = journey(); const { w } = j;
+    newApplication(j);
+    for (const option of ['o1.' + 'A'.repeat(43), 'not-an-option']) {
+      const answer = await j.post('/api/r1/book', j.bookBody({ option }));
+      expect(answer.status, answer.text).toBe(409);
+      expect((answer.body as { error: string }).error).toBe('choose_application');
+    }
+    // An option minted for another email (another person) is not this person's.
+    const stale = await j.post('/api/r1/book', j.bookBody());
+    const option = (stale.body as { options: { option: string }[] }).options[0]!.option;
+    w.advance(61 * 60 * 1000);
+    const late = await j.post('/api/r1/book', j.bookBody({ option, grid_token: j.grid() }));
+    expect(late.status, late.text).toBe(409);
+    expect((late.body as { error: string }).error).toBe('choose_application');
+    expect(w.db.tables.r1_meet_bookings).toEqual([]);
+  });
+
+  it.each(['do-not-contact', 'fraud', 'DSAR hold', 'completed R1'] as const)('(6) %s on ANOTHER pooled record refuses, with its closed code logged', async (mode) => {
+    const j = journey(); const { w } = j;
+    const dup = fixtureId();
+    w.people.set(dup, { id: dup, name: 'Duplicate Record', primaryEmailAddress: { value: w.typed.email }, emailAddresses: [{ value: w.typed.email }],
+      applicationIds: [], doNotContact: mode === 'do-not-contact', fraudStatus: mode === 'fraud' ? 'Fraudulent' : null });
+    if (mode === 'DSAR hold' || mode === 'completed R1') {
+      const c = fixtureId();
+      w.db.seedCandidate({ id: c, name: 'Old Row', email: 'old-row@example.invalid', phone_e164: null, decision_use_blocked_at: null });
+      Object.assign(w.db.linkApplication(fixtureId(), c, 'archived'), { id: fixtureId(), external_candidate_id: dup, job_mapping_id: w.mappingId });
+      if (mode === 'DSAR hold') w.db.tables.data_subject_requests.push({ candidate_id: c, request_type: 'delete', request_status: 'pending' });
+      else w.db.addRound({ candidate_id: c, channel: 'browser', status: 'completed' });
+    }
+    const answer = await j.post('/api/r1/book', j.bookBody());
+    expect(answer.status, answer.text).toBe(404);
+    expect(w.db.tables.r1_meet_bookings).toEqual([]);
+    const code = { 'do-not-contact': 'do_not_contact', fraud: 'fraud_flag', 'DSAR hold': 'person_dsar_hold', 'completed R1': 'person_r1_completed' }[mode];
+    expect(j.refusals()).toEqual([code]);
+    for (const meta of j.metas) for (const value of Object.values(meta)) {
+      for (const marker of [w.typed.email, w.typed.phone, w.typed.name, dup, w.personId]) expect(String(value)).not.toContain(marker);
+    }
+  });
+
+  it('(7) an Ashby merge: our link names the merged-away id, Ashby names the survivor: booked', async () => {
+    const j = journey(); const { w } = j;
+    w.db.tables.ashby_application_links[0]!.external_candidate_id = fixtureId();
+    booked(await j.post('/api/r1/book', j.bookBody()));
+  });
+
+  it('(8) a linked application whose mapping was archived, the job re-added and enabled: booked (the link is not re-pointed)', async () => {
+    const j = journey(); const { w } = j;
+    const old = fixtureId();
+    w.db.tables.ashby_job_mappings.push({ id: old, provider: 'ashby', external_job_id: 'world-job', status: 'paused', archived_at: '2029-08-01T00:00:00.000Z' });
+    w.db.tables.ashby_application_links[0]!.job_mapping_id = old;
+    booked(await j.post('/api/r1/book', j.bookBody()));
+    expect(w.db.tables.ashby_application_links[0]!.job_mapping_id).toBe(old);
+  });
+
+  it('(9) an email unknown everywhere + a phone naming exactly one person: booked; naming two people: 404', async () => {
+    const j = journey(); const { w } = j;
+    onDashboardByPhone(w);
+    const unknown = 'nobody-knows-me@example.invalid';
+    booked(await j.post('/api/r1/book', j.bookBody({ email: unknown })));
+    const k = journey();
+    onDashboardByPhone(k.w);
+    const c = fixtureId();
+    k.w.db.seedCandidate({ id: c, name: 'Sibling', email: 'sibling@example.invalid', phone_e164: k.w.typed.phone, decision_use_blocked_at: null });
+    Object.assign(k.w.db.linkApplication(fixtureId(), c), { id: fixtureId(), external_candidate_id: fixtureId(), job_mapping_id: k.w.mappingId });
+    const answer = await k.post('/api/r1/book', k.bookBody({ email: unknown }));
+    expect(answer.status, answer.text).toBe(404);
+    expect(k.refusals()).toEqual(['phone_several_people']);
+  });
+
+  it('(11) more Ashby records than the pool bound: 503 with the limit alert', async () => {
+    const j = journey(); const { w } = j;
+    for (let i = 0; i < 5; i++) {
+      const id = fixtureId();
+      w.people.set(id, { id, name: `Dup ${i}`, primaryEmailAddress: { value: w.typed.email }, emailAddresses: [{ value: w.typed.email }],
+        applicationIds: [], doNotContact: false, fraudStatus: null });
+    }
+    const answer = await j.post('/api/r1/book', j.bookBody());
+    expect(answer.status, answer.text).toBe(503);
+    expect(j.alerts()).toContain('r1_meet_public_match_limit');
+    expect(w.db.tables.r1_meet_bookings).toEqual([]);
   });
 });
 
@@ -1251,7 +1407,9 @@ describe('10. privacy across scenarios 1-6 in one journey', () => {
     // The sanctioned lookups: normalised typed values only, and only the expected keys.
     const local = j.ops.filter((o) => o.name === LOCAL_ROWS);
     expect(local.length).toBeGreaterThan(0);
-    for (const call of local) expect(call.args).toEqual({ p_email: w.typed.email, p_phone: w.typed.phone, p_limit: expect.any(Number) });
+    // The duplicates release: by the typed email only, or by the typed phone only (the fallback).
+    for (const call of local) expect([{ p_email: w.typed.email, p_phone: null, p_limit: 21 }, { p_email: null, p_phone: w.typed.phone, p_limit: 21 }])
+      .toContainEqual(call.args);
     const searches = w.ashbyCalls.filter((c) => c.operation === 'candidate.search');
     expect(searches.length).toBeGreaterThan(0);
     for (const call of searches) expect(call.body).toEqual({ email: w.typed.email, limit: expect.any(Number) });

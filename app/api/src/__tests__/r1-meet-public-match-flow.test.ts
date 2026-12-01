@@ -17,15 +17,17 @@ function fixture() {
   const bound = bindR1PublicDbDeadline(w.client as any, { monotonicNow: w.monotonicNow, deadlineAt: 20000, active: () => active });
   cleanups.push(bound.dispose);
   const deps = { db: bound.db, ashby: w.ashby, now: w.now, monotonicNow: w.monotonicNow, deadlineAt: 20000,
-    check: bound.check, active: () => active, requireR1Stage: false, log: w.log };
-  const run = (email: string | null = w.typed.email, phone: string | null = w.typed.phone) => matchR1PublicBooking(deps, { email, phone });
+    check: bound.check, active: () => active, requireR1Stage: false, log: w.log, source: w.source };
+  const run = (email: string | null = w.typed.email, phone: string | null = w.typed.phone, option: string | null = null) =>
+    matchR1PublicBooking(deps, { email, phone, option });
   const person = w.people.get(w.personId) as Record<string, any>;
   const app = w.applications.get(w.applicationId) as Record<string, any>;
   const local = () => { w.db.tables.candidates[0]!.phone_e164 = w.typed.phone; };
   const unlinked = () => { w.db.tables.ashby_application_links.length = 0; };
   return { w, deps, run, person, app, local, unlinked, off: () => { active = false; } };
 }
-const selected = (h: ReturnType<typeof fixture>) => ({ status: 'selected', candidateId: h.w.candidateId, applicationId: h.w.applicationId });
+const selected = (h: ReturnType<typeof fixture>) => ({ status: 'selected', candidateId: h.w.candidateId, applicationId: h.w.applicationId,
+  ashbyCandidateIds: [h.w.personId] });
 const ok = (data: unknown) => ({ data, error: null });
 
 describe('ordered selected-person flow', () => {
@@ -46,62 +48,104 @@ describe('ordered selected-person flow', () => {
     expect(h.w.ashbyCalls.find((c) => c.operation === 'candidate.search')?.body).toEqual({ email: h.w.typed.email, limit: 20 });
     expect(h.w.db.tables.candidates[0]!.email).toBe(h.w.onFile.email);
   });
-  it('confirms phone-only typed email and refuses another person', async () => {
-    const h = fixture(); h.local();
-    h.w.scriptAshby('candidate.search', [{ ...h.person, id: fixtureId() }]);
-    expect(await h.run()).toEqual({ status: 'not_found' });
-    expect(h.w.logs.map((l) => l.meta.error_category)).toContain('r1_meet_public_ambiguous_match');
-    expect(h.w.ashbyCalls.map((c) => c.operation)).toEqual(['candidate.info', 'candidate.search']);
+  it('the phone never refuses when the email names the person (another Ashby person behind the typed phone)', async () => {
+    const h = fixture(); const other = fixtureId(), otherApp = fixtureId();
+    h.w.db.seedCandidate({ id: other, email: 'someone-else@example.invalid', phone_e164: h.w.typed.phone, decision_use_blocked_at: null });
+    Object.assign(h.w.db.linkApplication(otherApp, other), { id: fixtureId(), external_candidate_id: fixtureId(), job_mapping_id: h.w.mappingId });
+    h.w.db.tables.data_subject_requests.push({ candidate_id: other, request_type: 'restrict', request_status: 'pending' });
+    expect(await h.run()).toEqual(selected(h));
+    expect(h.w.db.calls.filter((c) => c.name === 'r1_meet_public_local_rows').map((c) => c.args)).toEqual([
+      { p_email: h.w.typed.email, p_phone: null, p_limit: 21 }]);
   });
-  it('widens local scope to linked and unlinked eligible applications and refuses ambiguity', async () => {
-    const h = fixture(); h.local(); const id = fixtureId();
-    h.person.applicationIds.push(id); h.w.applications.set(id, { ...h.app, id });
-    expect(await h.run()).toEqual({ status: 'not_found' });
-    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toHaveLength(2);
-    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_application')).toBe(false);
+  it('several eligible applications: the candidate chooses, and only an option for an eligible one books', async () => {
+    const h = fixture(); const id = fixtureId();
+    h.person.applicationIds.push(id); h.w.applications.set(id, { ...h.app, id, job: { id: 'world-job', title: 'Senior Sales Associate' } });
+    const first = await h.run();
+    expect(first.status).toBe('choose');
+    const options = (first as unknown as { options: { option: string; title: string }[] }).options;
+    expect(options).toHaveLength(2);
+    expect(options.map((o) => o.title).sort()).toEqual(['Application 1', 'Senior Sales Associate'].sort());
+    expect(JSON.stringify(options)).not.toContain(id);
+    expect(JSON.stringify(options)).not.toContain(h.w.applicationId);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_choice_offered', error_type: 'options_2' });
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(false);
+    // The option of the new (unlinked) application imports it; a forged option answers the choice again.
+    const pick = options.find((o) => o.title === 'Senior Sales Associate')!.option;
+    const forged = await h.run(h.w.typed.email, h.w.typed.phone, 'o1.' + 'A'.repeat(43));
+    expect(forged.status).toBe('choose');
+    const chosen = await h.run(h.w.typed.email, h.w.typed.phone, pick);
+    expect(chosen).toMatchObject({ status: 'selected', applicationId: id });
+    // The same option typed with ANOTHER email is someone else's: never accepted.
+    const h2 = fixture(); h2.person.applicationIds.push(id); h2.w.applications.set(id, { ...h2.app, id });
+    h2.person.emailAddresses.push({ value: 'second@example.invalid' });
+    expect((await h2.run('second@example.invalid', null, pick)).status).toBe('choose');
   });
   it.each(['changed list', 'fresh inactive', 'fresh owner', 'fresh person', 'fresh flags', 'fresh missing email'])('fails closed on %s', async (mode) => {
-    const h = fixture(); h.local();
-    if (mode === 'changed list') h.w.scriptAshby('candidate.info', h.person, { ...h.person, applicationIds: [h.w.applicationId, fixtureId()] });
+    const h = fixture();
+    // The search path reads the person from the search page; candidate.info is the FRESH read.
+    if (mode === 'changed list') h.w.scriptAshby('candidate.info', { ...h.person, applicationIds: [h.w.applicationId, fixtureId()] });
     if (mode === 'fresh inactive') h.w.scriptAshby('application.info', h.app, { ...h.app, status: 'Archived' });
     if (mode === 'fresh owner') h.w.scriptAshby('application.info', h.app, { ...h.app, candidate: { id: fixtureId() } });
-    if (mode === 'fresh person') h.w.scriptAshby('candidate.info', h.person, { ...h.person, id: fixtureId() });
-    if (mode === 'fresh flags') h.w.scriptAshby('candidate.info', h.person, { ...h.person, doNotContact: true });
+    if (mode === 'fresh person') h.w.scriptAshby('candidate.info', { ...h.person, id: fixtureId() });
+    if (mode === 'fresh flags') h.w.scriptAshby('candidate.info', { ...h.person, doNotContact: true });
     if (mode === 'fresh missing email') { h.w.db.tables.candidates[0]!.email = null;
-      h.w.scriptAshby('candidate.info', h.person, { ...h.person, primaryEmailAddress: null }); }
-    const answer = await h.run(); expect(answer.status).toBe(['fresh owner', 'fresh person'].includes(mode) ? 'unavailable' : 'not_found');
+      h.w.scriptAshby('candidate.info', { ...h.person, primaryEmailAddress: null }); }
+    const answer = await h.run();
+    // A new application that appeared after the decision does not change the chosen one (the
+    // duplicates release dropped the list-equality check): booked.
+    expect(answer.status).toBe(mode === 'changed list' ? 'selected' : 'not_found');
     expect(h.w.googleFake.calls).toEqual([]);
   });
 });
 
 describe('uniform match refusal and vendor drift', () => {
-  it.each(['no match', 'local conflict', 'local ambiguous', 'local overflow', 'person overflow', 'search overflow', 'unmapped',
-    'terminal', 'unbound', 'hold', 'block', 'inactive', 'stage', 'doNotContact', 'fraud', 'no email'] as const)('%s never picks or imports', async (mode) => {
+  it.each(['no match', 'unmapped', 'terminal', 'unbound', 'hold on an email row', 'block on an email row', 'inactive', 'stage',
+    'doNotContact', 'fraud', 'no email', 'phone names several people'] as const)('%s never picks or imports, and logs its closed code', async (mode) => {
     const h = fixture(); h.local();
     if (mode === 'no match') { h.w.db.tables.candidates[0]!.phone_e164 = null; h.person.emailAddresses = []; delete h.person.primaryEmailAddress; }
-    if (mode === 'local conflict') h.w.db.seedCandidate({ id: fixtureId(), email: h.w.typed.email, phone_e164: null, decision_use_blocked_at: null });
-    if (mode === 'local ambiguous') { const other = fixtureId(); const l = h.w.db.linkApplication(other, h.w.candidateId);
-      Object.assign(l, { job_mapping_id: h.w.mappingId, external_candidate_id: fixtureId() }); }
-    if (mode === 'local overflow') for (let i = 0; i < 21; i++) h.w.db.seedCandidate({ id: fixtureId(), email: h.w.typed.email,
-      phone_e164: h.w.typed.phone, decision_use_blocked_at: null });
-    if (mode === 'person overflow') h.person.applicationIds = Array.from({ length: 11 }, (_, i) => i ? fixtureId() : h.w.applicationId);
-    if (mode === 'search overflow') { h.w.db.tables.candidates[0]!.phone_e164 = null;
-      h.w.scriptAshby('candidate.search', Array.from({ length: 21 }, () => ({ ...h.person, id: fixtureId() }))); }
     if (mode === 'unmapped') h.w.db.tables.ashby_job_mappings[0]!.status = 'disabled';
     if (mode === 'terminal') h.w.db.tables.ashby_application_links[0]!.terminal_state = 'archived';
     if (mode === 'unbound') { h.w.db.tables.ashby_application_links[0]!.candidate_id = null; h.w.db.tables.candidates[0]!.phone_e164 = null; }
-    if (mode === 'hold') h.w.db.tables.data_subject_requests.push({ candidate_id: h.w.candidateId, request_type: 'restrict', request_status: 'fulfilled' });
-    if (mode === 'block') h.w.db.tables.candidates[0]!.decision_use_blocked_at = new Date(h.w.now()).toISOString();
+    if (mode === 'hold on an email row') { h.w.db.tables.candidates[0]!.email = h.w.typed.email;
+      h.w.db.tables.data_subject_requests.push({ candidate_id: h.w.candidateId, request_type: 'restrict', request_status: 'fulfilled' }); }
+    if (mode === 'block on an email row') { h.w.db.tables.candidates[0]!.email = h.w.typed.email;
+      h.w.db.tables.candidates[0]!.decision_use_blocked_at = new Date(h.w.now()).toISOString(); }
     if (mode === 'inactive') h.app.status = 'Hired';
     if (mode === 'stage') h.deps.requireR1Stage = true;
     if (mode === 'doNotContact') h.person.doNotContact = true;
     if (mode === 'fraud') h.person.fraudStatus = 'Unsure';
     if (mode === 'no email') { h.person.primaryEmailAddress = null; h.w.db.tables.candidates[0]!.email = null; }
+    if (mode === 'phone names several people') { h.person.emailAddresses = []; delete h.person.primaryEmailAddress;
+      const other = fixtureId(); h.w.db.seedCandidate({ id: other, email: 'x@example.invalid', phone_e164: h.w.typed.phone, decision_use_blocked_at: null });
+      Object.assign(h.w.db.linkApplication(fixtureId(), other), { id: fixtureId(), external_candidate_id: fixtureId(), job_mapping_id: h.w.mappingId }); }
     expect(await h.run()).toEqual({ status: 'not_found' });
-    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_application')).toBe(false);
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(false);
+    const code = { 'no match': 'no_match', unmapped: 'unmapped_job', terminal: 'no_bookable_application', unbound: 'no_bookable_application',
+      'hold on an email row': 'person_held', 'block on an email row': 'person_held', inactive: 'not_active', stage: 'stage_not_r1',
+      doNotContact: 'do_not_contact', fraud: 'fraud_flag', 'no email': 'no_on_file_email', 'phone names several people': 'phone_several_people' }[mode];
+    const lines = h.w.logs.filter((l) => l.meta.error_type === code);
+    expect(lines).toHaveLength(1);
+    expect(JSON.stringify(h.w.logs)).not.toContain(h.w.typed.email);
+    expect(JSON.stringify(h.w.logs)).not.toContain(h.w.personId);
+  });
+  it.each(['local overflow', 'person overflow', 'search overflow', 'pool overflow'] as const)('%s answers 503 with the limit alert, never a silent 404', async (mode) => {
+    const h = fixture();
+    if (mode === 'local overflow') for (let i = 0; i < 21; i++) h.w.db.seedCandidate({ id: fixtureId(), email: h.w.typed.email,
+      phone_e164: null, decision_use_blocked_at: null });
+    if (mode === 'person overflow') h.person.applicationIds = Array.from({ length: 26 }, (_, i) => i ? fixtureId() : h.w.applicationId);
+    if (mode === 'search overflow') h.w.scriptAshby('candidate.search', Array.from({ length: 21 }, () => ({ ...h.person, id: fixtureId() })));
+    if (mode === 'pool overflow') h.w.scriptAshby('candidate.search', Array.from({ length: 6 }, () => ({ ...h.person, id: fixtureId() })));
+    expect(await h.run()).toEqual({ status: 'unavailable' });
+    const reason = { 'local overflow': 'local_rows_limit', 'person overflow': 'pool_applications_limit', 'search overflow': 'search_limit',
+      'pool overflow': 'pool_limit' }[mode];
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_match_limit', error_type: reason });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
   });
   it.each(['candidate.info', 'application.info', 'candidate.search'])('%s unavailable is closed', async (operation) => {
-    const h = fixture(); h.w.scriptAshby(operation, new Error(h.w.typed.email));
+    const h = fixture();
+    // candidate.info is read first only for a person known locally (not found by the search).
+    if (operation === 'candidate.info') { h.w.db.tables.candidates[0]!.email = h.w.typed.email; h.person.emailAddresses = []; delete h.person.primaryEmailAddress; }
+    h.w.scriptAshby(operation, new Error(h.w.typed.email));
     expect(await h.run()).toEqual({ status: 'unavailable' });
     expect(JSON.stringify(h.w.logs)).not.toContain(h.w.typed.email);
     expect(h.w.logs.some((l) => l.meta.error_category === 'r1_meet_public_ashby_unavailable')).toBe(true);
@@ -109,26 +153,19 @@ describe('uniform match refusal and vendor drift', () => {
   it('requires normalized email on search and never searches phone/name', async () => {
     const h = fixture(); expect(await h.run(null, null)).toEqual({ status: 'not_found' }); expect(h.w.ashbyCalls).toEqual([]);
   });
-  it('search path respects conflicting phone person IDs even when no local link is eligible', async () => {
-    const h = fixture(); h.local(); h.w.db.tables.ashby_application_links[0]!.terminal_state = 'archived';
-    h.w.db.tables.ashby_application_links[0]!.external_candidate_id = fixtureId();
-    expect(await h.run()).toEqual({ status: 'not_found' });
-    expect(h.w.ashbyCalls.map((c) => c.operation)).toEqual(['candidate.search']);
-  });
-  it.each(['wrong application', 'missing application', 'missing person', 'bad search', 'unreadable person'])('malformed %s is unavailable', async (mode) => {
+  it.each(['wrong application', 'missing application', 'missing person', 'bad search'])('malformed %s is unavailable', async (mode) => {
     const h = fixture();
     if (mode === 'wrong application') h.app.id = fixtureId();
     if (mode === 'missing application') delete h.app.id;
     if (mode === 'missing person') delete h.app.candidate;
     if (mode === 'bad search') h.w.scriptAshby('candidate.search', [null]);
-    if (mode === 'unreadable person') { h.local(); h.person.applicationIds = null; }
     expect(await h.run()).toEqual({ status: 'unavailable' });
     expect(h.w.logs.some((l) => l.meta.error_category === 'r1_meet_public_ashby_unavailable')).toBe(true);
   });
-  it('search person with more than ten applications is refused before any application read', async () => {
-    const h = fixture(); h.person.applicationIds = Array.from({ length: 11 }, () => fixtureId());
-    expect(await h.run()).toEqual({ status: 'not_found' });
-    expect(h.w.ashbyCalls.map((c) => c.operation)).toEqual(['candidate.search']);
+  it('an unreadable search entry that may be the person is 503 with the limit alert', async () => {
+    const h = fixture(); h.person.applicationIds = null;
+    expect(await h.run()).toEqual({ status: 'unavailable' });
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_match_limit', error_type: 'search_unreadable' });
   });
   it('stage catalog r1 admits only when explicitly required and present', async () => {
     const h = fixture(); h.deps.requireR1Stage = true; h.app.currentInterviewStage = { id: 'stage-1' };
@@ -150,18 +187,18 @@ describe('shell-only import', () => {
   });
   it('adopts an existing link returned by an import race', async () => {
     const h = fixture(); const saved = h.w.db.tables.ashby_application_links[0]!; h.unlinked();
-    h.w.scriptRpc('r1_meet_public_import_application', async (_a, next) => { h.w.db.tables.ashby_application_links.push(saved); return next(); });
+    h.w.scriptRpc('r1_meet_public_import_person_application', async (_a, next) => { h.w.db.tables.ashby_application_links.push(saved); return next(); });
     expect(await h.run()).toEqual(selected(h)); expect(h.w.db.tables.candidates).toHaveLength(1);
   });
   it.each(R1_PUBLIC_IMPORT_REFUSAL_CODES)('maps import RPC %s once', async (code) => {
-    const h = fixture(); h.unlinked(); h.w.scriptRpc('r1_meet_public_import_application', ok({ status: 'refused', code }));
+    const h = fixture(); h.unlinked(); h.w.scriptRpc('r1_meet_public_import_person_application', ok({ status: 'refused', code }));
     expect(await h.run()).toEqual({ status: 'not_found' });
     expect(h.w.logs.filter((l) => l.meta.error_category === 'r1_meet_public_import_failed')).toHaveLength(0);
   });
   it.each(['invalid', 'throw', 'ashby'])('maps import %s to unavailable without duplicate alert', async (mode) => {
     const h = fixture(); h.unlinked();
-    if (mode === 'invalid') h.w.scriptRpc('r1_meet_public_import_application', ok({ status: 'invalid_request', field: 'email' }));
-    if (mode === 'throw') h.w.scriptRpc('r1_meet_public_import_application', new Error(h.w.typed.name));
+    if (mode === 'invalid') h.w.scriptRpc('r1_meet_public_import_person_application', ok({ status: 'invalid_request', field: 'email' }));
+    if (mode === 'throw') h.w.scriptRpc('r1_meet_public_import_person_application', new Error(h.w.typed.name));
     if (mode === 'ashby') h.w.scriptAshby('application.info', h.app, new Error(h.w.typed.phone));
     expect(await h.run()).toEqual({ status: 'unavailable' });
     expect(h.w.logs.filter((l) => l.meta.error_category === 'r1_meet_public_import_failed')).toHaveLength(1);
@@ -175,7 +212,7 @@ describe('shell-only import', () => {
       if (mode === 'off') h.off(); else h.w.advance(20001); return h.app;
     });
     expect((await h.run()).status).not.toBe('selected');
-    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_application')).toBe(false);
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(false);
   });
   it('late Ashby failure leaves only its legitimate shell', async () => {
     const h = fixture(); h.unlinked(); h.w.scriptAshby('application.info', h.app, h.app, new Error(h.w.typed.email));
@@ -193,7 +230,7 @@ describe('facts and deadline boundary', () => {
         const url = String(input); calls.push({ url, signal: init?.signal });
         const data = url.includes('/ashby_application_links?') ? [{ external_application_id: h.w.applicationId,
           external_candidate_id: h.w.personId, candidate_id: h.w.candidateId, job_mapping_id: h.w.mappingId, terminal_state: null }]
-          : [{ id: h.w.mappingId, external_job_id: 'world-job', status: 'enabled', archived_at: null }];
+          : [{ id: h.w.mappingId, external_job_id: 'world-job', status: 'enabled', archived_at: null, label: null }];
         return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
       },
     } });
@@ -202,15 +239,18 @@ describe('facts and deadline boundary', () => {
       const facts = createR1PublicMatchFactsStore(bound.db);
       const view = { applicationId: h.w.applicationId, candidateId: h.w.personId, status: 'Active', jobId: 'world-job', stageId: null };
       expect((await facts.facts([view], false))[0]?.mappingEnabled).toBe(true);
-      expect(calls).toHaveLength(2); expect(calls.every((c) => c.signal === bound.signal)).toBe(true);
+      // Links, the links' own mappings by id, then the live rows of every job in play (0151 rule 4).
+      expect(calls).toHaveLength(3); expect(calls.every((c) => c.signal === bound.signal)).toBe(true);
       const urls = calls.map((c) => new URL(c.url));
       expect(urls[0]?.searchParams.get('select')).toBe('external_application_id,external_candidate_id,candidate_id,job_mapping_id,terminal_state');
       expect(urls[0]?.searchParams.get('external_application_id')).toBe(`in.(${h.w.applicationId})`);
       expect(urls[1]?.searchParams.get('id')).toBe(`in.(${h.w.mappingId})`);
-      expect(urls[1]?.searchParams.get('select')).toBe('id,external_job_id,status,archived_at');
+      expect(urls[1]?.searchParams.get('select')).toBe('id,external_job_id,status,archived_at,label');
+      expect(urls[2]?.searchParams.get('external_job_id')).toBe('in.(world-job)');
+      expect(urls[2]?.searchParams.get('archived_at')).toBe('is.null');
       for (const marker of Object.values(h.w.typed)) expect(JSON.stringify(calls)).not.toContain(marker);
-      await expect(facts.facts(Array.from({ length: 11 }, () => ({ ...view, applicationId: fixtureId() })), false)).rejects.toThrow('r1_public_facts_ambiguous');
-      expect(calls).toHaveLength(2);
+      await expect(facts.facts(Array.from({ length: 26 }, () => ({ ...view, applicationId: fixtureId() })), false)).rejects.toThrow('r1_public_facts_ambiguous');
+      expect(calls).toHaveLength(3);
     } finally { bound.dispose(); }
   });
   it('uses minimal ID filters and the linked mapping, preserving null candidate and terminal', async () => {
@@ -219,13 +259,12 @@ describe('facts and deadline boundary', () => {
     const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([{ applicationId: h.w.applicationId, candidateId: h.w.personId,
       status: 'Active', jobId: 'another-job', stageId: null }], false);
     expect(facts).toEqual([{ applicationId: h.w.applicationId, status: 'Active', jobId: 'another-job', stageId: null,
-      stageMilestone: null, mappingEnabled: true, link: { candidateId: null, terminal: true } }]);
+      stageMilestone: null, mappingEnabled: true, link: { candidateId: null, terminal: true }, title: null }]);
   });
-  it.each(['duplicate link', 'duplicate mapping', 'mismatched person', 'duplicate stage'])('%s never picks', async (mode) => {
+  it.each(['duplicate link', 'duplicate mapping', 'duplicate stage'])('%s never picks', async (mode) => {
     const h = fixture(); h.local();
     if (mode === 'duplicate link') h.w.db.tables.ashby_application_links.push({ ...h.w.db.tables.ashby_application_links[0] });
     if (mode === 'duplicate mapping') h.w.db.tables.ashby_job_mappings.push({ ...h.w.db.tables.ashby_job_mappings[0] });
-    if (mode === 'mismatched person') h.w.db.tables.ashby_application_links[0]!.external_candidate_id = fixtureId();
     if (mode === 'duplicate stage') { h.deps.requireR1Stage = true; h.app.currentInterviewStage = { id: 'stage-1' };
       h.w.stages.push({ stage_id: 'stage-1', milestone: 'r1' }, { stage_id: 'stage-1', milestone: 'r1' }); }
     expect(['not_found', 'unavailable']).toContain((await h.run()).status);
@@ -278,7 +317,7 @@ describe('archived job mappings beside the live one', () => {
     const h = fixture(); h.unlinked(); archived(h, status);
     const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
     expect(facts).toEqual([{ applicationId: h.w.applicationId, status: 'Active', jobId: 'world-job', stageId: null,
-      stageMilestone: null, mappingEnabled: true, link: null }]);
+      stageMilestone: null, mappingEnabled: true, link: null, title: null }]);
     expect(decideR1PublicApplications(facts, { requireR1Stage: false })).toEqual({ kind: 'import', applicationId: h.w.applicationId });
     const answer = await h.run();
     expect(answer.status).toBe('selected');
@@ -297,7 +336,7 @@ describe('archived job mappings beside the live one', () => {
     expect(await h.run()).toEqual({ status: 'not_found' });
     expect(categories(h)).toContain('r1_meet_public_unmapped_job');
     expect(categories(h)).not.toContain('r1_meet_public_ambiguous_match');
-    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_application')).toBe(false);
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(false);
   });
 
   it.each(['paused', 'enabled'])('an archived %s row beside a live PAUSED row: not enabled, never ambiguous', async (status) => {
@@ -316,11 +355,25 @@ describe('archived job mappings beside the live one', () => {
     await expect(createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false)).rejects.toThrow('r1_public_facts_ambiguous');
   });
 
-  it('a linked application keeps its own mapping: an archived link mapping is not enabled, the live job row is ignored', async () => {
-    const h = fixture(); const old = archived(h, 'enabled');
+  // 0151 rule 4: a link keeps the mapping it was imported under (0109 never re-points it); when that
+  // mapping was archived and the job was mapped again, the job's live enabled row counts.
+  it('a linked application whose own mapping was archived: mapped by the job\'s live enabled row, and booked', async () => {
+    const h = fixture(); const old = archived(h, 'paused');
     h.w.db.tables.ashby_application_links[0]!.job_mapping_id = old.id;
     const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
-    expect(facts[0]).toMatchObject({ mappingEnabled: false, link: { candidateId: h.w.candidateId, terminal: false } });
+    expect(facts[0]).toMatchObject({ mappingEnabled: true, link: { candidateId: h.w.candidateId, terminal: false } });
+    expect(await h.run()).toEqual(selected(h));
+  });
+  it('a linked application whose own mapping was archived and whose job is live but PAUSED: not mapped', async () => {
+    const h = fixture(); const old = archived(h, 'paused'); live(h).status = 'paused';
+    h.w.db.tables.ashby_application_links[0]!.job_mapping_id = old.id;
+    const facts = await createR1PublicMatchFactsStore(h.deps.db).facts([view(h)], false);
+    expect(facts[0]).toMatchObject({ mappingEnabled: false });
+    expect(await h.run()).toEqual({ status: 'not_found' });
+  });
+  it('an Ashby merge: the link names the merged-away Ashby id, application.info names the survivor: booked', async () => {
+    const h = fixture(); h.w.db.tables.ashby_application_links[0]!.external_candidate_id = fixtureId();
+    expect(await h.run()).toEqual(selected(h));
   });
 
   it('real PostgREST: the by-job read asks for live rows only, and an archived row in the answer fails closed', async () => {
@@ -335,12 +388,12 @@ describe('archived job mappings beside the live one', () => {
     const bound = bindR1PublicDbDeadline(db as any, { monotonicNow: h.w.monotonicNow, deadlineAt: 20000 });
     try {
       const facts = createR1PublicMatchFactsStore(bound.db);
-      mappings = [{ id: h.w.mappingId, external_job_id: 'world-job', status: 'enabled', archived_at: null }];
+      mappings = [{ id: h.w.mappingId, external_job_id: 'world-job', status: 'enabled', archived_at: null, label: null }];
       expect((await facts.facts([view(h)], false))[0]?.mappingEnabled).toBe(true);
       expect(urls).toHaveLength(2);
       expect(urls[1]?.searchParams.get('external_job_id')).toBe('in.(world-job)');
       expect(urls[1]?.searchParams.get('archived_at')).toBe('is.null');
-      mappings = [{ id: fixtureId(), external_job_id: 'world-job', status: 'paused', archived_at: archivedAt }];
+      mappings = [{ id: fixtureId(), external_job_id: 'world-job', status: 'paused', archived_at: archivedAt, label: null }];
       await expect(facts.facts([view(h)], false)).rejects.toThrow('r1_meet_db_error');
     } finally { bound.dispose(); }
   });
