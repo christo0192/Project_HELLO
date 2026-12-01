@@ -1628,6 +1628,12 @@ export interface AshbyMcMapping {
    * Optional only so an older API that omits it reads as "unknown".
    */
   roleId?: string | null;
+  /**
+   * 0152: `screening` (AI Screening, today's flow) or `r1_interview` (AI Interview: no agent, no
+   * stages, it only lets candidates of the job book the R1 interview). Optional: an older API
+   * omits it, and a missing kind reads as screening.
+   */
+  kind?: 'screening' | 'r1_interview';
   updatedAt: string;
 }
 

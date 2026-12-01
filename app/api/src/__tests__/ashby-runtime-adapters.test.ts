@@ -64,6 +64,7 @@ function fakeSupabase(results: Record<string, unknown> = {}) {
       builder.is = (c: string, v: unknown) => { rec.filters.push(['is', c, v]); return chain(); };
       builder.gt = (c: string, v: unknown) => { rec.filters.push(['gt', c, v]); return chain(); };
       builder.in = (c: string, v: unknown) => { rec.filters.push(['in', c, v]); return chain(); };
+      builder.not = (c: string, op: string, v: unknown) => { rec.filters.push(['not', c, `${op}:${String(v)}`]); return chain(); };
       builder.limit = () => chain();
       builder.order = () => chain();
       // The key must be computed LAZILY: `rec.op` is only known once the
@@ -513,7 +514,7 @@ describe('createMissionControlStore — "delete" is an archive (0109)', () => {
     expect(read.columns!.split(',').map((c) => c.trim())).toContain('role_id');
     expect(rows).toEqual([{
       id: MAPPING, externalJobId: 'job_1', status: 'paused', statusReason: null, deliveryMode: 'manual',
-      hasAiStage: true, hasTaStage: false, label: null, roleId: ROLE, updatedAt: '2026-09-29T00:00:00Z',
+      hasAiStage: true, hasTaStage: false, label: null, roleId: ROLE, kind: 'screening', updatedAt: '2026-09-29T00:00:00Z',
     }]);
   });
 
@@ -627,5 +628,72 @@ describe('createMappingResolver (signal worker) — live rows only (0109)', () =
   it('throws a sanitized code when the read fails', async () => {
     const { client } = fakeSupabase({ 'ashby_job_mappings:select': { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned' } } });
     await expect(createMappingResolver(client).resolveByJobId('job_1')).rejects.toThrow('ashby_mapping_read_error');
+  });
+});
+
+// 0152: an AI Interview mapping (mapping_kind r1_interview) is NO mapping to the screening flow,
+// whatever its status or stage says. The screening rows keep resolving exactly as above.
+describe('AI Interview mappings never reach the screening flow (0152)', () => {
+  const ENABLED = { status: 'enabled', ai_screening_stage_id: 'stage_ai', activation_at: '2026-09-25T00:00:00Z', activation_epoch: 2, config_version: 3 };
+
+  it('the signal resolver answers unknown for an r1_interview row, enabled for the same row of kind screening', async () => {
+    const interview = fakeSupabase({ 'ashby_job_mappings:select': { data: { ...ENABLED, mapping_kind: 'r1_interview' }, error: null } });
+    expect(await createMappingResolver(interview.client).resolveByJobId('job_1')).toEqual({ status: 'unknown' });
+    const screening = fakeSupabase({ 'ashby_job_mappings:select': { data: { ...ENABLED, mapping_kind: 'screening' }, error: null } });
+    expect(await createMappingResolver(screening.client).resolveByJobId('job_1')).toMatchObject({ status: 'enabled', aiScreeningStageId: 'stage_ai' });
+  });
+
+  it('a webhook stage change on an interview-only job never imports (signal worker over the real resolver)', async () => {
+    const { processAshbySignal } = await import('../integrations/ashby/signal-worker.js');
+    const interview = fakeSupabase({ 'ashby_job_mappings:select': { data: { ...ENABLED, mapping_kind: 'r1_interview' }, error: null } });
+    const client = { applicationInfo: async () => ({ results: { application: { id: 'app_1', job: { id: 'job_1' }, currentInterviewStage: { id: 'stage_ai' } } }, moreDataAvailable: false }) };
+    const res = await processAshbySignal({ provider: 'ashby', action: 'candidateStageChange', webhookActionId: 'stage:app_1:stage_ai', externalApplicationId: 'app_1' },
+      { client: client as never, mappings: createMappingResolver(interview.client) });
+    expect(res.decision).toBe('mapping_inactive');
+    const screening = fakeSupabase({ 'ashby_job_mappings:select': { data: { ...ENABLED, mapping_kind: 'screening' }, error: null } });
+    const same = await processAshbySignal({ provider: 'ashby', action: 'candidateStageChange', webhookActionId: 'stage:app_1:stage_ai', externalApplicationId: 'app_1' },
+      { client: client as never, mappings: createMappingResolver(screening.client) });
+    expect(same.decision).toBe('import_eligible');
+  });
+
+  it('reconciliation never admits an interview-only job (the enabled-mapping loader skips it)', async () => {
+    const { createEnabledMappingLoader } = await import('../integrations/ashby/stores.js');
+    const rows = [
+      { external_job_id: 'job_int', ai_screening_stage_id: 'stage_ai', activation_at: null, activation_epoch: 1, config_version: 1, mapping_kind: 'r1_interview' },
+      { external_job_id: 'job_scr', ai_screening_stage_id: 'stage_ai', activation_at: null, activation_epoch: 1, config_version: 1, mapping_kind: 'screening' },
+    ];
+    const { client } = fakeSupabase({ 'ashby_job_mappings:select': { data: rows, error: null } });
+    const out = await createEnabledMappingLoader(client).listEnabled(100);
+    expect(out.rows.map((r) => r.externalJobId)).toEqual(['job_scr']);
+  });
+
+  it('a backlog preview of an interview mapping is refused before Ashby is read', async () => {
+    const { createAshbyBacklogImportStore } = await import('../integrations/ashby/backlog-import.js');
+    const { client } = fakeSupabase({ 'ashby_job_mappings:select': { data: { id: 'm1', external_job_id: 'job_int', ai_screening_stage_id: null, config_version: 1, activation_epoch: 1, status: 'enabled', mapping_kind: 'r1_interview' }, error: null } });
+    const provider = { applicationList: vi.fn() };
+    await expect(createAshbyBacklogImportStore(client, provider as never).preview('m1', 'actor')).rejects.toThrow('mapping_incomplete');
+    expect(provider.applicationList).not.toHaveBeenCalled();
+  });
+
+  it('the Mission Control list reports the kind of every row (screening when the column is absent)', async () => {
+    const { client } = fakeSupabase({ 'ashby_job_mappings:select': { data: [
+      { id: 'a1', external_job_id: 'job_int', status: 'enabled', status_reason: null, delivery_mode: 'manual', ai_screening_stage_id: null, ta_screening_stage_id: null, label: 'L', role_id: null, mapping_kind: 'r1_interview', updated_at: '2026-12-01T00:00:00Z' },
+      { id: 'a2', external_job_id: 'job_scr', status: 'paused', status_reason: null, delivery_mode: 'manual', ai_screening_stage_id: 's', ta_screening_stage_id: 't', label: null, role_id: null, updated_at: '2026-12-01T00:00:00Z' },
+    ], error: null } });
+    const list = await createMissionControlStore(client).listMappings(10);
+    expect(list.map((m) => m.kind)).toEqual(['r1_interview', 'screening']);
+  });
+
+  it('createInterviewMapping calls the 0152 writer and maps a unique violation to already_mapped', async () => {
+    const ok = fakeSupabase();
+    (ok.client as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc.mockResolvedValueOnce({ data: { status: 'ok', id: 'm9' }, error: null });
+    const store = createMissionControlStore(ok.client);
+    expect(await store.createInterviewMapping!({ externalJobId: 'job_int', label: null, ownerId: 'o', actorId: 'a' })).toEqual({ status: 'ok', id: 'm9' });
+    expect((ok.client as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).toHaveBeenCalledWith('create_ashby_interview_mapping',
+      { p_external_job_id: 'job_int', p_label: null, p_owner_id: 'o', p_actor_id: 'a' });
+    const dup = fakeSupabase();
+    (dup.client as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc.mockResolvedValueOnce({ data: null, error: { code: '23505' } });
+    expect(await createMissionControlStore(dup.client).createInterviewMapping!({ externalJobId: 'job_int', label: null, ownerId: 'o', actorId: 'a' }))
+      .toEqual({ status: 'already_mapped' });
   });
 });

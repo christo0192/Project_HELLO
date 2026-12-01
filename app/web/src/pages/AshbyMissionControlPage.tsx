@@ -33,6 +33,8 @@ import type { ComboboxOption, StatusTone } from '../components/design';
 // By path, not through the design index: the menu is new in this change and
 // the index is shared with work in flight elsewhere.
 import { OverflowMenu } from '../components/design/OverflowMenu';
+import { SegmentedControl } from '../components/design/SegmentedControl';
+import { AshbyInterviewMappings } from '../components/mission-control/AshbyInterviewMappings';
 import type { OverflowMenuItem } from '../components/design/OverflowMenu';
 import { apiErrorCopy } from '../lib/api-error-copy';
 import { humanizeEnum } from '../lib/humanize';
@@ -248,6 +250,13 @@ const missingStageId = (row: number): string => `ashby-mapping-missing-${row}`;
 
 export function AshbyMissionControlPage() {
   const [mappings, setMappings] = useState<AshbyMcMapping[]>([]);
+  /**
+   * 0152: which list the page shows. AI Screening (the default) is the page exactly as before;
+   * AI Interview is the list of jobs whose candidates may book the R1 interview, with no agent.
+   */
+  const [pipeline, setPipeline] = useState<'screening' | 'interview'>('screening');
+  /** The AI Screening rows: every mapping that is not an AI Interview one (an older API sends no kind). */
+  const screeningMappings = useMemo(() => mappings.filter((m) => m.kind !== 'r1_interview'), [mappings]);
   /**
    * EVERY dashboard role, active or not — what a row's `roleId` is resolved
    * against, since a mapping may still point at a role retired since. The
@@ -1134,12 +1143,12 @@ export function AshbyMissionControlPage() {
   const mappingSummary = loaded
     ? newestOnly(
         sentence([
-          [mappings.filter((m) => m.status === 'enabled').length, 'live'],
-          [mappings.filter((m) => m.status === 'paused').length, 'paused'],
-          [mappings.filter((m) => m.status === 'drift').length, 'out of sync'],
+          [screeningMappings.filter((m) => m.status === 'enabled').length, 'live'],
+          [screeningMappings.filter((m) => m.status === 'paused').length, 'paused'],
+          [screeningMappings.filter((m) => m.status === 'drift').length, 'out of sync'],
         ]),
         mappingsTruncated,
-        mappings.length,
+        screeningMappings.length,
         'mappings',
       )
     : null;
@@ -1420,7 +1429,23 @@ export function AshbyMissionControlPage() {
       <PageHeader
         title="Ashby Live Jobs"
         description="The Ashby jobs HELLO screens, and each application's progress. Candidate details never appear here."
+        actions={
+          <SegmentedControl
+            ariaLabel="Pipeline"
+            value={pipeline}
+            onChange={setPipeline}
+            options={[
+              { value: 'screening', label: 'AI Screening' },
+              { value: 'interview', label: 'AI Interview' },
+            ]}
+          />
+        }
       />
+      {pipeline === 'interview' && (
+        <p className="mt-2 text-label text-ink-secondary">
+          Candidates with an application on these jobs can book the R1 interview with Lexy. No phone screening runs for them.
+        </p>
+      )}
 
       {!loaded && <LoadingPanel />}
       {readFailed && everRead && (
@@ -1459,6 +1484,18 @@ export function AshbyMissionControlPage() {
         />
       ) : (
       <div className="mt-6 flex flex-col gap-6">
+          {pipeline === 'interview' ? (
+            <AshbyInterviewMappings
+              mappings={mappings}
+              mappedJobIds={mappedJobIds}
+              loaded={loaded}
+              jobs={jobs}
+              jobsStatus={jobsStatus}
+              jobNames={jobNames}
+              onReloadJobs={() => void loadJobs()}
+              onChanged={load}
+            />
+          ) : (<>
           <GlassPanel level="ruled">
             <SectionHeader
               level={2}
@@ -1466,7 +1503,7 @@ export function AshbyMissionControlPage() {
               meta={
                 loaded ? (
                   <span className="text-label tabular-nums text-ink-tertiary">
-                    {mappingsTruncated ? `Newest ${mappings.length}` : mappings.length}
+                    {mappingsTruncated ? `Newest ${screeningMappings.length}` : screeningMappings.length}
                   </span>
                 ) : undefined
               }
@@ -1487,7 +1524,7 @@ export function AshbyMissionControlPage() {
               }
             />
 
-            {loaded && mappings.length === 0 ? (
+            {loaded && screeningMappings.length === 0 ? (
               <EmptyPanel
                 compact
                 className="mt-4"
@@ -1496,7 +1533,7 @@ export function AshbyMissionControlPage() {
               />
             ) : (
               <ul className={cx('mt-2', LIST)}>
-                {mappings.map((m, i) => {
+                {screeningMappings.map((m, i) => {
                   const status = MAPPING_STATUS[m.status] ?? {
                     label: humanizeEnum(m.status),
                     tone: 'neutral' as StatusTone,
@@ -1693,6 +1730,7 @@ export function AshbyMissionControlPage() {
               <div className="mt-1">{workflowRows}</div>
             )}
           </GlassPanel>
+          </>)}
       </div>
       )}
 

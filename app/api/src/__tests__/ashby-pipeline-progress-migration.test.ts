@@ -93,6 +93,7 @@ describe('0138 shape', () => {
     // 0148_r1_staged_consent.sql (M037 S09, the staged R1 consent notice, inactive) adds two R1 notice rows and four R1 functions; it touches none of these tables.
     // 0150_scorecard_communication_rubric.sql (new communication rubric, 2026-12-01) touches only the scorecard library and role scorecard versions; none of these tables.
     // 0151_r1_meet_public_duplicates.sql (M035 duplicates release) re-declares two public R1 booking functions and adds one; it touches none of these tables.
+    // 0152_ashby_ai_interview_mappings.sql (AI Interview job mappings) adds a kind to ashby_job_mappings and lifts Ashby screening functions with one hunk each; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -105,6 +106,7 @@ describe('0138 shape', () => {
       '0148_r1_staged_consent.sql',
       '0150_scorecard_communication_rubric.sql',
       '0151_r1_meet_public_duplicates.sql',
+      '0152_ashby_ai_interview_mappings.sql',
     ]);
   });
 

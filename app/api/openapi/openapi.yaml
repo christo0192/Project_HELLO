@@ -6474,6 +6474,85 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AshbyMcWorkflowsResponse'
+  /api/integrations/ashby/mission-control/mappings/interview:
+    post:
+      tags: [ashby]
+      operationId: createAshbyInterviewMapping
+      summary: Add an AI Interview job mapping (live at once, no agent)
+      description: 'Admin-only (0152). Creates a mapping of kind r1_interview for an Ashby job: no role, no stages, ENABLED at once. It only lets candidates with an application on the job book the R1 interview; it never starts screening, imports, calls or write-backs. The server reads the Ashby job directory (the cached job.list walk of GET /jobs) and requires the job to be listed with status Open (a confidential job is withheld there, so it is unknown). Audited.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_job_id]
+              properties:
+                external_job_id:
+                  type: string
+                  maxLength: 256
+                label:
+                  type: string
+                  nullable: true
+                  maxLength: 120
+      responses:
+        '201':
+          description: Created, live.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, id, status, kind]
+                properties:
+                  ok:
+                    type: boolean
+                  id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [enabled]
+                  kind:
+                    type: string
+                    enum: [r1_interview]
+        '400':
+          description: invalid_external_job_id or invalid_label.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '403':
+          description: Not an admin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '409':
+          description: 'job_unknown (not in the Ashby job directory, or confidential), job_not_open (Draft, Closed or Archived), already_mapped (the job has a live mapping in either list).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '500':
+          description: mission_control_action_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '502':
+          description: probe_unavailable (the Ashby job directory could not be read).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
+        '503':
+          description: integration_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
   /api/integrations/ashby/mission-control/mappings/{id}/pause:
     post:
       tags: [ashby]
@@ -10740,6 +10819,10 @@ components:
           format: uuid
           nullable: true
           description: The mapping's role (an internal id, never tenant data); null when the row names none. May refer to a role that has since been deactivated.
+        kind:
+          type: string
+          enum: [screening, r1_interview]
+          description: '0152. screening is the AI screening flow; r1_interview is an AI Interview mapping (no role, no stages, live at once) that only lets candidates of the job book the R1 interview and never starts screening.'
         updatedAt:
           type: string
           format: date-time

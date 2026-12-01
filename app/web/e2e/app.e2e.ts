@@ -362,6 +362,40 @@ test.describe('key states', () => {
     app.expectHealthy();
   });
 
+  test('Ashby Live Jobs: AI Interview adds a job live with no agent, and AI Screening stays as it was', async ({ app, page }, testInfo) => {
+    await app.goto('/ashby-mission-control');
+    const screeningRows = await page.getByRole('heading', { name: 'Job mappings' }).count();
+    expect(screeningRows).toBe(1);
+    const screeningCount = app.db.ashby.mappings.length;
+    await page.getByRole('button', { name: 'AI Interview' }).click();
+    await expect(page.getByRole('heading', { name: 'AI interview jobs' })).toBeVisible();
+    await expect(page.getByText('No jobs are open for AI interviews yet.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Job mappings' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Add mapping', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add AI interview job' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Role', { exact: true })).toHaveCount(0);
+    await app.settle();
+    await dialog.getByLabel('Ashby job').first().click();
+    const listbox = page.getByRole('listbox').first();
+    await expect(listbox.getByRole('group', { name: 'Already in AI Screening' })).toBeVisible();
+    const free = listbox.getByRole('option').and(page.locator(':not([aria-disabled="true"])')).first();
+    const title = ((await free.textContent()) ?? '').trim();
+    await free.click();
+    await dialog.getByRole('button', { name: 'Make it live' }).click();
+    await expect(dialog).toHaveCount(0);
+    const list = page.getByRole('list', { name: 'AI interview jobs' });
+    await expect(list.getByText('Live', { exact: true })).toBeVisible();
+    expect(app.db.ashby.mappings.filter((m) => (m as { kind?: string }).kind === 'r1_interview')).toHaveLength(1);
+    expect(title.length).toBeGreaterThan(0);
+    await auditA11y(page, testInfo, 'ashby-ai-interview', { strict: true });
+    // Back to AI Screening: the same list as before, without the new AI Interview row.
+    await page.getByRole('button', { name: 'AI Screening' }).click();
+    await expect(page.getByRole('heading', { name: 'Job mappings' })).toBeVisible();
+    expect(app.db.ashby.mappings.length).toBe(screeningCount + 1);
+    app.expectHealthy();
+  });
+
   test('Ashby Live Jobs says when a list is cut, and when a row could not be read', async ({ app, page }, testInfo) => {
     const [first] = app.db.ashby.workflows;
     app.db.ashby.mappingsTruncated = true;

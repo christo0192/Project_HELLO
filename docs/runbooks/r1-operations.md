@@ -5572,7 +5572,8 @@ email template. It is the same for every candidate and carries nothing personal.
 personal. It arrives only in Lexy's calendar invitation (S05), sent to the email on file in Ashby,
 never to the address typed into the form.
 
-Who can book: a person already in Ashby with an Active application on an enabled mapped job, no
+Who can book: a person already in Ashby with an Active application on a job that is live in either
+list of Ashby Live Jobs (AI Screening or AI Interview, migration 0152), no
 completed or counted R1 in any channel, not `doNotContact`, no fraud flag and an email on file. The
 R1-stage rule is off by default (`R1_MEET_PUBLIC_REQUIRE_R1_STAGE`).
 

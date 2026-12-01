@@ -824,6 +824,12 @@ export interface MissionControlMapping {
    * has since been deactivated.
    */
   roleId: string | null;
+  /**
+   * 0152: `screening` (the AI screening flow) or `r1_interview` (an AI Interview mapping: no role,
+   * no stages, it only lets candidates of the job book the R1 interview). Optional only so older
+   * fakes still compile; the store always sets it.
+   */
+  kind?: 'screening' | 'r1_interview';
   updatedAt: string;
 }
 
@@ -938,6 +944,13 @@ export interface MissionControlStore {
    * server faults. Any other RPC refusal code passes through unchanged.
    */
   upsertMapping(input: MissionControlMappingUpsert): Promise<{ status: string; id?: string }>;
+  /**
+   * 0152: create an AI Interview mapping (kind r1_interview), ENABLED at once, with no role and no
+   * stages (create_ashby_interview_mapping). `already_mapped` when the job has a live mapping of
+   * either kind (also a lost race on the unique index). Optional so older fakes still compile.
+   */
+  createInterviewMapping?(input: { externalJobId: string; label: string | null; ownerId: string; actorId: string }):
+    Promise<{ status: string; id?: string }>;
   /**
    * "Delete" a mapping from Mission Control by ARCHIVING it (0109). The row and
    * every candidate link to it are kept; it only stops being listed and can
@@ -1167,7 +1180,7 @@ export function createMissionControlStore(client: SupabaseClient): MissionContro
     async listMappings(limit): Promise<MissionControlMapping[]> {
       const { data, error } = await client
         .from('ashby_job_mappings')
-        .select('id, external_job_id, status, status_reason, delivery_mode, ai_screening_stage_id, ta_screening_stage_id, label, role_id, updated_at')
+        .select('id, external_job_id, status, status_reason, delivery_mode, ai_screening_stage_id, ta_screening_stage_id, label, role_id, mapping_kind, updated_at')
         .eq('provider', 'ashby')
         // An archived mapping is what Mission Control calls "deleted" (0109).
         // The row is kept on purpose — candidate links, funnel attribution
@@ -1191,6 +1204,7 @@ export function createMissionControlStore(client: SupabaseClient): MissionContro
         // A uuid or nothing: anything else a row could hold is reported as
         // null rather than passed to a client that will look it up.
         roleId: typeof r.role_id === 'string' && UUID_RE.test(r.role_id) ? r.role_id : null,
+        kind: r.mapping_kind === 'r1_interview' ? 'r1_interview' : 'screening',
         updatedAt: String(r.updated_at),
       }));
     },
@@ -1391,6 +1405,19 @@ export function createMissionControlStore(client: SupabaseClient): MissionContro
       }
       // `archived` (an update addressed to a deleted mapping) and every other
       // refusal arrive as a status and pass straight through.
+      return { status: statusOf(data), id: (data as { id?: string } | null)?.id };
+    },
+    async createInterviewMapping(input) {
+      const { data, error } = await client.rpc('create_ashby_interview_mapping', {
+        p_external_job_id: input.externalJobId,
+        p_label: input.label,
+        p_owner_id: input.ownerId,
+        p_actor_id: input.actorId,
+      });
+      if (error) {
+        if ((error as { code?: unknown }).code === PG_UNIQUE_VIOLATION) return { status: 'already_mapped' };
+        throw new Error('ashby_mc_interview_mapping_error');
+      }
       return { status: statusOf(data), id: (data as { id?: string } | null)?.id };
     },
     async archiveMapping(mappingId, actorId) {

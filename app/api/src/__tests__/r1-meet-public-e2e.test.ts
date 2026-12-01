@@ -649,6 +649,18 @@ describe('2b. duplicates never block a booking', () => {
     expect(k.refusals()).toEqual(['phone_several_people']);
   });
 
+  it('(0152) a job open only for AI interviews (an r1_interview mapping, no role or stages): imported, booked, and nothing of the screening flow is queued', async () => {
+    const j = journey(); const { w } = j;
+    w.db.tables.ashby_application_links.length = 0;
+    w.db.tables.candidates.length = 0;
+    Object.assign(w.db.tables.ashby_job_mappings[0]!, { mapping_kind: 'r1_interview', role_id: null, ai_screening_stage_id: null, ta_screening_stage_id: null });
+    booked(await j.post('/api/r1/book', j.bookBody()));
+    expect(w.db.tables.ashby_application_links[0]).toMatchObject({ job_mapping_id: w.mappingId, intake_type: 'r1_public_booking' });
+    expect(w.db.tables.job_queue.every((x) => x.name === 'r1-meet')).toBe(true);
+    for (const name of new Set(j.ops.map((o) => o.name))) expect(name, name).not.toMatch(/phone_engagement|resume|ingestion|ashby_operation|profile/);
+    expect(j.alerts()).toEqual([]);
+  });
+
   it('(11) more Ashby records than the pool bound: 503 with the limit alert', async () => {
     const j = journey(); const { w } = j;
     for (let i = 0; i < 5; i++) {

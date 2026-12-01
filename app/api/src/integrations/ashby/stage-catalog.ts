@@ -410,7 +410,7 @@ export function createStageCatalogStore(client: SupabaseClient): StageCatalogSto
   async function enabledMappings(): Promise<{ rows: Array<{ jobId: string | null; christyId: string | null }>; truncated: boolean }> {
     const { data, error } = await client
       .from('ashby_job_mappings')
-      .select('external_job_id, ai_screening_stage_id')
+      .select('external_job_id, ai_screening_stage_id, mapping_kind')
       .eq('provider', 'ashby')
       .eq('status', 'enabled')
       .is('archived_at', null)
@@ -419,7 +419,9 @@ export function createStageCatalogStore(client: SupabaseClient): StageCatalogSto
     if (error) throw new Error('ashby_stage_catalog_mappings_error');
     const rows = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
     return {
-      rows: rows.slice(0, MAPPING_READ_CAP).map((r) => ({ jobId: opaqueId(r.external_job_id), christyId: opaqueId(r.ai_screening_stage_id) })),
+      // 0152: AI Interview jobs are not screening jobs; the catalogue leaves them out.
+      rows: rows.slice(0, MAPPING_READ_CAP).filter((r) => r.mapping_kind !== 'r1_interview')
+        .map((r) => ({ jobId: opaqueId(r.external_job_id), christyId: opaqueId(r.ai_screening_stage_id) })),
       truncated: rows.length > MAPPING_READ_CAP,
     };
   }

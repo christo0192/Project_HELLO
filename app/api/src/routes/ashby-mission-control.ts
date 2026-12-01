@@ -908,6 +908,64 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
     }
   });
 
+  // ── AI Interview mapping (admin; 0152) ────────────────────────────────────
+  // The "AI Interview" side of Ashby Live Jobs: a mapping with NO role and NO stages, live at
+  // once, that only lets candidates of the job book the R1 interview (the public booking page
+  // accepts any live enabled mapping of the job). It never starts screening: the database refuses
+  // screening work on it and the screening resolvers treat it as no mapping. The screening
+  // POST /mappings above is unchanged.
+  //
+  // The SERVER checks the job: it must be in the Ashby job directory (the same cached `job.list`
+  // walk as GET /jobs, so a confidential job, which the directory withholds, is unknown) with
+  // status `Open`. Refusals (409 unless noted): 400 invalid_external_job_id / invalid_label,
+  // 503 integration_disabled, 502 probe_unavailable, job_unknown, job_not_open, already_mapped
+  // (a live mapping of either kind). Created: 201 { ok, id, status: 'enabled', kind }.
+  router.post('/mappings/interview', requireRole('admin'), async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const actorId = req.authUser?.id ?? null;
+    if (!actorId) { res.status(403).json({ ok: false, error: 'forbidden' }); return; }
+    const externalJobId = body.external_job_id;
+    if (typeof externalJobId !== 'string' || !OPAQUE_ID_RE.test(externalJobId)) {
+      res.status(400).json({ ok: false, error: 'invalid_external_job_id' }); return;
+    }
+    const rawLabel = body.label;
+    if (rawLabel !== undefined && rawLabel !== null
+        && (typeof rawLabel !== 'string' || rawLabel.length > MAX_LABEL_LEN)) {
+      res.status(400).json({ ok: false, error: 'invalid_label' }); return;
+    }
+    const s = store();
+    if (!s.createInterviewMapping) { res.status(503).json({ ok: false, error: 'integration_disabled' }); return; }
+    const reader = resolveJobListReader();
+    if (!reader) { res.status(503).json({ ok: false, error: 'integration_disabled' }); return; }
+    let job: ProbeJobDirectory['jobs'][number] | undefined;
+    try {
+      const directory = await readJobDirectory(reader);
+      job = directory.jobs.find((j) => j.id === externalJobId);
+    } catch {
+      res.status(502).json({ ok: false, error: 'probe_unavailable' }); return;
+    }
+    if (!job) { res.status(409).json({ ok: false, error: 'job_unknown' }); return; }
+    if (job.status !== 'Open') { res.status(409).json({ ok: false, error: 'job_not_open' }); return; }
+    try {
+      const result = await s.createInterviewMapping({
+        externalJobId,
+        label: typeof rawLabel === 'string' && rawLabel.trim() !== '' ? rawLabel : null,
+        ownerId: actorId,
+        actorId,
+      });
+      if (result.status === 'ok') {
+        await recordAudit(req, 'resource.create', 200, {
+          metadata: { resource: 'ashby_mapping', status: 'enabled', kind: 'r1_interview' },
+        });
+        res.status(201).json({ ok: true, id: result.id, status: 'enabled', kind: 'r1_interview' });
+        return;
+      }
+      res.status(409).json({ ok: false, error: result.status });
+    } catch {
+      res.status(500).json({ ok: false, error: 'mission_control_action_error' });
+    }
+  });
+
   // ── Read-only Ashby job directory (admin) ─────────────────────────────────
   // The source of the "Add mapping" picker: live jobs by NAME, so an admin
   // never pastes an opaque job id. One allowlisted READ (`job.list`), paged

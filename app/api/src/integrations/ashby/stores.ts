@@ -264,7 +264,7 @@ export function createMappingResolver(client: SupabaseClient): MappingResolver {
     async resolveByJobId(jobId): Promise<MappingActivity> {
       const { data, error } = await client
         .from('ashby_job_mappings')
-        .select('status, ai_screening_stage_id, activation_at, activation_epoch, config_version')
+        .select('status, ai_screening_stage_id, activation_at, activation_epoch, config_version, mapping_kind')
         .eq('provider', 'ashby')
         .eq('external_job_id', jobId)
         // LIVE rows only (0109). "Delete" archives a mapping, and re-adding
@@ -278,7 +278,9 @@ export function createMappingResolver(client: SupabaseClient): MappingResolver {
         .maybeSingle();
       if (error) throw new Error('ashby_mapping_read_error');
       if (!data) return { status: 'unknown' };
-      const row = data as { status: string; ai_screening_stage_id: string | null; activation_at?: string | null; activation_epoch?: number; config_version?: number };
+      const row = data as { status: string; ai_screening_stage_id: string | null; activation_at?: string | null; activation_epoch?: number; config_version?: number; mapping_kind?: string };
+      // 0152: an AI Interview mapping is no mapping to the screening signal worker.
+      if (row.mapping_kind === 'r1_interview') return { status: 'unknown' };
       const status: MappingActivity['status'] =
         row.status === 'enabled' || row.status === 'paused' || row.status === 'drift'
           ? row.status
@@ -344,7 +346,7 @@ export function createEnabledMappingLoader(client: SupabaseClient): EnabledMappi
       const bound = Math.max(1, Math.min(Math.trunc(limit), 10_000));
       const { data, error } = await client
         .from('ashby_job_mappings')
-        .select('external_job_id, ai_screening_stage_id, activation_at, activation_epoch, config_version')
+        .select('external_job_id, ai_screening_stage_id, activation_at, activation_epoch, config_version, mapping_kind')
         .eq('provider', 'ashby')
         .eq('status', 'enabled')
         .not('ai_screening_stage_id', 'is', null)
@@ -356,6 +358,9 @@ export function createEnabledMappingLoader(client: SupabaseClient): EnabledMappi
       const truncated = all.length > bound;
       const rows: EnabledMappingRow[] = [];
       for (const r of all.slice(0, bound)) {
+        // 0152: an AI Interview mapping never admits a reconciled application (it has no stage
+        // either; this makes the rule explicit).
+        if (r.mapping_kind === 'r1_interview') continue;
         const externalJobId = typeof r.external_job_id === 'string' ? r.external_job_id : '';
         const aiScreeningStageId =
           typeof r.ai_screening_stage_id === 'string' ? r.ai_screening_stage_id : '';
