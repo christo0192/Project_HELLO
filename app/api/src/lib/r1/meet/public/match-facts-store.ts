@@ -57,6 +57,8 @@ const uuid = z.string().uuid();
 const linkSchema = z.object({ external_application_id: id, external_candidate_id: id.nullable(),
   candidate_id: uuid.nullable(), job_mapping_id: uuid.nullable(), terminal_state: z.string().nullable() }).strict();
 const mappingSchema = z.object({ id: uuid, external_job_id: id, status: z.string(), archived_at: z.string().nullable() }).strict();
+// The by-job read asks for live rows only (archived_at is null); an archived row in its answer is drift.
+const liveMappingSchema = mappingSchema.extend({ archived_at: z.null() }).strict();
 const stageSchema = z.object({ stage_id: id, milestone: z.string().nullable() }).strict();
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export interface R1PublicApplicationView {
@@ -91,8 +93,16 @@ export function createR1PublicMatchFactsStore(db: Db) {
       const jobs = [...new Set(views.filter((v) => !byApplication.has(v.applicationId.toLowerCase())).flatMap((v) => v.jobId === null ? [] : [v.jobId]))];
       const linkedMappings = mappingIds.length ? await rows(db.from('ashby_job_mappings')
         .select('id, external_job_id, status, archived_at').eq('provider', 'ashby').in('id', mappingIds).limit(11), mappingSchema, 10) : [];
+      // An unlinked application's mapping is the ONE live row of its job. A job may also keep any
+      // number of archived rows (0109's uq_ashby_job_mappings_live_job is partial: archived_at is
+      // null), so they are left out here, or they would make the job ambiguous (production
+      // 2026-12-01). This is the same row the 0144 import RPC binds the new link to (enabled and
+      // archived_at is null). Only archived rows -> no row -> not mapped. Two live rows of one job (impossible
+      // under the index) still answer ambiguous below. A LINKED application keeps its link's mapping
+      // by id (linkedMappings above), archived or not; mappingEnabled then requires archived_at null.
       const jobMappings = jobs.length ? await rows(db.from('ashby_job_mappings')
-        .select('id, external_job_id, status, archived_at').eq('provider', 'ashby').in('external_job_id', jobs).limit(11), mappingSchema, 10) : [];
+        .select('id, external_job_id, status, archived_at').eq('provider', 'ashby').in('external_job_id', jobs)
+        .is('archived_at', null).limit(11), liveMappingSchema, 10) : [];
       const stageIds = [...new Set(views.flatMap((v) => v.stageId === null ? [] : [v.stageId]))];
       const stages = requireR1Stage && stageIds.length ? await rows(db.from('ashby_stage_catalog')
         .select('stage_id, milestone').in('stage_id', stageIds).limit(11), stageSchema, 10) : [];

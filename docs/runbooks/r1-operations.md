@@ -5576,6 +5576,13 @@ Who can book: a person already in Ashby with an Active application on an enabled
 completed or counted R1 in any channel, not `doNotContact`, no fraud flag and an email on file. The
 R1-stage rule is off by default (`R1_MEET_PUBLIC_REQUIRE_R1_STAGE`).
 
+The job's mapping is its one live mapping in Mission Control: an archived (deleted) mapping of the
+same job is ignored, so a job that was deleted and added again matches on its new mapping. An
+application we already linked keeps the mapping it was linked under (archiving never re-points
+history), so one linked under a mapping that was later archived cannot be booked: the form is refused
+(`r1_meet_public_unmapped_job` when Ashby was searched, no alert when the typed email matched our
+candidate row).
+
 A person Ashby knows but we do not is imported on the spot (S12): a shell candidate and exactly one
 Active application on an enabled mapping, from Ashby's own values. No resume is fetched and no phone
 screening starts. A shell can stay behind when a later step refuses or fails; that is expected.

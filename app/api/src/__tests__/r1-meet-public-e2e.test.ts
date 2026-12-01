@@ -447,9 +447,40 @@ describe('2. on-the-spot import from Ashby', () => {
     expect(j.alerts()).toEqual([]);
   });
 
+  // Production 2026-12-01: the job kept an archived (deleted) paused mapping from August beside the
+  // live enabled one re-added that day (0109 allows any number of archived rows per job). The match
+  // answered ambiguous; the archived row must be invisible to the whole journey instead.
+  it('an archived mapping of the same job beside the live enabled one: imported onto the live mapping and booked', async () => {
+    const j = journey();
+    const { w } = j;
+    ashbyOnly(j);
+    const archivedId = fixtureId();
+    // First in the table, so a "first row wins" reader would pick it.
+    w.db.tables.ashby_job_mappings.unshift({ id: archivedId, provider: 'ashby', external_job_id: 'world-job', status: 'paused',
+      archived_at: '2029-08-01T00:00:00.000Z' });
+    const response = await j.post('/api/r1/book', j.bookBody());
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({ status: 'booked', start_at: SLOT, end_at: SLOT_END });
+    expect(w.db.tables.ashby_application_links).toHaveLength(1);
+    expect(w.db.tables.ashby_application_links[0]).toMatchObject({ job_mapping_id: w.mappingId, intake_type: 'r1_public_booking' });
+    expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
+    expect(j.alerts()).toEqual([]);
+  });
+
   const REFUSALS: Array<[string, (j: Journey) => void, string | null]> = [
     ['an unmapped job (mapping disabled)', (j) => { j.w.db.tables.ashby_job_mappings[0]!.status = 'disabled'; }, 'r1_meet_public_unmapped_job'],
     ['an archived mapping', (j) => { j.w.db.tables.ashby_job_mappings[0]!.archived_at = '2029-12-01T00:00:00.000Z'; }, 'r1_meet_public_unmapped_job'],
+    ['only archived mappings of the job (two deleted rows, none live)', (j) => {
+      const live = j.w.db.tables.ashby_job_mappings[0]!;
+      Object.assign(live, { status: 'paused', archived_at: '2029-12-01T00:00:00.000Z' });
+      j.w.db.tables.ashby_job_mappings.push({ id: fixtureId(), provider: 'ashby', external_job_id: 'world-job', status: 'paused',
+        archived_at: '2029-08-01T00:00:00.000Z' });
+    }, 'r1_meet_public_unmapped_job'],
+    ['an archived mapping beside a live PAUSED one', (j) => {
+      j.w.db.tables.ashby_job_mappings[0]!.status = 'paused';
+      j.w.db.tables.ashby_job_mappings.push({ id: fixtureId(), provider: 'ashby', external_job_id: 'world-job', status: 'paused',
+        archived_at: '2029-08-01T00:00:00.000Z' });
+    }, 'r1_meet_public_unmapped_job'],
     ['two Active applications on the mapped job', (j) => {
       const second = fixtureId();
       j.w.applications.set(second, { id: second, status: 'Active', candidate: { id: j.w.personId }, job: { id: 'world-job' } });

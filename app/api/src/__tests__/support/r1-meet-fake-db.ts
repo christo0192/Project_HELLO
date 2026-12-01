@@ -1759,6 +1759,13 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
       return this;
     }
 
+    // PostgREST `col=is.null`. Only null is modelled; anything else is a test bug, not a silent pass.
+    is(column: string, value: unknown): this {
+      if (value !== null) throw new Error('fake db: only is(column, null) is supported');
+      this.filters.push((row) => get(row, column) === null || get(row, column) === undefined);
+      return this;
+    }
+
     not(column: string, operator: string, value: unknown): this {
       if (operator !== 'is' || value !== null) throw new Error('fake db: only not(column, "is", null) is supported');
       this.filters.push((row) => get(row, column) !== null && get(row, column) !== undefined);
