@@ -1,6 +1,6 @@
 /**
  * M035 S12 fix round (F3): the book path's person-wide "no R1 yet" check
- * (lib/r1/meet/public/person-store.ts, migration 0144 §9).
+ * (lib/r1/meet/public/person-store.ts, migration 0151 §3; it replaced 0144 §9 on the book path).
  *
  * One call, two keys, ids only; a strict reader of the three closed answers; every failure is the
  * one bare `r1_meet_db_error`; and the store's vocabulary equals the migration's. The SQL
@@ -22,12 +22,14 @@ import {
 } from '../lib/r1/meet/public/person-store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const MIGRATION = readFileSync(path.resolve(here, '../../../supabase/migrations/0144_r1_meet_public_import.sql'), 'utf8')
+const MIGRATION = readFileSync(path.resolve(here, '../../../supabase/migrations/0151_r1_meet_public_duplicates.sql'), 'utf8')
   .replace(/\r\n/g, '\n');
 
 const CANDIDATE_ID = '7f144000-0000-4000-8000-001000000301';
 const APPLICATION_ID = '7f144000-0000-4000-8000-002200000301';
-const INPUT = { candidateId: CANDIDATE_ID, applicationId: APPLICATION_ID };
+const PERSON_ID = '7f144000-0000-4000-8000-002600000301';
+const NOW = '2026-12-01T04:00:00.000Z';
+const INPUT = { candidateId: CANDIDATE_ID, applicationId: APPLICATION_ID, ashbyCandidateIds: [PERSON_ID], nowIso: NOW };
 
 type Answer = { data: unknown; error: unknown };
 type Responder = Answer | Error;
@@ -66,13 +68,14 @@ async function expectDbError(promise: Promise<unknown>, label: string): Promise<
 }
 
 describe('person-store: the call', () => {
-  it('makes ONE rpc call to the 0144 §9 function with exactly the two id keys, and reads no table', async () => {
+  it('makes ONE rpc call to the 0151 §3 function with exactly the four keys, and reads no table', async () => {
     const { db, calls } = fakeDb(ok({ status: 'eligible' }));
     await checkR1PublicPersonR1(db, { ...INPUT, email: 'x@example.test' } as never);
     expect(calls).toEqual([
-      { name: 'r1_meet_public_person_r1_check', args: { p_candidate_id: CANDIDATE_ID, p_ashby_application_id: APPLICATION_ID } },
+      { name: 'r1_meet_public_person_check', args: { p_candidate_id: CANDIDATE_ID, p_ashby_application_id: APPLICATION_ID,
+        p_ashby_candidate_ids: [PERSON_ID], p_now: NOW } },
     ]);
-    expect(R1_PUBLIC_PERSON_R1_RPC).toBe('r1_meet_public_person_r1_check');
+    expect(R1_PUBLIC_PERSON_R1_RPC).toBe('r1_meet_public_person_check');
   });
 });
 
@@ -99,8 +102,8 @@ describe('person-store: the answers, read strictly', () => {
   }
 
   it('the vocabulary is closed and frozen', () => {
-    expect([...R1_PUBLIC_PERSON_R1_REFUSAL_CODES]).toEqual(['application_unknown', 'r1_completed']);
-    expect([...R1_PUBLIC_PERSON_R1_INVALID_FIELDS]).toEqual(['candidate_id', 'application_id']);
+    expect([...R1_PUBLIC_PERSON_R1_REFUSAL_CODES]).toEqual(['application_unknown', 'dsar_hold', 'candidate_ineligible', 'already_booked', 'r1_completed']);
+    expect([...R1_PUBLIC_PERSON_R1_INVALID_FIELDS]).toEqual(['candidate_id', 'application_id', 'ashby_candidate_ids', 'now']);
     expect(Object.isFrozen(R1_PUBLIC_PERSON_R1_REFUSAL_CODES)).toBe(true);
     expect(Object.isFrozen(R1_PUBLIC_PERSON_R1_INVALID_FIELDS)).toBe(true);
   });
@@ -115,10 +118,10 @@ describe('person-store: every failure is the one bare r1_meet_db_error', () => {
     ['a string', ok('eligible')],
     ['an unknown status', ok({ status: 'ok' })],
     ['eligible with an extra key', ok({ status: 'eligible', candidate_id: CANDIDATE_ID })],
-    ['refused with an unknown code', ok({ status: 'refused', code: 'already_booked' })],
+    ['refused with an unknown code', ok({ status: 'refused', code: 'phone_engagement_active' })],
     ['refused without a code', ok({ status: 'refused' })],
     ['refused with an extra key', ok({ status: 'refused', code: 'r1_completed', other: 1 })],
-    ['invalid_request with an unknown field', ok({ status: 'invalid_request', field: 'now' })],
+    ['invalid_request with an unknown field', ok({ status: 'invalid_request', field: 'slot' })],
     ['invalid_request with a non-string field', ok({ status: 'invalid_request', field: 1 })],
   ];
   for (const [label, responder] of drift) {
@@ -132,14 +135,14 @@ describe('person-store: every failure is the one bare r1_meet_db_error', () => {
   });
 });
 
-describe('person-store: in step with migration 0144 §9', () => {
+describe('person-store: in step with migration 0151 §3', () => {
   const start = MIGRATION.indexOf(`create or replace function screening_v2.${R1_PUBLIC_PERSON_R1_RPC}(`);
   const body = MIGRATION.slice(start, MIGRATION.indexOf('\n$$;\n', start));
 
-  it('the migration declares the function once, with the two parameters the store sends', () => {
+  it('the migration declares the function once, with the four parameters the store sends', () => {
     expect(start).toBeGreaterThan(-1);
     expect(MIGRATION.indexOf(`create or replace function screening_v2.${R1_PUBLIC_PERSON_R1_RPC}(`, start + 1)).toBe(-1);
-    expect(body).toMatch(/\(\n {2}p_candidate_id uuid,\n {2}p_ashby_application_id text\n\)\n/);
+    expect(body).toMatch(/\(\n {2}p_candidate_id uuid,\n {2}p_ashby_application_id text,\n {2}p_ashby_candidate_ids text\[\],\n {2}p_now timestamptz default now\(\)\n\)\n/);
   });
 
   it('its codes and fields are exactly the store\'s, in order', () => {

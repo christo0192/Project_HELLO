@@ -8,7 +8,7 @@ import type { R1MeetLog } from '../recall-actions.js';
 import { loadR1PublicUsableTemplate } from './consent-template.js';
 import { prepareR1PublicGoogleBooking, compensateR1PublicGoogleBooking,
   type R1PublicGoogleBookingDeps, type R1PublicPreparedGoogleBooking } from './google-booking.js';
-import { r1PublicBooked, r1PublicError, r1PublicRefusalCode, r1PublicRefuse, r1PublicUncertain,
+import { r1PublicBooked, r1PublicChoose, r1PublicError, r1PublicRefusalCode, r1PublicRefuse, r1PublicUncertain,
   type R1PublicHttpAnswer, type R1PublicTiming } from './http.js';
 import { bindR1PublicDbDeadline } from './match-facts-store.js';
 import { matchR1PublicBooking } from './match-flow.js';
@@ -60,6 +60,11 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
   const alert = (word: 'setup_error' | 'throttle_global', type: string) => {
     try { deps.log.error({ error_category: `r1_meet_public_${word}`, error_type: type }); } catch { /* closed metadata only */ }
   };
+  /** One line per refusal after the match: a closed code (an SQL refusal code), never an id. */
+  const refused = (type: string) => {
+    if (!/^[a-z0-9_]{1,64}$/.test(type)) return;
+    try { deps.log.warn({ error_category: 'r1_meet_public_refused', error_type: type }); } catch { /* closed metadata only */ }
+  };
   try {
     bound = bindR1PublicDbDeadline(deps.db, { monotonicNow: deps.monotonicNow, deadlineAt: googleDeps.deadlineAt, active: deps.active });
     const { db, check } = bound;
@@ -103,18 +108,27 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
     if (body.consent.template_version !== template.version) return r1PublicError('consent_stale', template.version);
     if (!body.consent.in_india || !template.required_consents.every((key) => body.consent.consents.includes(key))) return r1PublicError('invalid_request');
     const selected = await matchR1PublicBooking({ db, ashby: deps.ashby, now: deps.now, monotonicNow: deps.monotonicNow,
-      deadlineAt: googleDeps.deadlineAt, check, active: deps.active, requireR1Stage: deps.config.requireR1Stage, log: deps.log }, { email, phone });
+      deadlineAt: googleDeps.deadlineAt, check, active: deps.active, requireR1Stage: deps.config.requireR1Stage, log: deps.log,
+      source: deps.source }, { email, phone, option: body.option ?? null });
+    // Several eligible applications: the candidate chooses, then resubmits the same form with one.
+    if (selected.status === 'choose') return await r1PublicChoose(selected.options, timing);
     if (selected.status !== 'selected') return refuse(selected.status === 'not_found' ? 'not_found' : 'temporarily_unavailable');
     const ids = { candidateId: selected.candidateId, applicationId: selected.applicationId };
     check();
-    const person = await checkR1PublicPersonR1(db, ids);
-    if (person.status === 'refused') return refuse('not_found');
+    // The whole person (0151 §3): holds, a live booking elsewhere, a done R1 elsewhere.
+    const person = await checkR1PublicPersonR1(db, { ...ids, ashbyCandidateIds: selected.ashbyCandidateIds, nowIso: nowIso() });
+    if (person.status === 'refused') {
+      refused(`person_${person.code}`);
+      if (person.code === 'already_booked') return await replayed() ?? await refuse('already_booked');
+      return refuse('not_found');
+    }
     if (person.status !== 'eligible') { alert('setup_error', 'person_invalid'); return r1PublicError('temporarily_unavailable'); }
     // No intervening DB/vendor operation: these exact IDs also feed create.
     check();
     const precheck = await store.precheck({ ...ids, nowIso: nowIso() });
     const map = async (answer: { status: 'refused'; code: string } | { status: 'invalid_request'; field: string }) => {
       if (answer.status === 'invalid_request') { alert('setup_error', 'rpc_invalid'); return r1PublicError('temporarily_unavailable'); }
+      refused(`book_${answer.code}`);
       if (['role_not_configured', 'consent_template_unavailable', 'created_by_unknown'].includes(answer.code)) alert('setup_error', answer.code);
       const error = r1PublicRefusalCode('book', answer.code);
       if (error === 'already_booked' || error === 'slot_unavailable') {

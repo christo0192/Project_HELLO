@@ -13,21 +13,23 @@ import { ASHBY_CANDIDATE_SEARCH_LIMIT } from '../integrations/ashby/types.js';
 import {
   R1_PUBLIC_LOCAL_ROW_LIMIT,
   R1_PUBLIC_MATCH_REFUSALS,
-  R1_PUBLIC_MAX_ASHBY_APPLICATIONS,
-  R1_PUBLIC_MAX_CHECK_LINKS,
-  confirmR1PublicTypedEmail,
+  R1_PUBLIC_MATCH_UNAVAILABLE,
+  R1_PUBLIC_MAX_CHOICES,
+  R1_PUBLIC_MAX_POOL,
+  R1_PUBLIC_MAX_POOL_APPLICATIONS,
+  buildR1PublicPool,
   decideR1PublicApplications,
   decideR1PublicCandidateFlags,
-  decideR1PublicLocal,
-  pickR1PublicAshbyCandidate,
+  decideR1PublicEmailRows,
+  decideR1PublicPhoneRows,
+  decideR1PublicPoolFlags,
+  pickR1PublicAshbyPool,
   r1PublicMatchAlert,
   readR1PublicAshbyCandidate,
   readR1PublicAshbySearch,
   resolveR1PublicOnFileEmail,
-  scopeR1PublicCheck,
   type R1PublicApplicationFacts,
   type R1PublicAshbyCandidateHit,
-  type R1PublicLocalDecision,
   type R1PublicLocalRow,
   type R1PublicMatchRefusal,
 } from '../lib/r1/meet/public/match.js';
@@ -118,9 +120,7 @@ function documentedCandidate(over: Record<string, unknown> = {}): Record<string,
 }
 
 const notFound = (reason: R1PublicMatchRefusal) => ({ kind: 'not_found', reason });
-const check = (applicationIds: string[], ashbyCandidateId: string | null = ASHBY1, emailMatched = true) =>
-  ({ kind: 'check', applicationIds, ashbyCandidateId, emailMatched });
-const search = (phoneAshbyCandidateIds: string[] | null) => ({ kind: 'search_ashby', phoneAshbyCandidateIds });
+const unavailable = (reason: string) => ({ kind: 'unavailable', reason });
 
 function expectNoPii(value: unknown): void {
   const text = JSON.stringify(value);
@@ -129,10 +129,11 @@ function expectNoPii(value: unknown): void {
 
 // ── The refusal list ────────────────────────────────────────────────────────────────────────────
 describe('R1_PUBLIC_MATCH_REFUSALS', () => {
-  it('is the contracts 7.2 list, in order, and frozen', () => {
+  it('is the duplicates-release list, in order, and frozen (conflicting_identity is gone: the phone never refuses)', () => {
     expect([...R1_PUBLIC_MATCH_REFUSALS]).toEqual([
       'no_match',
-      'conflicting_identity',
+      'phone_several_people',
+      'person_held',
       'ambiguous',
       'no_bookable_application',
       'unmapped_job',
@@ -143,207 +144,59 @@ describe('R1_PUBLIC_MATCH_REFUSALS', () => {
       'no_on_file_email',
     ]);
     expect(Object.isFrozen(R1_PUBLIC_MATCH_REFUSALS)).toBe(true);
+    expect([...R1_PUBLIC_MATCH_UNAVAILABLE]).toEqual(['malformed', 'local_rows_limit', 'search_limit', 'search_unreadable',
+      'pool_limit', 'pool_applications_limit']);
   });
 
   it('pins the bounds', () => {
     expect(R1_PUBLIC_LOCAL_ROW_LIMIT).toBe(20);
-    expect(R1_PUBLIC_MAX_CHECK_LINKS).toBe(5);
-    expect(R1_PUBLIC_MAX_ASHBY_APPLICATIONS).toBe(10);
+    expect(R1_PUBLIC_MAX_POOL).toBe(5);
+    expect(R1_PUBLIC_MAX_POOL_APPLICATIONS).toBe(25);
+    expect(R1_PUBLIC_MAX_CHOICES).toBe(10);
   });
 });
 
-// ── decideR1PublicLocal ─────────────────────────────────────────────────────────────────────────
-describe('decideR1PublicLocal', () => {
-  const sixLinks = [1, 2, 3, 4, 5, 6].map((n) => row({ applicationId: app(n) }));
-  const twentyRows = Array.from({ length: 20 }, (_, i) => row({ applicationId: app(i + 1), linkTerminal: i > 0 }));
-  const twentyOneRows = Array.from({ length: 21 }, (_, i) => row({ applicationId: app(i + 1), linkTerminal: i > 0 }));
-
-  it.each<[string, readonly R1PublicLocalRow[], unknown]>([
-    ['zero rows: search Ashby, no phone identity', [], search(null)],
-    ['one bookable email row', [row()], check([APP1])],
-    ['email-only, two links of one person', [row({ applicationId: APP2 }), row()], check([APP1, APP2])],
-    ['phone-only bookable row (no email row): emailMatched false', [row({ matchedBy: 'phone' })], check([APP1], ASHBY1, false)],
-    ['both on one row', [row({ matchedBy: 'both' })], check([APP1])],
-    ['both agreeing across an email row and a phone row', [row({ matchedBy: 'email' }), row({ matchedBy: 'phone' })], check([APP1])],
-    [
-      'both agreeing: the intersection excludes an extra email-only candidate',
-      [row({ matchedBy: 'both' }), row({ candidateId: C2, matchedBy: 'email', applicationId: APP2, ashbyCandidateId: ASHBY2 })],
-      check([APP1]),
-    ],
-    [
-      'both conflicting: email names one candidate, phone another',
-      [row(), row({ candidateId: C2, matchedBy: 'phone', applicationId: APP2, ashbyCandidateId: ASHBY2 })],
-      notFound('conflicting_identity'),
-    ],
-    [
-      'both conflicting even when only the phone side is bookable',
-      [row({ linkTerminal: true }), row({ candidateId: C2, matchedBy: 'phone', applicationId: APP2, ashbyCandidateId: ASHBY2 })],
-      notFound('conflicting_identity'),
-    ],
-    [
-      'two candidates on one email, one Ashby person: check both links',
-      [row(), row({ candidateId: C2, applicationId: APP2 })],
-      check([APP1, APP2]),
-    ],
-    [
-      'two candidates on one email, one Ashby person whose id differs only in case',
-      [row(), row({ candidateId: C2, applicationId: APP2, ashbyCandidateId: ASHBY1.toUpperCase() })],
-      check([APP1, APP2]),
-    ],
-    [
-      'two candidates on one email, different Ashby people: ambiguous',
-      [row(), row({ candidateId: C2, applicationId: APP2, ashbyCandidateId: ASHBY2 })],
-      notFound('ambiguous'),
-    ],
-    ['one kept link with no Ashby candidate id', [row({ ashbyCandidateId: null })], check([APP1], null)],
-    [
-      'a kept link with no Ashby candidate id beside another: ambiguous',
-      [row({ ashbyCandidateId: null }), row({ applicationId: APP2 })],
-      notFound('ambiguous'),
-    ],
-    ['email side: terminal link', [row({ linkTerminal: true })], notFound('no_bookable_application')],
-    ['email side: disabled or archived mapping', [row({ mappingEnabled: false })], notFound('no_bookable_application')],
-    ['email side: DSAR hold', [row({ dsarHold: true })], notFound('no_bookable_application')],
-    ['email side: decision-blocked', [row({ decisionBlocked: true })], notFound('no_bookable_application')],
-    [
-      'email side: no link',
-      [row({ applicationId: null, ashbyCandidateId: null, linkTerminal: true, mappingEnabled: false })],
-      notFound('no_bookable_application'),
-    ],
-    [
-      'email side: a DSAR hold on one row excludes the candidate\'s other rows',
-      [row({ dsarHold: true }), row({ applicationId: APP2 })],
-      notFound('no_bookable_application'),
-    ],
-    [
-      'email side: a decision block on one row excludes the candidate\'s other rows',
-      [row({ applicationId: APP2 }), row({ decisionBlocked: true })],
-      notFound('no_bookable_application'),
-    ],
-    ['phone-only: terminal link -> search with its Ashby id', [row({ matchedBy: 'phone', linkTerminal: true })], search([ASHBY1])],
-    ['phone-only: disabled mapping -> search with its Ashby id', [row({ matchedBy: 'phone', mappingEnabled: false })], search([ASHBY1])],
-    ['phone-only: DSAR hold refuses, never a search (review F2)', [row({ matchedBy: 'phone', dsarHold: true })], notFound('no_bookable_application')],
-    ['phone-only: decision-blocked refuses, never a search (review F2)', [row({ matchedBy: 'phone', decisionBlocked: true })], notFound('no_bookable_application')],
-    [
-      'phone-only: a held candidate with no link refuses, never a search (review F2)',
-      [row({ matchedBy: 'phone', applicationId: null, ashbyCandidateId: null, linkTerminal: true, mappingEnabled: false, dsarHold: true })],
-      notFound('no_bookable_application'),
-    ],
-    [
-      'phone-only: a hold on one of two phone candidates refuses the form (review F2)',
-      [
-        row({ matchedBy: 'phone' }),
-        row({ candidateId: C2, matchedBy: 'phone', applicationId: APP2, ashbyCandidateId: ASHBY2, linkTerminal: true, dsarHold: true }),
-      ],
-      notFound('no_bookable_application'),
-    ],
-    [
-      'both agreeing: a hold on the extra email-only candidate refuses the form (review F2)',
-      [row({ matchedBy: 'both' }), row({ candidateId: C2, matchedBy: 'email', applicationId: APP2, dsarHold: true })],
-      notFound('no_bookable_application'),
-    ],
-    [
-      'two candidates on one email of one Ashby person, one decision-blocked: refused, not booked around it (review F2)',
-      [row(), row({ candidateId: C2, applicationId: APP2, decisionBlocked: true })],
-      notFound('no_bookable_application'),
-    ],
-    [
-      'conflicting_identity outranks a hold',
-      [row(), row({ candidateId: C2, matchedBy: 'phone', applicationId: APP2, ashbyCandidateId: ASHBY2, dsarHold: true })],
-      notFound('conflicting_identity'),
-    ],
-    [
-      'more than 20 rows outranks a hold (ambiguous)',
-      [...twentyOneRows.slice(0, 20), row({ applicationId: app(99), dsarHold: true })],
-      notFound('ambiguous'),
-    ],
-    [
-      'phone-only: no link -> search with no phone identity',
-      [row({ matchedBy: 'phone', applicationId: null, ashbyCandidateId: null, linkTerminal: true, mappingEnabled: false })],
-      search(null),
-    ],
-    [
-      'phone-only: two unbookable people -> both Ashby ids, distinct and sorted',
-      [
-        row({ matchedBy: 'phone', candidateId: C2, applicationId: APP2, ashbyCandidateId: ASHBY2, linkTerminal: true }),
-        row({ matchedBy: 'phone', linkTerminal: true }),
-        row({ matchedBy: 'phone', applicationId: APP3, linkTerminal: true }),
-      ],
-      search([ASHBY1, ASHBY2]),
-    ],
-    ['five kept links: check all five', sixLinks.slice(0, 5), check([app(1), app(2), app(3), app(4), app(5)])],
-    ['six kept links: ambiguous', sixLinks, notFound('ambiguous')],
-    ['twenty rows (one bookable): check', twentyRows, check([APP1])],
-    ['twenty-one rows: ambiguous', twentyOneRows, notFound('ambiguous')],
-    [
-      'ids sorted and deduplicated',
-      [row({ applicationId: APP3 }), row(), row({ matchedBy: 'both' })],
-      check([APP1, APP3]),
-    ],
-    [
-      'an application id that differs only in case is one link (first spelling kept)',
-      [row(), row({ applicationId: APP1.toUpperCase() })],
-      check([APP1]),
-    ],
-    [
-      'two rows of one application that disagree on the person: ambiguous',
-      [row(), row({ candidateId: C2, ashbyCandidateId: ASHBY2 })],
-      notFound('ambiguous'),
-    ],
+// ── decideR1PublicEmailRows ─────────────────────────────────────────────────────────────────────
+describe('decideR1PublicEmailRows (the rows of the typed email only)', () => {
+  const ok = (matched: boolean, ashbyCandidateIds: string[], applicationIds: string[]) =>
+    ({ kind: 'ok', matched, ashbyCandidateIds, applicationIds });
+  it.each<[string, R1PublicLocalRow[], unknown]>([
+    ['no rows: nothing matched', [], ok(false, [], [])],
+    ['one live row: its person and application are hints', [row()], ok(true, [ASHBY1], [APP1])],
+    // Owner case (i): the email's only local row sits on a paused job. Before: no_bookable_application
+    // and Ashby never searched. Now a hint, and the search always runs.
+    ['owner case (i): the only row is on a paused job: a hint, never a refusal', [row({ mappingEnabled: false })], ok(true, [ASHBY1], [APP1])],
+    ['a terminal row is a hint too', [row({ linkTerminal: true })], ok(true, [ASHBY1], [APP1])],
+    ['a candidate with no link: matched, no ids', [row({ applicationId: null, ashbyCandidateId: null, linkTerminal: true, mappingEnabled: false })], ok(true, [], [])],
+    ['two Ashby records (duplicates) are pooled, sorted', [row({ ashbyCandidateId: ASHBY2, applicationId: APP2 }), row({ candidateId: C2 })], ok(true, [ASHBY1, ASHBY2], [APP1, APP2])],
+    ['the same person twice is one id', [row(), row({ candidateId: C2, applicationId: APP2, ashbyCandidateId: ASHBY1.toUpperCase() })], ok(true, [ASHBY1], [APP1, APP2])],
+    ['a row matched only by phone is ignored', [row({ matchedBy: 'phone', ashbyCandidateId: ASHBY2 })], ok(false, [], [])],
+    ['a phone-only row with a DSAR hold never refuses an email', [row({ matchedBy: 'phone', dsarHold: true, ashbyCandidateId: ASHBY2 }), row()], ok(true, [ASHBY1], [APP1])],
+    ['a DSAR hold on an email row: person_held', [row({ dsarHold: true })], notFound('person_held')],
+    ['a decision block on a both row: person_held', [row({ matchedBy: 'both', decisionBlocked: true })], notFound('person_held')],
+    ['20 rows are read', Array.from({ length: 20 }, (_, i) => row({ applicationId: app(i + 1) })), ok(true, [ASHBY1], Array.from({ length: 20 }, (_, i) => app(i + 1)).sort())],
+    ['21 rows: local_rows_limit (503, never a silent 404)', Array.from({ length: 21 }, (_, i) => row({ applicationId: app(i + 1) })), unavailable('local_rows_limit')],
+    ['a malformed row', [{ ...row(), candidateId: 'x' }], unavailable('malformed')],
   ])('%s', (_name, rows, expected) => {
-    const decision = decideR1PublicLocal(rows);
+    const decision = decideR1PublicEmailRows(rows);
     expect(decision).toEqual(expected);
     expect(Object.isFrozen(decision)).toBe(true);
-    if (decision.kind === 'check') expect(Object.isFrozen(decision.applicationIds)).toBe(true);
-    if (decision.kind === 'search_ashby' && decision.phoneAshbyCandidateIds !== null) {
-      expect(Object.isFrozen(decision.phoneAshbyCandidateIds)).toBe(true);
-    }
     expectNoPii(decision);
   });
+});
 
-  it.each<[string, unknown]>([
-    ['not an array', { length: 1 }],
-    ['a null row', [null]],
-    ['a candidate id that is not a UUID', [row({ candidateId: 'candidate-1' })]],
-    ['an unknown matchedBy', [{ ...row(), matchedBy: 'name' }]],
-    ['an empty application id', [row({ applicationId: '' })]],
-    ['an application id with a space', [row({ applicationId: 'app 1' })]],
-    ['an Ashby candidate id that is not a string', [{ ...row(), ashbyCandidateId: 42 }]],
-    ['a boolean given as a string', [{ ...row(), dsarHold: 'false' }]],
-    ['a missing boolean', [{ ...row(), decisionBlocked: undefined }]],
-    ['one malformed row among good ones', [row(), { ...row({ applicationId: APP2 }), mappingEnabled: 1 }]],
-  ])('a malformed input refuses as ambiguous: %s', (_name, rows) => {
-    expect(decideR1PublicLocal(rows as readonly R1PublicLocalRow[])).toEqual(notFound('ambiguous'));
-  });
-
-  it('the review F2 path end to end: a phone-only held person is never searched, so never imported', () => {
-    // Person A is held locally; A's Ashby email differs from the local one, and A has a second Ashby
-    // application, Active, unlinked, on an enabled mapping. Before the fix the decision was
-    // search_ashby([A]), the pick confirmed A, and the applications decision answered import.
-    const decision = decideR1PublicLocal([row({ matchedBy: 'phone', linkTerminal: true, dsarHold: true })]);
-    expect(decision).toEqual(notFound('no_bookable_application'));
-  });
-
-  it('check carries the one Ashby candidate id its links share (the first spelling) and emailMatched', () => {
-    const shared = decideR1PublicLocal([row({ ashbyCandidateId: ASHBY1.toUpperCase() }), row({ candidateId: C2, applicationId: APP2 })]);
-    expect(shared).toEqual(check([APP1, APP2], ASHBY1.toUpperCase()));
-    expect(decideR1PublicLocal([row({ matchedBy: 'phone' })])).toMatchObject({ emailMatched: false });
-    expect(decideR1PublicLocal([row({ matchedBy: 'both' })])).toMatchObject({ emailMatched: true });
-    expect(decideR1PublicLocal([row({ matchedBy: 'email' })])).toMatchObject({ emailMatched: true });
-  });
-
-  it('does not mutate its input', () => {
-    const rows = Object.freeze([row({ applicationId: APP2 }), row()].map((r) => Object.freeze(r)));
-    expect(decideR1PublicLocal(rows)).toEqual(check([APP1, APP2]));
-  });
-
-  it('the decision kinds are exactly check, search_ashby and not_found', () => {
-    const kinds = new Set<R1PublicLocalDecision['kind']>([
-      decideR1PublicLocal([]).kind,
-      decideR1PublicLocal([row()]).kind,
-      decideR1PublicLocal([row({ linkTerminal: true })]).kind,
-    ]);
-    expect([...kinds].sort()).toEqual(['check', 'not_found', 'search_ashby']);
+// ── decideR1PublicPhoneRows ─────────────────────────────────────────────────────────────────────
+describe('decideR1PublicPhoneRows (the fallback when the email is unknown everywhere)', () => {
+  it.each<[string, R1PublicLocalRow[], unknown]>([
+    ['no rows: no_match', [], notFound('no_match')],
+    ['rows with no Ashby person: no_match', [row({ matchedBy: 'phone', applicationId: null, ashbyCandidateId: null, linkTerminal: true, mappingEnabled: false })], notFound('no_match')],
+    ['one person on two rows: that person', [row({ matchedBy: 'phone' }), row({ matchedBy: 'phone', candidateId: C2, applicationId: APP2 })], { kind: 'one', ashbyCandidateId: ASHBY1 }],
+    ['one person, a paused application: still that person (eligibility is decided later)', [row({ matchedBy: 'phone', mappingEnabled: false })], { kind: 'one', ashbyCandidateId: ASHBY1 }],
+    // Owner case (ii) without an email Ashby knows: four rows of three people cannot tell who typed.
+    ['three people behind one phone: phone_several_people', [row({ matchedBy: 'phone' }), row({ matchedBy: 'phone', candidateId: C2, ashbyCandidateId: ASHBY2 }), row({ matchedBy: 'phone', applicationId: APP3, ashbyCandidateId: app(77) })], notFound('phone_several_people')],
+    ['21 rows: local_rows_limit', Array.from({ length: 21 }, (_, i) => row({ matchedBy: 'phone', applicationId: app(i + 1) })), unavailable('local_rows_limit')],
+  ])('%s', (_name, rows, expected) => {
+    expect(decideR1PublicPhoneRows(rows)).toEqual(expected);
   });
 });
 
@@ -465,8 +318,8 @@ describe('readR1PublicAshbySearch', () => {
     ['the page itself is null', null as unknown as { results: unknown }, { ok: false, reason: 'malformed' }],
     ['one unreadable entry', page([documentedCandidate(), documentedCandidate({ id: 'x' })], false), { ok: false, reason: 'malformed' }],
     ['moreDataAvailable not a boolean', page([], 'false'), { ok: false, reason: 'malformed' }],
-    ['more data beyond the page', page([documentedCandidate()], true), { ok: false, reason: 'ambiguous' }],
-    ['21 results', page(Array.from({ length: 21 }, () => documentedCandidate()), false), { ok: false, reason: 'ambiguous' }],
+    ['more data beyond the page', page([documentedCandidate()], true), { ok: false, reason: 'search_limit' }],
+    ['21 results', page(Array.from({ length: 21 }, () => documentedCandidate()), false), { ok: false, reason: 'search_limit' }],
   ])('%s', (_name, input, expected) => {
     expect(readR1PublicAshbySearch(input)).toEqual(expected);
   });
@@ -489,17 +342,17 @@ describe('readR1PublicAshbySearch', () => {
         'ASHBY1',
       ],
       ['only unrelated unreadable entries: no hits', [unrelated], { ok: true, hits: [] }],
-      ['an unreadable entry that carries the typed email (bad id) -> ambiguous', [documentedCandidate({ id: 'cand_1' })], { ok: false, reason: 'ambiguous' }],
+      ['an unreadable entry that carries the typed email (bad id) -> search_unreadable', [documentedCandidate({ id: 'cand_1' })], { ok: false, reason: 'search_unreadable' }],
       [
-        'an unreadable entry that carries it in another case, in its list -> ambiguous',
+        'an unreadable entry that carries it in another case, in its list -> search_unreadable',
         [documentedCandidate(), documentedCandidate({ id: ASHBY2, primaryEmailAddress: null, emailAddresses: [...others(20), contact(EMAIL.toUpperCase())] })],
-        { ok: false, reason: 'ambiguous' },
+        { ok: false, reason: 'search_unreadable' },
       ],
-      ['an unreadable entry whose address list is not a list -> ambiguous', [documentedCandidate({ id: 'cand_1', primaryEmailAddress: null, emailAddresses: OTHER_EMAIL })], { ok: false, reason: 'ambiguous' }],
+      ['an unreadable entry whose address list is not a list -> search_unreadable', [documentedCandidate({ id: 'cand_1', primaryEmailAddress: null, emailAddresses: OTHER_EMAIL })], { ok: false, reason: 'search_unreadable' }],
       [
-        'an unreadable entry with more than 1000 addresses -> ambiguous',
+        'an unreadable entry with more than 1000 addresses -> search_unreadable',
         [documentedCandidate({ id: ASHBY2, primaryEmailAddress: contact(OTHER_EMAIL), emailAddresses: others(1000) })],
-        { ok: false, reason: 'ambiguous' },
+        { ok: false, reason: 'search_unreadable' },
       ],
       ['an entry that is not an object is still malformed', [documentedCandidate(), 'candidate'], { ok: false, reason: 'malformed' }],
       ['a null entry is still malformed', [null], { ok: false, reason: 'malformed' }],
@@ -524,8 +377,8 @@ describe('readR1PublicAshbySearch', () => {
       const read = readR1PublicAshbySearch(page([unrelated, documentedCandidate()], false), { email: EMAIL });
       expect(read.ok).toBe(true);
       if (!read.ok) return;
-      const picked = pickR1PublicAshbyCandidate(EMAIL, read.hits);
-      expect(picked.kind === 'one' && picked.hit.id).toBe(ASHBY1);
+      const picked = pickR1PublicAshbyPool(EMAIL, read.hits);
+      expect(picked).toEqual({ kind: 'pool', ids: [ASHBY1] });
     });
   });
 
@@ -534,142 +387,50 @@ describe('readR1PublicAshbySearch', () => {
     const at = readR1PublicAshbySearch(page(Array.from({ length: ASHBY_CANDIDATE_SEARCH_LIMIT }, () => documentedCandidate()), false));
     const over = readR1PublicAshbySearch(page(Array.from({ length: ASHBY_CANDIDATE_SEARCH_LIMIT + 1 }, () => documentedCandidate()), false));
     expect(at.ok).toBe(true);
-    expect(over).toEqual({ ok: false, reason: 'ambiguous' });
+    expect(over).toEqual({ ok: false, reason: 'search_limit' });
   });
 });
 
-// ── pickR1PublicAshbyCandidate ──────────────────────────────────────────────────────────────────
-describe('pickR1PublicAshbyCandidate', () => {
-  const one = (h: R1PublicAshbyCandidateHit) => ({ kind: 'one', hit: h });
-  const base = hit();
-  const twentyOne = [base, ...Array.from({ length: 20 }, (_, i) => hit({ id: app(900 + i), emails: [`p${i}@example.com`] }))];
-
-  it.each<[string, string, readonly R1PublicAshbyCandidateHit[], { phoneAshbyCandidateIds?: readonly string[] | null } | undefined, unknown]>([
-    ['no hits', EMAIL, [], undefined, notFound('no_match')],
-    ['a partial match only (Ashby returned a longer address)', 'john@example.com', [hit({ emails: ['john.doe@example.com'] })], undefined, notFound('no_match')],
-    ['an exact match after case and space normalisation', '  Test.Person@EXAMPLE.com ', [base], undefined, one(base)],
-    ['a hit email that is not normalised yet still matches', EMAIL, [hit({ emails: ['TEST.PERSON@example.com'] })], undefined, 'one'],
-    ['one exact among non-exact hits', EMAIL, [hit({ id: ASHBY2, emails: [OTHER_EMAIL] }), base], undefined, one(base)],
-    ['a secondary address matches', WORK_EMAIL, [hit({ emails: [EMAIL, WORK_EMAIL] })], undefined, 'one'],
-    ['two distinct exact hits', EMAIL, [base, hit({ id: ASHBY2 })], undefined, notFound('ambiguous')],
-    ['the same id twice', EMAIL, [base, base], undefined, one(base)],
-    ['the same id twice, case differs', EMAIL, [base, hit({ id: ASHBY1.toUpperCase() })], undefined, one(base)],
-    ['ten applications', EMAIL, [hit({ applicationIds: Array.from({ length: 10 }, (_, i) => app(i + 1)) })], undefined, 'one'],
-    ['eleven applications', EMAIL, [hit({ applicationIds: Array.from({ length: 11 }, (_, i) => app(i + 1)) })], undefined, notFound('ambiguous')],
-    ['21 hits', EMAIL, twentyOne, undefined, notFound('ambiguous')],
-    ['phone ids that do not contain the hit', EMAIL, [base], { phoneAshbyCandidateIds: [ASHBY2] }, notFound('conflicting_identity')],
-    ['phone ids that contain the hit (case differs)', EMAIL, [base], { phoneAshbyCandidateIds: [ASHBY2, ASHBY1.toUpperCase()] }, one(base)],
-    ['phone ids null: no constraint', EMAIL, [base], { phoneAshbyCandidateIds: null }, one(base)],
-    ['phone ids empty: no constraint', EMAIL, [base], { phoneAshbyCandidateIds: [] }, one(base)],
-    ['no options: no constraint', EMAIL, [base], {}, one(base)],
-    ['phone ids that are not a list: ambiguous', EMAIL, [base], { phoneAshbyCandidateIds: ASHBY1 as unknown as string[] }, notFound('ambiguous')],
-    ['an unparseable typed email', 'not-an-email', [base], undefined, notFound('no_match')],
-    ['an empty typed email', '', [base], undefined, notFound('no_match')],
-    ['a malformed hit', EMAIL, [{ ...base, emails: EMAIL } as unknown as R1PublicAshbyCandidateHit], undefined, notFound('ambiguous')],
-  ])('%s', (_name, email, hits, o, expected) => {
-    const picked = pickR1PublicAshbyCandidate(email, hits, o);
-    if (expected === 'one') expect(picked.kind).toBe('one');
-    else expect(picked).toEqual(expected);
-    expect(Object.isFrozen(picked)).toBe(true);
+// ── pickR1PublicAshbyPool and buildR1PublicPool ─────────────────────────────────────────────────
+describe('pickR1PublicAshbyPool', () => {
+  it.each<[string, readonly R1PublicAshbyCandidateHit[], unknown]>([
+    ['no hit: an empty pool', [], { kind: 'pool', ids: [] }],
+    ['one exact hit', [hit()], { kind: 'pool', ids: [ASHBY1] }],
+    ['a partial match is not exact', [hit({ emails: [WORK_EMAIL] })], { kind: 'pool', ids: [] }],
+    // Before: two exact records -> ambiguous. Now both are the same person.
+    ['two Ashby records with the same email: both pooled', [hit({ id: ASHBY2 }), hit()], { kind: 'pool', ids: [ASHBY1, ASHBY2] }],
+    ['the same record twice (case): once', [hit(), hit({ id: ASHBY1.toUpperCase() })], { kind: 'pool', ids: [ASHBY1] }],
+    ['an email that matches after normalisation', [hit({ emails: ['  TEST.Person@Example.com '] })], { kind: 'pool', ids: [ASHBY1] }],
+    ['21 hits: malformed', Array.from({ length: 21 }, (_, i) => hit({ id: app(900 + i) })), unavailable('malformed')],
+  ])('%s', (_name, hits, expected) => {
+    expect(pickR1PublicAshbyPool(EMAIL, hits)).toEqual(expected);
   });
-
-  it('returns the hit object itself (still serialising to its marker when read from Ashby)', () => {
-    const read = readR1PublicAshbyCandidate(documentedCandidate())!;
-    const picked = pickR1PublicAshbyCandidate(EMAIL, [read]);
-    expect(picked).toEqual({ kind: 'one', hit: read });
-    if (picked.kind === 'one') expect(picked.hit).toBe(read);
-    expectNoPii(picked);
-  });
-
-  it('flows a documented search page end to end', () => {
-    const read = readR1PublicAshbySearch({
-      results: [documentedCandidate({ id: ASHBY2, primaryEmailAddress: contact('test.person.longer@example.com'), emailAddresses: [] }), documentedCandidate()],
-      moreDataAvailable: false,
-    });
-    expect(read.ok).toBe(true);
-    if (!read.ok) return;
-    const picked = pickR1PublicAshbyCandidate('Test.Person@Example.com', read.hits);
-    expect(picked.kind === 'one' && picked.hit.id).toBe(ASHBY1);
+  it('a typed email that does not normalise is malformed, never a pick', () => {
+    expect(pickR1PublicAshbyPool('not-an-email', [hit()])).toEqual(unavailable('malformed'));
   });
 });
 
-// ── scopeR1PublicCheck (review F3) ──────────────────────────────────────────────────────────────
-describe('scopeR1PublicCheck', () => {
-  const read = (...applicationIds: string[]) => ({ kind: 'read', applicationIds });
-  const local = (applicationIds: string[], ashbyCandidateId: string | null = ASHBY1) => ({ applicationIds, ashbyCandidateId });
-
-  it.each<[string, { applicationIds: readonly string[]; ashbyCandidateId: string | null }, R1PublicAshbyCandidateHit, unknown]>([
-    ['widens one local link to every application of the person, sorted', local([APP1]), hit({ applicationIds: [APP3, APP1, APP2] }), read(APP1, APP2, APP3)],
-    ['the same set when everything is imported', local([APP1, APP2]), hit({ applicationIds: [APP2, APP1] }), read(APP1, APP2)],
-    ['the person id differs only in case', local([APP1], ASHBY1.toUpperCase()), hit(), read(APP1)],
-    ['a local id that differs only in case from Ashby\'s', local([APP1.toUpperCase()]), hit(), read(APP1)],
-    ['no Ashby id on the single link: the hit S06 resolved is taken', local([APP1], null), hit({ id: ASHBY2 }), read(APP1)],
-    ['another Ashby person than the links name -> ambiguous', local([APP1]), hit({ id: ASHBY2 }), notFound('ambiguous')],
-    ['a local link Ashby does not list -> ambiguous', local([APP1, APP3]), hit({ applicationIds: [APP1, APP2] }), notFound('ambiguous')],
-    ['ten applications', local([APP1]), hit({ applicationIds: Array.from({ length: 10 }, (_, i) => app(i + 1)) }), 'read'],
-    ['eleven applications -> ambiguous', local([APP1]), hit({ applicationIds: Array.from({ length: 11 }, (_, i) => app(i + 1)) }), notFound('ambiguous')],
-    ['no local ids -> ambiguous', local([]), hit(), notFound('ambiguous')],
-    ['six local ids -> ambiguous', local([1, 2, 3, 4, 5, 6].map(app)), hit({ applicationIds: [1, 2, 3, 4, 5, 6].map(app) }), notFound('ambiguous')],
-    ['a malformed local id -> ambiguous', local(['app 1']), hit(), notFound('ambiguous')],
-    ['a malformed hit -> ambiguous', local([APP1]), { ...hit(), applicationIds: APP1 } as unknown as R1PublicAshbyCandidateHit, notFound('ambiguous')],
-    ['a missing ashbyCandidateId key -> ambiguous', { applicationIds: [APP1] } as unknown as ReturnType<typeof local>, hit(), notFound('ambiguous')],
-  ])('%s', (_name, checked, h, expected) => {
-    const scoped = scopeR1PublicCheck(checked, h);
-    if (expected === 'read') expect(scoped.kind).toBe('read');
-    else expect(scoped).toEqual(expected);
-    expect(Object.isFrozen(scoped)).toBe(true);
-    if (scoped.kind === 'read') expect(Object.isFrozen(scoped.applicationIds)).toBe(true);
-    expectNoPii(scoped);
-  });
-
-  it('the review F3 case: one imported and one not-imported Active application is ambiguous on the check path too', () => {
-    // Ashby person X: APP1 imported (Active, mapping enabled), APP2 not imported (Active, mapping enabled).
-    const decision = decideR1PublicLocal([row()]);
-    expect(decision).toEqual(check([APP1]));
-    if (decision.kind !== 'check') return;
-    const scoped = scopeR1PublicCheck(decision, hit({ applicationIds: [APP1, APP2] }));
-    expect(scoped).toEqual(read(APP1, APP2));
-    if (scoped.kind !== 'read') return;
-    const byId: Record<string, R1PublicApplicationFacts> = {
-      [APP1]: facts(),
-      [APP2]: facts({ applicationId: APP2, link: null }),
-    };
-    const facts2 = scoped.applicationIds.map((id) => byId[id]!);
-    expect(decideR1PublicApplications(facts2, { requireR1Stage: false })).toEqual(notFound('ambiguous'));
-    // The same person found through the search path decides the same way.
-    expect(decideR1PublicApplications([byId[APP2]!, byId[APP1]!], { requireR1Stage: false })).toEqual(notFound('ambiguous'));
+describe('buildR1PublicPool', () => {
+  it.each<[string, string[], string[], unknown]>([
+    ['exact hits plus the email rows\' records, deduplicated and sorted', [ASHBY2], [ASHBY1, ASHBY2.toUpperCase()], { kind: 'pool', ids: [ASHBY1, ASHBY2] }],
+    ['a person whose Ashby email changed: the local record alone', [], [ASHBY1], { kind: 'pool', ids: [ASHBY1] }],
+    ['five records', [app(1), app(2), app(3)], [app(4), app(5)], { kind: 'pool', ids: [app(1), app(2), app(3), app(4), app(5)] }],
+    ['six records: pool_limit (503)', [app(1), app(2), app(3)], [app(4), app(5), app(6)], unavailable('pool_limit')],
+    ['a malformed id', ['bad id!'], [], unavailable('malformed')],
+  ])('%s', (_name, exact, local, expected) => {
+    expect(buildR1PublicPool(exact, local)).toEqual(expected);
   });
 });
 
-// ── confirmR1PublicTypedEmail (review F6) ───────────────────────────────────────────────────────
-describe('confirmR1PublicTypedEmail', () => {
-  const ok = { ok: true };
-  const no = (reason: R1PublicMatchRefusal) => ({ ok: false, reason });
-
-  it.each<[string, string, readonly R1PublicAshbyCandidateHit[], string, unknown]>([
-    ['the typed email is new to Ashby: the phone match stands', EMAIL, [], ASHBY1, ok],
-    ['only partial hits: the phone match stands', 'test@example.com', [hit({ emails: [EMAIL] })], ASHBY1, ok],
-    ['the typed email is the same person', EMAIL, [hit()], ASHBY1, ok],
-    ['the same person, the id in another case', EMAIL, [hit()], ASHBY1.toUpperCase(), ok],
-    ['the typed email is ANOTHER Ashby person -> conflicting_identity', EMAIL, [hit({ id: ASHBY2 })], ASHBY1, no('conflicting_identity')],
-    ['two exact people -> ambiguous', EMAIL, [hit(), hit({ id: ASHBY2 })], ASHBY1, no('ambiguous')],
-    ['an unusable typed email: the phone match stands', 'not-an-email', [hit({ id: ASHBY2 })], ASHBY1, ok],
-    ['a phone person id that is not an id -> ambiguous', EMAIL, [hit()], 'ashby 1', no('ambiguous')],
-    ['malformed hits -> ambiguous', EMAIL, 'hits' as unknown as R1PublicAshbyCandidateHit[], ASHBY1, no('ambiguous')],
-  ])('%s', (_name, email, hits, id, expected) => {
-    const confirmed = confirmR1PublicTypedEmail(email, hits, id);
-    expect(confirmed).toEqual(expected);
-    expect(Object.isFrozen(confirmed)).toBe(true);
-  });
-
-  it('the review F6 case: the email names Ashby person B, the phone local A: refused', () => {
-    const decision = decideR1PublicLocal([row({ matchedBy: 'phone' })]);
-    expect(decision).toEqual(check([APP1], ASHBY1, false));
-    if (decision.kind !== 'check') return;
-    const page = readR1PublicAshbySearch({ results: [documentedCandidate({ id: ASHBY2 })], moreDataAvailable: false }, { email: EMAIL });
-    expect(page.ok).toBe(true);
-    if (!page.ok) return;
-    expect(confirmR1PublicTypedEmail(EMAIL, page.hits, decision.ashbyCandidateId!)).toEqual(no('conflicting_identity'));
+describe('decideR1PublicPoolFlags', () => {
+  it.each<[string, Pick<R1PublicAshbyCandidateHit, 'doNotContact' | 'fraudStatus'>[], unknown]>([
+    ['every record clean', [hit(), hit({ id: ASHBY2, fraudStatus: 'NotFraudulent' })], { ok: true }],
+    ['do-not-contact on ANOTHER pooled record refuses', [hit(), hit({ id: ASHBY2, doNotContact: true })], { ok: false, reason: 'do_not_contact' }],
+    ['a fraud flag on another pooled record refuses', [hit(), hit({ id: ASHBY2, fraudStatus: 'Fraudulent' })], { ok: false, reason: 'fraud_flag' }],
+    ['do-not-contact outranks fraud', [hit({ fraudStatus: 'Unsure' }), hit({ id: ASHBY2, doNotContact: true })], { ok: false, reason: 'do_not_contact' }],
+    ['an empty pool', [], { ok: false, reason: 'no_match' }],
+  ])('%s', (_name, hits, expected) => {
+    expect(decideR1PublicPoolFlags(hits)).toEqual(expected);
   });
 });
 
@@ -687,8 +448,9 @@ describe('decideR1PublicApplications', () => {
     ['one Active unlinked application: import', [facts({ link: null })], OFF, importIt()],
     ['one Active and one Archived of one person: book the Active one', [archived(), facts()], OFF, book()],
     ['one Active unlinked and one Archived: import the Active one', [archived(), facts({ link: null })], OFF, importIt()],
-    ['two Active (linked and unlinked): ambiguous', [facts(), facts({ applicationId: APP2, link: null })], OFF, notFound('ambiguous')],
-    ['two Active (both linked): ambiguous', [facts(), facts({ applicationId: APP2 })], OFF, notFound('ambiguous')],
+    ['two Active (linked and unlinked): the candidate chooses', [facts({ applicationId: APP2, link: null }), facts()], OFF, { kind: 'choose', applicationIds: [APP1, APP2] }],
+    ['two Active (both linked): the candidate chooses', [facts(), facts({ applicationId: APP2 })], OFF, { kind: 'choose', applicationIds: [APP1, APP2] }],
+    ['two Active, one on an unmapped job: no choice, book the mapped one', [facts(), facts({ applicationId: APP2, mappingEnabled: false })], OFF, book()],
     ['Active on a disabled, archived or missing mapping only (linked): unmapped_job', [facts({ mappingEnabled: false })], OFF, notFound('unmapped_job')],
     ['Active on an unmapped job only (unlinked): unmapped_job', [facts({ mappingEnabled: false, link: null })], OFF, notFound('unmapped_job')],
     ['Active unbound link on an unmapped job: unmapped_job', [facts({ mappingEnabled: false, link: { candidateId: null, terminal: false } })], OFF, notFound('unmapped_job')],
@@ -716,8 +478,10 @@ describe('decideR1PublicApplications', () => {
     ['R1 rule ON: an off-stage unmapped Active one is stage_not_r1', [facts({ mappingEnabled: false, stageMilestone: 'r2' })], ON, notFound('stage_not_r1')],
     ['R1 rule ON: stage_not_r1 outranks a terminal link', [facts({ link: { candidateId: C1, terminal: true } }), facts({ applicationId: APP2, stageMilestone: 'r2' })], ON, notFound('stage_not_r1')],
     ['no_bookable_application outranks not_active', [archived(), facts({ link: { candidateId: C1, terminal: true } })], OFF, notFound('no_bookable_application')],
-    ['ten facts, one Active', [facts(), ...Array.from({ length: 9 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, book()],
-    ['eleven facts: ambiguous', [facts(), ...Array.from({ length: 10 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, notFound('ambiguous')],
+    ['25 facts, one Active', [facts(), ...Array.from({ length: 24 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, book()],
+    ['26 facts: ambiguous (the flow answers 503 before this)', [facts(), ...Array.from({ length: 25 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, notFound('ambiguous')],
+    ['twelve eligible: the first ten by id are offered', Array.from({ length: 12 }, (_, i) => facts({ applicationId: app(50 + i), link: null })), OFF,
+      { kind: 'choose', applicationIds: Array.from({ length: 10 }, (_, i) => app(50 + i)) }],
     ['a duplicate application id: ambiguous', [facts(), archived({ applicationId: APP1 })], OFF, notFound('ambiguous')],
     ['a duplicate application id differing in case: ambiguous', [facts(), archived({ applicationId: APP1.toUpperCase() })], OFF, notFound('ambiguous')],
     ['no facts', [], OFF, notFound('no_bookable_application')],
@@ -820,7 +584,8 @@ describe('r1PublicMatchAlert', () => {
     const table = Object.fromEntries(R1_PUBLIC_MATCH_REFUSALS.map((reason) => [reason, r1PublicMatchAlert(reason)]));
     expect(table).toEqual({
       no_match: null,
-      conflicting_identity: 'r1_meet_public_ambiguous_match',
+      phone_several_people: null,
+      person_held: null,
       ambiguous: 'r1_meet_public_ambiguous_match',
       no_bookable_application: null,
       unmapped_job: 'r1_meet_public_unmapped_job',

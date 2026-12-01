@@ -429,16 +429,42 @@ export type R1BusyReason = 'slots_full' | 'own_session_live';
 export class R1ApiError extends ApiError {
   readonly busyReason: R1BusyReason | null;
   readonly retryAfterSec: number | null;
+  /** The public booking's `choose_application` options (opaque option + title), else null. */
+  readonly chooseOptions: readonly R1ChooseOption[] | null;
   constructor(
     message: string,
     status: number,
     busyReason: R1BusyReason | null = null,
     retryAfterSec: number | null = null,
+    chooseOptions: readonly R1ChooseOption[] | null = null,
   ) {
     super(message, status);
     this.busyReason = busyReason;
     this.retryAfterSec = retryAfterSec;
+    this.chooseOptions = chooseOptions;
   }
+}
+
+/** One application the public booking page offers when a person has several (duplicates release). */
+export interface R1ChooseOption {
+  readonly option: string;
+  readonly title: string;
+}
+
+/** The options of a 409 `choose_application`, read strictly (2..10, an opaque option, a short title). */
+export function readR1ChooseOptions(data: unknown): readonly R1ChooseOption[] | null {
+  const body = record(data);
+  if (!body || body.error !== 'choose_application' || !Array.isArray(body.options)) return null;
+  const options = body.options as unknown[];
+  if (options.length < 2 || options.length > 10) return null;
+  const out: R1ChooseOption[] = [];
+  for (const item of options) {
+    const entry = record(item);
+    if (!entry || typeof entry.option !== 'string' || !/^o1\.[A-Za-z0-9_-]{43}$/.test(entry.option)
+      || typeof entry.title !== 'string' || entry.title.trim() === '' || entry.title.length > 120) return null;
+    out.push(Object.freeze({ option: entry.option, title: entry.title.trim() }));
+  }
+  return Object.freeze(out);
 }
 
 /** True when a thrown `r1_busy` said that every one of several interview slots is in use. */
@@ -500,6 +526,7 @@ async function send(
       response.status,
       busyReason(data),
       retryAfterSeconds(record(data)?.retry_after_sec),
+      readR1ChooseOptions(data),
     );
   }
   return data;

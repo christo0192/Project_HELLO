@@ -193,7 +193,9 @@ function expectSanctionedLookupsOnly(h: Setup): void {
   const local = w.db.calls.filter((call) => call.name === LOCAL_ROWS);
   expect(local.length).toBeGreaterThan(0);
   for (const call of local) {
-    expect(call.args).toMatchObject({ p_email: w.typed.email, p_phone: w.typed.phone });
+    // The duplicates release asks by the typed email ONLY, and by the typed phone ONLY as the fallback.
+    expect([{ p_email: w.typed.email, p_phone: null }, { p_email: null, p_phone: w.typed.phone }])
+      .toContainEqual({ p_email: call.args!.p_email, p_phone: call.args!.p_phone });
     expect(Object.keys(call.args!).sort()).toEqual(['p_email', 'p_limit', 'p_phone']);
   }
   for (const call of w.ashbyCalls.filter((c) => c.operation === 'candidate.search')) {
@@ -233,7 +235,7 @@ describe('typed values never leave matching: the whole public path', () => {
     const booked = await h.post('/api/r1/book', body);
     expect(booked.status).toBe(201);
     expect(booked.body).toEqual({ status: 'booked', start_at: body.slot_start, end_at: '2030-01-01T06:45:00.000Z' });
-    expect(w.db.calls.some((c) => c.name === 'r1_meet_public_import_application')).toBe(true);
+    expect(w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(true);
     expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
     expect(w.db.tables.r1_meet_bookings[0]!.id).toBe(h.bookingId);
     // The import shell carries Ashby's values, never the typed ones.

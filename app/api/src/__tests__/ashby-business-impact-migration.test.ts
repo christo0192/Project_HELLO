@@ -71,6 +71,7 @@ describe('0140 shape', () => {
     // 0147_r1_staged_capacity.sql (M037 S08, the staged R1 capacity) re-declares R1 capacity functions and CHECKs; it touches none of these tables.
     // 0148_r1_staged_consent.sql (M037 S09, the staged R1 consent notice, inactive) adds two R1 notice rows and four R1 functions; it touches none of these tables.
     // 0150_scorecard_communication_rubric.sql (new communication rubric, 2026-12-01) touches only the scorecard library and role scorecard versions; none of these tables.
+    // 0151_r1_meet_public_duplicates.sql (M035 duplicates release) re-declares two public R1 booking functions and adds one; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0141_ashby_progress_nudge.sql',
       '0142_r1_meet_bookings.sql',
@@ -80,6 +81,7 @@ describe('0140 shape', () => {
       '0147_r1_staged_capacity.sql',
       '0148_r1_staged_consent.sql',
       '0150_scorecard_communication_rubric.sql',
+      '0151_r1_meet_public_duplicates.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

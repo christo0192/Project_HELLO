@@ -11,8 +11,10 @@ import { istDateOf } from '../lib/ist-datetime';
 import {
   classifyBookFailure,
   r1BookApi,
+  r1BookChooseOptions,
   type R1BookFailure,
   type R1BookGrid,
+  type R1ChooseOption,
 } from '../lib/r1/r1-book-api';
 import {
   R1_BOOK_GRID_MIN_AGE_MS,
@@ -114,6 +116,8 @@ type StageBody =
   | { name: 'form' }
   | { name: 'done'; kind: 'booked'; startAt: string; endAt: string }
   | { name: 'done'; kind: 'already_booked' | 'not_found' | 'not_open' }
+  /** Several applications: the person picks one (opaque options; the form's values are kept). */
+  | { name: 'choose'; options: readonly R1ChooseOption[]; stale: boolean }
   /** A definite refusal: nothing was booked. */
   | { name: 'retry' }
   /** The server may have booked: "Try again" replays the same attempt. */
@@ -181,6 +185,12 @@ export function R1BookPage() {
   const templateVersionRef = useRef<string | null>(null);
   /** The previous submit attempt (D-S07-M7). */
   const memoRef = useRef<BookAttemptMemo | null>(null);
+  /** The choice step: the option sent with the next submit ('' before any choice). */
+  const optionRef = useRef('');
+  /** The options of the last `choose_application` answer, read by onBookFailure. */
+  const chooseOptionsRef = useRef<readonly R1ChooseOption[] | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [chooseError, setChooseError] = useState(false);
   const submittingRef = useRef(false);
   const summaryRef = useRef<HTMLDivElement>(null);
   const trapRef = useRef<HTMLInputElement>(null);
@@ -346,6 +356,24 @@ export function R1BookPage() {
         setLive('');
         show({ name: 'done', kind: 'not_found' });
         return;
+      case 'choose': {
+        // Nothing was booked. The server never trusts the option: a stale or unknown one answers
+        // the choice again, so a second choice card says so.
+        memoRef.current = definite;
+        const options = chooseOptionsRef.current ?? [];
+        if (options.length < 2) {
+          setLive('');
+          show({ name: 'retry' });
+          return;
+        }
+        const stale = optionRef.current !== '';
+        optionRef.current = '';
+        setPicked(null);
+        setChooseError(false);
+        setLive(stale ? R1_BOOK_COPY.states.choose.stale : '');
+        show({ name: 'choose', options, stale });
+        return;
+      }
       case 'already_booked':
         memoRef.current = null;
         setValues(EMPTY_VALUES);
@@ -498,14 +526,17 @@ export function R1BookPage() {
             in_india: true,
           },
           website,
+          option: optionRef.current,
         });
       } catch (error) {
         if (!mountedRef.current) return;
+        chooseOptionsRef.current = r1BookChooseOptions(error);
         await onBookFailure(classifyBookFailure('book', error), { key, requestId }, replay);
         return;
       }
       if (!mountedRef.current) return;
       memoRef.current = null;
+      optionRef.current = '';
       setValues(EMPTY_VALUES);
       setTrapValue('');
       setLive('');
@@ -522,8 +553,19 @@ export function R1BookPage() {
   };
 
   const backToForm = (): void => {
+    optionRef.current = '';
     show({ name: 'form' });
     requestFocus(NAME_ID);
+  };
+
+  /** The choice step's Continue: resubmit the same form with the picked option. */
+  const continueWithChoice = (): void => {
+    if (picked === null) {
+      setChooseError(true);
+      return;
+    }
+    optionRef.current = picked;
+    void submit('retry');
   };
 
   const setText = (field: 'name' | 'email' | 'phone', value: string): void => {
@@ -835,6 +877,44 @@ export function R1BookPage() {
           title={states.notOpen.title}
           body={[states.notOpen.body]}
         />
+      )}
+
+      {stage.name === 'choose' && (
+        <R1BookStatusCard
+          key={cardKey}
+          id="r1-book-choose-title"
+          eyebrow={states.choose.eyebrow}
+          title={states.choose.title}
+          body={stage.stale ? [states.choose.stale, states.choose.body] : [states.choose.body]}
+        >
+          <fieldset className="r1-book__choices" aria-describedby={chooseError ? 'r1-book-choose-error' : undefined}>
+            <legend>{states.choose.legend}</legend>
+            {chooseError && (
+              <p id="r1-book-choose-error" className="r1-book__error" role="alert">
+                {states.choose.required}
+              </p>
+            )}
+            {stage.options.map((choice) => (
+              <label key={choice.option} className="r1-book__choice">
+                <input
+                  type="radio"
+                  name="r1-book-application"
+                  value={choice.option}
+                  checked={picked === choice.option}
+                  disabled={submitting}
+                  onChange={() => { setPicked(choice.option); setChooseError(false); }}
+                />
+                <span>{choice.title}</span>
+              </label>
+            ))}
+          </fieldset>
+          <Button type="button" className="candidate-primary-cta" loading={submitting} onClick={continueWithChoice}>
+            {states.choose.action}
+          </Button>
+          <button type="button" className="r1-secondary-cta" disabled={submitting} onClick={backToForm}>
+            {states.choose.back}
+          </button>
+        </R1BookStatusCard>
       )}
 
       {(stage.name === 'retry' || stage.name === 'uncertain') && (

@@ -23,11 +23,11 @@ import {
   R1_PUBLIC_LOCAL_ROWS_RPC,
   R1_PUBLIC_LOCAL_ROW_COLUMNS,
 } from '../lib/r1/meet/public/match-store.js';
-import {
-  R1_PUBLIC_PERSON_R1_INVALID_FIELDS,
-  R1_PUBLIC_PERSON_R1_REFUSAL_CODES,
-  R1_PUBLIC_PERSON_R1_RPC,
-} from '../lib/r1/meet/public/person-store.js';
+// 0144 section 9 as it shipped. Since 0151 the book path calls r1_meet_public_person_check instead
+// (person-store.ts); this file pins 0144 itself, which 0151 leaves unchanged.
+const R1_PUBLIC_PERSON_R1_RPC = 'r1_meet_public_person_r1_check';
+const R1_PUBLIC_PERSON_R1_REFUSAL_CODES = ['application_unknown', 'r1_completed'] as const;
+const R1_PUBLIC_PERSON_R1_INVALID_FIELDS = ['candidate_id', 'application_id'] as const;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const migrations = path.resolve(here, '../../../supabase/migrations');
@@ -1081,13 +1081,15 @@ describe('migration 0144: what it writes', () => {
     expect(ALL).not.toMatch(new RegExp(`\\b(insert into|update|delete from) screening_v2\\.(${NEVER_WRITTEN.join('|')})\\b`));
   });
 
-  it('across every migration, only 0144 §7 writes r1_public_booking into intake_type, once', () => {
+  it('across every migration, only the import writes r1_public_booking into intake_type: 0144 §7 and its 0151 lift', () => {
     const writers = readdirSync(migrations)
       .filter((name) => /^\d{4}_.*\.sql$/.test(name))
       .sort()
       .flatMap((name) => intakeWrites(readFileSync(path.join(migrations, name), 'utf8')).map((statement) => ({ name, statement })));
-    expect(writers.map((w) => w.name)).toEqual([FILE]);
+    // 0151 §2 lifts the 0144 import in full under a new name (r1_meet_public_import_person_application).
+    expect(writers.map((w) => w.name)).toEqual([FILE, '0151_r1_meet_public_duplicates.sql']);
     expect(IMPORT.toLowerCase()).toContain(writers[0]!.statement.slice(0, -1));
+    expect(writers[1]!.statement).toBe(writers[0]!.statement);
   });
 });
 
@@ -1200,8 +1202,10 @@ describe('migration 0144: SQL test wiring (T3)', () => {
     const suite0143 = read(rel);
     const declared = [...lc.matchAll(/create or replace function screening_v2\.(r1_meet_public_[a-z0-9_]+)\(/g)].map((m) => m[1]!);
     expect(declared).toEqual(['r1_meet_public_local_rows', 'r1_meet_public_import_application', 'r1_meet_public_person_r1_check']);
+    // 0151 adds two more, pinned by this suite's section J and left out of the guard the same way.
     const exclusion =
-      `        and x.proname not in (${[...declared, 'r1_meet_public_calendar_fence'].map((n) => `'${n}'`).join(', ')})\n`
+      `        and x.proname not in (${[...declared, 'r1_meet_public_calendar_fence'].map((n) => `'${n}'`).join(', ')},\n`
+      + "                              'r1_meet_public_import_person_application', 'r1_meet_public_person_check')\n"
       + "        and x.proname like 'r1\\_meet\\_public\\_%')";
     expect(suite0143.split(exclusion)).toHaveLength(2);
     expect(suite0143.split('x.proname not in (')).toHaveLength(2);

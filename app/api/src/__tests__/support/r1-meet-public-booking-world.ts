@@ -65,7 +65,8 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
   const personCandidates = (person: unknown) => new Set(db.tables.ashby_application_links
     .filter((l) => l.provider === 'ashby' && same(l.external_candidate_id, person)).map((l) => l.candidate_id));
   const s12 = async (name: string, a: Record<string, any>): Promise<FakeAnswer> => {
-    if (!['r1_meet_public_local_rows', 'r1_meet_public_person_r1_check', 'r1_meet_public_import_application'].includes(name)) return db.client.rpc(name, a);
+    if (!['r1_meet_public_local_rows', 'r1_meet_public_person_r1_check', 'r1_meet_public_import_application',
+      'r1_meet_public_person_check', 'r1_meet_public_import_person_application'].includes(name)) return db.client.rpc(name, a);
     db.calls.push({ kind: 'rpc', name, args: structuredClone(a) }); timeline.push(`db:${name.replace(/^r1_meet_/, '')}`);
     const ok = (data: unknown): FakeAnswer => ({ data, error: null });
     const no = (code: string) => ok({ status: 'refused', code });
@@ -90,7 +91,26 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
       const others = personCandidates(link.external_candidate_id); others.delete(a.p_candidate_id);
       return completed(others) ? no('r1_completed') : ok({ status: 'eligible' });
     }
+    // 0151 §3: the whole person (the pool plus the link's own Ashby candidate id).
+    if (name === 'r1_meet_public_person_check') {
+      if (!link || link.candidate_id !== a.p_candidate_id) return no('application_unknown');
+      const mine = new Set<unknown>([a.p_candidate_id]);
+      for (const person of [...(a.p_ashby_candidate_ids as string[]), link.external_candidate_id]) {
+        if (typeof person === 'string') for (const c of personCandidates(person)) mine.add(c);
+      }
+      if (held(mine) || db.tables.ashby_application_links.some((l) => mine.has(l.candidate_id) && l.terminal_reason === 'subject_erasure')) return no('dsar_hold');
+      if (db.tables.candidates.some((c) => mine.has(c.id) && c.decision_use_blocked_at != null)) return no('candidate_ineligible');
+      const others = new Set(mine); others.delete(a.p_candidate_id); others.delete(null);
+      const nowMs = Date.parse(a.p_now);
+      if (db.tables.r1_meet_bookings.some((b) => others.has(b.candidate_id)
+        && ['pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call'].includes(b.status))
+        || db.tables.interview_rounds.some((r) => others.has(r.candidate_id) && r.kind === 'sales_r1'
+          && (r.status === 'in_progress' || (r.status === 'invited' && Date.parse(r.expires_at) > nowMs)))) return no('already_booked');
+      return completed(others) ? no('r1_completed') : ok({ status: 'eligible' });
+    }
     const ids = personCandidates(a.p_ashby_candidate_id);
+    // 0151 §2: the holds and one R1 per person read every record of the pool.
+    for (const person of (a.p_ashby_candidate_ids as string[] | undefined) ?? []) for (const c of personCandidates(person)) ids.add(c);
     if (link) ids.add(link.candidate_id);
     if (held(ids)) return no('dsar_hold');
     if (db.tables.candidates.some((c) => ids.has(c.id) && c.decision_use_blocked_at !== null)) return no('candidate_ineligible');

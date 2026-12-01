@@ -192,7 +192,8 @@ export interface R1BookMockState {
    * `slot_unavailable_once` (the time was taken by someone else just before: the first book
    * answers 409 `slot_unavailable` and the grid marks that time full; later ones book).
    */
-  bookOutcome: 'booked' | 'not_found' | 'already_booked' | 'slot_unavailable_once';
+  /** `choose`: the person has two applications (the choice step); a valid option then books. */
+  bookOutcome: 'booked' | 'not_found' | 'already_booked' | 'slot_unavailable_once' | 'choose';
   /** The booking behind `MANAGE_TOKEN`, or null (then every manage call is 404). */
   manage: R1BookManageRecord | null;
   /**
@@ -292,7 +293,16 @@ const isText = (value: unknown, min: number, max: number): value is string =>
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ZONED_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
+/** The two applications the `choose` outcome offers (opaque options, as the route mints them). */
+export const R1_BOOK_CHOICE_OPTIONS: ReadonlyArray<{ option: string; title: string }> = Object.freeze([
+  Object.freeze({ option: `o1.${'a'.repeat(43)}`, title: 'Sales Associate' }),
+  Object.freeze({ option: `o1.${'b'.repeat(43)}`, title: 'Senior Sales Associate' }),
+]);
+
 const BOOK_KEYS = ['request_id', 'name', 'email', 'phone', 'slot_start', 'grid_token', 'consent', 'website'];
+// `option` (the choice step, duplicates release) is optional in the route's schema; the page always
+// sends it ('' before any choice).
+const BOOK_KEYS_WITH_OPTION = [...BOOK_KEYS, 'option'];
 const CONSENT_KEYS = ['template_version', 'consents', 'in_india'];
 
 /** `consent: { template_version, consents, in_india }`, each of its type (section 6, row 3). */
@@ -310,7 +320,7 @@ function consentShapeOk(consent: unknown): consent is { template_version: string
 
 function bookShapeOk(body: unknown): body is Body {
   return (
-    exactKeys(body, BOOK_KEYS)
+    (exactKeys(body, BOOK_KEYS) || (exactKeys(body, BOOK_KEYS_WITH_OPTION) && isText(body.option, 0, 64)))
     && typeof body.request_id === 'string'
     && UUID_RE.test(body.request_id)
     && isText(body.name, 1, 100)
@@ -410,6 +420,12 @@ export function r1BookRouter(state: R1BookMockState): ApiRouter {
         // 9. The match.
         const email = (body.email as string).trim().toLowerCase();
         if (state.bookOutcome === 'not_found') return refuse(404, 'not_found');
+        // 9a. Several applications: the choice, until the body carries one of the offered options
+        // (the server never trusts an unknown one: it answers the choice again).
+        if (state.bookOutcome === 'choose'
+          && !R1_BOOK_CHOICE_OPTIONS.some((choice) => choice.option === body.option)) {
+          return refuse(409, 'choose_application', { options: R1_BOOK_CHOICE_OPTIONS });
+        }
         const holdsOne = Object.values(state.bookings).some((booking) => booking.email === email);
         if (state.bookOutcome === 'already_booked' || holdsOne) return refuse(409, 'already_booked');
         state.bookings[requestId] = { startAt: slot.start_at, endAt: slot.end_at, email };

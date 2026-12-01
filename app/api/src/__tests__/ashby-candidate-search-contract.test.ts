@@ -4,7 +4,7 @@
  * the public booking matcher's readers intact?
  *
  *   documented JSON envelope ─► REAL AshbyClient (injected transport, no
- *   network) ─► readR1PublicAshbySearch ─► pickR1PublicAshbyCandidate
+ *   network) ─► readR1PublicAshbySearch ─► pickR1PublicAshbyPool (the duplicates release)
  *
  * Documented shapes (developers.ashbyhq.com, reference page `candidatesearch`,
  * OpenAPI 3.1 for API version 2026-01-01, read 2026-11-26; research R04 §1):
@@ -66,7 +66,7 @@ import {
 } from '../integrations/ashby/access-check.js';
 import { ASHBY_CANDIDATE_SEARCH_LIMIT, ASHBY_OPERATIONS } from '../integrations/ashby/types.js';
 import {
-  pickR1PublicAshbyCandidate,
+  pickR1PublicAshbyPool,
   readR1PublicAshbySearch,
   type R1PublicAshbyCandidateHit,
 } from '../lib/r1/meet/public/match.js';
@@ -164,11 +164,21 @@ function realClient(wire: Wire) {
   });
 }
 
-/** Search through the REAL client, then read and pick as S06 will. */
-async function searchAndPick(wire: Wire, typed: string, o?: { phoneAshbyCandidateIds?: readonly string[] | null }) {
+/**
+ * Search through the REAL client, then read and pool as S06 will. For these tables a pool of one
+ * record is reported as `{ kind: 'one', hit }`, an empty pool as no_match, several as the pool.
+ */
+async function searchAndPick(wire: Wire, typed: string) {
   const page = await realClient(wire).candidateSearch(typed);
   const read = readR1PublicAshbySearch(page);
-  const pick = read.ok ? pickR1PublicAshbyCandidate(typed, read.hits, o) : null;
+  let pick: unknown = null as unknown;
+  if (read.ok) {
+    const pool = pickR1PublicAshbyPool(typed, read.hits);
+    if (pool.kind !== 'pool') pick = pool;
+    else if (pool.ids.length === 0) pick = { kind: 'not_found', reason: 'no_match' };
+    else if (pool.ids.length === 1) pick = { kind: 'one', hit: read.hits.find((h) => h.id === pool.ids[0]) };
+    else pick = pool;
+  }
   return { page, read, pick };
 }
 
@@ -324,7 +334,7 @@ describe('the documented envelope reaches readR1PublicAshbySearch and pickR1Publ
     const { page, read, pick } = await searchAndPick(wire, EMAIL);
     expect(page.moreDataAvailable).toBe(false);
     expect(read.ok).toBe(true);
-    expect(pick?.kind).toBe('one');
+    expect((pick as { kind?: string } | null)?.kind).toBe('one');
     const hit = (pick as { kind: 'one'; hit: R1PublicAshbyCandidateHit }).hit;
     expect(hit.id).toBe(CAND_ID);
     expect(hit.applicationIds).toEqual([APP_ID]);
@@ -370,13 +380,13 @@ describe('the documented envelope reaches readR1PublicAshbySearch and pickR1Publ
     expect(pick).toMatchObject({ kind: 'one', hit: { id: CAND_ID } });
   });
 
-  it('two people on the same address: ambiguous', async () => {
+  it('two Ashby records on the same address: both pooled as one person (duplicates never refuse)', async () => {
     const wire = newWire({ body: ok([
       documentedCandidate(),
       documentedCandidate({ id: OTHER_CAND_ID, applicationIds: [OTHER_APP_ID] }),
     ]) });
     const { pick } = await searchAndPick(wire, EMAIL);
-    expect(pick).toEqual({ kind: 'not_found', reason: 'ambiguous' });
+    expect(pick).toEqual({ kind: 'pool', ids: [CAND_ID, OTHER_CAND_ID].sort() });
   });
 
   it('two people, only one exact: that one', async () => {
@@ -388,15 +398,15 @@ describe('the documented envelope reaches readR1PublicAshbySearch and pickR1Publ
     expect(pick).toMatchObject({ kind: 'one', hit: { id: CAND_ID } });
   });
 
-  it('more data available beyond the page: ambiguous, before any pick', async () => {
+  it('more data available beyond the page: search_limit (503), before any pick', async () => {
     const wire = newWire({ body: ok([documentedCandidate()], true) });
     const { page, read, pick } = await searchAndPick(wire, EMAIL);
     expect(page.moreDataAvailable).toBe(true);
-    expect(read).toEqual({ ok: false, reason: 'ambiguous' });
+    expect(read).toEqual({ ok: false, reason: 'search_limit' });
     expect(pick).toBeNull();
   });
 
-  it('a full page of the limit reads; one more than the limit is ambiguous', async () => {
+  it('a full page of the limit reads; one more than the limit is search_limit', async () => {
     const people = (n: number) => Array.from({ length: n }, (_, i) => documentedCandidate({
       id: `0b6f3c1e-2222-4a00-8000-${String(i).padStart(12, '0')}`,
       primaryEmailAddress: contact(`other${i}@example.com`),
@@ -406,7 +416,7 @@ describe('the documented envelope reaches readR1PublicAshbySearch and pickR1Publ
     expect(full.read.ok).toBe(true);
     expect(full.pick).toEqual({ kind: 'not_found', reason: 'no_match' });
     const over = await searchAndPick(newWire({ body: ok(people(ASHBY_CANDIDATE_SEARCH_LIMIT + 1)) }), EMAIL);
-    expect(over.read).toEqual({ ok: false, reason: 'ambiguous' });
+    expect(over.read).toEqual({ ok: false, reason: 'search_limit' });
   });
 
   it('a result that is not a well-formed Candidate makes the page malformed', async () => {
@@ -421,10 +431,6 @@ describe('the documented envelope reaches readR1PublicAshbySearch and pickR1Publ
     expect(read).toEqual({ ok: false, reason: 'malformed' });
   });
 
-  it('the phone pointing at another Ashby person: conflicting identity', async () => {
-    const { pick } = await searchAndPick(newWire(), EMAIL, { phoneAshbyCandidateIds: [OTHER_CAND_ID] });
-    expect(pick).toEqual({ kind: 'not_found', reason: 'conflicting_identity' });
-  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════

@@ -23,6 +23,8 @@ export const r1PublicBookSchema = z.object({
   request_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
   name: z.string().min(1).max(100), email: z.string().min(3).max(254), phone: z.string().min(1).max(32),
   slot_start: instant, grid_token: grid, consent: r1PublicConsentSchema, website: z.string().max(200),
+  // The choice step (duplicates release): the opaque option the page picked; checked in tokens.ts.
+  option: z.string().max(64).optional(),
 }).strict();
 export const r1PublicManageSchema = z.object({ token }).strict();
 export const r1PublicMoveSchema = z.object({ token, slot_start: instant, grid_token: grid }).strict();

@@ -125,6 +125,17 @@ export const R1_BOOK_COPY = Object.freeze({
       title: 'You already have an interview booked',
       body: 'To change or cancel it, use the link in your calendar invite from Lexy.',
     }),
+    /** Several applications (duplicates release): the person picks the role, then books. */
+    choose: card({
+      eyebrow: 'Interview booking',
+      title: 'Which role is this interview for?',
+      body: 'You have more than one application. Choose the role you want to book this interview for.',
+      legend: 'Your applications',
+      action: 'Continue',
+      back: 'Change my details',
+      required: 'Choose one of your applications.',
+      stale: 'Your applications changed. Please choose again.',
+    }),
     notFound: card({
       eyebrow: 'Interview booking',
       title: "We couldn't find your application",

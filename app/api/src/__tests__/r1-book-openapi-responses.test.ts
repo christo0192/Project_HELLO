@@ -328,6 +328,13 @@ describe('the seven booking routes: real responses against openapi.yaml', () => 
     await hit(stale, route, stale.w.bookBody(), 503, 'temporarily_unavailable');
     stale.off();
     await hit(stale, route, stale.w.bookBody(), 503, 'booking_disabled');
+    // Several bookable applications of one person (0151): the documented 409 choose_application.
+    const two = world();
+    const second = fixtureId();
+    two.w.applications.set(second, { id: second, status: 'Active', candidate: { id: two.w.personId }, job: { id: 'world-job', title: 'Senior Sales Associate' } });
+    (two.w.people.get(two.w.personId) as { applicationIds: string[] }).applicationIds.push(second);
+    const choose = await hit(two, route, two.w.bookBody(), 409, 'choose_application');
+    expect(Object.keys(choose.body as object).sort()).toEqual(['error', 'options']);
     // A commit whose outcome cannot be established: the 504 the page reads as uncertain.
     const lost = world();
     lost.w.scriptRpc('r1_meet_create_round_from_public', { data: null, error: { code: '08006', message: 'lost reply' } });
@@ -438,7 +445,7 @@ describe('the booking sources, the spec and the request schemas', () => {
   const publicWords = [...union.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]!).sort();
 
   it('every public error word is documented, and every documented word is one of them (or the 429 envelope)', () => {
-    expect(publicWords).toEqual(['already_booked', 'booking_disabled', 'cancel_not_allowed', 'consent_stale',
+    expect(publicWords).toEqual(['already_booked', 'booking_disabled', 'cancel_not_allowed', 'choose_application', 'consent_stale',
       'invalid_request', 'move_not_allowed', 'not_found', 'slot_unavailable', 'temporarily_unavailable']);
     const blocks = ALL.map(sectionFor).join('\n');
     for (const word of publicWords) expect(blocks, word).toMatch(new RegExp(`\\b${word}\\b`));
@@ -501,7 +508,10 @@ describe('the booking sources, the spec and the request schemas', () => {
     expect(accepts(code, valid), 'code accepts the sample').toBe(true);
     expect(documentedOk(spec, valid), 'spec accepts the sample').toBe(true);
     expect([...(spec.required as string[])].sort()).toEqual(Object.keys(valid).sort());
-    expect(Object.keys(spec.properties as YMap).sort()).toEqual(Object.keys(valid).sort());
+    // The one optional key: the choice step's option on POST /api/r1/book (0151).
+    const optional = route === '/api/r1/book' ? ['option'] : [];
+    expect(Object.keys(spec.properties as YMap).sort()).toEqual([...Object.keys(valid), ...optional].sort());
+    for (const key of optional) expect(accepts(code, { ...valid, [key]: '' }), `code with the optional ${key}`).toBe(true);
     for (const key of Object.keys(valid)) {
       const { [key]: _dropped, ...without } = valid;
       expect(accepts(code, without), `code without ${key}`).toBe(false);

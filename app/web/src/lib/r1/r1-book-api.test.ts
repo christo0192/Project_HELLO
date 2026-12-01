@@ -7,6 +7,7 @@ import { ApiError } from '../api-client';
 import { addIstDays, istWallClockUtcIso } from '../ist-datetime';
 import { R1ApiError } from './r1-api';
 import {
+  r1BookChooseOptions,
   classifyBookFailure,
   parseBookConsentTemplate,
   parseBooked,
@@ -174,6 +175,7 @@ describe('the booking route table', () => {
       'grid_token',
       'consent',
       'website',
+      'option',
     ]);
     expect(R1_BOOK_CONTRACT.book.consentKeys).toEqual(['template_version', 'consents', 'in_india']);
     expect(R1_BOOK_CONTRACT.consent.consentKeys).toEqual([
@@ -205,11 +207,12 @@ describe('the booking route table', () => {
     ]);
   });
 
-  it('names the nine error words, sorted and unique', () => {
+  it('names the ten error words, sorted and unique', () => {
     expect(R1_BOOK_ERROR_WORDS).toEqual([
       'already_booked',
       'booking_disabled',
       'cancel_not_allowed',
+      'choose_application',
       'consent_stale',
       'invalid_request',
       'move_not_allowed',
@@ -536,6 +539,7 @@ const EXPECTED_FAILURE: Record<string, R1BookFailure> = {
   invalid_request: 'invalid',
   move_not_allowed: 'not_allowed',
   cancel_not_allowed: 'not_allowed',
+  choose_application: 'choose',
 };
 
 describe('classifyBookFailure', () => {
@@ -550,7 +554,7 @@ describe('classifyBookFailure', () => {
         pairs += 1;
       }
     }
-    expect(pairs).toBe(2 + 2 + 7 + 4 + 6 + 5 + 6);
+    expect(pairs).toBe(2 + 2 + 8 + 4 + 6 + 5 + 6);
   });
 
   it('reads a known word on a status the route does not declare for it as unavailable', () => {
@@ -789,10 +793,26 @@ describe('r1BookApi requests', () => {
         in_india: true,
       },
       website: '',
+      option: '',
     });
     for (const value of [...Object.values(TYPED), GRID_TOKEN, 'asha', '%40']) {
       expect(url).not.toContain(value);
     }
+  });
+
+  it('choose_application: the options are read strictly and the picked option is sent with the same form', async () => {
+    const options = [{ option: 'o1.' + 'a'.repeat(43), title: 'Sales Associate' }, { option: 'o1.' + 'b'.repeat(43), title: 'Senior Sales Associate' }];
+    mockFetch(() => new Response(JSON.stringify({ error: 'choose_application', options }), { status: 409 }));
+    const error = await r1BookApi.book(submission()).catch((e: unknown) => e);
+    expect(classifyBookFailure('book', error)).toBe('choose');
+    expect(r1BookChooseOptions(error)).toEqual(options);
+    for (const bad of [[options[0]], [{ option: 'not-an-option', title: 'x' }, options[1]], [{ ...options[0], title: '' }, options[1]]]) {
+      mockFetch(() => new Response(JSON.stringify({ error: 'choose_application', options: bad }), { status: 409 }));
+      expect(r1BookChooseOptions(await r1BookApi.book(submission()).catch((e: unknown) => e))).toBeNull();
+    }
+    const fetchMock = mockFetch(INVOCATIONS.book.answer);
+    await r1BookApi.book({ ...submission(), option: options[1]!.option });
+    expect(callOf(fetchMock).body?.option).toBe(options[1]!.option);
   });
 
   it('sends the honeypot value as it is', async () => {

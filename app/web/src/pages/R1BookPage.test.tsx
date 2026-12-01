@@ -415,8 +415,9 @@ describe('R1BookPage booking', () => {
     expect(h.book).toHaveBeenCalledTimes(1);
     const [sent] = submissions();
     expect(Object.keys(sent).sort()).toEqual(
-      ['consent', 'email', 'grid_token', 'name', 'phone', 'request_id', 'slot_start', 'website'],
+      ['consent', 'email', 'grid_token', 'name', 'option', 'phone', 'request_id', 'slot_start', 'website'],
     );
+    expect(sent.option).toBe('');
     expect(sent.name).toBe(NAME);
     expect(sent.email).toBe(EMAIL);
     expect(sent.phone).toBe(PHONE);
@@ -486,6 +487,54 @@ describe('R1BookPage booking', () => {
     await user.click(submitButton());
     await findH1(R1_BOOK_COPY.states.booked.title);
     expect(submissions()[0].website).toBe('filled by a bot');
+  });
+
+  // The duplicates release: several bookable applications answer 409 choose_application.
+  const CHOICES = [
+    { option: 'o1.' + 'a'.repeat(43), title: 'Sales Associate' },
+    { option: 'o1.' + 'b'.repeat(43), title: 'Senior Sales Associate' },
+  ];
+  const chooseError = () => new R1ApiError('choose_application', 409, null, null, CHOICES);
+
+  it('choice step: lists the roles as radios, needs a pick, then resubmits the same form with the option', async () => {
+    const user = setupUser();
+    h.book.mockRejectedValueOnce(chooseError());
+    await openAndFill(user);
+    await user.click(submitButton());
+    const heading = await findH1(R1_BOOK_COPY.states.choose.title);
+    await expectFocus(heading);
+    const group = screen.getByRole('group', { name: R1_BOOK_COPY.states.choose.legend });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((r) => (r as HTMLInputElement).labels?.[0]?.textContent)).toEqual(CHOICES.map((c) => c.title));
+    // Continue with no pick says what to do and sends nothing.
+    await user.click(screen.getByRole('button', { name: R1_BOOK_COPY.states.choose.action }));
+    expect(screen.getByRole('alert')).toHaveTextContent(R1_BOOK_COPY.states.choose.required);
+    expect(h.book).toHaveBeenCalledTimes(1);
+    await user.click(within(group).getByRole('radio', { name: 'Senior Sales Associate' }));
+    await user.click(screen.getByRole('button', { name: R1_BOOK_COPY.states.choose.action }));
+    await findH1(R1_BOOK_COPY.states.booked.title);
+    const [first, second] = submissions();
+    expect(first.option).toBe('');
+    expect(second.option).toBe(CHOICES[1].option);
+    // The same typed details and slot, never the option's text or an id.
+    for (const key of ['name', 'email', 'phone', 'slot_start'] as const) expect(second[key]).toBe(first[key]);
+  });
+
+  it('choice step: an option the server no longer accepts shows the choice again and says the applications changed', async () => {
+    const user = setupUser();
+    h.book.mockRejectedValueOnce(chooseError()).mockRejectedValueOnce(chooseError());
+    await openAndFill(user);
+    await user.click(submitButton());
+    await findH1(R1_BOOK_COPY.states.choose.title);
+    await user.click(screen.getByRole('radio', { name: 'Sales Associate' }));
+    await user.click(screen.getByRole('button', { name: R1_BOOK_COPY.states.choose.action }));
+    await screen.findByText(R1_BOOK_COPY.states.choose.stale, { selector: 'p.candidate-muted' });
+    expect((screen.getByRole('radio', { name: 'Sales Associate' }) as HTMLInputElement).checked).toBe(false);
+    expect(liveRegion()).toHaveTextContent(R1_BOOK_COPY.states.choose.stale);
+    // Back to the form keeps the typed values.
+    await user.click(screen.getByRole('button', { name: R1_BOOK_COPY.states.choose.back }));
+    await findForm();
+    expect(emailInput().value).toBe(EMAIL);
   });
 
   it('never puts a filled honeypot back when the form comes back, so an autofill cannot trap a person', async () => {

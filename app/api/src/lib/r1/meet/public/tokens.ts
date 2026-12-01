@@ -44,6 +44,55 @@ export function verifyR1MeetGridToken(token: string, nowMs: number, source?: Nod
 }
 
 /**
+ * The choice step (duplicates release): when one person has several eligible applications, the
+ * page offers them as OPAQUE options, never as Ashby ids. An option is `o1.` + the HMAC (its own key
+ * domain) of the 30-minute time bucket, the normalised typed email and the lower-cased application
+ * id. The server never trusts it: it recomputes the eligible set from scratch and accepts an option
+ * only when it equals the option of one of those applications for the same typed email, in the
+ * current or the previous bucket (so an option lives 30 to 60 minutes). Anything else is unknown.
+ */
+export const R1_MEET_CHOICE_DOMAIN = 'hello:r1:meet-choice:v1';
+export const R1_MEET_CHOICE_PATTERN = /^o1\.[A-Za-z0-9_-]{43}$/;
+export const R1_MEET_CHOICE_BUCKET_MS = 1800000;
+
+function choiceOption(key: Buffer, bucket: number, email: string, applicationId: string): string {
+  return `o1.${createHmac('sha256', key).update(`${bucket}|${email}|${applicationId.toLowerCase()}`).digest('base64url')}`;
+}
+
+/** The option of one application for this typed email now, or null without a key or a usable input. */
+export function mintR1MeetChoiceOption(input: { applicationId: string; email: string | null; nowMs: number },
+  source?: NodeJS.ProcessEnv): string | null {
+  const key = r1MeetDerivedKey(R1_MEET_CHOICE_DOMAIN, source);
+  const email = typeof input.email === 'string' ? normalizePublicEmail(input.email) : null;
+  if (!key || email === null || typeof input.applicationId !== 'string' || input.applicationId === ''
+    || !Number.isSafeInteger(input.nowMs) || input.nowMs < 0) return null;
+  return choiceOption(key, Math.floor(input.nowMs / R1_MEET_CHOICE_BUCKET_MS), email, input.applicationId);
+}
+
+/**
+ * The application (one of `applicationIds`, as given) whose option `option` is for this typed email
+ * in the current or the previous bucket; null for anything else (a forged, stale, malformed or
+ * foreign option, no key). Constant-time comparisons.
+ */
+export function matchR1MeetChoiceOption(option: unknown, input: { applicationIds: readonly string[]; email: string | null; nowMs: number },
+  source?: NodeJS.ProcessEnv): string | null {
+  const key = r1MeetDerivedKey(R1_MEET_CHOICE_DOMAIN, source);
+  const email = typeof input.email === 'string' ? normalizePublicEmail(input.email) : null;
+  if (!key || email === null || typeof option !== 'string' || !R1_MEET_CHOICE_PATTERN.test(option)
+    || !Number.isSafeInteger(input.nowMs) || input.nowMs < 0) return null;
+  const given = Buffer.from(option);
+  const bucket = Math.floor(input.nowMs / R1_MEET_CHOICE_BUCKET_MS);
+  let found: string | null = null;
+  for (const applicationId of input.applicationIds) {
+    for (const b of [bucket, bucket - 1]) {
+      const expected = Buffer.from(choiceOption(key, b, email, applicationId));
+      if (expected.length === given.length && timingSafeEqual(expected, given) && found === null) found = applicationId;
+    }
+  }
+  return found;
+}
+
+/**
  * `ip` is the lookup bucket of POST /book; `manage_ip` (the four manage routes) and `read_ip` (the two
  * GETs, spent only when the answer is not cached) are separate per-IP buckets with their own counts.
  */

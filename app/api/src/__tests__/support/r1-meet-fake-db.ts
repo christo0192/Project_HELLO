@@ -1429,7 +1429,11 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     const link = tables.ashby_application_links.find((l) => l.provider === 'ashby' && l.external_application_id === a.p_ashby_application_id);
     if (!link || link.candidate_id !== a.p_candidate_id) return 'application_unknown';
     if (link.terminal_state != null) return 'application_terminal';
-    if (!tables.ashby_job_mappings.some((m) => m.id === link.job_mapping_id && m.status === 'enabled' && m.archived_at == null)) return 'mapping_unavailable';
+    // 0151 M035-DUP-a: the link's own mapping, or the live enabled mapping of that mapping's job.
+    const own = tables.ashby_job_mappings.find((m) => m.id === link.job_mapping_id);
+    const liveEnabled = (m: Row | undefined) => m !== undefined && m.status === 'enabled' && m.archived_at == null;
+    if (!liveEnabled(own) && !(own !== undefined && tables.ashby_job_mappings.some((m) => m.provider === own.provider
+      && m.external_job_id === own.external_job_id && liveEnabled(m)))) return 'mapping_unavailable';
     const personIds = new Set([a.p_candidate_id, ...tables.ashby_application_links.filter((l) => l.provider === 'ashby'
       && typeof link.external_candidate_id === 'string' && typeof l.external_candidate_id === 'string'
       && l.external_candidate_id.toLowerCase() === link.external_candidate_id.toLowerCase()).map((l) => l.candidate_id)]);
@@ -1438,6 +1442,11 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     const candidate = tables.candidates.find((c) => c.id === a.p_candidate_id);
     if (!candidate || tables.candidates.some((c) => personIds.has(c.id) && c.decision_use_blocked_at != null)) return 'candidate_ineligible';
     if (tables.r1_meet_bookings.some((b) => b.candidate_id === a.p_candidate_id && livePublic(b))) return 'already_booked';
+    // 0151 M035-DUP-b: a live booking or live R1 round on ANOTHER candidate of the same Ashby person.
+    const others = [...personIds].filter((id) => id != null && id !== a.p_candidate_id);
+    if (typeof link.external_candidate_id === 'string' && (tables.r1_meet_bookings.some((b) => others.includes(b.candidate_id) && livePublic(b))
+      || tables.interview_rounds.some((r) => others.includes(r.candidate_id) && r.kind === 'sales_r1'
+        && (r.status === 'in_progress' || (r.status === 'invited' && ms(r.expires_at) > ms(a.p_now)))))) return 'already_booked';
     const reuse = reusable(a.p_candidate_id, ms(a.p_now));
     const live = tables.interview_rounds.find((r) => r.candidate_id === a.p_candidate_id && r.kind === 'sales_r1' && ['invited', 'in_progress'].includes(r.status));
     const lapsed = live && live.channel === 'meet' && live.status === 'invited' && live.starts_used === 0
