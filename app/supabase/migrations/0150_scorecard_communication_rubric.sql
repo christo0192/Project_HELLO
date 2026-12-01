@@ -8,8 +8,10 @@
 -- with no real speech were scored 1–2 instead of insufficient. The new text, in
 -- the owner's words: a clear, competent speaker with decent English gets 3 or
 -- above; genuinely poor grammar can go to 2 or 1; the amount of speech and
--- speech-to-text noise do not count; a call with no substantive answer is not
--- scored on communication. Applies to every role (communication-specific, not
+-- speech-to-text noise do not count; communication is scored only when the
+-- candidate gave substantive answers to at least three screening questions (a
+-- lone sentence, refusal or "not interested" withdrawal is insufficient
+-- evidence, owner decision after evaluation round 1). Applies to every role (communication-specific, not
 -- role-specific). The level labels (Poor / Average / Good / Excellent) are NOT
 -- changed: they live in code (SCORE_LABELS) and are out of scope.
 --
@@ -47,8 +49,10 @@ declare
     || 'or misspelt words, odd fragments, fillers, "hello?" line checks, requests to repeat, and repetition '
     || 'or cut-offs caused by the interviewer or the line are not the candidate''s communication faults. '
     || 'Count poor grammar only as a pattern across several answers, never from one garbled phrase. '
-    || 'If the candidate gave no substantive answer to any screening question (only a callback request, '
-    || 'a dropped line or greetings), mark insufficient evidence; never score 1 for absent speech.';
+    || 'Score communication only when the candidate gave substantive answers to at least three screening '
+    || 'questions; brief answers count. A single sentence, a refusal to take part, a withdrawal such as '
+    || '"not interested", a callback request, a dropped line or greetings alone are insufficient evidence, '
+    || 'never a score.';
   v_rubric constant jsonb := jsonb_build_object(
     '1', 'Very poor grammar or broken sentences throughout; the candidate is hard to follow.',
     '2', 'Understandable, but with frequent grammar errors, or answers that are often unclear, rambling or off the question.',

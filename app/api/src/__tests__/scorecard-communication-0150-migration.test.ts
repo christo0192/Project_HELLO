@@ -62,8 +62,11 @@ describe('0150 communication text', () => {
       'repetition or cut-offs caused by the interviewer or the line']) expect(instruction).toContain(noise);
     expect(instruction).toContain("are not the candidate's communication faults");
     expect(instruction).toContain('Count poor grammar only as a pattern across several answers, never from one garbled phrase.');
-    expect(instruction).toContain('If the candidate gave no substantive answer to any screening question');
-    expect(instruction).toContain('mark insufficient evidence; never score 1 for absent speech.');
+    // Round 2 (owner, 2026-12-01): scored only on real answers to several questions; a lone
+    // sentence, refusal or withdrawal is not scored. Brief answers to many questions still count.
+    expect(instruction).toContain('Score communication only when the candidate gave substantive answers to at least three screening questions; brief answers count.');
+    expect(instruction).toContain('A single sentence, a refusal to take part, a withdrawal such as "not interested", a callback request, a dropped line or greetings alone are insufficient evidence, never a score.');
+    expect(instruction.endsWith('never a score.')).toBe(true);
   });
 
   it('keeps the owner-approved meaning of each level', () => {

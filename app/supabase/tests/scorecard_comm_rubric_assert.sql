@@ -29,7 +29,8 @@ begin
   end if;
   if lib.default_instruction not like 'Assess how clearly and professionally the candidate communicates in the recorded conversation:%'
      or lib.default_instruction not like '%The amount of speech does not count%'
-     or lib.default_instruction not like '%mark insufficient evidence; never score 1 for absent speech.' then
+     or lib.default_instruction not like '%at least three screening questions; brief answers count.%'
+     or lib.default_instruction not like '%are insufficient evidence, never a score.' then
     raise exception 'library instruction is not the new text';
   end if;
   if char_length(lib.default_instruction) > 1000 then raise exception 'instruction over the 1000-char limit'; end if;
