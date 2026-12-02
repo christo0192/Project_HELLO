@@ -51,7 +51,7 @@ export type R1PublicPersonR1InvalidField = (typeof R1_PUBLIC_PERSON_R1_INVALID_F
 export interface R1PublicPersonR1Input {
   readonly candidateId: string;
   readonly applicationId: string;
-  /** Every Ashby record of the person (1..10 ids). */
+  /** Every Ashby record of the person (1..200 ids; 0151, 0153). */
   readonly ashbyCandidateIds: readonly string[];
   readonly nowIso: string;
 }

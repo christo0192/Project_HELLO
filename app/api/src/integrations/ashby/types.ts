@@ -147,12 +147,14 @@ export const ASHBY_APPLICATION_STATUSES = ['Active', 'Hired', 'Archived', 'Lead'
 export type AshbyApplicationStatus = (typeof ASHBY_APPLICATION_STATUSES)[number];
 
 /**
- * The `limit` every `candidate.search` sends. Ashby caps the results at the
- * limit and has no cursor for this endpoint; `moreDataAvailable: true` means
- * more people matched than were returned, so a caller that needs exactly one
- * match treats that flag (or more results than the limit) as ambiguous.
+ * The `limit` every `candidate.search` sends: 100, Ashby's own maximum ("Defaults to 100 and cannot
+ * exceed 100"). Ashby caps the results at the limit and has no cursor for this endpoint;
+ * `moreDataAvailable: true` means more people matched than were returned, so a caller that must
+ * see every match (the public booking pools every record of one email: 0153) treats that flag, or
+ * more results than the limit, as a read it cannot trust (fail closed). It was 20 until 0153: one
+ * person with more than 20 Ashby records on one email could not book at all.
  */
-export const ASHBY_CANDIDATE_SEARCH_LIMIT = 20;
+export const ASHBY_CANDIDATE_SEARCH_LIMIT = 100;
 
 // ── Narrow, extension-friendly request shapes ───────────────────────────────
 // Only fields we are confident about are named; everything else rides in

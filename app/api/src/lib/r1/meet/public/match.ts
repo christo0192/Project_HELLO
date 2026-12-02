@@ -14,25 +14,28 @@
  * The person (S06 match-flow.ts drives it):
  *   1. decideR1PublicEmailRows(rows asked by the typed EMAIL only): a hold or block on any of them
  *      -> person_held; else their Ashby candidate ids and application ids (any state: a paused job
- *      or an old application is a hint, never a refusal). More than 20 rows -> local_rows_limit.
+ *      or an old application is a hint, never a refusal). More than 100 rows -> local_rows_limit.
  *   2. candidate.search on the typed email, ALWAYS; readR1PublicAshbySearch reads the page (more
- *      than 20 results or moreDataAvailable -> search_limit; an unreadable entry that may be the
+ *      than 100 results or moreDataAvailable -> search_limit; an unreadable entry that may be the
  *      person -> search_unreadable; both 503). pickR1PublicAshbyPool keeps the exact-email hits.
- *   3. buildR1PublicPool = exact hits + the email rows' Ashby ids, at most 5 (pool_limit).
+ *   3. buildR1PublicPool = exact hits + the email rows' Ashby ids, at most 100 (pool_limit).
+ *   The bounds were 20 rows, 20 results, 5 records and 25 applications until 0153 (owner, 2026-12-02:
+ *   a person with dozens of Ashby records on one email must still book); they are now Ashby's own
+ *   search page (100) and twice that for applications (200).
  *   4. The email named nobody (no exact hit, no email row): the FALLBACK
  *      decideR1PublicPhoneRows(rows asked by the typed PHONE only): exactly one distinct Ashby person
  *      -> that person; none -> no_match; several -> phone_several_people.
  * Then every pooled record is read (candidate.info) and decideR1PublicPoolFlags refuses on a
  * do-not-contact or fraud flag on ANY of them; the applications are the union over the pool (at most
- * 25, pool_applications_limit), each read fresh (application.info is the truth for which person an
- * application belongs to: an Ashby merge is not a refusal).
+ * 200, pool_applications_limit), each read fresh (application.info is the truth for which person an
+ * application belongs to: an Ashby merge is not a refusal), at most 8 reads at a time.
  *
  * decideR1PublicApplications(facts, o), the fresh facts of the union:
  *   eligible = status exactly `Active`, the R1 stage when `requireR1Stage` (milestone `r1`), an
  *   enabled live mapping of the JOB (the link's own mapping, or the job's live row when the link's
  *   mapping was archived; match-facts-store.ts), and either no link (import) or a live link bound to
  *   a candidate (book). Everything else is ignored, never a refusal while another one is eligible.
- *   1. a malformed fact, more than 25 facts or a duplicate application id -> ambiguous (drift);
+ *   1. a malformed fact, more than 200 facts or a duplicate application id -> ambiguous (drift);
  *   2. exactly one eligible -> book (linked) or import (unlinked);
  *   3. several eligible -> choose (the candidate picks; the ids sorted, at most 10 offered);
  *   4. none: an Active one only on an unmapped job -> unmapped_job; off the R1 stage ->
@@ -82,19 +85,38 @@ export const R1_PUBLIC_MATCH_UNAVAILABLE = Object.freeze([
 ] as const);
 export type R1PublicMatchUnavailable = (typeof R1_PUBLIC_MATCH_UNAVAILABLE)[number];
 
-/** More local rows than this cannot be read whole: unavailable. */
-export const R1_PUBLIC_LOCAL_ROW_LIMIT = 20;
-/** At most this many Ashby records are pooled as one person. */
-export const R1_PUBLIC_MAX_POOL = 5;
-/** At most this many applications over the whole pool are read and decided. */
-export const R1_PUBLIC_MAX_POOL_APPLICATIONS = 25;
+/**
+ * More local rows than this cannot be read whole: unavailable (0153: was 20). The lookup RPC is
+ * asked for one more (101), which 0153 allows (`p_limit` 1..101).
+ */
+export const R1_PUBLIC_LOCAL_ROW_LIMIT = 100;
+/** At most this many Ashby records are pooled as one person (0153: was 5; Ashby's search page is 100). */
+export const R1_PUBLIC_MAX_POOL = 100;
+/** At most this many applications over the whole pool are read and decided (0153: was 25). */
+export const R1_PUBLIC_MAX_POOL_APPLICATIONS = 200;
+/**
+ * At most this many Ashby candidate ids of one person reach the SQL person checks: the pool plus
+ * any surviving record a merged-away id answered with (0153: was 10; the 0151 functions accept
+ * 1..200 since 0153).
+ */
+export const R1_PUBLIC_MAX_PERSON_IDS = 200;
+/**
+ * At most this many Ashby reads (application.info, candidate.info) of one form are in flight at
+ * once. The public client makes one attempt per call (a 429 is a 503, never retried), and the key's
+ * budget is 1000 requests a minute shared with the screening runtime: 8 keeps a worst case of about
+ * 300 reads inside the 20 s request budget without a burst that Ashby is likely to refuse.
+ */
+export const R1_PUBLIC_READ_CONCURRENCY = 8;
 /** At most this many applications are offered to choose from (the first ones by id). */
 export const R1_PUBLIC_MAX_CHOICES = 10;
 
 /** At most this many email entries on one Ashby candidate. */
 const MAX_HIT_EMAIL_ENTRIES = 20;
-/** At most this many application ids on one Ashby candidate. */
-const MAX_HIT_APPLICATION_IDS = 100;
+/**
+ * At most this many application ids on one Ashby candidate: the pool's own bound (0153: was 100, so
+ * one record with more applications than that made the whole search page unreadable, 503).
+ */
+const MAX_HIT_APPLICATION_IDS = R1_PUBLIC_MAX_POOL_APPLICATIONS;
 /** A fraud status longer than this is cut (it then matches no known value and refuses). */
 const MAX_FRAUD_STATUS_LEN = 64;
 /** At most this many addresses are scanned on an unreadable search entry; more -> ambiguous. */

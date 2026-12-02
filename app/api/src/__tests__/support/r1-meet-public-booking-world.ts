@@ -181,6 +181,8 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
   const people = new Map<string, unknown>([[personId, { id: personId, name: onFile.name, primaryEmailAddress: { value: onFile.email },
     emailAddresses: [{ value: onFile.email }, { value: typed.email }], phoneNumbers: [{ value: onFile.phone }], applicationIds: [applicationId], doNotContact: false, fraudStatus: null }]]);
   const ashbyScripts = new Map<string, unknown[]>();
+  // candidate.search answers moreDataAvailable from this switch (0153: a full page with more behind it).
+  let searchMoreData = false;
   const ashby = new AshbyClient({ apiKey: 'world-' + 'a'.repeat(32), maxAttempts: 1, timeoutMs: 5000, sleep,
     ...(vendorLog ? { logger: r1MeetAshbyClientLogger(vendorLog) } : {}),
     transport: async (req) => {
@@ -195,7 +197,8 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
       else if (operation === 'candidate.search') result = [...people.values()];
       else throw new Error('world_unsupported_ashby_operation');
       if (result === undefined) throw new Error('world_missing_ashby_fixture');
-      return { status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ success: true, results: result, moreDataAvailable: false }) };
+      return { status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ success: true, results: result,
+        moreDataAvailable: operation === 'candidate.search' ? searchMoreData : false }) };
     } });
   const queue: unknown[] = [];
   const queueScripts: (Error | (() => Promise<void>))[] = [];
@@ -238,6 +241,7 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
     candidateId, applicationId, personId, mappingId, staffId, createInput, stages, publicConfig, bookBody, runtime, seedManaged,
     scriptRpc(name: string, ...answers: RpcScript[]) { scripts.set(name, answers); },
     scriptAshby(operation: string, ...results: unknown[]) { ashbyScripts.set(operation, results); },
+    setSearchMoreData(value: boolean) { searchMoreData = value; },
     scriptGoogle(method: GoogleTransportRequest['method'], path: string, ...answers: PublicWorldGoogleScript[]) {
       googleScripts.set(`${method}:${path}`, answers);
     },
