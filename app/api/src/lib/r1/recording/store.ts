@@ -88,6 +88,11 @@ export interface R1ObjectStore {
   createMultipart(key: string, contentType: string): Promise<string>;
   /** Presigned PUT for one part (signed headers: `host` only). */
   presignPart(key: string, uploadId: string, part: number, ttlSec: number): Promise<string>;
+  /**
+   * Upload ONE part from the API itself (the Meet video copy: meet-video.ts). The body is the part's
+   * bytes, at most one part held in memory by the caller. Returns the part's ETag.
+   */
+  uploadPart(key: string, uploadId: string, part: number, body: Uint8Array): Promise<string>;
   /** Every uploaded part, all pages, ascending by part number. */
   listParts(key: string, uploadId: string): Promise<R1StoredPart[]>;
   /** Complete with exactly `parts` (a prefix of what was uploaded is valid). Throws `no_such_upload` if already done. */

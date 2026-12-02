@@ -744,8 +744,16 @@ describe('7. off-path guards: no Ashby call', () => {
     ['a scoring placeholder', 'not_postable', (w) => {
       Object.assign(w.tables.assessments[0]!, { recommendation: null, overall_score: null, weighted_score_5: null });
     }],
-    ['a human_review verdict (the column is null)', 'not_postable', (w) => {
+    ['a human_review verdict with no raw.r1 verdict (an older row)', 'not_postable', (w) => {
       w.tables.assessments[0]!.recommendation = null;
+    }],
+    ['a human_review verdict with no overall verdict from the scorer either', 'not_postable', (w) => {
+      Object.assign(w.tables.assessments[0]!, { recommendation: null, raw: { r1: { outcome: 'scored', valid: false,
+        scored_recommendation: 'human_review', gate: { passed: false, failures: ['runs_disagree'] } } } });
+    }],
+    ['a scoring_failed placeholder (raw.r1 outcome)', 'not_postable', (w) => {
+      Object.assign(w.tables.assessments[0]!, { recommendation: null, overall_score: null, weighted_score_5: null,
+        raw: { r1: { outcome: 'scoring_failed', valid: false, gate: { passed: false, failures: ['scoring_failed'] } } } });
     }],
     ['a v1 scorecard', 'not_postable', (w) => {
       w.tables.assessments[0]!.schema_version = 1;
@@ -1331,5 +1339,52 @@ describe('10. a public-page booking: general feedback guarded by applicationFeed
       'scorecard_feedback:feedback_list_unavailable',
       'scorecard_feedback:feedback_list_rejected',
     ]);
+  });
+});
+
+// ── 11. The owner's rule (2026-11-26): a failed trust gate still posts the AI verdict ─────────────
+describe('11. a failed trust gate posts the scorer\'s own verdict and says it needs human review', () => {
+  /** The production shape of booking 73af8708: latency gate failed, the scorer said reject at 27. */
+  const gateFailed = (w: Awaited<ReturnType<typeof world>>['w']) => {
+    Object.assign(w.tables.assessments[0]!, {
+      recommendation: null, overall_score: 27, weighted_score_5: 1.8,
+      raw: { transcript: SENTINELS.transcript, note: SENTINELS.raw, recommendation: 'human_review',
+        r1: { outcome: 'scored', valid: false, scored_recommendation: 'reject',
+          gate: { passed: false, failures: ['latency_p95_exceeded'] }, runs: [{ note: SENTINELS.raw }] } },
+    });
+  };
+
+  it('posts the card: Overall 1 (reject), the Summary names the failed check, nothing of raw beyond the closed fields', async () => {
+    const { w, b } = await world();
+    gateFailed(w);
+    expect(await run(w, b)).toEqual(r1MeetProcessed('submitted'));
+    const body = w.ashby.submits()[0]!.body as { feedbackForm: { fieldSubmissions: Array<{ path: string; value: unknown }> } };
+    const byPath = new Map(body.feedbackForm.fieldSubmissions.map((submission) => [submission.path, submission.value]));
+    expect(byPath.get('overall_recommendation')).toBe('1');
+    const summary = JSON.stringify(body.feedbackForm.fieldSubmissions);
+    expect(summary).toContain('Verdict: Reject.');
+    expect(summary).toContain('Needs human review: the AI verdict is shown, but these checks did not pass. The AI voice was slow to respond.');
+    const sent = w.ashby.requests.map((request) => request.raw).join('\n');
+    for (const sentinel of Object.values(SENTINELS)) expect(sent).not.toContain(sentinel);
+    expect(sent).not.toContain('latency_p95_exceeded');
+    expect(w.receiptRow(b.key)).toMatchObject({ outcome: 'processed' });
+    expect(errorLines(w)).toEqual([]);
+  });
+
+  it('a receipt that already ended ignored (not_postable before this fix) is re-sent by a re-post once the operator marks it failed', async () => {
+    const { w, b } = await world();
+    gateFailed(w);
+    const receipt = w.receiptRow(b.key)!;
+    receipt.outcome = 'ignored';
+    // The runbook's re-post queues the same payload without receipt_id; the handler finds the receipt by key.
+    expect(await run(w, b)).toEqual(r1MeetProcessed('submitted'));
+    // An `ignored` receipt cannot be settled processed (only recorded, enqueued or failed can): the card
+    // is posted but the receipt stays ignored, which is why the runbook marks it failed first.
+    expect(w.receiptRow(b.key)).toMatchObject({ outcome: 'ignored' });
+    const { w: w2, b: b2 } = await world();
+    gateFailed(w2);
+    w2.receiptRow(b2.key)!.outcome = 'failed';
+    expect(await run(w2, b2)).toEqual(r1MeetProcessed('submitted'));
+    expect(w2.receiptRow(b2.key)).toMatchObject({ outcome: 'processed' });
   });
 });

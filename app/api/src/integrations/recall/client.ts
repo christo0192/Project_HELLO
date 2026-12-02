@@ -45,6 +45,7 @@ import {
 import {
   RECALL_GOOGLE_MEET_VARIANTS,
   type RecallBot,
+  type RecallBotMedia,
   type RecallBotStatusChange,
   type RecallCreateBotRequest,
   type RecallOperation,
@@ -530,6 +531,36 @@ function parseMetadata(raw: unknown): Readonly<Record<string, string>> {
  * metadata entries. Everything else, including `meeting_url`, `recordings`, `recording_config` and
  * `output_media`, is ignored. Exported so S04 can reuse it on webhook payloads.
  */
+/**
+ * The bot's first recording's mixed video (see `RecallBotMedia`), or null when the answer is not a
+ * bot. Strict and closed: only `id`, `recordings[0].started_at` and
+ * `recordings[0].media_shortcuts.video_mixed.{status.code, data.download_url}` are read.
+ */
+export function parseRecallBotMedia(json: unknown): RecallBotMedia | null {
+  if (!isPlainObject(json)) return null;
+  const id = json.id;
+  if (!isRecallBotId(id)) return null;
+  const recordings = Array.isArray(json.recordings) ? json.recordings : [];
+  const first = recordings.length > 0 && isPlainObject(recordings[0]) ? recordings[0] : null;
+  const startedRaw = first?.started_at;
+  const recordingStartedAt = typeof startedRaw === 'string' && startedRaw.length <= 40 && Number.isFinite(Date.parse(startedRaw))
+    ? new Date(Date.parse(startedRaw)).toISOString() : null;
+  const recordingStatusObj = first !== null && isPlainObject(first.status) ? first.status : null;
+  const recordingStatus = typeof recordingStatusObj?.code === 'string' && /^[a-z_]{1,40}$/i.test(recordingStatusObj.code)
+    ? recordingStatusObj.code.toLowerCase() : null;
+  const shortcuts = first !== null && isPlainObject(first.media_shortcuts) ? first.media_shortcuts : null;
+  const video = shortcuts !== null && isPlainObject(shortcuts.video_mixed) ? shortcuts.video_mixed : null;
+  let mixedVideo: RecallBotMedia['mixedVideo'] = null;
+  if (video !== null) {
+    const statusObj = isPlainObject(video.status) ? video.status : null;
+    const code = typeof statusObj?.code === 'string' && /^[a-z_]{1,40}$/i.test(statusObj.code) ? statusObj.code.toLowerCase() : null;
+    const data = isPlainObject(video.data) ? video.data : null;
+    const url = data?.download_url;
+    mixedVideo = Object.freeze({ status: code, downloadUrl: typeof url === 'string' && isSafeHttpsUrl(url) && url.length <= 4096 ? url : null });
+  }
+  return Object.freeze({ id: id.toLowerCase(), recordingCount: recordings.length, recordingStartedAt, recordingStatus, mixedVideo });
+}
+
 export function parseRecallBot(json: unknown): RecallBot | null {
   if (!isPlainObject(json)) return null;
   const id = json.id;
@@ -605,6 +636,26 @@ export class RecallClient {
   }
 
   /**
+   * `GET /api/v1/bot/{id}/`, read for its FIRST recording's mixed video only (R1 Meet video): its
+   * status code and its pre-signed download URL (`parseRecallBotMedia`).
+   */
+  async getBotMedia(id: string): Promise<RecallBotMedia> {
+    const operation: RecallOperation = 'bot.get_media';
+    return (await this.#call(operation, true, () => ({ method: 'GET', path: `${BOT_PATH}${validateBotId(operation, id)}/` }),
+      parseRecallBotMedia)) as unknown as RecallBotMedia;
+  }
+
+  /**
+   * `POST /api/v1/bot/{id}/delete_media/` (no body): delete every recording media of the bot at
+   * Recall. Irreversible. Recall answers 400 while a recording is still in progress and 409 while a
+   * delete is already running (callers read `httpStatus`).
+   */
+  async deleteBotMedia(id: string): Promise<void> {
+    const operation: RecallOperation = 'bot.delete_media';
+    await this.#call(operation, false, () => ({ method: 'POST', path: `${BOT_PATH}${validateBotId(operation, id)}/delete_media/` }));
+  }
+
+  /**
    * `DELETE /api/v1/bot/{id}/`: unschedule a bot that has not been dispatched. Once it has been
    * sent to its call Recall answers 405, surfaced as `not_allowed/bot_already_dispatched` (use
    * `leaveCall` then).
@@ -661,6 +712,7 @@ export class RecallClient {
     operation: RecallOperation,
     expectBot: boolean,
     prepare: () => PreparedRequest,
+    parseOther?: (json: unknown) => unknown,
   ): Promise<RecallBot | undefined> {
     const started = Date.now();
     let prepared: PreparedRequest;
@@ -672,7 +724,7 @@ export class RecallClient {
       throw refusal;
     }
     try {
-      const result = await this.#send(operation, prepared, expectBot);
+      const result = await this.#send(operation, prepared, expectBot, parseOther);
       this.#log(operation, 'success', started, undefined, result.status);
       return result.bot;
     } catch (error) {
@@ -691,6 +743,7 @@ export class RecallClient {
     operation: RecallOperation,
     prepared: PreparedRequest,
     expectBot: boolean,
+    parseOther?: (json: unknown) => unknown,
   ): Promise<{ status: number; bot: RecallBot | undefined }> {
     const headers: Record<string, string> = { authorization: this.#authorization, accept: 'application/json' };
     if (prepared.body !== undefined) headers['content-type'] = 'application/json';
@@ -756,6 +809,11 @@ export class RecallClient {
       const parsed = parseJson(raw);
       if (parsed === undefined) {
         throw new RecallError('malformed_response', { operation, httpStatus: status, code: 'invalid_json' });
+      }
+      if (parseOther !== undefined) {
+        const other = parseOther(parsed);
+        if (other === null) throw new RecallError('malformed_response', { operation, httpStatus: status, code: 'invalid_bot' });
+        return { status, bot: other as RecallBot };
       }
       const bot = parseRecallBot(parsed);
       if (bot === null) {

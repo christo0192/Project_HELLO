@@ -18,7 +18,10 @@ export type RecallOperation =
   | 'bot.delete_scheduled'
   | 'bot.leave_call'
   | 'bot.output_media.start'
-  | 'bot.output_media.stop';
+  | 'bot.output_media.stop'
+  // R1 Meet video (R1_MEET_VIDEO_ENABLED): the mixed MP4's state and link, and its early delete.
+  | 'bot.get_media'
+  | 'bot.delete_media';
 
 /** Google Meet bot machine sizes Recall offers. R1 uses `web_4_core`. */
 export const RECALL_GOOGLE_MEET_VARIANTS = Object.freeze(['web', 'web_4_core', 'web_gpu'] as const);
@@ -69,11 +72,15 @@ export interface RecallRealtimeWebhookEndpoint {
 
 /**
  * The minimal recording config (S01 plan R10): no video, no transcript, no meeting metadata, only
- * participant events, retained for an hour, pushed to our realtime webhook.
+ * participant events, retained for an hour, pushed to our realtime webhook. With the Meet video switch
+ * on (`R1_MEET_VIDEO_ENABLED`): the mixed MP4 (`video_mixed_mp4: {}`) in active-speaker layout with the
+ * bot's own audio included, retained 48 hours as the backstop of our early `delete_media`.
  */
 export interface RecallRecordingConfigRequest {
   readonly transcript?: null;
-  readonly video_mixed_mp4?: null;
+  readonly video_mixed_mp4?: null | Readonly<Record<string, never>>;
+  readonly video_mixed_layout?: 'speaker_view';
+  readonly include_bot_in_recording?: { readonly audio: boolean };
   readonly meeting_metadata?: null;
   readonly participant_events?: Readonly<Record<string, never>>;
   readonly start_recording_on?: 'call_join' | 'participant_join' | 'participant_speak';
@@ -116,6 +123,28 @@ export interface RecallCreateBotRequest {
   readonly chat?: RecallChatRequest;
   readonly google_meet?: { readonly google_login_group_id: string };
   readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/**
+ * The media of a bot's FIRST recording as `GET /api/v1/bot/{id}/` shows it (R1 Meet video): a closed
+ * shape read from `recordings[0]`. Nothing else of the bot is kept. `downloadUrl` is a pre-signed
+ * https link (fetched with NO Authorization header; it expires) and is never logged.
+ */
+export interface RecallBotMedia {
+  readonly id: string;
+  /** How many recordings the bot has (only the first is read). */
+  readonly recordingCount: number;
+  /** `recordings[0].started_at` (ISO 8601), or null. */
+  readonly recordingStartedAt: string | null;
+  /** `recordings[0].status.code` (`processing`, `done`, `failed`, `deleted`, ...), lower-cased, or null. */
+  readonly recordingStatus: string | null;
+  /** `recordings[0].media_shortcuts.video_mixed`, or null when the bot recorded no mixed video. */
+  readonly mixedVideo: {
+    /** `status.code` (`processing`, `done`, `failed`, `deleted`, ...), lower-cased, or null. */
+    readonly status: string | null;
+    /** `data.download_url` when it is an https URL, else null. */
+    readonly downloadUrl: string | null;
+  } | null;
 }
 
 /** One entry of a bot's status history, without Recall's free-text `message`. */

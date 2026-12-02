@@ -172,6 +172,14 @@ export function createS3Store(settings: R1RecordingS3Settings, deps: S3StoreDeps
       return presign((s3) => new s3.UploadPartCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: part }), ttlSec);
     },
 
+    async uploadPart(key, uploadId, part, body) {
+      const out = await send<{ ETag?: string }>((s3) => new s3.UploadPartCommand({
+        Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: part, Body: body, ContentLength: body.byteLength,
+      }));
+      if (!out?.ETag) throw new R1StoreError('bad_response');
+      return out.ETag;
+    },
+
     async listParts(key, uploadId) {
       const parts: R1StoredPart[] = [];
       let marker: string | undefined;

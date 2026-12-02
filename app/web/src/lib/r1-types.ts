@@ -51,6 +51,11 @@ export interface R1RecordingSummary {
   retention_until?: string | null;
   /** ISO. */
   deleted_at?: string | null;
+  /**
+   * A Google Meet interview's video (0155): `ready` (it is what plays), `pending` (still being saved;
+   * the audio plays meanwhile) or `unavailable` (the audio plays instead). Absent when there is none.
+   */
+  meet_video?: 'pending' | 'ready' | 'unavailable';
   /** Reserved: a measured correction to the media timeline, in ms. The API omits it today. */
   timeline_offset_ms?: number | null;
 }

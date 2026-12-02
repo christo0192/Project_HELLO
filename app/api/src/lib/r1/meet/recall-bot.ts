@@ -49,6 +49,7 @@ import type {
   RecallGoogleMeetVariant,
   RecallRealtimeEvent,
 } from '../../../integrations/recall/types.js';
+import { R1_MEET_VIDEO_RECALL_RETENTION_HOURS } from './video-config.js';
 import { getR1MeetProfile } from './profiles.js';
 
 /** The Google Meet bot machine size R1 uses. */
@@ -83,6 +84,12 @@ export interface R1MeetBotSettings {
    * `botJoinLeadSec` (S01 plan R32).
    */
   readonly joinLeadSec?: number | null;
+  /**
+   * Record the mixed Meet video (`R1_MEET_VIDEO_ENABLED`, read by the caller when the bot is
+   * created; video-config.ts). Absent or false = the body that shipped before the switch, byte for
+   * byte.
+   */
+  readonly meetVideo?: boolean;
 }
 
 /** The longest join lead the builder accepts, in seconds. */
@@ -245,17 +252,33 @@ export function buildR1MeetCreateBotRequest(
         },
       },
     },
-    recording_config: {
-      transcript: null,
-      video_mixed_mp4: null,
-      meeting_metadata: null,
-      participant_events: {},
-      start_recording_on: 'participant_join',
-      retention: { type: 'timed', hours: profile.participantMetadataRetentionHours },
-      realtime_endpoints: [
-        { type: 'webhook', url: settings.realtimeWebhookUrl, events: [...R1_MEET_REALTIME_EVENTS] },
-      ],
-    },
+    recording_config: settings.meetVideo === true
+      ? {
+          // R1_MEET_VIDEO_ENABLED: the mixed MP4, active speaker, the bot's own audio included, kept
+          // 48 hours at most (the recording lane deletes it as soon as our copy is verified).
+          transcript: null,
+          video_mixed_mp4: {},
+          video_mixed_layout: 'speaker_view' as const,
+          include_bot_in_recording: { audio: true },
+          meeting_metadata: null,
+          participant_events: {},
+          start_recording_on: 'participant_join' as const,
+          retention: { type: 'timed' as const, hours: R1_MEET_VIDEO_RECALL_RETENTION_HOURS },
+          realtime_endpoints: [
+            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: [...R1_MEET_REALTIME_EVENTS] },
+          ],
+        }
+      : {
+          transcript: null,
+          video_mixed_mp4: null,
+          meeting_metadata: null,
+          participant_events: {},
+          start_recording_on: 'participant_join' as const,
+          retention: { type: 'timed' as const, hours: profile.participantMetadataRetentionHours },
+          realtime_endpoints: [
+            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: [...R1_MEET_REALTIME_EVENTS] },
+          ],
+        },
     chat: {
       on_bot_join: { send_to: 'everyone', message: profile.disclosureChatMessage, pin: true },
       on_participant_join: { message: profile.disclosureChatMessage, exclude_host: false },

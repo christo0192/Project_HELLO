@@ -84,7 +84,9 @@ import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Queue } from '../queue/index.js';
 import { PgAdapter } from '../queue/pg-adapter.js';
-import { createQueueRunner, type QueueRunnerHandle } from '../queue/runner.js';
+import { createQueueRunner, type QueueHandler, type QueueRunnerHandle } from '../queue/runner.js';
+import { createR1MeetVideoLane } from './recording/meet-video-runtime.js';
+import { R1_MEET_VIDEO_QUEUE } from './recording/meet-video.js';
 import {
   createLoopScheduler,
   queueRunnerTick,
@@ -132,9 +134,12 @@ export const R1_RUNTIME_QUEUES: readonly string[] = [
   R1_RECORDING_FINALIZE_QUEUE,
   R1_RECORDING_ERASE_QUEUE,
   R1_SWEEP_QUEUE,
+  // Meet interview video (0155): copied from Recall into the recording store, then deleted at Recall.
+  R1_MEET_VIDEO_QUEUE,
 ];
 /** The queues the `r1-storage` runner claims (everything but scoring). */
-const R1_STORAGE_QUEUES: ReadonlySet<string> = new Set([R1_RECORDING_FINALIZE_QUEUE, R1_RECORDING_ERASE_QUEUE, R1_SWEEP_QUEUE]);
+const R1_STORAGE_QUEUES: ReadonlySet<string> = new Set([R1_RECORDING_FINALIZE_QUEUE, R1_RECORDING_ERASE_QUEUE, R1_SWEEP_QUEUE,
+  R1_MEET_VIDEO_QUEUE]);
 
 export const R1_RUNTIME_BOUNDS = {
   /**
@@ -343,6 +348,7 @@ export function createR1Runtime(options: R1RuntimeOptions = {}): R1RuntimeHandle
     recordingConfig,
     recordingStore: options.recordingStore ?? getR1RecordingStore,
     events: storageJobEvents,
+    meetConfig: options.meetConfig ?? ((): R1MeetConfig => getR1MeetConfig()),
   });
   const storageRunner = lane.runner;
   const sweepEnqueueTick = lane.sweepEnqueueTick;
@@ -494,6 +500,17 @@ interface R1StorageLaneDeps {
   readonly recordingStore: (config: EnabledRecordingConfig) => R1ObjectStore;
   /** Queue-event counters of the lane, filled in place (kept apart from scoring's). */
   readonly events: Record<string, number>;
+  /** The Meet configuration (the Recall key of the Meet video lane). */
+  readonly meetConfig: () => R1MeetConfig;
+}
+
+/** A queue handler that runs `after` once the handler returned (and swallows its failures). */
+function withAfter(after: () => Promise<void>, handler: QueueHandler): QueueHandler {
+  return async (job) => {
+    const result = await handler(job);
+    try { await after(); } catch { /* best effort: the next sweep */ }
+    return result;
+  };
 }
 
 interface R1StorageLane {
@@ -512,6 +529,20 @@ function createStorageLane(deps: R1StorageLaneDeps): R1StorageLane {
   const { client, queue, owner, clock, logger, recordingConfig, recordingStore, events } = deps;
   const storageEnqueue = (name: string, payload: unknown, enqueueOptions: { dedupKey: string; maxAttempts: number }): Promise<unknown> =>
     queue.enqueue(name, payload, enqueueOptions);
+  // Meet interview video: closed categories and words only (never a URL, key, id or upload id).
+  const meetVideo = createR1MeetVideoLane({
+    db: client as never,
+    recordingConfig,
+    recordingStore,
+    meetConfig: deps.meetConfig,
+    enqueue: storageEnqueue,
+    now: () => clock().getTime(),
+    log: {
+      info: (meta) => logger.info('unknown_event', meta as never),
+      warn: (meta) => logger.warn('unknown_event', meta as never),
+      error: (meta) => logger.error('unknown_event', meta as never),
+    },
+  });
   const storageRunner = createQueueRunner({
     queue,
     handlers: {
@@ -536,7 +567,8 @@ function createStorageLane(deps: R1StorageLaneDeps): R1StorageLane {
           error_category: result.errors > 0 ? 'r1_recording_erase_errors' : result.blocked > 0 ? 'r1_recording_erase_blocked' : 'r1_recording_erase_done',
         }),
       }),
-      [R1_SWEEP_QUEUE]: createR1SweepHandler({
+      // The recording sweep, then the Meet video sweep (its own try/catch: never fails the job).
+      [R1_SWEEP_QUEUE]: withAfter(meetVideo.sweep, createR1SweepHandler({
         db: client as never,
         recordingConfig,
         store: recordingStore,
@@ -552,7 +584,8 @@ function createStorageLane(deps: R1StorageLaneDeps): R1StorageLane {
           const aborted = report.stale.orphan_uploads_aborted;
           if (aborted > 0) logger.warn('unknown_event', { error_category: 'r1_sweep_orphan_aborted', error_type: String(aborted) });
         },
-      }),
+      })),
+      [meetVideo.queue]: meetVideo.handler,
     },
     owner: `${owner}-storage`,
     shouldClaim: async (queueName: string): Promise<boolean> =>
@@ -602,6 +635,7 @@ export const R1_STORAGE_RUNTIME_QUEUES: readonly string[] = [
   R1_RECORDING_FINALIZE_QUEUE,
   R1_RECORDING_ERASE_QUEUE,
   R1_SWEEP_QUEUE,
+  R1_MEET_VIDEO_QUEUE,
 ];
 
 export interface R1StorageRuntimeOptions {
@@ -671,6 +705,7 @@ export function createR1StorageRuntime(options: R1StorageRuntimeOptions = {}): R
     recordingConfig,
     recordingStore: options.recordingStore ?? getR1RecordingStore,
     events: storageJobEvents,
+    meetConfig: options.meetConfig ?? ((): R1MeetConfig => getR1MeetConfig()),
   });
   // M034 S06: with R1 off there is never a Meet lane, only the drain backstop of a deliberately
   // disabled Meet flag (a bot left behind must still be removed). No Recall key: it does nothing.

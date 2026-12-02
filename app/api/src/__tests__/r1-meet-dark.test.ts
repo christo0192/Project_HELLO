@@ -187,6 +187,17 @@ const meetImports = (importer: string, source: string): string[] =>
  * included).
  */
 const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
+  // Meet interview video (0155): the recording lane reads Recall's media of a finished bot (its key and
+  // base URL from the Meet configuration) and deletes it there. It runs only after the call, and a
+  // bot that recorded no video makes it do nothing (r1-meet-video-lane.test.ts).
+  'app/api/src/lib/r1/recording/meet-video-runtime.ts': [
+    'app/api/src/integrations/recall/client.js',
+    'app/api/src/lib/r1/meet/config.js',
+  ],
+  'app/api/src/lib/r1/recording/meet-video.ts': [
+    'app/api/src/integrations/recall/errors.js',
+    'app/api/src/integrations/recall/types.js',
+  ],
   'app/api/src/routes/ashby-webhook.ts': [
     'app/api/src/lib/r1/meet/ashby-schedule-jobs.js',
     'app/api/src/lib/r1/meet/ashby-schedule.js',
@@ -331,6 +342,8 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
     expect(wired).toEqual([
       'app/api/scripts/m035-google-oauth-consent.ts',
       'app/api/scripts/m035-google-spike.ts',
+      'app/api/src/lib/r1/recording/meet-video-runtime.ts',
+      'app/api/src/lib/r1/recording/meet-video.ts',
       'app/api/src/lib/r1/runtime.ts',
       'app/api/src/routes/ashby-webhook.ts',
       'app/api/src/routes/r1-book.ts',
