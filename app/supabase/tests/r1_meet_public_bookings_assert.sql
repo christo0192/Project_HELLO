@@ -2482,12 +2482,15 @@ begin
   -- r1_meet_public_person_r1_check; r1_meet_public_import_assert.sql pins those three, so this
   -- guard leaves them out. 0151 adds r1_meet_public_import_person_application and
   -- r1_meet_public_person_check, pinned by that file's section J, and left out here the same way.
+  -- 0154 adds r1_meet_public_person_state and its two helpers r1_meet_public_round_reusable and
+  -- r1_meet_public_done_r1, pinned by r1_meet_public_rehearsal_assert.sql section E.
   perform _r1_meet_public_tests.assert(
     'T2-H the screening_v2 functions named r1_meet_public_* are exactly these thirteen, one overload each',
     (select array_agg(x.oid order by x.oid) from pg_proc x
       where x.pronamespace = 'screening_v2'::regnamespace
         and x.proname not in ('r1_meet_public_local_rows', 'r1_meet_public_import_application', 'r1_meet_public_person_r1_check', 'r1_meet_public_calendar_fence',
-                              'r1_meet_public_import_person_application', 'r1_meet_public_person_check')
+                              'r1_meet_public_import_person_application', 'r1_meet_public_person_check',
+                              'r1_meet_public_person_state', 'r1_meet_public_round_reusable', 'r1_meet_public_done_r1')
         and x.proname like 'r1\_meet\_public\_%')
     = (select array_agg(f::regprocedure::oid order by f::regprocedure::oid) from unnest(array[
          'screening_v2.r1_meet_public_slot_count(timestamptz, timestamptz, uuid)',

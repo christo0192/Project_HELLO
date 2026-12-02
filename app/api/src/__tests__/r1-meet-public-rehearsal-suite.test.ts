@@ -64,6 +64,7 @@ describe('the public booking rehearsal suite', () => {
       'r1_meet_public_throttle_hit(',
       'r1_meet_public_capacity(',
       'r1_meet_public_local_rows(_r1_rehearsal.email(p_n), null, 101)',
+      'r1_meet_public_person_state(p_pool, p_now)',
       'r1_meet_public_import_person_application(',
       'r1_meet_public_person_check(',
       'r1_meet_public_precheck(',
@@ -95,9 +96,12 @@ describe('the public booking rehearsal suite', () => {
     expect(suite).toContain("'A1 the shell has NO role, and its link is on the AI Interview mapping with intake r1_public_booking'");
     expect(suite).toContain("'B1 an imported screening candidate is booked (book path)'");
     expect(suite).toContain("'B2 an unlinked screening application is imported and booked'");
-    expect(suite).toContain("out -> 'import' = '{\"status\": \"refused\", \"code\": \"candidate_ineligible\"}'::jsonb");
-    expect(suite).toContain("out -> 'person' = '{\"status\": \"refused\", \"code\": \"r1_completed\"}'::jsonb");
-    expect(suite).toContain("out -> 'precheck' = '{\"status\": \"refused\", \"code\": \"r1_completed\"}'::jsonb");
+    // 0154: the person-wide gate refuses all three done-R1 cases first, and the later steps agree.
+    expect(suite.split("out ->> 'stopped_at' = 'person_state' and out -> 'person_state' = '{\"status\": \"refused\", \"code\": \"r1_completed\"}'::jsonb")).toHaveLength(4);
+    expect(suite).toContain("= '{\"status\": \"refused\", \"code\": \"r1_completed\"}'::jsonb);");
+    expect(suite).toContain("'E1 the gate answers eligible for HR''s re-linkable retake round'");
+    expect(suite).toContain("'E3 a lapsed own Meet round: the gate answers eligible'");
+    expect(suite).toContain("'E5 a re-linkable round on X: the gate answers eligible'");
     expect(suite).toContain("perform _r1_rehearsal.assert('D fixture: 60 Ashby ids', cardinality(pool) = 60);");
     for (const table of ['phone_engagements', 'ashby_resume_ingestions', 'ashby_operations']) {
       expect(statements).toContain(`insert into screening_v2.${table} (application_link_id) values (%L)`);

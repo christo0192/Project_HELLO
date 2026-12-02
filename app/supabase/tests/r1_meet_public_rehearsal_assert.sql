@@ -10,7 +10,8 @@
 -- (app/api/src/lib/r1/meet/public/book.ts, match-flow.ts, import.ts, import-store.ts,
 -- person-store.ts, store.ts, and the r1-meet runner's stores), in this order:
 --   form submit : r1_meet_public_throttle_hit -> r1_meet_public_capacity -> r1_meet_public_local_rows
---                 (typed email) -> [import: r1_meet_public_import_person_application] ->
+--                 (typed email) -> r1_meet_public_person_state (0154: the person-wide gate, before
+--                 any role is offered) -> [import: r1_meet_public_import_person_application] ->
 --                 r1_meet_public_person_check -> r1_meet_public_precheck -> r1_meet_public_throttle_hit
 --                 (global book) -> r1_meet_create_round_from_public
 --   after it    : r1_meet_public_set_manage_digest -> r1_meet_public_manage_read ->
@@ -37,6 +38,10 @@
 --      completed sales_r1 round with 2 counted attempts. Which function refuses, at which step, with
 --      which code: the import path and the book path.
 --   D  a CLEAN person with 60 Ashby ids in the pool: imported and booked.
+--   E  0154 r1_meet_public_person_state against the later steps: every person-wide case answers
+--      the same refusal as the step that refuses it today (or eligible where a later step decides
+--      on the candidate), HR's re-linkable retake round and a lapsed own round stay bookable, its
+--      input checks and its privileges.
 --
 -- The clock is pinned (every p_now written; nothing asserts on now()). Fixture ids live in
 -- 7f153000-0000-4000-8000-<kind:4><n:8>: 1 auth users, 2 roles, 3 consent templates, 10 candidates,
@@ -198,6 +203,13 @@ begin
   v_out := v_out || jsonb_build_object('local_rows', v_res);
   if v_res ->> 'status' <> 'ok' then
     return v_out || jsonb_build_object('stopped_at', 'local_rows');
+  end if;
+  -- 3b. The person-wide gate (0154; match-flow.ts asks it right after the pool is read, before
+  --     any role is offered or any application is read).
+  v_res := screening_v2.r1_meet_public_person_state(p_pool, p_now);
+  v_out := v_out || jsonb_build_object('person_state', v_res);
+  if v_res ->> 'status' <> 'eligible' then
+    return v_out || jsonb_build_object('stopped_at', 'person_state');
   end if;
   -- 4. The import (import.ts -> import-store.ts), only on the import path.
   if v_candidate is null then
@@ -378,8 +390,9 @@ begin
     and (select l.job_mapping_id = ai_mapping and l.intake_type = 'r1_public_booking' and l.candidate_id = cand
                 and lower(l.external_candidate_id) = lower(person)
            from screening_v2.ashby_application_links l where l.id = link_id), out::text);
-  perform _r1_rehearsal.assert('A1 person_check, precheck: eligible',
-    out -> 'person' = '{"status": "eligible"}'::jsonb and out -> 'precheck' = '{"status": "eligible"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('A1 person_state, person_check, precheck: eligible',
+    out -> 'person_state' = '{"status": "eligible"}'::jsonb
+    and out -> 'person' = '{"status": "eligible"}'::jsonb and out -> 'precheck' = '{"status": "eligible"}'::jsonb, out::text);
   perform _r1_rehearsal.assert('A1 the create answers booked/created on a round of the sales_r1 role',
     out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'created'
     and (select r.role_id = _r1_rehearsal.id(2, 1) and r.channel = 'meet' and r.status = 'invited'
@@ -466,7 +479,8 @@ begin
     jsonb_array_length(out -> 'local_rows' -> 'rows') = 1
     and (out -> 'local_rows' -> 'rows' -> 0 ->> 'mapping_enabled')::boolean, out::text);
   perform _r1_rehearsal.assert('B1 an imported screening candidate is booked (book path)',
-    out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'created', out::text);
+    out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'created'
+    and out -> 'person_state' = '{"status": "eligible"}'::jsonb, out::text);
   life := _r1_rehearsal.life('B1', 201, (out ->> 'booking_id')::uuid, (out ->> 'round_id')::uuid, cand, b_start, t0);
 
   -- B2: an Active application on the screening job that we never imported.
@@ -524,8 +538,12 @@ begin
     jsonb_array_length(out -> 'local_rows' -> 'rows') = 1
     and not (out -> 'local_rows' -> 'rows' -> 0 ->> 'dsar_hold')::boolean
     and not (out -> 'local_rows' -> 'rows' -> 0 ->> 'decision_blocked')::boolean, out::text);
-  perform _r1_rehearsal.assert('C1 import path: r1_meet_public_import_person_application refuses candidate_ineligible (one R1 per Ashby person)',
-    out ->> 'stopped_at' = 'import' and out -> 'import' = '{"status": "refused", "code": "candidate_ineligible"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C1 import path: the person-wide gate refuses r1_completed before any role is offered (0154)',
+    out ->> 'stopped_at' = 'person_state' and out -> 'person_state' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C1 ... and r1_meet_public_import_person_application would refuse it too, now as r1_completed (0154; was candidate_ineligible)',
+    screening_v2.r1_meet_public_import_person_application(_r1_rehearsal.id(22, 302)::text, person, array[person],
+      'rehearsal-ai-interview-job', null, 'Rehearsal Person 301', _r1_rehearsal.email(301), null, t0)
+    = '{"status": "refused", "code": "r1_completed"}'::jsonb);
   perform _r1_rehearsal.assert('C1 ... and wrote nothing (no candidate, link or booking: matches production)',
     _r1_rehearsal.screening_work() || jsonb_build_object(
       'candidates', (select count(*) from screening_v2.candidates),
@@ -542,8 +560,11 @@ begin
           'r1_public_booking');
   out := _r1_rehearsal.submit(303, ai_cand, _r1_rehearsal.id(22, 303)::text, person, array[person],
                               'rehearsal-ai-interview-job', c_start, t0);
-  perform _r1_rehearsal.assert('C2 book path, another candidate of the person: r1_meet_public_person_check refuses r1_completed',
-    out ->> 'stopped_at' = 'person' and out -> 'person' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C2 book path, another candidate of the person: the person-wide gate refuses r1_completed',
+    out ->> 'stopped_at' = 'person_state' and out -> 'person_state' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C2 ... and r1_meet_public_person_check would refuse it too: r1_completed',
+    screening_v2.r1_meet_public_person_check(ai_cand, _r1_rehearsal.id(22, 303)::text, array[person], t0)
+    = '{"status": "refused", "code": "r1_completed"}'::jsonb);
   perform _r1_rehearsal.assert('C2 ... and r1_meet_public_precheck alone would answer eligible for that candidate (the refusal is person-wide only)',
     screening_v2.r1_meet_public_precheck(ai_cand, _r1_rehearsal.id(22, 303)::text, t0) = '{"status": "eligible"}'::jsonb);
 
@@ -551,9 +572,12 @@ begin
   -- the person check leaves the candidate's own rounds to the precheck, which refuses r1_completed.
   out := _r1_rehearsal.submit(3011, old_cand, _r1_rehearsal.id(22, 301)::text, person, array[person],
                               'rehearsal-screening-job', c_start, t0);
-  perform _r1_rehearsal.assert('C3 book path, the candidate''s own round: person_check eligible, r1_meet_public_precheck refuses r1_completed',
-    out ->> 'stopped_at' = 'precheck' and out -> 'person' = '{"status": "eligible"}'::jsonb
-    and out -> 'precheck' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C3 book path, the candidate''s own round: the person-wide gate refuses r1_completed',
+    out ->> 'stopped_at' = 'person_state' and out -> 'person_state' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C3 ... and today''s steps: person_check eligible (own rounds are the precheck''s), precheck r1_completed',
+    screening_v2.r1_meet_public_person_check(old_cand, _r1_rehearsal.id(22, 301)::text, array[person], t0) = '{"status": "eligible"}'::jsonb
+    and screening_v2.r1_meet_public_precheck(old_cand, _r1_rehearsal.id(22, 301)::text, t0)
+        = '{"status": "refused", "code": "r1_completed"}'::jsonb);
 end;
 $$;
 
@@ -574,10 +598,178 @@ begin
   perform _r1_rehearsal.assert('D fixture: 60 Ashby ids', cardinality(pool) = 60);
   out := _r1_rehearsal.submit(401, null, _r1_rehearsal.id(22, 401)::text, person, pool, 'rehearsal-ai-interview-job', d_start, t0);
   perform _r1_rehearsal.assert('D a clean person with 60 Ashby records is imported and booked',
-    out -> 'import' ->> 'status' = 'imported' and out -> 'person' = '{"status": "eligible"}'::jsonb
+    out -> 'person_state' = '{"status": "eligible"}'::jsonb
+    and out -> 'import' ->> 'status' = 'imported' and out -> 'person' = '{"status": "eligible"}'::jsonb
     and out ->> 'stopped_at' = 'booked', out::text);
   life := _r1_rehearsal.life('D', 401, (out ->> 'booking_id')::uuid, (out ->> 'round_id')::uuid,
                              (out ->> 'candidate_id')::uuid, d_start, t0);
+end;
+$$;
+
+-- =============================================================================================
+-- E. 0154 r1_meet_public_person_state against the steps that refuse today. For each person-wide
+--    case: the gate's answer, and the answer of the step that decides it today. The gate refuses
+--    only where that step refuses with the same code; where the answer depends on WHICH candidate
+--    books (a re-linkable round), the gate answers eligible and the later step decides.
+-- =============================================================================================
+create function _r1_rehearsal.person(p_n integer, p_person integer, p_job text default 'screening')
+returns uuid language plpgsql as $$
+begin
+  insert into screening_v2.candidates (id, role_id, name, email)
+  values (_r1_rehearsal.id(10, p_n), _r1_rehearsal.id(2, 2), 'Rehearsal Person ' || p_n, _r1_rehearsal.email(p_n));
+  insert into screening_v2.ashby_application_links (provider, external_application_id, external_candidate_id, candidate_id, job_mapping_id)
+  values ('ashby', _r1_rehearsal.id(22, p_n)::text, _r1_rehearsal.id(26, p_person)::text, _r1_rehearsal.id(10, p_n),
+          _r1_rehearsal.id(13, 1));
+  return _r1_rehearsal.id(10, p_n);
+end;
+$$;
+
+-- A sales_r1 round of candidate n (id(11, n)).
+create function _r1_rehearsal.round(p_n integer, p_status text, p_channel text, p_expires timestamptz,
+                                    p_starts integer default 0, p_counted integer default 0)
+returns uuid language plpgsql as $$
+begin
+  insert into screening_v2.interview_rounds
+    (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status, channel, starts_used, attempts_counted)
+  values (_r1_rehearsal.id(11, p_n), _r1_rehearsal.id(10, p_n), _r1_rehearsal.id(2, 1),
+          _r1_rehearsal.digest('round-' || p_n), p_expires, _r1_rehearsal.id(1, 1), p_status, p_channel, p_starts, p_counted);
+  return _r1_rehearsal.id(11, p_n);
+end;
+$$;
+
+create function _r1_rehearsal.state(p_person integer, p_now timestamptz) returns jsonb
+language sql as $$
+  select screening_v2.r1_meet_public_person_state(array[_r1_rehearsal.id(26, p_person)::text], p_now)
+$$;
+
+do $$
+declare
+  t0 constant timestamptz := '2026-12-14 04:00:00+00';
+  e_start constant timestamptz := '2026-12-19 05:00:00+00';
+  refused_booked constant jsonb := '{"status": "refused", "code": "already_booked"}'::jsonb;
+  eligible constant jsonb := '{"status": "eligible"}'::jsonb;
+  c uuid;
+  out jsonb;
+  res jsonb;
+begin
+  -- E1 HR's grant-retake round: a live Meet round with one counted attempt and one left. The
+  -- person HAS done R1 (a counted attempt), but the create re-links that round: the gate must not
+  -- refuse it, and the booking goes through as a re-link.
+  c := _r1_rehearsal.person(501, 501);
+  perform _r1_rehearsal.round(501, 'invited', 'meet', t0 + interval '10 days', 1, 1);
+  perform _r1_rehearsal.assert('E1 the gate answers eligible for HR''s re-linkable retake round', _r1_rehearsal.state(501, t0) = eligible,
+    _r1_rehearsal.state(501, t0)::text);
+  out := _r1_rehearsal.submit(501, c, _r1_rehearsal.id(22, 501)::text, _r1_rehearsal.id(26, 501)::text,
+                              array[_r1_rehearsal.id(26, 501)::text], 'rehearsal-screening-job', e_start, t0);
+  perform _r1_rehearsal.assert('E1 ... and the retake is booked as a re-link (precheck eligible, create relinked)',
+    out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'relinked', out::text);
+  -- E2 A live booking on another candidate of the same person (E1's booking): already_booked, as
+  -- the person check answers for that other candidate.
+  c := _r1_rehearsal.person(5012, 501);
+  perform _r1_rehearsal.assert('E2 a live booking on another candidate: the gate answers already_booked',
+    _r1_rehearsal.state(501, t0) = refused_booked, _r1_rehearsal.state(501, t0)::text);
+  perform _r1_rehearsal.assert('E2 ... as the person check does for the other candidate',
+    screening_v2.r1_meet_public_person_check(c, _r1_rehearsal.id(22, 5012)::text, array[_r1_rehearsal.id(26, 501)::text], t0)
+    = refused_booked);
+  perform _r1_rehearsal.assert('E2 ... and as the precheck does for the booked candidate itself',
+    screening_v2.r1_meet_public_precheck(_r1_rehearsal.id(10, 501), _r1_rehearsal.id(22, 501)::text, t0) = refused_booked);
+
+  -- E3 A lapsed own Meet round (invited, expired, never started, nothing counted): not live, not
+  -- R1 done. Eligible, and the create expires it and books a new round.
+  c := _r1_rehearsal.person(503, 503);
+  perform _r1_rehearsal.round(503, 'invited', 'meet', t0 - interval '1 hour');
+  perform _r1_rehearsal.assert('E3 a lapsed own Meet round: the gate answers eligible', _r1_rehearsal.state(503, t0) = eligible);
+  out := _r1_rehearsal.submit(503, c, _r1_rehearsal.id(22, 503)::text, _r1_rehearsal.id(26, 503)::text,
+                              array[_r1_rehearsal.id(26, 503)::text], 'rehearsal-screening-job', e_start + interval '1 hour', t0);
+  perform _r1_rehearsal.assert('E3 ... and the person is booked on a new round (the lapsed one expired)',
+    out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'created'
+    and (select r.status = 'expired' from screening_v2.interview_rounds r where r.id = _r1_rehearsal.id(11, 503)), out::text);
+
+  -- E4 A live round the create would NOT re-link (a browser round): already_booked, as the precheck.
+  c := _r1_rehearsal.person(504, 504);
+  perform _r1_rehearsal.round(504, 'invited', 'browser', t0 + interval '3 days');
+  perform _r1_rehearsal.assert('E4 an own live browser round: the gate answers already_booked',
+    _r1_rehearsal.state(504, t0) = refused_booked);
+  perform _r1_rehearsal.assert('E4 ... as the precheck does', screening_v2.r1_meet_public_precheck(c, _r1_rehearsal.id(22, 504)::text, t0)
+    = refused_booked);
+
+  -- E5 A re-linkable live Meet round on candidate X, booked under ANOTHER candidate Y of the same
+  -- person: the gate answers eligible (under X it would be re-linked), and the person check
+  -- refuses Y with already_booked. The only direction the two differ: the gate is the lenient one.
+  perform _r1_rehearsal.person(505, 505);
+  perform _r1_rehearsal.round(505, 'invited', 'meet', t0 + interval '3 days');
+  c := _r1_rehearsal.person(5052, 505);
+  perform _r1_rehearsal.assert('E5 a re-linkable round on X: the gate answers eligible', _r1_rehearsal.state(505, t0) = eligible);
+  perform _r1_rehearsal.assert('E5 ... booking under Y is still refused later: person_check already_booked',
+    screening_v2.r1_meet_public_person_check(c, _r1_rehearsal.id(22, 5052)::text, array[_r1_rehearsal.id(26, 505)::text], t0)
+    = refused_booked);
+  perform _r1_rehearsal.assert('E5 ... and booking under X is a re-link: precheck eligible',
+    screening_v2.r1_meet_public_precheck(_r1_rehearsal.id(10, 505), _r1_rehearsal.id(22, 505)::text, t0) = eligible);
+
+  -- E6 A DSAR hold and a decision block on another candidate of the person.
+  perform _r1_rehearsal.person(506, 506);
+  insert into screening_v2.data_subject_requests (id, candidate_id, request_type, request_status, requested_by)
+  values (_r1_rehearsal.id(14, 506), _r1_rehearsal.id(10, 506), 'restrict', 'pending', _r1_rehearsal.id(1, 1));
+  c := _r1_rehearsal.person(5062, 506);
+  perform _r1_rehearsal.assert('E6 a DSAR hold on the person: the gate and the person check answer dsar_hold',
+    _r1_rehearsal.state(506, t0) = '{"status": "refused", "code": "dsar_hold"}'::jsonb
+    and screening_v2.r1_meet_public_person_check(c, _r1_rehearsal.id(22, 5062)::text, array[_r1_rehearsal.id(26, 506)::text], t0)
+        = '{"status": "refused", "code": "dsar_hold"}'::jsonb);
+  perform _r1_rehearsal.person(507, 507);
+  update screening_v2.candidates set decision_use_blocked_at = t0 where id = _r1_rehearsal.id(10, 507);
+  c := _r1_rehearsal.person(5072, 507);
+  perform _r1_rehearsal.assert('E6 a decision block on the person: the gate and the person check answer candidate_ineligible',
+    _r1_rehearsal.state(507, t0) = '{"status": "refused", "code": "candidate_ineligible"}'::jsonb
+    and screening_v2.r1_meet_public_person_check(c, _r1_rehearsal.id(22, 5072)::text, array[_r1_rehearsal.id(26, 507)::text], t0)
+        = '{"status": "refused", "code": "candidate_ineligible"}'::jsonb);
+
+  -- E7 A done R1 and a lapsed own Meet round (nothing to re-link): r1_completed, as the precheck.
+  c := _r1_rehearsal.person(508, 508);
+  insert into screening_v2.interview_rounds
+    (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status, channel, attempts_counted)
+  values (_r1_rehearsal.id(11, 5081), c, _r1_rehearsal.id(2, 1), _r1_rehearsal.digest('round-5081'),
+          '2026-10-31 00:00:00+00', _r1_rehearsal.id(1, 1), 'completed', 'browser', 2);
+  perform _r1_rehearsal.round(508, 'invited', 'meet', t0 - interval '1 hour');
+  perform _r1_rehearsal.assert('E7 a done R1 and a lapsed own round: the gate and the precheck answer r1_completed',
+    _r1_rehearsal.state(508, t0) = '{"status": "refused", "code": "r1_completed"}'::jsonb
+    and screening_v2.r1_meet_public_precheck(c, _r1_rehearsal.id(22, 508)::text, t0)
+        = '{"status": "refused", "code": "r1_completed"}'::jsonb, _r1_rehearsal.state(508, t0)::text);
+
+  -- E8 A person nobody holds locally (a new Ashby person): eligible, nothing read beyond the links.
+  perform _r1_rehearsal.assert('E8 an Ashby person with no local candidate: eligible', _r1_rehearsal.state(599, t0) = eligible);
+
+  -- E9 Input checks: 1..200 UUID-shaped ids and a finite now, closed fields, nothing echoed.
+  res := screening_v2.r1_meet_public_person_state(null, t0);
+  perform _r1_rehearsal.assert('E9 no pool: invalid_request ashby_candidate_ids',
+    res = '{"status": "invalid_request", "field": "ashby_candidate_ids"}'::jsonb, res::text);
+  res := screening_v2.r1_meet_public_person_state(array[]::text[], t0);
+  perform _r1_rehearsal.assert('E9 an empty pool: invalid_request', res ->> 'field' = 'ashby_candidate_ids', res::text);
+  res := screening_v2.r1_meet_public_person_state(array['not-a-uuid'], t0);
+  perform _r1_rehearsal.assert('E9 a malformed id: invalid_request', res ->> 'field' = 'ashby_candidate_ids', res::text);
+  res := screening_v2.r1_meet_public_person_state(array(select _r1_rehearsal.id(26, 9000 + g)::text from generate_series(1, 201) g), t0);
+  perform _r1_rehearsal.assert('E9 201 ids: invalid_request', res ->> 'field' = 'ashby_candidate_ids', res::text);
+  res := screening_v2.r1_meet_public_person_state(array(select _r1_rehearsal.id(26, 9000 + g)::text from generate_series(1, 200) g), t0);
+  perform _r1_rehearsal.assert('E9 200 ids: answered', res = eligible, res::text);
+  res := screening_v2.r1_meet_public_person_state(array[_r1_rehearsal.id(26, 599)::text], null);
+  perform _r1_rehearsal.assert('E9 no now: invalid_request now', res = '{"status": "invalid_request", "field": "now"}'::jsonb, res::text);
+  res := screening_v2.r1_meet_public_person_state(array[_r1_rehearsal.id(26, 599)::text], 'infinity');
+  perform _r1_rehearsal.assert('E9 an infinite now: invalid_request now', res ->> 'field' = 'now', res::text);
+
+  -- E10 Posture: the gate is a stable security-definer RPC for service_role only; the two helpers
+  -- are stable, security invoker and executable by no API role.
+  perform _r1_rehearsal.assert('E10 the gate: stable, security definer, pinned search_path, service_role only',
+    (select p.provolatile = 's' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+            and has_function_privilege('service_role', p.oid, 'execute')
+            and not has_function_privilege('anon', p.oid, 'execute')
+            and not has_function_privilege('authenticated', p.oid, 'execute')
+       from pg_proc p where p.oid = 'screening_v2.r1_meet_public_person_state(text[], timestamptz)'::regprocedure));
+  perform _r1_rehearsal.assert('E10 the helpers: stable, security invoker, no EXECUTE for any API role',
+    (select bool_and(p.provolatile = 's' and not p.prosecdef
+                     and not has_function_privilege('service_role', p.oid, 'execute')
+                     and not has_function_privilege('anon', p.oid, 'execute')
+                     and not has_function_privilege('authenticated', p.oid, 'execute'))
+       from pg_proc p where p.oid in ('screening_v2.r1_meet_public_round_reusable(uuid, timestamptz)'::regprocedure,
+                                      'screening_v2.r1_meet_public_done_r1(uuid)'::regprocedure)));
 end;
 $$;
 
