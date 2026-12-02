@@ -45,6 +45,7 @@ import observability
 import phone
 import phone_answer_assembly
 import phone_early_answers
+import phone_casual_acks
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_repair_ledger
@@ -61,8 +62,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "0770-5740-9d6c-341a"
-FINGERPRINT_ALL_OFF = "82e2-935d-3507-569a"
+FINGERPRINT_ALL_ON = "2f52-135c-9122-03a6"
+FINGERPRINT_ALL_OFF = "a76a-992b-b128-0b66"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -90,6 +91,7 @@ READERS = {
     "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled,
     "PHONE_SPEECH_ADMISSION": phone_speech_admission.speech_admission_enabled,
     "PHONE_EARLY_ANSWER_MAPPING": phone_early_answers.early_answer_mapping_enabled,
+    "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled,
 }
 
 
@@ -269,7 +271,7 @@ class TestDependencyRules(unittest.TestCase):
             "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
             # M036 S21 needs S20's ledger.
             "PHONE_REPAIR_BUDGET": {"PHONE_SPEECH_ADMISSION"},
-            "PHONE_WARM_FACTUAL_REPLIES": {"PHONE_EARLY_ANSWER_MAPPING"},
+            "PHONE_WARM_FACTUAL_REPLIES": {"PHONE_EARLY_ANSWER_MAPPING", "PHONE_CASUAL_ACKS"},
         }
         for name in CHILDREN:
             closure = bundle.supported_surgical_off(name)
@@ -289,7 +291,7 @@ class TestDependencyRules(unittest.TestCase):
                                             "s18_requires_s02", "s21_requires_s02"),
             "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
             "PHONE_REPAIR_BUDGET": ("s21_requires_s20",),
-            "PHONE_WARM_FACTUAL_REPLIES": ("s23_requires_s09",),
+            "PHONE_WARM_FACTUAL_REPLIES": ("s23_requires_s09", "s25_requires_s09"),
         }
         for prerequisite, rules in broken.items():
             with self.subTest(prerequisite_off=prerequisite):

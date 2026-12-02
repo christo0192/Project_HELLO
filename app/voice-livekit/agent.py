@@ -41,6 +41,7 @@ import phone_speech_yield
 import phone_stale_cancel
 import phone_stt_shadow
 import phone_warm_facts
+import phone_casual_acks  # M036 S25
 import recording
 import recording_api
 import worker_ready_api
@@ -4453,6 +4454,8 @@ def _m036_effective_children() -> dict[str, bool]:
             phone_early_answers.early_answer_mapping_enabled()
             and phone_warm_facts.phone_warm_factual_replies_enabled()
         ),
+        # S25 refines S09's per-turn text (its reader requires S09).
+        "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled(),
     }
 
 
@@ -8227,6 +8230,34 @@ async def _run_native_phone_screening(
     #: True while the S09 stream guards are armed for ONE model-worded
     #: follow-up generation (cleared by the next authorization).
     model_followup_armed = [False]
+    #: M036 S25 (PHONE_CASUAL_ACKS): the per-call permission ledger, or None
+    #: (off: no casual text, no guard stand-aside, no attribute ever set).
+    casual_ledger: phone_casual_acks.PhoneCasualLedger | None = (
+        phone_casual_acks.PhoneCasualLedger()
+        if phone_casual_acks.phone_casual_acks_enabled() else None
+    )
+
+    def _casual_note(category: str) -> None:
+        """S25: one content-free line per decision (reason only, never words)."""
+        _log.info("unknown_event", error_type="phone_casual_acks", error_category=category)
+
+    def _casual_question_back(turn_ctx: Any) -> None:
+        """S25: after the instruction of a turn that answers the candidate's
+        question back and asks the SAME owed question, one more developer
+        message with the relaxed-answer permission (small talk is free: not
+        counted in the every-other-advance alternation). Call only after the
+        turn's own instruction was added and its authorization made; never
+        edits that instruction. No-op when off or not offered."""
+        if casual_ledger is None:
+            return
+        offered = casual_ledger.offer(phone_casual_acks.PhoneCasualLedger.QUESTION_BACK)
+        _casual_note(
+            "permitted_question_back" if offered
+            else "declined_" + str(casual_ledger.last_reason),
+        )
+        if offered:
+            add_turn_instruction(turn_ctx, phone_casual_acks.CASUAL_QUESTION_BACK_TEXT.strip())
+            setattr(agent, "_m036_casual_turn", True)
     # M036 lane L (PHONE_RECONNECT_PROBES): read once per coordinator, only
     # while S07 or S13 is effective. On a leg entered on restored progress or
     # on `consent.resumed`, "fresh" (default) gives S07 / S13 a fresh per-leg
@@ -8349,6 +8380,12 @@ async def _run_native_phone_screening(
             model_followup_armed[0] = False
             setattr(agent, "_m036_model_followup", False)
             setattr(agent, "_m036_model_followup_part", None)
+        if casual_ledger is not None and (objective is None or allow_closing):
+            # M036 S25: a permission lives for ONE candidate turn (reset at the
+            # top of every turn and here on that turn's opening authorization);
+            # the background commit's re-authorization of the SAME owed
+            # question mid-generation must not drop it. A closing never keeps it.
+            setattr(agent, "_m036_casual_turn", False)
         authorize = getattr(agent, "authorize_generation", None)
         if callable(authorize):
             # FIX B (2026-09-06): pass the phase so the objective guard can widen
@@ -12856,6 +12893,17 @@ async def _run_native_phone_screening(
         # re-pursuit as stale (kills B1 on any fragmented answer, common on
         # phone). See `_uncount_continuation_fragment`.
         native_turn_seq[0] += 1
+        if casual_ledger is not None:  # M036 S25: the no-banter reading of every final
+            setattr(agent, "_m036_casual_turn", False)  # a new turn: no permission yet
+            try:
+                casual_ledger.observe(
+                    text,
+                    withdrawal=phone.classify_midcall_withdrawal(text),
+                    callback=phone.is_callback_request(text),
+                    presence_kind=phone.phone_repeat_presence_kind(text),
+                )
+            except Exception:  # noqa: BLE001 - a style ledger never breaks a turn
+                casual_ledger.sticky = casual_ledger.sticky or "observe_failed"
         # Fix integration 2 (S01, F2): one shared bound for this turn's
         # commit waits. (S07, F3): the previous final's thinking hold is read
         # by THIS final only.
@@ -13932,6 +13980,17 @@ async def _run_native_phone_screening(
                     # capitulate. Not double-wrapped: the `conflict_dropped` branch
                     # already handles the armed-cap case.
                     instruction = phone.phone_conflict_drop_advance_instruction(instruction)
+                elif (
+                    casual_ledger is not None
+                    and route == "candidate_question"
+                    and closing.state is not ClosingState.CANDIDATE_QNA
+                    and phone.phone_repeat_presence_kind(text) is None
+                ):
+                    # M036 S25: a question back (small talk included) gets a
+                    # relaxed human answer, then the SAME owed question.
+                    add_turn_instruction(turn_ctx, instruction)
+                    _casual_question_back(turn_ctx)
+                    return
                 add_turn_instruction(turn_ctx, instruction)
             return
         # THE PATIENCE GATE (X10). Not a recognised route: classify the final as
@@ -15447,6 +15506,8 @@ async def _run_native_phone_screening(
                         "move on: " + question.spoken_text + missing_slot_note
                         + (early_answers.known_note(question) if early_answers is not None else ""),
                     )
+                    if turn_dims["candidate_question"]:
+                        _casual_question_back(turn_ctx)  # M036 S25 (no-op when off)
                     _log.info(
                         "unknown_event", error_type="phone_answer_gate",
                         error_category="nonanswer_reask",
@@ -16055,8 +16116,34 @@ async def _run_native_phone_screening(
                 and not turn_dims.get("directed_question")
                 and preloaded_objective.get("text") == objective_text
             )
+            casual_offered = False
+            if (
+                casual_ledger is not None
+                and not preloaded_matches
+                and judge_instruction is None
+                and next_question is not None
+                # The anti-capitulation advance after an unreconciled résumé
+                # conflict keeps its cold lead: never casual.
+                and not turn_instruction.startswith(phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX)
+            ):
+                # M036 S25: at most every other eligible advance, never the
+                # first question, never after a no-banter trigger.
+                casual_offered = casual_ledger.offer(
+                    phone_casual_acks.PhoneCasualLedger.ADVANCE,
+                    first_question=probe_index == 0,
+                )
+                _casual_note(
+                    "permitted_advance" if casual_offered
+                    else "declined_" + str(casual_ledger.last_reason),
+                )
+                if casual_offered:
+                    turn_instruction = phone_casual_acks.phone_casual_advance_instruction(
+                        turn_instruction,
+                    )
             if not preloaded_matches:
                 add_turn_instruction(turn_ctx, turn_instruction)
+            if casual_offered:
+                setattr(agent, "_m036_casual_turn", True)
             # A-fix (SEVERE, adversarial review 2026-09-05): a NAME-CONFIRMATION
             # turn must HOLD the cursor, exactly like the COALESCE name-confirm
             # site (~3096) which `return`s early before populating `pending`. Here

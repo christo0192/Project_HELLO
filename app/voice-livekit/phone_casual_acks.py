@@ -1,0 +1,245 @@
+"""M036 S25: casual, lightly funny acknowledgements (PHONE_CASUAL_ACKS, dark).
+
+Effective only with the M036 master ``PHONE_M036_BUNDLE`` ON, this child ON and
+S09 ``PHONE_WARM_FACTUAL_REPLIES`` ON (its text refines S09's per-turn text; with
+S09 off the bot already speaks the pre-M036 register, so this child is inert).
+
+What it does when effective (owner decisions 2026-12-02):
+
+* On a PERMITTED screening turn the per-turn instruction gains a short
+  "casual this time" paragraph and two anchored swaps (the advance lead and the
+  S09 rider's opening rule): the model may be relaxed, warm and a little funny,
+  may react with an opinion or a light remark that uses everyday knowledge, and
+  slides into the planned question in the same reply. Nothing is forbidden by
+  this text and no length is capped; the model words everything.
+* Permission is offered on at most every other eligible advance (never on the
+  first question), and on a question back from the candidate (small talk is
+  free; not counted in the alternation). Never after a sticky no-banter trigger
+  (upset or hurried words, a withdrawal / opt-out / decline, a callback request,
+  a bad line) and never on the turn right after a stated hardship.
+* On a permitted turn the S09 acknowledgement guard stands aside for the remark
+  (the caller wires that), and the ``compensation_drift`` veto reads only the
+  question sentences (``phone_casual_question_sentences``), which can only ever
+  reject less than today.
+
+Pure: stdlib plus the bundle and S09 readers; no I/O beyond literal environment
+reads, no logging. Every request byte is unchanged when the child is not
+effective: each function returns its input unchanged (the same object).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any, Callable, Optional
+
+import phone_m036_bundle
+import phone_warm_facts
+
+FLAG = "PHONE_CASUAL_ACKS"
+
+
+def phone_casual_acks_enabled() -> bool:
+    """S25: master ON, this child ON and S09 warm-factual replies ON."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_CASUAL_ACKS") or "").strip().lower() == "on"
+    return master_on and child_on and phone_warm_facts.phone_warm_factual_replies_enabled()
+
+
+# ── Per-turn text (permitted turns only) ────────────────────────────────────
+
+#: The advance lead in ``agent.py`` (the toolless plan-pursuit instruction).
+ADVANCE_LEAD = (
+    "React briefly to one concrete detail from the candidate's answer. "
+    "Then ask one clear question that reaches this authorized objective "
+    "in your own words."
+)
+ADVANCE_LEAD_CASUAL = (
+    "React to what the candidate just said the way a relaxed, friendly person "
+    "would, then slide into one clear question that reaches this authorized "
+    "objective in your own words."
+)
+#: S09's rider opening rule (``phone_warm_facts._RIDER_SWAPS``, ON form).
+RIDER_OPEN = "Open by reacting to the exact thing they said, never a verdict or Noted, then"
+RIDER_OPEN_CASUAL = "Open by reacting to what they just said, the way a person would, then"
+
+#: Appended to the per-turn instruction of a permitted advance.
+CASUAL_ADVANCE_TEXT = (
+    " Casual this time (this refines the style rules above for this reply): "
+    "talk like a relaxed, friendly person, not a questionnaire. If something in "
+    "their answer invites it, add a light, warm or playful touch: a quick remark "
+    "or a friendly opinion about what they said, a gentle joke, or a playful "
+    "nudge on an obvious mix-up, using everyday knowledge where it fits. A quick "
+    "remark is not a new topic. Small talk gets a relaxed, human answer; saying "
+    "you don't have a detail is only for questions about the role, pay or the "
+    "hiring process. Then slide into the question from what they said, in the "
+    "same reply, keeping its key words so it is clearly the question. Keep the "
+    "remark itself a statement."
+)
+#: Appended to the per-turn instruction of a permitted question back.
+CASUAL_QUESTION_BACK_TEXT = (
+    " Casual this time: if what they asked is small talk or about you, answer it "
+    "the way a relaxed, friendly person would, with a light touch if it fits. "
+    "Saying you don't have a detail is only for questions about the role, pay or "
+    "the hiring process, which you answer from what you were given. Then come "
+    "back to the same question in the same reply, keeping its key words. Keep "
+    "the remark itself a statement."
+)
+
+
+def phone_casual_advance_instruction(instruction: Any) -> Any:
+    """The advance instruction of a PERMITTED turn: anchored swaps plus the
+    casual paragraph. A missing anchor is skipped (a sibling's composed text,
+    for example S23's early rider, keeps its own wording)."""
+    if not isinstance(instruction, str):
+        return instruction
+    text = instruction
+    if text.count(ADVANCE_LEAD) == 1:
+        text = text.replace(ADVANCE_LEAD, ADVANCE_LEAD_CASUAL, 1)
+    if text.count(RIDER_OPEN) == 1:
+        text = text.replace(RIDER_OPEN, RIDER_OPEN_CASUAL, 1)
+    return text + CASUAL_ADVANCE_TEXT
+
+
+def phone_casual_question_back_instruction(instruction: Any) -> Any:
+    """The question-back instruction of a PERMITTED turn."""
+    if not isinstance(instruction, str):
+        return instruction
+    return instruction + CASUAL_QUESTION_BACK_TEXT
+
+
+# ── compensation_drift scoped to the question (permitted turns only) ───────
+
+_SENTENCE_PIECE_RE = re.compile(r"[^.!?…]+[.!?…]*")
+#: A question still forming in the stream (no "?" yet): any asking word.
+_FORMING_QUESTION_RE = re.compile(
+    r"\b(?:what|what's|whats|how|when|where|which|who|whom|why|whether|tell\s+me|walk\s+me|"
+    r"(?:would|could|can|do|did|does|are|were|have|has|will)\s+you)\b",
+    re.IGNORECASE,
+)
+
+
+def phone_casual_question_sentences(
+    text: Any, count_question_acts: Callable[[str], int],
+) -> str:
+    """Only the sentences that ask something: a "?" or at least one question
+    act by ``count_question_acts`` (the gate's own parser). The trailing,
+    unfinished sentence (a stream still forming) is also kept when it carries
+    any asking word, so a pay question is caught before its "?" arrives. The
+    result is a join of pieces of ``text``, so a word match in it is a word
+    match in ``text``: a check on it rejects a subset of what the same check
+    on ``text`` rejects."""
+    if not isinstance(text, str):
+        return ""
+    keep = []
+    pieces = _SENTENCE_PIECE_RE.findall(text)
+    for index, piece in enumerate(pieces):
+        unfinished = index == len(pieces) - 1 and not piece.rstrip().endswith((".", "!", "?", "…"))
+        if (
+            "?" in piece or count_question_acts(piece) >= 1
+            or (unfinished and _FORMING_QUESTION_RE.search(piece) is not None)
+        ):
+            keep.append(piece.strip())
+    return " ".join(keep)
+
+
+# ── Who gets the permission: the no-banter predicate and the ledger ─────────
+
+#: Upset or hurried words (sticky for the rest of the call). Broad on purpose:
+#: a false hit only means today's register.
+_UPSET_HURRY_RE = re.compile(
+    r"\b(?:annoy\w*|irritat\w*|frustrat\w*|angry|upset|fed\s+up|pissed|rude|"
+    r"nonsense|stupid|ridiculous|irrelevant\s+questions?|"
+    r"waste\s+(?:of\s+)?(?:my\s+)?time|wasting\s+(?:my\s+)?time|"
+    r"make\s+it\s+(?:quick|fast|short)|be\s+quick|quickly\s+please|hurry|in\s+a\s+rush|rushing|"
+    r"(?:i'?m|i\s+am)\s+(?:driving|busy\s+(?:right\s+)?now|in\s+a\s+meeting|at\s+work\s+right\s+now)|"
+    r"don'?t\s+have\s+(?:much\s+)?time|short\s+on\s+time|no\s+time|"
+    r"how\s+long\s+(?:will|is|does)\s+(?:this|it)|how\s+many\s+more\s+questions|"
+    r"why\s+(?:are|do)\s+you\s+(?:asking|need)|stop\s+asking|enough\s+questions|"
+    r"(?:can|could)\s+we\s+(?:finish|wrap|end)|just\s+(?:finish|end)\s+(?:it|this))\b",
+    re.IGNORECASE,
+)
+
+#: Reasons a call stops getting the permission (content-free log categories).
+STICKY_UPSET = "upset_or_hurry"
+STICKY_WITHDRAWAL = "withdrawal"
+STICKY_CALLBACK = "callback"
+STICKY_BAD_LINE = "bad_line"
+
+
+def phone_casual_upset_or_hurry(text: Any) -> bool:
+    """True when the candidate's turn sounds upset or in a hurry. Pure."""
+    return isinstance(text, str) and _UPSET_HURRY_RE.search(text) is not None
+
+
+class PhoneCasualLedger:
+    """Per-call permission ledger (one per coordinator, never shared).
+
+    ``observe`` reads every candidate final first; ``offer`` decides one
+    instruction. ``offered`` / ``last_reason`` are content-free counters for
+    the log line and the tests."""
+
+    ADVANCE = "advance"
+    QUESTION_BACK = "question_back"
+
+    def __init__(self) -> None:
+        self.sticky: Optional[str] = None
+        self.turn_hardship = False
+        self.repeats = 0
+        self.offered = 0
+        self.declined = 0
+        self.last_reason: Optional[str] = None
+        #: The last eligible advance was offered the permission.
+        self._offered_last_advance = False
+
+    def observe(
+        self, text: Any, *, withdrawal: Any = None, callback: bool = False,
+        presence_kind: Any = None,
+    ) -> None:
+        """Read one candidate final. ``withdrawal`` is
+        ``phone.classify_midcall_withdrawal`` (any non-None class), ``callback``
+        ``phone.is_callback_request`` and ``presence_kind``
+        ``phone.phone_repeat_presence_kind`` for the same text."""
+        self.turn_hardship = phone_warm_facts.phone_warm_followup_hardship(text)
+        if self.sticky is not None:
+            return
+        if withdrawal is not None:
+            self.sticky = STICKY_WITHDRAWAL
+        elif callback is True:
+            self.sticky = STICKY_CALLBACK
+        elif phone_casual_upset_or_hurry(text):
+            self.sticky = STICKY_UPSET
+        elif presence_kind in ("line", "presence"):
+            self.sticky = STICKY_BAD_LINE
+        elif presence_kind == "repeat":
+            self.repeats += 1
+            if self.repeats >= 2:
+                self.sticky = STICKY_BAD_LINE
+
+    def offer(self, kind: str, *, first_question: bool = False) -> bool:
+        """May this instruction carry the casual permission?"""
+        if self.sticky is not None:
+            return self._no("sticky_" + self.sticky)
+        if self.turn_hardship:
+            return self._no("hardship_turn")
+        if kind == self.QUESTION_BACK:
+            return self._yes("question_back")
+        if kind != self.ADVANCE:
+            return self._no("not_eligible")
+        if first_question:
+            return self._no("first_question")
+        if self._offered_last_advance:
+            self._offered_last_advance = False
+            return self._no("alternate_turn")
+        self._offered_last_advance = True
+        return self._yes("advance")
+
+    def _yes(self, reason: str) -> bool:
+        self.offered += 1
+        self.last_reason = reason
+        return True
+
+    def _no(self, reason: str) -> bool:
+        self.declined += 1
+        self.last_reason = reason
+        return False

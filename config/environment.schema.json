@@ -266,6 +266,7 @@
         "PHONE_REPAIR_BUDGET": { "requiredInProduction": false, "secret": false },
         "PHONE_SPEECH_ADMISSION": { "requiredInProduction": false, "secret": false },
         "PHONE_EARLY_ANSWER_MAPPING": { "requiredInProduction": false, "secret": false },
+        "PHONE_CASUAL_ACKS": { "requiredInProduction": false, "secret": false },
         "PHONE_SPEECH_YIELD_SEC": { "requiredInProduction": false, "secret": false },
         "PHONE_SPEECH_YIELD_MAX_FALSE": { "requiredInProduction": false, "secret": false },
         "PHONE_RECONNECT_PROBES": { "requiredInProduction": false, "secret": false },

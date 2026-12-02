@@ -18,8 +18,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '0770-5740-9d6c-341a';
-const VOICE_ALL_OFF = '82e2-935d-3507-569a';
+const VOICE_ALL_ON = '2f52-135c-9122-03a6';
+const VOICE_ALL_OFF = 'a76a-992b-b128-0b66';
 const API_ALL_ON = 'bea3-d9d0-57a9-c66b';
 const API_ALL_OFF = 'af19-cd98-e4dd-0069';
 
@@ -74,7 +74,7 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
     PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS'],
     // M036 S21 needs S20's ledger.
     PHONE_REPAIR_BUDGET: ['PHONE_REPAIR_BUDGET', 'PHONE_SPEECH_ADMISSION'],
-    PHONE_WARM_FACTUAL_REPLIES: ['PHONE_WARM_FACTUAL_REPLIES', 'PHONE_EARLY_ANSWER_MAPPING'],
+    PHONE_WARM_FACTUAL_REPLIES: ['PHONE_WARM_FACTUAL_REPLIES', 'PHONE_EARLY_ANSWER_MAPPING', 'PHONE_CASUAL_ACKS'],
   };
   for (const name of voiceChildren) {
     assert.deepEqual(surgicalClosure(name, { app: 'voice', contract }), expected[name] ?? [name], name);
@@ -243,7 +243,7 @@ check('simulator arms are the baseline, the bundle, master-off and only SUPPORTE
 });
 
 // M036 S13: PHONE_FOLLOWUP_WORDING's one supported rollback state.
-const VOICE_ROLLBACK_WORDING = '5527-ccae-baa4-a9b8'; // pinned in tests/test_m036_followup_wording.py
+const VOICE_ROLLBACK_WORDING = '5c98-936a-0022-75f5'; // pinned in tests/test_m036_followup_wording.py
 const ROLLBACK = 'rollback:PHONE_FOLLOWUP_WORDING';
 
 check('the S13 wording rollback is the all-on pair plus PHONE_FOLLOWUP_WORDING=fixed, and validates', () => {
@@ -298,7 +298,7 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
 
 // M036 lane L: PHONE_RECONNECT_PROBES's one supported rollback state (no new
 // S07 / S13 probe on a resumed leg; a never-dropped call is unchanged).
-const VOICE_ROLLBACK_RECONNECT = '5727-106c-a2af-1f9f';
+const VOICE_ROLLBACK_RECONNECT = '12e0-df79-c7fd-0784';
 const ROLLBACK_RECONNECT = 'rollback:PHONE_RECONNECT_PROBES';
 
 check('the reconnect-probe rollback is the all-on pair plus PHONE_RECONNECT_PROBES=none, and validates', () => {

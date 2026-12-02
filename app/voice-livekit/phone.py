@@ -58,6 +58,7 @@ import gate_judge
 import phone_m036_bundle
 import phone_stt_shadow
 import phone_warm_facts
+import phone_casual_acks  # M036 S25 (pure; imports no phone module)
 import phone_early_answers  # M036 S23 (pure; imports no phone module)
 from observability import StructuredLogger, get_correlation_id
 from provider_resilience import (
@@ -14213,8 +14214,24 @@ def phone_generated_objective_covered(speech: Any, objective_text: Any) -> bool:
     return any(anchor in question for anchor in matched)
 
 
+def _compensation_drift_text(compact: str, casual_remark: bool) -> str:
+    """The text the ``compensation_drift`` veto reads.
+
+    M036 S25: on a turn offered the casual permission (``casual_remark``) a
+    free remark may mention pay, so only the sentences that ask something are
+    read (``phone_casual_acks.phone_casual_question_sentences``): a subset of
+    the words read today, so the veto can only fire less. Every other turn:
+    the whole text, exactly as before."""
+    if casual_remark is not True:
+        return compact
+    return phone_casual_acks.phone_casual_question_sentences(
+        compact, phone_generated_question_act_count,
+    )
+
+
 def phone_generated_prefix_authorized(
     speech: Any, objective_text: Any, *, control_text: Any = None,
+    casual_remark: bool = False,
 ) -> bool:
     """Allow an early acknowledgement clause, never an action/question tail."""
     if not isinstance(speech, str) or not any(ch.isalpha() for ch in speech):
@@ -14225,7 +14242,10 @@ def phone_generated_prefix_authorized(
     private_control = _private_phone_control_text(control_text, objective_text)
     if phone_instruction_echo_detected(compact, private_control):
         return False
-    if _COMPENSATION_OBJECTIVE_RE.search(compact) and not phone_is_compensation_objective(objective_text):
+    if (
+        _COMPENSATION_OBJECTIVE_RE.search(_compensation_drift_text(compact, casual_remark))
+        and not phone_is_compensation_objective(objective_text)
+    ):
         return False
     return True
 
@@ -14266,7 +14286,7 @@ def phone_streamed_leading_segment_safe(
 
 def phone_streamed_tail_hard_veto(
     speech: Any, objective_text: Any, *, control_text: Any = None,
-    candidate_text: Any = None,
+    candidate_text: Any = None, casual_remark: bool = False,
 ) -> str | None:
     """A0 (PR2b tail-veto): does the streamed-so-far text trip a HARD veto?
 
@@ -14303,7 +14323,7 @@ def phone_streamed_tail_hard_veto(
     if _GENERATED_CLOSING_RE.search(compact):
         return "premature_closing"
     if (
-        _COMPENSATION_OBJECTIVE_RE.search(compact)
+        _COMPENSATION_OBJECTIVE_RE.search(_compensation_drift_text(compact, casual_remark))
         and not phone_is_compensation_objective(objective_text)
         # Match the buffered path's suppression exactly (FIX 3, ~7555): an ack of
         # comp/notice the CANDIDATE volunteered is not drift.
@@ -14394,7 +14414,7 @@ class PhoneStreamedTailGate:
     def __init__(self, released: Any, objective: Any, *, control_text: Any = None,
                  candidate_text: Any = None,
                  text_of: Callable[[Any], str] | None = None,
-                 generation: Any = None) -> None:
+                 generation: Any = None, casual_remark: bool = False) -> None:
         self.released = released if isinstance(released, str) else ""
         #: The reply generation the node served when it STARTED (not when a
         #: truncation is reported): a mid-stream re-arm cannot relabel it.
@@ -14402,12 +14422,20 @@ class PhoneStreamedTailGate:
         self._objective = objective
         self._control_text = control_text
         self._candidate_text = candidate_text
+        #: M036 S25: the turn was offered the casual permission (the pay-word
+        #: veto then reads only the question sentences). False: as before.
+        self._casual_remark = casual_remark is True
         self._text_of = text_of or (lambda chunk: chunk if isinstance(chunk, str) else "")
         self._pending: list[Any] = []
         self._pending_texts: list[str] = []
         self.reason: str | None = None
 
     def _veto(self, text: str) -> str | None:
+        if self._casual_remark:
+            return phone_streamed_tail_hard_veto(
+                text, self._objective, control_text=self._control_text,
+                candidate_text=self._candidate_text, casual_remark=True,
+            )
         return phone_streamed_tail_hard_veto(
             text, self._objective, control_text=self._control_text,
             candidate_text=self._candidate_text,
@@ -14510,6 +14538,7 @@ def phone_generated_reply_rejection_reason(
     speech: Any, objective_text: Any, *, allow_closing: bool,
     control_text: Any = None, max_question_acts: int = 1,
     candidate_text: Any = None, enforce_objective: bool = False,
+    casual_remark: bool = False,
 ) -> str | None:
     """Return a sanitized reason for rejecting a generated phone reply.
 
@@ -14570,7 +14599,8 @@ def phone_generated_reply_rejection_reason(
         )
     objective_is_comp = phone_is_compensation_objective(objective_text)
     if (
-        _COMPENSATION_OBJECTIVE_RE.search(compact)
+        # M036 S25: a casual-permitted turn reads only its question sentences.
+        _COMPENSATION_OBJECTIVE_RE.search(_compensation_drift_text(compact, casual_remark))
         and not objective_is_comp
         # FIX 3: an ack of comp/notice the CANDIDATE volunteered is not drift.
         and not phone_candidate_introduced_compensation(candidate_text)
@@ -18247,11 +18277,28 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             reply generation captured when the node started."""
             if consumed_all or not phone_streamed_tail_recovery_enabled():
                 return None
+            if self._m036_casual_remark_active():  # M036 S25
+                return PhoneStreamedTailGate(
+                    "".join(stream_parts), objective,
+                    control_text=self._generation_control_text,
+                    candidate_text=self._generation_candidate_text, text_of=text_of,
+                    generation=generation, casual_remark=True,
+                )
             return PhoneStreamedTailGate(
                 "".join(stream_parts), objective,
                 control_text=self._generation_control_text,
                 candidate_text=self._generation_candidate_text, text_of=text_of,
                 generation=generation,
+            )
+
+        def _m036_casual_remark_active(self) -> bool:
+            """M036 S25: this generation answers a turn the coordinator offered
+            the casual permission (``_m036_casual_turn``, reset on every
+            authorization) and is not a closing. Off: always False."""
+            return (
+                getattr(self, "_m036_casual_turn", False) is True
+                and not getattr(self, "_generation_allow_closing", False)
+                and phone_casual_acks.phone_casual_acks_enabled()
             )
 
         def _m036_report_tail_truncation(self, gate: Any) -> None:
@@ -18387,7 +18434,22 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # M036 S23: a say-back of an earlier answer is armed for this
                 # reply (also on the Q&A invite that follows a last-key skip).
                 sayback = getattr(self, "_m036_early_sayback", None)
-                if (
+                if self._m036_casual_remark_active():
+                    # M036 S25 (owner 2026-12-02): on a turn offered the casual
+                    # permission the S09 acknowledgement checks stand aside for
+                    # the remark (no clause is dropped or replaced by a stock
+                    # line). The S23 say-back fidelity check still runs, alone;
+                    # the name cap above is unchanged.
+                    if sayback is not None and not self._generation_allow_closing:
+                        ack_guard = phone_warm_facts.PhoneWarmAckGuard(
+                            set(), objective=self._generation_objective,
+                            extra_check=_m036_sayback_check(sayback), only_extra=True,
+                        )
+                    _log.info(
+                        "unknown_event", error_type="phone_casual_acks",
+                        error_category="guard_stood_aside",
+                    )
+                elif (
                     (
                         (
                             self._turn_policy == "substantive"
@@ -18943,6 +19005,11 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # consent authority.
 
             objective = self._generation_objective
+            # M036 S25: a casual-permitted turn's pay-word veto reads only its
+            # question sentences (empty when off: every call below as before).
+            m036_casual: dict[str, Any] = (
+                {"casual_remark": True} if self._m036_casual_remark_active() else {}
+            )
             if (
                 not phone_generative_objective_guard_enabled()
                 or objective is None
@@ -19066,6 +19133,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         segment, objective,
                         control_text=self._generation_control_text,
                         candidate_text=self._generation_candidate_text,
+                        **m036_casual,
                     ) is None:
                         prefix_ok = True
                     else:
@@ -19086,6 +19154,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         assembled_prefix, objective,
                         control_text=self._generation_control_text,
                         candidate_text=self._generation_candidate_text,
+                        **m036_casual,
                     ) is None:
                         prefix_ok = True
                     else:
@@ -19183,6 +19252,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                                 candidate_speech, objective,
                                 control_text=self._generation_control_text,
                                 candidate_text=self._generation_candidate_text,
+                                **m036_casual,
                             )
                             if veto is not None:
                                 # This chunk would speak a HARD-veto condition
@@ -19218,6 +19288,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         ),
                         candidate_text=self._generation_candidate_text,
                         enforce_objective=False,
+                        **m036_casual,
                     )
                     if advisory_reason is not None:
                         _log.info(
@@ -19264,6 +19335,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     and phone_generated_prefix_authorized(
                         candidate_prefix, objective,
                         control_text=self._generation_control_text,
+                        **m036_casual,
                     )
                 ):
                     for buffered in held:
@@ -19289,6 +19361,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 # authorized objective is remedial/confirmation text that the
                 # plan-question contracts were never written for.
                 enforce_objective=(self._generation_phase == "screening"),
+                **m036_casual,
             )
             if rejection_reason is None:
                 self._m036_model_followup_ready(speech)  # M036 S13 (model only), before audio

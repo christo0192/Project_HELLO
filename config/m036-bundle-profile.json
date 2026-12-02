@@ -30,7 +30,8 @@
         { "name": "PHONE_ANSWER_ASSEMBLY", "slice": "S22", "requires": ["PHONE_INTERRUPTED_CREDIT_GUARD"], "profileRequires": [] },
         { "name": "PHONE_REPAIR_BUDGET", "slice": "S20", "requires": [], "profileRequires": [] },
         { "name": "PHONE_SPEECH_ADMISSION", "slice": "S21", "requires": ["PHONE_WATCHDOG_SPEECH_PAUSE", "PHONE_REPAIR_BUDGET"], "profileRequires": [] },
-        { "name": "PHONE_EARLY_ANSWER_MAPPING", "slice": "S23", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] }
+        { "name": "PHONE_EARLY_ANSWER_MAPPING", "slice": "S23", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] },
+        { "name": "PHONE_CASUAL_ACKS", "slice": "S25", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] }
       ],
       "config": {
         "PHONE_BULBUL_V4_VOICE": "simran_en_conversation",
