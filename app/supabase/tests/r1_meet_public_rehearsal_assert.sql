@@ -134,7 +134,8 @@ declare
 begin
   update screening_v2.r1_settings
      set enabled = true, paused = false, livekit_target = 'r1', max_concurrent_sessions = 15,
-         monthly_cap_minutes = 100000, pause_line_minutes = 100000, dashboard_minutes = 0
+         monthly_cap_minutes = 100000, pause_line_minutes = 100000, dashboard_minutes = 0,
+         auto_status_enabled = true
    where singleton;
   insert into auth.users (id, email) values (_r1_rehearsal.id(1, 1), 'rehearsal-owner@example.invalid')
   on conflict (id) do nothing;
@@ -321,6 +322,12 @@ begin
     v_res ->> 'status' = 'ok'
     and (select x.status = 'completed' and x.assessment_id = v_assessment from screening_v2.interview_rounds x where x.id = p_round),
     v_res::text);
+  -- The verdict's status effect (services/r1-assessment.ts, when R1 auto-status is on): the
+  -- audited candidate status write, on a candidate that may have no role.
+  v_res := screening_v2.r1_apply_status_effect(p_round, v_assessment, 'advance', '{}'::jsonb, v_start + interval '45 minutes');
+  raise notice 'R1 REHEARSAL INFO: % status effect %', p_label, v_res::text;
+  perform _r1_rehearsal.assert(p_label || ' r1_apply_status_effect (auto-status ON) answers ok with a real status write',
+    v_res ->> 'status' = 'ok' and v_res ->> 'status_write' <> 'flag_off', v_res::text);
   -- The runner closes the booking and records the scorecard feedback receipt before it posts.
   v_res := screening_v2.r1_meet_transition_booking(p_booking, 'in_call', 'completed', 'attempt_settled', v_start + interval '46 minutes');
   perform _r1_rehearsal.assert(p_label || ' the booking completes', v_res ->> 'status' = 'ok', v_res::text);
