@@ -96,6 +96,7 @@ describe('0138 shape', () => {
     // 0152_ashby_ai_interview_mappings.sql (AI Interview job mappings) adds a kind to ashby_job_mappings and lifts Ashby screening functions with one hunk each; it touches none of these tables.
     // 0153_r1_meet_public_duplicate_bounds.sql (M035 duplicate bounds) raises the bounds of three public R1 booking functions; it touches none of these tables.
     // 0154_r1_meet_public_person_first.sql (M035 person first) adds the public R1 person-wide gate and lifts the pooled import with one hunk; it touches none of these tables.
+    // 0155_r1_meet_videos.sql (Meet interview video) adds two R1 Meet video tables and three triggers; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -111,6 +112,7 @@ describe('0138 shape', () => {
       '0152_ashby_ai_interview_mappings.sql',
       '0153_r1_meet_public_duplicate_bounds.sql',
       '0154_r1_meet_public_person_first.sql',
+      '0155_r1_meet_videos.sql',
     ]);
   });
 

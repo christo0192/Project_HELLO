@@ -38,6 +38,10 @@
 --      completed sales_r1 round with 2 counted attempts. Which function refuses, at which step, with
 --      which code: the import path and the book path.
 --   D  a CLEAN person with 60 Ashby ids in the pool: imported and booked.
+--   F  0155 the Meet video row: opened by the session bind (asserted in every life above), the key
+--      pinned inside the recording prefix, the ready and deleted CHECKs, a recording erase making it
+--      `deleted` (still owing the Recall delete), a cascade delete leaving a Recall-purge outbox row,
+--      and the privileges.
 --   E  0154 r1_meet_public_person_state against the later steps: every person-wide case answers
 --      the same refusal as the step that refuses it today (or eligible where a later step decides
 --      on the candidate), HR's re-linkable retake round and a lapsed own round stay bookable, its
@@ -338,6 +342,11 @@ begin
   v_session := (v_res ->> 'session_id')::uuid;
   v_res := screening_v2.r1_meet_bind_session(p_booking, v_session, v_start + interval '2 minutes');
   perform _r1_rehearsal.assert(p_label || ' bind_session ok', v_res ->> 'status' = 'ok', v_res::text);
+  -- 0155: binding the session of a booking that holds a Recall bot opens its Meet video row.
+  perform _r1_rehearsal.assert(p_label || ' the Meet video row is awaiting, on this booking and bot',
+    (select v.status = 'awaiting' and v.booking_id = p_booking and v.recall_bot_id = _r1_rehearsal.id(30, p_n)
+            and v.round_id = p_round and v.key is null and v.recall_media_deleted_at is null
+       from screening_v2.interview_round_meet_videos v where v.session_id = v_session));
   -- The call runs and ends (the worker's own status writes), then the attempt is settled.
   update screening_v2.call_sessions set status = 'waiting' where id = v_session and status = 'created';
   update screening_v2.call_sessions set status = 'in_progress' where id = v_session and status = 'waiting';
@@ -796,6 +805,70 @@ begin
                      and not has_function_privilege('authenticated', p.oid, 'execute'))
        from pg_proc p where p.oid in ('screening_v2.r1_meet_public_round_reusable(uuid, timestamptz)'::regprocedure,
                                       'screening_v2.r1_meet_public_done_r1(uuid)'::regprocedure)));
+end;
+$$;
+
+-- =============================================================================================
+-- F. 0155 interview_round_meet_videos (Meet interview video).
+-- =============================================================================================
+do $$
+declare
+  b constant uuid := _r1_rehearsal.id(40, 101);
+  v screening_v2.interview_round_meet_videos%rowtype;
+  prefix text;
+begin
+  select * into v from screening_v2.interview_round_meet_videos x where x.booking_id = b;
+  perform _r1_rehearsal.assert('F A1''s completed Meet booking has its video row', v.session_id is not null);
+  prefix := 'r1/' || v.round_id::text || '/' || v.session_id::text || '/';
+  -- The key is pinned inside the attempt's recording prefix, and nowhere else.
+  perform _r1_rehearsal.raises('F the key must be <recording prefix>meet-video.mp4',
+    format('update screening_v2.interview_round_meet_videos set key = %L where session_id = %L', prefix || 'other.mp4', v.session_id), '23514');
+  perform _r1_rehearsal.raises('F ready needs the stored object''s facts',
+    format('update screening_v2.interview_round_meet_videos set status = %L where session_id = %L', 'ready', v.session_id), '23514');
+  perform _r1_rehearsal.raises('F deleted needs deleted_at',
+    format('update screening_v2.interview_round_meet_videos set status = %L where session_id = %L', 'deleted', v.session_id), '23514');
+  update screening_v2.interview_round_meet_videos
+     set status = 'ready', bucket = 'ik-r1-recordings', key = prefix || 'meet-video.mp4', bytes = 1048576,
+         sha256 = repeat('a', 64), etag = 'etag-1', content_type = 'video/mp4', fetched_at = now(), updated_at = now()
+   where session_id = v.session_id;
+  perform _r1_rehearsal.assert('F a stored video is ready', (select x.status = 'ready' from screening_v2.interview_round_meet_videos x where x.session_id = v.session_id));
+  -- The attempt's recording row, erased (erase.ts purges the prefix, then writes the tombstone).
+  insert into screening_v2.interview_round_recordings (session_id, round_id, bucket, prefix, requested_mode, status, delete_after)
+  values (v.session_id, v.round_id, 'ik-r1-recordings', prefix, 'audio', 'ready', now() + interval '90 days');
+  update screening_v2.interview_round_recordings
+     set status = 'deleted', deleted_at = now(), delete_reason = 'consent_withdrawn', updated_at = now()
+   where session_id = v.session_id;
+  perform _r1_rehearsal.assert('F a recording erase makes the video deleted, its key gone, still owing the Recall delete',
+    (select x.status = 'deleted' and x.key is null and x.bucket is null and x.deleted_at is not null and x.recall_media_deleted_at is null
+       from screening_v2.interview_round_meet_videos x where x.session_id = v.session_id));
+  -- A cascade (a candidate delete, a DSAR) leaves the Recall-side delete in the outbox.
+  delete from screening_v2.interview_round_attempts a where a.session_id = v.session_id;
+  perform _r1_rehearsal.assert('F a cascade delete removes the row and queues its Recall delete',
+    not exists (select 1 from screening_v2.interview_round_meet_videos x where x.session_id = v.session_id)
+    and exists (select 1 from screening_v2.r1_meet_video_recall_purge o
+                 where o.recall_bot_id = v.recall_bot_id and o.reason = 'row_deleted' and o.done_at is null));
+  -- A row whose Recall media is already gone leaves nothing to purge.
+  select * into v from screening_v2.interview_round_meet_videos x where x.booking_id = _r1_rehearsal.id(40, 201);
+  update screening_v2.interview_round_meet_videos set recall_media_deleted_at = now(), status = 'none', updated_at = now()
+   where session_id = v.session_id;
+  delete from screening_v2.interview_round_attempts a where a.session_id = v.session_id;
+  perform _r1_rehearsal.assert('F a row with its Recall media already deleted queues nothing',
+    not exists (select 1 from screening_v2.r1_meet_video_recall_purge o where o.recall_bot_id = v.recall_bot_id));
+  -- Privileges and posture.
+  perform _r1_rehearsal.assert('F both tables: RLS on, closed to anon and authenticated, service_role may read and write',
+    (select bool_and(c.relrowsecurity
+                     and not has_table_privilege('anon', c.oid, 'select') and not has_table_privilege('authenticated', c.oid, 'select')
+                     and has_table_privilege('service_role', c.oid, 'select') and has_table_privilege('service_role', c.oid, 'update')
+                     and not has_table_privilege('service_role', c.oid, 'truncate'))
+       from pg_class c
+      where c.oid in ('screening_v2.interview_round_meet_videos'::regclass, 'screening_v2.r1_meet_video_recall_purge'::regclass)));
+  perform _r1_rehearsal.assert('F the three trigger functions: security definer, pinned, executable by no API role',
+    (select count(*) = 3 and bool_and(p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+                     and not has_function_privilege('service_role', p.oid, 'execute')
+                     and not has_function_privilege('anon', p.oid, 'execute'))
+       from pg_proc p
+      where p.pronamespace = 'screening_v2'::regnamespace
+        and p.proname in ('open_r1_meet_video_row', 'erase_r1_meet_video_row', 'purge_on_r1_meet_video_delete')));
 end;
 $$;
 
