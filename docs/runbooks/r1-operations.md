@@ -4787,26 +4787,49 @@ now has a video for HR, in the same place and under the same rules as a browser 
   at once without video under the Idempotency-Key `<key>-nv`, and one alert `r1_meet_video_create_rejected`
   is logged. That booking then has no video (its row ends `none` / `no_video`).
 - **Best effort after the call.** A failed fetch, upload or Recall delete never changes the booking, the
-  attempt, the scoring or the scorecard.
+  attempt, the scoring or the scorecard. The video row is opened by a trigger inside
+  `r1_meet_bind_session` (the step that puts Lexy into the call); that insert can never fail the bind:
+  any error (2 s lock bound) is swallowed with a `r1_meet_video_open_skipped sqlstate=<code>` database
+  warning, and the 15-minute sweep opens the missing row (`open_missing_r1_meet_video_rows`, finished
+  bookings changed within 72 h).
 - **Erasure.** The video sits inside the attempt's recording prefix, so retention, consent withdrawal,
   DSAR and the purge outbox remove it with the recording. The Recall copy is deleted as soon as ours is
   verified; the 15-minute sweep sends every Recall delete still owed (after an erase, a failed delete,
   or a row deleted by a candidate delete) and alerts `r1_meet_video_recall_delete_overdue` past 24 h.
-- **A download host we do not know.** Media is only fetched from Recall's own domain or a Recall S3
-  bucket. Any other host: one alert `r1_meet_video_host_not_allowed` (`error_type` `aws_other` or `other`,
-  never the URL), the row ends `failed` / `host_not_allowed`, and the media is LEFT at Recall for its 48 h
-  so nothing is lost. Widen the allow-list in `meet-video-facts.ts` with a reviewed change.
+- **Where the download may come from.** Recall documents only "a pre-signed S3 link", so media is
+  fetched from Recall's own domain (`recall`) or ANY Amazon S3 host (`recall_s3` when the bucket names
+  Recall, else `s3_other`), https only, no user info, no IP literal, no non-default port. A redirect is
+  re-checked hop by hop against the same list (at most 3 hops) and never followed to another host. Every
+  stored video logs the class that served it (`..._host_<class>_redir_<n>`): after the first real files,
+  tighten the list in `meet-video-facts.ts` with a reviewed change. Any other host: one alert
+  `r1_meet_video_host_not_allowed` (`error_type` `aws_other`, `other`, or `redirect_<class>`, never the
+  URL), the row ends `failed` / `host_not_allowed`.
+- **A failed copy is left at Recall.** Whatever the reason (`not_mp4`, `too_large`, `fetch_exhausted`,
+  `host_not_allowed`, ...), a `failed` row's media is NOT deleted by us: Recall keeps it for its 48 h
+  (counted from the recording), then deletes it itself; the sweep records that after 50 h. To recover a
+  video by hand within that window: read the row's `recall_bot_id` and `failure_reason`
+  (`select recall_bot_id, failure_reason, updated_at from screening_v2.interview_round_meet_videos where
+  session_id = '<session>'`). For a transient cause (`fetch_exhausted`), let the lane try again:
+  `update screening_v2.interview_round_meet_videos set status = 'awaiting', attempts = 0,
+  failure_reason = null, updated_at = now() - interval '1 hour' where session_id = '<session>' and status
+  = 'failed'` (the next sweep re-drives it). Otherwise download it from the Recall dashboard (the bot's
+  recording, mixed video) and hand it to the owner. An erase still wins: an erased row's media IS deleted
+  at Recall.
+- **No video asked for.** With the switch off, or after the `-nv` fallback, the row still opens; the lane
+  reads Recall ONCE after the call and ends it `none` / `no_video` (no alert). HR then sees the usual
+  audio-only note. Until that read (the call itself plus up to about 25 minutes), the page says the
+  video is still being saved.
 
 Log lines (all `r1_meet_video_*`, closed words only):
 
 | `error_category` | `error_type` | Meaning |
 |---|---|---|
-| `r1_meet_video_stored` | `size_<b>_dur_<b>_dim_<b>` | A video was copied and verified (size, duration and height buckets). |
+| `r1_meet_video_stored` | `size_<b>_dur_<b>_dim_<b>_host_<class>_redir_<n>` | A video was copied and verified (size, duration and height buckets; the host class that served it; checked redirects). |
 | `r1_meet_video_recall_deleted` | the row status | Recall's copy was deleted. |
 | `r1_meet_video_recall_delete_failed` | `<category>:<status>` | Recall refused the delete (a 400 while processing is normal); the sweep retries. |
 | `r1_meet_video_recall_delete_overdue` | `rows_<n>` | Deletes owed for more than 24 h. Check the Recall key. |
 | `r1_meet_video_failed` | the reason | `too_large` (over 2 GiB), `recall_not_ready` (6 h), `recall_video_failed`, `not_mp4`, `fetch_exhausted`, ... |
-| `r1_meet_video_host_not_allowed` | `aws_other` / `other` | See above. |
+| `r1_meet_video_host_not_allowed` | `aws_other` / `other` / `redirect_<class>` | See above. The media is left at Recall. |
 | `r1_meet_video_create_rejected` | category, `http_status` | The video create was refused; the bot was created without video. |
 | `r1_meet_video_switch_invalid` | none | The switch holds a value that is neither on nor off: treated as off. |
 

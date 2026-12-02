@@ -115,6 +115,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
+as $$
 declare
   v_lock_timeout text;
 begin

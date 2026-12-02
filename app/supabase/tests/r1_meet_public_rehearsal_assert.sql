@@ -872,6 +872,89 @@ begin
 end;
 $$;
 
+-- F1 (live-call safety): the bind trigger can never fail r1_meet_bind_session. B2's booking is put
+-- back in the call with its video row gone; the insert is forced to fail (a CHECK, then a lock
+-- error); the bind still answers ok and the booking moves on; the sweep's SQL then opens the row.
+do $$
+declare
+  b constant uuid := _r1_rehearsal.id(40, 202);
+  s uuid;
+  lt_before text;
+  res jsonb;
+  opened integer;
+  reset_booking constant text := 'update screening_v2.r1_meet_bookings set status = ''in_call'', reason = ''eligible'', session_id = null, updated_at = now() where id = %L';
+begin
+  select x.session_id into s from screening_v2.interview_round_meet_videos x where x.booking_id = b;
+  perform _r1_rehearsal.assert('F1 B2 has its video row to start from', s is not null);
+  delete from screening_v2.interview_round_meet_videos x where x.session_id = s;
+  execute format(reset_booking, b);
+  set local lock_timeout = '7s';
+  lt_before := current_setting('lock_timeout');
+  -- (1) a constraint the insert cannot meet.
+  alter table screening_v2.interview_round_meet_videos add constraint zz_f1_force_fail check (false) not valid;
+  res := screening_v2.r1_meet_bind_session(b, s, now());
+  perform _r1_rehearsal.assert('F1 a failing video insert (CHECK): the bind still answers ok', res ->> 'status' = 'ok', res::text);
+  perform _r1_rehearsal.assert('F1 the session is bound and no video row exists',
+    (select x.session_id = s from screening_v2.r1_meet_bookings x where x.id = b)
+    and not exists (select 1 from screening_v2.interview_round_meet_videos x where x.session_id = s));
+  perform _r1_rehearsal.assert('F1 the trigger''s lock_timeout does not leak out of a failed insert', current_setting('lock_timeout') = lt_before,
+    current_setting('lock_timeout'));
+  alter table screening_v2.interview_round_meet_videos drop constraint zz_f1_force_fail;
+  -- (2) a lock error (55P03, what a lock wait past the trigger's 2 s bound raises).
+  execute format(reset_booking, b);
+  create function pg_temp.zz_f1_lock() returns trigger language plpgsql as
+    'begin raise exception using errcode = ''55P03'', message = ''simulated lock wait''; end';
+  create trigger zz_f1_lock before insert on screening_v2.interview_round_meet_videos
+    for each row execute function pg_temp.zz_f1_lock();
+  res := screening_v2.r1_meet_bind_session(b, s, now());
+  perform _r1_rehearsal.assert('F1 a lock error on the video insert: the bind still answers ok', res ->> 'status' = 'ok', res::text);
+  -- The booking moves on: the call ends and the booking completes.
+  res := screening_v2.r1_meet_transition_booking(b, 'in_call', 'completed', 'attempt_settled', now());
+  perform _r1_rehearsal.assert('F1 the booking still moves on to completed', res ->> 'status' = 'ok', res::text);
+  drop trigger zz_f1_lock on screening_v2.interview_round_meet_videos;
+  perform _r1_rehearsal.assert('F1 still no video row before the sweep',
+    not exists (select 1 from screening_v2.interview_round_meet_videos x where x.session_id = s));
+  -- The sweep's SQL, as the API's role: opens the missing row, once.
+  set local role service_role;
+  opened := screening_v2.open_missing_r1_meet_video_rows(50, now());
+  reset role;
+  perform _r1_rehearsal.assert('F1 the sweep opens the missing row, awaiting, on this booking and bot',
+    opened >= 1 and (select v.status = 'awaiting' and v.booking_id = b and v.recall_bot_id = _r1_rehearsal.id(30, 202)
+                      from screening_v2.interview_round_meet_videos v where v.session_id = s), opened::text);
+  set local role service_role;
+  opened := screening_v2.open_missing_r1_meet_video_rows(50, now());
+  reset role;
+  perform _r1_rehearsal.assert('F1 the sweep is idempotent: a second call opens nothing', opened = 0, opened::text);
+  -- Bounded in time: a booking last changed more than 72 h ago is never opened.
+  delete from screening_v2.interview_round_meet_videos x where x.session_id = s;
+  update screening_v2.r1_meet_bookings set updated_at = now() - interval '73 hours' where id = b;
+  perform _r1_rehearsal.assert('F1 a booking older than 72 h is not opened',
+    screening_v2.open_missing_r1_meet_video_rows(50, now()) = 0
+    and not exists (select 1 from screening_v2.interview_round_meet_videos x where x.session_id = s));
+  -- (3) the working path still opens the row from the bind, and restores lock_timeout.
+  execute format(reset_booking, b);
+  res := screening_v2.r1_meet_bind_session(b, s, now());
+  perform _r1_rehearsal.assert('F1 the normal bind opens the row and restores lock_timeout',
+    res ->> 'status' = 'ok' and current_setting('lock_timeout') = lt_before
+    and exists (select 1 from screening_v2.interview_round_meet_videos x where x.session_id = s and x.status = 'awaiting'),
+    res::text || ' lock_timeout=' || current_setting('lock_timeout'));
+  perform _r1_rehearsal.assert('F1 the repair function: invoker rights, pinned, executable by service_role only',
+    (select not p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+            and has_function_privilege('service_role', p.oid, 'execute')
+            and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+       from pg_proc p where p.oid = 'screening_v2.open_missing_r1_meet_video_rows(integer, timestamptz)'::regprocedure));
+  -- The erase trigger is NOT wrapped: an erase that cannot mark the video fails (and is retried).
+  alter table screening_v2.interview_round_meet_videos add constraint zz_f1_no_erase check (status <> 'deleted') not valid;
+  insert into screening_v2.interview_round_recordings (session_id, round_id, bucket, prefix, requested_mode, status, delete_after)
+  select s, x.round_id, 'ik-r1-recordings', 'r1/' || x.round_id || '/' || s || '/', 'audio', 'ready', now() + interval '90 days'
+    from screening_v2.interview_round_meet_videos x where x.session_id = s;
+  perform _r1_rehearsal.raises('F1 an erase whose video row cannot be marked fails the tombstone write',
+    format('update screening_v2.interview_round_recordings set status = %L, deleted_at = now(), delete_reason = %L, updated_at = now() where session_id = %L',
+           'deleted', 'consent_withdrawn', s), '23514');
+  alter table screening_v2.interview_round_meet_videos drop constraint zz_f1_no_erase;
+end;
+$$;
+
 do $$
 declare
   n integer;
