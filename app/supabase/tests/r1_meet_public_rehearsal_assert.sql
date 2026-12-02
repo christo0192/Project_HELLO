@@ -103,13 +103,20 @@ language sql as $$
                          and j.name not like 'r1.%'))
 $$;
 
--- The r1-meet jobs of one booking, in creation order: kind/op and dedup key.
+-- The r1-meet jobs of one booking: kind/op and dedup key, ordered by dedup key (the jobs of one
+-- transaction share created_at, so creation order is not observable).
 create function _r1_rehearsal.jobs(p_booking uuid) returns jsonb
 language sql as $$
   select coalesce(jsonb_agg(jsonb_build_object('kind', j.payload ->> 'kind', 'op', j.payload ->> 'op',
-                                               'dedup_key', j.dedup_key) order by j.created_at, j.id), '[]'::jsonb)
+                                               'dedup_key', j.dedup_key) order by j.dedup_key), '[]'::jsonb)
     from screening_v2.job_queue j
    where j.name = 'r1-meet' and j.payload ->> 'booking_id' = p_booking::text
+$$;
+
+-- A list of jobs in the order jobs() answers them.
+create function _r1_rehearsal.sorted(p_jobs jsonb) returns jsonb
+language sql immutable as $$
+  select coalesce(jsonb_agg(e.val order by e.val ->> 'dedup_key'), '[]'::jsonb) from jsonb_array_elements(p_jobs) e(val)
 $$;
 
 -- The form's consent proof exactly as book.ts sends it.
@@ -155,5 +162,276 @@ begin
   perform _r1_rehearsal.assert('S exactly one sales_r1 role, ours',
     (select count(*) = 1 and bool_and(x.id = _r1_rehearsal.id(2, 1)) from screening_v2.roles x
       where x.interview_kind = 'sales_r1'));
+end;
+$$;
+
+-- The form submit for person n, exactly in book.ts order, stopping at the first answer that is not
+-- a success (as the API does). p_candidate NULL takes the import path (match-flow.ts decided
+-- `import`: an Active application on a live mapped job with no link); otherwise the book path.
+-- Answers every step's answer, the step it stopped at ('booked' when it went through) and the ids.
+create function _r1_rehearsal.submit(
+  p_n integer, p_candidate uuid, p_application text, p_person text, p_pool text[], p_job text,
+  p_start timestamptz, p_now timestamptz
+) returns jsonb language plpgsql as $$
+declare
+  v_out jsonb := jsonb_build_object('n', p_n);
+  v_res jsonb;
+  v_candidate uuid := p_candidate;
+begin
+  -- 1. The per-IP, per-email and global lookup buckets (r1MeetLookupThrottleKeys: digests).
+  v_res := screening_v2.r1_meet_public_throttle_hit(
+    array[_r1_rehearsal.digest('ip-' || p_n), _r1_rehearsal.digest('email-' || p_n), _r1_rehearsal.digest('global-lookup-' || p_n)],
+    array[20, 5, 300], 3600, p_now);
+  v_out := v_out || jsonb_build_object('throttle', v_res);
+  if v_res ->> 'status' <> 'ok' or jsonb_array_length(v_res -> 'over') > 0 then
+    return v_out || jsonb_build_object('stopped_at', 'throttle');
+  end if;
+  -- 2. The slot grid (loadR1PublicSlotSnapshot).
+  v_res := screening_v2.r1_meet_public_capacity(p_start - interval '1 day', p_start + interval '1 day', p_now);
+  v_out := v_out || jsonb_build_object('capacity_admits', v_res -> 'admits');
+  if v_res ->> 'status' <> 'ok' or (v_res ->> 'admits')::boolean is not true then
+    return v_out || jsonb_build_object('stopped_at', 'capacity');
+  end if;
+  -- 3. The rows of the typed email (findR1PublicLocalRows: email only, p_limit 101).
+  v_res := screening_v2.r1_meet_public_local_rows(_r1_rehearsal.email(p_n), null, 101);
+  v_out := v_out || jsonb_build_object('local_rows', v_res);
+  if v_res ->> 'status' <> 'ok' then
+    return v_out || jsonb_build_object('stopped_at', 'local_rows');
+  end if;
+  -- 4. The import (import.ts -> import-store.ts), only on the import path.
+  if v_candidate is null then
+    v_res := screening_v2.r1_meet_public_import_person_application(
+      p_application, p_person, p_pool, p_job, null, 'Rehearsal Person ' || p_n, _r1_rehearsal.email(p_n), null, p_now);
+    v_out := v_out || jsonb_build_object('import', v_res);
+    if v_res ->> 'status' not in ('imported', 'exists') then
+      return v_out || jsonb_build_object('stopped_at', 'import');
+    end if;
+    v_candidate := (v_res ->> 'candidate_id')::uuid;
+  end if;
+  v_out := v_out || jsonb_build_object('candidate_id', v_candidate);
+  -- 5. The whole person (person-store.ts).
+  v_res := screening_v2.r1_meet_public_person_check(v_candidate, p_application, p_pool, p_now);
+  v_out := v_out || jsonb_build_object('person', v_res);
+  if v_res ->> 'status' <> 'eligible' then
+    return v_out || jsonb_build_object('stopped_at', 'person');
+  end if;
+  -- 6. The booking precheck (store.precheck).
+  v_res := screening_v2.r1_meet_public_precheck(v_candidate, p_application, p_now);
+  v_out := v_out || jsonb_build_object('precheck', v_res);
+  if v_res ->> 'status' <> 'eligible' then
+    return v_out || jsonb_build_object('stopped_at', 'precheck');
+  end if;
+  -- 7. The global book bucket (40 an hour).
+  v_res := screening_v2.r1_meet_public_throttle_hit(array[_r1_rehearsal.digest('global-book-' || p_n)], array[40], 3600, p_now);
+  if v_res ->> 'status' <> 'ok' or jsonb_array_length(v_res -> 'over') > 0 then
+    return v_out || jsonb_build_object('book_throttle', v_res, 'stopped_at', 'book_throttle');
+  end if;
+  -- 8. The create (store.create), with the arguments book.ts sends.
+  v_res := screening_v2.r1_meet_create_round_from_public(
+    _r1_rehearsal.id(40, p_n), _r1_rehearsal.id(41, p_n), v_candidate, p_application,
+    'https://meet.google.com/abc-defg-hij', p_start, p_start + interval '45 minutes', _r1_rehearsal.id(1, 1),
+    _r1_rehearsal.consent(), 2, 20, 20, 'r1_dex_sales', 7200, p_now);
+  v_out := v_out || jsonb_build_object('create', v_res);
+  if v_res ->> 'status' <> 'booked' then
+    return v_out || jsonb_build_object('stopped_at', 'create');
+  end if;
+  return v_out || jsonb_build_object('stopped_at', 'booked', 'booking_id', v_res -> 'booking_id',
+                                     'round_id', v_res -> 'round_id');
+end;
+$$;
+
+-- Everything SQL does after a booking of person n, in the order the r1-meet runner, the manage page,
+-- Recall's events, the bridge, the voice worker and the scorer drive it, each answer asserted. The
+-- booking moves one day later first; the bot, the call and the feedback happen on the moved slot.
+-- p_label prefixes every assertion. Answers the session and assessment ids and the booking's jobs.
+create function _r1_rehearsal.life(p_label text, p_n integer, p_booking uuid, p_round uuid, p_candidate uuid,
+                                   p_start timestamptz, p_now timestamptz)
+returns jsonb language plpgsql as $$
+declare
+  v_res jsonb;
+  v_start constant timestamptz := p_start + interval '1 day';
+  v_end constant timestamptz := p_start + interval '1 day 45 minutes';
+  v_md constant text := _r1_rehearsal.digest('manage-' || p_n);
+  v_ticket constant text := _r1_rehearsal.digest('ticket-' || p_n);
+  v_session uuid;
+  v_assessment constant uuid := _r1_rehearsal.id(50, p_n);
+  v_work_before constant jsonb := _r1_rehearsal.screening_work();
+begin
+  perform _r1_rehearsal.assert(p_label || ' create queued exactly ensure_bot, the calendar invite and the Ashby tag add',
+    _r1_rehearsal.jobs(p_booking) = _r1_rehearsal.sorted(jsonb_build_array(
+      jsonb_build_object('kind', 'ensure_bot', 'op', null, 'dedup_key', 'r1-meet:ensure-bot:' || p_booking),
+      jsonb_build_object('kind', 'calendar_sync', 'op', 'invite', 'dedup_key', 'r1-meet:calendar:' || p_booking || ':invite'),
+      jsonb_build_object('kind', 'ashby_booked_tag', 'op', 'add', 'dedup_key', 'r1-meet:ashby-tag:' || p_booking || ':add'))),
+    _r1_rehearsal.jobs(p_booking)::text);
+  -- The manage link (book.ts mints it after the create), the manage page, the invite.
+  v_res := screening_v2.r1_meet_public_set_manage_digest(p_booking, v_md, p_now + interval '1 minute');
+  perform _r1_rehearsal.assert(p_label || ' set_manage_digest ok', v_res = '{"status": "ok"}'::jsonb, v_res::text);
+  v_res := screening_v2.r1_meet_public_manage_read(v_md, 1800, 3, p_now + interval '2 minutes');
+  perform _r1_rehearsal.assert(p_label || ' manage_read: pending, can move and cancel',
+    v_res ->> 'status' = 'ok' and v_res ->> 'booking_status' = 'pending' and (v_res ->> 'can_move')::boolean
+    and (v_res ->> 'can_cancel')::boolean and (v_res ->> 'consent_current')::boolean, v_res::text);
+  v_res := screening_v2.r1_meet_public_set_calendar_state(p_booking, '{created}', 'invited', p_now + interval '3 minutes');
+  perform _r1_rehearsal.assert(p_label || ' the invite is sent (calendar invited)', v_res ->> 'calendar_state' = 'invited', v_res::text);
+  -- The move from the manage link (one day later).
+  v_res := screening_v2.r1_meet_public_move_booking(p_booking, v_md, 0, v_start, v_end, 2, 20, 20, 3, 1800, 7200,
+                                                    p_now + interval '4 minutes');
+  perform _r1_rehearsal.assert(p_label || ' move: moved, version 1',
+    v_res ->> 'status' = 'moved' and (v_res ->> 'version')::integer = 1, v_res::text);
+  -- The bot (ensure_bot -> r1_meet_set_bot attach), the bridge ticket, Recall's join events.
+  v_res := screening_v2.r1_meet_set_bot(p_booking, 'attach', 1, 0, _r1_rehearsal.id(30, p_n), p_now + interval '5 minutes');
+  perform _r1_rehearsal.assert(p_label || ' set_bot attach: bot_scheduled',
+    v_res ->> 'status' = 'ok' and v_res ->> 'booking_status' = 'bot_scheduled', v_res::text);
+  v_res := screening_v2.r1_meet_arm_ticket(p_booking, v_ticket, v_start - interval '15 minutes', v_end + interval '30 minutes',
+                                           p_now + interval '6 minutes');
+  perform _r1_rehearsal.assert(p_label || ' arm_ticket ok', v_res ->> 'status' = 'ok', v_res::text);
+  v_res := screening_v2.r1_meet_transition_booking(p_booking, 'bot_scheduled', 'bot_joining', 'eligible', v_start - interval '2 minutes');
+  perform _r1_rehearsal.assert(p_label || ' Recall joining: bot_joining', v_res ->> 'status' = 'ok', v_res::text);
+  v_res := screening_v2.r1_meet_transition_booking(p_booking, 'bot_joining', 'human_present', 'eligible', v_start);
+  perform _r1_rehearsal.assert(p_label || ' the candidate is in the Meet: human_present', v_res ->> 'status' = 'ok', v_res::text);
+  v_res := screening_v2.r1_meet_claim_ticket(v_ticket, v_start + interval '1 minute');
+  perform _r1_rehearsal.assert(p_label || ' the bridge claims its ticket: in_call',
+    v_res ->> 'status' = 'ok'
+    and (select x.status = 'in_call' from screening_v2.r1_meet_bookings x where x.id = p_booking), v_res::text);
+  -- The voice worker is admitted on the round and binds its session to the booking.
+  v_res := screening_v2.r1_admit_attempt(p_round, _r1_rehearsal.digest('nonce-' || p_n), v_start + interval '2 minutes');
+  perform _r1_rehearsal.assert(p_label || ' r1_admit_attempt admits the Meet round (consent from the form)',
+    v_res ->> 'status' = 'ok', v_res::text);
+  v_session := (v_res ->> 'session_id')::uuid;
+  v_res := screening_v2.r1_meet_bind_session(p_booking, v_session, v_start + interval '2 minutes');
+  perform _r1_rehearsal.assert(p_label || ' bind_session ok', v_res ->> 'status' = 'ok', v_res::text);
+  -- The call runs and ends (the worker's own status writes), then the attempt is settled.
+  update screening_v2.call_sessions set status = 'waiting' where id = v_session and status = 'created';
+  update screening_v2.call_sessions set status = 'in_progress' where id = v_session and status = 'waiting';
+  update screening_v2.call_sessions set status = 'completed', terminal_reason = 'conversation_complete'
+   where id = v_session and status = 'in_progress';
+  perform _r1_rehearsal.assert(p_label || ' the session completed',
+    (select x.status = 'completed' from screening_v2.call_sessions x where x.id = v_session));
+  v_res := screening_v2.r1_settle_attempt(v_session, 'complete', v_start + interval '40 minutes');
+  perform _r1_rehearsal.assert(p_label || ' r1_settle_attempt complete: counted',
+    v_res ->> 'status' = 'ok' and (v_res ->> 'counted')::boolean, v_res::text);
+  -- The scorer's assessment, attached to the round.
+  insert into screening_v2.assessments
+    (id, session_id, candidate_id, schema_version, revision, metric_results, scoring_status,
+     weighted_score_5, overall_score, recommendation, raw, provenance)
+  values (v_assessment, v_session, p_candidate, 2, 1, '[]'::jsonb, 'complete', 3.0, 67, 'advance', '{}'::jsonb,
+          '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"r1-scoring-2026-10.1","timestamp":"2026-12-01T10:00:00Z"}'::jsonb);
+  v_res := screening_v2.r1_attach_assessment(p_round, v_session, v_assessment, 'advance', 80, true, '{}'::jsonb,
+                                             v_start + interval '45 minutes');
+  perform _r1_rehearsal.assert(p_label || ' r1_attach_assessment ok: the round is completed with the verdict',
+    v_res ->> 'status' = 'ok'
+    and (select x.status = 'completed' and x.assessment_id = v_assessment from screening_v2.interview_rounds x where x.id = p_round),
+    v_res::text);
+  -- The runner closes the booking and records the scorecard feedback receipt before it posts.
+  v_res := screening_v2.r1_meet_transition_booking(p_booking, 'in_call', 'completed', 'attempt_settled', v_start + interval '46 minutes');
+  perform _r1_rehearsal.assert(p_label || ' the booking completes', v_res ->> 'status' = 'ok', v_res::text);
+  v_res := screening_v2.r1_meet_record_receipt('ashby', 'ashby-schedule:feedback:' || p_booking || ':' || v_assessment,
+    'scorecard_feedback', p_booking, true,
+    jsonb_build_object('kind', 'scorecard_feedback', 'booking_id', p_booking, 'assessment_id', v_assessment),
+    null, v_start + interval '50 minutes');
+  -- receipts.ts always sends p_enqueue true: the receipt and its r1-meet job in one transaction.
+  perform _r1_rehearsal.assert(p_label || ' the feedback receipt is recorded and its job enqueued',
+    v_res ->> 'status' = 'inserted' and (v_res ->> 'enqueued')::boolean, v_res::text);
+  -- None of it started screening work.
+  perform _r1_rehearsal.assert(p_label || ' nothing written to ashby_operations, phone_engagements, ashby_resume_ingestions or a screening job',
+    _r1_rehearsal.screening_work() = v_work_before, _r1_rehearsal.screening_work()::text || ' vs ' || v_work_before::text);
+  return jsonb_build_object('session_id', v_session, 'assessment_id', v_assessment,
+                            'jobs', _r1_rehearsal.jobs(p_booking));
+end;
+$$;
+
+-- =============================================================================================
+-- A. A CLEAN person on the AI Interview mapping: imported as a shell with NO role, booked, and run
+--    to the feedback receipt; a second person booked and cancelled on the manage link.
+-- =============================================================================================
+do $$
+declare
+  t0 constant timestamptz := '2026-12-14 04:00:00+00';
+  a_start constant timestamptz := '2026-12-15 05:00:00+00';
+  app constant text := _r1_rehearsal.id(22, 101)::text;
+  person constant text := _r1_rehearsal.id(26, 101)::text;
+  ai_mapping uuid;
+  out jsonb;
+  life jsonb;
+  cand uuid;
+  link_id uuid;
+  res jsonb;
+begin
+  select m.id into ai_mapping from screening_v2.ashby_job_mappings m
+   where m.external_job_id = 'rehearsal-ai-interview-job' and m.archived_at is null;
+
+  out := _r1_rehearsal.submit(101, null, app, person, array[person], 'rehearsal-ai-interview-job', a_start, t0);
+  perform _r1_rehearsal.assert('A1 the typed email is unknown locally before the import',
+    out -> 'local_rows' = '{"status": "ok", "rows": []}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('A1 the import answers imported', out -> 'import' ->> 'status' = 'imported', out::text);
+  cand := (out ->> 'candidate_id')::uuid;
+  select l.id into link_id from screening_v2.ashby_application_links l
+   where l.provider = 'ashby' and l.external_application_id = app;
+  perform _r1_rehearsal.assert('A1 the shell has NO role, and its link is on the AI Interview mapping with intake r1_public_booking',
+    (select c.role_id is null from screening_v2.candidates c where c.id = cand)
+    and (select l.job_mapping_id = ai_mapping and l.intake_type = 'r1_public_booking' and l.candidate_id = cand
+                and lower(l.external_candidate_id) = lower(person)
+           from screening_v2.ashby_application_links l where l.id = link_id), out::text);
+  perform _r1_rehearsal.assert('A1 person_check, precheck: eligible',
+    out -> 'person' = '{"status": "eligible"}'::jsonb and out -> 'precheck' = '{"status": "eligible"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('A1 the create answers booked/created on a round of the sales_r1 role',
+    out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'created'
+    and (select r.role_id = _r1_rehearsal.id(2, 1) and r.channel = 'meet' and r.status = 'invited'
+           from screening_v2.interview_rounds r where r.id = (out ->> 'round_id')::uuid), out::text);
+  res := screening_v2.r1_meet_public_local_rows(_r1_rehearsal.email(101), null, 101);
+  perform _r1_rehearsal.assert('A1 after the import the typed email finds one bookable row',
+    jsonb_array_length(res -> 'rows') = 1 and (res -> 'rows' -> 0 ->> 'mapping_enabled')::boolean
+    and not (res -> 'rows' -> 0 ->> 'link_terminal')::boolean, res::text);
+
+  life := _r1_rehearsal.life('A1', 101, (out ->> 'booking_id')::uuid, (out ->> 'round_id')::uuid, cand, a_start, t0);
+  perform _r1_rehearsal.assert('A1 the whole life of the booking queued exactly: ensure_bot, invite, tag add, the move''s calendar update and the scorecard feedback',
+    (select count(*) = 1 from jsonb_array_elements(life -> 'jobs') e(val)
+      where e.val ->> 'kind' = 'scorecard_feedback' and e.val ->> 'dedup_key' like 'r1-meet:receipt:%')
+    and (select jsonb_agg(e.val order by e.val ->> 'dedup_key') from jsonb_array_elements(life -> 'jobs') e(val)
+          where e.val ->> 'kind' <> 'scorecard_feedback') = _r1_rehearsal.sorted(jsonb_build_array(
+      jsonb_build_object('kind', 'ensure_bot', 'op', null, 'dedup_key', 'r1-meet:ensure-bot:' || (out ->> 'booking_id')),
+      jsonb_build_object('kind', 'calendar_sync', 'op', 'invite', 'dedup_key', 'r1-meet:calendar:' || (out ->> 'booking_id') || ':invite'),
+      jsonb_build_object('kind', 'ashby_booked_tag', 'op', 'add', 'dedup_key', 'r1-meet:ashby-tag:' || (out ->> 'booking_id') || ':add'),
+      jsonb_build_object('kind', 'calendar_sync', 'op', 'move', 'dedup_key', 'r1-meet:calendar:' || (out ->> 'booking_id') || ':move:1'))),
+    (life -> 'jobs')::text);
+  perform _r1_rehearsal.assert('A1 the round is completed with one counted attempt and the verdict',
+    (select r.status = 'completed' and r.attempts_counted = 1 and r.recommendation = 'advance'
+       from screening_v2.interview_rounds r where r.id = (out ->> 'round_id')::uuid));
+
+  -- The 0152 guards still refuse screening work for this link (positive control: the counts above
+  -- are unchanged because nothing tried, not because a guard is missing).
+  perform _r1_rehearsal.raises('A1 guard: a phone engagement for the AI Interview link',
+    format('insert into screening_v2.phone_engagements (application_link_id) values (%L)', link_id), 'P0001');
+  perform _r1_rehearsal.raises('A1 guard: a resume ingestion for the AI Interview link',
+    format('insert into screening_v2.ashby_resume_ingestions (application_link_id) values (%L)', link_id), 'P0001');
+  perform _r1_rehearsal.raises('A1 guard: an Ashby operation for the AI Interview link',
+    format('insert into screening_v2.ashby_operations (application_link_id) values (%L)', link_id), 'P0001');
+  res := screening_v2.enqueue_ashby_operation(link_id, 'scorecard_write', 'rehearsal-op-101', null, null, _r1_rehearsal.id(1, 1));
+  perform _r1_rehearsal.assert('A1 guard: enqueue_ashby_operation for the AI Interview link is refused (blocked_terminal), nothing written',
+    res ->> 'status' <> 'inserted'
+    and not exists (select 1 from screening_v2.ashby_operations o where o.application_link_id = link_id), res::text);
+
+  -- A second person on the AI Interview job books and cancels from the manage link.
+  out := _r1_rehearsal.submit(102, null, _r1_rehearsal.id(22, 102)::text, _r1_rehearsal.id(26, 102)::text,
+                              array[_r1_rehearsal.id(26, 102)::text], 'rehearsal-ai-interview-job',
+                              a_start + interval '2 hours', t0);
+  perform _r1_rehearsal.assert('A2 a second AI Interview person is booked', out ->> 'stopped_at' = 'booked', out::text);
+  res := screening_v2.r1_meet_public_set_manage_digest((out ->> 'booking_id')::uuid, _r1_rehearsal.digest('manage-102'),
+                                                       t0 + interval '1 minute');
+  res := screening_v2.r1_meet_public_cancel_booking(_r1_rehearsal.digest('manage-102'), false, 1800, t0 + interval '2 minutes');
+  perform _r1_rehearsal.assert('A2 the manage link cancels: booking and round cancelled',
+    res ->> 'status' = 'cancelled'
+    and (select b.status = 'cancelled' and b.reason = 'candidate_cancelled' from screening_v2.r1_meet_bookings b
+          where b.id = (out ->> 'booking_id')::uuid)
+    and (select r.status = 'cancelled' from screening_v2.interview_rounds r where r.id = (out ->> 'round_id')::uuid), res::text);
+  perform _r1_rehearsal.assert('A2 the cancel queued the calendar cancel and the Ashby tag removal',
+    _r1_rehearsal.jobs((out ->> 'booking_id')::uuid) @> jsonb_build_array(
+      jsonb_build_object('kind', 'calendar_sync', 'op', 'cancel', 'dedup_key', 'r1-meet:calendar:' || (out ->> 'booking_id') || ':cancel'),
+      jsonb_build_object('kind', 'ashby_booked_tag', 'op', 'remove', 'dedup_key', 'r1-meet:ashby-tag:' || (out ->> 'booking_id') || ':remove')),
+    _r1_rehearsal.jobs((out ->> 'booking_id')::uuid)::text);
+  -- A cancel is not a completed R1: the same person can book again.
+  out := _r1_rehearsal.submit(1021, (out ->> 'candidate_id')::uuid, _r1_rehearsal.id(22, 102)::text, _r1_rehearsal.id(26, 102)::text,
+                              array[_r1_rehearsal.id(26, 102)::text], 'rehearsal-ai-interview-job',
+                              a_start + interval '3 hours', t0 + interval '3 minutes');
+  perform _r1_rehearsal.assert('A2 after the cancel the same person books again (book path)', out ->> 'stopped_at' = 'booked', out::text);
 end;
 $$;
