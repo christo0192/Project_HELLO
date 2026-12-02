@@ -11,7 +11,7 @@ import { auditAccessDenied, recordAudit } from '../lib/audit.js';
 import { projectRecordingContext } from '../lib/r1/recording/context.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
 import { withRecordingAttempts } from '../lib/r1/recording/summary.js';
-import { parseR1QueueQuery, readR1Queue } from '../lib/r1/queue.js';
+import { parseR1QueueQuery, readR1Queue, readR1RoundResults } from '../lib/r1/queue.js';
 import { STAFF_LOCALE, readR1Review } from '../lib/r1/review.js';
 import { Queue } from '../lib/queue/index.js';
 import { PgAdapter } from '../lib/queue/pg-adapter.js';
@@ -76,19 +76,24 @@ r1Router.post('/candidates/:id/interview-rounds', requireRole('interviewer'), as
 r1Router.get('/candidates/:id/interview-rounds', requireRole('viewer'), async (req, res, next) => { try {
   if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'invalid_id' });
   const candidate = await candidateAccess(req, res, req.params.id, false); if (!candidate) return;
-  const { data, error } = await supabase.from('interview_rounds').select('id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,pending_reject_until,consent_locale,created_at,created_by,channel').eq('candidate_id', req.params.id).order('created_at', { ascending: false });
+  const { data, error } = await supabase.from('interview_rounds').select('id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,pending_reject_until,consent_locale,created_at,created_by,channel,assessment_id').eq('candidate_id', req.params.id).order('created_at', { ascending: false });
   if (error) throw error;
   // A staff dry run promises no decision use, so the page must be able to tell it from the candidate's own.
   // `channel` (0142, M034): a Meet round is booked in Ashby and its link is never reissued, so the page
   // marks it and offers no reissue. Only the two closed words leave; anything else reads as our browser link.
   // It is not a verdict, so the appeal mapping below keeps it.
-  const marked = (data ?? []).map(({ consent_locale, channel, ...round }) => ({ ...round, is_staff_dry_run: consent_locale === STAFF_LOCALE, channel: channel === 'meet' ? 'meet' as const : 'browser' as const }));
+  // `result`: what the round's result reads as (lib/r1/verdict.ts r1ShownVerdict, owner 2026-11-26 /
+  // 2026-12-02): an older round whose verdict a failed check withheld shows it by display only. Read only
+  // when results may be shown; a failed read leaves `result` out and the page reads the round as before.
+  const blocked = candidate.decision_use_blocked_at != null;
+  const results = blocked ? null : await readR1RoundResults(supabase as never, data ?? []);
+  const marked = (data ?? []).map(({ consent_locale, channel, assessment_id: _assessment, ...round }) => ({ ...round, is_staff_dry_run: consent_locale === STAFF_LOCALE, channel: channel === 'meet' ? 'meet' as const : 'browser' as const, ...(results ? { result: results.get(String(round.id)) ?? null } : {}) }));
   // While an appeal blocks decision use the result is withheld at read time, as the phone list does
   // (latest_recommendation / latest_score in routes/candidates.ts); the stored round is untouched.
   // status_write and pending_reject_until go with them: each gives the verdict away (0115 allows
   // pending_reject_until only on a reject). `scores_withheld` tells a reader that the nulls mean
   // withheld, not unscored, even if its copy of the candidate predates the appeal.
-  const rounds = candidate.decision_use_blocked_at != null ? marked.map((round) => ({ ...round, recommendation: null, overall: null, status_write: null, pending_reject_until: null, scores_withheld: true })) : marked;
+  const rounds = blocked ? marked.map((round) => ({ ...round, recommendation: null, overall: null, status_write: null, pending_reject_until: null, scores_withheld: true })) : marked;
   res.json({ rounds: await withRecordingAttempts(supabase as never, rounds) });
 } catch (e) { next(e); } });
 

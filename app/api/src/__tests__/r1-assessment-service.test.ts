@@ -2,9 +2,11 @@
  * services/r1-assessment.ts: the orchestration around the scorer. The SQL semantics of the
  * attach/apply RPCs (CAS, 24 h window, override monitor) are proven on real Postgres by
  * app/supabase/tests/r1_scorer_assert.sql; these tests prove the service drives them correctly,
- * is idempotent, and fails closed to human_review.
+ * is idempotent, and applies the owner's rule (lib/r1/verdict.ts, R1_VERDICT_ALWAYS_ACTS, default on):
+ * every scored verdict is stored and acts, failed checks become warnings, and a role-play below the
+ * turn floor is not scored. The switch off restores the old fail-closed-to-human_review rule.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CANDIDATE_ID,
   ROUND_ID,
@@ -160,22 +162,182 @@ describe('a valid gated score', () => {
   });
 });
 
-describe('fail closed to human_review (no status effect)', () => {
+describe('the verdict always acts: a failed check is a warning beside it (owner 2026-11-26 / 2026-12-02)', () => {
+  it('a gate failure (the worker never reported session_facts) stores, attaches and applies the scored verdict', async () => {
+    const logRows = cleanLogRows().filter((row) => row.event_type !== 'session_facts');
+    const { db } = setup(tablesWithInterview({ logRows }));
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true, statusWrite: 'flag_off' });
+    const row = db.tables.assessments![0]!;
+    expect(row.recommendation).toBe('advance');
+    expect(row.overall_score).toBe(67);
+    expect(row.scoring_status).toBe('complete');
+    expect(row.raw.recommendation).toBe('advance');
+    expect(row.raw.r1).toMatchObject({ valid: false, verdict_policy: 'always_acts', scored_recommendation: 'advance' });
+    // The check is not lost: it is recorded and read as a warning.
+    expect(row.raw.r1.gate.passed).toBe(false);
+    expect(row.raw.r1.gate.failures).toContain('fidelity_facts_missing');
+    expect(row.raw.r1.administration_quality.status).toBe('review');
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'advance', p_valid: true, p_overall: 67 });
+    expect(db.rpcCalls[0]!.args.p_audit).toMatchObject({ gate_passed: false, verdict_policy: 'always_acts' });
+    expect(db.rpcCalls[0]!.args.p_audit.gate_failures).toContain('fidelity_facts_missing');
+    expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'advance' });
+  });
+
+  it.each([
+    ['AI latency over 3 s', (log: ReturnType<typeof cleanLogRows>) => log.map((row) => (row.event_type === 'session_facts'
+      ? { ...row, payload: { ...(row.payload as object), first_audio_p95_ms: 4700 } } : row)), 'latency_p95_exceeded'],
+    ['a learner commitment beyond its level', (log: ReturnType<typeof cleanLogRows>) => [...log,
+      { event_type: 'guard_hit', turn_index: 30, family_id: null, payload: { kind: 'commitment' }, created_at: '2026-10-06T10:05:00.000Z' }],
+    'out_of_level_commitment'],
+    ['a role-play under 10 minutes', (log: ReturnType<typeof cleanLogRows>) => log.map((row) => (row.event_type === 'session_facts'
+      ? { ...row, payload: { ...(row.payload as object), roleplay_seconds: 300 } } : row)), 'roleplay_too_short'],
+    ['an objection never raised', (log: ReturnType<typeof cleanLogRows>) => log.filter((row) =>
+      !(row.family_id === 'F3' && row.event_type === 'family_delivered')), 'family_missing:f3'],
+  ] as const)('%s alone: the verdict is stored and acts, with that check as its warning', async (_label, edit, code) => {
+    const { db } = setup(tablesWithInterview({ logRows: edit(cleanLogRows()) as never }));
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true });
+    const row = db.tables.assessments![0]!;
+    expect(row.recommendation).toBe('advance');
+    expect(row.raw.r1.gate.failures).toEqual([code]);
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'advance', p_valid: true });
+  });
+
+  it('disagreeing runs store the median verdict, with the disagreement recorded as a warning', async () => {
+    let calls = 0;
+    const infer = vi.fn(async () => modelAnswer(rows, allScores(calls++ === 0 ? 2 : 3)));
+    const { db } = setup(tablesWithInterview());
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true });
+    const row = db.tables.assessments![0]!;
+    expect(row.recommendation).toBe('advance');
+    expect(row.raw.r1.agreement).toEqual({ runs_agree: false, disagreement: ['recommendation_differs'] });
+    expect(row.raw.r1.gate.failures).toEqual(['runs_disagree']);
+  });
+
+  it('several failed checks together (bot side and candidate side) still leave the verdict standing', async () => {
+    const logRows = cleanLogRows().filter((row) => row.event_type !== 'session_facts');
+    let calls = 0;
+    const infer = vi.fn(async () => modelAnswer(rows, allScores(calls++ === 0 ? 2 : 3)));
+    const tables = tablesWithInterview({ logRows });
+    tables.interview_round_attempts![0]!.outcome = 'provider_error';
+    const { db } = setup(tables);
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true });
+    expect(db.tables.assessments![0]!.raw.r1.gate.failures)
+      .toEqual(['fidelity_facts_missing', 'runs_disagree', 'system_failure_outcome']);
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'advance', p_valid: true });
+  });
+
+  it('a low scored verdict acts too: a gate-failed reject reaches the status effect (the pending reject path)', async () => {
+    const logRows = cleanLogRows().filter((row) => row.event_type !== 'session_facts');
+    const rpc = vi.fn((fn: string) => (fn === 'r1_attach_assessment'
+      ? { data: { status: 'ok' } }
+      : { data: { status: 'ok', status_write: 'pending_reject' } }));
+    const { db } = setup(tablesWithInterview({ logRows }), rpc as never);
+    const infer = vi.fn(async () => modelAnswer(rows, allScores(1)));
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(result).toMatchObject({ recommendation: 'reject', valid: false, decides: true, statusWrite: 'pending_reject' });
+    expect(db.rpcCalls.map((call) => call.fn)).toEqual(['r1_attach_assessment', 'r1_apply_status_effect']);
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'reject', p_valid: true, p_overall: 0 });
+    expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'reject' });
+  });
+
+  it('a candidate with no evidence-eligible speech gets a placeholder and NO model call', async () => {
+    const botOnly = rows.filter((row) => row.speaker === 'bot');
+    const { db } = setup(tablesWithInterview({ turns: botOnly }));
+    const infer = goodInfer();
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ recommendation: 'human_review', valid: false, decides: false });
+    const row = db.tables.assessments![0]!;
+    expect(row.scoring_status).toBe('incomplete_evidence');
+    expect(row.weighted_score_5).toBeNull();
+    expect(row.recommendation).toBeNull();
+    expect(row.raw.r1.outcome).toBe('no_candidate_speech');
+    expect(row.metric_results).toHaveLength(5);
+    expect(row.metric_results.every((m: any) => m.evidenceStatus === 'insufficient_evidence' && m.score === null)).toBe(true);
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'human_review', p_valid: false, p_overall: null });
+  });
+
+  it('an incomplete scorecard (a metric insufficient in every run) still gets its verdict from the scored metrics', async () => {
+    const infer = vi.fn(async () => modelAnswer(rows, { ...allScores(3), [R1_METRIC_KEYS.negotiation]: null }));
+    const { db } = setup(tablesWithInterview());
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true });
+    expect(db.tables.assessments![0]!.scoring_status).toBe('incomplete_evidence');
+    expect(db.tables.assessments![0]!.recommendation).toBe('advance');
+    expect(db.tables.assessments![0]!.raw.r1.gate.failures).toContain('scoring_incomplete');
+  });
+});
+
+describe('too little role-play is not scored (owner 2026-12-02, the floor of 8 qualifying turns)', () => {
+  /** Keeps only the first `keep` candidate role-play turns. */
+  const roleplayTurns = (keep: number) => {
+    const kept = new Set(rows.filter((r) => r.speaker === 'candidate' && r.phase === 'roleplay').slice(0, keep).map((r) => r.turn_index));
+    return rows.filter((r) => !(r.speaker === 'candidate' && r.phase === 'roleplay' && !kept.has(r.turn_index)));
+  };
+
+  it('below the floor: no model call, no overall, no verdict, no status effect, and the count recorded', async () => {
+    const turns = roleplayTurns(3);
+    const { db } = setup(tablesWithInterview({ turns }));
+    const infer = goodInfer();
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ recommendation: 'human_review', valid: false, decides: false });
+    const row = db.tables.assessments![0]!;
+    expect(row).toMatchObject({ recommendation: null, overall_score: null, weighted_score_5: null, scoring_status: 'incomplete_evidence' });
+    expect(row.metric_results.every((m: any) => m.evidenceStatus === 'insufficient_evidence' && m.score === null)).toBe(true);
+    expect(row.metric_results[0].rationale).toMatch(/not enough role-play to score \(3 candidate role-play turns.*at least 8/);
+    expect(row.raw.r1).toMatchObject({ outcome: 'too_little_roleplay', code: 'too_little_roleplay', valid: false });
+    expect(row.raw.r1.gate.failures).toEqual(['too_little_roleplay', 'too_few_candidate_turns']);
+    expect(row.raw.r1.administration_quality.counts).toMatchObject({ qualifyingTurns: 3 });
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'human_review', p_valid: false, p_overall: null });
+    expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'human_review' });
+  });
+
+  it('exactly at the floor (8 turns) is scored and its verdict acts', async () => {
+    const turns = roleplayTurns(8);
+    const { db } = setup(tablesWithInterview({ turns }));
+    const infer = vi.fn(async () => modelAnswer(turns, allScores(3)));
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ recommendation: 'advance', decides: true });
+    expect(db.tables.assessments![0]!.raw.r1.administration_quality.counts.qualifyingTurns).toBe(8);
+  });
+
+  it('a re-run of a below-floor attempt decides it again with no model call', async () => {
+    const { db } = setup(tablesWithInterview({ turns: roleplayTurns(2) }));
+    const infer = goodInfer();
+    await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).not.toHaveBeenCalled();
+    expect(db.tables.assessments!.map((row: any) => row.raw.r1.outcome)).toEqual(['too_little_roleplay', 'too_little_roleplay']);
+  });
+});
+
+describe('R1_VERDICT_ALWAYS_ACTS off restores the old rule: fail closed to human_review (no status effect)', () => {
+  beforeEach(() => vi.stubEnv('R1_VERDICT_ALWAYS_ACTS', 'false'));
+  afterEach(() => vi.unstubAllEnvs());
+
   it('a gate failure (the worker never reported session_facts) stores human_review but keeps the score', async () => {
     const logRows = cleanLogRows().filter((row) => row.event_type !== 'session_facts');
     const { db } = setup(tablesWithInterview({ logRows }));
     const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
-    expect(result).toMatchObject({ recommendation: 'human_review', valid: false });
+    expect(result).toMatchObject({ recommendation: 'human_review', valid: false, decides: false });
     const row = db.tables.assessments![0]!;
     expect(row.recommendation).toBeNull();
     expect(row.overall_score).toBe(67);
     expect(row.scoring_status).toBe('complete');
     expect(row.raw.recommendation).toBe('human_review');
     expect(row.raw.r1.scored_recommendation).toBe('advance');
+    expect(row.raw.r1.verdict_policy).toBe('gate');
     expect(row.raw.r1.gate.passed).toBe(false);
     expect(row.raw.r1.gate.failures).toContain('fidelity_facts_missing');
     expect(row.raw.r1.administration_quality.status).toBe('review');
     expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'human_review', p_valid: false, p_overall: 67 });
+    expect(db.rpcCalls[0]!.args.p_audit).toMatchObject({ verdict_policy: 'gate' });
     expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'human_review' });
   });
 
@@ -190,23 +352,6 @@ describe('fail closed to human_review (no status effect)', () => {
     expect(row.raw.r1.gate.failures).toContain('runs_disagree');
   });
 
-  it('a candidate with no evidence-eligible speech gets a placeholder and NO model call', async () => {
-    const botOnly = rows.filter((row) => row.speaker === 'bot');
-    const { db } = setup(tablesWithInterview({ turns: botOnly }));
-    const infer = goodInfer();
-    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
-    expect(infer).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ recommendation: 'human_review', valid: false });
-    const row = db.tables.assessments![0]!;
-    expect(row.scoring_status).toBe('incomplete_evidence');
-    expect(row.weighted_score_5).toBeNull();
-    expect(row.recommendation).toBeNull();
-    expect(row.raw.r1.outcome).toBe('no_candidate_speech');
-    expect(row.metric_results).toHaveLength(5);
-    expect(row.metric_results.every((m: any) => m.evidenceStatus === 'insufficient_evidence' && m.score === null)).toBe(true);
-    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'human_review', p_valid: false, p_overall: null });
-  });
-
   it('an incomplete scorecard (a metric insufficient in every run) is human_review', async () => {
     const infer = vi.fn(async () => modelAnswer(rows, { ...allScores(3), [R1_METRIC_KEYS.negotiation]: null }));
     const { db } = setup(tablesWithInterview());
@@ -214,6 +359,30 @@ describe('fail closed to human_review (no status effect)', () => {
     expect(result.recommendation).toBe('human_review');
     expect(db.tables.assessments![0]!.scoring_status).toBe('incomplete_evidence');
     expect(db.tables.assessments![0]!.recommendation).toBeNull();
+  });
+
+  it('a role-play below the floor is scored by the model as before (and withheld by the gate)', async () => {
+    const kept = new Set(rows.filter((r) => r.speaker === 'candidate' && r.phase === 'roleplay').slice(0, 3).map((r) => r.turn_index));
+    const turns = rows.filter((r) => !(r.speaker === 'candidate' && r.phase === 'roleplay' && !kept.has(r.turn_index)));
+    const { db } = setup(tablesWithInterview({ turns }));
+    const infer = vi.fn(async () => modelAnswer(turns, allScores(3)));
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).toHaveBeenCalledTimes(3);
+    expect(result).toMatchObject({ recommendation: 'human_review', decides: false });
+    expect(db.tables.assessments![0]!.raw.r1.outcome).toBe('scored');
+    expect(db.tables.assessments![0]!.raw.r1.gate.failures).toContain('too_few_candidate_turns');
+  });
+
+  it('a row the rule wrote keeps acting on a re-run after the switch is turned off (no flip-flop)', async () => {
+    vi.stubEnv('R1_VERDICT_ALWAYS_ACTS', 'true');
+    const logRows = cleanLogRows().filter((row) => row.event_type !== 'session_facts');
+    const { db } = setup(tablesWithInterview({ logRows }));
+    await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
+    vi.stubEnv('R1_VERDICT_ALWAYS_ACTS', 'false');
+    db.rpcCalls.length = 0;
+    const again = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
+    expect(again).toMatchObject({ reused: true, recommendation: 'advance', valid: false, decides: true });
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'advance', p_valid: true });
   });
 });
 
@@ -685,7 +854,7 @@ describe('idempotent re-run', () => {
     }
   });
 
-  it('adopts a stored human_review assessment as invalid', async () => {
+  it('adopts a stored gate-failed verdict as deciding: it was written under the rule', async () => {
     const logRows = cleanLogRows().filter((row) => row.event_type !== 'session_facts');
     const { db } = setup(tablesWithInterview({ logRows }));
     await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
@@ -693,8 +862,26 @@ describe('idempotent re-run', () => {
     const infer = goodInfer();
     const again = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
     expect(infer).not.toHaveBeenCalled();
-    expect(again).toMatchObject({ reused: true, valid: false, recommendation: 'human_review' });
+    expect(again).toMatchObject({ reused: true, valid: false, decides: true, recommendation: 'advance' });
+    expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'advance', p_valid: true });
+  });
+
+  it('never acts retroactively: an OLDER gate-failed row (column NULL, no verdict_policy) re-drives as human_review', async () => {
+    const { db } = setup(tablesWithInterview());
+    db.tables.assessments!.push({
+      id: 'older', session_id: SESSION_ID, schema_version: 2, revision: 1, recommendation: null, overall_score: 40,
+      raw: { recommendation: 'human_review', r1: { outcome: 'scored', valid: false, scored_recommendation: 'reject',
+        gate: { passed: false, failures: ['latency_p95_exceeded'] } } },
+    });
+    const infer = goodInfer();
+    const again = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).not.toHaveBeenCalled();
+    expect(again).toMatchObject({ reused: true, recommendation: 'human_review', valid: false, decides: false });
     expect(db.rpcCalls[0]!.args).toMatchObject({ p_recommendation: 'human_review', p_valid: false });
+    expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'human_review' });
+    // The stored row is never rewritten.
+    expect(db.tables.assessments).toHaveLength(1);
+    expect(db.tables.assessments![0]).toMatchObject({ recommendation: null, overall_score: 40 });
   });
 
   it('a failure placeholder is superseded by a successful re-score (revision 2)', async () => {
@@ -806,12 +993,12 @@ describe('session guards', () => {
       .rejects.toThrow('r1_attempt_missing');
   });
 
-  it('a system-failure attempt outcome fails the gate (human_review)', async () => {
+  it('a system-failure attempt outcome fails the gate: a warning beside the verdict', async () => {
     const tables = tablesWithInterview();
     tables.interview_round_attempts![0]!.outcome = 'provider_error';
     const { db } = setup(tables);
     const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
-    expect(result.recommendation).toBe('human_review');
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true });
     expect(db.tables.assessments![0]!.raw.r1.gate.failures).toContain('system_failure_outcome');
   });
 });
@@ -832,42 +1019,42 @@ describe('a COUNTED attempt that did not complete is still scored (never a dead-
     return tables;
   }
 
-  it('scores a candidate who left after the role-play: a real scorecard, human_review, and the reason', async () => {
+  it('scores a candidate who left after the role-play: a real scorecard, its verdict, and the reason as a warning', async () => {
     const { db, rpc } = setup(failedCounted('candidate_left', 'worker_crash'));
     const infer = goodInfer();
     const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
 
     expect(infer).toHaveBeenCalledTimes(3);
-    expect(result).toMatchObject({ recommendation: 'human_review', valid: false, attach: 'ok' });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true, attach: 'ok' });
     const row = db.tables.assessments![0]!;
     expect(row.scoring_status).toBe('complete');
     expect(row.overall_score).toBe(67);
-    // Stored NULL (the CHECK admits only advance|hold|reject); human_review preserved in raw.
-    expect(row.recommendation).toBeNull();
-    expect(row.raw.recommendation).toBe('human_review');
+    // A candidate-side check blocks nothing either (owner 2026-12-02): the column holds the verdict.
+    expect(row.recommendation).toBe('advance');
+    expect(row.raw.recommendation).toBe('advance');
     expect(row.raw.r1.scored_recommendation).toBe('advance');
     expect(row.raw.r1.valid).toBe(false);
     expect(row.raw.r1.gate.failures).toEqual(['session_not_completed', 'session_not_clean']);
     expect(row.raw.r1.administration_quality.status).toBe('review');
-    // The round is settled: attach then apply, neither valid nor with a status effect.
+    // The round is settled: attach then apply, the verdict carried to both.
     expect(rpc).toHaveBeenCalledTimes(2);
     expect(db.rpcCalls[0]).toMatchObject({ fn: 'r1_attach_assessment' });
     expect(db.rpcCalls[0]!.args).toMatchObject({
-      p_round_id: ROUND_ID, p_session_id: SESSION_ID, p_recommendation: 'human_review', p_valid: false, p_overall: 67,
+      p_round_id: ROUND_ID, p_session_id: SESSION_ID, p_recommendation: 'advance', p_valid: true, p_overall: 67,
     });
     expect(db.rpcCalls[1]).toMatchObject({ fn: 'r1_apply_status_effect' });
-    expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'human_review' });
+    expect(db.rpcCalls[1]!.args).toMatchObject({ p_recommendation: 'advance' });
   });
 
   it('a residency-timeout end also records the system failure', async () => {
     const { db } = setup(failedCounted('residency_timeout', 'residency_timeout'));
     const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
-    expect(result).toMatchObject({ recommendation: 'human_review', valid: false });
+    expect(result).toMatchObject({ recommendation: 'advance', valid: false, decides: true });
     expect(db.tables.assessments![0]!.raw.r1.gate.failures)
       .toEqual(['system_failure_outcome', 'session_not_completed', 'session_not_clean']);
   });
 
-  it('an incomplete role-play is scored with its coverage gaps listed, never silently', async () => {
+  it('an incomplete role-play below the floor is not scored, with its checks listed, never silently', async () => {
     // The candidate gave only the first two role-play answers and left.
     const firstTwo = new Set(
       rows.filter((r) => r.speaker === 'candidate' && r.phase === 'roleplay').slice(0, 2).map((r) => r.turn_index),
@@ -875,10 +1062,13 @@ describe('a COUNTED attempt that did not complete is still scored (never a dead-
     const turns = rows.filter((r) => r.phase !== 'wrapup' && r.phase !== 'closing' && r.phase !== 'roleplay_exit'
       && !(r.speaker === 'candidate' && r.phase === 'roleplay' && !firstTwo.has(r.turn_index)));
     const { db } = setup(failedCounted('candidate_left', 'worker_crash', { turns }));
-    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
-    expect(result).toMatchObject({ recommendation: 'human_review', valid: false });
+    const infer = goodInfer();
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
+    expect(infer).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ recommendation: 'human_review', valid: false, decides: false });
+    expect(db.tables.assessments![0]!.raw.r1.outcome).toBe('too_little_roleplay');
     const failures = db.tables.assessments![0]!.raw.r1.gate.failures as string[];
-    expect(failures).toEqual(expect.arrayContaining(['too_few_candidate_turns', 'session_not_completed', 'session_not_clean']));
+    expect(failures).toEqual(expect.arrayContaining(['too_little_roleplay', 'too_few_candidate_turns', 'session_not_completed', 'session_not_clean']));
   });
 
   it('a failed session with no candidate speech gets the human_review placeholder and no model call', async () => {
@@ -897,7 +1087,7 @@ describe('a COUNTED attempt that did not complete is still scored (never a dead-
     await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
     const again = await runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW });
     expect(infer).toHaveBeenCalledTimes(3);
-    expect(again).toMatchObject({ reused: true, recommendation: 'human_review', valid: false });
+    expect(again).toMatchObject({ reused: true, recommendation: 'advance', valid: false, decides: true });
     expect(db.tables.assessments).toHaveLength(1);
   });
 
@@ -1134,7 +1324,9 @@ describe('M037 S06 staged sessions: mode first, masked scorer input, the second 
     const row = db.tables.assessments![0]!;
     expect(row.raw.r1.gate.failures).toContain('staged_map_missing');
     expect(row.raw.r1.staged_score).toMatchObject({ status: 'unavailable' });
-    expect(row.recommendation).toBeNull(); // human_review: an administration problem, not a candidate verdict
+    // The owner's rule applies to a staged session too: an administration problem is a warning, the
+    // legacy verdict stands and decides; the staged second score stays withheld exactly as before.
+    expect(row.recommendation).toBe('advance');
   });
 
   it('leaves a legacy assessment byte-for-byte without staged keys', async () => {
@@ -1142,7 +1334,7 @@ describe('M037 S06 staged sessions: mode first, masked scorer input, the second 
     await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW });
     const row = db.tables.assessments![0]!;
     expect(row.raw.r1).not.toHaveProperty('staged_score');
-    expect(Object.keys(row.raw.r1)).toEqual(['outcome', 'valid', 'scored_recommendation', 'gate',
+    expect(Object.keys(row.raw.r1)).toEqual(['outcome', 'valid', 'verdict_policy', 'scored_recommendation', 'gate',
       'administration_quality', 'agreement', 'runs', 'thresholds', 'versions']);
   });
 });

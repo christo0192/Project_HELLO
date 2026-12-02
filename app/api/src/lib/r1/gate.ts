@@ -56,6 +56,16 @@ export const R1_GATE_LIMITS = {
   STT_SUSPECT_SHARE_FAIL_AT: 0.1,
 } as const;
 
+/**
+ * THE one definition of "too little role-play to score" (owner, 2026-12-02): fewer than
+ * `MIN_QUALIFYING_TURNS` candidate role-play turns of 3 or more words. The gate records it as
+ * `too_few_candidate_turns` (`R1_TOO_SHORT_TO_SCORE`, lib/r1/verdict.ts); the scorer skips the model
+ * for it (services/r1-assessment.ts); the review fallback and the Meet card read that same code.
+ */
+export function r1BelowScoringFloor(qualifyingTurns: number): boolean {
+  return !(qualifyingTurns >= R1_GATE_LIMITS.MIN_QUALIFYING_TURNS);
+}
+
 /** Attempt outcomes (interview_round_attempts.outcome) that mean OUR side failed. */
 export const R1_SYSTEM_FAILURE_OUTCOMES: ReadonlySet<string> = new Set([
   'provider_error',
@@ -112,7 +122,7 @@ export function evaluateR1Gate(input: R1GateInput): R1GateResult {
   } else if (roleplaySeconds < R1_GATE_LIMITS.MIN_ROLEPLAY_SECONDS) {
     failures.push('roleplay_too_short');
   }
-  if (transcript.candidateRoleplayQualifyingTurns < R1_GATE_LIMITS.MIN_QUALIFYING_TURNS) {
+  if (r1BelowScoringFloor(transcript.candidateRoleplayQualifyingTurns)) {
     failures.push('too_few_candidate_turns');
   }
 

@@ -10,7 +10,7 @@
 import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { ARTIFACTS_DIR, auditA11y } from './fixtures/axe';
-import { ADMIN_USER_ID, R1_CANDIDATE_ID, R1_ROUND_ID, R1_REVIEW_CUT_TURN, R1_REVIEW_SEEK_SEC, R1_SESSION_ATTEMPT_1, R1_SESSION_ATTEMPT_2 } from './fixtures/data';
+import { ADMIN_USER_ID, R1_CANDIDATE_ID, R1_ROUND_ID, R1_REVIEW_CUT_TURN, R1_REVIEW_SEEK_SEC, R1_SESSION_ATTEMPT_1, R1_SESSION_ATTEMPT_2, r1ReviewTooShort, r1ReviewWithWarnings } from './fixtures/data';
 import { expect, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
 
@@ -126,6 +126,32 @@ test.describe('forced colours', () => {
     const verdict = page.locator('p', { has: page.locator('[data-verdict-mark]') });
     const circle = verdict.locator('circle');
     expect(await circle.evaluate((el) => getComputedStyle(el).stroke)).toBe(await verdict.evaluate((el) => getComputedStyle(el).color));
+  });
+});
+
+test.describe('the verdict always shows (owner 2026-11-26 / 2026-12-02)', () => {
+  test('a verdict with warnings reads as a verdict, with its checks beside it, and passes axe', async ({ app, page }, testInfo) => {
+    app.db.r1.review = r1ReviewWithWarnings(app.db.r1.review);
+    await app.goto(ADDRESS);
+    await expect(page.getByText('Not scored', { exact: false })).toHaveCount(0);
+    const verdict = page.locator('p', { has: page.locator('[data-verdict-mark]') });
+    await expect(verdict).toContainText('Reject');
+    await expect(page.getByText(/^This verdict has warnings: some checks did not pass/)).toBeVisible();
+    await expect(page.getByText('The AI voice was slow to respond.')).toBeVisible();
+    await expect(page.getByText('The scoring runs disagreed.')).toBeVisible();
+    await noSideways(app);
+    await auditA11y(page, testInfo, 'r1-review-verdict-with-warnings', { strict: true });
+    await look(page, 'overview-verdict-with-warnings', testInfo.project.name);
+  });
+
+  test('a role-play too short to score says so, with the turn count, and shows no verdict', async ({ app, page }, testInfo) => {
+    app.db.r1.review = r1ReviewTooShort(app.db.r1.review);
+    await app.goto(ADDRESS);
+    await expect(page.getByText('Not scored: there was not enough role-play to score. The candidate gave 3 role-play answers; at least 8 are needed.')).toBeVisible();
+    await expect(page.locator('[data-verdict-mark]')).toHaveCount(0);
+    await noSideways(app);
+    await auditA11y(page, testInfo, 'r1-review-not-enough-roleplay', { strict: true });
+    await look(page, 'overview-not-enough-roleplay', testInfo.project.name);
   });
 });
 

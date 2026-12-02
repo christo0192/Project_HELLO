@@ -266,6 +266,8 @@ describe('R1 recruiter routes', () => {
         id: ROUND, candidate_id: CANDIDATE, created_by: OWNER, status: 'completed', attempts_allowed: 2, attempts_counted: 1,
         recommendation: 'reject', overall: 31, status_write: 'pending_reject', pending_reject_until: '2026-10-07T00:00:00.000Z',
         created_at: '2026-10-05T00:00:00.000Z', version: 1, is_staff_dry_run: false, channel: 'browser',
+        // What the result reads as (lib/r1/verdict.ts): no assessment attached in this double, so none.
+        result: null,
       }]);
     });
 

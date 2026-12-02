@@ -38,6 +38,7 @@
         "R1_ASSESSMENT_CONCURRENCY": { "requiredInProduction": false, "secret": false },
         "R1_INDIA_PLAYBOOK": { "requiredInProduction": false, "secret": false },
         "R1_IK_OFFERS": { "requiredInProduction": false, "secret": false },
+        "R1_VERDICT_ALWAYS_ACTS": { "requiredInProduction": false, "secret": false },
         "R1_STAGED_ROLEPLAY_ENABLED": { "requiredInProduction": false, "secret": false },
         "R1_RECORDING_S3_ENDPOINT": { "requiredInProduction": false, "secret": false },
         "R1_RECORDING_S3_REGION": { "requiredInProduction": false, "secret": false },

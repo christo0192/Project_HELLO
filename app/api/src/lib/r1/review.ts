@@ -51,6 +51,8 @@ import { parseEvidenceRef } from './evidence.js';
 import { parseR1CallMap, projectR1CallMap, type R1RawEvidenceTurn, type R1ReviewCallMap } from './call-map.js';
 import { r1LearnerName, r1PersonaLabel } from './personas.js';
 import { R1_METRICS } from './rubric.js';
+import { r1VerdictAlwaysActsEnabled } from './config.js';
+import { r1ShownVerdictOfRow, type R1ShownVerdict } from './verdict.js';
 
 /** The notice a staff dry run was consented under (0120). */
 export const STAFF_LOCALE = 'en-IN-x-staff';
@@ -123,6 +125,13 @@ export interface R1ReviewAssessment {
   recommendation: string | null;
   /** `raw.recommendation`: `human_review` is stored as NULL in the column. */
   raw_recommendation: string | null;
+  /**
+   * What the page shows (lib/r1/verdict.ts `r1ShownVerdict`, owner 2026-11-26 / 2026-12-02): the verdict
+   * and overall with a has-warnings flag, "not enough role-play" below the turn floor, or not scored. An
+   * older row whose verdict a failed check withheld shows `raw.r1.scored_recommendation` by display only
+   * (`source` `stored`): no stored row is rewritten and nothing acts on it.
+   */
+  shown: R1ShownVerdict;
   overall_score: number | null;
   scoring_status: string | null;
   score_scale_max: number | null;
@@ -268,7 +277,7 @@ function metricOf(value: unknown, hideWords: boolean): R1ReviewMetric | null {
   };
 }
 
-function assessmentOf(row: Row, hideWords: boolean): R1ReviewAssessment {
+function assessmentOf(row: Row, hideWords: boolean, alwaysActs: boolean): R1ReviewAssessment {
   const raw = isRecord(row.raw) ? row.raw : {};
   const r1 = isRecord(raw.r1) ? raw.r1 : {};
   const results = Array.isArray(row.metric_results) ? row.metric_results : [];
@@ -277,6 +286,7 @@ function assessmentOf(row: Row, hideWords: boolean): R1ReviewAssessment {
     session_id: String(row.session_id),
     recommendation: text(row.recommendation),
     raw_recommendation: text(raw.recommendation),
+    shown: r1ShownVerdictOfRow(row, alwaysActs),
     overall_score: num(row.overall_score),
     scoring_status: text(row.scoring_status),
     score_scale_max: num(row.score_scale_max),
@@ -475,6 +485,7 @@ export async function readR1Review(
     });
 
     const scoresWithheld = candidate.decision_use_blocked_at !== null && candidate.decision_use_blocked_at !== undefined;
+    const alwaysActs = r1VerdictAlwaysActsEnabled();
 
     // M037 S06: the staged call map of each attempt, from its own authenticated rows. No extra read:
     // the log and the transcript above are reused, and a hidden or live transcript yields no quote.
@@ -507,7 +518,7 @@ export async function readR1Review(
       if (data) {
         const row = data as Row;
         const scored = attempts.find((attempt) => attempt.session_id === String(row.session_id));
-        assessment = assessmentOf(row, scored?.transcript_hidden === true);
+        assessment = assessmentOf(row, scored?.transcript_hidden === true, alwaysActs);
       }
     }
 
@@ -523,7 +534,7 @@ export async function readR1Review(
         if (seen.has(sessionId)) continue;
         seen.add(sessionId);
         const scored = attempts.find((attempt) => attempt.session_id === sessionId);
-        replacedAssessments.push(assessmentOf(row, scored?.transcript_hidden === true));
+        replacedAssessments.push(assessmentOf(row, scored?.transcript_hidden === true, alwaysActs));
       }
     }
 

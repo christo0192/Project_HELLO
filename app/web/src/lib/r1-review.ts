@@ -20,7 +20,7 @@
 import { activeTurnAt } from '../components/talent/sessionLegs';
 import { isEvidenceInsufficient } from './evidence-hold';
 import { RECOMMENDATION_LABELS } from './recommendation-labels';
-import { isMeetRound, linkLapsed, r1StatusLabel } from './r1';
+import { isMeetRound, linkLapsed, r1RoundResultView, r1StatusLabel } from './r1';
 import { r1RecordingStateCopy, turnMediaSec, viewState } from './r1-recording';
 import type { Note } from '../types';
 import type {
@@ -32,6 +32,7 @@ import type {
   R1ReviewRound,
   R1ReviewTurn,
   R1RoundStatus,
+  R1ShownResult,
   R1TurnPhase,
 } from './r1-types';
 
@@ -539,8 +540,13 @@ export function rejectionPendingUntil(round: Pick<R1ReviewRound, 'status_write' 
 export function reviewStage(review: Pick<R1ReviewResponse, 'round' | 'attempts' | 'assessment'>, nowMs: number): R1ReviewStage {
   const { round, attempts, assessment } = review;
   if (round.scores_withheld) return 'withheld';
-  // The round is what carries a usable result: only a valid gated score reaches it (0122).
-  if (assessment) return notScored(assessment) || !round.recommendation ? 'not_scored' : 'scored';
+  if (assessment) {
+    // What the API shows (owner 2026-11-26 / 2026-12-02): every scored interview has its verdict, a
+    // failed check is a warning beside it. An older API sends no `shown`: then only a valid gated score
+    // reaches the round (0122) and anything else is not scored.
+    if (assessment.shown) return assessment.shown.state === 'verdict' ? 'scored' : 'not_scored';
+    return notScored(assessment) || !round.recommendation ? 'not_scored' : 'scored';
+  }
   if (attempts.some((attempt) => scoreCanArrive(attempt, round.created_at, nowMs))) return 'scoring';
   const running = roundIsRunning(attempts);
   if (round.status === 'completed' || round.status === 'expired' || round.status === 'cancelled') return 'closed';
@@ -549,7 +555,16 @@ export function reviewStage(review: Pick<R1ReviewResponse, 'round' | 'attempts' 
   return running ? 'in_progress' : 'link_open';
 }
 
+/** "Not enough role-play" in words, with the count when it was recorded. */
+export function notEnoughRoleplaySentence(turns: number | null, minTurns: number): string {
+  return turns === null
+    ? `Not scored: there was not enough role-play to score. At least ${minTurns} answers from the candidate in the role-play are needed.`
+    : `Not scored: there was not enough role-play to score. The candidate gave ${turns} role-play ${turns === 1 ? 'answer' : 'answers'}; at least ${minTurns} are needed.`;
+}
+
 export function notScoredSentence(assessment: R1ReviewAssessment): string {
+  const shown = assessment.shown;
+  if (shown?.state === 'not_enough_roleplay') return notEnoughRoleplaySentence(shown.qualifying_turns, shown.min_turns);
   switch (assessment.r1.outcome) {
     case 'no_candidate_speech':
       return 'Not scored: the candidate said too little in the scored phases.';
@@ -565,17 +580,54 @@ export interface R1Verdict {
   /** Position, not colour: full is Select, half Borderline, empty Reject. */
   mark: 'full' | 'half' | 'empty';
   overall: number | null;
+  /** A check failed or the scoring runs did not fully agree: the verdict stands, with warnings. */
+  warnings?: boolean;
 }
 
 const VERDICT_MARK = { advance: 'full', hold: 'half', reject: 'empty' } as const;
 
-export function verdictOf(round: Pick<R1ReviewRound, 'recommendation' | 'overall'>): R1Verdict | null {
-  if (!round.recommendation) return null;
+/** A round's verdict, read through its `result` when the API sends one (`r1RoundResultView`). */
+export function verdictOf(round: Pick<R1ReviewRound, 'recommendation' | 'overall'> & { result?: R1ShownResult | null }): R1Verdict | null {
+  const view = r1RoundResultView(round);
+  if (!view.recommendation) return null;
   return {
-    word: RECOMMENDATION_LABELS[round.recommendation],
-    mark: VERDICT_MARK[round.recommendation],
-    overall: round.overall,
+    word: RECOMMENDATION_LABELS[view.recommendation],
+    mark: VERDICT_MARK[view.recommendation],
+    overall: view.overall,
+    ...(view.hasWarnings ? { warnings: true } : {}),
   };
+}
+
+/** The verdict an assessment shows: its `shown` verdict, or (an older API) the round's, as before. */
+export function assessmentVerdictOf(
+  assessment: Pick<R1ReviewAssessment, 'shown'>,
+  round: Pick<R1ReviewRound, 'recommendation' | 'overall'>,
+): R1Verdict | null {
+  const shown = assessment.shown;
+  if (!shown) return verdictOf(round);
+  if (shown.state !== 'verdict' || !shown.recommendation) return null;
+  return {
+    word: RECOMMENDATION_LABELS[shown.recommendation],
+    mark: VERDICT_MARK[shown.recommendation],
+    overall: shown.overall,
+    ...(shown.has_warnings ? { warnings: true } : {}),
+  };
+}
+
+/**
+ * The plain-language line beside a verdict with warnings, or null. A result recorded before the rule
+ * (`source` `stored`) also says that nothing was done with it.
+ */
+export function verdictWarningSentence(assessment: Pick<R1ReviewAssessment, 'shown'>): string | null {
+  const shown = assessment.shown;
+  if (shown?.state !== 'verdict') return null;
+  if (shown.source === 'stored') {
+    return 'This verdict has warnings: some checks did not pass (listed under "Check before trusting it"). '
+      + 'It was recorded before verdicts with failed checks were shown, so it is here for review only and nothing was done with it.';
+  }
+  return shown.has_warnings
+    ? 'This verdict has warnings: some checks did not pass (listed under "Check before trusting it"). Check them before relying on it.'
+    : null;
 }
 
 /**
@@ -614,7 +666,7 @@ const CHECK_WORDS: Readonly<Record<string, string>> = {
   latency_p95_exceeded: 'The AI voice was slow to respond.',
   stt_sanity: 'The speech-to-text looked unreliable.',
   scoring_incomplete: 'Scoring did not finish.',
-  runs_disagree: 'The two scoring runs disagreed.',
+  runs_disagree: 'The scoring runs disagreed.',
   evidence_invalid: 'A quote could not be matched to the transcript.',
   system_failure_outcome: 'The interview ended on a system failure.',
   session_not_completed: 'The interview did not finish.',
@@ -624,7 +676,7 @@ const CHECK_WORDS: Readonly<Record<string, string>> = {
 const OTHER_CHECK = 'Another check did not pass.';
 
 /** A placeholder row's only failure: the "Not scored" headline already says it. */
-const HEADLINE_CODES: ReadonlySet<string> = new Set(['no_candidate_speech', 'scoring_failed', 'r1_scorecard_mismatch']);
+const HEADLINE_CODES: ReadonlySet<string> = new Set(['no_candidate_speech', 'scoring_failed', 'r1_scorecard_mismatch', 'too_little_roleplay']);
 
 /** "family_missing:f2" -> its plain sentence. The family is detail a reviewer cannot act on. */
 function checkWords(code: string): string {

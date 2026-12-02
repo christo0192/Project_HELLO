@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assessmentVerdictOf,
+  notEnoughRoleplaySentence,
+  verdictWarningSentence,
   R1_INTERVIEWER_LABEL,
   attemptNotes,
   cueSecFrom,
@@ -592,9 +595,9 @@ describe('check before trusting it', () => {
     expect(JSON.stringify(checks)).not.toMatch(/_|f2/);
   });
 
-  it('says when the two scoring runs disagreed, once, however it is reported', () => {
+  it('says when the scoring runs disagreed, once, however it is reported', () => {
     const checks = trustChecks(assessment({ r1: { ...assessment().r1, agreement: { runs_agree: false, disagreement: 1 }, gate: { passed: false, failures: ['runs_disagree'] } } }), attempt());
-    expect(checks.map((c) => c.text)).toEqual(['The two scoring runs disagreed.']);
+    expect(checks.map((c) => c.text)).toEqual(['The scoring runs disagreed.']);
   });
 
   it('warns of a partial or audio-only recording, in the recording\'s own words', () => {
@@ -752,5 +755,57 @@ describe('roundStatusWord on a round held over Google Meet', () => {
     const asSent = { channel: channel as 'browser' | null };
     expect(roundStatusWord({ status: 'invited', expires_at: alive, ...asSent }, [], NOW)).toBe('Link sent');
     expect(roundStatusWord({ status: 'in_progress', expires_at: alive, ...asSent }, nobody, NOW)).toBe('Link open');
+  });
+});
+
+describe('the verdict always shows (owner 2026-11-26 / 2026-12-02): the API\'s `shown`', () => {
+  const verdictShown = (over: Partial<NonNullable<R1ReviewAssessment['shown']>> = {}): NonNullable<R1ReviewAssessment['shown']> => ({
+    state: 'verdict', recommendation: 'reject', overall: 40, source: 'decided', has_warnings: true, qualifying_turns: 25, min_turns: 8, ...over,
+  });
+
+  it('a verdict with warnings reads as a verdict, not as "Not scored", whatever the round carries', () => {
+    const older = assessment({ recommendation: null, raw_recommendation: 'human_review', overall_score: 40, shown: verdictShown({ source: 'stored' }) });
+    const withRound = review({ assessment: older, round: { ...review().round, recommendation: null, overall: 40 } });
+    expect(reviewStage(withRound, NOW)).toBe('scored');
+    expect(assessmentVerdictOf(older, withRound.round)).toEqual({ word: 'Reject', mark: 'empty', overall: 40, warnings: true });
+  });
+
+  it('says plainly that a verdict has warnings, and that an older one was never acted on', () => {
+    expect(verdictWarningSentence({ shown: verdictShown() })).toMatch(/^This verdict has warnings: some checks did not pass/);
+    expect(verdictWarningSentence({ shown: verdictShown() })).not.toMatch(/nothing was done/);
+    expect(verdictWarningSentence({ shown: verdictShown({ source: 'stored' }) })).toMatch(/for review only and nothing was done with it\.$/);
+    expect(verdictWarningSentence({ shown: verdictShown({ has_warnings: false }) })).toBeNull();
+    expect(verdictWarningSentence({ shown: { ...verdictShown(), state: 'not_scored' } })).toBeNull();
+    expect(verdictWarningSentence({})).toBeNull();
+  });
+
+  it('too little role-play is not scored, and says so with the turn count', () => {
+    const short = assessment({ recommendation: null, overall_score: 42,
+      shown: { state: 'not_enough_roleplay', recommendation: null, overall: null, source: null, has_warnings: false, qualifying_turns: 3, min_turns: 8 } });
+    expect(reviewStage(review({ assessment: short }), NOW)).toBe('not_scored');
+    expect(assessmentVerdictOf(short, review().round)).toBeNull();
+    expect(notScoredSentence(short)).toBe('Not scored: there was not enough role-play to score. The candidate gave 3 role-play answers; at least 8 are needed.');
+    expect(notEnoughRoleplaySentence(1, 8)).toMatch(/gave 1 role-play answer;/);
+    expect(notEnoughRoleplaySentence(null, 8)).toBe('Not scored: there was not enough role-play to score. At least 8 answers from the candidate in the role-play are needed.');
+  });
+
+  it('a placeholder with no score stays not scored', () => {
+    const placeholder = assessment({ recommendation: null, overall_score: null, r1: { ...assessment().r1, outcome: 'scoring_failed' },
+      shown: { state: 'not_scored', recommendation: null, overall: null, source: null, has_warnings: false, qualifying_turns: null, min_turns: 8 } });
+    expect(reviewStage(review({ assessment: placeholder }), NOW)).toBe('not_scored');
+    expect(notScoredSentence(placeholder)).toBe('Not scored: scoring could not be completed.');
+  });
+
+  it('a below-floor row never lists its own headline code as a check', () => {
+    const short = assessment({ r1: { ...assessment().r1, outcome: 'too_little_roleplay', gate: { passed: false, failures: ['too_little_roleplay', 'too_few_candidate_turns'] } } });
+    expect(trustChecks(short, null).map((check) => check.text)).toEqual(['The candidate took too few turns in the role-play.']);
+  });
+
+  it('a round reads its `result`: an older withheld verdict shows, with warnings', () => {
+    expect(verdictOf({ recommendation: null, overall: 40, result: verdictShown({ source: 'stored' }) }))
+      .toEqual({ word: 'Reject', mark: 'empty', overall: 40, warnings: true });
+    expect(verdictOf({ recommendation: null, overall: 42, result: { ...verdictShown(), state: 'not_enough_roleplay', recommendation: null, overall: null } })).toBeNull();
+    // An older API sends no result: the round as before.
+    expect(verdictOf({ recommendation: 'hold', overall: 58 })).toEqual({ word: 'Borderline', mark: 'half', overall: 58 });
   });
 });

@@ -24,9 +24,17 @@
  * `uq_assessments_v2_session_revision` makes a concurrent double insert answer 23505, which
  * adopts the winner's row.
  *
- * FAIL CLOSED TO human_review. Every path that cannot produce a trustworthy score ends in a
- * recommendation of `human_review`, which has no status effect: a gate failure, a run
- * disagreement, an evidence violation, an incomplete scorecard, a role whose active scorecard
+ * THE VERDICT ALWAYS ACTS (owner 2026-11-26 and 2026-12-02, `lib/r1/verdict.ts`, switch
+ * `R1_VERDICT_ALWAYS_ACTS`, default on). Whenever the scorer produced an overall, its verdict is
+ * stored, attached and acted on, whatever the gate or the agreement checks say; those stay recorded
+ * in `raw.r1` (`valid`, `gate`, `agreement`) and HR reads them as warnings beside the verdict. A
+ * role-play below the turn floor is not scored at all (`too_little_roleplay`: no model call, no
+ * verdict). With the switch off, the paragraph below is the whole rule again: any gate failure,
+ * disagreement, evidence violation or incomplete scorecard is `human_review`.
+ *
+ * FAIL CLOSED TO human_review. Every path that cannot produce a score ends in a
+ * recommendation of `human_review`, which has no status effect: (with the switch off) a gate
+ * failure, a run disagreement, an evidence violation, an incomplete scorecard; a role whose active scorecard
  * is not the R1 scorecard (`r1_scorecard_mismatch`: no model call, no retry, because retrying
  * cannot fix configuration), and (on the FINAL queue attempt) a provider or validation
  * failure, which records a placeholder assessment so HR sees "needs human review" instead of
@@ -55,6 +63,10 @@ import { parseR1AdministrationLog, type R1AdminLogRow } from '../lib/r1/admin-lo
 import {
   r1DeckFactsBlockFor, r1DeckFactsVersion, r1IkOffersEnabled, r1IndiaPlaybookEnabled,
 } from '../lib/r1/deck-facts.js';
+import { r1VerdictAlwaysActsEnabled } from '../lib/r1/config.js';
+import {
+  R1_TOO_LITTLE_ROLEPLAY, decideR1Verdict, type R1VerdictPolicy,
+} from '../lib/r1/verdict.js';
 import { createR1Infer, r1ScoringModel } from '../lib/r1/deepseek-runner.js';
 import { parseEvidenceRef } from '../lib/r1/evidence.js';
 import {
@@ -62,8 +74,11 @@ import {
 } from '../lib/r1/call-map.js';
 import { computeStagedScoreSafely, type R1StagedScore } from '../lib/r1/staged-score.js';
 import {
+  R1_GATE_LIMITS,
+  r1BelowScoringFloor,
   describeAdministrationQuality,
   evaluateR1Gate,
+  type R1AdministrationQuality,
   type R1GateInput,
 } from '../lib/r1/gate.js';
 import {
@@ -117,8 +132,13 @@ export interface R1AssessmentResult {
   readonly roundId: string;
   readonly assessmentId: string;
   readonly recommendation: R1Recommendation;
-  /** True when a valid, gated score decided the round (gate + agreement + evidence all held). */
+  /** True when the gate passed and the three runs were trusted (gate + agreement + evidence all held). */
   readonly valid: boolean;
+  /**
+   * True when a verdict decided the round and acts (`p_valid` of `r1_attach_assessment`). With
+   * `R1_VERDICT_ALWAYS_ACTS` on this is every scored interview, failed checks or not; off, it equals `valid`.
+   */
+  readonly decides: boolean;
   /** True when an existing assessment was adopted and the model was not called. */
   readonly reused: boolean;
   /** r1_attach_assessment status. */
@@ -228,7 +248,9 @@ function recommendationOf(value: string | null): R1Recommendation {
 /** The stored assessment is a failure placeholder (no score); a re-run supersedes it. */
 function isPlaceholder(stored: StoredAssessment): boolean {
   const outcome = rawR1(stored.raw).outcome;
-  return outcome === 'scoring_failed' || outcome === 'no_candidate_speech';
+  // `too_little_roleplay` is decided by the floor with no model call, like `no_candidate_speech`: a
+  // re-run decides it again (and, with the switch off, scores it as before).
+  return outcome === 'scoring_failed' || outcome === 'no_candidate_speech' || outcome === R1_TOO_LITTLE_ROLEPLAY;
 }
 
 type AuditMeta = Record<string, unknown>;
@@ -238,7 +260,7 @@ function buildAuditMeta(
   settingsUpdatedAt: string | null,
   gate: { passed: boolean; failures: readonly string[] },
   outcome: string,
-  extra: { runsAgree?: boolean } = {},
+  extra: { runsAgree?: boolean; verdictPolicy?: R1VerdictPolicy } = {},
   deckFactsVersion?: string,
 ): AuditMeta {
   return {
@@ -255,6 +277,8 @@ function buildAuditMeta(
     gate_passed: gate.passed,
     gate_failures: gate.failures.slice(0, 8),
     ...(extra.runsAgree === undefined ? {} : { runs_agree: extra.runsAgree }),
+    // Which rule decided: `always_acts` (a failed check is a warning) or `gate` (the switch off).
+    ...(extra.verdictPolicy === undefined ? {} : { verdict_policy: extra.verdictPolicy }),
   };
 }
 
@@ -272,13 +296,17 @@ interface PlaceholderInput {
   readonly sessionId: string;
   readonly candidateId: string;
   readonly scorecard: RoleScorecardVersion | null;
-  readonly outcome: 'scoring_failed' | 'no_candidate_speech';
+  readonly outcome: PlaceholderOutcome;
   readonly code: string;
   readonly revision: number;
   readonly supersedes: string | null;
   readonly gateFailures: readonly string[];
+  /** `too_little_roleplay` only: the counts (and the checks) that put the role-play below the floor. */
+  readonly quality?: R1AdministrationQuality;
   readonly now: Date;
 }
+
+type PlaceholderOutcome = 'scoring_failed' | 'no_candidate_speech' | typeof R1_TOO_LITTLE_ROLEPLAY;
 
 /**
  * Stable codes for the HTTP status DeepSeek answered with. The status used to be dropped, so a
@@ -312,8 +340,12 @@ export function r1OperatorMessage(code: string): string | null {
 /** A human_review row with every metric `insufficient_evidence`: the shape the HR card renders. */
 function buildPlaceholderPayload(input: PlaceholderInput): Record<string, unknown> {
   const operator = r1OperatorMessage(input.code);
+  const turns = input.quality?.counts.qualifyingTurns;
   const reason = input.outcome === 'no_candidate_speech'
     ? 'The candidate said too little in the scored phases to assess; human review is required.'
+    : input.outcome === R1_TOO_LITTLE_ROLEPLAY
+      ? `There was not enough role-play to score (${turns ?? 'too few'} candidate role-play `
+        + `turns of 3 or more words; at least ${R1_GATE_LIMITS.MIN_QUALIFYING_TURNS} are needed).`
     : operator
       ? `R1 scoring could not be completed because ${operator} (${input.code}); human review is required.`
       : `R1 scoring could not be completed (${input.code}); human review is required.`;
@@ -353,6 +385,7 @@ function buildPlaceholderPayload(input: PlaceholderInput): Record<string, unknow
         valid: false,
         code: input.code,
         gate: { passed: false, failures: input.gateFailures.slice(0, 16) },
+        ...(input.quality ? { administration_quality: input.quality } : {}),
         versions: {
           scorer: R1_SCORING_PROMPT_VERSION,
           rubric: R1_RUBRIC_VERSION,
@@ -371,6 +404,7 @@ interface ScoredPayloadInput {
   readonly outcome: R1ScoreOutcome;
   readonly recommendation: R1Recommendation;
   readonly valid: boolean;
+  readonly policy: R1VerdictPolicy;
   readonly gate: { passed: boolean; failures: readonly string[] };
   readonly quality: unknown;
   readonly thresholds: R1Thresholds;
@@ -419,7 +453,10 @@ function buildScoredPayload(input: ScoredPayloadInput): Record<string, unknown> 
       recommendation: input.recommendation,
       r1: {
         outcome: 'scored',
+        // The gate passed and the runs were trusted. False is a warning, not a withheld verdict,
+        // under `verdict_policy` `always_acts` (lib/r1/verdict.ts).
         valid: input.valid,
+        verdict_policy: input.policy,
         scored_recommendation: outcome.scoredRecommendation,
         gate: { passed: input.gate.passed, failures: input.gate.failures.slice(0, 16) },
         administration_quality: input.quality,
@@ -475,7 +512,8 @@ async function settleRound(
     readonly assessmentId: string;
     readonly recommendation: R1Recommendation;
     readonly overall: number | null;
-    readonly valid: boolean;
+    /** A verdict decided the round and acts (lib/r1/verdict.ts): `r1_attach_assessment`'s `p_valid`. */
+    readonly decides: boolean;
     readonly audit: AuditMeta;
     readonly now: Date;
   },
@@ -486,7 +524,10 @@ async function settleRound(
     p_assessment_id: args.assessmentId,
     p_recommendation: args.recommendation,
     p_overall: args.overall,
-    p_valid: args.valid,
+    // 0122 carries the round's recommendation (and finality) only when p_valid is true: it is
+    // "a verdict decided", which the owner's rule makes every scored verdict. The gate's own result
+    // stays in `raw.r1.valid` and the audit's `gate_passed`.
+    p_valid: args.decides,
     p_audit: args.audit,
     p_now: args.now.toISOString(),
   }, 'r1_attach_failed');
@@ -599,6 +640,32 @@ export async function runR1Assessment(
         gateFailures: ['no_candidate_speech'], now: now(),
       });
     }
+    const gateInputFor = (scoring: R1GateInput['scoring']): R1GateInput => ({
+      transcript: stats,
+      log: loaded.log,
+      sessionStatus: session.status,
+      terminalReason: session.terminal_reason,
+      attemptOutcome: attempt.outcome,
+      scoring,
+      // M037 S06: the staged checks run only for an authenticated staged session, on RAW turns.
+      ...(loaded.callMap.mode === 'staged_v1'
+        ? { staged: { parsed: loaded.callMap, turns: loaded.rawTurns, sessionId: session.id } }
+        : {}),
+    });
+    const alwaysActs = r1VerdictAlwaysActsEnabled();
+    if (alwaysActs && r1BelowScoringFloor(stats.candidateRoleplayQualifyingTurns)) {
+      // Too little role-play to score (owner 2026-12-02): no model call, no overall, no verdict, no
+      // status effect. The session's own checks are recorded (scoring did not run, so it adds none).
+      const floorInput = gateInputFor({ complete: true, runsAgree: true, evidenceValid: true });
+      const floorGate = evaluateR1Gate(floorInput);
+      return await persistPlaceholder({
+        client, session, roundId, scorecard, existing, revision, supersedes,
+        outcome: R1_TOO_LITTLE_ROLEPLAY, code: R1_TOO_LITTLE_ROLEPLAY, settings,
+        gateFailures: [R1_TOO_LITTLE_ROLEPLAY, ...floorGate.failures],
+        quality: describeAdministrationQuality(floorInput, floorGate),
+        now: now(),
+      });
+    }
     const indiaPlaybook = r1IndiaPlaybookEnabled();
     const ikOffers = r1IkOffersEnabled();
     const outcome = await scoreR1Transcript(
@@ -615,26 +682,18 @@ export async function runR1Assessment(
         thresholds: settings.thresholds,
       },
     );
-    const gateInput: R1GateInput = {
-      transcript: stats,
-      log: loaded.log,
-      sessionStatus: session.status,
-      terminalReason: session.terminal_reason,
-      attemptOutcome: attempt.outcome,
-      scoring: {
-        complete: outcome.complete,
-        runsAgree: outcome.runsAgree,
-        evidenceValid: outcome.evidenceValid,
-      },
-      // M037 S06: the staged checks run only for an authenticated staged session, on RAW turns.
-      ...(loaded.callMap.mode === 'staged_v1'
-        ? { staged: { parsed: loaded.callMap, turns: loaded.rawTurns, sessionId: session.id } }
-        : {}),
-    };
+    const gateInput = gateInputFor({
+      complete: outcome.complete,
+      runsAgree: outcome.runsAgree,
+      evidenceValid: outcome.evidenceValid,
+    });
     const gate = evaluateR1Gate(gateInput);
     const quality = describeAdministrationQuality(gateInput, gate);
-    const valid = gate.passed && outcome.recommendation !== 'human_review';
-    const recommendation: R1Recommendation = valid ? outcome.recommendation : 'human_review';
+    // The owner's rule (lib/r1/verdict.ts): the scored verdict decides and acts; a failed check is a
+    // warning recorded beside it (`valid` false), never a reason to withhold it. Off: the old gate.
+    const { recommendation, valid, decides, policy } = decideR1Verdict({
+      alwaysActs, gatePassed: gate.passed, trusted: outcome.recommendation, scored: outcome.scoredRecommendation,
+    });
     const stored = await insertAssessment(client, buildScoredPayload({
       sessionId,
       candidateId: session.candidate_id,
@@ -642,6 +701,7 @@ export async function runR1Assessment(
       outcome,
       recommendation,
       valid,
+      policy,
       gate,
       quality,
       thresholds: settings.thresholds,
@@ -663,9 +723,10 @@ export async function runR1Assessment(
       assessmentId: stored.id,
       recommendation,
       overall: outcome.overallScore,
-      valid,
+      decides,
       audit: buildAuditMeta(settings.thresholds, settings.updatedAt, gate, 'scored', {
         runsAgree: outcome.runsAgree,
+        verdictPolicy: policy,
       }),
       now: now(),
     });
@@ -675,6 +736,7 @@ export async function runR1Assessment(
       assessmentId: stored.id,
       recommendation,
       valid,
+      decides,
       reused: false,
       attach: settled.attach,
       statusWrite: settled.statusWrite,
@@ -768,6 +830,11 @@ async function adoptStored(args: {
     : undefined;
   const recommendation = recommendationOf(stored.recommendation);
   const valid = r1.valid === true;
+  // What the stored row decided, never re-decided now: a row the owner's rule wrote
+  // (`verdict_policy` `always_acts`) decides with its column; an older row only when it was valid.
+  // So re-driving an older, gate-failed row never makes it act retroactively.
+  const policy: R1VerdictPolicy = r1.verdict_policy === 'always_acts' ? 'always_acts' : 'gate';
+  const decides = recommendation !== 'human_review' && (valid || policy === 'always_acts');
   const overall = stored.overall_score === null ? null : Number(stored.overall_score);
   const settled = await settleRound(args.client, {
     roundId: args.roundId,
@@ -775,13 +842,13 @@ async function adoptStored(args: {
     assessmentId: stored.id,
     recommendation,
     overall: overall !== null && Number.isFinite(overall) ? overall : null,
-    valid,
+    decides,
     audit: buildAuditMeta(
       args.settings.thresholds,
       args.settings.updatedAt,
       { passed: valid, failures: [] },
       'reused',
-      {},
+      policy === 'always_acts' ? { verdictPolicy: policy } : {},
       typeof deckFacts === 'string' && deckFacts.trim() ? deckFacts : undefined,
     ),
     now: args.now(),
@@ -792,6 +859,7 @@ async function adoptStored(args: {
     assessmentId: stored.id,
     recommendation,
     valid,
+    decides,
     reused: true,
     attach: settled.attach,
     statusWrite: settled.statusWrite,
@@ -902,10 +970,11 @@ async function persistPlaceholder(args: {
   readonly existing: StoredAssessment | null;
   readonly revision: number;
   readonly supersedes: string | null;
-  readonly outcome: 'scoring_failed' | 'no_candidate_speech';
+  readonly outcome: PlaceholderOutcome;
   readonly code: string;
   readonly settings: Settings;
   readonly gateFailures: readonly string[];
+  readonly quality?: R1AdministrationQuality;
   readonly now: Date;
 }): Promise<R1AssessmentResult> {
   const stored = await insertAssessment(args.client, buildPlaceholderPayload({
@@ -917,6 +986,7 @@ async function persistPlaceholder(args: {
     revision: args.revision,
     supersedes: args.supersedes,
     gateFailures: args.gateFailures,
+    ...(args.quality ? { quality: args.quality } : {}),
     now: args.now,
   }), args.session.id);
   const settled = await settleRound(args.client, {
@@ -925,7 +995,7 @@ async function persistPlaceholder(args: {
     assessmentId: stored.id,
     recommendation: 'human_review',
     overall: null,
-    valid: false,
+    decides: false,
     audit: buildAuditMeta(
       args.settings.thresholds,
       args.settings.updatedAt,
@@ -940,6 +1010,7 @@ async function persistPlaceholder(args: {
     assessmentId: stored.id,
     recommendation: 'human_review',
     valid: false,
+    decides: false,
     reused: false,
     attach: settled.attach,
     statusWrite: settled.statusWrite,

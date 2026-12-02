@@ -84,6 +84,8 @@ export function r1ResultWords(round: R1QueueRound, nowMs: number): R1ResultWords
   if (round.scores_withheld) return { kind: 'text', text: R1_RESULT_WITHHELD };
   const verdict = verdictOf(round);
   if (verdict) return { kind: 'verdict', verdict };
+  // Below the floor of qualifying role-play turns: never scored, and the row says why.
+  if (round.result?.state === 'not_enough_roleplay') return { kind: 'text', text: 'Not scored: not enough role-play' };
   if (round.status_write === 'human_review' || round.overall !== null) return { kind: 'text', text: 'Not scored' };
   const waiting = round.attempts.some((attempt) => scoreCanArrive(attempt, round.created_at, nowMs));
   if (waiting) return { kind: 'text', text: 'Not scored yet' };
