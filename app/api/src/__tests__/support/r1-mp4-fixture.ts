@@ -26,4 +26,3 @@ export function syntheticMp4(mdatBytes: number, opts: { width?: number; height?:
   ]));
   return Buffer.concat([box('ftyp', Buffer.from('isom0000isomiso2', 'latin1')), box('mdat', Buffer.alloc(mdatBytes, 7)), moov]);
 }
-
