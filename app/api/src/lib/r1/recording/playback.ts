@@ -125,7 +125,7 @@ export async function resolvePlayback(
     let meet: R1MeetVideoRow | null = null;
     try { meet = await createR1MeetVideoStore(deps.db).get(sessionId); } catch { meet = null; }
     let summary = withMeetVideo(summarizeRecording(row, clock().getTime()), meet);
-    if (meet !== null && meet.status === 'ready' && meet.key !== null) {
+    if (meet !== null && meet.status === 'ready' && meet.key !== null && summary.meet_video === 'ready') {
       const video = await meetVideoPlayback(deps, roundId, sessionId, meet, summary, clock);
       if (video !== null) return video;
       // The video could not be verified (now marked failed): the audio, said as such.

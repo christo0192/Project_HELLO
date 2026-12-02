@@ -336,7 +336,8 @@ export function withMeetVideo(
   summary: R1RecordingSummary,
   meet: R1MeetVideoSummaryRow | null,
 ): R1RecordingSummary & { meet_video?: R1MeetVideoState } {
-  if (meet === null) return summary;
+  // An erased (or erase-requested) recording erases its video too: nothing is offered.
+  if (meet === null || summary.state === 'deleted') return summary;
   if (meet.status === 'ready') {
     const startedMs = meet.recording_started_at === null ? Number.NaN : Date.parse(meet.recording_started_at);
     return {

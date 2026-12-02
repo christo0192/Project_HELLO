@@ -689,6 +689,15 @@ describe('the Meet video (0155)', () => {
       expect(response.body).toMatchObject({ meet_video: word, has_video: false });
       expect(parseMemoryUrl(response.body.url)).toMatchObject({ key: KEYS.stream });
     });
+  it('an erase asked for (a consent withdrawal, a DSAR): the video is never offered, even before the purge', async () => {
+    const r = meetRig(meetRow());
+    r.tables.interview_round_recordings![0]!.delete_requested_at = ago(MIN);
+    r.store.putObject(MEET_KEY, mp4(64), 'video/mp4');
+    const response = await r.mint();
+    expect(response.body.state).toBe('deleted');
+    expect(response.body.url).toBeUndefined();
+    expect('meet_video' in response.body).toBe(false);
+  });
   it('no video row (the switch was off, or a browser round): the answer is exactly as before', async () => {
     const r = meetRig(null);
     r.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
