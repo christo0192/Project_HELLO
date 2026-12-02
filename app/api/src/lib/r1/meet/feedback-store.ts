@@ -8,7 +8,11 @@
  *                          recorded or enqueued only (a posted card is never marked failed);
  *   round                  the round's candidate, channel and CURRENT assessment (`interview_rounds`);
  *   assessment             the persisted scorecard columns the card is built from (`assessments`), and
- *                          never `raw`, `evidence_*` or any transcript column;
+ *                          four closed fields of `raw.r1` (outcome, scored_recommendation, valid,
+ *                          gate.failures), each selected by its own JSON path so the owner's
+ *                          "act on the AI verdict" rule can read the scorer's own verdict
+ *                          (lib/r1/verdict.ts); never `raw` itself, `evidence_*` or any transcript
+ *                          column;
  *   decisionUseBlocked     the candidate's open appeal (`candidates.decision_use_blocked_at`), the
  *                          same rule as the staff reads; a candidate that cannot be found counts as
  *                          blocked (fail closed: no card for a row this port cannot see);
@@ -63,9 +67,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROUND_CHANNELS = Object.freeze(['browser', 'meet'] as const);
 const WITHDRAWAL_DECISIONS: ReadonlySet<string> = new Set(['withdrawn', 'declined']);
 
-/** Exactly what the assessment read selects: the card's inputs, never `raw`. */
+/**
+ * Exactly what the assessment read selects: the card's inputs, and four closed fields of `raw.r1`
+ * by their JSON paths (PostgREST `alias:column->key->>key`), never `raw` itself.
+ */
 export const R1_MEET_FEEDBACK_ASSESSMENT_COLUMNS =
-  'id,session_id,schema_version,recommendation,overall_score,weighted_score_5,score_scale_max,metric_results';
+  'id,session_id,schema_version,recommendation,overall_score,weighted_score_5,score_scale_max,metric_results,'
+  + 'r1_outcome:raw->r1->>outcome,r1_scored_recommendation:raw->r1->>scored_recommendation,'
+  + 'r1_valid:raw->r1->valid,r1_gate_failures:raw->r1->gate->failures';
 
 /**
  * The feedback receipt key of one booking and assessment (see the header). Throws
@@ -304,6 +313,11 @@ export function createR1MeetFeedbackStore(client: Db): R1MeetFeedbackStore {
           weighted_score_5: read.present('weighted_score_5'),
           score_scale_max: read.present('score_scale_max'),
           metric_results: read.present('metric_results'),
+          // `raw.r1`'s closed fields (each its own JSON path); r1VerdictOf reads them strictly.
+          r1_outcome: read.present('r1_outcome'),
+          r1_scored_recommendation: read.present('r1_scored_recommendation'),
+          r1_valid: read.present('r1_valid'),
+          r1_gate_failures: read.present('r1_gate_failures'),
         }),
       });
     },

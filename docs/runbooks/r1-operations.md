@@ -4593,8 +4593,22 @@ precondition of the S06 go-live order above: HR now sees "Via Meet", and no Reis
     (`assessment_superseded`) and it is the assessment of the booking's attempt
     (`assessment_not_booking_session`);
   - the assessment is v2 with a verdict (advance, hold or reject), a weighted score and at least one
-    scored metric. A placeholder (`scoring_failed`, `no_candidate_speech`) or a `human_review` row
-    is never posted (`not_postable`): a value is never made up (the M029 rule).
+    scored metric. A placeholder (`scoring_failed`, `no_candidate_speech`) is never posted
+    (`not_postable`): a value is never made up (the M029 rule).
+  - A failed trust gate does NOT stop the card (owner, 2026-11-26: "doesn't matter even for human
+    review generate a ai recommendation score"). When the verdict column is NULL (`human_review`)
+    only because a check failed, the card is posted with the scorer's own verdict
+    (`raw.r1.scored_recommendation`, the verdict of the median overall score; it exists whenever at
+    least one metric was scored) and the M029 Overall of that verdict, and its Summary's second line reads
+    "Needs human review: the AI verdict is shown, but these checks did not pass." with the failed
+    checks in the review page's words (for example "The AI voice was slow to respond."). Of `raw` the
+    job reads only `raw.r1.outcome`, `scored_recommendation`, `valid` and `gate.failures`, each by
+    its own JSON path; never a transcript, quote or rationale of `raw`. Scoring runs that disagreed
+    (`runs_disagree`) and a quote that did not validate (`evidence_invalid`) are checks like the
+    others: the card is posted and names them (owner, 2026-12-02: "nothing on this should block a
+    verdict candidate side nor the bot side"). Still `not_postable`: a result with no overall score at
+    all (no metric scored), and a role-play too short to score (`too_few_candidate_turns`: fewer than
+    8 qualifying candidate turns in the role-play).
 - **Guards (D-S09-5): no card, closed reason.** An open appeal (`decision_use_blocked`), a withdrawn
   or declined consent of the round (`consent_withdrawn`), or more than 7 days after the slot ended
   (`stale`).
@@ -4726,7 +4740,22 @@ on conflict do nothing;
 Each job runs the full check list again and posts only what may be posted. A success moves the
 receipt `failed -> processed`; a `processed` receipt is never posted again. A receipt that ended
 `ignored` (for example `feedback_off`, while the form id was blank) is not re-posted by this SQL:
-HR enters such a card by hand from the R1 review page. A dead-lettered feedback job can also be
+HR enters such a card by hand from the R1 review page.
+
+A card that ended `not_postable` BEFORE the gate-failure fix (its receipt is `ignored`): the
+handler only settles `processed` from `recorded`, `enqueued` or `failed`, so first mark that one
+receipt `failed`, then run the re-post above (it picks it up if the slot ended less than 7 days
+ago). For one booking:
+
+```sql
+update screening_v2.r1_meet_receipts
+   set outcome = 'failed'
+ where source = 'ashby' and event_type = 'scorecard_feedback' and outcome = 'ignored'
+   and dedupe_key like 'ashby-schedule:feedback:<booking id>:%';
+```
+
+The maintenance re-drive never picks such a booking up: it queues only completed bookings that
+have NO feedback receipt yet. A dead-lettered feedback job can also be
 replayed with `select screening_v2.replay_dlq_job('<dlq id>');`. A re-posted or replayed job starts a
 new queue history, so a refusal on its first run reads `ashby_rejected` even when the earlier job's
 submit may have landed: look for Lexy's card in Ashby before you act on such a refusal.

@@ -207,6 +207,7 @@ describe('r1MeetFeedbackSource: the Overall value (M029)', () => {
     const src = source();
     expect(src).toStrictEqual({
       recommendation: 'advance',
+      humanReview: null,
       overallValue: 4,
       weighted: 3.25,
       scaleMax: 4,
@@ -768,5 +769,74 @@ describe('r1MeetFeedbackRequest', () => {
     expect(json).not.toContain('meet.google.com');
     expect(json).not.toContain('turn_index');
     expect(json).not.toMatch(/christy/i);
+  });
+});
+
+// ── The owner's rule (2026-11-26): a failed trust gate never blanks the AI verdict ──────────────
+describe('r1MeetFeedbackSource: a failed trust gate still posts the scorer\'s own verdict', () => {
+  /** The production row of booking 73af8708: the gate failed on latency, the scorer said reject. */
+  const GATE_FAILED = {
+    recommendation: null, overall_score: 27, weighted_score_5: 1.8,
+    metric_results: [1, 2, 2, 1, 2].map((score, i) => metricResult(i, score, RATIONALES[i]!)),
+    r1_outcome: 'scored', r1_scored_recommendation: 'reject', r1_valid: false, r1_gate_failures: ['latency_p95_exceeded'],
+  };
+
+  it('posts the scored verdict with the M029 Overall value, and says why it needs human review', () => {
+    const src = source(GATE_FAILED);
+    expect(src.recommendation).toBe('reject');
+    expect(src.overallValue).toBe(1);
+    expect(src.humanReview).toEqual({ gateFailures: ['latency_p95_exceeded'] });
+    const summary = r1MeetFeedbackSummary(src, DEX);
+    expect(summary).toContain('. Verdict: Reject. ');
+    expect(summary.split('\n')[1]).toBe(
+      'Needs human review: the AI verdict is shown, but these checks did not pass. The AI voice was slow to respond.');
+    for (const value of Object.values(PII)) expect(JSON.stringify([src, summary])).not.toContain(value);
+  });
+  it.each([
+    ['advance', 80, 4],
+    ['hold', 55, 3],
+    ['hold', 45, 2],
+    ['reject', 20, 1],
+  ] as const)('M029 by verdict holds for a gate-failed %s at %s: Overall %s', (verdict, overall, value) => {
+    expect(source({ ...GATE_FAILED, overall_score: overall, r1_scored_recommendation: verdict }).overallValue).toBe(value);
+  });
+  it('several failures read as their plain sentences, each once, a family detail dropped, an unknown code generic', () => {
+    const src = source({ ...GATE_FAILED, r1_gate_failures: ['runs_disagree', 'family_missing:f2', 'family_missing:f3', 'brand_new_check'] });
+    expect(r1MeetFeedbackSummary(src, DEX).split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
+      + 'The two scoring runs disagreed. The learner did not raise every planned objection. Another check did not pass.');
+  });
+  it('runs that disagreed and an invalid quote still post the card, named as reasons (the production shape)', () => {
+    const src = source({ ...GATE_FAILED, overall_score: 50, r1_scored_recommendation: 'hold',
+      r1_gate_failures: ['latency_p95_exceeded', 'runs_disagree', 'evidence_invalid'] });
+    expect(src.recommendation).toBe('hold');
+    expect(src.humanReview).toEqual({ gateFailures: ['latency_p95_exceeded', 'runs_disagree', 'evidence_invalid'] });
+    expect(r1MeetFeedbackSummary(src, DEX).split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
+      + 'The AI voice was slow to respond. The two scoring runs disagreed. A quote could not be matched to the transcript.');
+  });
+  it('a verdict the column holds needs no human-review line', () => {
+    const src = source({ r1_outcome: 'scored', r1_scored_recommendation: 'advance', r1_valid: true, r1_gate_failures: [] });
+    expect(src.humanReview).toBeNull();
+    expect(r1MeetFeedbackSummary(src, DEX)).not.toContain('Needs human review');
+  });
+  const placeholderMetrics = R1_METRICS.map((_, i) => metricResult(i, null, 'R1 scoring could not be completed.'));
+  it.each([
+    ['a scoring_failed placeholder', { r1_outcome: 'scoring_failed', metric_results: placeholderMetrics, overall_score: null, weighted_score_5: null }],
+    ['a no_candidate_speech placeholder', { r1_outcome: 'no_candidate_speech' }],
+    ['no overall verdict from the scorer (its own word is human_review)', { r1_scored_recommendation: 'human_review' }],
+    ['no scored verdict at all', { r1_scored_recommendation: null }],
+    ['an unknown scored verdict', { r1_scored_recommendation: 'Select' }],
+    ['a valid result with a NULL column (inconsistent)', { r1_valid: true }],
+    ['valid not a boolean', { r1_valid: 'false' }],
+    ['no gate failures', { r1_gate_failures: [] }],
+    ['gate failures that are not a list', { r1_gate_failures: 'latency_p95_exceeded' }],
+    ['a gate failure that is not a closed code', { r1_gate_failures: ['The quote "hello" was slow'] }],
+    ['seventeen gate failures', { r1_gate_failures: Array.from({ length: 17 }, () => 'latency_p95_exceeded') }],
+    ['a role-play too short to score', { r1_gate_failures: ['roleplay_too_short', 'too_few_candidate_turns'] }],
+    ['the human_review word in the column', { recommendation: 'human_review' }],
+    ['the fields absent (an older row)', { r1_outcome: undefined, r1_scored_recommendation: undefined, r1_valid: undefined, r1_gate_failures: undefined }],
+    ['not one scored metric', { metric_results: placeholderMetrics }],
+    ['no overall score', { overall_score: null }],
+  ])('%s is still not_postable', (_label, overrides) => {
+    expect(r1MeetFeedbackSource(row({ ...GATE_FAILED, ...overrides }))).toStrictEqual({ refused: 'not_postable' });
   });
 });

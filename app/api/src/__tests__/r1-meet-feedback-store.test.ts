@@ -233,13 +233,26 @@ describe('assessment', () => {
     weighted_score_5: 2.65,
     score_scale_max: 4,
     metric_results: [{ metric: { key: 'k', name: 'K' }, score: 3, evidenceStatus: 'scored' }],
+    r1_outcome: 'scored',
+    r1_scored_recommendation: 'hold',
+    r1_valid: true,
+    r1_gate_failures: [],
   };
 
-  it('selects the card inputs only: never raw', async () => {
+  it('selects the card inputs and four closed raw.r1 fields by JSON path: never raw itself', async () => {
     expect(R1_MEET_FEEDBACK_ASSESSMENT_COLUMNS).toBe(
-      'id,session_id,schema_version,recommendation,overall_score,weighted_score_5,score_scale_max,metric_results',
+      'id,session_id,schema_version,recommendation,overall_score,weighted_score_5,score_scale_max,metric_results,'
+      + 'r1_outcome:raw->r1->>outcome,r1_scored_recommendation:raw->r1->>scored_recommendation,'
+      + 'r1_valid:raw->r1->valid,r1_gate_failures:raw->r1->gate->failures',
     );
-    expect(R1_MEET_FEEDBACK_ASSESSMENT_COLUMNS).not.toMatch(/raw|evidence|transcript/);
+    // Every item that names raw is an aliased path INTO raw.r1, never the raw column itself.
+    const items = R1_MEET_FEEDBACK_ASSESSMENT_COLUMNS.split(',');
+    expect(items.filter((item) => /raw/.test(item))).toEqual([
+      'r1_outcome:raw->r1->>outcome', 'r1_scored_recommendation:raw->r1->>scored_recommendation',
+      'r1_valid:raw->r1->valid', 'r1_gate_failures:raw->r1->gate->failures',
+    ]);
+    expect(items).not.toContain('raw');
+    expect(R1_MEET_FEEDBACK_ASSESSMENT_COLUMNS).not.toMatch(/evidence|transcript|rationale|metrics|runs/);
     const { store, calls } = fakeDb(rows(ROW));
     const read = await store.assessment(ASSESSMENT);
     expect(calls).toEqual([
@@ -258,14 +271,19 @@ describe('assessment', () => {
         weighted_score_5: 2.65,
         score_scale_max: 4,
         metric_results: ROW.metric_results,
+        r1_outcome: 'scored',
+        r1_scored_recommendation: 'hold',
+        r1_valid: true,
+        r1_gate_failures: [],
       },
     });
   });
 
-  it('carries on exactly the six card columns, even if the database answers more', async () => {
+  it('carries on exactly the six card columns and the four raw.r1 fields, even if the database answers more', async () => {
     const read = await fakeDb(rows({ ...ROW, raw: { transcript: 'SENTINEL' }, candidate_name: 'SENTINEL' })).store.assessment(ASSESSMENT);
     expect(Object.keys(read!.row).sort()).toEqual(
-      ['metric_results', 'overall_score', 'recommendation', 'schema_version', 'score_scale_max', 'weighted_score_5'],
+      ['metric_results', 'overall_score', 'r1_gate_failures', 'r1_outcome', 'r1_scored_recommendation', 'r1_valid', 'recommendation',
+        'schema_version', 'score_scale_max', 'weighted_score_5'],
     );
     expect(JSON.stringify(read)).not.toContain('SENTINEL');
   });
@@ -276,6 +294,12 @@ describe('assessment', () => {
     expect(await fakeDb(rows(null)).store.assessment(ASSESSMENT)).toBeNull();
     const { metric_results: _dropped, ...withoutMetrics } = ROW;
     await expectCode(fakeDb(rows(withoutMetrics)).store.assessment(ASSESSMENT), 'r1_meet_db_error');
+    // A selected JSON path the answer leaves out is drift too (PostgREST answers null, never absent).
+    const { r1_gate_failures: _gone, ...withoutFailures } = ROW;
+    await expectCode(fakeDb(rows(withoutFailures)).store.assessment(ASSESSMENT), 'r1_meet_db_error');
+    const nullPaths = await fakeDb(rows({ ...ROW, r1_outcome: null, r1_scored_recommendation: null, r1_valid: null, r1_gate_failures: null }))
+      .store.assessment(ASSESSMENT);
+    expect(nullPaths).toMatchObject({ row: { r1_outcome: null, r1_scored_recommendation: null, r1_valid: null, r1_gate_failures: null } });
     await expectCode(fakeDb(rows({ ...ROW, id: 'nope' })).store.assessment(ASSESSMENT), 'r1_meet_db_error');
   });
 });
