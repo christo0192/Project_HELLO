@@ -435,3 +435,152 @@ begin
   perform _r1_rehearsal.assert('A2 after the cancel the same person books again (book path)', out ->> 'stopped_at' = 'booked', out::text);
 end;
 $$;
+
+-- =============================================================================================
+-- B. A CLEAN person on the screening mapping: B1 an already-imported candidate (book path), B2 an
+--    unlinked application (import path). Both booked and run to the feedback receipt.
+-- =============================================================================================
+do $$
+declare
+  t0 constant timestamptz := '2026-12-14 04:00:00+00';
+  b_start constant timestamptz := '2026-12-16 05:00:00+00';
+  cand uuid := _r1_rehearsal.id(10, 201);
+  out jsonb;
+  life jsonb;
+begin
+  -- B1: the candidate the Ashby screening import made (role of the mapping, link with the person id).
+  insert into screening_v2.candidates (id, role_id, name, email)
+  values (cand, _r1_rehearsal.id(2, 2), 'Rehearsal Person 201', _r1_rehearsal.email(201));
+  insert into screening_v2.ashby_application_links (provider, external_application_id, external_candidate_id, candidate_id, job_mapping_id)
+  values ('ashby', _r1_rehearsal.id(22, 201)::text, _r1_rehearsal.id(26, 201)::text, cand, _r1_rehearsal.id(13, 1));
+  out := _r1_rehearsal.submit(201, cand, _r1_rehearsal.id(22, 201)::text, _r1_rehearsal.id(26, 201)::text,
+                              array[_r1_rehearsal.id(26, 201)::text], 'rehearsal-screening-job', b_start, t0);
+  perform _r1_rehearsal.assert('B1 the typed email finds its screening row (bookable)',
+    jsonb_array_length(out -> 'local_rows' -> 'rows') = 1
+    and (out -> 'local_rows' -> 'rows' -> 0 ->> 'mapping_enabled')::boolean, out::text);
+  perform _r1_rehearsal.assert('B1 an imported screening candidate is booked (book path)',
+    out ->> 'stopped_at' = 'booked' and out -> 'create' ->> 'result' = 'created', out::text);
+  life := _r1_rehearsal.life('B1', 201, (out ->> 'booking_id')::uuid, (out ->> 'round_id')::uuid, cand, b_start, t0);
+
+  -- B2: an Active application on the screening job that we never imported.
+  out := _r1_rehearsal.submit(202, null, _r1_rehearsal.id(22, 202)::text, _r1_rehearsal.id(26, 202)::text,
+                              array[_r1_rehearsal.id(26, 202)::text], 'rehearsal-screening-job', b_start + interval '2 hours', t0);
+  perform _r1_rehearsal.assert('B2 the import puts the link on the screening mapping, the shell on the mapping''s role',
+    out -> 'import' ->> 'status' = 'imported'
+    and (select l.job_mapping_id = _r1_rehearsal.id(13, 1) and l.intake_type = 'r1_public_booking'
+           from screening_v2.ashby_application_links l where l.external_application_id = _r1_rehearsal.id(22, 202)::text)
+    and (select c.role_id is not distinct from _r1_rehearsal.id(2, 2) from screening_v2.candidates c
+          where c.id = (out ->> 'candidate_id')::uuid), out::text);
+  perform _r1_rehearsal.assert('B2 an unlinked screening application is imported and booked', out ->> 'stopped_at' = 'booked', out::text);
+  life := _r1_rehearsal.life('B2', 202, (out ->> 'booking_id')::uuid, (out ->> 'round_id')::uuid,
+                             (out ->> 'candidate_id')::uuid, b_start + interval '2 hours', t0);
+end;
+$$;
+
+-- =============================================================================================
+-- C. The owner's production case (2026-12-02 13:50 IST): the person's OTHER candidate (an earlier
+--    screening import of the same Ashby person) holds a sales_r1 round `completed` with 2 counted
+--    attempts (2026-10-29). The page listed the roles, he picked one, and got 404. Which function
+--    refuses, at which step, with which code.
+-- =============================================================================================
+do $$
+declare
+  t0 constant timestamptz := '2026-12-14 04:00:00+00';
+  c_start constant timestamptz := '2026-12-17 05:00:00+00';
+  person constant text := _r1_rehearsal.id(26, 301)::text;
+  old_cand constant uuid := _r1_rehearsal.id(10, 301);
+  ai_cand constant uuid := _r1_rehearsal.id(10, 303);
+  out jsonb;
+  before jsonb;
+begin
+  insert into screening_v2.candidates (id, role_id, name, email)
+  values (old_cand, _r1_rehearsal.id(2, 2), 'Rehearsal Person 301', _r1_rehearsal.email(301));
+  insert into screening_v2.ashby_application_links (provider, external_application_id, external_candidate_id, candidate_id, job_mapping_id)
+  values ('ashby', _r1_rehearsal.id(22, 301)::text, person, old_cand, _r1_rehearsal.id(13, 1));
+  insert into screening_v2.interview_rounds
+    (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status, attempts_counted)
+  values (_r1_rehearsal.id(11, 301), old_cand, _r1_rehearsal.id(2, 1), _r1_rehearsal.digest('round-301'),
+          '2026-10-31 00:00:00+00', _r1_rehearsal.id(1, 1), 'completed', 2);
+  perform _r1_rehearsal.assert('C fixture: a completed sales_r1 round with 2 counted attempts on the old candidate',
+    (select r.status = 'completed' and r.attempts_counted = 2 from screening_v2.interview_rounds r
+      where r.id = _r1_rehearsal.id(11, 301)));
+  before := _r1_rehearsal.screening_work() || jsonb_build_object(
+    'candidates', (select count(*) from screening_v2.candidates),
+    'links', (select count(*) from screening_v2.ashby_application_links),
+    'bookings', (select count(*) from screening_v2.r1_meet_bookings));
+
+  -- C1 the import path (production: the role he picked is an Active application on the AI
+  -- Interview job that we never imported): the import itself refuses, candidate_ineligible.
+  out := _r1_rehearsal.submit(301, null, _r1_rehearsal.id(22, 302)::text, person, array[person],
+                              'rehearsal-ai-interview-job', c_start, t0);
+  perform _r1_rehearsal.assert('C1 the typed email finds the old candidate''s row: no hold, no block (nothing refuses before the match)',
+    jsonb_array_length(out -> 'local_rows' -> 'rows') = 1
+    and not (out -> 'local_rows' -> 'rows' -> 0 ->> 'dsar_hold')::boolean
+    and not (out -> 'local_rows' -> 'rows' -> 0 ->> 'decision_blocked')::boolean, out::text);
+  perform _r1_rehearsal.assert('C1 import path: r1_meet_public_import_person_application refuses candidate_ineligible (one R1 per Ashby person)',
+    out ->> 'stopped_at' = 'import' and out -> 'import' = '{"status": "refused", "code": "candidate_ineligible"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C1 ... and wrote nothing (no candidate, link or booking: matches production)',
+    _r1_rehearsal.screening_work() || jsonb_build_object(
+      'candidates', (select count(*) from screening_v2.candidates),
+      'links', (select count(*) from screening_v2.ashby_application_links),
+      'bookings', (select count(*) from screening_v2.r1_meet_bookings)) = before, before::text);
+
+  -- C2 the book path on ANOTHER candidate of the person (an application already linked to the AI
+  -- job): the person check refuses r1_completed before the precheck runs.
+  insert into screening_v2.candidates (id, role_id, name, email)
+  values (ai_cand, null, 'Rehearsal Person 301', _r1_rehearsal.email(301));
+  insert into screening_v2.ashby_application_links (provider, external_application_id, external_candidate_id, candidate_id, job_mapping_id, intake_type)
+  values ('ashby', _r1_rehearsal.id(22, 303)::text, person, ai_cand,
+          (select m.id from screening_v2.ashby_job_mappings m where m.external_job_id = 'rehearsal-ai-interview-job' and m.archived_at is null),
+          'r1_public_booking');
+  out := _r1_rehearsal.submit(303, ai_cand, _r1_rehearsal.id(22, 303)::text, person, array[person],
+                              'rehearsal-ai-interview-job', c_start, t0);
+  perform _r1_rehearsal.assert('C2 book path, another candidate of the person: r1_meet_public_person_check refuses r1_completed',
+    out ->> 'stopped_at' = 'person' and out -> 'person' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+  perform _r1_rehearsal.assert('C2 ... and r1_meet_public_precheck alone would answer eligible for that candidate (the refusal is person-wide only)',
+    screening_v2.r1_meet_public_precheck(ai_cand, _r1_rehearsal.id(22, 303)::text, t0) = '{"status": "eligible"}'::jsonb);
+
+  -- C3 the book path on the SAME candidate that holds the round (its own screening application):
+  -- the person check leaves the candidate's own rounds to the precheck, which refuses r1_completed.
+  out := _r1_rehearsal.submit(3011, old_cand, _r1_rehearsal.id(22, 301)::text, person, array[person],
+                              'rehearsal-screening-job', c_start, t0);
+  perform _r1_rehearsal.assert('C3 book path, the candidate''s own round: person_check eligible, r1_meet_public_precheck refuses r1_completed',
+    out ->> 'stopped_at' = 'precheck' and out -> 'person' = '{"status": "eligible"}'::jsonb
+    and out -> 'precheck' = '{"status": "refused", "code": "r1_completed"}'::jsonb, out::text);
+end;
+$$;
+
+-- =============================================================================================
+-- D. A CLEAN person with 60 Ashby ids in the pool (0153): imported and booked, then run to the
+--    feedback receipt.
+-- =============================================================================================
+do $$
+declare
+  t0 constant timestamptz := '2026-12-14 04:00:00+00';
+  d_start constant timestamptz := '2026-12-18 05:00:00+00';
+  person constant text := _r1_rehearsal.id(26, 401)::text;
+  pool text[];
+  out jsonb;
+  life jsonb;
+begin
+  pool := person || array(select _r1_rehearsal.id(26, 4000 + g)::text from generate_series(1, 59) g);
+  perform _r1_rehearsal.assert('D fixture: 60 Ashby ids', cardinality(pool) = 60);
+  out := _r1_rehearsal.submit(401, null, _r1_rehearsal.id(22, 401)::text, person, pool, 'rehearsal-ai-interview-job', d_start, t0);
+  perform _r1_rehearsal.assert('D a clean person with 60 Ashby records is imported and booked',
+    out -> 'import' ->> 'status' = 'imported' and out -> 'person' = '{"status": "eligible"}'::jsonb
+    and out ->> 'stopped_at' = 'booked', out::text);
+  life := _r1_rehearsal.life('D', 401, (out ->> 'booking_id')::uuid, (out ->> 'round_id')::uuid,
+                             (out ->> 'candidate_id')::uuid, d_start, t0);
+end;
+$$;
+
+do $$
+declare
+  n integer;
+begin
+  select count(*) into n from _r1_rehearsal.passed;
+  raise notice 'R1 REHEARSAL: % assertions passed', n;
+end;
+$$;
+
+rollback;
