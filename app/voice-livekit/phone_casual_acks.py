@@ -121,7 +121,57 @@ def phone_casual_question_back_instruction(instruction: Any) -> Any:
 
 # ── compensation_drift scoped to the question (permitted turns only) ───────
 
-_SENTENCE_PIECE_RE = re.compile(r"[^.!?…]+[.!?…]*")
+#: Abbreviations whose full stop never ends a sentence ("Rs. 50000").
+_ABBREVIATIONS = frozenset("rs mr mrs ms dr vs approx etc no nos inr sr jr st".split())
+
+
+def _split_sentences(text: str) -> tuple[list[str], bool]:
+    """Sentences of a spoken line (review S4) and whether the LAST one was
+    closed. A piece ends at ".", "!" or "?" (runs included) followed by
+    whitespace or the end, never inside a number ("6.5"), never after an
+    abbreviation ("Rs."), never at an ellipsis (".." or "…", a pause inside
+    the sentence) and, at the very end of a stream, never at a lone full
+    stop ("7." may become "7.5", "LPA." may become "LPA..")."""
+    pieces: list[str] = []
+    start = 0
+    i = 0
+    n = len(text)
+    closed = False
+    while i < n:
+        ch = text[i]
+        if ch in ".!?…":
+            j = i
+            while j < n and text[j] in ".!?…":
+                j += 1
+            run = text[i:j]
+            at_end = j >= n or text[j].isspace()
+            words = text[start:i].split()
+            word = words[-1].casefold().strip("(\"'") if words else ""
+            ellipsis = ("…" in run or run.count(".") >= 2) and "?" not in run and "!" not in run
+            abbreviation = run == "." and word in _ABBREVIATIONS
+            # A lone full stop at the very end of a stream is unconfirmed: it may
+            # become "7.5", "Rs. 500" or an ellipsis with the next chunk.
+            digit_cut = run == "." and j >= n
+            if at_end and not ellipsis and not abbreviation and not digit_cut:
+                pieces.append(text[start:j])
+                start = j
+                closed = True
+            i = j
+            continue
+        if not ch.isspace():
+            closed = False
+        i += 1
+    if text[start:].strip():
+        pieces.append(text[start:])
+        closed = False
+    return [p for p in pieces if p.strip()], closed
+
+
+def _sentence_pieces(text: str) -> list[str]:
+    """The sentence pieces of ``_split_sentences``."""
+    return _split_sentences(text)[0]
+
+
 #: A question still forming in the stream (no "?" yet): any asking word.
 _FORMING_QUESTION_RE = re.compile(
     r"\b(?:what|what's|whats|how|when|where|which|who|whom|why|whether|tell\s+me|walk\s+me|"
@@ -131,24 +181,27 @@ _FORMING_QUESTION_RE = re.compile(
 
 
 def phone_casual_question_sentences(
-    text: Any, count_question_acts: Callable[[str], int],
+    text: Any, count_question_acts: Callable[[str], int], pay_word: Any = None,
 ) -> str:
     """Only the sentences that ask something: a "?" or at least one question
     act by ``count_question_acts`` (the gate's own parser). The trailing,
     unfinished sentence (a stream still forming) is also kept when it carries
-    any asking word, so a pay question is caught before its "?" arrives. The
-    result is a join of pieces of ``text``, so a word match in it is a word
-    match in ``text``: a check on it rejects a subset of what the same check
-    on ``text`` rejects."""
+    any asking word or (review S4) any pay word (``pay_word``: the gate's own
+    pattern), so a pay question is caught before its "?" arrives. Sentences
+    never split inside "6.5", after "Rs." or at an ellipsis. The result is a
+    join of pieces of ``text``, so a word match in it is a word match in
+    ``text``: a check on it rejects a subset of what the same check on
+    ``text`` rejects."""
     if not isinstance(text, str):
         return ""
     keep = []
-    pieces = _SENTENCE_PIECE_RE.findall(text)
+    pieces, last_closed = _split_sentences(text)
     for index, piece in enumerate(pieces):
-        unfinished = index == len(pieces) - 1 and not piece.rstrip().endswith((".", "!", "?", "…"))
+        unfinished = index == len(pieces) - 1 and not last_closed
         if (
             "?" in piece or count_question_acts(piece) >= 1
             or (unfinished and _FORMING_QUESTION_RE.search(piece) is not None)
+            or (unfinished and pay_word is not None and pay_word.search(piece) is not None)
         ):
             keep.append(piece.strip())
     return " ".join(keep)
@@ -176,6 +229,7 @@ STICKY_UPSET = "upset_or_hurry"
 STICKY_WITHDRAWAL = "withdrawal"
 STICKY_CALLBACK = "callback"
 STICKY_BAD_LINE = "bad_line"
+STICKY_RECONNECT = "reconnect_leg"
 
 
 def phone_casual_upset_or_hurry(text: Any) -> bool:
@@ -202,6 +256,30 @@ class PhoneCasualLedger:
         self.last_reason: Optional[str] = None
         #: The last eligible advance was offered the permission.
         self._offered_last_advance = False
+        #: Review S5: the exchange the hardship belongs to (a continuation
+        #: final revises the same exchange and never clears it).
+        self._exchange_id: Any = None
+        self._exchange_hardship = False
+
+    def start_reconnect_leg(self) -> None:
+        """Review S6: a leg entered on restored progress or on a resumed
+        consent gets no banter for the rest of that leg (the previous leg's
+        sticky triggers are not known here)."""
+        if self.sticky is None:
+            self.sticky = STICKY_RECONNECT
+
+    def note_exchange(self, exchange_id: Any, text: Any) -> None:
+        """Review S5: call once per final after the coordinator decided its
+        exchange (a new one, or a revision of the current one). A hardship
+        stated in ANY final of the exchange holds for the whole exchange
+        ("My father passed away." + "so I had to leave that job.")."""
+        hardship = phone_warm_facts.phone_warm_followup_hardship(text)
+        if exchange_id is not None and exchange_id == self._exchange_id:
+            self._exchange_hardship = self._exchange_hardship or hardship
+        else:
+            self._exchange_id = exchange_id
+            self._exchange_hardship = hardship
+        self.turn_hardship = self.turn_hardship or self._exchange_hardship
 
     def observe(
         self, text: Any, *, withdrawal: Any = None, callback: bool = False,

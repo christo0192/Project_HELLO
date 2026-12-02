@@ -115,6 +115,35 @@ MUST_NOT_REPAIR = (
     ("g_join", "No, I need a month."),
     ("g_kind", "Inbound leads mostly, for online courses."),
     ("g_kind", "Field sales for a bank."),
+    # Review B1 (2026-12-02): the six false positives the review proved, then
+    # ordinary narrative answers where "before that", "first" or "later" occur.
+    ("q1", "Currently I am a business development associate at Acme. Before that, I was in customer support at Bigco."),
+    ("q1", "I work at Acme in inside sales. Before that, I did my graduation in commerce."),
+    ("q1", "First I would like to introduce myself, my name is Rahul and I am a BDA at Acme."),
+    ("q1", "First let me introduce myself, I am Priya, working as an admission counsellor."),
+    ("q1", "I'll come to that, my name is Rahul and I sold courses at Unacademy."),
+    ("q1", "Can you tell, I am Rahul and I handled admissions counselling at an edtech."),
+    ("q2", "Mostly above target. Before that, at my first job I was below target in the first quarter."),
+    ("q1", "First, I did my engineering, then I moved into sales at an edtech company."),
+    ("q1", "I started in a call centre, later I moved to inside sales for online courses."),
+    ("q1", "Before joining my current company, I was a teacher at a coaching centre."),
+    ("q1", "My first job was in retail, later I joined Acme as a sales advisor."),
+    ("q1", "First of all, thank you for the call, I am a counsellor at an online learning platform."),
+    ("q1", "Later I want to grow into a team lead role, right now I am a senior advisor."),
+    ("q1", "I am a sales advisor, first at Bigco and now at Acme."),
+    ("q1", "Let me first tell you, I have been in inside sales since I graduated."),
+    ("q2", "First quarter I struggled, later I was above target every month."),
+    ("q2", "Before that role I never had targets, at Acme I usually hit them."),
+    ("q2", "I hit target most months, first I was slow but later I picked up."),
+    ("q2", "Later in the year I crossed my target, the first few months were tough."),
+    ("q2", "Mostly above target, I can tell you I was top of my team."),
+    ("q5", "I was at Bigco first, then moved to Acme for better growth."),
+    ("q5", "First company was a call centre, I left because there was no growth."),
+    ("q5", "Before that I was at Bigco, I left because the team was shut down."),
+    ("q5", "I joined Acme later, after leaving Bigco because of the long hours."),
+    ("q5", "First I was in retail for a while, then I came to edtech for the pay."),
+    ("q5", "I'll come to the reasons, I stayed at Bigco for a while and then joined Acme."),
+    ("q5", "Later I left Bigco because the commute was very long."),
 )
 
 #: (question key, reply, expected kind): repaired exactly once by S24.
@@ -128,7 +157,7 @@ MUST_REPAIR = (
     ("q6", "I will come to that, but first I want to check whether you have heard of Acmex.", "deferral"),
     ("q6", "I'll tell you that later.", "deferral"),
     ("q7", "Let me come back to that, can we talk about the role first.", "deferral"),
-    ("q9", "Before that, can you tell me where the office is exactly.", "deferral"),
+    ("q9", "Before that, can you tell me where the office is exactly.", "indirect"),
     ("g_where", "I want to know whether your office has parking first.", "indirect"),
     ("q2", "Do you know what the targets are for this role.", "indirect"),
     # pure filler / garble with no content word of the question
@@ -139,8 +168,8 @@ MUST_REPAIR = (
     # a bare yes / no that settles no part of a reviewed multi-part question
     ("q4", "Sure.", ma.BARE_BINARY),
     ("q4", "um, yeah.", ma.BARE_BINARY),
-    ("q3", "Yes.", ma.BARE_BINARY),
-    ("q5", "Yeah sure.", ma.BARE_BINARY),
+    ("q4", "Haan ji.", ma.BARE_BINARY),
+    ("q4", "Okay sure.", ma.BARE_BINARY),
 )
 
 

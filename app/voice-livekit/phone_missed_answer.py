@@ -110,6 +110,32 @@ def strip_lead_filler(text: Any) -> str:
     return stripped if stripped.strip() else clean
 
 
+#: The yes / no words a short reply is normalised by (S2: "Haan ji." reads
+#: as "Yes."). The first one found decides.
+_YES_CORE = frozenset("yes yeah yep yup ya haan han ji sure absolutely definitely course okay ok fine".split())
+_NO_CORE = frozenset("no nope nah nahi nahin".split())
+
+
+def slot_reading_text(text: Any) -> str:
+    """What S13's slot readers (and S24's bare yes / no reading) see, with S24
+    ON: a short yes / no reply ("Sure.", "Okay sure.", "Haan ji.", "Yeah.",
+    "Of course.", "Nahi.", with a leading filler) reads exactly as "Yes." or
+    "No."; any other reply is the reply without its leading filler (review
+    S2). The caller uses it only with S24 ON (flag-off bytes unchanged)."""
+    clean = _clean(text)
+    tokens = [t.strip("'") for t in _TOKEN_RE.findall(clean.casefold()) if t.strip("'")]
+    if tokens and "not" in tokens and "really" in tokens and all(
+            t in {"not", "really"} or t in _FILLER_WORDS for t in tokens):
+        return "No."  # "Not really." / "um, not really."
+    if short_binary(clean):
+        for token in tokens:
+            if token in _NO_CORE:
+                return "No."
+            if token in _YES_CORE:
+                return "Yes."
+    return strip_lead_filler(clean)
+
+
 def short_binary(text: Any) -> bool:
     """A short yes / no / stance reply with nothing else ("Sure.", "um, yeah.",
     "No ma'am.", "Okay sure"): at most five word tokens, every one a yes / no /
@@ -137,6 +163,13 @@ def _askable_mandatory(spec: Any) -> list[Any]:
     return [slot for slot in spec.slots if slot.mandatory and slot.askable]
 
 
+#: Review S2 (orchestrator decision): the bare yes / no repair applies only
+#: to the reviewed day-shift-and-office shape (q4), the owner's case. On the
+#: other two-part shapes a yes / no is read as "Yes." / "No." and S13's
+#: own part logic decides.
+BARE_BINARY_SPEC_PREFIX = "q4."
+
+
 def bare_binary_open_parts(question_text: Any, text: Any) -> tuple[str, ...] | None:
     """The slot keys a bare yes / no leaves open on a reviewed question with
     two or more askable parts, when it settles NONE of them; else None.
@@ -150,10 +183,12 @@ def bare_binary_open_parts(question_text: Any, text: Any) -> tuple[str, ...] | N
     if resolved is None:
         return None
     spec, _ = resolved
+    if not spec.spec_id.startswith(BARE_BINARY_SPEC_PREFIX):
+        return None  # review S2: only the day-shift-and-office shape (the owner's case)
     askable = _askable_mandatory(spec)
     if len(askable) < 2:
         return None
-    results = slots.evaluate_slots(resolved, [strip_lead_filler(text)])
+    results = slots.evaluate_slots(resolved, [slot_reading_text(text)])
     if any(results[slot.slot_id].status == slots.ANSWERED for slot in spec.slots if slot.mandatory):
         return None  # one part is settled: S13 owns a single missing part
     open_parts = tuple(
@@ -216,6 +251,8 @@ def missed_answer_kind(question_text: Any, text: Any, dims: Any) -> str | None:
     clean = _clean(text)
     if not isinstance(dims, dict) or not clean:
         return None
+    if clean.rstrip().endswith(_UNFINISHED_TAILS):
+        return None  # review S3: "Yes," / "Sure," is a fragment, never repaired
     if bare_binary_open_parts(question_text, clean) is not None:
         if "?" in clean or dims.get("answer_evidence") or dims.get("slots") \
                 or dims.get("decline") or dims.get("clarification"):
@@ -256,17 +293,76 @@ def missed_answer_kind(question_text: Any, text: Any, dims: Any) -> str | None:
 _DEFERRAL_RE = re.compile(
     r"\b(?:(?:i'?ll|i\s+will|i\s+can|let\s+me|we\s+can|we'?ll|can\s+we)\s+(?:come|get|go)\s+(?:back\s+)?to\s+"
     r"(?:that|this|it)|(?:tell|share|answer|say|give)\s+(?:you\s+)?(?:that\s+|this\s+|it\s+)?"
-    r"(?:later|afterwards|in\s+a\s+(?:bit|while|minute|moment))|before\s+(?:that|i\s+answer)(?=\s*,)|"
-    r"first\s+(?:i\s+(?:want|would\s+like|need)|let\s+me|tell\s+me|can\s+you))\b",
+    r"(?:later|afterwards|in\s+a\s+(?:bit|while|minute|moment))|before\s+i\s+answer(?=\s*,)|"
+    r"first\s+(?:i\s+(?:want|would\s+like|need)\s+to\s+(?:ask|know|check|understand|confirm|clarify)|"
+    r"let\s+me\s+(?:ask|check|know)|tell\s+me|can\s+you))\b",
     re.I,
 )
 _INDIRECT_RE = re.compile(
     r"\b(?:i\s+(?:want|wanted|would\s+like|need|wish)\s+to\s+(?:know|understand|check|ask|confirm|clarify)|"
-    r"do\s+you\s+know|have\s+you\s+(?:heard|seen|worked)|(?:can|could|would)\s+you\s+(?:tell|explain|share|let)|"
+    r"do\s+you\s+know|have\s+you\s+(?:heard|seen|worked)|(?:can|could|would)\s+you\s+(?:tell|explain|share|let)\s+me|"
     r"tell\s+me\s+(?:about|more|what|how|whether|if))\b",
     re.I,
 )
 _SECOND_PERSON_RE = re.compile(r"\b(?:you|your|yours|you're)\b", re.I)
+
+
+#: A clause that opens as a question of its own ("can we talk about the role").
+_CLAUSE_ASKS_RE = re.compile(
+    r"^\W*(?:can|could|shall|should|will|would|do|does|did|is|are|what|how|when|where|which|why|who)\b",
+    re.I,
+)
+#: Clause boundaries for the substantive-answer check.
+_CLAUSE_SPLIT_RE = re.compile(r"[,.;:!…]+|\s(?:and|but|so|because|then)\s", re.I)
+#: Words that carry no answer content of their own.
+_ANSWER_STOPWORDS = frozenset("""
+i i'm im i've ive i'd i'll me my mine myself we we're we've our us a an the and or but so to of in on at
+for with is am are was were be been it it's its this that these those you your um uh hmm okay ok yeah
+yes no just actually well like know mean really very
+""".split())
+
+
+def _substantive_answer(question_text: Any, clean: str, match_spans: list) -> bool:
+    """Review B1 safety rule: the turn carries a declarative answer of its
+    own, outside the deferral / indirect phrase: any part of a reviewed
+    question ANSWERED by S13's evaluators, or a first-person clause with at
+    least three content words ("my name is Rahul and I sold courses at
+    Unacademy", "I was in customer support at Teleperformance")."""
+    resolved = slots.resolve_question_spec(question_text)
+    # Only a multi-part shape's evaluators tell an answer apart: a single-part
+    # shape reads ANY non-empty reply as ANSWERED (``_eval_single``).
+    if resolved is not None and len(_askable_mandatory(resolved[0])) >= 2:
+        spec, _ = resolved
+        results = slots.evaluate_slots(resolved, [clean])
+        if any(results[slot.slot_id].status == slots.ANSWERED for slot in spec.slots if slot.mandatory):
+            return True
+    rest = clean
+    for start, end in sorted(match_spans, reverse=True):
+        rest = rest[:start] + " , " + rest[end:]
+    for clause in _CLAUSE_SPLIT_RE.split(rest):
+        if not _FIRST_PERSON_RE.search(clause) or _CLAUSE_ASKS_RE.search(clause):
+            continue  # a question of their own ("can we talk about the role") is no answer
+        content = [t for t in _TOKEN_RE.findall(clause.casefold())
+                   if t.strip("'") and t not in _ANSWER_STOPWORDS]
+        if len(content) >= 3:
+            return True
+    return False
+
+
+def question_back_answered(dims: Any) -> bool:
+    """Review B1 safety rule, the coordinator's half: an answered turn with
+    slots or coverage evidence is never a question back."""
+    return isinstance(dims, dict) and dims.get("disposition") == "answered" and bool(
+        dims.get("answer_evidence") or dims.get("slots"))
+
+
+def question_back_blocked(dims: Any) -> bool:
+    """The coordinator's check after a question-back shape: an answered turn
+    with slots or coverage evidence (review B1) or a declined turn (review
+    NOTE 11: "I would rather not say right now, first tell me the budget" is
+    a decline the inherited gate owns) is never an S24 question back."""
+    return question_back_answered(dims) or (
+        isinstance(dims, dict) and (dims.get("disposition") == "declined" or bool(dims.get("decline"))))
 
 
 def question_back_shape(question_text: Any, text: Any) -> str | None:
@@ -274,17 +370,29 @@ def question_back_shape(question_text: Any, text: Any) -> str | None:
     asks the interviewer something WITHOUT a question mark; None otherwise.
 
     Abstains on a question mark (the inherited question paths own it), any
-    figure, compensation words with a figure, or a plain answer."""
+    figure, compensation words with a figure, a plain answer, or (review
+    B1) any substantive declarative answer outside the phrase itself. The
+    coordinator also abstains on slots or coverage evidence
+    (``question_back_answered``)."""
     clean = _clean(text)
     if not clean or "?" in clean or _FIGURE_RE.search(clean):
         return None
     if slots.plain_answer(question_text, [clean]) is not None:
         return None
-    if _DEFERRAL_RE.search(clean):
-        return "deferral"
-    if _INDIRECT_RE.search(clean) and _SECOND_PERSON_RE.search(clean):
-        return "indirect"
-    return None
+    kind = None
+    spans = [m.span() for m in _DEFERRAL_RE.finditer(clean)]
+    if spans:
+        kind = "deferral"
+    elif _SECOND_PERSON_RE.search(clean):
+        spans = [m.span() for m in _INDIRECT_RE.finditer(clean)]
+        if spans:
+            kind = "indirect"
+    if kind is None:
+        return None
+    spans += [m.span() for m in _INDIRECT_RE.finditer(clean)]
+    if _substantive_answer(question_text, clean, spans):
+        return None
+    return kind
 
 
 # ── RC4: a late answer / correction in the closing Q&A ────────────────
@@ -308,18 +416,54 @@ _LATE_REQUEST_RE = re.compile(
 )
 
 
+#: Review B2: an interrogative opening the text after the marker (or any
+#: clause of it), or a question phrase anywhere after it.
+_LATE_Q_START_RE = re.compile(
+    r"^\W*(?:is|are|was|were|does|do|did|should|shall|can|could|will|would|which|whether|who|whom|why|how|"
+    r"what|when|where)\b",
+    re.I,
+)
+_LATE_Q_ANY_RE = re.compile(
+    r"\b(?:which|whether|why|how|who|should\s+i|need\s+to\s+know|want(?:ed)?\s+to\s+(?:know|ask)|ask)\b",
+    re.I,
+)
+#: Review B2 (orchestrator decision): a role, pay or process noun makes the
+#: turn possibly a question about the job: abstain (it is answered).
+_LATE_JOB_NOUN_RE = re.compile(
+    r"\b(?:salary|salaries|ctc|pay|package|incentives?|bonus|stipend|shifts?|timings?|hours|location|office|"
+    r"joining|join|training|rounds?|interview|interviews|work\s+from\s+home|wfh|remote|hybrid|cab|transport|"
+    r"leave|leaves|holidays?|benefits?|insurance|permanent|contract|probation|notice)\b",
+    re.I,
+)
+
+
 def qna_late_statement(text: Any) -> bool:
     """True for a declarative late answer or correction after the Q&A
     invite ("When I said X, I meant Y."): no question mark, no request, and
     either an explicit self-correction or a question word opening a
-    first-person clause. A real question ("when is the joining date", "what
-    I want to know is the salary") is never a late statement."""
+    first-person clause, with NOTHING interrogative after the last marker
+    and no role, pay or process noun (review B2). The coordinator applies it
+    only when the Q&A judge did not return QUESTION. A real question ("when
+    is the joining date", "I meant is the role work from home") is never a
+    late statement; when in doubt, it is answered (today's behaviour)."""
     clean = _clean(text)
     if not clean or "?" in clean:
         return False
     if _LATE_REQUEST_RE.search(clean):
         return False
-    return bool(_LATE_CORRECTION_RE.search(clean) or _LATE_OPENER_RE.search(clean))
+    marks = list(_LATE_CORRECTION_RE.finditer(clean)) + list(_LATE_OPENER_RE.finditer(clean))
+    if not marks:
+        return False
+    if _LATE_JOB_NOUN_RE.search(clean):
+        return False
+    last = max(marks, key=lambda m: m.end())
+    post = clean[last.end():]
+    if last.group(0).strip().lower().startswith("what"):
+        post = re.sub(r"^\W*(?:is|was)\b", "", post, flags=re.I)  # pseudo-cleft "what I meant is X"
+    for clause in [post] + re.split(r"[.,;:]\s*", post)[1:]:
+        if _LATE_Q_START_RE.search(clause):
+            return False
+    return _LATE_Q_ANY_RE.search(post) is None
 
 
 # ── model instructions (code names what is open; the model words it) ──

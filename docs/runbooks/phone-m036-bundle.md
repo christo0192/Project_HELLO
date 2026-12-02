@@ -404,6 +404,11 @@ the halt is ever lifted.
      `option_count=24` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
+     For a named state (`state:<name>`) compare with that state's phone-worker
+     fingerprint in the table above instead; its option count is the number of
+     children it leaves on (23 for `state:launch-s24-s25-on`, 22 for
+     `state:launch-s25-off`, 21 for `state:launch-s24-s25-off`), and the TTS line
+     shows the v3 voice because Bulbul v4 is off in all three.
      One machine short of that is a partial failure (step 6). The API line must
      show `bundle_on` with `schema=453a-1278-1963-4237` for the launch state
      (carried-answer scoring off), or `schema=bea3-d9d0-57a9-c66b` if the

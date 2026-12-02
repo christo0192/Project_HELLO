@@ -58,6 +58,8 @@ DEFAULT_OUTPUT_USD_PER_MTOK = 1.20
 DEFAULT_MODEL = "deepseek-v4-flash"
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 MAX_OUTPUT_TOKENS = 220
+#: Review S7: the ONE total ledger for every paid run of this test.
+DEFAULT_LEDGER = Path(r"C:\tmp\m036\runs\combined-eval-spend.json")
 LABEL_BATCH = 8
 #: S24's own content-free log line for a repair that FIRED (phone_missed_answer.py /
 #: agent.py `_s24_log`): a missed-answer repair (correction, garble, bare yes / no)
@@ -166,45 +168,58 @@ class BudgetStop(Exception):
 
 
 class Budget:
-    """Spend guard. ``measured`` is the larger of the balance drop and the
-    per-request estimate; a request is sent only if measured + its worst case
-    stays below ``stop``. The ledger file survives a crash."""
+    """Spend guard, TOTAL across runs (review S7, owner: "5 USD in total,
+    including any tuning re-run"). One ledger file holds the FIRST starting
+    balance and every run's own estimate. ``measured`` is the larger of the
+    balance drop since that first balance and the sum of every run's
+    per-request estimate; a request is sent only if measured plus its worst
+    case (its own ``max_tokens``) stays below ``stop``. The ledger survives a
+    crash and is shared by every run that uses it."""
 
     def __init__(self, *, cap: float, stop: float, prices: tuple, ledger: Path,
-                 balance: Callable[[], Optional[float]]) -> None:
+                 balance: Callable[[], Optional[float]], run_id: str = "run",
+                 report_copy: Optional[Path] = None) -> None:
         if not (isinstance(cap, (int, float)) and 0 < cap <= HARD_CAP_USD):
             raise SystemExit(f"--cap-usd must be > 0 and <= {HARD_CAP_USD}")
         if not (0 < stop < cap and stop <= DEFAULT_STOP_USD):
             raise SystemExit(f"--stop-usd must be > 0, below the cap and at most {DEFAULT_STOP_USD}")
         self.cap, self.stop, self.prices, self.ledger = cap, stop, prices, ledger
+        self.run_id, self.report_copy = run_id, report_copy
         self._balance = balance
-        start = balance()
-        if start is None:
+        current = balance()
+        if current is None:
             raise SystemExit("provider balance unavailable: refusing to start (spend cannot be measured)")
         state = json.loads(ledger.read_text()) if ledger.exists() else {}
-        self.start_balance = float(state.get("start_balance", start))
-        self.estimate = float(state.get("estimate_usd", 0.0))
-        self.requests = int(state.get("requests", 0))
-        self.last_balance = start
+        runs = dict(state.get("runs") or {})
+        if "start_balance" in state and not runs:  # a single-run ledger of the first version
+            runs["legacy"] = {"estimate_usd": float(state.get("estimate_usd", 0.0)),
+                              "requests": int(state.get("requests", 0))}
+        self.start_balance = float(state.get("first_start_balance", state.get("start_balance", current)))
+        mine = runs.get(run_id, {})
+        self._other_estimate = sum(float(r.get("estimate_usd", 0.0)) for k, r in runs.items() if k != run_id)
+        self._runs = runs
+        self.estimate = float(mine.get("estimate_usd", 0.0))
+        self.requests = int(mine.get("requests", 0))
+        self.last_balance = current
         self._save()
 
     def measured(self) -> float:
         drop = max(0.0, self.start_balance - (self.last_balance if self.last_balance is not None
                                               else self.start_balance))
-        return max(drop, self.estimate)
+        return max(drop, self._other_estimate + self.estimate)
 
-    def worst_case(self, prompt_chars: int) -> float:
+    def worst_case(self, prompt_chars: int, max_tokens: int = MAX_OUTPUT_TOKENS) -> float:
         prompt_tokens = prompt_chars / 3.0  # chars per token, conservative
-        return (prompt_tokens * self.prices[0] + MAX_OUTPUT_TOKENS * self.prices[1]) / 1e6
+        return (prompt_tokens * self.prices[0] + max(0, int(max_tokens)) * self.prices[1]) / 1e6
 
-    def before_request(self, prompt_chars: int) -> None:
+    def before_request(self, prompt_chars: int, max_tokens: int = MAX_OUTPUT_TOKENS) -> None:
         if self.requests and self.requests % BALANCE_EVERY == 0:
             value = self._balance()
             if value is not None:
                 self.last_balance = value
-        if self.measured() + self.worst_case(prompt_chars) >= self.stop:
+        if self.measured() + self.worst_case(prompt_chars, max_tokens) >= self.stop:
             self._save(stopped=True)
-            raise BudgetStop(f"stop at {self.measured():.4f} USD measured (stop {self.stop})")
+            raise BudgetStop(f"stop at {self.measured():.4f} USD measured in total (stop {self.stop})")
 
     def after_request(self, usage: dict) -> None:
         prompt = int(usage.get("prompt_tokens") or 0)
@@ -222,11 +237,17 @@ class Budget:
         return self._save()
 
     def _save(self, stopped: bool = False) -> dict:
-        state = {"cap_usd": self.cap, "stop_usd": self.stop, "start_balance": self.start_balance,
-                 "last_balance": self.last_balance, "estimate_usd": round(self.estimate, 6),
+        self._runs[self.run_id] = {"estimate_usd": round(self.estimate, 6), "requests": self.requests,
+                                   "stopped_at_budget": stopped}
+        state = {"cap_usd": self.cap, "stop_usd": self.stop, "first_start_balance": self.start_balance,
+                 "last_balance": self.last_balance, "runs": self._runs,
+                 "estimate_usd_total": round(self._other_estimate + self.estimate, 6),
                  "measured_usd": round(self.measured(), 6), "requests": self.requests,
                  "stopped_at_budget": stopped}
-        self.ledger.write_text(json.dumps(state, indent=1))
+        text = json.dumps(state, indent=1)
+        self.ledger.write_text(text)
+        if self.report_copy is not None:
+            self.report_copy.write_text(text)
         return state
 
 
@@ -309,7 +330,8 @@ _ASK_RE = re.compile(r"\?")
 
 def words_before_question(text: str) -> Optional[int]:
     import phone
-    pieces = re.findall(r"[^.!?…]+[.!?…]*", text or "")
+    import phone_casual_acks  # review NOTE 13: the same splitter as the S25 pay scope
+    pieces = phone_casual_acks._sentence_pieces(text or "")
     count = 0
     for piece in pieces:
         if "?" in piece or phone.phone_generated_question_act_count(piece) >= 1:
@@ -499,7 +521,7 @@ def label_lines(lines: list, model: Any, budget: Optional[Budget]) -> dict:
                                         for l in batch]}, ensure_ascii=False)
         messages = [{"role": "system", "content": LABEL_PROMPT}, {"role": "user", "content": payload}]
         if budget is not None:
-            budget.before_request(sum(len(m["content"]) for m in messages))
+            budget.before_request(sum(len(m["content"]) for m in messages), max_tokens=60 * len(batch))
         text, usage, _error = model.chat(messages, max_tokens=60 * len(batch))
         if budget is not None:
             budget.after_request(usage)
@@ -651,10 +673,29 @@ def estimate(samples: int, turns_per_call: int = 14, prompt_tokens: int = 6000) 
             "estimated_usd_at_conservative_prices": round(usd, 2)}
 
 
+def _holds_ledger(path: Path) -> bool:
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(state, dict) and ("first_start_balance" in state or "start_balance" in state)
+
+
 def cmd_run(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     profiles = arms(args.switch)
+    # Review S7: every refusal comes before the key is read.
+    if args.input_usd_per_mtok < DEFAULT_INPUT_USD_PER_MTOK or args.output_usd_per_mtok < DEFAULT_OUTPUT_USD_PER_MTOK:
+        raise SystemExit("run: token prices may not be set below the conservative defaults "
+                         f"({DEFAULT_INPUT_USD_PER_MTOK} / {DEFAULT_OUTPUT_USD_PER_MTOK} USD per million)")
+    if args.dry_run:
+        ledger = out / "spend-dryrun.json"  # offline: no money, never the paid ledger
+    else:
+        ledger = Path(args.ledger) if args.ledger else DEFAULT_LEDGER
+        if ledger.resolve() != DEFAULT_LEDGER.resolve() and not _holds_ledger(ledger):
+            raise SystemExit("run: --ledger may only name another path that already holds a spend ledger")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
     if args.dry_run:
         model = OfflineModel()
     else:
@@ -664,7 +705,8 @@ def cmd_run(args) -> int:
     budget = Budget(cap=args.cap_usd, stop=args.stop_usd if args.stop_usd is not None
                     else min(DEFAULT_STOP_USD, round(args.cap_usd * 0.9, 2)),
                     prices=(args.input_usd_per_mtok, args.output_usd_per_mtok),
-                    ledger=out / "spend.json", balance=model.balance)
+                    ledger=ledger, balance=model.balance, run_id=str(out.resolve()),
+                    report_copy=out / "spend.json")
     chosen = [s for s in SCENARIOS if not args.scenario or s.name in args.scenario]
     done = set()
     calls_path = out / "calls.jsonl"
@@ -723,6 +765,8 @@ def main(argv=None) -> int:
     run.add_argument("--output-usd-per-mtok", type=float, default=DEFAULT_OUTPUT_USD_PER_MTOK)
     run.add_argument("--repair-log-match", default=S24_REPAIR_LOG)
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--ledger", help="the total spend ledger (default %s); another path only if it "
+                     "already holds a ledger" % DEFAULT_LEDGER)
     report = sub.add_parser("report")
     report.add_argument("--out", required=True)
     report.add_argument("--repair-log-match", default=S24_REPAIR_LOG)

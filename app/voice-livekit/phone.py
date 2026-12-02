@@ -14225,7 +14225,7 @@ def _compensation_drift_text(compact: str, casual_remark: bool) -> str:
     if casual_remark is not True:
         return compact
     return phone_casual_acks.phone_casual_question_sentences(
-        compact, phone_generated_question_act_count,
+        compact, phone_generated_question_act_count, _COMPENSATION_OBJECTIVE_RE,
     )
 
 
@@ -18445,10 +18445,12 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                             set(), objective=self._generation_objective,
                             extra_check=_m036_sayback_check(sayback), only_extra=True,
                         )
-                    _log.info(
-                        "unknown_event", error_type="phone_casual_acks",
-                        error_category="guard_stood_aside",
-                    )
+                    if self._turn_policy == "substantive" or model_followup:
+                        # Review NOTE 12: counted only where the guard would run.
+                        _log.info(
+                            "unknown_event", error_type="phone_casual_acks",
+                            error_category="guard_stood_aside",
+                        )
                 elif (
                     (
                         (

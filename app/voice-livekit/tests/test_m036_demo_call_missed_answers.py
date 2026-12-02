@@ -250,12 +250,20 @@ class TestDemoCallLateClarification(s15._S15Case):
         """Today (S24 OFF): every non-decline verdict reaches the "answer the
         candidate's question" instruction (the "When ..." opener is a
         question shape). S24 ON: acknowledged as a statement, never told to
-        answer or to say it lacks details; the call does not close."""
+        answer or to say it lacks details; the call does not close.
+
+        Review B2 (orchestrator decision 2026-12-02): when the Q&A judge says
+        QUESTION, S24 never overrides it, so that arm is answered exactly as
+        with S24 OFF (``TestB2Closing`` in tests/test_m036_review_fixes.py)."""
         for label, window in self._windows():
             with self.subTest(verdict=label):
                 off, _ = await self._route(PROD, window())
                 self.assertIn(ANSWER_QUESTION_MARK, off)
                 on, state = await self._route(ON, window())
+                if label == "judge_question":
+                    self.assertEqual(on, off)
+                    self.assertEqual(state, "candidate_qna", "never closes earlier than today")
+                    continue
                 self.assertNotIn(ANSWER_QUESTION_MARK, on)
                 self.assertNotIn(LACKS_DETAILS_MARK, on)
                 self.assertIn("added to or corrected one of their earlier answers", on)

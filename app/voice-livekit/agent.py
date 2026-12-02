@@ -8244,7 +8244,7 @@ async def _run_native_phone_screening(
         """S25: one content-free line per decision (reason only, never words)."""
         _log.info("unknown_event", error_type="phone_casual_acks", error_category=category)
 
-    def _casual_question_back(turn_ctx: Any, text: str | None = None) -> None:
+    def _casual_question_back(turn_ctx: Any, text: str | None = None, question: Any = None) -> None:
         """S25: after the instruction of a turn that acknowledges the
         candidate (a question back, or an S24 missed-answer repair) and asks
         the SAME owed question, one more developer message with the relaxed
@@ -8254,6 +8254,10 @@ async def _run_native_phone_screening(
         instruction; never edits that instruction. No-op when off or not
         offered."""
         if casual_ledger is None:
+            return
+        first = state.question_at(0)
+        if question is not None and first is not None and getattr(question, "key", None) == first.key:
+            _casual_note("declined_first_question")  # review NOTE 1: never on the first question
             return
         offered = casual_ledger.offer(phone_casual_acks.PhoneCasualLedger.QUESTION_BACK)
         _casual_note(
@@ -8453,6 +8457,8 @@ async def _run_native_phone_screening(
         # reject). None = fail closed (drift guard fully armed for the spec pass);
         # the next real turn's completed-hook sets the fresh value.
         setattr(agent, "_generation_candidate_text", None)
+        if casual_ledger is not None:  # review NOTE 7: a speculative pass is never casual
+            setattr(agent, "_m036_casual_turn", False)
         if not (
             turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_objective_preemptive_enabled()
@@ -12119,6 +12125,8 @@ async def _run_native_phone_screening(
         """
         if not eligible or not delivered:
             return False
+        if question.key in s24_repaired_keys:
+            return False  # review S1: one S24 intervention per question, of any kind
         kind = phone_missed_answer.missed_answer_kind(question.objective_text, text, dims)
         if kind is None:
             return False
@@ -12182,7 +12190,7 @@ async def _run_native_phone_screening(
         _s24_trace("s24_" + kind)
         # M036 S25: after S24 decided and worded its repair, the casual
         # permission rides a separate message (no-op when S25 is off).
-        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_REPAIR_TEXT)
+        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_REPAIR_TEXT, question)
         return True
 
     def _general_followup_turn(
@@ -12240,7 +12248,7 @@ async def _run_native_phone_screening(
         # M036 S24: a leading filler no longer hides a yes / no ("um, yeah.").
         slot_fragments = [
             *early_fragments,
-            phone_missed_answer.strip_lead_filler(text) if missed_answer_repair else text,
+            phone_missed_answer.slot_reading_text(text) if missed_answer_repair else text,
         ]
         slot = phone_question_slots.select_missing_slot(resolved, slot_fragments, prompt or "")
         if slot is None:
@@ -13021,6 +13029,10 @@ async def _run_native_phone_screening(
         native_turn_seq[0] += 1
         if casual_ledger is not None:  # M036 S25: the no-banter reading of every final
             setattr(agent, "_m036_casual_turn", False)  # a new turn: no permission yet
+            if _probe_restored_leg():
+                # Review S6: a leg entered on restored progress or on
+                # consent.resumed gets no banter for the rest of the leg.
+                casual_ledger.start_reconnect_leg()
             try:
                 casual_ledger.observe(
                     text,
@@ -13273,6 +13285,10 @@ async def _run_native_phone_screening(
         else:
             exchange_state["id"] += 1
             exchange_state["revision"] = 1
+        if casual_ledger is not None:
+            # Review S5: a hardship in any final of this exchange holds for
+            # the whole exchange (a continuation never clears it).
+            casual_ledger.note_exchange(exchange_state["id"], text)
         reply_started.clear()
         speech_first_audio.clear()
         generation_empty.clear()
@@ -13512,6 +13528,12 @@ async def _run_native_phone_screening(
             s24_question_back = phone_missed_answer.question_back_shape(
                 question.objective_text, text,
             )
+            if s24_question_back is not None and phone_missed_answer.question_back_blocked(
+                phone.phone_turn_dimensions(question.objective_text, None, text),
+            ):
+                # Review B1: an answered turn with slots or coverage
+                # evidence is never a question back, whatever its phrase.
+                s24_question_back = None
             if s24_question_back is not None:
                 route = "candidate_question"
         substance = phone.phone_turn_substance(text) if patience_on else None
@@ -13898,6 +13920,11 @@ async def _run_native_phone_screening(
                 # round cap are unchanged, so the call never closes earlier.
                 s24_late = bool(
                     missed_answer_repair and not company_review
+                    # Review B2: the judge's QUESTION verdict is never
+                    # overridden; only an other / unclear verdict or an
+                    # unavailable judge on THIS turn may be a late statement.
+                    and qna_kind_cache.get("key", (None,))[0] == native_turn_seq[0]
+                    and qna_kind_cache.get("verdict") != QNA_KIND_QUESTION
                     and phone_missed_answer.qna_late_statement(qna_text)
                 )
                 if s24_late:
@@ -14161,7 +14188,7 @@ async def _run_native_phone_screening(
                     # M036 S25: a question back (small talk included) gets a
                     # relaxed human answer, then the SAME owed question.
                     add_turn_instruction(turn_ctx, instruction)
-                    _casual_question_back(turn_ctx)
+                    _casual_question_back(turn_ctx, question=question)
                     return
                 add_turn_instruction(turn_ctx, instruction)
             return
@@ -15679,7 +15706,7 @@ async def _run_native_phone_screening(
                         + (early_answers.known_note(question) if early_answers is not None else ""),
                     )
                     if turn_dims["candidate_question"]:
-                        _casual_question_back(turn_ctx)  # M036 S25 (no-op when off)
+                        _casual_question_back(turn_ctx, question=question)  # M036 S25 (no-op when off)
                     _log.info(
                         "unknown_event", error_type="phone_answer_gate",
                         error_category="nonanswer_reask",
