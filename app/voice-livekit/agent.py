@@ -34,6 +34,7 @@ import phone_answer_assembly  # M036 S22
 import phone_m036_bundle  # M036 S11
 import phone_question_slots  # M036 S13
 import phone_early_answers  # M036 S23
+import phone_missed_answer  # M036 S24
 import phone_recovery
 import phone_repair_ledger  # M036 S20
 import phone_speech_admission  # M036 S21
@@ -4454,6 +4455,8 @@ def _m036_effective_children() -> dict[str, bool]:
             phone_early_answers.early_answer_mapping_enabled()
             and phone_warm_facts.phone_warm_factual_replies_enabled()
         ),
+        # M036 S24: the reader itself requires S06, S20 and S13.
+        "PHONE_MISSED_ANSWER_REPAIR": phone_missed_answer.missed_answer_repair_enabled(),
         # S25 refines S09's per-turn text (its reader requires S09).
         "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled(),
     }
@@ -8241,13 +8244,15 @@ async def _run_native_phone_screening(
         """S25: one content-free line per decision (reason only, never words)."""
         _log.info("unknown_event", error_type="phone_casual_acks", error_category=category)
 
-    def _casual_question_back(turn_ctx: Any) -> None:
-        """S25: after the instruction of a turn that answers the candidate's
-        question back and asks the SAME owed question, one more developer
-        message with the relaxed-answer permission (small talk is free: not
-        counted in the every-other-advance alternation). Call only after the
-        turn's own instruction was added and its authorization made; never
-        edits that instruction. No-op when off or not offered."""
+    def _casual_question_back(turn_ctx: Any, text: str | None = None) -> None:
+        """S25: after the instruction of a turn that acknowledges the
+        candidate (a question back, or an S24 missed-answer repair) and asks
+        the SAME owed question, one more developer message with the relaxed
+        permission (free: not counted in the every-other-advance
+        alternation; the sticky triggers and the hardship rule still apply).
+        Call only after the turn's own decision, authorization and
+        instruction; never edits that instruction. No-op when off or not
+        offered."""
         if casual_ledger is None:
             return
         offered = casual_ledger.offer(phone_casual_acks.PhoneCasualLedger.QUESTION_BACK)
@@ -8256,7 +8261,9 @@ async def _run_native_phone_screening(
             else "declined_" + str(casual_ledger.last_reason),
         )
         if offered:
-            add_turn_instruction(turn_ctx, phone_casual_acks.CASUAL_QUESTION_BACK_TEXT.strip())
+            add_turn_instruction(
+                turn_ctx, (text or phone_casual_acks.CASUAL_QUESTION_BACK_TEXT).strip(),
+            )
             setattr(agent, "_m036_casual_turn", True)
     # M036 lane L (PHONE_RECONNECT_PROBES): read once per coordinator, only
     # while S07 or S13 is effective. On a leg entered on restored progress or
@@ -8315,6 +8322,32 @@ async def _run_native_phone_screening(
     )
     if m036_admission is not None:
         m036_recovery.admission = m036_admission
+
+    # M036 S24 (PHONE_MISSED_ANSWER_REPAIR, dark): one model-worded repair of a
+    # reply that settled nothing of the question just asked, the question-back
+    # reading of an unpunctuated deferral, and the closing Q&A's late-answer
+    # acknowledgement. Read once per call; needs S06, S20 (the ledger) and
+    # S13 (its part table) at the point of use. False = OFF: no S24 branch runs.
+    missed_answer_repair = bool(
+        phone_missed_answer.missed_answer_repair_enabled()
+        and repair_ledger is not None and general_followups and repeat_presence_repair
+    )
+
+    def _s24_log(category: str, **fields: Any) -> None:
+        """M036 S24: content-free (fixed ids and counts only)."""
+        _log.info(
+            "unknown_event", error_type=phone_missed_answer.LOG_TYPE,
+            error_category=category, **fields,
+        )
+
+    def _s24_trace(reason: str) -> None:
+        """M036 S24: name the repair on the turn's S21 trace line, when S21 is on."""
+        if m036_admission is not None:
+            m036_admission.note_repair(reason)
+
+    #: M036 S24: keys that already took their one missed-answer repair (S13
+    #: then asks no further follow-up on them: one repair per question).
+    s24_repaired_keys: set[str] = set()
 
     def _m036_admitted(kind: str, family: str) -> bool:
         """M036 S21: True when the proposed line may speak now (always True
@@ -12067,6 +12100,91 @@ async def _run_native_phone_screening(
             setattr(agent, "_generation_candidate_text", (current + " " + spans)[:800])
         return instruction
 
+    def _s24_missed_turn(
+        turn_ctx: Any, text: str, question: Any, *, eligible: bool, delivered: bool,
+        dims: dict[str, Any],
+    ) -> bool:
+        """M036 S24 (RC1 / RC2): ONE model-worded repair of a delivered
+        question whose reply settled nothing of it.
+
+        True: the SAME question (or, for a bare yes / no on a reviewed
+        multi-part question, its still-open parts, named neutrally) is asked
+        again in the model's own words; the hook returns before
+        pending.update, so nothing commits and the cursor stays. False: the
+        inherited advance runs. Budget (S20 ledger, family ``s24_missed``):
+        one per question ever; a plan question marked ``mandatory`` never
+        touches the shared per-call probe pool, an optional one is checked
+        against and reserves it like S07 / S13. Synchronous and pure on the
+        turn: no wait, no provider.
+        """
+        if not eligible or not delivered:
+            return False
+        kind = phone_missed_answer.missed_answer_kind(question.objective_text, text, dims)
+        if kind is None:
+            return False
+        if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
+            return False  # continuation / protected ownership outranks a repair
+        labels: list[str] = []
+        if kind == phone_missed_answer.BARE_BINARY:
+            labels = phone_missed_answer.part_labels(
+                question.objective_text,
+                phone_missed_answer.bare_binary_open_parts(question.objective_text, text),
+            )
+            if len(labels) < 2:
+                return False
+        # The plan's `mandatory` flag (its first live phone reader): a
+        # mandatory question keeps its one repair whatever the shared per-call
+        # pool says and is refused by time only when the session is ending.
+        mandatory = getattr(question, "mandatory", False) is True
+        reason = None
+        if (
+            repair_ledger.combined(question.key)
+            + m036_question_back_counts.get(question.key, 0) >= 2
+        ):
+            # Already asked three times (re-asks and question backs): S24 never
+            # makes it a fourth.
+            reason = "asked_enough"
+        elif _probe_refused_on_restored_leg():
+            reason = "budget_unknown"
+        else:
+            gate = _probe_time_gate(question.key)
+            if gate != "admissible" and (not mandatory or gate == "session_remaining"):
+                reason = gate
+        exchange_id = exchange_state["id"]
+        verdict = None
+        if reason is None:
+            verdict = repair_ledger.decide(
+                "s24_missed", question.key, exchange_id,
+                action_id=None if mandatory else "missed:%d:%s" % (exchange_id, question.key),
+            )
+            if not verdict.admitted:
+                reason = verdict.reason
+        if reason is not None or verdict is None:
+            _s24_log("missed_refused", rejection_reason=reason, phase=kind)
+            return False
+        repair_ledger.take(verdict)
+        s24_repaired_keys.add(question.key)
+        setattr(agent, "_turn_policy", "answer_reask")
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(
+            question.spoken_text, control_text=phone_missed_answer.MISSED_CONTROL,
+        )
+        if kind == phone_missed_answer.BARE_BINARY:
+            instruction = phone_missed_answer.BARE_BINARY_INSTRUCTION.format(
+                parts=phone_missed_answer.join_parts(labels),
+            ) + " The question: " + question.spoken_text
+        else:
+            instruction = phone_missed_answer.MISSED_INSTRUCTION + question.spoken_text
+        if early_answers is not None:
+            instruction += early_answers.known_note(question)
+        add_turn_instruction(turn_ctx, instruction)
+        _s24_log("missed_repair_" + kind, option_count=1 if mandatory else 0)
+        _s24_trace("s24_" + kind)
+        # M036 S25: after S24 decided and worded its repair, the casual
+        # permission rides a separate message (no-op when S25 is off).
+        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_REPAIR_TEXT)
+        return True
+
     def _general_followup_turn(
         turn_ctx: Any, text: str, question: Any, prompt: Any, *, eligible: bool,
         delivered: bool, message: Any = None, dims: dict[str, Any] | None = None,
@@ -12104,6 +12222,10 @@ async def _run_native_phone_screening(
             return False
         if not eligible:
             return False
+        if missed_answer_repair and question.key in s24_repaired_keys:
+            # M036 S24: the key already took its one missed-answer repair.
+            _general_followup_log("general_after_missed_repair")
+            return False
         resolved = phone_question_slots.resolve_question_spec(question.text)
         if resolved is None:
             return False  # unsupported (candidate-specific) question: baseline
@@ -12115,7 +12237,11 @@ async def _run_native_phone_screening(
         if early_fragments and early_answers.partial_answered(question, text):
             # The reply answered the one remaining part that was asked.
             return False
-        slot_fragments = [*early_fragments, text]
+        # M036 S24: a leading filler no longer hides a yes / no ("um, yeah.").
+        slot_fragments = [
+            *early_fragments,
+            phone_missed_answer.strip_lead_filler(text) if missed_answer_repair else text,
+        ]
         slot = phone_question_slots.select_missing_slot(resolved, slot_fragments, prompt or "")
         if slot is None:
             return False
@@ -13367,6 +13493,27 @@ async def _run_native_phone_screening(
             # not overridden by the regex, so it must not end the screening.
             _window_note("callback_route_overruled")
             route = None
+        # M036 S24 (RC1b): an explicit deferral or an indirect question to the
+        # interviewer with NO question mark ("I'll come to that, but first I
+        # want to check whether you ...") is a question back: it takes the
+        # inherited question-back route (answered briefly, then the SAME
+        # question, bounded by S20's question-back cap) instead of being
+        # read as an answer and advancing. Screening only.
+        s24_question_back: str | None = None
+        if (
+            missed_answer_repair and route is None and question is not None
+            and closing.state is ClosingState.SCREENING
+            and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+            and phone.phone_answer_gate_enabled()
+            and not conflict_reply_pending["value"]
+            and phone.phone_repeat_presence_kind(text) is None
+            and question.key not in s24_repaired_keys  # one S24 repair per question, ever
+        ):
+            s24_question_back = phone_missed_answer.question_back_shape(
+                question.objective_text, text,
+            )
+            if s24_question_back is not None:
+                route = "candidate_question"
         substance = phone.phone_turn_substance(text) if patience_on else None
         # M036 S06: one punctuation-independent control read per turn (dark).
         s06_kind = phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
@@ -13744,6 +13891,19 @@ async def _run_native_phone_screening(
                     grounded_answer = _qna_pieces_note(qna_text) + grounded_answer
                 if s15_on and not company_review:
                     grounded_answer += _s15_repeat_question_rider(qna_text)
+                # M036 S24 (RC4): a declarative late answer or correction of an
+                # earlier answer ("When I said X, I meant Y.") is acknowledged
+                # as a statement: never answered as a question, never "I don't
+                # have the details". The round accounting and the close at the
+                # round cap are unchanged, so the call never closes earlier.
+                s24_late = bool(
+                    missed_answer_repair and not company_review
+                    and phone_missed_answer.qna_late_statement(qna_text)
+                )
+                if s24_late:
+                    grounded_answer = phone_missed_answer.QNA_LATE_ACK
+                    _s24_log("qna_late_statement")
+                    _s24_trace("s24_late_statement")
                 # F-D #2: the fallback snapshot must not thank the candidate for a
                 # QUESTION when the turn carried none. The "Thanks for the
                 # question" opener is only truthful when the candidate actually
@@ -13752,6 +13912,8 @@ async def _run_native_phone_screening(
                 # non-question that still landed here (e.g. a "Nope" that
                 # `phone_qna_done` failed to catch) gets a neutral ack instead.
                 turn_is_question = route == "candidate_question" or qna_kind == QNA_KIND_QUESTION
+                if s24_late:
+                    turn_is_question = False  # M036 S24: a late statement asks nothing
                 if qna_rounds["value"] < phone.PHONE_QNA_MAX_ROUNDS:
                     qna_answer_delivery.update(sequence=speech_sequence[0] + 1, delivered=False)
                     set_reply_snapshot(
@@ -13763,14 +13925,17 @@ async def _run_native_phone_screening(
                     setattr(agent, "_turn_policy", "clarification")
                     add_turn_instruction(
                         turn_ctx,
-                        grounded_answer + "Answer only, then leave space for the candidate. "
-                        "Do not ask a question or invite more questions: the candidate "
+                        grounded_answer + (
+                            "Then leave space for the candidate. " if s24_late else
+                            "Answer only, then leave space for the candidate. "
+                        ) + "Do not ask a question or invite more questions: the candidate "
                         "has already been invited. Do not say goodbye yet.",
                     )
                     return
                 close_instruction = (
                     grounded_answer + "This is the final exchange: after "
-                    "answering, thank them warmly for their time, say the team "
+                    + ("acknowledging it" if s24_late else "answering")
+                    + ", thank them warmly for their time, say the team "
                     "will review and be in touch soon, and say goodbye. Do not "
                     "ask another question and do not add unsupported claims."
                 )
@@ -13966,6 +14131,13 @@ async def _run_native_phone_screening(
                     question, state.role_title,
                     resume_on_file=phone.phone_resume_on_file(state.resume_facts),
                 )
+                if s24_question_back is not None and route == "candidate_question":
+                    # M036 S24 (RC1b): answer / acknowledge first, then the
+                    # SAME question (the model words both).
+                    instruction = phone_missed_answer.QUESTION_BACK_LEAD + instruction
+                    s24_repaired_keys.add(question.key)
+                    _s24_log("question_back_" + s24_question_back)
+                    _s24_trace("s24_question_back")
                 if conflict_dropped:
                     # W2: a conflict was just dropped UNRESOLVED at cap.
                     # Neutralise the LLM-authored hand-off so it cannot say "no
@@ -15745,6 +15917,14 @@ async def _run_native_phone_screening(
                     if confirm_instruction is not None:
                         _record_identity_signal(name_mismatch, "unresolved")
 
+        # M036 S24: a reply to a held S13 follow-up belongs to S13 (read
+        # before S13 consumes the hold).
+        s24_followup_reply = bool(
+            missed_answer_repair and (
+                general_followup["key"] == getattr(question, "key", None)
+                or _model_followup_held(question)
+            )
+        )
         # M036 S13: ONE missing part of a compound answer gets one warm
         # follow-up before pending.update (dark).
         if general_followups and _general_followup_turn(
@@ -15766,6 +15946,31 @@ async def _run_native_phone_screening(
                 and not interrupted_cap_forced_advance
             ),
             message=message, dims=turn_dims,
+        ):
+            return
+        # M036 S24 (RC1 / RC2): a delivered question whose reply settled none
+        # of it (an off-topic correction, a garble on a reviewed two-part
+        # question, a bare yes / no on a reviewed multi-part question) gets
+        # ONE model-worded repair of the SAME question before pending.update.
+        if missed_answer_repair and _s24_missed_turn(
+            turn_ctx, text, question,
+            eligible=bool(
+                turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and phone.phone_answer_gate_enabled()
+                and not conflict_reply_pending["value"]
+                and guarded_decision is None and not identity_response
+                and s06_kind is None and judge_instruction is None
+                and not question_back_exhausted and not s24_followup_reply
+                and not plain_evidence and not early_partial_delivered
+                and not early_partial_answered
+            ),
+            delivered=bool(
+                (ask_covers_objective or coverage_hint is True)
+                and prior_delivery_complete and not prior_interrupted
+                and not overlap and not delivery_cap_exhausted
+                and not interrupted_cap_forced_advance
+            ),
+            dims=turn_dims,
         ):
             return
         # `coverage_hint` was computed once above (delivery gate hoist); the

@@ -87,6 +87,17 @@ CASUAL_QUESTION_BACK_TEXT = (
 )
 
 
+#: A separate message after an S24 missed-answer repair (a correction, a
+#: garbled reply, a bare yes / no on a two-part question): S24's own
+#: instruction is never edited.
+CASUAL_REPAIR_TEXT = (
+    " Casual this time: acknowledge what they just said the way a relaxed, "
+    "friendly person would, with a light or playful touch if it fits, then ask "
+    "the same question again in the same reply, keeping its key words. Keep "
+    "the remark itself a statement."
+)
+
+
 def phone_casual_advance_instruction(instruction: Any) -> Any:
     """The advance instruction of a PERMITTED turn: anchored swaps plus the
     casual paragraph. A missing anchor is skipped (a sibling's composed text,

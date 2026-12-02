@@ -83,7 +83,7 @@ class TestInstructionText(unittest.TestCase):
         self.assertEqual(ca.phone_casual_question_back_instruction("Q."), "Q." + ca.CASUAL_QUESTION_BACK_TEXT)
 
     def test_owner_decisions_no_forbidden_list_and_no_length_cap(self):
-        for text in (ca.CASUAL_ADVANCE_TEXT, ca.CASUAL_QUESTION_BACK_TEXT,
+        for text in (ca.CASUAL_ADVANCE_TEXT, ca.CASUAL_QUESTION_BACK_TEXT, ca.CASUAL_REPAIR_TEXT,
                      ca.ADVANCE_LEAD_CASUAL, ca.RIDER_OPEN_CASUAL):
             low = text.lower()
             for banned in ("never", "forbid", "do not joke", "don't joke", " words before",
@@ -93,7 +93,7 @@ class TestInstructionText(unittest.TestCase):
 
     def test_no_example_line_the_echo_check_could_trip(self):
         # The model is given no example sentence at all (it words everything).
-        for text in (ca.CASUAL_ADVANCE_TEXT, ca.CASUAL_QUESTION_BACK_TEXT):
+        for text in (ca.CASUAL_ADVANCE_TEXT, ca.CASUAL_QUESTION_BACK_TEXT, ca.CASUAL_REPAIR_TEXT):
             self.assertNotIn('"', text)
 
 
@@ -381,7 +381,7 @@ class _Calls(h.EarlyAnswerFlow):
         for turn in result["trace"]:
             instructions = []
             for text in turn["instructions"]:
-                if text == ca.CASUAL_QUESTION_BACK_TEXT.strip():
+                if text in (ca.CASUAL_QUESTION_BACK_TEXT.strip(), ca.CASUAL_REPAIR_TEXT.strip()):
                     continue  # the separate question-back permission message
                 if ca.CASUAL_ADVANCE_TEXT in text:
                     text = text.replace(ca.CASUAL_ADVANCE_TEXT, "")

@@ -31,6 +31,7 @@
         { "name": "PHONE_REPAIR_BUDGET", "slice": "S20", "requires": [], "profileRequires": [] },
         { "name": "PHONE_SPEECH_ADMISSION", "slice": "S21", "requires": ["PHONE_WATCHDOG_SPEECH_PAUSE", "PHONE_REPAIR_BUDGET"], "profileRequires": [] },
         { "name": "PHONE_EARLY_ANSWER_MAPPING", "slice": "S23", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] },
+        { "name": "PHONE_MISSED_ANSWER_REPAIR", "slice": "S24", "requires": ["PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS"], "profileRequires": [] },
         { "name": "PHONE_CASUAL_ACKS", "slice": "S25", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] }
       ],
       "config": {
@@ -68,5 +69,10 @@
       "api": "PHONE_SCORE_STT_AWARE"
     }
   ],
+  "tabledStates": {
+    "launch-s24-s25-on": { "voice": ["PHONE_BULBUL_V4"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
+    "launch-s25-off": { "voice": ["PHONE_BULBUL_V4", "PHONE_CASUAL_ACKS"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
+    "launch-s24-s25-off": { "voice": ["PHONE_BULBUL_V4", "PHONE_MISSED_ANSWER_REPAIR", "PHONE_CASUAL_ACKS"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] }
+  },
   "testOnly": ["PHONE_M036_SIMULATION"]
 }

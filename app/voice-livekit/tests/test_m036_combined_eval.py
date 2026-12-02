@@ -87,6 +87,43 @@ class TestStops(unittest.TestCase):
         self.assertGreater(estimate["generation_requests"], 500)
 
 
+class TestMeasures(unittest.TestCase):
+    def test_the_repair_measure_reads_s24_own_log_codes(self):
+        import re
+        pattern = re.compile(ev.S24_REPAIR_LOG, re.I)
+        for category in ("missed_repair_correction", "missed_repair_garble", "missed_repair_bare_binary",
+                         "question_back_deferral", "question_back_indirect"):
+            self.assertTrue(pattern.search("phone_missed_answer " + category), category)
+        for line in ("phone_missed_answer missed_refused", "phone_missed_answer late_statement",
+                     "phone_casual_acks permitted_question_back", "phone_general_followup general_hold"):
+            self.assertFalse(pattern.search(line), line)
+
+    def test_an_ask_after_a_bare_yes_no_is_its_own_class(self):
+        import re
+
+        def turn(i, q, text, complete=True, bare=False, logs=()):
+            return {"index": i, "asked_index": q, "candidate": text, "candidate_complete": complete,
+                    "candidate_bare_yes_no": bare, "kind": "reply", "spoken": "Ok. What else?",
+                    "permitted": False, "logs": list(logs), "id": str(i)}
+        call = {"turns": [
+            turn(0, 3, "Sure.", complete=False, bare=True,
+                 logs=[("phone_missed_answer", "missed_repair_bare_binary")]),
+            turn(1, 3, "Yes, day shifts, and the office is fine."),
+            turn(2, 4, "Two years each."),
+            turn(3, 4, "I already said two years."),
+        ], "commits": [{"key": "q4"}, {"key": "q5"}], "plan_size": 5}
+        out = ev.measures([call], {}, re.compile(ev.S24_REPAIR_LOG))
+        self.assertEqual(out["asks_after_bare_yes_no_two_part"], 1)
+        self.assertEqual(out["reasks_after_plain_complete_answer"], 1)  # q5 only
+        self.assertEqual(out["missed_answer_repairs_fired"], 1)
+        self.assertEqual(out["repairs_then_answered"], 1)
+
+    def test_the_scenario_bare_yes_is_marked(self):
+        scenario = next(s for s in ev.SCENARIOS if s.name == "bare_yes_two_part")
+        self.assertTrue(scenario.replies[3][0].bare_yes_no)
+        self.assertFalse(scenario.replies[3][1].bare_yes_no)
+
+
 class TestOfflineSmoke(unittest.TestCase):
     def test_a_dry_run_produces_one_report_for_both_arms(self):
         with tempfile.TemporaryDirectory() as tmp:

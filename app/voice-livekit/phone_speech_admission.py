@@ -75,9 +75,14 @@ FAMILIES = frozenset({
 #: Recovery re-says and the S16 re-say: never refused (design D5, review A5).
 NEVER_REFUSED = frozenset({"s02_fallback", "s14_tail", "s18_yield", "s16_respeak"})
 #: Every admission decision reason (fixed set, logged as ``rejection_reason``).
+#: M036 S24: the repair a turn took, named on its trace line (no output of
+#: its own is routed here: the repair is the coordinator's generated reply).
+REPAIR_REASONS = frozenset({
+    "s24_correction", "s24_garble", "s24_bare_binary", "s24_question_back", "s24_late_statement",
+})
 REASONS = frozenset({
     "admitted", "legal", "admitted_over_busy", "lease_busy", "stale_epoch", "unlisted",
-})
+}) | REPAIR_REASONS
 
 _EPOCHS = itertools.count(1)
 
@@ -275,6 +280,15 @@ class SpeechAdmission:
             "f": floor, "h": 1 if held_input else 0,
             "family": None, "decision": "no_output", "reason": "none", "lease": None,
         }
+
+    def note_repair(self, reason: str) -> None:
+        """M036 S24: name this turn's missed-answer repair on its trace line
+        (``rejection_reason``) unless a routed line already set the reason.
+        Synchronous; never admits, binds or refuses anything."""
+        if self.retired or reason not in REPAIR_REASONS or self._turn is None:
+            return
+        if self._turn.get("reason") == "none":
+            self._turn["reason"] = reason
 
     def _note(self, family: str, decision: Admission, lease: OutputLease | None) -> None:
         if self._turn is None:

@@ -783,6 +783,8 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
             and call.func.id in {
                 "_essential_repair_turn", "_general_followup_turn", "_s07_record_thinking_hold",
+                # M036 S24: the missed-answer repair's delivery proof.
+                "_s24_missed_turn",
             }
             for kw in call.keywords if kw.arg == "delivered"
             for node in ast.walk(kw.value)
@@ -832,8 +834,9 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
         )
         self.assertEqual(s06_late_proofs, 1, "M036 S06's late-repeat claim reads the latch once")
         self.assertEqual(
-            probe_proofs, 3,
-            "M036 S07's and S13's delivery proofs and S07's thinking-hold record read the latch once each",
+            probe_proofs, 4,
+            "M036 S07's, S13's and S24's delivery proofs and S07's thinking-hold record read the "
+            "latch once each",
         )
         # Bundle review B (nit): the S01 guard's own reads are pinned too, so a
         # NEW suppression written as `interrupted_credit_guard and ... and not

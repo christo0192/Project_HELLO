@@ -59,6 +59,11 @@ DEFAULT_MODEL = "deepseek-v4-flash"
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 MAX_OUTPUT_TOKENS = 220
 LABEL_BATCH = 8
+#: S24's own content-free log line for a repair that FIRED (phone_missed_answer.py /
+#: agent.py `_s24_log`): a missed-answer repair (correction, garble, bare yes / no)
+#: or a deferral / indirect question back. `missed_refused` and the closing
+#: late-statement acknowledgement are not repairs of a question.
+S24_REPAIR_LOG = r"^phone_missed_answer (?:missed_repair_|question_back_)[a-z_]+$"
 BALANCE_EVERY = 20
 
 
@@ -70,6 +75,10 @@ class Reply:
     #: The reply fully answers the question it was given to (a re-ask after
     #: it is a defect: "re-asks after a plain complete answer").
     complete: bool = True
+    #: A bare yes / no to a two-part question: the ask that follows it is
+    #: intended (S24 RC2) and is counted in its own class, never as a
+    #: re-ask after a plain complete answer (orchestrator decision).
+    bare_yes_no: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -96,7 +105,7 @@ SCENARIOS: tuple = (
         5: _r(("I'll get to that, but I want to check if you have heard about Scalar.", False),
               ("My current CTC is eight lakhs a year.", True))}),
     Scenario("bare_yes_two_part", ("s24",), {
-        3: _r(("Sure.", False),
+        3: (Reply("Sure.", False, True),) + _r(
               ("Yes, I have done day shifts and the Koramangala office works for me.", True))}),
     Scenario("garbled_then_closing_clarification", ("s24",), {
         9: _r(("No. Professional score which is into normal development.", False),
@@ -394,20 +403,21 @@ def run_one_call(scenario: Scenario, profile: dict, model: Any, budget: Optional
                     if hooks.get("finished") is not None and hooks["finished"].is_set():
                         break
                     text = qna.pop(0) if qna else "No, that's all from my side, thank you."
-                    complete = True
+                    complete, bare = True, False
                     if not qna and turns and turns[-1].get("candidate", "").startswith("No, that's all"):
                         break
                 else:
                     replies = scenario.replies.get(asked_key) or (Reply(h.PLAIN[plan[asked_key]]),)
                     reply = replies[min(used[asked_key], len(replies) - 1)]
                     used[asked_key] += 1
-                    text, complete = reply.text, reply.complete
+                    text, complete, bare = reply.text, reply.complete, reply.bare_yes_no
                 context = await driver.turn(hooks, text)
                 await asyncio.sleep(.05)
                 instructions = [str(i.get("content")) for i in getattr(context, "items", [])
                                 if isinstance(i, dict)]
                 record = {"index": index, "asked_index": asked_key, "candidate": text,
-                          "candidate_complete": complete, "instructions": len(instructions),
+                          "candidate_complete": complete, "candidate_bare_yes_no": bare,
+                          "instructions": len(instructions),
                           "permitted": getattr(agent, "_m036_casual_turn", False) is True}
                 history.append({"role": "user", "content": text})
                 if not instructions:
@@ -513,6 +523,7 @@ def measures(calls: list, labels: dict, repair_match: re.Pattern) -> dict:
     never = reasks = after_complete = three_plus = 0
     repairs = repaired_then_answered = 0
     replies = stock = canned = in_reply_q = 0
+    after_bare = 0
     permitted = playful_permitted = other = playful_other = 0
     words: list = []
     remark = {c: 0 for c in REMARK_CLASSES}
@@ -521,15 +532,19 @@ def measures(calls: list, labels: dict, repair_match: re.Pattern) -> dict:
     for call in calls:
         per_q = collections.Counter()
         last_complete = {}
+        last_bare = {}
         for turn in call["turns"]:
             q = turn.get("asked_index")
             if q is not None:
                 per_q[q] += 1
                 if per_q[q] > 1:
                     reasks += 1
-                    if last_complete.get(q):
+                    if last_bare.get(q):
+                        after_bare += 1
+                    elif last_complete.get(q):
                         after_complete += 1
                 last_complete[q] = turn.get("candidate_complete")
+                last_bare[q] = turn.get("candidate_bare_yes_no")
             if any(repair_match.search(f"{t} {c}") for t, c in turn.get("logs") or []):
                 repairs += 1
             if turn.get("kind") != "reply":
@@ -574,7 +589,8 @@ def measures(calls: list, labels: dict, repair_match: re.Pattern) -> dict:
     return {
         "calls": len(calls), "bot_replies": replies,
         "questions_never_asked": never, "reasks_total": reasks,
-        "reasks_after_plain_complete_answer": after_complete, "questions_asked_3_or_more": three_plus,
+        "reasks_after_plain_complete_answer": after_complete,
+        "asks_after_bare_yes_no_two_part": after_bare, "questions_asked_3_or_more": three_plus,
         "missed_answer_repairs_fired": repairs, "repairs_then_answered": repaired_then_answered,
         "playful_share_permitted_pct": pct(playful_permitted, permitted), "permitted_turns": permitted,
         "playful_share_other_pct": pct(playful_other, other), "other_turns": other,
@@ -705,11 +721,11 @@ def main(argv=None) -> int:
     run.add_argument("--model", default=DEFAULT_MODEL)
     run.add_argument("--input-usd-per-mtok", type=float, default=DEFAULT_INPUT_USD_PER_MTOK)
     run.add_argument("--output-usd-per-mtok", type=float, default=DEFAULT_OUTPUT_USD_PER_MTOK)
-    run.add_argument("--repair-log-match", default=r"missed")
+    run.add_argument("--repair-log-match", default=S24_REPAIR_LOG)
     run.add_argument("--dry-run", action="store_true")
     report = sub.add_parser("report")
     report.add_argument("--out", required=True)
-    report.add_argument("--repair-log-match", default=r"missed")
+    report.add_argument("--repair-log-match", default=S24_REPAIR_LOG)
     args = parser.parse_args(argv)
     if args.command == "plan":
         payload = {"scenarios": [{"name": s.name, "tags": list(s.tags)} for s in SCENARIOS],

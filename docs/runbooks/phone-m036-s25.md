@@ -28,6 +28,11 @@ off surgically turns S25 off with it.
   - A question back from the candidate in the middle of a question (small talk
     such as "have you heard of my company"): a relaxed human answer, then the
     same question. Not counted in the alternation.
+  - An S24 missed-answer repair (a correction, a garbled reply, a bare yes or no
+    on a two-part question) and an S24 deferral question back: a separate
+    message after S24's own instruction (S24's decision and wording are never
+    touched). Not counted in the alternation. The S24 late statement in the
+    closing Q&A is never offered.
 - **Never offered**
   - Before consent and in the identity, recording and disclosure phase, which is
     fixed code-spoken copy.
@@ -86,3 +91,9 @@ turns off), or the master rollback.
 Set-Location app\voice-livekit
 python -m unittest tests.test_m036_casual_acks tests.test_m036_bundle tests.test_m036_warm_facts
 ```
+
+## Release with S24
+
+Release, roll back S25 alone, or roll back both through the bundle runbook's
+named states: `state:launch-s24-s25-on`, `state:launch-s25-off`,
+`state:launch-s24-s25-off`.
