@@ -9,6 +9,7 @@ import {
 } from '../lib/r1/recording/meet-video.js';
 import { BOT, RECALL_URL, ROUND, SESSION, createMeetVideoWorld } from './support/r1-meet-video-world.js';
 import { syntheticMp4 } from './support/r1-mp4-fixture.js';
+import { purgePrefix } from '../lib/r1/recording/erase.js';
 
 const KEY = `r1/${ROUND}/${SESSION}/meet-video.mp4`;
 const metas = (w: ReturnType<typeof createMeetVideoWorld>) => w.logs.map((l) => l.meta);
@@ -175,5 +176,17 @@ describe('the Recall-side delete and the sweep', () => {
     const enqueued: string[] = [];
     expect(await sweepR1MeetVideos(w.deps, async (id) => { enqueued.push(id); })).toMatchObject({ redriven: 1 });
     expect(enqueued).toEqual([SESSION]);
+  });
+});
+
+describe('erase covers the copy', () => {
+  it('the stored video lives under the recording prefix of the attempt: the existing prefix purge removes it', async () => {
+    const w = createMeetVideoWorld();
+    w.download.bytes = syntheticMp4(1024);
+    expect((await runR1MeetVideoFetch(w.deps, SESSION)).code).toBe('stored');
+    expect(await w.r2.head(KEY)).not.toBeNull();
+    const purged = await purgePrefix(w.r2, `r1/${ROUND}/${SESSION}/`);
+    expect(purged.objects).toBeGreaterThanOrEqual(1);
+    expect(await w.r2.head(KEY)).toBeNull();
   });
 });
