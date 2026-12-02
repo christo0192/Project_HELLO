@@ -30,7 +30,8 @@ import {
   loadRecording,
   type R1RecordingRow,
 } from './service.js';
-import { summarizeRecording, type R1RecordingSummary } from './summary.js';
+import { summarizeRecording, withMeetVideo, type R1RecordingSummary } from './summary.js';
+import { createR1MeetVideoStore, type R1MeetVideoRow } from './meet-video-store.js';
 import { isR1StoreError, type R1ObjectHead, type R1ObjectStore } from './store.js';
 
 export interface R1RecordingPlayback extends R1RecordingSummary {
@@ -119,7 +120,17 @@ export async function resolvePlayback(
 
     // 3. The state.
     const row = await loadRecording(deps.db, sessionId);
-    const summary = summarizeRecording(row, clock().getTime());
+    // 0155: a Meet attempt's video, copied from Recall. Ready, it is what plays (with both voices);
+    // pending or unavailable, the summary says so and the worker's audio plays as before.
+    let meet: R1MeetVideoRow | null = null;
+    try { meet = await createR1MeetVideoStore(deps.db).get(sessionId); } catch { meet = null; }
+    let summary = withMeetVideo(summarizeRecording(row, clock().getTime()), meet);
+    if (meet !== null && meet.status === 'ready' && meet.key !== null && summary.meet_video === 'ready') {
+      const video = await meetVideoPlayback(deps, roundId, sessionId, meet, summary, clock);
+      if (video !== null) return video;
+      // The video could not be verified (now marked failed): the audio, said as such.
+      summary = withMeetVideo(summarizeRecording(row, clock().getTime()), { ...meet, status: 'failed' });
+    }
     if (!row || (summary.state !== 'ready' && summary.state !== 'partial')) return { kind: 'ok', body: summary };
 
     // 4. Verify what is in the bucket.
@@ -173,6 +184,52 @@ export async function resolvePlayback(
 }
 
 /** Audit (fail-closed), then flip `ready | partial` to `failed` and answer the new state: no URL. */
+/**
+ * The ready Meet video: HEAD-verified (a missing object or a changed ETag marks the VIDEO row failed,
+ * never the worker's recording, and the audio plays instead), signed, and audited as a download.
+ * Null = fall back to the audio.
+ */
+async function meetVideoPlayback(
+  deps: R1PlaybackDeps,
+  roundId: string,
+  sessionId: string,
+  meet: R1MeetVideoRow,
+  summary: R1RecordingSummary,
+  clock: () => Date,
+): Promise<R1PlaybackResult | null> {
+  const config = deps.recordingConfig();
+  if (!config.enabled) return { kind: 'unavailable' };
+  const store = deps.store(config);
+  const key = meet.key!;
+  let head: R1ObjectHead | null;
+  try {
+    head = await store.head(key);
+  } catch (error) {
+    if (isR1StoreError(error)) return { kind: 'unavailable' };
+    throw error;
+  }
+  if (head === null || (meet.etag !== null && !sameEtag(head.etag, meet.etag))) {
+    const reason = head === null ? 'object_missing' : 'integrity';
+    await deps.auditQuarantine({ resource: 'r1_meet_video', session_id: sessionId, round_id: roundId, reason });
+    await createR1MeetVideoStore(deps.db).update(sessionId, ['ready'], {
+      status: 'failed', failure_reason: reason, updated_at: clock().toISOString(),
+    });
+    deps.log?.('r1_meet_video_quarantined');
+    return null;
+  }
+  const ttl = config.downloadTtlSec;
+  let url: string;
+  try {
+    url = await store.presignGet(key, ttl, { contentType: 'video/mp4' });
+  } catch (error) {
+    if (isR1StoreError(error)) return { kind: 'unavailable' };
+    throw error;
+  }
+  await deps.auditDownload({ resource: 'r1_meet_video', session_id: sessionId, round_id: roundId, ttl_sec: ttl, layout: 'meet_video', state: 'ready' })
+    .catch(() => undefined);
+  return { kind: 'ok', body: { ...summary, url, content_type: 'video/mp4', expires_in_sec: ttl } };
+}
+
 async function quarantine(
   deps: R1PlaybackDeps,
   row: R1RecordingRow,

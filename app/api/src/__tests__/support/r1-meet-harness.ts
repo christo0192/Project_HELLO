@@ -130,6 +130,11 @@ export interface CreatedPublicBooking {
 export interface HarnessOptions {
   readonly config?: Partial<R1MeetFlowConfig>;
   readonly ticketSource?: NodeJS.ProcessEnv;
+  /**
+   * The environment `R1_MEET_VIDEO_ENABLED` is read from. Default: video OFF, so every flow test that
+   * pins today's create body keeps it; the Meet video tests pass `{}` (unset = ON, the shipped default).
+   */
+  readonly env?: NodeJS.ProcessEnv;
   readonly random?: (bytes: number) => Buffer;
   /** The Recall client deadline (a timeout test uses a few ms). */
   readonly timeoutMs?: number;
@@ -226,6 +231,7 @@ export function createR1MeetHarness(options: HarnessOptions = {}): R1MeetHarness
     now: () => nowMs,
     log,
     ticketSource: options.ticketSource ?? BRIDGE_SOURCE,
+    env: options.env ?? { R1_MEET_VIDEO_ENABLED: 'off' },
     ...(options.random === undefined ? {} : { random: options.random }),
     hotUntil: (untilMs) => {
       hot.push(untilMs);

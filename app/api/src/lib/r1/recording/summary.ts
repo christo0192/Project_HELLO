@@ -316,3 +316,42 @@ export async function withRecordingAttempts<T extends { id?: unknown }>(
     return [...rounds];
   }
 }
+
+/** The Meet video of an attempt as a summary reads it (0155): absent when the attempt has none. */
+export type R1MeetVideoState = 'pending' | 'ready' | 'unavailable';
+
+export interface R1MeetVideoSummaryRow {
+  readonly status: string;
+  readonly recording_started_at: string | null;
+  readonly duration_ms: number | null;
+}
+
+/**
+ * A summary with the attempt's Meet video folded in. No row: the summary unchanged. A ready video makes
+ * the attempt a video (`has_video` true; its clock is the video's: `started_at_ms` = Recall's recording
+ * start, so a transcript turn seeks to the right place), even when the worker's own audio failed; a
+ * pending or unavailable one leaves the audio summary as it is and says so (`meet_video`).
+ */
+export function withMeetVideo(
+  summary: R1RecordingSummary,
+  meet: R1MeetVideoSummaryRow | null,
+): R1RecordingSummary & { meet_video?: R1MeetVideoState } {
+  // An erased (or erase-requested) recording erases its video too: nothing is offered.
+  if (meet === null || summary.state === 'deleted') return summary;
+  if (meet.status === 'ready') {
+    const startedMs = meet.recording_started_at === null ? Number.NaN : Date.parse(meet.recording_started_at);
+    return {
+      ...summary,
+      state: summary.state === 'ready' || summary.state === 'partial' ? summary.state : 'ready',
+      mode: 'single',
+      has_video: true,
+      started_at_ms: Number.isFinite(startedMs) ? startedMs : summary.started_at_ms,
+      duration_ms: meet.duration_ms ?? summary.duration_ms,
+      meet_video: 'ready',
+    };
+  }
+  if (meet.status === 'awaiting' || meet.status === 'fetching') return { ...summary, meet_video: 'pending' };
+  if (meet.status === 'failed') return { ...summary, meet_video: 'unavailable' };
+  // `none` (no video was recorded) and `deleted` (erased with the recording) add nothing.
+  return summary;
+}

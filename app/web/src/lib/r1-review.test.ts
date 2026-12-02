@@ -608,6 +608,14 @@ describe('check before trusting it', () => {
     expect(trustChecks(assessment(), attempt({ recording: recording({ has_video: false }) })).map((c) => c.text)).toEqual(['This is an audio-only recording.']);
   });
 
+  it('a Google Meet video (0155): ready, no audio-only note; pending or unavailable, said plainly', () => {
+    const checks = (meet_video: 'ready' | 'pending' | 'unavailable', has_video: boolean) =>
+      trustChecks(assessment(), attempt({ recording: recording({ has_video, meet_video }) })).map((c) => c.text);
+    expect(checks('ready', true)).toEqual([]);
+    expect(checks('pending', false)).toEqual(['The video of the Google Meet is still being saved. The audio recording plays meanwhile.']);
+    expect(checks('unavailable', false)).toEqual(['The video of the Google Meet is not available. The audio recording plays instead.']);
+  });
+
   it('still warns about the recording before there is an assessment', () => {
     expect(trustChecks(null, attempt({ recording: recording({ has_video: false }) }))).toHaveLength(1);
   });

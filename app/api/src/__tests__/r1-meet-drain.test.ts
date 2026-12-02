@@ -481,7 +481,7 @@ describe('door (b) with R1 off: the standalone storage runtime', () => {
     const b = await booked(h, 'bot_joining');
     h.advance(6 * MINUTE);
     const runtime = standalone(h, DISABLED);
-    expect(runtime.queues).toEqual(['r1.recording.finalize', 'r1.recording.erase', 'r1.sweep']);
+    expect(runtime.queues).toEqual(['r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video']);
     await runtime.tickAll();
     await runtime.stop();
     expect(row(h, b)).toMatchObject({ status: 'drained', reason: 'flag_off', recall_bot_id: null });
