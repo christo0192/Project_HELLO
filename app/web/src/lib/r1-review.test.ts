@@ -772,8 +772,8 @@ describe('the verdict always shows (owner 2026-11-26 / 2026-12-02): the API\'s `
 
   it('says plainly that a verdict has warnings, and that an older one was never acted on', () => {
     expect(verdictWarningSentence({ shown: verdictShown() })).toMatch(/^This verdict has warnings: some checks did not pass/);
-    expect(verdictWarningSentence({ shown: verdictShown() })).not.toMatch(/nothing was done/);
-    expect(verdictWarningSentence({ shown: verdictShown({ source: 'stored' }) })).toMatch(/for review only and nothing was done with it\.$/);
+    expect(verdictWarningSentence({ shown: verdictShown() })).not.toMatch(/no status change was made/);
+    expect(verdictWarningSentence({ shown: verdictShown({ source: 'stored' }) })).toMatch(/for review only: no status change was made from it\.$/);
     expect(verdictWarningSentence({ shown: verdictShown({ has_warnings: false }) })).toBeNull();
     expect(verdictWarningSentence({ shown: { ...verdictShown(), state: 'not_scored' } })).toBeNull();
     expect(verdictWarningSentence({})).toBeNull();

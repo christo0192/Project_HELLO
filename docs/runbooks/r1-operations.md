@@ -996,11 +996,16 @@ role-play before scoring, "yes". So (`lib/r1/verdict.ts`):
   The 10-minute role-play clock is NOT a floor: `roleplay_too_short` is a warning like the others.
 - Assessments written before this rule are shown, not acted on: when the column is NULL
   because a check failed, the review page and the R1 lists show `raw.r1.scored_recommendation`
-  and the overall with warnings and the line "It was recorded before verdicts with failed
-  checks were shown, so it is here for review only and nothing was done with it." The floor
+  and the overall with warnings and the line "It was recorded while verdicts with failed
+  checks were withheld, so it is here for review only: no status change was made from it." The floor
   applies at read time (an older one-minute role-play reads "not enough role-play"). No stored
   assessment or round row is rewritten and nothing is applied retroactively (a re-drive of an
   older row keeps `p_valid` false: only rows with `verdict_policy = always_acts` decide).
+  One exception to know before replaying old jobs: an older session that holds only a
+  `scoring_failed` placeholder has never been scored, so a dead-letter or manual replay of its
+  job scores it NOW, under the current rule, and that verdict acts like any new one (with
+  `auto_status_enabled` on, a Reject opens the pending reject). Replay such a job only when that
+  is what you want, or turn `R1_VERDICT_ALWAYS_ACTS` off for the replay.
 - **What a verdict now triggers on its own** (whatever the checks said): the round's
   `recommendation`, `overall` and `assessment_id`; the round turns `completed` if it was still
   `invited`/`in_progress` (a retake HR granted before the score attached is closed again, as a
@@ -1216,7 +1221,8 @@ posts after the transition. A gate failure on `fidelity_facts_missing` for every
 session is the symptom of the wrong order.
 
 **Admission contract (PR-3).** "The later attempt wins" is safe only if attempt 2 can
-start solely when attempt 1 has no valid gated score (the D1 automatic retake) or HR
+start solely when attempt 1 has no verdict that decided (the D1 automatic retake; since
+`R1_VERDICT_ALWAYS_ACTS` every scored verdict decides, so only an unscored attempt qualifies) or HR
 granted the manual retake. Between attempt 1's completion and its attach (queue poll
 plus three model runs) the round is still `in_progress` with one attempt counted, and
 the admission in 0117 would admit attempt 2. PR-3's `r1_admit_attempt` must refuse a

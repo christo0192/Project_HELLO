@@ -616,14 +616,14 @@ export function assessmentVerdictOf(
 
 /**
  * The plain-language line beside a verdict with warnings, or null. A result recorded before the rule
- * (`source` `stored`) also says that nothing was done with it.
+ * (`source` `stored`) also says that no status change was made from it.
  */
 export function verdictWarningSentence(assessment: Pick<R1ReviewAssessment, 'shown'>): string | null {
   const shown = assessment.shown;
   if (shown?.state !== 'verdict') return null;
   if (shown.source === 'stored') {
     return 'This verdict has warnings: some checks did not pass (listed under "Check before trusting it"). '
-      + 'It was recorded before verdicts with failed checks were shown, so it is here for review only and nothing was done with it.';
+      + 'It was recorded while verdicts with failed checks were withheld, so it is here for review only: no status change was made from it.';
   }
   return shown.has_warnings
     ? 'This verdict has warnings: some checks did not pass (listed under "Check before trusting it"). Check them before relying on it.'
