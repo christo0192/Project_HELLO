@@ -4760,6 +4760,56 @@ replayed with `select screening_v2.replay_dlq_job('<dlq id>');`. A re-posted or 
 new queue history, so a refusal on its first run reads `ashby_rejected` even when the earlier job's
 submit may have landed: look for Lexy's card in Ashby before you act on such a refusal.
 
+### Meet interview video (migration 0155, ON by default)
+
+Owner, 2026-12-02: "ship it as switched on only. i need this feature". A Google Meet R1 interview
+now has a video for HR, in the same place and under the same rules as a browser round's recording.
+
+- **What is recorded.** The Recall bot records the mixed meeting MP4 in the active-speaker layout
+  (`speaker_view`), with the bot's own audio included, kept by Recall at most 48 hours. After the call,
+  the R1 storage runner (queue `r1.recording.meet_video`) copies it into our R2 bucket at
+  `r1/<round>/<session>/meet-video.mp4`, verifies it, and deletes it at Recall (`delete_media`). The
+  worker's own audio recording is unchanged: it stays the scored source and plays when there is no video.
+- **Where HR sees it.** The R1 review page's player: a ready video is what plays (both voices); while it
+  is being saved, or if it could not be saved, the page says so and the audio plays.
+- **The kill switch.** `R1_MEET_VIDEO_ENABLED` on the API. Unset or blank = ON. To turn it OFF:
+
+  ```powershell
+  fly secrets set R1_MEET_VIDEO_ENABLED=off -a <api app>
+  ```
+
+  `0`, `false`, `off`, `no` turn it off; `1`, `true`, `on`, `yes` keep it on; anything else is treated as
+  OFF with one alert `r1_meet_video_switch_invalid` per bot created. It is read when a bot is created, so
+  only bots created afterwards change: their create body is then exactly the body that shipped before
+  this feature. Videos already recorded are still copied and still deleted at Recall.
+- **The interview is never lost to the video.** If Recall refuses the create request for its body (400
+  or another permanent 4xx, never 401/402/403/404/405/409/429/507/5xx/timeout), the bot is created again
+  at once without video under the Idempotency-Key `<key>-nv`, and one alert `r1_meet_video_create_rejected`
+  is logged. That booking then has no video (its row ends `none` / `no_video`).
+- **Best effort after the call.** A failed fetch, upload or Recall delete never changes the booking, the
+  attempt, the scoring or the scorecard.
+- **Erasure.** The video sits inside the attempt's recording prefix, so retention, consent withdrawal,
+  DSAR and the purge outbox remove it with the recording. The Recall copy is deleted as soon as ours is
+  verified; the 15-minute sweep sends every Recall delete still owed (after an erase, a failed delete,
+  or a row deleted by a candidate delete) and alerts `r1_meet_video_recall_delete_overdue` past 24 h.
+- **A download host we do not know.** Media is only fetched from Recall's own domain or a Recall S3
+  bucket. Any other host: one alert `r1_meet_video_host_not_allowed` (`error_type` `aws_other` or `other`,
+  never the URL), the row ends `failed` / `host_not_allowed`, and the media is LEFT at Recall for its 48 h
+  so nothing is lost. Widen the allow-list in `meet-video-facts.ts` with a reviewed change.
+
+Log lines (all `r1_meet_video_*`, closed words only):
+
+| `error_category` | `error_type` | Meaning |
+|---|---|---|
+| `r1_meet_video_stored` | `size_<b>_dur_<b>_dim_<b>` | A video was copied and verified (size, duration and height buckets). |
+| `r1_meet_video_recall_deleted` | the row status | Recall's copy was deleted. |
+| `r1_meet_video_recall_delete_failed` | `<category>:<status>` | Recall refused the delete (a 400 while processing is normal); the sweep retries. |
+| `r1_meet_video_recall_delete_overdue` | `rows_<n>` | Deletes owed for more than 24 h. Check the Recall key. |
+| `r1_meet_video_failed` | the reason | `too_large` (over 2 GiB), `recall_not_ready` (6 h), `recall_video_failed`, `not_mp4`, `fetch_exhausted`, ... |
+| `r1_meet_video_host_not_allowed` | `aws_other` / `other` | See above. |
+| `r1_meet_video_create_rejected` | category, `http_status` | The video create was refused; the bot was created without video. |
+| `r1_meet_video_switch_invalid` | none | The switch holds a value that is neither on nor off: treated as off. |
+
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 
 The SQL above only finds receipts that exist. A trigger lost to a restart or a failed write leaves
