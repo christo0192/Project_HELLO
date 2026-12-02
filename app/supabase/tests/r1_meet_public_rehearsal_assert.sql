@@ -133,10 +133,29 @@ language sql immutable as $$
 $$;
 
 -- S. Setup.
+-- The suite runs on the SHARED database of scripts/supabase-test.sh, after suites that COMMIT their
+-- fixtures (seed.sql, the phone setups, r1_foundation_assert.sql, r1_scorer_assert.sql,
+-- r1_recordings_assert.sql ...). So the setup neutralises, inside this rolled-back transaction only,
+-- everything left behind that the path reads globally:
+--   - every live R1 call session is retired (r1_admit_attempt counts them against the live limit,
+--     which is 1 when no browser worker lease exists);
+--   - every other consent release is made inactive (the create takes the newest active release
+--     across locales; a newer one of another locale would refuse consent_template_unavailable);
+--   - every other sales_r1 role loses the kind (the round RPCs need exactly one);
+--   - the R1 switches and budget are set explicitly.
+-- Slot seats and day limits are passed at their maxima (15, 200, 200), so bookings left on the same
+-- slots or days by earlier suites cannot fill them. Ids, emails, job ids and throttle keys are this
+-- suite's own (namespace 7f153000, rehearsal-*), so no left-behind row matches them.
 do $$
 declare
   res jsonb;
 begin
+  update screening_v2.call_sessions
+     set status = 'failed', terminal_reason = 'worker_crash'
+   where interview_round_id is not null and status in ('created', 'waiting', 'in_progress');
+  perform _r1_rehearsal.assert('S no live R1 call session remains (for this transaction only)',
+    not exists (select 1 from screening_v2.call_sessions s
+                 where s.interview_round_id is not null and s.status in ('created', 'waiting', 'in_progress')));
   update screening_v2.r1_settings
      set enabled = true, paused = false, livekit_target = 'r1', max_concurrent_sessions = 15,
          monthly_cap_minutes = 100000, pause_line_minutes = 100000, dashboard_minutes = 0,
@@ -161,10 +180,17 @@ begin
     and exists (select 1 from screening_v2.ashby_job_mappings m
                  where m.external_job_id = 'rehearsal-ai-interview-job' and m.mapping_kind = 'r1_interview'
                    and m.status = 'enabled' and m.archived_at is null and m.role_id is null), res::text);
+  -- Only is_active may change, and only under the release flag (0148 §2); local to this transaction.
+  perform set_config('screening_v2.r1_consent_release_change', 'on', true);
+  update screening_v2.interview_round_consent_templates set is_active = false where is_active;
+  perform set_config('screening_v2.r1_consent_release_change', 'off', true);
   insert into screening_v2.interview_round_consent_templates
     (id, version, locale, title, body_md, required_consents, is_active)
   values (_r1_rehearsal.id(3, 1), 'zz-rehearsal-current', 'en-IN', 'R1 rehearsal notice', 'fixture',
           '["ai_interview", "video_audio_recording", "ai_evaluation", "data_processing"]'::jsonb, true);
+  perform _r1_rehearsal.assert('S our en-IN notice is the only active release',
+    (select count(*) = 1 and bool_and(x.id = _r1_rehearsal.id(3, 1))
+       from screening_v2.interview_round_consent_templates x where x.is_active));
   perform _r1_rehearsal.assert('S exactly one sales_r1 role, ours',
     (select count(*) = 1 and bool_and(x.id = _r1_rehearsal.id(2, 1)) from screening_v2.roles x
       where x.interview_kind = 'sales_r1'));
@@ -243,7 +269,7 @@ begin
   v_res := screening_v2.r1_meet_create_round_from_public(
     _r1_rehearsal.id(40, p_n), _r1_rehearsal.id(41, p_n), v_candidate, p_application,
     'https://meet.google.com/abc-defg-hij', p_start, p_start + interval '45 minutes', _r1_rehearsal.id(1, 1),
-    _r1_rehearsal.consent(), 2, 20, 20, 'r1_dex_sales', 7200, p_now);
+    _r1_rehearsal.consent(), 15, 200, 200, 'r1_dex_sales', 7200, p_now);
   v_out := v_out || jsonb_build_object('create', v_res);
   if v_res ->> 'status' <> 'booked' then
     return v_out || jsonb_build_object('stopped_at', 'create');
@@ -286,7 +312,7 @@ begin
   v_res := screening_v2.r1_meet_public_set_calendar_state(p_booking, '{created}', 'invited', p_now + interval '3 minutes');
   perform _r1_rehearsal.assert(p_label || ' the invite is sent (calendar invited)', v_res ->> 'calendar_state' = 'invited', v_res::text);
   -- The move from the manage link (one day later).
-  v_res := screening_v2.r1_meet_public_move_booking(p_booking, v_md, 0, v_start, v_end, 2, 20, 20, 3, 1800, 7200,
+  v_res := screening_v2.r1_meet_public_move_booking(p_booking, v_md, 0, v_start, v_end, 15, 200, 200, 3, 1800, 7200,
                                                     p_now + interval '4 minutes');
   perform _r1_rehearsal.assert(p_label || ' move: moved, version 1',
     v_res ->> 'status' = 'moved' and (v_res ->> 'version')::integer = 1, v_res::text);

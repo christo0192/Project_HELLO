@@ -78,8 +78,17 @@ describe('the public booking rehearsal suite', () => {
       expect(next, call).toBeGreaterThan(at);
       at = next;
     }
-    // The create's fixed arguments are book.ts's: slot seats, day limits, profile, grace.
-    expect(submit).toContain("_r1_rehearsal.consent(), 2, 20, 20, 'r1_dex_sales', 7200, p_now)");
+    // The create's fixed arguments: seats and day limits at their maxima (the suite runs on a shared
+    // database where earlier suites leave bookings behind), book.ts's profile and grace.
+    expect(submit).toContain("_r1_rehearsal.consent(), 15, 200, 200, 'r1_dex_sales', 7200, p_now)");
+  });
+
+  it('neutralises what earlier suites commit on the shared database, inside its own transaction', () => {
+    expect(statements).toContain("update screening_v2.call_sessions\n     set status = 'failed', terminal_reason = 'worker_crash'\n"
+      + "   where interview_round_id is not null and status in ('created', 'waiting', 'in_progress');");
+    expect(statements).toContain("perform set_config('screening_v2.r1_consent_release_change', 'on', true);\n"
+      + '  update screening_v2.interview_round_consent_templates set is_active = false where is_active;');
+    expect(statements).toContain("update screening_v2.roles set interview_kind = null where interview_kind = 'sales_r1';");
   });
 
   it('runs the life of a booking through the runner, bridge, worker and scorer functions', () => {
