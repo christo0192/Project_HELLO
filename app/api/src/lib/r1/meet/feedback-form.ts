@@ -10,13 +10,23 @@
  *     selects, loosely typed because `metric_results` is jsonb and PostgREST may send a numeric as a
  *     string). It answers a frozen source or `{ refused }`:
  *       not_v2        `schema_version` is not 2;
- *       not_postable  the verdict COLUMN is not advance, hold or reject (`human_review` is stored as
- *                     NULL), the overall score is not a finite number, the M029 Overall value is null,
- *                     the weighted score is not in [1, scale], or not one metric scored (a
- *                     `scoring_failed` / `no_candidate_speech` placeholder). A value is never made up.
+ *       not_postable  no verdict (`r1VerdictOf`, lib/r1/verdict.ts, below), the overall score is
+ *                     not a finite number, the M029 Overall value is null, the weighted score is not
+ *                     in [1, scale], or not one metric scored (a `scoring_failed` /
+ *                     `no_candidate_speech` placeholder). A value is never made up.
+ *     THE VERDICT (owner, 2026-11-26: "doesn't matter even for human review generate a ai
+ *     recommendation score"). The verdict COLUMN when it holds advance, hold or reject. When the
+ *     trust gate failed, the column is NULL (`human_review`) but the scorer's own verdict stands:
+ *     `raw.r1.scored_recommendation` advance, hold or reject with `raw.r1.outcome` `scored` and
+ *     `raw.r1.valid` false. The card is then posted with that verdict, and its Summary says plainly
+ *     that the result needs human review and which checks failed (`raw.r1.gate.failures`, closed
+ *     codes, in the review page's plain words). A real placeholder, or a scorer that could not
+ *     decide, is still refused.
  *     A metric counts as scored only when `evidenceStatus === 'scored'` and its score is an integer on
- *     the row's scale. `evidence`, `evidenceRefs` and `raw` are never read, so a transcript quote can
- *     never reach the card.
+ *     the row's scale. `evidence` and `evidenceRefs` are never read, and of `raw` ONLY the four
+ *     closed fields above are read, each selected by its own JSON path (feedback-store.ts never
+ *     fetches `raw` itself) and read strictly by `r1VerdictOf`, so a transcript quote can never reach
+ *     the card.
  *  2. `r1MeetFeedbackSummary(source, profile)` writes the Summary text (D-S09-7): a header naming the
  *     booking's objective profile (its bot and its interview kind, so a later persona is never labelled
  *     as Dex's sales round), the verdict word and the coverage, then the NOT SCORED lines first (so the
@@ -76,6 +86,7 @@ import {
   type ScoreScaleMax,
 } from '../../scorecards/contracts.js';
 import type { R1MeetObjectiveProfile } from './profiles.js';
+import { r1GateFailureWords, r1VerdictOf } from '../verdict.js';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -139,7 +150,10 @@ export type R1MeetVerdict = keyof typeof R1_MEET_VERDICT_WORDS;
 export type R1MeetFeedbackFormRefusal = (typeof R1_MEET_FEEDBACK_FORM_REFUSALS)[number];
 export type R1MeetFeedbackSourceRefusal = 'not_v2' | 'not_postable';
 
-/** The `assessments` columns the handler selects (never `raw`). Loosely typed: jsonb and numerics. */
+/**
+ * The `assessments` columns the handler selects, plus four closed fields of `raw.r1`, each selected by
+ * its own JSON path (never `raw` itself). Loosely typed: jsonb and numerics.
+ */
 export interface R1MeetAssessmentRow {
   readonly schema_version?: unknown;
   readonly recommendation?: unknown;
@@ -147,6 +161,14 @@ export interface R1MeetAssessmentRow {
   readonly weighted_score_5?: unknown;
   readonly score_scale_max?: unknown;
   readonly metric_results?: unknown;
+  /** `raw.r1.outcome`. */
+  readonly r1_outcome?: unknown;
+  /** `raw.r1.scored_recommendation`. */
+  readonly r1_scored_recommendation?: unknown;
+  /** `raw.r1.valid`. */
+  readonly r1_valid?: unknown;
+  /** `raw.r1.gate.failures`. */
+  readonly r1_gate_failures?: unknown;
 }
 
 export interface R1MeetFeedbackMetric {
@@ -162,6 +184,11 @@ export interface R1MeetFeedbackMetric {
 
 export interface R1MeetFeedbackSource {
   readonly recommendation: R1MeetVerdict;
+  /**
+   * The trust gate failed (the column is NULL, `human_review`) and the card stands on the scorer's
+   * own verdict: the failed checks' codes, for the Summary. Null when the column holds the verdict.
+   */
+  readonly humanReview: { readonly gateFailures: readonly string[] } | null;
   /** The M029 Overall Recommendation value (`overallRecommendationValue`). */
   readonly overallValue: AshbyOverallValue;
   /** The weighted rubric score, in [1, scaleMax]. */
@@ -223,10 +250,15 @@ export function isR1MeetFeedbackRefused(
 export function r1MeetFeedbackSource(row: R1MeetAssessmentRow | null | undefined): R1MeetFeedbackSourceResult {
   if (!isRecord(row) || finiteNumber(row.schema_version) !== SCORECARD_SCHEMA_VERSION) return refused('not_v2');
 
-  const recommendation = row.recommendation;
-  if (recommendation !== 'advance' && recommendation !== 'hold' && recommendation !== 'reject') {
-    return refused('not_postable');
-  }
+  const verdict = r1VerdictOf({
+    recommendation: row.recommendation,
+    r1Outcome: row.r1_outcome,
+    r1ScoredRecommendation: row.r1_scored_recommendation,
+    r1Valid: row.r1_valid,
+    r1GateFailures: row.r1_gate_failures,
+  });
+  if (verdict === null) return refused('not_postable');
+  const recommendation = verdict.verdict;
   const overallScore = finiteNumber(row.overall_score);
   const overallValue = overallRecommendationValue(recommendation, overallScore);
   if (overallValue === null) return refused('not_postable');
@@ -261,6 +293,7 @@ export function r1MeetFeedbackSource(row: R1MeetAssessmentRow | null | undefined
 
   return Object.freeze({
     recommendation,
+    humanReview: verdict.needsHumanReview ? Object.freeze({ gateFailures: verdict.gateFailures }) : null,
     overallValue,
     weighted,
     scaleMax,
@@ -284,6 +317,11 @@ export function r1MeetFeedbackSummary(source: R1MeetFeedbackSource, profile: R1M
     + `Verdict: ${R1_MEET_VERDICT_WORDS[source.recommendation]}. `
     + `Weighted ${formatWeighted(source.weighted)}/${scaleMax} ${coverage}.`;
 
+  // The gate failed: the verdict above is the scorer's own, and HR is told plainly why to check it.
+  const humanReviewLine = source.humanReview === null ? null
+    : 'Needs human review: the AI verdict is shown, but these checks did not pass. '
+      + [...new Set(source.humanReview.gateFailures.map((code) => r1GateFailureWords(code)))].join(' ');
+
   const unscoredLines: string[] = [];
   const scoredLines: string[] = [];
   for (const metric of source.metrics) {
@@ -296,7 +334,7 @@ export function r1MeetFeedbackSummary(source: R1MeetFeedbackSource, profile: R1M
 
   // Whole lines only: a rationale is never cut mid-sentence by the total bound.
   let out = header.slice(0, R1_MEET_FEEDBACK_LIMITS.summaryMax);
-  for (const line of [...unscoredLines, ...scoredLines]) {
+  for (const line of [...(humanReviewLine === null ? [] : [humanReviewLine]), ...unscoredLines, ...scoredLines]) {
     const next = `${out}\n${line}`;
     if (next.length > R1_MEET_FEEDBACK_LIMITS.summaryMax) break;
     out = next;

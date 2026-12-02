@@ -314,7 +314,22 @@ class MemoryQuery {
       data: rows.map((row) => {
         if (columns === null) return structuredClone(row);
         const out: Row = {};
-        for (const column of columns) out[column] = row[column] === undefined ? null : structuredClone(row[column]);
+        for (const column of columns) {
+          // PostgREST's `alias:column->key->>key` JSON path select: `->` keeps JSON, a final `->>`
+          // answers text; a missing path answers null under the alias.
+          const [alias, expression] = column.includes(':') ? column.split(':') as [string, string] : [column, column];
+          if (!expression.includes('->')) { out[alias] = row[expression] === undefined ? null : structuredClone(row[expression]); continue; }
+          const parts = expression.split(/(->>|->)/);
+          let value: unknown = row[parts[0]!];
+          let text = false;
+          for (let i = 1; i < parts.length; i += 2) {
+            value = value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Row)[parts[i + 1]!] : undefined;
+            text = parts[i] === '->>';
+          }
+          if (value === undefined || value === null) out[alias] = null;
+          else if (text) out[alias] = typeof value === 'string' ? value : JSON.stringify(value);
+          else out[alias] = structuredClone(value);
+        }
         return out;
       }),
       error: null,
