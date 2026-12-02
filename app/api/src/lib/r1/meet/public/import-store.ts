@@ -68,7 +68,7 @@ export type R1PublicImportInvalidField = (typeof R1_PUBLIC_IMPORT_INVALID_FIELDS
 export interface R1PublicImportRpcInput {
   readonly applicationId: string;
   readonly ashbyCandidateId: string;
-  /** Every Ashby record of the person (1..10 UUID-shaped ids; 0151). */
+  /** Every Ashby record of the person (1..200 UUID-shaped ids; 0151, 0153). */
   readonly ashbyCandidateIds: readonly string[];
   readonly jobId: string;
   readonly stageId: string | null;

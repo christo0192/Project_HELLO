@@ -1081,15 +1081,17 @@ describe('migration 0144: what it writes', () => {
     expect(ALL).not.toMatch(new RegExp(`\\b(insert into|update|delete from) screening_v2\\.(${NEVER_WRITTEN.join('|')})\\b`));
   });
 
-  it('across every migration, only the import writes r1_public_booking into intake_type: 0144 §7 and its 0151 lift', () => {
+  it('across every migration, only the import writes r1_public_booking into intake_type: 0144 §7 and its 0151 and 0153 lifts', () => {
     const writers = readdirSync(migrations)
       .filter((name) => /^\d{4}_.*\.sql$/.test(name))
       .sort()
       .flatMap((name) => intakeWrites(readFileSync(path.join(migrations, name), 'utf8')).map((statement) => ({ name, statement })));
-    // 0151 §2 lifts the 0144 import in full under a new name (r1_meet_public_import_person_application).
-    expect(writers.map((w) => w.name)).toEqual([FILE, '0151_r1_meet_public_duplicates.sql']);
+    // 0151 §2 lifts the 0144 import in full under a new name (r1_meet_public_import_person_application);
+    // 0153 §2 lifts that one again with only its pool bound changed.
+    expect(writers.map((w) => w.name)).toEqual([FILE, '0151_r1_meet_public_duplicates.sql', '0153_r1_meet_public_duplicate_bounds.sql']);
     expect(IMPORT.toLowerCase()).toContain(writers[0]!.statement.slice(0, -1));
     expect(writers[1]!.statement).toBe(writers[0]!.statement);
+    expect(writers[2]!.statement).toBe(writers[0]!.statement);
   });
 });
 

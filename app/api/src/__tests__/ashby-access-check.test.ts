@@ -222,7 +222,7 @@ describe('every permission granted', () => {
       { applicationId: APP_HIRED, limit: 100 },
       { applicationId: APP_ARCHIVED, limit: 100 },
     ]);
-    expect(byPath('/candidate.search')).toEqual([{ email: ACCESS_CHECK_SEARCH_PROBE_EMAIL, limit: 20 }]);
+    expect(byPath('/candidate.search')).toEqual([{ email: ACCESS_CHECK_SEARCH_PROBE_EMAIL, limit: 100 }]);
     // The probe is the last call the check makes.
     expect(t.requests.at(-1)?.path).toBe('/candidate.search');
     const allowed = new Set(ACCESS_CHECK_READ_OPERATIONS.map((op) => ASHBY_OPERATIONS[op].path));

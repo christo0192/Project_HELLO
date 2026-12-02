@@ -15,6 +15,8 @@ import {
   R1_PUBLIC_MATCH_REFUSALS,
   R1_PUBLIC_MATCH_UNAVAILABLE,
   R1_PUBLIC_MAX_CHOICES,
+  R1_PUBLIC_MAX_PERSON_IDS,
+  R1_PUBLIC_READ_CONCURRENCY,
   R1_PUBLIC_MAX_POOL,
   R1_PUBLIC_MAX_POOL_APPLICATIONS,
   buildR1PublicPool,
@@ -148,11 +150,17 @@ describe('R1_PUBLIC_MATCH_REFUSALS', () => {
       'pool_limit', 'pool_applications_limit']);
   });
 
-  it('pins the bounds', () => {
-    expect(R1_PUBLIC_LOCAL_ROW_LIMIT).toBe(20);
-    expect(R1_PUBLIC_MAX_POOL).toBe(5);
-    expect(R1_PUBLIC_MAX_POOL_APPLICATIONS).toBe(25);
+  it('pins the bounds (0153: duplicates never block, up to Ashby\'s search page of 100)', () => {
+    expect(R1_PUBLIC_LOCAL_ROW_LIMIT).toBe(100);
+    expect(R1_PUBLIC_MAX_POOL).toBe(100);
+    expect(R1_PUBLIC_MAX_POOL_APPLICATIONS).toBe(200);
+    expect(R1_PUBLIC_MAX_PERSON_IDS).toBe(200);
+    expect(R1_PUBLIC_READ_CONCURRENCY).toBe(8);
     expect(R1_PUBLIC_MAX_CHOICES).toBe(10);
+    // The pool is Ashby's whole search page; the person ids are the pool plus at most one
+    // surviving record per id read with candidate.info, so they stay inside the SQL bound.
+    expect(R1_PUBLIC_MAX_POOL).toBe(ASHBY_CANDIDATE_SEARCH_LIMIT);
+    expect(R1_PUBLIC_MAX_PERSON_IDS).toBeGreaterThanOrEqual(2 * R1_PUBLIC_MAX_POOL);
   });
 });
 
@@ -174,8 +182,9 @@ describe('decideR1PublicEmailRows (the rows of the typed email only)', () => {
     ['a phone-only row with a DSAR hold never refuses an email', [row({ matchedBy: 'phone', dsarHold: true, ashbyCandidateId: ASHBY2 }), row()], ok(true, [ASHBY1], [APP1])],
     ['a DSAR hold on an email row: person_held', [row({ dsarHold: true })], notFound('person_held')],
     ['a decision block on a both row: person_held', [row({ matchedBy: 'both', decisionBlocked: true })], notFound('person_held')],
-    ['20 rows are read', Array.from({ length: 20 }, (_, i) => row({ applicationId: app(i + 1) })), ok(true, [ASHBY1], Array.from({ length: 20 }, (_, i) => app(i + 1)).sort())],
-    ['21 rows: local_rows_limit (503, never a silent 404)', Array.from({ length: 21 }, (_, i) => row({ applicationId: app(i + 1) })), unavailable('local_rows_limit')],
+    ['21 rows are read (the bound was 20 before 0153)', Array.from({ length: 21 }, (_, i) => row({ applicationId: app(i + 1) })), ok(true, [ASHBY1], Array.from({ length: 21 }, (_, i) => app(i + 1)).sort())],
+    ['100 rows are read', Array.from({ length: 100 }, (_, i) => row({ applicationId: app(i + 1) })), ok(true, [ASHBY1], Array.from({ length: 100 }, (_, i) => app(i + 1)).sort())],
+    ['101 rows: local_rows_limit (503, never a silent 404)', Array.from({ length: 101 }, (_, i) => row({ applicationId: app(i + 1) })), unavailable('local_rows_limit')],
     ['a malformed row', [{ ...row(), candidateId: 'x' }], unavailable('malformed')],
   ])('%s', (_name, rows, expected) => {
     const decision = decideR1PublicEmailRows(rows);
@@ -194,7 +203,8 @@ describe('decideR1PublicPhoneRows (the fallback when the email is unknown everyw
     ['one person, a paused application: still that person (eligibility is decided later)', [row({ matchedBy: 'phone', mappingEnabled: false })], { kind: 'one', ashbyCandidateId: ASHBY1 }],
     // Owner case (ii) without an email Ashby knows: four rows of three people cannot tell who typed.
     ['three people behind one phone: phone_several_people', [row({ matchedBy: 'phone' }), row({ matchedBy: 'phone', candidateId: C2, ashbyCandidateId: ASHBY2 }), row({ matchedBy: 'phone', applicationId: APP3, ashbyCandidateId: app(77) })], notFound('phone_several_people')],
-    ['21 rows: local_rows_limit', Array.from({ length: 21 }, (_, i) => row({ matchedBy: 'phone', applicationId: app(i + 1) })), unavailable('local_rows_limit')],
+    ['100 rows of one person: that person', Array.from({ length: 100 }, (_, i) => row({ matchedBy: 'phone', applicationId: app(i + 1) })), { kind: 'one', ashbyCandidateId: ASHBY1 }],
+    ['101 rows: local_rows_limit', Array.from({ length: 101 }, (_, i) => row({ matchedBy: 'phone', applicationId: app(i + 1) })), unavailable('local_rows_limit')],
   ])('%s', (_name, rows, expected) => {
     expect(decideR1PublicPhoneRows(rows)).toEqual(expected);
   });
@@ -253,7 +263,7 @@ describe('readR1PublicAshbyCandidate', () => {
     ['applicationIds not an array', documentedCandidate({ applicationIds: APP1 })],
     ['applicationIds missing', documentedCandidate({ applicationIds: undefined })],
     ['a non-UUID application id', documentedCandidate({ applicationIds: [APP1, 'app_2'] })],
-    ['101 application ids', documentedCandidate({ applicationIds: Array.from({ length: 101 }, (_, i) => app(i + 1)) })],
+    ['201 application ids', documentedCandidate({ applicationIds: Array.from({ length: 201 }, (_, i) => app(i + 1)) })],
     ['21 email entries', documentedCandidate({ emailAddresses: Array.from({ length: 21 }, (_, i) => contact(`p${i}@example.com`)) })],
     ['emailAddresses not an array', documentedCandidate({ emailAddresses: EMAIL })],
     ['emailAddresses null', documentedCandidate({ emailAddresses: null })],
@@ -263,9 +273,11 @@ describe('readR1PublicAshbyCandidate', () => {
     expect(readR1PublicAshbyCandidate(raw)).toBeNull();
   });
 
-  it('application ids: 100 are read, duplicates collapse case-insensitively, the first spelling is kept', () => {
+  it('application ids: 200 are read (0153: was 100), duplicates collapse case-insensitively, the first spelling is kept', () => {
     const hundred = Array.from({ length: 100 }, (_, i) => app(i + 1));
     expect(readR1PublicAshbyCandidate(documentedCandidate({ applicationIds: hundred }))?.applicationIds).toEqual(hundred);
+    const twoHundred = Array.from({ length: 200 }, (_, i) => app(i + 1));
+    expect(readR1PublicAshbyCandidate(documentedCandidate({ applicationIds: twoHundred }))?.applicationIds).toEqual(twoHundred);
     expect(
       readR1PublicAshbyCandidate(documentedCandidate({ applicationIds: [APP1, APP1.toUpperCase(), APP2] }))?.applicationIds,
     ).toEqual([APP1, APP2]);
@@ -319,14 +331,20 @@ describe('readR1PublicAshbySearch', () => {
     ['one unreadable entry', page([documentedCandidate(), documentedCandidate({ id: 'x' })], false), { ok: false, reason: 'malformed' }],
     ['moreDataAvailable not a boolean', page([], 'false'), { ok: false, reason: 'malformed' }],
     ['more data beyond the page', page([documentedCandidate()], true), { ok: false, reason: 'search_limit' }],
-    ['21 results', page(Array.from({ length: 21 }, () => documentedCandidate()), false), { ok: false, reason: 'search_limit' }],
+    ['101 results', page(Array.from({ length: 101 }, () => documentedCandidate()), false), { ok: false, reason: 'search_limit' }],
+    // 0153: a full page of 100 with more behind it still cannot be trusted (no cursor): fail closed.
+    ['100 results and moreDataAvailable', page(Array.from({ length: 100 }, () => documentedCandidate()), true), { ok: false, reason: 'search_limit' }],
   ])('%s', (_name, input, expected) => {
     expect(readR1PublicAshbySearch(input)).toEqual(expected);
   });
 
-  it('20 results are read', () => {
-    const read = readR1PublicAshbySearch(page(Array.from({ length: 20 }, () => documentedCandidate()), false));
-    expect(read.ok && read.hits.length).toBe(20);
+  it('21 results are read (the production 503 of 2026-12-02 was limit 20)', () => {
+    const read = readR1PublicAshbySearch(page(Array.from({ length: 21 }, () => documentedCandidate()), false));
+    expect(read.ok && read.hits.length).toBe(21);
+  });
+  it('100 results are read', () => {
+    const read = readR1PublicAshbySearch(page(Array.from({ length: 100 }, () => documentedCandidate()), false));
+    expect(read.ok && read.hits.length).toBe(100);
   });
 
   describe('with the typed email (review F5)', () => {
@@ -337,8 +355,8 @@ describe('readR1PublicAshbySearch', () => {
     it.each<[string, unknown[], unknown]>([
       ['an unreadable entry that is not the person is skipped', [documentedCandidate(), unrelated], 'ASHBY1'],
       [
-        'an unreadable entry with 101 applications that is not the person is skipped',
-        [documentedCandidate(), documentedCandidate({ id: ASHBY2, primaryEmailAddress: contact(OTHER_EMAIL), emailAddresses: [], applicationIds: Array.from({ length: 101 }, (_, i) => app(i + 1)) })],
+        'an unreadable entry with 201 applications that is not the person is skipped',
+        [documentedCandidate(), documentedCandidate({ id: ASHBY2, primaryEmailAddress: contact(OTHER_EMAIL), emailAddresses: [], applicationIds: Array.from({ length: 201 }, (_, i) => app(i + 1)) })],
         'ASHBY1',
       ],
       ['only unrelated unreadable entries: no hits', [unrelated], { ok: true, hits: [] }],
@@ -383,7 +401,7 @@ describe('readR1PublicAshbySearch', () => {
   });
 
   it('the page bound is the limit the Ashby client sends (parity, T4)', () => {
-    expect(ASHBY_CANDIDATE_SEARCH_LIMIT).toBe(20);
+    expect(ASHBY_CANDIDATE_SEARCH_LIMIT).toBe(100);
     const at = readR1PublicAshbySearch(page(Array.from({ length: ASHBY_CANDIDATE_SEARCH_LIMIT }, () => documentedCandidate()), false));
     const over = readR1PublicAshbySearch(page(Array.from({ length: ASHBY_CANDIDATE_SEARCH_LIMIT + 1 }, () => documentedCandidate()), false));
     expect(at.ok).toBe(true);
@@ -401,7 +419,8 @@ describe('pickR1PublicAshbyPool', () => {
     ['two Ashby records with the same email: both pooled', [hit({ id: ASHBY2 }), hit()], { kind: 'pool', ids: [ASHBY1, ASHBY2] }],
     ['the same record twice (case): once', [hit(), hit({ id: ASHBY1.toUpperCase() })], { kind: 'pool', ids: [ASHBY1] }],
     ['an email that matches after normalisation', [hit({ emails: ['  TEST.Person@Example.com '] })], { kind: 'pool', ids: [ASHBY1] }],
-    ['21 hits: malformed', Array.from({ length: 21 }, (_, i) => hit({ id: app(900 + i) })), unavailable('malformed')],
+    ['100 exact hits: all pooled', Array.from({ length: 100 }, (_, i) => hit({ id: app(900 + i) })), { kind: 'pool', ids: Array.from({ length: 100 }, (_, i) => app(900 + i)) }],
+    ['101 hits: malformed', Array.from({ length: 101 }, (_, i) => hit({ id: app(900 + i) })), unavailable('malformed')],
   ])('%s', (_name, hits, expected) => {
     expect(pickR1PublicAshbyPool(EMAIL, hits)).toEqual(expected);
   });
@@ -414,8 +433,10 @@ describe('buildR1PublicPool', () => {
   it.each<[string, string[], string[], unknown]>([
     ['exact hits plus the email rows\' records, deduplicated and sorted', [ASHBY2], [ASHBY1, ASHBY2.toUpperCase()], { kind: 'pool', ids: [ASHBY1, ASHBY2] }],
     ['a person whose Ashby email changed: the local record alone', [], [ASHBY1], { kind: 'pool', ids: [ASHBY1] }],
-    ['five records', [app(1), app(2), app(3)], [app(4), app(5)], { kind: 'pool', ids: [app(1), app(2), app(3), app(4), app(5)] }],
-    ['six records: pool_limit (503)', [app(1), app(2), app(3)], [app(4), app(5), app(6)], unavailable('pool_limit')],
+    ['six records (the bound was 5 before 0153)', [app(1), app(2), app(3)], [app(4), app(5), app(6)], { kind: 'pool', ids: [app(1), app(2), app(3), app(4), app(5), app(6)] }],
+    ['100 records', Array.from({ length: 60 }, (_, i) => app(i + 1)), Array.from({ length: 40 }, (_, i) => app(61 + i)), { kind: 'pool', ids: Array.from({ length: 100 }, (_, i) => app(i + 1)) }],
+    ['100 records, overlapping', Array.from({ length: 100 }, (_, i) => app(i + 1)), Array.from({ length: 100 }, (_, i) => app(i + 1).toUpperCase()), { kind: 'pool', ids: Array.from({ length: 100 }, (_, i) => app(i + 1)) }],
+    ['101 records: pool_limit (503)', Array.from({ length: 100 }, (_, i) => app(i + 1)), [app(101)], unavailable('pool_limit')],
     ['a malformed id', ['bad id!'], [], unavailable('malformed')],
   ])('%s', (_name, exact, local, expected) => {
     expect(buildR1PublicPool(exact, local)).toEqual(expected);
@@ -478,8 +499,9 @@ describe('decideR1PublicApplications', () => {
     ['R1 rule ON: an off-stage unmapped Active one is stage_not_r1', [facts({ mappingEnabled: false, stageMilestone: 'r2' })], ON, notFound('stage_not_r1')],
     ['R1 rule ON: stage_not_r1 outranks a terminal link', [facts({ link: { candidateId: C1, terminal: true } }), facts({ applicationId: APP2, stageMilestone: 'r2' })], ON, notFound('stage_not_r1')],
     ['no_bookable_application outranks not_active', [archived(), facts({ link: { candidateId: C1, terminal: true } })], OFF, notFound('no_bookable_application')],
-    ['25 facts, one Active', [facts(), ...Array.from({ length: 24 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, book()],
-    ['26 facts: ambiguous (the flow answers 503 before this)', [facts(), ...Array.from({ length: 25 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, notFound('ambiguous')],
+    ['26 facts, one Active (the bound was 25 before 0153)', [facts(), ...Array.from({ length: 25 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, book()],
+    ['200 facts, one Active', [facts(), ...Array.from({ length: 199 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, book()],
+    ['201 facts: ambiguous (the flow answers 503 before this)', [facts(), ...Array.from({ length: 200 }, (_, i) => archived({ applicationId: app(10 + i) }))], OFF, notFound('ambiguous')],
     ['twelve eligible: the first ten by id are offered', Array.from({ length: 12 }, (_, i) => facts({ applicationId: app(50 + i), link: null })), OFF,
       { kind: 'choose', applicationIds: Array.from({ length: 10 }, (_, i) => app(50 + i)) }],
     ['a duplicate application id: ambiguous', [facts(), archived({ applicationId: APP1 })], OFF, notFound('ambiguous')],

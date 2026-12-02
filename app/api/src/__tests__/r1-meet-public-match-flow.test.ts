@@ -55,12 +55,12 @@ describe('ordered selected-person flow', () => {
     expect(operations[1]).toBe('application.info');
     // The phone lookup is never used: the email named a local row.
     expect(h.w.db.calls.filter((c) => c.name === 'r1_meet_public_local_rows').map((c) => c.args)).toEqual([
-      { p_email: h.w.typed.email, p_phone: null, p_limit: 21 }]);
+      { p_email: h.w.typed.email, p_phone: null, p_limit: 101 }]);
   });
   it('uses local on-file fallback independently of a new typed email', async () => {
     const h = fixture(); h.local(); delete h.person.primaryEmailAddress; h.person.emailAddresses = [];
     expect(await h.run()).toEqual(selected(h));
-    expect(h.w.ashbyCalls.find((c) => c.operation === 'candidate.search')?.body).toEqual({ email: h.w.typed.email, limit: 20 });
+    expect(h.w.ashbyCalls.find((c) => c.operation === 'candidate.search')?.body).toEqual({ email: h.w.typed.email, limit: 100 });
     expect(h.w.db.tables.candidates[0]!.email).toBe(h.w.onFile.email);
   });
   it('the phone never refuses when the email names the person (another Ashby person behind the typed phone)', async () => {
@@ -70,7 +70,7 @@ describe('ordered selected-person flow', () => {
     h.w.db.tables.data_subject_requests.push({ candidate_id: other, request_type: 'restrict', request_status: 'pending' });
     expect(await h.run()).toEqual(selected(h));
     expect(h.w.db.calls.filter((c) => c.name === 'r1_meet_public_local_rows').map((c) => c.args)).toEqual([
-      { p_email: h.w.typed.email, p_phone: null, p_limit: 21 }]);
+      { p_email: h.w.typed.email, p_phone: null, p_limit: 101 }]);
   });
   it('several eligible applications: the candidate chooses, and only an option for an eligible one books', async () => {
     const h = fixture(); const id = fixtureId();
@@ -145,11 +145,16 @@ describe('uniform match refusal and vendor drift', () => {
   });
   it.each(['local overflow', 'person overflow', 'search overflow', 'pool overflow'] as const)('%s answers 503 with the limit alert, never a silent 404', async (mode) => {
     const h = fixture();
-    if (mode === 'local overflow') for (let i = 0; i < 21; i++) h.w.db.seedCandidate({ id: fixtureId(), email: h.w.typed.email,
+    // The bounds since 0153: 100 local rows, 200 applications, Ashby's page of 100, 100 records.
+    if (mode === 'local overflow') for (let i = 0; i < 101; i++) h.w.db.seedCandidate({ id: fixtureId(), email: h.w.typed.email,
       phone_e164: null, decision_use_blocked_at: null });
-    if (mode === 'person overflow') h.person.applicationIds = Array.from({ length: 26 }, (_, i) => i ? fixtureId() : h.w.applicationId);
-    if (mode === 'search overflow') h.w.scriptAshby('candidate.search', Array.from({ length: 21 }, () => ({ ...h.person, id: fixtureId() })));
-    if (mode === 'pool overflow') h.w.scriptAshby('candidate.search', Array.from({ length: 6 }, () => ({ ...h.person, id: fixtureId() })));
+    // 201 applications over two records (one record may carry up to 200: 0153).
+    if (mode === 'person overflow') { const twin = fixtureId(); h.person.applicationIds = Array.from({ length: 101 }, (_, i) => i ? fixtureId() : h.w.applicationId);
+      h.w.people.set(twin, { ...h.person, id: twin, applicationIds: Array.from({ length: 100 }, () => fixtureId()) }); }
+    if (mode === 'search overflow') h.w.scriptAshby('candidate.search', Array.from({ length: 101 }, () => ({ ...h.person, id: fixtureId() })));
+    // A full search page of 100 OTHER records plus the email row's own record: 101 in the pool.
+    if (mode === 'pool overflow') { h.w.db.tables.candidates[0]!.email = h.w.typed.email;
+      h.w.scriptAshby('candidate.search', Array.from({ length: 100 }, () => ({ ...h.person, id: fixtureId() }))); }
     expect(await h.run()).toEqual({ status: 'unavailable' });
     const reason = { 'local overflow': 'local_rows_limit', 'person overflow': 'pool_applications_limit', 'search overflow': 'search_limit',
       'pool overflow': 'pool_limit' }[mode];
@@ -264,7 +269,8 @@ describe('facts and deadline boundary', () => {
       expect(urls[2]?.searchParams.get('external_job_id')).toBe('in.(world-job)');
       expect(urls[2]?.searchParams.get('archived_at')).toBe('is.null');
       for (const marker of Object.values(h.w.typed)) expect(JSON.stringify(calls)).not.toContain(marker);
-      await expect(facts.facts(Array.from({ length: 26 }, () => ({ ...view, applicationId: fixtureId() })), false)).rejects.toThrow('r1_public_facts_ambiguous');
+      // More than 200 views (0153; was 25) never reaches the database.
+      await expect(facts.facts(Array.from({ length: 201 }, () => ({ ...view, applicationId: fixtureId() })), false)).rejects.toThrow('r1_public_facts_ambiguous');
       expect(calls).toHaveLength(3);
     } finally { bound.dispose(); }
   });
@@ -410,6 +416,194 @@ describe('archived job mappings beside the live one', () => {
       expect(urls[1]?.searchParams.get('archived_at')).toBe('is.null');
       mappings = [{ id: fixtureId(), external_job_id: 'world-job', status: 'paused', archived_at: archivedAt, label: null }];
       await expect(facts.facts([view(h)], false)).rejects.toThrow('r1_meet_db_error');
+    } finally { bound.dispose(); }
+  });
+});
+
+// ── 0153: the duplicate bounds end to end ─────────────────────────────────────────────────────────
+describe('duplicate bounds (0153): one person with dozens of Ashby records still books', () => {
+  /** Wraps the world's Ashby client: counts the reads in flight and makes each one really async. */
+  function tracked(h: ReturnType<typeof fixture>) {
+    let inFlight = 0, peak = 0;
+    const started: string[] = [];
+    const wrap = (name: 'applicationInfo' | 'candidateInfo' | 'candidateSearch') => async (...args: unknown[]) => {
+      inFlight++; peak = Math.max(peak, inFlight); started.push(name);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        return await (h.w.ashby[name] as (...a: unknown[]) => Promise<unknown>)(...args);
+      } finally { inFlight--; }
+    };
+    const deps = { ...h.deps, ashby: { applicationInfo: wrap('applicationInfo'), candidateInfo: wrap('candidateInfo'),
+      candidateSearch: wrap('candidateSearch') } as unknown as typeof h.deps.ashby };
+    return { deps, peak: () => peak, started, run: (option: string | null = null) =>
+      matchR1PublicBooking(deps, { email: h.w.typed.email, phone: h.w.typed.phone, option }) };
+  }
+  /**
+   * `count` Ashby records of the typed email: the world's own (its Active application on the live
+   * mapped job) and count-1 duplicates, each with an Archived application on that job and every
+   * second one also an Active application on a job with no mapping. Returns the duplicate ids.
+   */
+  function duplicates(h: ReturnType<typeof fixture>, count: number) {
+    const ids: string[] = [];
+    for (let i = 1; i < count; i++) {
+      const id = fixtureId(), archived = fixtureId(), applicationIds = [archived];
+      h.w.applications.set(archived, { id: archived, status: 'Archived', candidate: { id }, job: { id: 'world-job' } });
+      if (i % 2 === 0) {
+        const other = fixtureId(); applicationIds.push(other);
+        h.w.applications.set(other, { id: other, status: 'Active', candidate: { id }, job: { id: 'unmapped-job' } });
+      }
+      h.w.people.set(id, { ...h.person, id, applicationIds, emailAddresses: [...h.person.emailAddresses] });
+      ids.push(id);
+    }
+    return ids;
+  }
+  const applicationsOf = (count: number) => 1 + (count - 1) + Math.floor((count - 1) / 2);
+
+  it('60 exact duplicate records, one Active application on the live mapped job: BOOKS, at most 8 reads at a time', async () => {
+    const h = fixture(); const ids = duplicates(h, 60); const t = tracked(h);
+    const answer = await t.run();
+    expect(answer).toMatchObject({ status: 'selected', candidateId: h.w.candidateId, applicationId: h.w.applicationId });
+    const pooled = (answer as unknown as { ashbyCandidateIds: string[] }).ashbyCandidateIds;
+    expect(pooled).toHaveLength(60);
+    expect([...pooled].sort()).toEqual([h.w.personId, ...ids].sort());
+    // One search, every application of the person read once, then the fresh pair; no candidate.info
+    // for the pool (the search page carried every record).
+    const operations = h.w.ashbyCalls.map((c) => c.operation);
+    expect(operations.filter((o) => o === 'candidate.search')).toHaveLength(1);
+    expect(operations.filter((o) => o === 'application.info')).toHaveLength(applicationsOf(60) + 1);
+    expect(operations.filter((o) => o === 'candidate.info')).toHaveLength(1);
+    expect(t.peak()).toBeGreaterThan(1);
+    expect(t.peak()).toBeLessThanOrEqual(8);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_pool', error_type: `records_60_applications_${applicationsOf(60)}` });
+    expect(h.w.logs.filter((l) => l.meta.error_category === 'r1_meet_public_match_limit')).toEqual([]);
+    expect(JSON.stringify(h.w.logs)).not.toContain(h.w.typed.email);
+    for (const id of [h.w.personId, ...ids]) expect(JSON.stringify(h.w.logs)).not.toContain(id);
+  });
+  it('21 records (the production 503 of 2026-12-02 was limit 20): books', async () => {
+    const h = fixture(); duplicates(h, 21);
+    expect(await h.run()).toMatchObject({ status: 'selected', applicationId: h.w.applicationId });
+    expect(h.w.ashbyCalls.find((c) => c.operation === 'candidate.search')?.body).toEqual({ email: h.w.typed.email, limit: 100 });
+  });
+  it('100 records (a full search page, nothing more behind it): books', async () => {
+    const h = fixture(); duplicates(h, 100);
+    const answer = await h.run();
+    expect(answer).toMatchObject({ status: 'selected', applicationId: h.w.applicationId });
+    expect((answer as unknown as { ashbyCandidateIds: string[] }).ashbyCandidateIds).toHaveLength(100);
+  });
+  it('100 records and moreDataAvailable: 503 search_limit, no application read', async () => {
+    const h = fixture(); duplicates(h, 100); h.w.setSearchMoreData(true);
+    expect(await h.run()).toEqual({ status: 'unavailable' });
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_match_limit', error_type: 'search_limit' });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+  });
+  it('two eligible applications among 60 records: the candidate chooses (options_2)', async () => {
+    const h = fixture(); const ids = duplicates(h, 60); const second = fixtureId(); const owner = ids[33]!;
+    h.w.applications.set(second, { id: second, status: 'Active', candidate: { id: owner }, job: { id: 'world-job', title: 'Inside Sales' } });
+    (h.w.people.get(owner) as Record<string, any>).applicationIds.push(second);
+    const first = await h.run();
+    expect(first.status).toBe('choose');
+    const options = (first as unknown as { options: { option: string; title: string }[] }).options;
+    expect(options).toHaveLength(2);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_choice_offered', error_type: 'options_2' });
+    // Picking the duplicate's application imports it under the whole pool of 60 ids.
+    const chosen = await h.run(h.w.typed.email, h.w.typed.phone, options.find((o) => o.title === 'Inside Sales')!.option);
+    expect(chosen).toMatchObject({ status: 'selected', applicationId: second });
+    const imports = h.w.db.calls.filter((c) => c.name === 'r1_meet_public_import_person_application');
+    expect(imports).toHaveLength(1);
+    expect((imports[0]!.args as { p_ashby_candidate_ids: string[] }).p_ashby_candidate_ids).toHaveLength(60);
+  });
+  it('twelve eligible applications: the first ten by id are offered (the choice step is unchanged)', async () => {
+    const h = fixture(); const ids = duplicates(h, 12);
+    for (const id of ids) {
+      const app = fixtureId();
+      h.w.applications.set(app, { id: app, status: 'Active', candidate: { id }, job: { id: 'world-job' } });
+      (h.w.people.get(id) as Record<string, any>).applicationIds.push(app);
+    }
+    const answer = await h.run();
+    expect(answer.status).toBe('choose');
+    expect((answer as unknown as { options: unknown[] }).options).toHaveLength(10);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_choice_offered', error_type: 'options_10' });
+  });
+  it.each(['doNotContact', 'fraud'] as const)('a %s flag on ONE record anywhere in a 60-record pool still refuses', async (flag) => {
+    const h = fixture(); const ids = duplicates(h, 60); const flagged = h.w.people.get(ids[41]!) as Record<string, any>;
+    if (flag === 'doNotContact') flagged.doNotContact = true; else flagged.fraudStatus = 'Fraudulent';
+    expect(await h.run()).toEqual({ status: 'not_found' });
+    const code = flag === 'doNotContact' ? 'do_not_contact' : 'fraud_flag';
+    expect(h.w.logs.filter((l) => l.meta.error_type === code)).toHaveLength(1);
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+  });
+  it('201 applications over the pool: 503 pool_applications_limit before any application read', async () => {
+    const h = fixture(); duplicates(h, 60);
+    // The world's own record carries the rest: 201 over the pool, each record under its own 200.
+    h.person.applicationIds = [h.w.applicationId, ...Array.from({ length: 201 - applicationsOf(60) }, () => fixtureId())];
+    expect(await h.run()).toEqual({ status: 'unavailable' });
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_match_limit', error_type: 'pool_applications_limit' });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+  });
+  it('the request deadline passing during the application reads: 503, no read starts after it, nothing hangs', async () => {
+    const h = fixture(); duplicates(h, 60); const t = tracked(h);
+    let reads = 0;
+    h.w.scriptAshby('application.info', (body: Record<string, unknown>) => {
+      reads++; h.w.advance(20001); return h.w.applications.get(String(body.applicationId));
+    });
+    expect(await t.run()).toEqual({ status: 'unavailable' });
+    expect(reads).toBe(1);
+    // Only the reads already started (at most 8) ran; none started once the deadline had passed.
+    const appReads = t.started.filter((n) => n === 'applicationInfo').length;
+    expect(appReads).toBeGreaterThanOrEqual(1);
+    expect(appReads).toBeLessThanOrEqual(8);
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info').length).toBeLessThanOrEqual(8);
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(false);
+  });
+  it('one application read failing among 90: 503 (Ashby unavailable), the rest are not started', async () => {
+    const h = fixture(); duplicates(h, 60); const t = tracked(h);
+    h.w.scriptAshby('application.info', new Error('world-ashby-down'));
+    expect(await t.run()).toEqual({ status: 'unavailable' });
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_ashby_unavailable' });
+    expect(t.started.filter((n) => n === 'applicationInfo').length).toBeLessThan(applicationsOf(60));
+  });
+  it('pooled ids known only locally are read with candidate.info, at most 8 at a time', async () => {
+    const h = fixture(); const t = tracked(h);
+    // 30 local email rows, each on its own Ashby record that the search no longer lists.
+    h.w.db.tables.candidates[0]!.email = h.w.typed.email;
+    for (let i = 0; i < 30; i++) {
+      const candidate = fixtureId(), app = fixtureId(), id = fixtureId();
+      h.w.db.seedCandidate({ id: candidate, email: h.w.typed.email, phone_e164: null, decision_use_blocked_at: null });
+      Object.assign(h.w.db.linkApplication(app, candidate), { id: fixtureId(), external_candidate_id: id, job_mapping_id: h.w.mappingId });
+      h.w.applications.set(app, { id: app, status: 'Archived', candidate: { id }, job: { id: 'world-job' } });
+      h.w.people.set(id, { ...h.person, id, applicationIds: [app], primaryEmailAddress: { value: 'moved@example.invalid' }, emailAddresses: [] });
+    }
+    const answer = await t.run();
+    expect(answer).toMatchObject({ status: 'selected', applicationId: h.w.applicationId });
+    expect((answer as unknown as { ashbyCandidateIds: string[] }).ashbyCandidateIds).toHaveLength(31);
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'candidate.info').length).toBe(30 + 1);
+    expect(t.peak()).toBeLessThanOrEqual(8);
+  });
+});
+
+describe('batched id filters (0153): 200 ids never ride in one GET URL', () => {
+  it('120 views are read in batches of ID_BATCH_SIZE (100), every URL short, the rows joined', async () => {
+    const h = fixture(); const calls: string[] = [];
+    const views = Array.from({ length: 120 }, () => ({ applicationId: fixtureId(), candidateId: h.w.personId, status: 'Archived',
+      jobId: 'world-job', stageId: null }));
+    const db = createClient('https://db.world.example.invalid', 'fake-' + 's'.repeat(24), { auth: { persistSession: false }, global: {
+      fetch: async (input) => {
+        const url = String(input); calls.push(url);
+        const data = url.includes('/ashby_application_links?') ? [] : [{ id: h.w.mappingId, external_job_id: 'world-job', status: 'enabled', archived_at: null, label: null }];
+        return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+    } });
+    const bound = bindR1PublicDbDeadline(db as any, { monotonicNow: h.w.monotonicNow, deadlineAt: 20000 });
+    try {
+      const facts = await createR1PublicMatchFactsStore(bound.db).facts(views, false);
+      expect(facts).toHaveLength(120);
+      expect(facts.every((f) => f.mappingEnabled && f.link === null)).toBe(true);
+      const links = calls.filter((u) => u.includes('/ashby_application_links?'));
+      expect(links.map((u) => new URL(u).searchParams.get('external_application_id')!.slice(4, -1).split(',').length)).toEqual([100, 20]);
+      expect(links.flatMap((u) => new URL(u).searchParams.get('external_application_id')!.slice(4, -1).split(',')))
+        .toEqual(views.map((v) => v.applicationId));
+      expect(calls).toHaveLength(3);
+      for (const url of calls) expect(url.length).toBeLessThan(6000);
     } finally { bound.dispose(); }
   });
 });

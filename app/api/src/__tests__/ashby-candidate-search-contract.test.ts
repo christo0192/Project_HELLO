@@ -12,7 +12,7 @@
  *   - Request `CandidateSearchRequest`, `additionalProperties: false`, nothing
  *     required: `email` (string|null), `name` (string|null), `limit` (integer
  *     1..100|null, default 100). No phone field and no cursor. We send exactly
- *     `{ email, limit: 20 }`.
+ *     `{ email, limit: 100 }` (Ashby's maximum; 20 until 0153).
  *   - Response `{ success: true, results: Candidate[], moreDataAvailable }`;
  *     `moreDataAvailable` means more people matched "beyond the requested
  *     limit". A failure is the ErrorResponse `{ success: false, errors: [...] }`
@@ -212,8 +212,8 @@ describe('the candidate.search registry entry', () => {
     expect(ASHBY_OPERATIONS['candidate.search'].mutation).toBe(false);
   });
 
-  it('pages at most 20 people, inside the documented 1..100 range', () => {
-    expect(ASHBY_CANDIDATE_SEARCH_LIMIT).toBe(20);
+  it('pages 100 people, the top of the documented 1..100 range (0153; was 20)', () => {
+    expect(ASHBY_CANDIDATE_SEARCH_LIMIT).toBe(100);
     expect(Number.isInteger(ASHBY_CANDIDATE_SEARCH_LIMIT)).toBe(true);
     expect(ASHBY_CANDIDATE_SEARCH_LIMIT).toBeGreaterThanOrEqual(1);
     expect(ASHBY_CANDIDATE_SEARCH_LIMIT).toBeLessThanOrEqual(100);
@@ -230,7 +230,7 @@ describe('the candidate.search registry entry', () => {
 // ═══════════════════════════════════════════════════════════════════════
 
 describe('candidateSearch sends exactly the documented request', () => {
-  it('POSTs { email, limit: 20 } to the fixed path, with nothing in the URL', async () => {
+  it('POSTs { email, limit: 100 } to the fixed path, with nothing in the URL', async () => {
     const wire = newWire();
     await realClient(wire).candidateSearch(EMAIL);
     expect(wire.requests).toHaveLength(1);
@@ -238,7 +238,7 @@ describe('candidateSearch sends exactly the documented request', () => {
     expect(req.method).toBe('POST');
     expect(req.url).toBe('https://api.ashbyhq.com/candidate.search');
     // Exactly this string: key order email, limit; no name, no extra field.
-    expect(req.body).toBe('{"email":"test.person@example.com","limit":20}');
+    expect(req.body).toBe('{"email":"test.person@example.com","limit":100}');
     expect(req.url).not.toContain('?');
     expect(req.url).not.toContain('@');
     expect(req.headers.authorization).toMatch(/^Basic /);
@@ -248,13 +248,13 @@ describe('candidateSearch sends exactly the documented request', () => {
   it('sends the address exactly as given: the caller normalises, the client never folds or trims', async () => {
     const wire = newWire({ body: ok([]) });
     await realClient(wire).candidateSearch('Test.Person+Tag@Example.COM');
-    expect(JSON.parse(wire.requests[0].body)).toEqual({ email: 'Test.Person+Tag@Example.COM', limit: 20 });
+    expect(JSON.parse(wire.requests[0].body)).toEqual({ email: 'Test.Person+Tag@Example.COM', limit: 100 });
   });
 
   it('a live deadline and the fail-fast flag are internal: the body is unchanged', async () => {
     const wire = newWire();
     await realClient(wire).candidateSearch(EMAIL, { deadlineAt: Date.now() + 60_000, failFastPastDeadline: true });
-    expect(wire.requests[0].body).toBe('{"email":"test.person@example.com","limit":20}');
+    expect(wire.requests[0].body).toBe('{"email":"test.person@example.com","limit":100}');
     expect(wire.requests[0].body).not.toContain('deadline');
     expect(wire.requests[0].body).not.toContain('failFast');
   });

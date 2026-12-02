@@ -1,6 +1,7 @@
 /** Bounded, ID-only facts and deadline-bound service-role port for the public matcher. */
 import { z } from 'zod';
 import type { supabase } from '../../../supabase.js';
+import { chunkIds } from '../../../id-batches.js';
 import { R1MeetJobError, R1_MEET_DB_ERROR } from '../jobs.js';
 import { R1_PUBLIC_MAX_POOL_APPLICATIONS, type R1PublicApplicationFacts } from './match.js';
 
@@ -62,7 +63,7 @@ const mappingSchema = z.object({ id: uuid, external_job_id: id, status: z.string
 const liveMappingSchema = mappingSchema.extend({ archived_at: z.null() }).strict();
 const stageSchema = z.object({ stage_id: id, milestone: z.string().nullable() }).strict();
 const MAPPING_COLUMNS = 'id, external_job_id, status, archived_at, label';
-/** At most this many applications (the pool bound of match.ts) and rows per read. */
+/** At most this many applications (the pool bound of match.ts, 200 since 0153) and rows per read. */
 const MAX = R1_PUBLIC_MAX_POOL_APPLICATIONS;
 export interface R1PublicApplicationView {
   readonly applicationId: string; readonly candidateId: string; readonly jobId: string | null;
@@ -74,7 +75,7 @@ export interface R1PublicApplicationView {
 export type R1PublicApplicationFactsWithTitle = R1PublicApplicationFacts & { readonly title: string | null };
 
 /**
- * The facts of up to 25 applications of one person (the pool's union), each from its FRESH
+ * The facts of up to 200 applications of one person (the pool's union), each from its FRESH
  * application.info view and our rows:
  *   - link: the `ashby_application_links` row of the application (provider ashby). The link's Ashby
  *     candidate id is NOT compared with the view's: Ashby is the truth for which person an
@@ -98,13 +99,25 @@ export function createR1PublicMatchFactsStore(db: Db) {
       return answer.data.map((r) => schema.parse(r));
     } catch (error) { if (error instanceof R1PublicFactsAmbiguous) throw error; throw failure(); }
   };
+  // 0153: up to 200 applications (and 400 jobs), so every `.in()` filter is read in batches of
+  // ID_BATCH_SIZE (100; lib/id-batches.ts: the filter rides in the GET URL, and a URL past ~16 KB
+  // fails in undici), one batch after another; the rows of all batches together stay under `max`.
+  const chunked = async <T>(ids: readonly string[], read: (chunk: string[]) => PromiseLike<{ data: unknown; error: unknown }>,
+    schema: z.ZodType<T>, max: number): Promise<T[]> => {
+    const all: T[] = [];
+    for (const chunk of chunkIds(ids)) {
+      all.push(...await rows(read(chunk), schema, max));
+      if (all.length > max) throw new R1PublicFactsAmbiguous();
+    }
+    return all;
+  };
   return Object.freeze({
     async facts(views: readonly R1PublicApplicationView[], requireR1Stage: boolean): Promise<readonly R1PublicApplicationFactsWithTitle[]> {
       if (views.length > MAX || new Set(views.map((v) => v.applicationId.toLowerCase())).size !== views.length) throw new R1PublicFactsAmbiguous();
       if (!views.length) return Object.freeze([]);
-      const links = await rows(db.from('ashby_application_links')
+      const links = await chunked(views.map((v) => v.applicationId), (chunk) => db.from('ashby_application_links')
         .select('external_application_id, external_candidate_id, candidate_id, job_mapping_id, terminal_state')
-        .eq('provider', 'ashby').in('external_application_id', views.map((v) => v.applicationId)).limit(MAX + 1), linkSchema, MAX);
+        .eq('provider', 'ashby').in('external_application_id', chunk).limit(MAX + 1), linkSchema, MAX);
       const byApplication = new Map<string, z.infer<typeof linkSchema>>();
       for (const link of links) {
         const view = views.find((v) => v.applicationId === link.external_application_id);
@@ -112,19 +125,19 @@ export function createR1PublicMatchFactsStore(db: Db) {
         byApplication.set(view.applicationId.toLowerCase(), link);
       }
       const mappingIds = [...new Set(links.flatMap((l) => l.job_mapping_id === null ? [] : [l.job_mapping_id]))];
-      const linkedMappings = mappingIds.length ? await rows(db.from('ashby_job_mappings')
-        .select(MAPPING_COLUMNS).eq('provider', 'ashby').in('id', mappingIds).limit(MAX + 1), mappingSchema, MAX) : [];
+      const linkedMappings = mappingIds.length ? await chunked(mappingIds, (chunk) => db.from('ashby_job_mappings')
+        .select(MAPPING_COLUMNS).eq('provider', 'ashby').in('id', chunk).limit(MAX + 1), mappingSchema, MAX) : [];
       if (linkedMappings.some((m) => !mappingIds.includes(m.id))
         || new Set(linkedMappings.map((m) => m.id)).size !== linkedMappings.length) throw new R1PublicFactsAmbiguous();
       // Every job in play: the views' jobs and the jobs of the links' own mappings.
       const jobs = [...new Set([...views.flatMap((v) => v.jobId === null ? [] : [v.jobId]),
         ...linkedMappings.map((m) => m.external_job_id)])];
-      const jobMappings = jobs.length ? await rows(db.from('ashby_job_mappings')
-        .select(MAPPING_COLUMNS).eq('provider', 'ashby').in('external_job_id', jobs)
+      const jobMappings = jobs.length ? await chunked(jobs, (chunk) => db.from('ashby_job_mappings')
+        .select(MAPPING_COLUMNS).eq('provider', 'ashby').in('external_job_id', chunk)
         .is('archived_at', null).limit(MAX * 2 + 1), liveMappingSchema, MAX * 2) : [];
       const stageIds = [...new Set(views.flatMap((v) => v.stageId === null ? [] : [v.stageId]))];
-      const stages = requireR1Stage && stageIds.length ? await rows(db.from('ashby_stage_catalog')
-        .select('stage_id, milestone').in('stage_id', stageIds).limit(MAX + 1), stageSchema, MAX) : [];
+      const stages = requireR1Stage && stageIds.length ? await chunked(stageIds, (chunk) => db.from('ashby_stage_catalog')
+        .select('stage_id, milestone').in('stage_id', chunk).limit(MAX + 1), stageSchema, MAX) : [];
       if (jobMappings.some((m) => !jobs.includes(m.external_job_id))
         || stages.some((s) => !stageIds.includes(s.stage_id))
         || new Set(jobMappings.map((m) => m.id)).size !== jobMappings.length) throw new R1PublicFactsAmbiguous();

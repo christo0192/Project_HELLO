@@ -47,7 +47,9 @@ makes **no** claim of tenant validation or live Ashby connectivity.
 
 `candidate.search` (read; needs `candidatesRead`, M035) looks a person up by
 EMAIL only. `candidateSearch(email, options?)` sends a body of exactly
-`{email, limit: 20}` (`ASHBY_CANDIDATE_SEARCH_LIMIT`): the endpoint is
+`{email, limit: 100}` (`ASHBY_CANDIDATE_SEARCH_LIMIT`, Ashby's maximum; it was
+20 until migration 0153, when one person with more than 20 records on one email
+could not book): the endpoint is
 `additionalProperties: false`, takes only email, name and limit, and has no
 phone search and no cursor, so there is no `extra` passthrough and a name is
 never sent. The address is validated first (3..254 characters, exactly one
@@ -56,8 +58,8 @@ bad one throws `invalid_request` / `invalid_email` before any call, with no
 part of the value in the error. Ashby may match partially, and whether it
 ignores case is UNVERIFIED (live spike), so exact-match filtering is the
 caller's: the M035 public booking matcher keeps only results whose own address
-equals the normalised one it typed, and treats `moreDataAvailable: true` as
-ambiguous.
+equals the normalised one it typed, and treats `moreDataAvailable: true` (or
+more than 100 results) as a page it cannot trust: 503 `search_limit`.
 
 `interviewStage.list` and `interviewStage.info` (reads; need `interviewsRead`,
 M031) return interview-plan STRUCTURE: one plan's stages in order, or one stage,

@@ -1065,12 +1065,8 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/attempt-consent-stage.ts', values: 'ids', sites: 2, why: "one candidate's call legs, and past the limit the read fails closed to unknown" },
   { file: 'lib/dsar.ts', values: 'sessionIds', sites: 1, why: "one data subject's sessions" },
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
-  // M035 S06: the public booking match facts, for ONE Ashby person's applications. `facts` refuses more
-  // than 10 (or a duplicate) before reading, and every read is `.limit(11)` and refused past 10 rows.
-  { file: 'lib/r1/meet/public/match-facts-store.ts', values: 'jobs', sites: 1, why: "the job ids of one person's unlinked applications, at most 10" },
-  { file: 'lib/r1/meet/public/match-facts-store.ts', values: 'mappingIds', sites: 1, why: "the job mappings of one person's linked applications, at most 10" },
-  { file: 'lib/r1/meet/public/match-facts-store.ts', values: 'stageIds', sites: 1, why: "the current stages of one person's applications, at most 10" },
-  { file: 'lib/r1/meet/public/match-facts-store.ts', values: 'views.map((v) => v.applicationId)', sites: 1, why: "one person's Ashby applications, at most 10" },
+  // M035 S06 / 0153: the public booking match facts (one person's up to 200 applications) read
+  // every `.in()` through chunkIds, so they are batches and need no entry here.
   { file: 'lib/r1/recording/summary.ts', values: 'roundIds', sites: 3, why: "one candidate's R1 rounds" },
   { file: 'lib/r1/review.ts', values: 'otherSessions', sites: 1, why: "one round's attempts: a few starts, less the deciding one" },
   { file: 'lib/r1/review.ts', values: 'phoneSessionIds', sites: 1, why: "one candidate's phone sessions" },

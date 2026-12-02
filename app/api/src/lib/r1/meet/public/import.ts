@@ -72,6 +72,7 @@ import {
   decideR1PublicCandidateFlags,
   readR1PublicAshbyCandidate,
   resolveR1PublicOnFileEmail,
+  R1_PUBLIC_MAX_PERSON_IDS,
 } from './match.js';
 
 type Db = typeof supabase;
@@ -115,8 +116,8 @@ export interface R1PublicImportInput {
   readonly applicationId: string;
   readonly ashbyCandidateId: string;
   /**
-   * Every Ashby record of the person (0151): the RPC's holds and one R1 per person read all of
-   * them. Omitted: the application's own Ashby candidate alone.
+   * Every Ashby record of the person (0151; 1..200 ids since 0153): the RPC's holds and one R1 per
+   * person read all of them. Omitted: the application's own Ashby candidate alone.
    */
   readonly ashbyCandidateIds?: readonly string[];
 }
@@ -199,7 +200,7 @@ export async function importR1PublicApplication(
   const nowIso = clockIso(deps.now);
   const pool = asObject(input)?.ashbyCandidateIds ?? [ashbyCandidateId];
   if (!isUuid(applicationId) || !isUuid(ashbyCandidateId) || nowIso === null
-    || !Array.isArray(pool) || pool.length < 1 || pool.length > 10 || !pool.every(isUuid)) {
+    || !Array.isArray(pool) || pool.length < 1 || pool.length > R1_PUBLIC_MAX_PERSON_IDS || !pool.every(isUuid)) {
     failed(log, 'input_invalid');
     return refused('invalid');
   }

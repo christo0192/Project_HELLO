@@ -249,9 +249,11 @@ function journey() {
   const sends = () => w.googleFake.calls.filter((c) => c.method !== 'GET' && c.query.sendUpdates === 'all');
   const tokenOf = (call: { body: unknown }) => /#m=([A-Za-z0-9_-]{43})/.exec((call.body as { description: string }).description)![1]!;
   const tagWrites = () => tags.requests.filter((r) => r.path === '/candidate.addTag' || r.path === '/candidate.removeTag');
-  // Alerts only: the closed refusal and choice lines of the duplicates release are not alerts.
+  // Alerts only: the closed refusal and choice lines of the duplicates release and the pool count
+  // line of 0153 are not alerts.
   const alerts = () => metas.filter((m) => /^r1_meet_public_/.test(String(m.error_category))
-    && !['r1_meet_public_refused', 'r1_meet_public_choice_offered'].includes(String(m.error_category))).map((m) => m.error_category);
+    && !['r1_meet_public_refused', 'r1_meet_public_choice_offered', 'r1_meet_public_pool'].includes(String(m.error_category)))
+    .map((m) => m.error_category);
   const refusals = () => metas.filter((m) => m.error_category === 'r1_meet_public_refused').map((m) => m.error_type);
   const recallCreates = () => w.recallFake.calls.filter((c) => c.method === 'POST' && c.path === '/api/v1/bot/');
 
@@ -688,16 +690,30 @@ describe('2b. duplicates never block a booking', () => {
     expect(j.alerts()).toEqual([]);
   });
 
-  it('(11) more Ashby records than the pool bound: 503 with the limit alert', async () => {
-    const j = journey(); const { w } = j;
-    for (let i = 0; i < 5; i++) {
-      const id = fixtureId();
+  /** `count` - 1 more Ashby records of the typed email, each with an Archived application on the job. */
+  const duplicates = (w: R1MeetPublicBookingWorld, count: number) => {
+    for (let i = 1; i < count; i++) {
+      const id = fixtureId(), app = fixtureId();
+      w.applications.set(app, { id: app, status: 'Archived', candidate: { id }, job: { id: 'world-job' } });
       w.people.set(id, { id, name: `Dup ${i}`, primaryEmailAddress: { value: w.typed.email }, emailAddresses: [{ value: w.typed.email }],
-        applicationIds: [], doNotContact: false, fraudStatus: null });
+        applicationIds: [app], doNotContact: false, fraudStatus: null });
     }
+  };
+  it('(11) 60 Ashby records of one email (production 2026-12-02 answered 503 past 20): booked, one pool count line', async () => {
+    const j = journey(); const { w } = j; duplicates(w, 60);
+    const answer = await j.post('/api/r1/book', j.bookBody());
+    expect(answer.status, answer.text).toBe(201);
+    expect(w.db.tables.r1_meet_bookings).toHaveLength(1);
+    expect(j.alerts()).toEqual([]);
+    expect(j.metas.filter((m) => m.error_category === 'r1_meet_public_pool').map((m) => m.error_type)).toEqual(['records_60_applications_60']);
+    expect(w.ashbyCalls.find((c) => c.operation === 'candidate.search')?.body).toEqual({ email: w.typed.email, limit: 100 });
+  });
+  it('(11b) a full Ashby page of 100 records with more behind it: 503 with the limit alert, nothing booked', async () => {
+    const j = journey(); const { w } = j; duplicates(w, 100); w.setSearchMoreData(true);
     const answer = await j.post('/api/r1/book', j.bookBody());
     expect(answer.status, answer.text).toBe(503);
     expect(j.alerts()).toContain('r1_meet_public_match_limit');
+    expect(j.metas).toContainEqual(expect.objectContaining({ error_category: 'r1_meet_public_match_limit', error_type: 'search_limit' }));
     expect(w.db.tables.r1_meet_bookings).toEqual([]);
   });
 });
@@ -1447,7 +1463,7 @@ describe('10. privacy across scenarios 1-6 in one journey', () => {
     const local = j.ops.filter((o) => o.name === LOCAL_ROWS);
     expect(local.length).toBeGreaterThan(0);
     // The duplicates release: by the typed email only, or by the typed phone only (the fallback).
-    for (const call of local) expect([{ p_email: w.typed.email, p_phone: null, p_limit: 21 }, { p_email: null, p_phone: w.typed.phone, p_limit: 21 }])
+    for (const call of local) expect([{ p_email: w.typed.email, p_phone: null, p_limit: 101 }, { p_email: null, p_phone: w.typed.phone, p_limit: 101 }])
       .toContainEqual(call.args);
     const searches = w.ashbyCalls.filter((c) => c.operation === 'candidate.search');
     expect(searches.length).toBeGreaterThan(0);

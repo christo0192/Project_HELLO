@@ -8,7 +8,7 @@
  *      decision block on any of them refuses; their Ashby candidate ids and application ids are
  *      hints (an old or paused application is never a refusal);
  *   2. `candidate.search` on the typed email, ALWAYS: every record that carries exactly the email;
- *   3. the pool = those records + the email rows' Ashby ids (at most 5); when there is neither (an
+ *   3. the pool = those records + the email rows' Ashby ids (at most 100); when there is neither (an
  *      email row whose link has no Ashby person id, an email Ashby no longer lists), the owners of
  *      the email rows' applications by `application.info`;
  *   4. only when the email named nobody: the local rows of the typed PHONE only, and exactly one
@@ -16,8 +16,10 @@
  * Then every pooled record is read (the search entry, or `candidate.info` for an id known only
  * locally; a record Ashby no longer has after a merge is dropped, its holds stay in the SQL person
  * checks), a do-not-contact or fraud flag on ANY record refuses, and the applications are the union
- * over the pool (at most 25), each read fresh with `application.info`, whose candidate decides the
- * person (a merge is never a refusal). Facts and `decideR1PublicApplications` give one application
+ * over the pool (at most 200), each read fresh with `application.info`, whose candidate decides the
+ * person (a merge is never a refusal). Since 0153 the reads run at most
+ * {@link R1_PUBLIC_READ_CONCURRENCY} (8) at a time (bounded-reads.ts), each under `check()` and the
+ * request deadline; any failure is 503 and the results keep the order of the sorted ids. Facts and `decideR1PublicApplications` give one application
  * (book or import), several (the candidate CHOOSES: opaque options, tokens.ts), or a refusal.
  *
  * The chosen application is read again with its owner record after any import, and must still be
@@ -28,7 +30,10 @@
  * `r1_meet_public_unmapped_job`) or `r1_meet_public_refused` (warn), and `error_type` = the closed
  * refusal code. A read we cannot trust or bound answers `unavailable` with
  * `r1_meet_public_match_limit` and a closed `error_type`. An offered choice logs
- * `r1_meet_public_choice_offered` with `error_type` = `options_<n>`. Never an id, email, phone or title.
+ * `r1_meet_public_choice_offered` with `error_type` = `options_<n>`. Once the applications are
+ * read, ONE info line `r1_meet_public_pool` with `error_type` = `records_<n>_applications_<m>` (the
+ * records read and the applications of the person: counts only, 0153). Never an id, email, phone or
+ * title.
  */
 import type { AshbyClient } from '../../../../integrations/ashby/client.js';
 import { AshbyError } from '../../../../integrations/ashby/errors.js';
@@ -44,9 +49,11 @@ import { createR1PublicMatchFactsStore, R1PublicFactsAmbiguous, sanitizeR1Public
 import { decideR1PublicEmailRows, decideR1PublicPhoneRows, readR1PublicAshbyCandidate, readR1PublicAshbySearch,
   pickR1PublicAshbyPool, buildR1PublicPool, decideR1PublicPoolFlags, decideR1PublicApplications,
   decideR1PublicCandidateFlags, resolveR1PublicOnFileEmail, r1PublicMatchAlert, R1_PUBLIC_MATCH_LIMIT_ALERT,
-  R1_PUBLIC_MAX_POOL, R1_PUBLIC_MAX_POOL_APPLICATIONS, type R1PublicMatchRefusal, type R1PublicMatchUnavailable,
+  R1_PUBLIC_MAX_POOL, R1_PUBLIC_MAX_POOL_APPLICATIONS, R1_PUBLIC_MAX_PERSON_IDS, R1_PUBLIC_READ_CONCURRENCY,
+  type R1PublicMatchRefusal, type R1PublicMatchUnavailable,
   type R1PublicAshbyCandidateHit } from './match.js';
 import { matchR1MeetChoiceOption, mintR1MeetChoiceOption } from './tokens.js';
+import { readBounded } from './bounded-reads.js';
 
 export interface R1PublicMatchFlowDeps {
   readonly db: typeof supabase;
@@ -158,9 +165,8 @@ export async function matchR1PublicBooking(deps: R1PublicMatchFlowDeps, input: {
         // An email row whose link carries no Ashby person id (some older imports), and an email Ashby
         // no longer lists: application.info of the row's applications names the person.
         if (exact.length === 0 && localIds.length === 0) {
-          const owners: string[] = [];
-          for (const id of emailRows.applicationIds.slice(0, R1_PUBLIC_MAX_POOL)) { deps.check(); owners.push((await application(id)).candidateId); }
-          localIds = owners;
+          localIds = (await readBounded(emailRows.applicationIds.slice(0, R1_PUBLIC_MAX_POOL), R1_PUBLIC_READ_CONCURRENCY,
+            async (id) => (await application(id)).candidateId, deps.check));
         }
         const pool = buildR1PublicPool(exact, localIds);
         if (pool.kind === 'unavailable') return limit(pool.reason);
@@ -169,14 +175,17 @@ export async function matchR1PublicBooking(deps: R1PublicMatchFlowDeps, input: {
       if (poolIds.length === 0) return refuse('no_match');
       // Every pooled record not read yet: candidate.info. A record Ashby no longer has (a merged-away
       // id) is dropped; Ashby being down is 503.
-      for (const id of poolIds) {
-        if (records.has(id.toLowerCase())) continue;
-        let record: PoolRecord;
-        try { record = await candidate(id); } catch (error) {
-          if (error instanceof AshbyError && GONE.has(error.category) && error.httpStatus !== 429) continue;
+      const unread = poolIds.filter((id) => !records.has(id.toLowerCase()));
+      const read = await readBounded(unread, R1_PUBLIC_READ_CONCURRENCY, async (id) => {
+        try { return await candidate(id); } catch (error) {
+          if (error instanceof AshbyError && GONE.has(error.category) && error.httpStatus !== 429) return null;
           throw error;
         }
-        records.set(id.toLowerCase(), record);
+      }, deps.check);
+      // In the order of the sorted pool, whatever order the reads finished in.
+      for (const [index, record] of read.entries()) {
+        if (record === null) continue;
+        records.set(unread[index]!.toLowerCase(), record);
         // A merged-away id may answer with the surviving record: pooled under its own id too.
         if (!records.has(record.hit.id.toLowerCase())) records.set(record.hit.id.toLowerCase(), record);
       }
@@ -187,7 +196,7 @@ export async function matchR1PublicBooking(deps: R1PublicMatchFlowDeps, input: {
     // so the SQL person checks see the local rows that still name them).
     const personIds = Object.freeze([...new Map([...poolIds, ...people.map((p) => p.hit.id)]
       .filter((id) => UUID.test(id)).map((id) => [id.toLowerCase(), id])).values()].sort());
-    if (personIds.length === 0 || personIds.length > 10) return limit('pool_limit');
+    if (personIds.length === 0 || personIds.length > R1_PUBLIC_MAX_PERSON_IDS) return limit('pool_limit');
     const flags = decideR1PublicPoolFlags(people.map((p) => p.hit));
     if (!flags.ok) return refuse(flags.reason);
 
@@ -197,15 +206,13 @@ export async function matchR1PublicBooking(deps: R1PublicMatchFlowDeps, input: {
     if (applicationIds.length > R1_PUBLIC_MAX_POOL_APPLICATIONS) return limit('pool_applications_limit');
     const personKeys = new Set(people.map((p) => p.hit.id.toLowerCase()));
     for (const id of poolIds) personKeys.add(id.toLowerCase());
-    const views: R1PublicApplicationView[] = [];
+    let views: R1PublicApplicationView[];
     try {
-      for (const id of applicationIds) {
-        deps.check();
-        const view = await application(id);
-        // Ashby is the truth: an application that now belongs to someone else is not this person's.
-        if (personKeys.has(view.candidateId.toLowerCase())) views.push(view);
-      }
+      // Ashby is the truth: an application that now belongs to someone else is not this person's.
+      views = (await readBounded(applicationIds, R1_PUBLIC_READ_CONCURRENCY, (id) => application(id), deps.check))
+        .filter((view) => personKeys.has(view.candidateId.toLowerCase()));
     } catch { return ashbyUnavailable(); }
+    deps.log.info({ error_category: 'r1_meet_public_pool', error_type: `records_${people.length}_applications_${views.length}` });
     deps.check();
     const all = await facts.facts(views, deps.requireR1Stage);
     let decision = decideR1PublicApplications(all, { requireR1Stage: deps.requireR1Stage });

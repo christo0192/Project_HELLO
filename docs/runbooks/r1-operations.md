@@ -5584,17 +5584,24 @@ history); since migration 0151 it still books when the SAME job has a live enabl
 
 Duplicates never block (migration 0151, owner rule 2026-12-01):
 
-- The typed EMAIL finds the person. Ashby is always searched, and every Ashby record that carries
-  exactly that email is pooled as one person, with the records our candidate rows of that email link
-  to (at most 5 records and 25 applications; past that the form answers 503 with
-  `r1_meet_public_match_limit`).
+- The typed EMAIL finds the person. Ashby is always searched (one page of 100, Ashby's maximum), and
+  every Ashby record that carries exactly that email is pooled as one person, with the records our
+  candidate rows of that email link to: up to 100 local rows, 100 records and 200 applications
+  (migration 0153; until then 20 rows, 5 records and 25 applications, and a person with more than 20
+  Ashby records on one email got 503). Past those bounds, or when Ashby says more than 100 people
+  match the email (`moreDataAvailable`), the form answers 503 with `r1_meet_public_match_limit`
+  rather than guess. The Ashby reads run at most 8 at a time inside the 20 s request budget.
+- Every decided match logs one info line `r1_meet_public_pool` with `records_<n>_applications_<m>`
+  (counts only), so a large pool is visible before it ever reaches a bound.
 - The typed phone never refuses. It is used only when the email is unknown everywhere: if the local
   rows of that phone name exactly one Ashby person, that person books; several people answer
   `not_found` (`phone_several_people`).
 - Applications that cannot book (not Active, paused or unmapped job, terminal link) are ignored. With
   several bookable ones the page asks "Which role is this interview for?" (409
   `choose_application`, opaque options, the Ashby job title or the mapping's label) and the candidate
-  picks one.
+  picks one. At most 10 are offered: with more than 10 bookable applications the first 10 by Ashby
+  application id are shown and the rest cannot be picked on the page (book those from Mission
+  Control).
 - Still refused, over every pooled record: do-not-contact, a fraud flag, a DSAR hold or erasure, a
   decision block, a done R1, and a live booking or live R1 round of the person on any of their
   candidate rows (`already_booked`).
@@ -5699,7 +5706,7 @@ No alert carries a typed value, an id, a URL, a token or a digest.
 | `error_category` | `error_type` | Meaning and action |
 | --- | --- | --- |
 | `r1_meet_public_ambiguous_match` | the refusal code | Data drift only since 0151 (two links of one application, two live mappings of one job, a fresh re-read that changed owner). Duplicates no longer raise it. |
-| `r1_meet_public_match_limit` | `local_rows_limit`, `search_limit`, `search_unreadable`, `pool_limit`, `pool_applications_limit`, `malformed` | A person too large to decide safely (503, nothing booked). Look at the Ashby records of that email. |
+| `r1_meet_public_match_limit` | `local_rows_limit`, `search_limit`, `search_unreadable`, `pool_limit`, `pool_applications_limit`, `malformed` | A person too large to decide safely (503, nothing booked): more than 100 local rows, more than 100 Ashby people on the email (`moreDataAvailable`), more than 100 pooled records or 200 applications (migration 0153). Look at the Ashby records of that email; the info line `r1_meet_public_pool` (`records_<n>_applications_<m>`) shows how large matched people are. |
 | `r1_meet_public_unmapped_job` | absent | The application's job has no enabled mapping. Map the job in Mission Control if it should take R1. |
 | `r1_meet_public_ashby_unavailable` | absent | Ashby could not be read and the form answered 503. Check the Ashby key and Ashby's status. |
 | `r1_meet_public_throttle_global` | `lookup` or `book` | The cap of 300 lookups or 40 bookings an hour was hit. Look for abuse before raising anything. |
