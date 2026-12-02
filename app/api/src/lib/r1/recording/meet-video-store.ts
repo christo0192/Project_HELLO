@@ -23,6 +23,7 @@ export interface R1MeetVideoRow {
   readonly bytes: number | null;
   readonly etag: string | null;
   readonly recording_started_at: string | null;
+  readonly duration_ms: number | null;
   readonly attempts: number;
   readonly failure_reason: string | null;
   readonly recall_media_deleted_at: string | null;
@@ -31,7 +32,7 @@ export interface R1MeetVideoRow {
   readonly updated_at: string;
 }
 
-const COLUMNS = 'session_id,round_id,booking_id,recall_bot_id,status,bucket,key,upload_id,bytes,etag,recording_started_at,'
+const COLUMNS = 'session_id,round_id,booking_id,recall_bot_id,status,bucket,key,upload_id,bytes,etag,recording_started_at,duration_ms,'
   + 'attempts,failure_reason,recall_media_deleted_at,recall_delete_attempts,created_at,updated_at';
 
 export interface R1MeetVideoPurgeRow {
