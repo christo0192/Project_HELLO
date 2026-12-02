@@ -20,7 +20,9 @@
 --   §3 triggers (security definer, pinned search_path, EXECUTE revoked):
 --        - open_r1_meet_video_row: when a Meet booking binds its attempt session (0142
 --          r1_meet_bind_session sets r1_meet_bookings.session_id) and holds a Recall bot, the row is
---          created `awaiting` (idempotent). No row = nothing is fetched.
+--          created `awaiting` (idempotent). No row = nothing is fetched. It can never fail the bind:
+--          a failed insert is swallowed (2 s lock bound) and §4 open_missing_r1_meet_video_rows,
+--          called by the sweep, opens the row later.
 --        - erase_r1_meet_video_row: when the attempt's recording row becomes the `deleted`
 --          tombstone (erase.ts, after the prefix purge), the video row becomes `deleted` too; it keeps
 --          owing its Recall-side delete.
@@ -113,15 +115,31 @@ returns trigger
 language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
-as $$
+declare
+  v_lock_timeout text;
 begin
   if new.session_id is not null and new.session_id is distinct from old.session_id
      and new.recall_bot_id is not null and new.round_id is not null then
-    insert into screening_v2.interview_round_meet_videos (session_id, round_id, booking_id, recall_bot_id)
-    select a.session_id, a.round_id, new.id, new.recall_bot_id
-      from screening_v2.interview_round_attempts a
-     where a.session_id = new.session_id and a.round_id = new.round_id
-    on conflict (session_id) do nothing;
+    -- LIVE-CALL SAFETY: this runs inside r1_meet_bind_session, the step that puts Lexy into the
+    -- call. The video must never cost the interview, so a failed insert (any constraint, a lock
+    -- wait past 2 s, a future column) is swallowed here: the bind answers ok, the booking moves on,
+    -- and the sweep (open_missing_r1_meet_video_rows) opens the row later. The lock_timeout is
+    -- scoped to this block: set before the insert, restored after it, and rolled back with the
+    -- block's subtransaction when the insert fails. A statement_timeout cancel is not caught (no
+    -- `when others` can catch query_canceled); the 2 s lock bound keeps this insert below it.
+    v_lock_timeout := current_setting('lock_timeout');
+    begin
+      perform set_config('lock_timeout', '2s', true);
+      insert into screening_v2.interview_round_meet_videos (session_id, round_id, booking_id, recall_bot_id)
+      select a.session_id, a.round_id, new.id, new.recall_bot_id
+        from screening_v2.interview_round_attempts a
+       where a.session_id = new.session_id and a.round_id = new.round_id
+      on conflict (session_id) do nothing;
+      perform set_config('lock_timeout', v_lock_timeout, true);
+    exception when others then
+      -- Only the SQLSTATE, never a value of the row.
+      raise warning 'r1_meet_video_open_skipped sqlstate=%', sqlstate;
+    end;
   end if;
   return null;
 end;
@@ -133,6 +151,8 @@ create trigger trg_open_r1_meet_video_row
   for each row execute function screening_v2.open_r1_meet_video_row();
 
 -- The attempt's recording became the `deleted` tombstone (its prefix was purged): so did the video.
+-- Deliberately NOT wrapped like open_r1_meet_video_row: an erase that cannot mark the video row must
+-- fail the tombstone write, so the erase is retried and the Recall-side delete is never forgotten.
 create or replace function screening_v2.erase_r1_meet_video_row()
 returns trigger
 language plpgsql
@@ -177,6 +197,49 @@ create trigger trg_purge_on_r1_meet_video_delete
   for each row execute function screening_v2.purge_on_r1_meet_video_delete();
 
 -- ---------------------------------------------------------------------------------------------
+-- §4. The sweep's repair: open the row the bind trigger skipped
+-- ---------------------------------------------------------------------------------------------
+-- A finished Meet booking (completed, cancelled, failed or drained, last changed within 72 h: past
+-- Recall's 48 h there is nothing left to fetch) with a bound session and a Recall bot, but no video
+-- row, gets its `awaiting` row. Bounded (1..200 per call, oldest first, on the owed-release index),
+-- idempotent (on conflict do nothing; a row in any status, `deleted` included, is never re-opened).
+-- Answers how many rows it opened. Invoker rights: service_role's own grants.
+create or replace function screening_v2.open_missing_r1_meet_video_rows(
+  p_limit integer default 50,
+  p_now timestamptz default now()
+)
+returns integer
+language plpgsql
+security invoker
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_opened integer;
+begin
+  with missing as (
+    select b.id, b.session_id, b.round_id, b.recall_bot_id
+      from screening_v2.r1_meet_bookings b
+     where b.recall_bot_id is not null
+       and b.status in ('completed', 'cancelled', 'failed', 'drained')
+       and b.updated_at >= p_now - interval '72 hours'
+       and b.session_id is not null and b.round_id is not null
+       and not exists (select 1 from screening_v2.interview_round_meet_videos v where v.session_id = b.session_id)
+     order by b.updated_at
+     limit greatest(1, least(coalesce(p_limit, 50), 200))
+  ), opened as (
+    insert into screening_v2.interview_round_meet_videos (session_id, round_id, booking_id, recall_bot_id)
+    select a.session_id, a.round_id, m.id, m.recall_bot_id
+      from missing m
+      join screening_v2.interview_round_attempts a on a.session_id = m.session_id and a.round_id = m.round_id
+    on conflict (session_id) do nothing
+    returning 1
+  )
+  select count(*)::integer into v_opened from opened;
+  return v_opened;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------------
 -- §90. Privileges and comments
 -- ---------------------------------------------------------------------------------------------
 alter table screening_v2.interview_round_meet_videos enable row level security;
@@ -188,6 +251,8 @@ grant select, insert, update, delete on screening_v2.r1_meet_video_recall_purge 
 revoke all on function screening_v2.open_r1_meet_video_row() from public, anon, authenticated, service_role;
 revoke all on function screening_v2.erase_r1_meet_video_row() from public, anon, authenticated, service_role;
 revoke all on function screening_v2.purge_on_r1_meet_video_delete() from public, anon, authenticated, service_role;
+revoke all on function screening_v2.open_missing_r1_meet_video_rows(integer, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.open_missing_r1_meet_video_rows(integer, timestamptz) to service_role;
 
 comment on table screening_v2.interview_round_meet_videos is
   '0155: the mixed Google Meet video of one Meet R1 attempt, copied from Recall into our R2 under the '

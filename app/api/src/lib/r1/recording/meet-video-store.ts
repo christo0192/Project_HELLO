@@ -7,6 +7,7 @@ import type { R1DbClient } from '../../../services/r1-assessment.js';
 
 export const R1_MEET_VIDEOS_TABLE = 'interview_round_meet_videos';
 export const R1_MEET_VIDEO_PURGE_TABLE = 'r1_meet_video_recall_purge';
+export const R1_MEET_VIDEO_OPEN_MISSING_RPC = 'open_missing_r1_meet_video_rows';
 export const R1_MEET_VIDEO_DB_ERROR = 'r1_meet_video_db_error';
 
 export type R1MeetVideoStatus = 'awaiting' | 'fetching' | 'ready' | 'none' | 'failed' | 'deleted';
@@ -57,6 +58,8 @@ export interface R1MeetVideoStore {
   /** Rows that still owe their Recall-side delete, oldest first. */
   listRecallOwed(limit: number): Promise<R1MeetVideoRow[]>;
   listPurge(limit: number): Promise<R1MeetVideoPurgeRow[]>;
+  /** 0155 open_missing_r1_meet_video_rows: open the rows the bind trigger skipped; answers how many. */
+  openMissing(limit: number, nowIso: string): Promise<number>;
   settlePurge(id: string, patch: Record<string, unknown>): Promise<void>;
 }
 
@@ -106,6 +109,10 @@ export function createR1MeetVideoStore(db: R1DbClient): R1MeetVideoStore {
     async listPurge(limit: number) {
       return rows<R1MeetVideoPurgeRow>(await run(db.from(R1_MEET_VIDEO_PURGE_TABLE).select('id,recall_bot_id,attempts,queued_at')
         .is('done_at', null).order('queued_at', { ascending: true }).limit(limit)));
+    },
+    async openMissing(limit: number, nowIso: string) {
+      const opened = await run(db.rpc(R1_MEET_VIDEO_OPEN_MISSING_RPC, { p_limit: limit, p_now: nowIso }));
+      return typeof opened === 'number' && Number.isInteger(opened) && opened >= 0 ? opened : fail();
     },
     async settlePurge(id: string, patch: Record<string, unknown>) {
       await run(db.from(R1_MEET_VIDEO_PURGE_TABLE).update(patch).eq('id', id));

@@ -13,8 +13,9 @@
  *   1. claim: awaiting|fetching -> fetching (attempts + 1; past 12 attempts -> failed fetch_exhausted);
  *   2. the attempt's recording row must exist and not be erased or asked to be (else none
  *      `no_recording`, or deleted by the erase trigger); the booking must not be live (else wait);
- *   3. Recall `getBotMedia`: no mixed video -> wait up to 30 min, then none `no_video` (the switch was
- *      off, or the create fell back to no video); processing -> wait (5 min) up to 6 h, then failed
+ *   3. Recall `getBotMedia`: no mixed video -> none `no_video` at once when Recall has no recording or
+ *      has finished it (the switch was off, or the create fell back to no video), else wait up to
+ *      30 min, then none `no_video`; processing -> wait (5 min) up to 6 h, then failed
  *      `recall_not_ready`; failed/deleted at Recall -> failed;
  *   4. the download host must be on the closed allow-list (meet-video-facts.ts), else ONE alert
  *      `r1_meet_video_host_not_allowed` (a closed host class, never the URL), failed `host_not_allowed`
@@ -37,6 +38,7 @@ import {
   r1MeetVideoFactsBuckets,
   r1MeetVideoHostAllowed,
   r1MeetVideoHostClass,
+  type R1MeetVideoHostClass,
 } from './meet-video-facts.js';
 import type { R1MeetVideoRow, R1MeetVideoStore } from './meet-video-store.js';
 import type { R1ObjectStore } from './store.js';
@@ -63,6 +65,8 @@ export const R1_MEET_VIDEO_LOGS = Object.freeze({
   recallDeleteOverdue: 'r1_meet_video_recall_delete_overdue',
 } as const);
 
+/** A recording Recall has finished with: its media list is final. */
+const R1_MEET_VIDEO_RECORDING_SETTLED = new Set(['done', 'failed', 'deleted']);
 const LIVE_BOOKING = new Set(['pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call']);
 
 /** The two Recall calls the lane makes. */
@@ -71,12 +75,21 @@ export interface R1MeetVideoRecallPort {
   deleteBotMedia(botId: string): Promise<void>;
 }
 
-/** The download: a plain GET of a pre-signed URL, with NO Authorization header. */
+/**
+ * The download: a plain GET of a pre-signed URL, with NO Authorization header. A redirect is never
+ * followed blindly: each hop is checked against the same host allow-list, at most
+ * R1_MEET_VIDEO_MAX_REDIRECTS hops; a refused hop answers `refusedHost` (its closed class) and no
+ * request is sent to it. `hostClass` is the class of the host that served the bytes.
+ */
 export type R1MeetVideoDownload = (url: string, signal: AbortSignal) => Promise<{
   readonly status: number;
   readonly contentLength: number | null;
   readonly body: AsyncIterable<Uint8Array> | null;
+  readonly redirects?: number;
+  readonly hostClass?: R1MeetVideoHostClass;
+  readonly refusedHost?: R1MeetVideoHostClass;
 }>;
+export const R1_MEET_VIDEO_MAX_REDIRECTS = 3;
 
 export interface R1MeetVideoLog {
   info(meta: Record<string, unknown>): void;
@@ -164,6 +177,12 @@ export async function runR1MeetVideoFetch(deps: R1MeetVideoDeps, sessionId: stri
     }
     const video = media.mixedVideo;
     if (video === null) {
+      // No video was asked for (the switch was off, or the create fell back to no video): Recall has
+      // no recording at all, or has finished it without a mixed video. Ended at once, on this ONE
+      // read: no wait, no alert, and the staff view keeps today's audio-only note.
+      if (media.recordingCount === 0 || R1_MEET_VIDEO_RECORDING_SETTLED.has(media.recordingStatus ?? '')) {
+        return end(deps, row, 'none', 'no_video', { recall_media_deleted_at: nowIso });
+      }
       return ageMs(deps, row) >= R1_MEET_VIDEO_NO_VIDEO_AFTER_MS
         ? end(deps, row, 'none', 'no_video', { recall_media_deleted_at: nowIso })
         : later(deps, row, 'no_video_yet', R1_MEET_VIDEO_WAIT_SECONDS);
@@ -181,7 +200,7 @@ export async function runR1MeetVideoFetch(deps: R1MeetVideoDeps, sessionId: stri
       // Left at Recall for its 48 h: the sweep never deletes a host_not_allowed row's media.
       return end(deps, row, 'failed', 'host_not_allowed');
     }
-    const copied = await copyToStore(deps, row, storage, video.downloadUrl, media.recordingStartedAt);
+    const copied = await copyToStore(deps, row, storage, video.downloadUrl, media.recordingStartedAt, hostClass);
     if (copied === 'expired') continue;
     return copied;
   }
@@ -203,6 +222,7 @@ async function copyToStore(
   storage: { readonly store: R1ObjectStore; readonly bucket: string },
   url: string,
   recordingStartedAt: string | null,
+  hostClass: R1MeetVideoHostClass,
 ): Promise<R1MeetVideoResult | 'expired'> {
   const { store, bucket } = storage;
   const key = r1MeetVideoKey(row);
@@ -212,6 +232,11 @@ async function copyToStore(
     response = await deps.download(url, controller.signal);
   } catch {
     return later(deps, row, 'download_unavailable', R1_MEET_VIDEO_WAIT_SECONDS);
+  }
+  if (response.refusedHost !== undefined) {
+    // A redirect to a host off the allow-list: nothing was sent to it; the media stays at Recall.
+    deps.log.error({ error_category: R1_MEET_VIDEO_LOGS.hostNotAllowed, error_type: `redirect_${response.refusedHost}` });
+    return end(deps, row, 'failed', 'host_not_allowed');
   }
   if (response.status === 403 || response.status === 410) return 'expired';
   if (response.status !== 200 || response.body === null) return later(deps, row, `download_http_${response.status >= 500 ? '5xx' : 'other'}`, R1_MEET_VIDEO_WAIT_SECONDS);
@@ -298,7 +323,13 @@ async function copyToStore(
     await store.remove([key]).catch(() => undefined);
     return done('erased_meanwhile');
   }
-  deps.log.info({ error_category: R1_MEET_VIDEO_LOGS.stored, error_type: r1MeetVideoFactsBuckets(total, seen.durationMs, seen.height) });
+  // The closed host class (and how many checked redirects) rides with the buckets, so the allow-list
+  // can be tightened once the first real files show where Recall serves them from.
+  const servedBy = response.hostClass ?? hostClass;
+  deps.log.info({
+    error_category: R1_MEET_VIDEO_LOGS.stored,
+    error_type: `${r1MeetVideoFactsBuckets(total, seen.durationMs, seen.height)}_host_${servedBy}_redir_${Math.min(response.redirects ?? 0, 9)}`,
+  });
   await deleteAtRecall(deps, stored);
   return done('stored');
 }
@@ -341,6 +372,7 @@ export const R1_MEET_VIDEO_RECALL_OVERDUE_MS = 24 * 60 * 60 * 1000;
 export const R1_MEET_VIDEO_RECALL_RETAINED_MS = 50 * 60 * 60 * 1000;
 
 export interface R1MeetVideoSweepReport {
+  opened: number;
   redriven: number;
   recallDeleted: number;
   recallFailed: number;
@@ -358,8 +390,12 @@ export async function sweepR1MeetVideos(
   deps: R1MeetVideoDeps,
   enqueue: (sessionId: string) => Promise<unknown>,
 ): Promise<R1MeetVideoSweepReport> {
-  const report: R1MeetVideoSweepReport = { redriven: 0, recallDeleted: 0, recallFailed: 0, overdue: 0, purged: 0 };
+  const report: R1MeetVideoSweepReport = { opened: 0, redriven: 0, recallDeleted: 0, recallFailed: 0, overdue: 0, purged: 0 };
   const nowMs = deps.now();
+  try {
+    // The bind trigger never fails the bind: a row it could not open is opened here (bounded, idempotent).
+    report.opened = await deps.rows.openMissing(R1_MEET_VIDEO_SWEEP_BATCH, new Date(nowMs).toISOString());
+  } catch { /* the next run */ }
   try {
     for (const row of await deps.rows.listOpen(new Date(nowMs - R1_MEET_VIDEO_REDRIVE_AFTER_MS).toISOString(), R1_MEET_VIDEO_SWEEP_BATCH)) {
       if (row.status === 'fetching' && row.upload_id !== null && row.key === null) {
@@ -374,8 +410,11 @@ export async function sweepR1MeetVideos(
   try {
     for (const row of await deps.rows.listRecallOwed(R1_MEET_VIDEO_SWEEP_BATCH)) {
       const age = nowMs - Date.parse(row.created_at);
-      if (row.failure_reason === 'host_not_allowed') {
-        // Never deleted by us: Recall's own retention removes it. Recorded once that has passed.
+      if (row.status === 'failed') {
+        // A failed copy (not_mp4, too_large, fetch_exhausted, host_not_allowed, ...) is never deleted
+        // by us: the media stays at Recall for its 48 h so it can be recovered by hand (runbook), and
+        // Recall's own retention removes it. Recorded once that has passed. An erase turns the row
+        // `deleted` first, and a deleted row's media IS deleted here.
         if (age >= R1_MEET_VIDEO_RECALL_RETAINED_MS) await deps.rows.patch(row.session_id, { recall_media_deleted_at: new Date(nowMs).toISOString() });
         continue;
       }

@@ -136,6 +136,8 @@ export interface RecallBotMedia {
   readonly recordingCount: number;
   /** `recordings[0].started_at` (ISO 8601), or null. */
   readonly recordingStartedAt: string | null;
+  /** `recordings[0].status.code` (`processing`, `done`, `failed`, `deleted`, ...), lower-cased, or null. */
+  readonly recordingStatus: string | null;
   /** `recordings[0].media_shortcuts.video_mixed`, or null when the bot recorded no mixed video. */
   readonly mixedVideo: {
     /** `status.code` (`processing`, `done`, `failed`, `deleted`, ...), lower-cased, or null. */

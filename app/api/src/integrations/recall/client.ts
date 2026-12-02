@@ -545,6 +545,9 @@ export function parseRecallBotMedia(json: unknown): RecallBotMedia | null {
   const startedRaw = first?.started_at;
   const recordingStartedAt = typeof startedRaw === 'string' && startedRaw.length <= 40 && Number.isFinite(Date.parse(startedRaw))
     ? new Date(Date.parse(startedRaw)).toISOString() : null;
+  const recordingStatusObj = first !== null && isPlainObject(first.status) ? first.status : null;
+  const recordingStatus = typeof recordingStatusObj?.code === 'string' && /^[a-z_]{1,40}$/i.test(recordingStatusObj.code)
+    ? recordingStatusObj.code.toLowerCase() : null;
   const shortcuts = first !== null && isPlainObject(first.media_shortcuts) ? first.media_shortcuts : null;
   const video = shortcuts !== null && isPlainObject(shortcuts.video_mixed) ? shortcuts.video_mixed : null;
   let mixedVideo: RecallBotMedia['mixedVideo'] = null;
@@ -555,7 +558,7 @@ export function parseRecallBotMedia(json: unknown): RecallBotMedia | null {
     const url = data?.download_url;
     mixedVideo = Object.freeze({ status: code, downloadUrl: typeof url === 'string' && isSafeHttpsUrl(url) && url.length <= 4096 ? url : null });
   }
-  return Object.freeze({ id: id.toLowerCase(), recordingCount: recordings.length, recordingStartedAt, mixedVideo });
+  return Object.freeze({ id: id.toLowerCase(), recordingCount: recordings.length, recordingStartedAt, recordingStatus, mixedVideo });
 }
 
 export function parseRecallBot(json: unknown): RecallBot | null {

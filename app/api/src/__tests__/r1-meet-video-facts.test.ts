@@ -43,13 +43,44 @@ describe('r1MeetVideoHostClass', () => {
     ['https://us-west-2.recall.ai/media/abc.mp4?sig=1', 'recall', true],
     ['https://recall-production-bot-data.s3.amazonaws.com/x.mp4?X-Amz-Signature=1', 'recall_s3', true],
     ['https://us-west-2-recallai-production-bot-data.s3.us-west-2.amazonaws.com/x.mp4', 'recall_s3', true],
-    ['https://someone-else.s3.amazonaws.com/x.mp4', 'aws_other', false],
+    ['https://recall.ai/x.mp4', 'recall', true],
+    // Any S3 host and bucket (Recall documents only "a pre-signed S3 link"): virtual-hosted, path
+    // style, legacy dash region, dualstack, accelerate, a dotted bucket name.
+    ['https://someone-else.s3.amazonaws.com/x.mp4', 's3_other', true],
+    ['https://bot-media-prod.s3.eu-central-1.amazonaws.com/x.mp4?X-Amz-Signature=1', 's3_other', true],
+    ['https://bot-media-prod.s3-us-west-2.amazonaws.com/x.mp4', 's3_other', true],
+    ['https://bot.media.prod.s3.dualstack.us-east-1.amazonaws.com/x.mp4', 's3_other', true],
+    ['https://bot-media-prod.s3-accelerate.amazonaws.com/x.mp4', 's3_other', true],
+    ['https://s3.us-west-2.amazonaws.com/recallai-bot-data/x.mp4', 'recall_s3', true],
+    ['https://s3.amazonaws.com/other-bucket/x.mp4', 's3_other', true],
+    ['https://s3-bucket.s3.amazonaws.com/x.mp4', 's3_other', true],
+    // Not S3, or not safe: refused.
+    ['https://s3.amazonaws.com/', 'aws_other', false],
+    ['https://ec2.us-east-1.amazonaws.com/x.mp4', 'aws_other', false],
+    ['https://d111111abcdef8.cloudfront.net/x.mp4', 'other', false],
+    ['https://bucket.s3.amazonaws.com.evil.example/x.mp4', 'other', false],
+    ['https://recall.ai.evil.example/x.mp4', 'other', false],
+    ['https://evilrecall.ai/x.mp4', 'other', false],
     ['https://recall.example.com/x.mp4', 'other', false],
     ['http://us-west-2.recall.ai/x.mp4', 'other', false],
+    ['http://bucket.s3.amazonaws.com/x.mp4', 'other', false],
     ['https://user:pw@us-west-2.recall.ai/x.mp4', 'other', false],
+    ['https://user@bucket.s3.amazonaws.com/x.mp4', 'other', false],
+    ['https://bucket.s3.amazonaws.com:8443/x.mp4', 'other', false],
+    ['https://us-west-2.recall.ai:444/x.mp4', 'other', false],
+    ['https://52.216.0.1/x.mp4', 'other', false],
+    ['https://[2600:1f18::1]/x.mp4', 'other', false],
     ['not a url', 'other', false],
   ] as const)('%s -> %s', (url, cls, allowed) => {
     expect(r1MeetVideoHostClass(url)).toBe(cls);
     expect(r1MeetVideoHostAllowed(r1MeetVideoHostClass(url))).toBe(allowed);
+  });
+});
+
+describe('the stored line stays a valid log word', () => {
+  it('the longest buckets + host class + redirect count fit the logger (64, [a-z0-9_])', () => {
+    const longest = `${r1MeetVideoFactsBuckets(900 * 1024 * 1024, null, null)}_host_recall_s3_redir_9`;
+    expect(longest.length).toBeLessThanOrEqual(64);
+    expect(longest).toMatch(/^[a-zA-Z0-9_:.-]{1,64}$/);
   });
 });

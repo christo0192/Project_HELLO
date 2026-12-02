@@ -9,11 +9,12 @@
  *   duration (`mvhd`) and the largest track width x height (`tkhd`). Memory: at most one `moov` copy.
  *   `r1MeetVideoFactsBuckets(...)` turns bytes, duration and height into closed words for the one info
  *   line of a stored video (`r1_meet_video_stored`).
- *   `r1MeetVideoHostClass(url)` is the closed download-host allow-list: Recall serves recording media
- *   from pre-signed links on its own domain (`*.recall.ai`) or on an Amazon S3 bucket of Recall's
- *   (`<bucket containing "recall">.s3[...].amazonaws.com`, the pattern Recall's media links follow).
- *   Anything else is `aws_other` or `other`: the caller logs the closed alert `host_not_allowed` (never
- *   the URL), leaves the media at Recall for its 48 h and fetches nothing.
+ *   `r1MeetVideoHostClass(url)` is the closed download-host allow-list: Recall documents only "a
+ *   pre-signed S3 link", so its own domain (`*.recall.ai`) and ANY Amazon S3 host are allowed
+ *   (`recall_s3` when the bucket names Recall, else `s3_other`; the class is logged with every stored
+ *   video so the list can be tightened after the first real file). Anything else is `aws_other` or
+ *   `other`: the caller logs the closed alert `host_not_allowed` (never the URL), leaves the media at
+ *   Recall for its 48 h and fetches nothing. Redirects are re-checked against the same list hop by hop.
  */
 
 export const R1_MEET_VIDEO_MOOV_MAX_BYTES = 16 * 1024 * 1024;
@@ -152,28 +153,47 @@ export function r1MeetVideoFactsBuckets(bytes: number, durationMs: number | null
   return `size_${size}_dur_${duration}_dim_${dim}`;
 }
 
-export type R1MeetVideoHostClass = 'recall' | 'recall_s3' | 'aws_other' | 'other';
+export type R1MeetVideoHostClass = 'recall' | 'recall_s3' | 's3_other' | 'aws_other' | 'other';
 
-/** The closed class of a download URL's host; only `recall` and `recall_s3` are allowed. Never throws. */
+const S3_SERVICE_LABEL = /^s3(?:-[a-z0-9-]+)?$/;
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+/**
+ * The closed class of a download URL's host. Never throws. https only, no userinfo, no non-default
+ * port; an IP literal can match no class but `other`.
+ *   `recall`    recall.ai or any subdomain of it.
+ *   `recall_s3` an Amazon S3 host (virtual-hosted or path style, any region) whose bucket names Recall.
+ *   `s3_other`  any other Amazon S3 host and bucket. Allowed: the link comes from Recall's own
+ *               authenticated API answer over TLS, and Recall's bucket name is not documented.
+ *   `aws_other` any other amazonaws.com host; `other` everything else. Both refused.
+ */
 export function r1MeetVideoHostClass(url: string): R1MeetVideoHostClass {
   let host: string;
+  let path: string;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return 'other';
     host = parsed.hostname.toLowerCase();
+    path = parsed.pathname;
   } catch {
     return 'other';
   }
+  const labels = host.split('.');
+  if (labels.some((label) => !HOST_LABEL.test(label))) return 'other';
   if (host === 'recall.ai' || host.endsWith('.recall.ai')) return 'recall';
-  if (/^[a-z0-9.-]+\.amazonaws\.com$/.test(host)) {
-    const bucket = host.slice(0, host.indexOf('.'));
-    const rest = host.slice(host.indexOf('.') + 1);
-    const s3 = rest === 's3.amazonaws.com' || /^s3[.-][a-z0-9-]+(\.[a-z0-9-]+)*\.amazonaws\.com$/.test(rest);
-    return s3 && bucket.includes('recall') ? 'recall_s3' : 'aws_other';
+  if (labels.length < 3 || labels[labels.length - 1] !== 'com' || labels[labels.length - 2] !== 'amazonaws') return 'other';
+  // The S3 service label is the right-most `s3` or `s3-...` label before amazonaws.com; what precedes
+  // it is the bucket (virtual-hosted style), and nothing precedes it in path style.
+  let service = -1;
+  for (let i = labels.length - 3; i >= 0; i -= 1) {
+    if (S3_SERVICE_LABEL.test(labels[i]!)) { service = i; break; }
   }
-  return 'other';
+  if (service < 0) return 'aws_other';
+  const bucket = service > 0 ? labels.slice(0, service).join('.') : (path.split('/')[1] ?? '').toLowerCase();
+  if (bucket === '') return 'aws_other';
+  return bucket.includes('recall') ? 'recall_s3' : 's3_other';
 }
 
 export function r1MeetVideoHostAllowed(cls: R1MeetVideoHostClass): boolean {
-  return cls === 'recall' || cls === 'recall_s3';
+  return cls === 'recall' || cls === 'recall_s3' || cls === 's3_other';
 }

@@ -27,6 +27,7 @@ export function createMeetVideoWorld() {
   };
   const rows = new Map<string, Record<string, unknown>>([[SESSION, row]]);
   const purge: Array<R1MeetVideoPurgeRow & { done_at?: string | null; last_error_code?: string }> = [];
+  const openMissing = { calls: 0, pending: 0 };
   const state = { recording: { status: 'ready', deleteRequested: false } as { status: string; deleteRequested: boolean } | null, booking: 'completed' as string | null };
   const store: R1MeetVideoStore = {
     async get(id) { const r = rows.get(id); return r ? (structuredClone(r) as unknown as R1MeetVideoRow) : null; },
@@ -48,6 +49,7 @@ export function createMeetVideoWorld() {
         .map((r) => structuredClone(r) as unknown as R1MeetVideoRow);
     },
     async listPurge() { return purge.filter((p) => !p.done_at).map((p) => ({ ...p })); },
+    async openMissing(limit) { openMissing.calls += 1; const n = Math.min(openMissing.pending, limit); openMissing.pending -= n; return n; },
     async settlePurge(id, patch) { Object.assign(purge.find((p) => p.id === id)!, patch); },
   };
   const r2 = new MemoryR1ObjectStore({ now: () => nowMs, minPartSize: 5 * 1024 * 1024 });
@@ -57,7 +59,7 @@ export function createMeetVideoWorld() {
   const recall = {
     async getBotMedia(id: string): Promise<RecallBotMedia> {
       recallCalls.push(`get:${id}`);
-      const next = mediaScript.shift() ?? { id, recordingCount: 1, recordingStartedAt: new Date(T0).toISOString(),
+      const next = mediaScript.shift() ?? { id, recordingCount: 1, recordingStartedAt: new Date(T0).toISOString(), recordingStatus: 'done',
         mixedVideo: { status: 'done', downloadUrl: RECALL_URL } };
       if (next instanceof Error) throw next;
       return next;
@@ -68,7 +70,8 @@ export function createMeetVideoWorld() {
       if (next) throw next;
     },
   };
-  const download = { bytes: Buffer.alloc(0) as Buffer, chunk: 1024 * 1024, status: 200, fail: false, inFlightPeak: 0, urls: [] as string[], statusScript: [] as number[] };
+  const download = { bytes: Buffer.alloc(0) as Buffer, chunk: 1024 * 1024, status: 200, fail: false, inFlightPeak: 0, urls: [] as string[], statusScript: [] as number[],
+    extra: {} as { redirects?: number; hostClass?: 'recall' | 'recall_s3' | 's3_other'; refusedHost?: 'aws_other' | 'other' } };
   const downloader: R1MeetVideoDownload = async (url) => {
     download.urls.push(url);
     const status = download.statusScript.shift() ?? download.status;
@@ -80,7 +83,8 @@ export function createMeetVideoWorld() {
         yield bytes.subarray(at, at + chunk);
       }
     }
-    return { status, contentLength: bytes.length, body: status === 200 ? body() : null };
+    if (download.extra.refusedHost !== undefined) return { status: 0, contentLength: null, body: null, ...download.extra };
+    return { status, contentLength: bytes.length, body: status === 200 ? body() : null, ...download.extra };
   };
   const deps: R1MeetVideoDeps = {
     rows: store,
@@ -95,7 +99,7 @@ export function createMeetVideoWorld() {
     },
   };
   return {
-    deps, row, rows, purge, state, r2, recallCalls, mediaScript, deleteScript, download, logs,
+    deps, row, rows, purge, state, openMissing, r2, recallCalls, mediaScript, deleteScript, download, logs,
     advance: (ms: number) => { nowMs += ms; },
     recallError: (status: number) => new RecallError(status >= 500 ? 'http_server_error' : status === 404 ? 'not_found' : status === 409 ? 'conflict' : 'bad_request',
       { operation: 'bot.delete_media', httpStatus: status }),
