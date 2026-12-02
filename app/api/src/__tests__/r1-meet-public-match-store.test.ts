@@ -4,12 +4,12 @@
  *
  * Pinned here, with a recording RPC double and with the REAL Supabase client over a capturing fetch:
  *  - exactly ONE call, the read-only lookup RPC `r1_meet_public_local_rows` with the normalised
- *    email and phone and `p_limit` 21, and no call at all when neither typed value is usable;
+ *    email and phone and `p_limit` 101 (0153; was 21), and no call at all when neither typed value is usable;
  *  - as the real client sends it: one POST whose URL carries no query string and no typed value
  *    (the typed values are in the body only, so never in the API gateway's request log), and never
  *    a table read;
  *  - the rows: the eight RPC keys read strictly into ids and booleans, lower-cased candidate ids,
- *    verbatim Ashby ids, sorted, frozen, at most 21 (the 21st = "more than 20");
+ *    verbatim Ashby ids, sorted, frozen, at most 101 (the 101st = "more than 100"; 0153);
  *  - every failure is `r1_meet_db_error` and the message is that code alone, with no typed value;
  *  - parity with the migrations for the RPC S12's 0144 creates: the DSAR lists of 0130, the two
  *    indexes it must use, every column it reads, and (once declared) its signature and grants.
@@ -23,7 +23,7 @@ import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 import type { supabase } from '../lib/supabase.js';
 import { R1MeetJobError } from '../lib/r1/meet/jobs.js';
-import { decideR1PublicEmailRows, type R1PublicLocalRow } from '../lib/r1/meet/public/match.js';
+import { decideR1PublicEmailRows, R1_PUBLIC_LOCAL_ROW_LIMIT, type R1PublicLocalRow } from '../lib/r1/meet/public/match.js';
 import {
   R1_PUBLIC_DSAR_HOLD_STATUSES,
   R1_PUBLIC_DSAR_HOLD_TYPES,
@@ -148,33 +148,33 @@ async function expectDbError(promise: Promise<unknown>, label?: string): Promise
 // ── The one call ─────────────────────────────────────────────────────────────
 
 describe('findR1PublicLocalRows: one read-only RPC (review F1)', () => {
-  it('makes exactly one call: the lookup RPC with the normalised values and limit 21, no table read', async () => {
+  it('makes exactly one call: the lookup RPC with the normalised values and limit 101, no table read', async () => {
     const { db, calls } = fakeDb(ok([rpcRow()]));
     expect(await findR1PublicLocalRows(db, TYPED)).toEqual([localRow()]);
     expect(R1_PUBLIC_LOCAL_ROWS_RPC).toBe('r1_meet_public_local_rows');
     expect(calls).toEqual([
-      { name: 'r1_meet_public_local_rows', args: { p_email: EMAIL, p_phone: PHONE, p_limit: 21 }, options: undefined },
+      { name: 'r1_meet_public_local_rows', args: { p_email: EMAIL, p_phone: PHONE, p_limit: 101 }, options: undefined },
     ]);
   });
 
   it('normalises the typed values again before sending them', async () => {
     const { db, calls } = fakeDb();
     await findR1PublicLocalRows(db, { email: '  Test.Person@Example.COM\t', phone: '+91 98123 45670' });
-    expect(calls.map((call) => call.args)).toEqual([{ p_email: EMAIL, p_phone: PHONE, p_limit: 21 }]);
+    expect(calls.map((call) => call.args)).toEqual([{ p_email: EMAIL, p_phone: PHONE, p_limit: 101 }]);
   });
 
   it('sends an address with *, % or _ as it is (an equality in SQL, never a pattern)', async () => {
     const { db, calls } = fakeDb();
     await findR1PublicLocalRows(db, { email: 'First_Last%X*Y@Example.com', phone: null });
-    expect(calls.map((call) => call.args)).toEqual([{ p_email: 'first_last%x*y@example.com', p_phone: null, p_limit: 21 }]);
+    expect(calls.map((call) => call.args)).toEqual([{ p_email: 'first_last%x*y@example.com', p_phone: null, p_limit: 101 }]);
   });
 
   type SkipCase = [name: string, input: { email: string | null; phone: string | null }, args: unknown];
   it.each<SkipCase>([
-    ['email null: the phone only', { email: null, phone: PHONE }, { p_email: null, p_phone: PHONE, p_limit: 21 }],
-    ['phone null: the email only', { email: EMAIL, phone: null }, { p_email: EMAIL, p_phone: null, p_limit: 21 }],
-    ['a landline: the email only', { email: EMAIL, phone: '+91 22 2345 6789' }, { p_email: EMAIL, p_phone: null, p_limit: 21 }],
-    ['an unusable email: the phone only', { email: 'not-an-email', phone: PHONE }, { p_email: null, p_phone: PHONE, p_limit: 21 }],
+    ['email null: the phone only', { email: null, phone: PHONE }, { p_email: null, p_phone: PHONE, p_limit: 101 }],
+    ['phone null: the email only', { email: EMAIL, phone: null }, { p_email: EMAIL, p_phone: null, p_limit: 101 }],
+    ['a landline: the email only', { email: EMAIL, phone: '+91 22 2345 6789' }, { p_email: EMAIL, p_phone: null, p_limit: 101 }],
+    ['an unusable email: the phone only', { email: 'not-an-email', phone: PHONE }, { p_email: null, p_phone: PHONE, p_limit: 101 }],
     ['both null: no call', { email: null, phone: null }, null],
     ['neither normalises (not an address, a landline): no call', { email: 'not-an-email', phone: '+91 22 2345 6789' }, null],
     ['a foreign mobile is not a phone here', { email: null, phone: '+44 7700 900123' }, null],
@@ -231,7 +231,7 @@ describe('the call as the real Supabase client sends it', () => {
     expect(JSON.parse(String(request.body))).toEqual({
       p_email: 'first_last%x*y@example.com',
       p_phone: PHONE,
-      p_limit: 21,
+      p_limit: 101,
     });
   });
 });
@@ -307,23 +307,29 @@ describe('the rows (D-S04-18)', () => {
 
 // ── Bounds ───────────────────────────────────────────────────────────────────
 
-describe('bounds: at most 21 rows, and the 21st means "more than 20"', () => {
+describe('bounds: at most 101 rows, and the 101st means "more than 100" (0153; was 21 and 20)', () => {
   const people = (n: number) => Array.from({ length: n }, (_, i) => noLinkRow({ candidate_id: cand(100 + i), matched_by: 'email' }));
 
-  it('21 rows are read, and the decision is local_rows_limit (503 with an alert, never a silent 404)', async () => {
-    const out = await findR1PublicLocalRows(fakeDb(ok(people(21))).db, TYPED);
-    expect(out).toHaveLength(21);
+  it('101 rows are read, and the decision is local_rows_limit (503 with an alert, never a silent 404)', async () => {
+    const out = await findR1PublicLocalRows(fakeDb(ok(people(101))).db, TYPED);
+    expect(out).toHaveLength(101);
     expect(decideR1PublicEmailRows(out)).toEqual({ kind: 'unavailable', reason: 'local_rows_limit' });
   });
 
-  it('20 rows: the count alone is not a refusal (no-link rows: matched, nothing to pool)', async () => {
-    const out = await findR1PublicLocalRows(fakeDb(ok(people(20))).db, TYPED);
-    expect(out).toHaveLength(20);
+  it('100 rows: the count alone is not a refusal (no-link rows: matched, nothing to pool)', async () => {
+    const out = await findR1PublicLocalRows(fakeDb(ok(people(100))).db, TYPED);
+    expect(out).toHaveLength(100);
     expect(decideR1PublicEmailRows(out)).toEqual({ kind: 'ok', matched: true, ashbyCandidateIds: [], applicationIds: [] });
   });
 
-  it('22 rows break the RPC contract: r1_meet_db_error', async () => {
-    await expectDbError(findR1PublicLocalRows(fakeDb(ok(people(22))).db, TYPED));
+  it('21 rows (the old bound) are read and decided', async () => {
+    const out = await findR1PublicLocalRows(fakeDb(ok(people(21))).db, TYPED);
+    expect(out).toHaveLength(21);
+    expect(decideR1PublicEmailRows(out).kind).toBe('ok');
+  });
+
+  it('102 rows break the RPC contract: r1_meet_db_error', async () => {
+    await expectDbError(findR1PublicLocalRows(fakeDb(ok(people(102))).db, TYPED));
   });
 });
 
@@ -469,20 +475,22 @@ describe('parity with the migrations', () => {
     }
   });
 
-  it('once a migration declares the RPC it is 0144, with the signature, grants and row keys the store reads', () => {
+  it('the RPC is 0144\'s, re-declared by 0153 with the bound the store sends (p_limit 1..101), the grants and row keys', () => {
     const declaring = readdirSync(MIGRATIONS)
       .filter((name) => /^\d{4}_.*\.sql$/.test(name))
       .filter((name) => readFileSync(path.join(MIGRATIONS, name), 'utf8').includes(`function screening_v2.${R1_PUBLIC_LOCAL_ROWS_RPC}(`));
-    // Not on main yet (S12 owns it); this pins the hand-off the moment it lands.
-    expect(declaring.length).toBeLessThanOrEqual(1);
-    if (declaring.length === 0) return;
-    expect(declaring[0]).toMatch(/^0144_/);
-    const sql = migration('0144');
+    expect(declaring.map((name) => name.slice(0, 4))).toEqual(['0144', '0153']);
+    // The newest declaration (0153) must accept what the store sends: R1_PUBLIC_LOCAL_ROW_LIMIT + 1.
+    const sql = migration('0153');
     expect(sql).toMatch(
-      new RegExp(`create or replace function screening_v2\\.${R1_PUBLIC_LOCAL_ROWS_RPC}\\(\\s*p_email text,\\s*p_phone text,\\s*p_limit integer default 21\\s*\\)\\s*returns jsonb`),
+      new RegExp(`create or replace function screening_v2\\.${R1_PUBLIC_LOCAL_ROWS_RPC}\\(\\s*p_email text,\\s*p_phone text,\\s*(?:--[^\\n]*\\n\\s*)*p_limit integer default ${R1_PUBLIC_LOCAL_ROW_LIMIT + 1}\\s*(?:--[^\\n]*\\n\\s*)*\\)\\s*returns jsonb`),
     );
-    expect(sql).toContain(`revoke all on function screening_v2.${R1_PUBLIC_LOCAL_ROWS_RPC}(text, text, integer) from public, anon, authenticated;`);
-    expect(sql).toContain(`grant execute on function screening_v2.${R1_PUBLIC_LOCAL_ROWS_RPC}(text, text, integer) to service_role;`);
-    for (const column of R1_PUBLIC_LOCAL_ROW_COLUMNS) expect(sql, column).toContain(`'${column}'`);
+    expect(sql).toContain(`or p_limit is null or p_limit not between 1 and ${R1_PUBLIC_LOCAL_ROW_LIMIT + 1}\n`);
+    for (const name of ['0144', '0153']) {
+      const declared = migration(name);
+      expect(declared).toContain(`revoke all on function screening_v2.${R1_PUBLIC_LOCAL_ROWS_RPC}(text, text, integer) from public, anon, authenticated;`);
+      expect(declared).toContain(`grant execute on function screening_v2.${R1_PUBLIC_LOCAL_ROWS_RPC}(text, text, integer) to service_role;`);
+      for (const column of R1_PUBLIC_LOCAL_ROW_COLUMNS) expect(declared, column).toContain(`'${column}'`);
+    }
   });
 });

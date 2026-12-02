@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createClient } from '@supabase/supabase-js';
 import { matchR1PublicBooking } from '../lib/r1/meet/public/match-flow.js';
-import { bindR1PublicDbDeadline, chunkR1PublicIds, createR1PublicMatchFactsStore, R1_PUBLIC_IN_CHUNK } from '../lib/r1/meet/public/match-facts-store.js';
+import { bindR1PublicDbDeadline, createR1PublicMatchFactsStore } from '../lib/r1/meet/public/match-facts-store.js';
 import { R1_PUBLIC_IMPORT_REFUSAL_CODES } from '../lib/r1/meet/public/import-store.js';
 import { decideR1PublicApplications } from '../lib/r1/meet/public/match.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
@@ -463,7 +463,7 @@ describe('duplicate bounds (0153): one person with dozens of Ashby records still
     const h = fixture(); const ids = duplicates(h, 60); const t = tracked(h);
     const answer = await t.run();
     expect(answer).toMatchObject({ status: 'selected', candidateId: h.w.candidateId, applicationId: h.w.applicationId });
-    const pooled = (answer as { ashbyCandidateIds: string[] }).ashbyCandidateIds;
+    const pooled = (answer as unknown as { ashbyCandidateIds: string[] }).ashbyCandidateIds;
     expect(pooled).toHaveLength(60);
     expect([...pooled].sort()).toEqual([h.w.personId, ...ids].sort());
     // One search, every application of the person read once, then the fresh pair; no candidate.info
@@ -488,7 +488,7 @@ describe('duplicate bounds (0153): one person with dozens of Ashby records still
     const h = fixture(); duplicates(h, 100);
     const answer = await h.run();
     expect(answer).toMatchObject({ status: 'selected', applicationId: h.w.applicationId });
-    expect((answer as { ashbyCandidateIds: string[] }).ashbyCandidateIds).toHaveLength(100);
+    expect((answer as unknown as { ashbyCandidateIds: string[] }).ashbyCandidateIds).toHaveLength(100);
   });
   it('100 records and moreDataAvailable: 503 search_limit, no application read', async () => {
     const h = fixture(); duplicates(h, 100); h.w.setSearchMoreData(true);
@@ -575,14 +575,14 @@ describe('duplicate bounds (0153): one person with dozens of Ashby records still
     }
     const answer = await t.run();
     expect(answer).toMatchObject({ status: 'selected', applicationId: h.w.applicationId });
-    expect((answer as { ashbyCandidateIds: string[] }).ashbyCandidateIds).toHaveLength(31);
+    expect((answer as unknown as { ashbyCandidateIds: string[] }).ashbyCandidateIds).toHaveLength(31);
     expect(h.w.ashbyCalls.filter((c) => c.operation === 'candidate.info').length).toBe(30 + 1);
     expect(t.peak()).toBeLessThanOrEqual(8);
   });
 });
 
-describe('chunked id filters (0153): 200 ids never ride in one GET URL', () => {
-  it('120 views are read in chunks of 50, every URL short, the rows joined', async () => {
+describe('batched id filters (0153): 200 ids never ride in one GET URL', () => {
+  it('120 views are read in batches of ID_BATCH_SIZE (100), every URL short, the rows joined', async () => {
     const h = fixture(); const calls: string[] = [];
     const views = Array.from({ length: 120 }, () => ({ applicationId: fixtureId(), candidateId: h.w.personId, status: 'Archived',
       jobId: 'world-job', stageId: null }));
@@ -599,18 +599,11 @@ describe('chunked id filters (0153): 200 ids never ride in one GET URL', () => {
       expect(facts).toHaveLength(120);
       expect(facts.every((f) => f.mappingEnabled && f.link === null)).toBe(true);
       const links = calls.filter((u) => u.includes('/ashby_application_links?'));
-      expect(links.map((u) => new URL(u).searchParams.get('external_application_id')!.slice(4, -1).split(',').length)).toEqual([50, 50, 20]);
+      expect(links.map((u) => new URL(u).searchParams.get('external_application_id')!.slice(4, -1).split(',').length)).toEqual([100, 20]);
       expect(links.flatMap((u) => new URL(u).searchParams.get('external_application_id')!.slice(4, -1).split(',')))
         .toEqual(views.map((v) => v.applicationId));
-      expect(calls).toHaveLength(4);
-      for (const url of calls) expect(url.length).toBeLessThan(3000);
+      expect(calls).toHaveLength(3);
+      for (const url of calls) expect(url.length).toBeLessThan(6000);
     } finally { bound.dispose(); }
-  });
-  it('chunkR1PublicIds: 50 a chunk, in order', () => {
-    expect(R1_PUBLIC_IN_CHUNK).toBe(50);
-    expect(chunkR1PublicIds([])).toEqual([]);
-    expect(chunkR1PublicIds(Array.from({ length: 50 }, (_, i) => i)).map((c) => c.length)).toEqual([50]);
-    expect(chunkR1PublicIds(Array.from({ length: 51 }, (_, i) => i)).map((c) => c.length)).toEqual([50, 1]);
-    expect(chunkR1PublicIds(Array.from({ length: 200 }, (_, i) => i)).flat()).toEqual(Array.from({ length: 200 }, (_, i) => i));
   });
 });

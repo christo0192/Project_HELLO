@@ -44,6 +44,10 @@
 --     (every invalid input, application_unknown, dsar_hold, candidate_ineligible, already_booked,
 --     r1_completed, eligible, no write, privileges), the pooled import
 --     r1_meet_public_import_person_application, and the two r1_meet_public_refusal hunks.
+--   K 0153 (duplicate bounds): the pool of the person check and the pooled import is 1..200 ids
+--     (150 and 200 accepted, every id still read: a done R1 or a DSAR hold on the LAST id of a
+--     150-id pool refuses; 201 refused), and the local lookup reads 101 rows (p_limit 1..101,
+--     default 101).
 --
 -- The clock is pinned: p_now = 2026-12-01 04:00 UTC everywhere; nothing asserts on now(). Fixture
 -- ids live in 7f144000-0000-4000-8000-<kind:4><n:8> (unused elsewhere): 1 auth users, 2 roles,
@@ -939,7 +943,7 @@ begin
       from (values
         ('both inputs null', null::text, null::text, 21),
         ('p_limit 0', _r1_mpi_tests.email(100), null, 0),
-        ('p_limit 22', _r1_mpi_tests.email(100), null, 22),
+        ('p_limit 102 (0153: 1..101)', _r1_mpi_tests.email(100), null, 102),
         ('p_limit null', _r1_mpi_tests.email(100), null, null),
         ('an upper-case email', 'A@example.test', null, 21),
         ('an email with a leading space', ' a@example.test', null, 21),
@@ -1934,11 +1938,11 @@ begin
   perform _r1_mpi_tests.assert('J person_check invalid_request: candidate_id first', v = '{"status":"invalid_request","field":"candidate_id"}'::jsonb, v::text);
   v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), 'not-a-uuid', array[_r1_mpi_tests.id(26, 360)::text], k_t0);
   perform _r1_mpi_tests.assert('J person_check invalid_request: application_id', v = '{"status":"invalid_request","field":"application_id"}'::jsonb, v::text);
-  foreach v_code in array array['null', 'empty', 'eleven', 'not a uuid', 'a null element'] loop
+  foreach v_code in array array['null', 'empty', '201 ids (0153: 1..200)', 'not a uuid', 'a null element'] loop
     v_pool := case v_code
       when 'null' then null
       when 'empty' then array[]::text[]
-      when 'eleven' then array(select _r1_mpi_tests.id(26, 900 + g)::text from generate_series(1, 11) g)
+      when '201 ids (0153: 1..200)' then array(select _r1_mpi_tests.id(26, 900 + g)::text from generate_series(1, 201) g)
       when 'not a uuid' then array['mpi-person']
       else array[null::text] end;
     v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 360), _r1_mpi_tests.id(22, 360)::text, v_pool, k_t0);
@@ -2044,6 +2048,91 @@ begin
   foreach v_role in array array['anon', 'authenticated', 'service_role'] loop
     perform _r1_mpi_tests.raises_as(v_role, 'J r1_meet_public_refusal stays internal', v_sql, '42501');
   end loop;
+end;
+$$;
+
+-- =================================================================================================
+-- K. 0153 (duplicate bounds): pools of up to 200 Ashby ids, and 101 local rows.
+-- =================================================================================================
+-- Fixtures 600..799 (candidates id(10, n), applications id(22, n), Ashby people id(26, n)). Ashby
+-- ids 1000..1300 are pool fillers no row names. Nothing here writes except the one import.
+do $$
+declare
+  k_m1 constant uuid := _r1_mpi_tests.id(13, 1);
+  k_t0 constant timestamptz := _r1_mpi_tests.t0();
+  v jsonb;
+  v_before jsonb;
+  v_c uuid;
+  v_pool text[];
+  v_filler text[];
+begin
+  -- Person 600 (booked through candidate 600); duplicate record 601 whose candidate 602 completed
+  -- R1; duplicate record 603 whose candidate 604 has a DSAR hold.
+  v_c := _r1_mpi_tests.cand(600);
+  perform _r1_mpi_tests.link(600, k_m1, v_c);
+  v_c := _r1_mpi_tests.cand(602);
+  perform _r1_mpi_tests.link(602, k_m1, v_c, p_person => 601);
+  perform _r1_mpi_tests.sales_round(602, v_c, 'completed', 1);
+  v_c := _r1_mpi_tests.cand(604);
+  perform _r1_mpi_tests.link(604, k_m1, v_c, p_person => 603);
+  perform _r1_mpi_tests.dsar(604, v_c, 'restrict', 'pending');
+  -- 101 candidates with one address and no link (one fail-closed row each).
+  for n in 700..800 loop
+    perform _r1_mpi_tests.cand(n, 'k-many@example.test');
+  end loop;
+
+  v_before := _r1_mpi_tests.counts();
+
+  -- The person check: 150 and 200 ids are accepted, and every one of them is read.
+  v_filler := array(select _r1_mpi_tests.id(26, 1000 + g)::text from generate_series(1, 199) g);
+  v_pool := _r1_mpi_tests.id(26, 600)::text || v_filler[1:149];
+  perform _r1_mpi_tests.assert('K person_check: 150 ids accepted (was 1..10)', cardinality(v_pool) = 150, cardinality(v_pool)::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 600), _r1_mpi_tests.id(22, 600)::text, v_pool, k_t0);
+  perform _r1_mpi_tests.assert('K person_check eligible: 150 ids, no hold on any', v = '{"status":"eligible"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 600), _r1_mpi_tests.id(22, 600)::text,
+    v_pool[1:149] || upper(_r1_mpi_tests.id(26, 601)::text), k_t0);
+  perform _r1_mpi_tests.assert('K person_check r1_completed: a done R1 on the 150th id (case ignored)',
+    v = '{"status":"refused","code":"r1_completed"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 600), _r1_mpi_tests.id(22, 600)::text,
+    v_pool[1:149] || _r1_mpi_tests.id(26, 603)::text, k_t0);
+  perform _r1_mpi_tests.assert('K person_check dsar_hold: a DSAR hold on the 150th id',
+    v = '{"status":"refused","code":"dsar_hold"}'::jsonb, v::text);
+  v_pool := _r1_mpi_tests.id(26, 600)::text || v_filler;
+  perform _r1_mpi_tests.assert('K person_check: the 200-id pool', cardinality(v_pool) = 200, cardinality(v_pool)::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 600), _r1_mpi_tests.id(22, 600)::text, v_pool, k_t0);
+  perform _r1_mpi_tests.assert('K person_check eligible: 200 ids accepted', v = '{"status":"eligible"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_person_check(_r1_mpi_tests.id(10, 600), _r1_mpi_tests.id(22, 600)::text,
+    v_pool || _r1_mpi_tests.id(26, 1300)::text, k_t0);
+  perform _r1_mpi_tests.assert('K person_check invalid_request: 201 ids',
+    v = '{"status":"invalid_request","field":"ashby_candidate_ids"}'::jsonb, v::text);
+
+  -- The pooled import: 201 refused; 150 with a done R1 on the last id refused; 200 imports.
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 610)::text, _r1_mpi_tests.id(26, 610)::text,
+    _r1_mpi_tests.id(26, 610)::text || v_filler || _r1_mpi_tests.id(26, 1300)::text, 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('K import invalid_request: 201 ids',
+    v = '{"status":"invalid_request","field":"ashby_candidate_ids"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 610)::text, _r1_mpi_tests.id(26, 610)::text,
+    _r1_mpi_tests.id(26, 610)::text || v_filler[1:148] || _r1_mpi_tests.id(26, 601)::text, 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('K import candidate_ineligible: a done R1 on the 150th id',
+    v = '{"status":"refused","code":"candidate_ineligible"}'::jsonb, v::text);
+  perform _r1_mpi_tests.assert('K the person checks and the refused imports wrote nothing', _r1_mpi_tests.counts() = v_before);
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 610)::text, _r1_mpi_tests.id(26, 610)::text,
+    _r1_mpi_tests.id(26, 610)::text || v_filler, 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('K import imported: 200 ids accepted', v ->> 'status' = 'imported', v::text);
+
+  -- The local lookup: 101 rows by default and by p_limit 101; p_limit 102 is invalid (F).
+  v := screening_v2.r1_meet_public_local_rows('k-many@example.test', null);
+  perform _r1_mpi_tests.assert('K local_rows: the default p_limit reads 101 rows (was 21)',
+    v ->> 'status' = 'ok' and jsonb_array_length(v -> 'rows') = 101, jsonb_array_length(v -> 'rows')::text);
+  v := screening_v2.r1_meet_public_local_rows('k-many@example.test', null, 101);
+  perform _r1_mpi_tests.assert('K local_rows: p_limit 101 reads 101 rows, ordered by candidate id',
+    v ->> 'status' = 'ok' and jsonb_array_length(v -> 'rows') = 101
+    and (v -> 'rows' -> 0 ->> 'candidate_id') = _r1_mpi_tests.id(10, 700)::text
+    and (v -> 'rows' -> 100 ->> 'candidate_id') = _r1_mpi_tests.id(10, 800)::text, v::text);
+  v := screening_v2.r1_meet_public_local_rows('k-many@example.test', null, 100);
+  perform _r1_mpi_tests.assert('K local_rows: p_limit 100 cuts at 100', jsonb_array_length(v -> 'rows') = 100, v::text);
+  v := screening_v2.r1_meet_public_local_rows('k-many@example.test', null, 102);
+  perform _r1_mpi_tests.assert('K local_rows: p_limit 102 is invalid', v = '{"status":"invalid_request"}'::jsonb, v::text);
 end;
 $$;
 

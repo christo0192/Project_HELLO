@@ -228,7 +228,9 @@ describe('person, precheck, booking throttle and race refusal mapping', () => {
     const h = fixture(); h.w.scriptRpc('r1_meet_public_throttle_hit', ok({ status: 'ok', over: [] }), ok({ status: 'ok', over: [] }),
       mode === 'throws' ? new Error(h.w.typed.phone) : ok({ status: 'ok', over: [0] }));
     expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable')); expect(h.w.googleFake.calls).toEqual([]);
-    if (mode === 'over') expect(h.w.logs[0]?.meta).toEqual({ error_category: 'r1_meet_public_throttle_global', error_type: 'book' });
+    // The match's pool count line (0153, info) comes first; the cap is the one alert.
+    if (mode === 'over') expect(h.w.logs.map((l) => l.meta).filter((m) => m.error_category !== 'r1_meet_public_pool'))
+      .toEqual([{ error_category: 'r1_meet_public_throttle_global', error_type: 'book' }]);
   });
   it.each(R1_PUBLIC_CREATE_CODES)('create race %s compensates only this event and maps exactly', async (code) => {
     const h = fixture(); h.w.scriptRpc(CREATE, ok({ status: 'refused', code }));

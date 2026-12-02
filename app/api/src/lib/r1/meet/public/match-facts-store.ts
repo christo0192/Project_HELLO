@@ -1,6 +1,7 @@
 /** Bounded, ID-only facts and deadline-bound service-role port for the public matcher. */
 import { z } from 'zod';
 import type { supabase } from '../../../supabase.js';
+import { chunkIds } from '../../../id-batches.js';
 import { R1MeetJobError, R1_MEET_DB_ERROR } from '../jobs.js';
 import { R1_PUBLIC_MAX_POOL_APPLICATIONS, type R1PublicApplicationFacts } from './match.js';
 
@@ -64,18 +65,6 @@ const stageSchema = z.object({ stage_id: id, milestone: z.string().nullable() })
 const MAPPING_COLUMNS = 'id, external_job_id, status, archived_at, label';
 /** At most this many applications (the pool bound of match.ts, 200 since 0153) and rows per read. */
 const MAX = R1_PUBLIC_MAX_POOL_APPLICATIONS;
-/**
- * At most this many ids go into one `.in()` filter (0153). The filter rides in the GET URL; 200
- * application ids (or 400 job ids) in one URL is 7-15 KB, past what a proxy in front of PostgREST
- * may accept, so the ids are read in chunks of 50 (about 2 KB of ids per URL) and the rows joined.
- */
-export const R1_PUBLIC_IN_CHUNK = 50;
-/** The ids in chunks of {@link R1_PUBLIC_IN_CHUNK}, in order. */
-export function chunkR1PublicIds<T>(ids: readonly T[]): T[][] {
-  const chunks: T[][] = [];
-  for (let at = 0; at < ids.length; at += R1_PUBLIC_IN_CHUNK) chunks.push(ids.slice(at, at + R1_PUBLIC_IN_CHUNK));
-  return chunks;
-}
 export interface R1PublicApplicationView {
   readonly applicationId: string; readonly candidateId: string; readonly jobId: string | null;
   readonly stageId: string | null; readonly status: string | null;
@@ -110,11 +99,13 @@ export function createR1PublicMatchFactsStore(db: Db) {
       return answer.data.map((r) => schema.parse(r));
     } catch (error) { if (error instanceof R1PublicFactsAmbiguous) throw error; throw failure(); }
   };
-  // One read per chunk of ids, one after another; the rows of all chunks together stay under `max`.
+  // 0153: up to 200 applications (and 400 jobs), so every `.in()` filter is read in batches of
+  // ID_BATCH_SIZE (100; lib/id-batches.ts: the filter rides in the GET URL, and a URL past ~16 KB
+  // fails in undici), one batch after another; the rows of all batches together stay under `max`.
   const chunked = async <T>(ids: readonly string[], read: (chunk: string[]) => PromiseLike<{ data: unknown; error: unknown }>,
     schema: z.ZodType<T>, max: number): Promise<T[]> => {
     const all: T[] = [];
-    for (const chunk of chunkR1PublicIds(ids)) {
+    for (const chunk of chunkIds(ids)) {
       all.push(...await rows(read(chunk), schema, max));
       if (all.length > max) throw new R1PublicFactsAmbiguous();
     }
