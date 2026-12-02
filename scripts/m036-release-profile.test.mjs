@@ -18,8 +18,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '0770-5740-9d6c-341a';
-const VOICE_ALL_OFF = '82e2-935d-3507-569a';
+const VOICE_ALL_ON = '6c97-04f1-6dd4-b5c8';
+const VOICE_ALL_OFF = '7861-5be3-773e-3af3';
 const API_ALL_ON = 'bea3-d9d0-57a9-c66b';
 const API_ALL_OFF = 'af19-cd98-e4dd-0069';
 
@@ -71,9 +71,11 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
     PHONE_WATCHDOG_SPEECH_PAUSE: ['PHONE_WATCHDOG_SPEECH_PAUSE', 'PHONE_STALE_REPLY_CANCEL',
       'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD',
       'PHONE_SPEECH_ADMISSION'],
-    PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS'],
-    // M036 S21 needs S20's ledger.
-    PHONE_REPAIR_BUDGET: ['PHONE_REPAIR_BUDGET', 'PHONE_SPEECH_ADMISSION'],
+    PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS',
+      'PHONE_MISSED_ANSWER_REPAIR'],
+    // M036 S21 needs S20's ledger; S24 needs S06, S20 and S13.
+    PHONE_REPAIR_BUDGET: ['PHONE_REPAIR_BUDGET', 'PHONE_SPEECH_ADMISSION', 'PHONE_MISSED_ANSWER_REPAIR'],
+    PHONE_GENERAL_FOLLOWUPS: ['PHONE_GENERAL_FOLLOWUPS', 'PHONE_MISSED_ANSWER_REPAIR'],
     PHONE_WARM_FACTUAL_REPLIES: ['PHONE_WARM_FACTUAL_REPLIES', 'PHONE_EARLY_ANSWER_MAPPING'],
   };
   for (const name of voiceChildren) {
@@ -199,6 +201,7 @@ check('validate accepts only tested states: all-on, all-off or ONE tabled surgic
     'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS', 'PHONE_SUSTAINED_SPEECH_YIELD',
     'PHONE_ANSWER_ASSEMBLY',
     'PHONE_EARLY_ANSWER_MAPPING',
+    'PHONE_MISSED_ANSWER_REPAIR',
   ]) multi = multi.replace(`${name}=on`, `${name}=off`);
   const untested = 'untested_state: not all-on, all-off or one tabled surgical-OFF state';
   assert.ok(validatePair(multi, allOnApi, { contract }).errors.includes(untested));
@@ -243,7 +246,7 @@ check('simulator arms are the baseline, the bundle, master-off and only SUPPORTE
 });
 
 // M036 S13: PHONE_FOLLOWUP_WORDING's one supported rollback state.
-const VOICE_ROLLBACK_WORDING = '5527-ccae-baa4-a9b8'; // pinned in tests/test_m036_followup_wording.py
+const VOICE_ROLLBACK_WORDING = 'da1e-6ce3-a0d7-5011'; // pinned in tests/test_m036_followup_wording.py
 const ROLLBACK = 'rollback:PHONE_FOLLOWUP_WORDING';
 
 check('the S13 wording rollback is the all-on pair plus PHONE_FOLLOWUP_WORDING=fixed, and validates', () => {
@@ -298,7 +301,7 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
 
 // M036 lane L: PHONE_RECONNECT_PROBES's one supported rollback state (no new
 // S07 / S13 probe on a resumed leg; a never-dropped call is unchanged).
-const VOICE_ROLLBACK_RECONNECT = '5727-106c-a2af-1f9f';
+const VOICE_ROLLBACK_RECONNECT = '087d-1ac3-1380-0da8';
 const ROLLBACK_RECONNECT = 'rollback:PHONE_RECONNECT_PROBES';
 
 check('the reconnect-probe rollback is the all-on pair plus PHONE_RECONNECT_PROBES=none, and validates', () => {

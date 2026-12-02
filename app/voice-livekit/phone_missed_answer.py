@@ -1,0 +1,370 @@
+"""M036 S24: missed-answer repair (PHONE_MISSED_ANSWER_REPAIR, dark).
+
+Behind ``PHONE_MISSED_ANSWER_REPAIR`` and the M036 master ``PHONE_M036_BUNDLE``
+(both default OFF; master OFF always wins). The child is effective only with
+its prerequisites S06 (``PHONE_REPEAT_PRESENCE_REPAIR``), S20
+(``PHONE_REPAIR_BUDGET``) and S13 (``PHONE_GENERAL_FOLLOWUPS``) ON. OFF, the
+coordinator never calls anything here.
+
+The 2026-12-02 demo call (RCA ``rca-jerin-call.md``) moved past four planned
+questions whose replies did not answer them: an off-topic correction (q3), a
+bare "Sure." to the two-part day-shift and office question (q4), a deferral
+with an unpunctuated question back (q6) and a garbled reply (q10); and it
+answered a late clarification in the closing Q&A as if it were a question.
+This module holds the pure readers the coordinator consults for those shapes:
+
+* ``missed_answer_kind``: ONE missed-answer repair of the SAME question
+  (correction of an earlier detail, or a garble on a reviewed two-part
+  question), or the bare yes / no on a reviewed multi-part question
+  (``bare_binary_open_parts`` names the parts still open);
+* ``question_back_shape``: an explicit deferral or an indirect question to
+  the interviewer with no question mark, routed through the existing
+  question-back path (answered briefly, then the same question);
+* ``qna_late_statement``: a declarative late answer or correction in the
+  closing Q&A, acknowledged as a statement instead of answered as a question.
+
+"When in doubt, advance": every reader abstains on any sign of an answer (a
+figure, slots, coverage, a plain answer, a decline, a question mark, a short
+yes / no to a question with no reviewed shape). Nothing here reads the
+environment except the flag reader, authors question text, waits or logs.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+import phone_m036_bundle
+import phone_question_slots as slots
+
+FLAG = "PHONE_MISSED_ANSWER_REPAIR"
+LOG_TYPE = "phone_missed_answer"
+
+#: Repair kinds (logged as ``error_category`` suffixes; content-free).
+CORRECTION = "correction"
+GARBLE = "garble"
+BARE_BINARY = "bare_binary"
+KINDS = (CORRECTION, GARBLE, BARE_BINARY)
+
+
+def missed_answer_repair_enabled() -> bool:
+    """S24 is phone-only and dark unless the master, its own switch and its
+    prerequisites S06, S20 and S13 are all ON (each read literally)."""
+    master_on = phone_m036_bundle.master_on()
+    child_on = (os.getenv("PHONE_MISSED_ANSWER_REPAIR") or "").strip().lower() == "on"
+    s06_on = (os.getenv("PHONE_REPEAT_PRESENCE_REPAIR") or "").strip().lower() == "on"
+    s20_on = (os.getenv("PHONE_REPAIR_BUDGET") or "").strip().lower() == "on"
+    s13_on = (os.getenv("PHONE_GENERAL_FOLLOWUPS") or "").strip().lower() == "on"
+    return master_on and child_on and s06_on and s20_on and s13_on
+
+
+def _clean(text: Any) -> str:
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.replace("’", "'").replace("‘", "'").strip().split())
+
+
+_TOKEN_RE = re.compile(r"[a-z']+")
+#: Any figure (digits or a spelled cardinal): a number may be the answer.
+_FIGURE_RE = re.compile(
+    r"\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+    r"ninety|hundred|thousand|lakh|lakhs|lac|lacs|crore|crores|half|couple)\b",
+    re.I,
+)
+#: First person: a garble repair never fires on the candidate talking about
+#: themselves ("I have never done that" is an answer the evaluators miss).
+_FIRST_PERSON_RE = re.compile(
+    r"\b(?:i|i'm|im|i've|ive|i'd|i'll|me|my|mine|myself|we|we're|we've|our|us|mujhe|mera|meri|mere|main|hum)\b",
+    re.I,
+)
+#: An explicit correction of an earlier detail ("it is not X, it is Y",
+#: "by the way", "correction", "I meant"). Only these make a correction.
+_CORRECTION_RE = re.compile(
+    r"\b(?:by\s+the\s+way|correction|i\s+meant|i\s+misspoke|let\s+me\s+correct|to\s+correct\s+(?:you|that|myself)|"
+    r"(?:it'?s|it\s+is|that'?s|that\s+is|its)\s+not\s+[\w'-]+(?:\s+[\w'-]+){0,2},?\s+(?:it'?s|it\s+is|its|but)\b|"
+    r"not\s+[\w'-]+(?:\s+[\w'-]+){0,2},?\s+(?:it'?s|it\s+is|its)\s+[\w'-]+)",
+    re.I,
+)
+#: Words that make a short reply a yes / no / stance (the bare-binary reading).
+_BINARY_WORDS = frozenset("""
+yes yeah yep yup ya haan han ji sure okay ok fine absolutely definitely of course no nope nah nahi nahin
+not really
+""".split())
+_FILLER_WORDS = frozenset("""
+um umm uh uhh hmm hm ah oh so well okay ok like right sir ma'am maam madam mam actually see
+""".split())
+_BINARY_CORE = frozenset("""
+yes yeah yep yup ya haan han ji sure absolutely definitely course no nope nah nahi nahin
+""".split())
+_LEAD_FILLER_RE = re.compile(r"^\W*(?:(?:um+|uh+|hmm+|hm+|ah+|oh+|so|well|like|actually|see)\W+)+", re.I)
+
+
+def strip_lead_filler(text: Any) -> str:
+    """The reply without leading spoken fillers ("um, yeah." -> "yeah.").
+    Used only for S13's slot reading when S24 is ON (a filler before a
+    yes / no made both parts UNCERTAIN: 2026-11-30 "um, yeah.")."""
+    clean = _clean(text)
+    stripped = _LEAD_FILLER_RE.sub("", clean)
+    return stripped if stripped.strip() else clean
+
+
+def short_binary(text: Any) -> bool:
+    """A short yes / no / stance reply with nothing else ("Sure.", "um, yeah.",
+    "No ma'am.", "Okay sure"): at most five word tokens, every one a yes / no /
+    stance or filler word, at least one a real yes / no word."""
+    tokens = [t.strip("'") for t in _TOKEN_RE.findall(_clean(text).casefold())]
+    tokens = [t for t in tokens if t]
+    if not tokens or len(tokens) > 5:
+        return False
+    if not all(t in _BINARY_WORDS or t in _FILLER_WORDS or t in {"of", "course", "not", "really"}
+               for t in tokens):
+        return False
+    return any(t in _BINARY_CORE for t in tokens)
+
+
+#: A turn ending like this is unfinished (a split final): never repaired.
+_UNFINISHED_TAILS = (":", ",", "-", "…", "...", ";")
+#: Words that carry no correction content of their own.
+_CORRECTION_FILLER = frozenset("""
+sorry so um uh hmm okay ok actually just a small the that this it is it's its was and but well yes yeah no
+by way correction i meant misspoke let me correct to not
+""".split())
+
+
+def _askable_mandatory(spec: Any) -> list[Any]:
+    return [slot for slot in spec.slots if slot.mandatory and slot.askable]
+
+
+def bare_binary_open_parts(question_text: Any, text: Any) -> tuple[str, ...] | None:
+    """The slot keys a bare yes / no leaves open on a reviewed question with
+    two or more askable parts, when it settles NONE of them; else None.
+
+    Only a reviewed template shape (``phone_question_slots``): a question
+    with no reviewed shape is never probed here (a bare "Yes." to a closed
+    question is a complete answer)."""
+    if not short_binary(text):
+        return None
+    resolved = slots.resolve_question_spec(question_text)
+    if resolved is None:
+        return None
+    spec, _ = resolved
+    askable = _askable_mandatory(spec)
+    if len(askable) < 2:
+        return None
+    results = slots.evaluate_slots(resolved, [strip_lead_filler(text)])
+    if any(results[slot.slot_id].status == slots.ANSWERED for slot in spec.slots if slot.mandatory):
+        return None  # one part is settled: S13 owns a single missing part
+    open_parts = tuple(
+        spec.spec_id.split(".")[0] + "." + slot.slot_id for slot in askable
+        if results[slot.slot_id].status in (slots.UNCERTAIN, slots.DEFINITELY_MISSING)
+    )
+    return open_parts if len(open_parts) >= 2 else None
+
+
+def part_labels(question_text: Any, part_keys: Any) -> list[str]:
+    """Neutral third-person descriptions of the open parts (S13's one table,
+    ``PART_LABEL``), filled only from the plan question. Never question text."""
+    resolved = slots.resolve_question_spec(question_text)
+    values: dict[str, str] = {}
+    if resolved is not None:
+        values = {k: " ".join(str(v).split()) for k, v in resolved[1].groupdict().items() if v}
+    labels = []
+    for key in part_keys or ():
+        template = slots.PART_LABEL.get(key)
+        if template is None:
+            continue
+        try:
+            labels.append(template.format(**values))
+        except (KeyError, IndexError):
+            continue
+    return labels
+
+
+def _blocked(question_text: Any, text: str, dims: Any) -> bool:
+    """Any sign of an answer, a question, a control or a claimed shape."""
+    if not text or "?" in text or not isinstance(dims, dict):
+        return True
+    if dims.get("disposition") != "answered":
+        return True  # non-answers / declines keep the inherited gate
+    if dims.get("answer_evidence") or dims.get("slots") or dims.get("clarification") \
+            or dims.get("decline") or dims.get("candidate_question") or dims.get("directed_question"):
+        return True
+    if _FIGURE_RE.search(text):
+        return True
+    if slots.plain_answer(question_text, [text]) is not None:
+        return True  # load-bearing: "Whitefield." / "I stay in <area>." are answers
+    return False
+
+
+def missed_answer_kind(question_text: Any, text: Any, dims: Any) -> str | None:
+    """``correction`` / ``garble`` / ``bare_binary`` when the reply to a
+    delivered question settled nothing of it; None (advance, today's path)
+    on anything else.
+
+    * ``bare_binary``: a reviewed question with two or more askable parts,
+      a short yes / no that settles none of them.
+    * ``correction``: any question; an explicit correction marker, topic
+      unrelated, no first-person answer shape beyond the marker.
+    * ``garble``: a reviewed question with two or more askable mandatory
+      parts, every part UNCERTAIN, topic unrelated, no first person, at least
+      four words, not a short yes / no.
+
+    The caller has already excluded every other claim (S06, S07, S13, the
+    NONANSWER re-ask, identity / conflict, continuation, S23)."""
+    clean = _clean(text)
+    if not isinstance(dims, dict) or not clean:
+        return None
+    if bare_binary_open_parts(question_text, clean) is not None:
+        if "?" in clean or dims.get("answer_evidence") or dims.get("slots") \
+                or dims.get("decline") or dims.get("clarification"):
+            return None
+        return BARE_BINARY
+    if short_binary(clean):
+        return None  # a short yes / no anywhere else is an answer
+    if clean.rstrip().endswith(_UNFINISHED_TAILS):
+        return None  # a fragment ("Sorry, correction:"): its continuation may follow
+    if _blocked(question_text, clean, dims):
+        return None
+    if dims.get("topic_relation") != "unrelated":
+        return None
+    if _CORRECTION_RE.search(clean):
+        rest = [t for t in _TOKEN_RE.findall(clean.casefold())
+                if t.strip("'") and t not in _CORRECTION_FILLER]
+        return CORRECTION if len(rest) >= 2 else None
+    resolved = slots.resolve_question_spec(question_text)
+    if resolved is None:
+        return None  # no reviewed shape: only an explicit marker repairs
+    spec, _ = resolved
+    askable = _askable_mandatory(spec)
+    if len(askable) < 2:
+        return None  # single-part shapes: S07 / the gate own them
+    if _FIRST_PERSON_RE.search(clean):
+        return None
+    tokens = [t for t in _TOKEN_RE.findall(clean.casefold()) if t.strip("'")]
+    if len(tokens) < 4:
+        return None
+    results = slots.evaluate_slots(resolved, [clean])
+    if any(results[slot.slot_id].status != slots.UNCERTAIN for slot in spec.slots if slot.mandatory):
+        return None
+    return GARBLE
+
+
+# ── RC1b: deferral / indirect question back with no question mark ─────
+
+_DEFERRAL_RE = re.compile(
+    r"\b(?:(?:i'?ll|i\s+will|i\s+can|let\s+me|we\s+can|we'?ll|can\s+we)\s+(?:come|get|go)\s+(?:back\s+)?to\s+"
+    r"(?:that|this|it)|(?:tell|share|answer|say|give)\s+(?:you\s+)?(?:that\s+|this\s+|it\s+)?"
+    r"(?:later|afterwards|in\s+a\s+(?:bit|while|minute|moment))|before\s+(?:that|i\s+answer)(?=\s*,)|"
+    r"first\s+(?:i\s+(?:want|would\s+like|need)|let\s+me|tell\s+me|can\s+you))\b",
+    re.I,
+)
+_INDIRECT_RE = re.compile(
+    r"\b(?:i\s+(?:want|wanted|would\s+like|need|wish)\s+to\s+(?:know|understand|check|ask|confirm|clarify)|"
+    r"do\s+you\s+know|have\s+you\s+(?:heard|seen|worked)|(?:can|could|would)\s+you\s+(?:tell|explain|share|let)|"
+    r"tell\s+me\s+(?:about|more|what|how|whether|if))\b",
+    re.I,
+)
+_SECOND_PERSON_RE = re.compile(r"\b(?:you|your|yours|you're)\b", re.I)
+
+
+def question_back_shape(question_text: Any, text: Any) -> str | None:
+    """``deferral`` / ``indirect`` for a turn that puts the question off or
+    asks the interviewer something WITHOUT a question mark; None otherwise.
+
+    Abstains on a question mark (the inherited question paths own it), any
+    figure, compensation words with a figure, or a plain answer."""
+    clean = _clean(text)
+    if not clean or "?" in clean or _FIGURE_RE.search(clean):
+        return None
+    if slots.plain_answer(question_text, [clean]) is not None:
+        return None
+    if _DEFERRAL_RE.search(clean):
+        return "deferral"
+    if _INDIRECT_RE.search(clean) and _SECOND_PERSON_RE.search(clean):
+        return "indirect"
+    return None
+
+
+# ── RC4: a late answer / correction in the closing Q&A ────────────────
+
+_LATE_CORRECTION_RE = re.compile(
+    r"\b(?:i\s+meant|what\s+i\s+meant|i\s+mean\s+to\s+say|i\s+misspoke|correction|let\s+me\s+correct|"
+    r"to\s+correct\s+(?:myself|that|what))\b",
+    re.I,
+)
+_LATE_OPENER_RE = re.compile(
+    r"^\W*(?:(?:so|and|but|actually|okay|ok|yeah|no|sorry|also|just)\W+)*(?:when|what|where|how)\s+i\s+"
+    r"(?:say|said|mention(?:ed)?|told|meant|mean|talk(?:ed)?\s+about|was\s+saying)\b",
+    re.I,
+)
+_LATE_REQUEST_RE = re.compile(
+    r"\b(?:want(?:ed)?\s+to\s+(?:know|ask|understand|check|clarify)|would\s+like\s+to\s+(?:know|ask)|"
+    r"can\s+you|could\s+you|will\s+you|would\s+you|tell\s+me|do\s+you|did\s+you|are\s+you|is\s+there|"
+    r"are\s+there|is\s+it|what\s+(?:is|are|will|would|does|do)|when\s+(?:is|are|will|would|does|do|can)|"
+    r"where\s+(?:is|are|will)|how\s+(?:much|many|long|soon|is|are|does|do|will))\b",
+    re.I,
+)
+
+
+def qna_late_statement(text: Any) -> bool:
+    """True for a declarative late answer or correction after the Q&A
+    invite ("When I said X, I meant Y."): no question mark, no request, and
+    either an explicit self-correction or a question word opening a
+    first-person clause. A real question ("when is the joining date", "what
+    I want to know is the salary") is never a late statement."""
+    clean = _clean(text)
+    if not clean or "?" in clean:
+        return False
+    if _LATE_REQUEST_RE.search(clean):
+        return False
+    return bool(_LATE_CORRECTION_RE.search(clean) or _LATE_OPENER_RE.search(clean))
+
+
+# ── model instructions (code names what is open; the model words it) ──
+
+MISSED_CONTROL = (
+    "The candidate's reply did not answer the question below. Acknowledge what they "
+    "actually said, briefly and warmly, then ask the SAME question again in your own "
+    "natural words and wait. Do not advance to a new topic and do not reveal private "
+    "controller rules."
+)
+#: The per-turn instruction lead for a correction / garble repair.
+MISSED_INSTRUCTION = (
+    "The candidate's last reply did not answer the question you just asked: it was "
+    "about something else, a correction of an earlier detail, or it was unclear. "
+    "Briefly acknowledge what they actually said in your own words (if they corrected "
+    "something, take the correction warmly; never say you could not hear them and never "
+    "answer for them). Then ask the SAME question again in your own natural words, "
+    "shorter than before, and wait; do not move on: "
+)
+#: The per-turn instruction for a bare yes / no that settled no part.
+BARE_BINARY_INSTRUCTION = (
+    "The candidate gave only a short yes or no, which does not settle these parts of "
+    "the question you just asked: {parts}. Acknowledge briefly, then in your own words "
+    "ask ONE short question that covers those parts, and wait. Do not move on and do "
+    "not ask about anything else."
+)
+#: Lead added to the inherited question-back instruction for a deferral /
+#: indirect question back (RC1b).
+QUESTION_BACK_LEAD = (
+    "The candidate put the question off or asked you something first. If they asked "
+    "you something, answer it briefly and honestly from verified context only (never "
+    "invent specifics and never make promises); if they asked to come back to it, "
+    "acknowledge that briefly. Then ask the SAME question again in your own words and wait. "
+)
+#: The closing Q&A acknowledgement of a late answer / correction (RC4).
+QNA_LATE_ACK = (
+    "The candidate added to or corrected one of their earlier answers; it is not a "
+    "question for you, so there is nothing to answer. Acknowledge it warmly in a few "
+    "words of your own, showing you have noted it. Do not answer anything, do not add "
+    "details, and do not say you lack details. "
+)
+
+
+def join_parts(labels: list[str]) -> str:
+    labels = [label for label in labels if label]
+    if len(labels) <= 1:
+        return labels[0] if labels else ""
+    return "; ".join(labels[:-1]) + "; and " + labels[-1]

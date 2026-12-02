@@ -45,6 +45,7 @@ import observability
 import phone
 import phone_answer_assembly
 import phone_early_answers
+import phone_missed_answer
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_repair_ledger
@@ -61,8 +62,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "0770-5740-9d6c-341a"
-FINGERPRINT_ALL_OFF = "82e2-935d-3507-569a"
+FINGERPRINT_ALL_ON = "6c97-04f1-6dd4-b5c8"
+FINGERPRINT_ALL_OFF = "7861-5be3-773e-3af3"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -90,6 +91,7 @@ READERS = {
     "PHONE_REPAIR_BUDGET": phone_repair_ledger.repair_budget_enabled,
     "PHONE_SPEECH_ADMISSION": phone_speech_admission.speech_admission_enabled,
     "PHONE_EARLY_ANSWER_MAPPING": phone_early_answers.early_answer_mapping_enabled,
+    "PHONE_MISSED_ANSWER_REPAIR": phone_missed_answer.missed_answer_repair_enabled,
 }
 
 
@@ -266,9 +268,11 @@ class TestDependencyRules(unittest.TestCase):
             "PHONE_WATCHDOG_SPEECH_PAUSE": {"PHONE_STALE_REPLY_CANCEL", "PHONE_STREAMED_TAIL_RECOVERY",
                                             "PHONE_DELIVERED_QNA_CLOSE", "PHONE_SUSTAINED_SPEECH_YIELD",
                                             "PHONE_SPEECH_ADMISSION"},
-            "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS"},
-            # M036 S21 needs S20's ledger.
-            "PHONE_REPAIR_BUDGET": {"PHONE_SPEECH_ADMISSION"},
+            "PHONE_REPEAT_PRESENCE_REPAIR": {"PHONE_ESSENTIAL_ANSWER_REPAIR", "PHONE_GENERAL_FOLLOWUPS",
+                                             "PHONE_MISSED_ANSWER_REPAIR"},
+            # M036 S21 needs S20's ledger; S24 needs S06, S20 and S13.
+            "PHONE_REPAIR_BUDGET": {"PHONE_SPEECH_ADMISSION", "PHONE_MISSED_ANSWER_REPAIR"},
+            "PHONE_GENERAL_FOLLOWUPS": {"PHONE_MISSED_ANSWER_REPAIR"},
             "PHONE_WARM_FACTUAL_REPLIES": {"PHONE_EARLY_ANSWER_MAPPING"},
         }
         for name in CHILDREN:
@@ -287,8 +291,9 @@ class TestDependencyRules(unittest.TestCase):
             "PHONE_INTERRUPTED_CREDIT_GUARD": ("s04_requires_s01", "s18_requires_s01", "s22_requires_s01"),
             "PHONE_WATCHDOG_SPEECH_PAUSE": ("s04_requires_s02", "s14_requires_s02", "s15_requires_s02",
                                             "s18_requires_s02", "s21_requires_s02"),
-            "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06"),
-            "PHONE_REPAIR_BUDGET": ("s21_requires_s20",),
+            "PHONE_REPEAT_PRESENCE_REPAIR": ("s07_requires_s06", "s13_requires_s06", "s24_requires_s06"),
+            "PHONE_REPAIR_BUDGET": ("s21_requires_s20", "s24_requires_s20"),
+            "PHONE_GENERAL_FOLLOWUPS": ("s24_requires_s13",),
             "PHONE_WARM_FACTUAL_REPLIES": ("s23_requires_s09",),
         }
         for prerequisite, rules in broken.items():
