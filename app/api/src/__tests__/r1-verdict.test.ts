@@ -30,15 +30,25 @@ describe('r1VerdictOf', () => {
     ['the human_review word in the column', { ...GATE_FAILED, recommendation: 'human_review' }],
     ['a placeholder outcome', { ...GATE_FAILED, r1Outcome: 'scoring_failed' }],
     ['no_candidate_speech', { ...GATE_FAILED, r1Outcome: 'no_candidate_speech' }],
-    ['a scorer that could not decide', { ...GATE_FAILED, r1ScoredRecommendation: 'human_review' }],
+    ['no overall score (the scorer\'s own word is human_review)', { ...GATE_FAILED, r1ScoredRecommendation: 'human_review' }],
     ['valid true with a NULL column', { ...GATE_FAILED, r1Valid: true }],
     ['valid as text', { ...GATE_FAILED, r1Valid: 'false' }],
     ['no failures', { ...GATE_FAILED, r1GateFailures: [] }],
     ['failures not a list', { ...GATE_FAILED, r1GateFailures: 'latency_p95_exceeded' }],
     ['a free-text failure', { ...GATE_FAILED, r1GateFailures: ['Slow "hello"'] }],
     ['17 failures', { ...GATE_FAILED, r1GateFailures: Array.from({ length: 17 }, () => 'runs_disagree') }],
+    ['a role-play too short to score', { ...GATE_FAILED, r1GateFailures: ['roleplay_too_short', 'too_few_candidate_turns'] }],
   ])('%s: no verdict', (_label, fields) => {
     expect(r1VerdictOf(fields as never)).toBeNull();
+  });
+  it('runs that disagreed or an invalid quote do not withhold the verdict: they are reasons (the production shape)', () => {
+    // scorer.ts keeps the median verdict in raw.r1.scored_recommendation whatever the runs said.
+    const failures = ['latency_p95_exceeded', 'runs_disagree', 'evidence_invalid'];
+    expect(r1VerdictOf({ ...GATE_FAILED, r1ScoredRecommendation: 'hold', r1GateFailures: failures }))
+      .toEqual({ verdict: 'hold', needsHumanReview: true, gateFailures: failures });
+  });
+  it('a short role-play by the clock alone (enough candidate turns) still has its verdict', () => {
+    expect(r1VerdictOf({ ...GATE_FAILED, r1GateFailures: ['roleplay_too_short', 'session_not_completed'] })?.verdict).toBe('reject');
   });
   it('a family detail is a closed code too', () => {
     expect(r1VerdictOf({ ...GATE_FAILED, r1GateFailures: ['family_missing:f2'] })?.verdict).toBe('reject');

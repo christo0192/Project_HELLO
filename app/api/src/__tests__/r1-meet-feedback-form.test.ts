@@ -805,6 +805,14 @@ describe('r1MeetFeedbackSource: a failed trust gate still posts the scorer\'s ow
     expect(r1MeetFeedbackSummary(src, DEX).split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
       + 'The two scoring runs disagreed. The learner did not raise every planned objection. Another check did not pass.');
   });
+  it('runs that disagreed and an invalid quote still post the card, named as reasons (the production shape)', () => {
+    const src = source({ ...GATE_FAILED, overall_score: 50, r1_scored_recommendation: 'hold',
+      r1_gate_failures: ['latency_p95_exceeded', 'runs_disagree', 'evidence_invalid'] });
+    expect(src.recommendation).toBe('hold');
+    expect(src.humanReview).toEqual({ gateFailures: ['latency_p95_exceeded', 'runs_disagree', 'evidence_invalid'] });
+    expect(r1MeetFeedbackSummary(src, DEX).split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
+      + 'The AI voice was slow to respond. The two scoring runs disagreed. A quote could not be matched to the transcript.');
+  });
   it('a verdict the column holds needs no human-review line', () => {
     const src = source({ r1_outcome: 'scored', r1_scored_recommendation: 'advance', r1_valid: true, r1_gate_failures: [] });
     expect(src.humanReview).toBeNull();
@@ -814,7 +822,7 @@ describe('r1MeetFeedbackSource: a failed trust gate still posts the scorer\'s ow
   it.each([
     ['a scoring_failed placeholder', { r1_outcome: 'scoring_failed', metric_results: placeholderMetrics, overall_score: null, weighted_score_5: null }],
     ['a no_candidate_speech placeholder', { r1_outcome: 'no_candidate_speech' }],
-    ['a scorer that could not decide (runs disagree)', { r1_scored_recommendation: 'human_review' }],
+    ['no overall verdict from the scorer (its own word is human_review)', { r1_scored_recommendation: 'human_review' }],
     ['no scored verdict at all', { r1_scored_recommendation: null }],
     ['an unknown scored verdict', { r1_scored_recommendation: 'Select' }],
     ['a valid result with a NULL column (inconsistent)', { r1_valid: true }],
@@ -823,6 +831,7 @@ describe('r1MeetFeedbackSource: a failed trust gate still posts the scorer\'s ow
     ['gate failures that are not a list', { r1_gate_failures: 'latency_p95_exceeded' }],
     ['a gate failure that is not a closed code', { r1_gate_failures: ['The quote "hello" was slow'] }],
     ['seventeen gate failures', { r1_gate_failures: Array.from({ length: 17 }, () => 'latency_p95_exceeded') }],
+    ['a role-play too short to score', { r1_gate_failures: ['roleplay_too_short', 'too_few_candidate_turns'] }],
     ['the human_review word in the column', { recommendation: 'human_review' }],
     ['the fields absent (an older row)', { r1_outcome: undefined, r1_scored_recommendation: undefined, r1_valid: undefined, r1_gate_failures: undefined }],
     ['not one scored metric', { metric_results: placeholderMetrics }],

@@ -20,8 +20,10 @@
  *     `raw.r1.scored_recommendation` advance, hold or reject with `raw.r1.outcome` `scored` and
  *     `raw.r1.valid` false. The card is then posted with that verdict, and its Summary says plainly
  *     that the result needs human review and which checks failed (`raw.r1.gate.failures`, closed
- *     codes, in the review page's plain words). A real placeholder, or a scorer that could not
- *     decide, is still refused.
+ *     codes, in the review page's plain words). Scoring runs that disagreed or a quote that did
+ *     not validate are such checks too: the card is posted and says so (owner, 2026-12-02: "nothing
+ *     on this should block a verdict candidate side nor the bot side"). A real placeholder, or a
+ *     result with no overall score, is still refused.
  *     A metric counts as scored only when `evidenceStatus === 'scored'` and its score is an integer on
  *     the row's scale. `evidence` and `evidenceRefs` are never read, and of `raw` ONLY the four
  *     closed fields above are read, each selected by its own JSON path (feedback-store.ts never

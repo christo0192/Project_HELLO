@@ -747,7 +747,7 @@ describe('7. off-path guards: no Ashby call', () => {
     ['a human_review verdict with no raw.r1 verdict (an older row)', 'not_postable', (w) => {
       w.tables.assessments[0]!.recommendation = null;
     }],
-    ['a human_review verdict the scorer itself could not decide (runs disagree)', 'not_postable', (w) => {
+    ['a human_review verdict with no overall verdict from the scorer either', 'not_postable', (w) => {
       Object.assign(w.tables.assessments[0]!, { recommendation: null, raw: { r1: { outcome: 'scored', valid: false,
         scored_recommendation: 'human_review', gate: { passed: false, failures: ['runs_disagree'] } } } });
     }],

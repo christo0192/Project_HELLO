@@ -6,9 +6,13 @@
  * checks stay visible as the reasons the result needs human review. The `assessments.recommendation`
  * COLUMN cannot carry that (its CHECK admits advance, hold, reject; `human_review` is stored NULL,
  * services/r1-assessment.ts), but the scorer keeps its own verdict in the row:
- * `raw.r1.scored_recommendation` is advance, hold or reject only when scoring is complete, the runs
- * agree and the evidence validated (lib/r1/scorer.ts: the gate is NOT applied to it), and
- * `raw.r1.gate.failures` names the closed checks that failed.
+ * `raw.r1.scored_recommendation` is the verdict of the MEDIAN overall score (lib/r1/scorer.ts
+ * `aggregateR1Runs`: advance, hold or reject whenever an overall exists; `human_review` only when
+ * no metric was scored, so there is no overall). Neither the gate, nor a disagreement between the
+ * scoring runs, nor an invalid quote changes it: those are recorded in `raw.r1.gate.failures`
+ * (`runs_disagree`, `evidence_invalid`, `scoring_incomplete` beside the gate's own codes) and are
+ * told as reasons, never used to withhold the verdict (owner, 2026-12-02: "nothing on this should
+ * block a verdict candidate side nor the bot side").
  *
  * `r1VerdictOf(fields)` answers:
  *   - the COLUMN's verdict when it holds advance, hold or reject (needsHumanReview false);
@@ -17,8 +21,11 @@
  *     false, `raw.r1.scored_recommendation` is advance, hold or reject, and `raw.r1.gate.failures`
  *     is a list of 1..16 closed codes;
  *   - else null: a real placeholder (`scoring_failed`, `no_candidate_speech`: outcome not `scored`),
- *     a scorer that could not decide (`scored_recommendation` `human_review`), or any field it
- *     cannot read strictly. A verdict is never made up.
+ *     a result with no overall score (`scored_recommendation` `human_review`), a role-play too
+ *     short to score (`too_few_candidate_turns` among the failures: fewer than the gate's 8
+ *     qualifying candidate turns; owner, 2026-12-02: below a minimum of role-play the skills are
+ *     "not enough evidence", not a low score), or any field it cannot read strictly. A verdict is
+ *     never made up.
  * It reads ONLY those five closed fields, passed in by the caller: never `raw` itself, `evidence`,
  * a rationale or a transcript.
  *
@@ -53,6 +60,8 @@ export type R1VerdictRead =
 /** The most gate failure codes the scorer keeps (services/r1-assessment.ts slices to 16). */
 export const R1_GATE_FAILURES_MAX = 16;
 const GATE_CODE = /^[a-z0-9_]{1,64}(?::[a-z0-9_]{1,32})?$/;
+/** The gate's "fewer than 8 qualifying candidate role-play turns" code: too little to score. */
+export const R1_TOO_SHORT_TO_SCORE = 'too_few_candidate_turns';
 
 const isVerdict = (value: unknown): value is R1Verdict =>
   value === 'advance' || value === 'hold' || value === 'reject';
@@ -66,6 +75,7 @@ export function r1VerdictOf(fields: R1VerdictFields | null | undefined): R1Verdi
   const failures = fields.r1GateFailures;
   if (!Array.isArray(failures) || failures.length < 1 || failures.length > R1_GATE_FAILURES_MAX) return null;
   if (!failures.every((code) => typeof code === 'string' && GATE_CODE.test(code))) return null;
+  if (failures.includes(R1_TOO_SHORT_TO_SCORE)) return null;
   return Object.freeze({
     verdict: fields.r1ScoredRecommendation,
     needsHumanReview: true as const,

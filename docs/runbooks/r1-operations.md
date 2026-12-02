@@ -4597,14 +4597,18 @@ precondition of the S06 go-live order above: HR now sees "Via Meet", and no Reis
     (`not_postable`): a value is never made up (the M029 rule).
   - A failed trust gate does NOT stop the card (owner, 2026-11-26: "doesn't matter even for human
     review generate a ai recommendation score"). When the verdict column is NULL (`human_review`)
-    only because the gate failed, the card is posted with the scorer's own verdict
-    (`raw.r1.scored_recommendation`, which exists only when scoring finished, the runs agreed and the
-    evidence validated) and the M029 Overall of that verdict, and its Summary's second line reads
+    only because a check failed, the card is posted with the scorer's own verdict
+    (`raw.r1.scored_recommendation`, the verdict of the median overall score; it exists whenever at
+    least one metric was scored) and the M029 Overall of that verdict, and its Summary's second line reads
     "Needs human review: the AI verdict is shown, but these checks did not pass." with the failed
     checks in the review page's words (for example "The AI voice was slow to respond."). Of `raw` the
     job reads only `raw.r1.outcome`, `scored_recommendation`, `valid` and `gate.failures`, each by
-    its own JSON path; never a transcript, quote or rationale of `raw`. A result the scorer itself
-    could not decide (runs disagree, evidence invalid) is still `not_postable`.
+    its own JSON path; never a transcript, quote or rationale of `raw`. Scoring runs that disagreed
+    (`runs_disagree`) and a quote that did not validate (`evidence_invalid`) are checks like the
+    others: the card is posted and names them (owner, 2026-12-02: "nothing on this should block a
+    verdict candidate side nor the bot side"). Still `not_postable`: a result with no overall score at
+    all (no metric scored), and a role-play too short to score (`too_few_candidate_turns`: fewer than
+    8 qualifying candidate turns in the role-play).
 - **Guards (D-S09-5): no card, closed reason.** An open appeal (`decision_use_blocked`), a withdrawn
   or declined consent of the round (`consent_withdrawn`), or more than 7 days after the slot ended
   (`stale`).

@@ -41,10 +41,11 @@
  *   5  round_not_meet (missing or a browser round) | assessment_superseded (not the round's current).
  *   6  assessment_missing | assessment_not_booking_session (not the booking's attempt).
  *   7  decision_use_blocked (an open appeal) | consent_withdrawn (withdrawn or declined).
- *   8  not_postable                a placeholder, a result the scorer could not decide, v1 or a value
- *                                 that cannot be mapped. A failed trust gate alone is NOT a refusal: the
- *                                 card stands on the scorer's own verdict and says it needs human review
- *                                 (feedback-form.ts, lib/r1/verdict.ts; owner 2026-11-26).
+ *   8  not_postable                a placeholder, a result with no overall score, v1 or a value that
+ *                                 cannot be mapped. A failed check (the trust gate, scoring runs that
+ *                                 disagreed, a quote that did not validate) is NOT a refusal: the card
+ *                                 stands on the scorer's own verdict and says it needs human review
+ *                                 (feedback-form.ts, lib/r1/verdict.ts; owner 2026-11-26, 2026-12-02).
  *   9  ashby_inactive              Ashby's own switches are off (`ASHBY_INTEGRATION_ENABLED` with a
  *                                 usable webhook secret, and `ASHBY_RUNTIME_ENABLED`: the documented
  *                                 "stop all Ashby writes" rollback stops this write too): one warning,
