@@ -639,6 +639,9 @@ export interface TrustCheck {
 function recordingCheck(summary: R1RecordingSummary): string | null {
   const copy = r1RecordingStateCopy(summary);
   if (viewState(summary) === 'partial' || copy.notice) return copy.notice;
+  // A Google Meet interview's video (0155): said plainly while it is not the one playing.
+  if (summary.meet_video === 'pending') return 'The video of the Google Meet is still being saved. The audio recording plays meanwhile.';
+  if (summary.meet_video === 'unavailable') return 'The video of the Google Meet is not available. The audio recording plays instead.';
   return summary.has_video === false ? 'This is an audio-only recording.' : null;
 }
 
