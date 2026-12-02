@@ -708,6 +708,41 @@ describe('2b. duplicates never block a booking', () => {
     expect(j.metas.filter((m) => m.error_category === 'r1_meet_public_pool').map((m) => m.error_type)).toEqual(['records_60_applications_60']);
     expect(w.ashbyCalls.find((c) => c.operation === 'candidate.search')?.body).toEqual({ email: w.typed.email, limit: 100 });
   });
+  /** Another local candidate of the SAME Ashby person, on another application of the job. */
+  const otherCandidate = (w: R1MeetPublicBookingWorld) => {
+    const other = fixtureId(), otherApp = fixtureId();
+    w.db.seedCandidate({ id: other, email: 'other-row@example.invalid', phone_e164: null, decision_use_blocked_at: null });
+    Object.assign(w.db.linkApplication(otherApp, other), { id: fixtureId(), external_candidate_id: w.personId, job_mapping_id: w.mappingId });
+    return other;
+  };
+  it('(12) the owner\'s case (2026-12-02): a done R1 on another candidate of the person and two eligible roles: 404 at once, no choice offered (0154)', async () => {
+    const j = journey(); const { w } = j;
+    const second = fixtureId();
+    (w.people.get(w.personId) as Record<string, any>).applicationIds.push(second);
+    w.applications.set(second, { id: second, status: 'Active', candidate: { id: w.personId }, job: { id: 'world-job', title: 'Inside Sales' } });
+    const other = otherCandidate(w);
+    w.db.tables.interview_rounds.push({ id: fixtureId(), candidate_id: other, kind: 'sales_r1', status: 'completed', attempts_counted: 2,
+      channel: 'browser', expires_at: '2026-10-31T00:00:00.000Z' });
+    const answer = await j.post('/api/r1/book', j.bookBody());
+    expect(answer.status, answer.text).toBe(404);
+    expect(JSON.parse(answer.text)).toEqual({ error: 'not_found' });
+    expect(j.refusals()).toEqual(['person_r1_completed']);
+    expect(j.metas.some((m) => m.error_category === 'r1_meet_public_choice_offered')).toBe(false);
+    expect(w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+    expect(w.db.tables.r1_meet_bookings).toEqual([]);
+  });
+  it('(12b) a live R1 round on another candidate of the person: 409 already_booked from the gate, before any role is offered (0154)', async () => {
+    const j = journey(); const { w } = j;
+    const other = otherCandidate(w);
+    // A live browser round (HR sent the R1 link), not one the create could re-link.
+    w.db.tables.interview_rounds.push({ id: fixtureId(), candidate_id: other, kind: 'sales_r1', status: 'invited', channel: 'browser',
+      attempts_counted: 0, attempts_allowed: 2, starts_used: 0, expires_at: new Date(w.now() + 3 * 86400000).toISOString() });
+    const answer = await j.post('/api/r1/book', j.bookBody());
+    expect(answer.status, answer.text).toBe(409);
+    expect(JSON.parse(answer.text)).toEqual({ error: 'already_booked' });
+    expect(j.refusals()).toEqual(['person_already_booked']);
+    expect(w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+  });
   it('(11b) a full Ashby page of 100 records with more behind it: 503 with the limit alert, nothing booked', async () => {
     const j = journey(); const { w } = j; duplicates(w, 100); w.setSearchMoreData(true);
     const answer = await j.post('/api/r1/book', j.bookBody());

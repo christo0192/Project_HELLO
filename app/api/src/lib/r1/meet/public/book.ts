@@ -112,6 +112,8 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
       source: deps.source }, { email, phone, option: body.option ?? null });
     // Several eligible applications: the candidate chooses, then resubmits the same form with one.
     if (selected.status === 'choose') return await r1PublicChoose(selected.options, timing);
+    // The person-wide gate (0154) found a live booking of the person: as the person check below.
+    if (selected.status === 'already_booked') return await replayed() ?? await refuse('already_booked');
     if (selected.status !== 'selected') return refuse(selected.status === 'not_found' ? 'not_found' : 'temporarily_unavailable');
     const ids = { candidateId: selected.candidateId, applicationId: selected.applicationId };
     check();

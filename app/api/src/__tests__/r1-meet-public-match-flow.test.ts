@@ -607,3 +607,93 @@ describe('batched id filters (0153): 200 ids never ride in one GET URL', () => {
     } finally { bound.dispose(); }
   });
 });
+
+// ── 0154: the person-wide gate runs before any role is offered ──────────────────────────────────
+describe('person first (0154): the person-wide gate runs before any application is read', () => {
+  /** Another local candidate of the SAME Ashby person (a second application imported apart). */
+  function otherCandidate(h: ReturnType<typeof fixture>) {
+    const other = fixtureId(), otherApp = fixtureId();
+    h.w.db.seedCandidate({ id: other, email: 'other-row@example.invalid', phone_e164: null, decision_use_blocked_at: null });
+    Object.assign(h.w.db.linkApplication(otherApp, other), { id: fixtureId(), external_candidate_id: h.w.personId, job_mapping_id: h.w.mappingId });
+    return other;
+  }
+  /** A second eligible application of the person: without the gate the page offers a choice. */
+  function secondEligible(h: ReturnType<typeof fixture>) {
+    const id = fixtureId();
+    h.person.applicationIds.push(id);
+    h.w.applications.set(id, { ...h.app, id, job: { id: 'world-job', title: 'Inside Sales' } });
+    return id;
+  }
+  const gateCalls = (h: ReturnType<typeof fixture>) => h.w.db.calls.filter((c) => c.name === 'r1_meet_public_person_state');
+
+  it('the owner\'s case: a done R1 on another candidate and two eligible applications: not_found, no choice, no application read', async () => {
+    const h = fixture(); secondEligible(h);
+    const other = otherCandidate(h);
+    h.w.db.tables.interview_rounds.push({ id: fixtureId(), candidate_id: other, kind: 'sales_r1', status: 'completed', attempts_counted: 2,
+      channel: 'browser', expires_at: '2026-10-31T00:00:00.000Z' });
+    expect(await h.run()).toEqual({ status: 'not_found' });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_refused', error_type: 'person_r1_completed' });
+    expect(h.w.logs.some((l) => l.meta.error_category === 'r1_meet_public_choice_offered')).toBe(false);
+    expect(gateCalls(h).map((c) => c.args)).toEqual([{ p_ashby_candidate_ids: [h.w.personId], p_now: new Date(h.w.now()).toISOString() }]);
+    expect(h.w.db.calls.some((c) => c.name === 'r1_meet_public_import_person_application')).toBe(false);
+    expect(JSON.stringify(h.w.logs)).not.toContain(h.w.typed.email);
+  });
+  it('a live booking on another candidate of the person: already_booked (book.ts answers 409), no application read', async () => {
+    const h = fixture(); secondEligible(h);
+    const other = otherCandidate(h);
+    h.w.db.tables.r1_meet_bookings.push({ id: fixtureId(), candidate_id: other, status: 'pending', round_id: null });
+    expect(await h.run()).toEqual({ status: 'already_booked' });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_refused', error_type: 'person_already_booked' });
+  });
+  it.each([['dsar_hold'], ['candidate_ineligible']] as const)('%s from the gate: not_found before any application read', async (code) => {
+    const h = fixture(); secondEligible(h);
+    h.w.scriptRpc('r1_meet_public_person_state', { data: { status: 'refused', code }, error: null });
+    expect(await h.run()).toEqual({ status: 'not_found' });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+    expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_refused', error_type: `person_${code}` });
+  });
+  it('a clean person is unchanged: the gate answers eligible, then the applications are read and the choice is offered', async () => {
+    const h = fixture(); secondEligible(h);
+    expect((await h.run()).status).toBe('choose');
+    expect(gateCalls(h)).toHaveLength(1);
+    const gate = h.w.timeline.indexOf('db:public_person_state');
+    const firstRead = h.w.timeline.indexOf('ashby:application.info');
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(firstRead);
+  });
+  it('a clean single application still books', async () => {
+    const h = fixture();
+    expect(await h.run()).toEqual(selected(h));
+    expect(gateCalls(h)).toHaveLength(1);
+  });
+  it('HR\'s re-linkable retake round (a live Meet round with a counted attempt and one left) is not refused by the gate', async () => {
+    const h = fixture();
+    h.w.db.tables.interview_rounds.push({ id: fixtureId(), candidate_id: h.w.candidateId, kind: 'sales_r1', status: 'invited', channel: 'meet',
+      attempts_counted: 1, attempts_allowed: 2, starts_used: 1, expires_at: new Date(h.w.now() + 5 * 86400000).toISOString() });
+    await h.run();
+    expect(h.w.logs.some((l) => String(l.meta.error_type).startsWith('person_'))).toBe(false);
+    expect(h.w.ashbyCalls.some((c) => c.operation === 'application.info')).toBe(true);
+  });
+  it('a 60-record pool: the gate gets every record\'s id', async () => {
+    const h = fixture();
+    for (let i = 1; i < 60; i++) {
+      const id = fixtureId();
+      h.w.people.set(id, { ...h.person, id, applicationIds: [], emailAddresses: [...h.person.emailAddresses] });
+    }
+    expect(await h.run()).toMatchObject({ status: 'selected', applicationId: h.w.applicationId });
+    expect((gateCalls(h)[0]!.args as { p_ashby_candidate_ids: string[] }).p_ashby_candidate_ids).toHaveLength(60);
+  });
+  it.each([
+    ['a database error', new Error('world-db-down'), null],
+    ['an invalid_request', { data: { status: 'invalid_request', field: 'ashby_candidate_ids' }, error: null }, 'person_state_invalid'],
+    ['drift', { data: { status: 'refused', code: 'application_unknown' }, error: null }, null],
+  ] as const)('%s from the gate fails closed: unavailable, no application read', async (_label, answer, alert) => {
+    const h = fixture(); secondEligible(h);
+    h.w.scriptRpc('r1_meet_public_person_state', answer);
+    expect(await h.run()).toEqual({ status: 'unavailable' });
+    expect(h.w.ashbyCalls.filter((c) => c.operation === 'application.info')).toEqual([]);
+    if (alert) expect(h.w.logs.map((l) => l.meta)).toContainEqual({ error_category: 'r1_meet_public_setup_error', error_type: alert });
+  });
+});

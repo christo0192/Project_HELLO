@@ -74,6 +74,7 @@ describe('0140 shape', () => {
     // 0151_r1_meet_public_duplicates.sql (M035 duplicates release) re-declares two public R1 booking functions and adds one; it touches none of these tables.
     // 0152_ashby_ai_interview_mappings.sql (AI Interview job mappings) adds a kind to ashby_job_mappings and lifts Ashby screening functions with one hunk each; it touches none of these tables.
     // 0153_r1_meet_public_duplicate_bounds.sql (M035 duplicate bounds) raises the bounds of three public R1 booking functions; it touches none of these tables.
+    // 0154_r1_meet_public_person_first.sql (M035 person first) adds the public R1 person-wide gate and lifts the pooled import with one hunk; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0141_ashby_progress_nudge.sql',
       '0142_r1_meet_bookings.sql',
@@ -86,6 +87,7 @@ describe('0140 shape', () => {
       '0151_r1_meet_public_duplicates.sql',
       '0152_ashby_ai_interview_mappings.sql',
       '0153_r1_meet_public_duplicate_bounds.sql',
+      '0154_r1_meet_public_person_first.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

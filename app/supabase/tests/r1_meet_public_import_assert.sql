@@ -47,7 +47,8 @@
 --   K 0153 (duplicate bounds): the pool of the person check and the pooled import is 1..200 ids
 --     (150 and 200 accepted, every id still read: a done R1 or a DSAR hold on the LAST id of a
 --     150-id pool refuses; 201 refused), and the local lookup reads 101 rows (p_limit 1..101,
---     default 101).
+--     default 101). Since 0154 the pooled import answers a done R1 with r1_completed (J, K);
+--     candidate_ineligible stays the code of a decision block (J).
 --
 -- The clock is pinned: p_now = 2026-12-01 04:00 UTC everywhere; nothing asserts on now(). Fixture
 -- ids live in 7f144000-0000-4000-8000-<kind:4><n:8> (unused elsewhere): 1 auth users, 2 roles,
@@ -2014,7 +2015,11 @@ begin
   perform _r1_mpi_tests.assert('J import invalid_request: ashby_candidate_ids', v = '{"status":"invalid_request","field":"ashby_candidate_ids"}'::jsonb, v::text);
   v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
     array[_r1_mpi_tests.id(26, 380)::text, _r1_mpi_tests.id(26, 361)::text], 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
-  perform _r1_mpi_tests.assert('J import candidate_ineligible: a completed R1 on a pooled duplicate record',
+  perform _r1_mpi_tests.assert('J import r1_completed (0154; was candidate_ineligible): a completed R1 on a pooled duplicate record',
+    v = '{"status":"refused","code":"r1_completed"}'::jsonb, v::text);
+  v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
+    array[_r1_mpi_tests.id(26, 380)::text, _r1_mpi_tests.id(26, 367)::text], 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
+  perform _r1_mpi_tests.assert('J import candidate_ineligible stays the code of a decision block on a pooled duplicate record',
     v = '{"status":"refused","code":"candidate_ineligible"}'::jsonb, v::text);
   v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 380)::text, _r1_mpi_tests.id(26, 380)::text,
     array[_r1_mpi_tests.id(26, 380)::text, _r1_mpi_tests.id(26, 364)::text], 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
@@ -2113,8 +2118,8 @@ begin
     v = '{"status":"invalid_request","field":"ashby_candidate_ids"}'::jsonb, v::text);
   v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 610)::text, _r1_mpi_tests.id(26, 610)::text,
     _r1_mpi_tests.id(26, 610)::text || v_filler[1:148] || _r1_mpi_tests.id(26, 601)::text, 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
-  perform _r1_mpi_tests.assert('K import candidate_ineligible: a done R1 on the 150th id',
-    v = '{"status":"refused","code":"candidate_ineligible"}'::jsonb, v::text);
+  perform _r1_mpi_tests.assert('K import r1_completed: a done R1 on the 150th id',
+    v = '{"status":"refused","code":"r1_completed"}'::jsonb, v::text);
   perform _r1_mpi_tests.assert('K the person checks and the refused imports wrote nothing', _r1_mpi_tests.counts() = v_before);
   v := screening_v2.r1_meet_public_import_person_application(_r1_mpi_tests.id(22, 610)::text, _r1_mpi_tests.id(26, 610)::text,
     _r1_mpi_tests.id(26, 610)::text || v_filler, 'mpi-job-1', 'mpi-stage-1', null, null, null, k_t0);
