@@ -5605,9 +5605,30 @@ Duplicates never block (migration 0151, owner rule 2026-12-01):
 - Still refused, over every pooled record: do-not-contact, a fraud flag, a DSAR hold or erasure, a
   decision block, a done R1, and a live booking or live R1 round of the person on any of their
   candidate rows (`already_booked`).
+- Person first (migration 0154): those person-wide rules (DSAR hold, decision block, a live booking
+  or live R1 round, one R1 per person) are asked right after the person's Ashby records are read,
+  BEFORE any role is offered or any application is read (`r1_meet_public_person_state`). A person
+  who cannot book is refused at once and never sees "Which role is this interview for?". HR's retake
+  round (a live Meet round with an attempt left) is not refused there. The later checks (the
+  import, the person check, the precheck and the create) all still run.
 - Every refusal logs one line `r1_meet_public_refused` (warn) with the closed code as `error_type`
-  (`person_*` from the person check, `book_*` from the precheck or create, `import_*` from the
-  import); a choice logs `r1_meet_public_choice_offered` with `options_<n>`.
+  (`person_*` from the person-wide gate or the person check, `book_*` from the precheck or create,
+  `import_*` from the import); a choice logs `r1_meet_public_choice_offered` with `options_<n>`.
+
+The refusal codes HR will meet most (all logged as `r1_meet_public_refused`, warn):
+
+| `error_type` | What it means | What HR should do |
+|---|---|---|
+| `person_r1_completed` | The person has already done R1: one of their candidate rows (any Ashby record of the typed email) holds a sales_r1 round that is completed or has a counted attempt. Refused before any role is offered (0154). | This person has already done R1; the rule is one R1 per person. If a retake is wanted, grant it from the candidate's R1 page (a retake round is booked again, never refused here). |
+| `import_r1_completed` | The same rule, met by the on-the-spot import (0154; until then the import logged `import_candidate_ineligible` for it, the code of a decision block). | As above: one R1 per person. |
+| `book_r1_completed` | The same rule, met by the precheck or the create for the candidate row being booked (its own done R1). | As above: one R1 per person. |
+| `person_already_booked` | The person already holds a live booking or a live R1 round on one of their candidate rows. The page answers 409 "already booked". | Nothing, unless the earlier booking is wrong: cancel it from its manage link or Mission Control first. |
+| `person_dsar_hold`, `import_dsar_hold`, `book_dsar_hold` | An erasure or a data-subject request (correct, restrict, delete) holds the person. | Resolve the request first; never book around it. |
+| `person_candidate_ineligible`, `import_candidate_ineligible`, `book_candidate_ineligible` | A decision block (an open appeal) on one of the person's candidate rows. | Wait for the appeal to close. |
+
+All of these still answer the candidate with the same `404 not_found` ("We couldn't find your
+application"), except `already_booked` (409). Whether a done R1 gets its own message is with the
+owner.
 
 A person Ashby knows but we do not is imported on the spot (S12): a shell candidate and exactly one
 Active application on an enabled mapping, from Ashby's own values. No resume is fetched and no phone
@@ -5719,8 +5740,9 @@ The `r1_meet_public_setup_error` words from S06:
 
 - `public_config_invalid`, `role_not_configured`, `consent_template_unavailable`, `created_by_unknown`:
   configuration. Fix the named setting.
-- `route_unexpected`, `person_invalid`, `rpc_invalid`, `manage_rpc_invalid`, `manage_replace_invalid`:
-  an answer the code did not expect. Check the deployed migrations against the code.
+- `route_unexpected`, `person_invalid`, `person_state_invalid`, `rpc_invalid`, `manage_rpc_invalid`,
+  `manage_replace_invalid`: an answer the code did not expect. Check the deployed migrations against
+  the code (`person_state_invalid` needs migration 0154).
 - `commit_uncertain`, `commit_inconsistent`: an event may belong to a booking whose commit reply was
   lost (see above).
 - `manage_release_uncertain`, `manage_recovery_failed`, `manage_recovery_enqueue`: a move left a
