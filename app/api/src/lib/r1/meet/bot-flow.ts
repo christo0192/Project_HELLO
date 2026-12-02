@@ -67,6 +67,7 @@ import {
   type R1MeetFlowDeps,
 } from './recall-actions.js';
 import { buildR1MeetCreateBotRequest, r1MeetBookingIdempotencyKey } from './recall-bot.js';
+import { R1_MEET_VIDEO_SWITCH_INVALID, r1MeetVideoSwitch } from './video-config.js';
 import {
   r1MeetIstDay,
   type R1MeetBooking,
@@ -216,7 +217,10 @@ export async function ensureBot(
     if (outputMediaUrl === null) createTicket = null;
   }
 
-  const built = buildR1MeetCreateBotRequest(
+  // The Meet video kill switch, read now: a bot is created with or without video for good.
+  const videoSwitch = r1MeetVideoSwitch(deps.env ?? process.env);
+  if (videoSwitch.invalid) deps.log.error({ error_category: R1_MEET_VIDEO_SWITCH_INVALID });
+  const build = (meetVideo: boolean) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
     {
@@ -224,8 +228,10 @@ export async function ensureBot(
       botNameOverride: deps.config.botNameOverride,
       googleLoginGroupId: deps.config.recall.googleLoginGroupId,
       outputMediaUrl,
+      meetVideo,
     },
   );
+  const built = build(videoSwitch.enabled);
   if (!built.ok) {
     // A booking 0142 accepted cannot fail the builder; the configuration can (and would for all).
     deps.log.error({ error_category: R1_MEET_ALERTS.botCreateFailed, error_type: built.reason });
@@ -238,9 +244,49 @@ export async function ensureBot(
   try {
     bot = await deps.recall.createBot(body, { idempotencyKey });
   } catch (error) {
-    return createFailed(deps, booking, error, meta);
+    // The interview is never lost to the video (owner, 2026-12-02): a create Recall refused for its
+    // BODY (a permanent 4xx the video fields could cause) is sent again at once WITHOUT video, under
+    // its own Idempotency-Key (`<key>-nv`): a refused create made no bot, and a later run that meets the
+    // same refusal (Recall replays a keyed answer for an hour) reaches the same `-nv` key, so Recall
+    // answers its first bot again: never two bots for one booking. Anything else (429, 5xx, timeout,
+    // 507, a key conflict) keeps today's handling and is retried WITH video.
+    if (!videoSwitch.enabled || !r1MeetVideoBodyRejected(error)) return createFailed(deps, booking, error, meta);
+    deps.log.error({
+      error_category: R1_MEET_VIDEO_CREATE_REJECTED,
+      error_type: isRecallError(error) ? error.category : 'unknown',
+      ...(isRecallError(error) && error.httpStatus !== null ? { http_status: error.httpStatus } : {}),
+    });
+    const plain = build(false);
+    if (!plain.ok) throw new R1MeetJobError('r1_meet_bot_body_invalid');
+    const plainBody = Date.parse(plain.joinAt) - nowMs >= R1_MEET_MIN_JOIN_AT_LEAD_MS ? plain.body : joinNow(plain.body);
+    try {
+      bot = await deps.recall.createBot(plainBody, { idempotencyKey: r1MeetNoVideoIdempotencyKey(idempotencyKey) });
+    } catch (plainError) {
+      return createFailed(deps, booking, plainError, meta);
+    }
   }
   return attach(deps, booking, bot.id, createTicket);
+}
+
+/** The one alert of a video create Recall refused for its body (then retried without video). */
+export const R1_MEET_VIDEO_CREATE_REJECTED = 'r1_meet_video_create_rejected';
+
+/** The Idempotency-Key of the no-video retry of one create: its own space, `<key>-nv`. */
+export function r1MeetNoVideoIdempotencyKey(key: string): string {
+  return `${key}-nv`;
+}
+
+/**
+ * A refusal the video fields of the body could cause: Recall's 400 (`bad_request`, the body) or another
+ * permanent 4xx it files as `http_client_error` (422 and the like). Never 401/402/403 (the key, the
+ * credit, the WAF), 404/405, 409 (a key still processing), 429, 507 or a 5xx, timeout or network
+ * failure: those are not about the body and keep today's handling.
+ */
+export function r1MeetVideoBodyRejected(error: unknown): boolean {
+  if (!isRecallError(error)) return false;
+  if (error.category === 'bad_request') return true;
+  return error.category === 'http_client_error' && error.httpStatus !== null && error.httpStatus >= 400 && error.httpStatus <= 499
+    && ![401, 402, 403, 404, 405, 409, 429].includes(error.httpStatus);
 }
 
 /** The create failed: rotate the key when Recall cached the answer, then decide (see the header). */
