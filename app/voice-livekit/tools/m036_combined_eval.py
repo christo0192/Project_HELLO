@@ -284,7 +284,14 @@ class DeepSeek:
         return None
 
     def chat(self, messages: list, *, max_tokens: int = MAX_OUTPUT_TOKENS) -> tuple:
-        body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "stream": False}
+        # Mirror the production phone LLM call (agent.py: temperature=0.6 and
+        # PHONE_LLM_REASONING_EFFORT=none). Without the reasoning switch the
+        # hybrid model thinks first and spends max_tokens on it, so replies
+        # come back empty or cut short and the run measures the harness.
+        body = {
+            "model": self.model, "messages": messages, "max_tokens": max_tokens,
+            "stream": False, "temperature": 0.6, "reasoning_effort": "none",
+        }
         for _attempt in range(2):
             try:
                 response = self._client.post(self.url, json=body, headers=self._headers)
