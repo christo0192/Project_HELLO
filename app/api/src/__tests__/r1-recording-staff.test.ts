@@ -637,3 +637,62 @@ describe('the default config the router reads', () => {
     expect(getR1RecordingConfig({ ...FAKE_S3_ENV }).enabled).toBe(true);
   });
 });
+
+// ── 0155: the Meet interview video in the staff recording view ─────────────────────────────────
+describe('the Meet video (0155)', () => {
+  const MEET_KEY = `r1/${ROUND}/${SESSION}/meet-video.mp4`;
+  const audioRow = () => recordingRow(1, { requested_mode: 'audio', has_video: false, started_at_ms: FIXTURE_NOW_MS - 30 * MIN });
+  const meetRow = (over: Row = {}): Row => ({
+    session_id: SESSION, round_id: ROUND, status: 'ready', key: MEET_KEY, bucket: 'ik-r1-recordings', etag: null,
+    recording_started_at: ago(29 * MIN), duration_ms: 1_195_000, ...over,
+  });
+  const meetRig = (meet: Row | null, user: User = ADMIN) =>
+    rig({ user, tables: staffTables([audioRow()], { interview_round_meet_videos: meet === null ? [] : [meet] }) });
+
+  it('a ready video is what plays: one video/mp4 link, the video\'s own clock, audited as a Meet video download', async () => {
+    const r = meetRig(meetRow());
+    r.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
+    r.store.putObject(MEET_KEY, mp4(256), 'video/mp4');
+    r.tables.interview_round_meet_videos![0]!.etag = (await r.store.head(MEET_KEY))!.etag;
+    const response = await r.mint();
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ state: 'ready', mode: 'single', has_video: true, meet_video: 'ready',
+      content_type: 'video/mp4', duration_ms: 1_195_000, started_at_ms: FIXTURE_NOW_MS - 29 * MIN });
+    expect(parseMemoryUrl(response.body.url)).toMatchObject({ key: MEET_KEY });
+    expect(audits.find((e) => e.event === 'recording.download')?.metadata).toMatchObject({ resource: 'r1_meet_video', layout: 'meet_video' });
+    expectNoLeak({ ...response.body, url: undefined }, true);
+  });
+  it('a viewer gets it too; an interviewer who does not own the candidate gets the same 403 as before', async () => {
+    const ok = meetRig(meetRow(), VIEWER);
+    ok.store.putObject(MEET_KEY, mp4(64), 'video/mp4');
+    ok.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
+    expect((await ok.mint()).status).toBe(200);
+    const denied = meetRig(meetRow(), OTHER_INTERVIEWER);
+    expect((await denied.mint()).status).toBe(403);
+  });
+  it('a ready video whose object is gone: the VIDEO row is marked failed, the audio plays instead', async () => {
+    const r = meetRig(meetRow());
+    r.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
+    const response = await r.mint();
+    expect(response.status).toBe(200);
+    expect(response.body.has_video).toBe(false);
+    expect(parseMemoryUrl(response.body.url)).toMatchObject({ key: KEYS.stream });
+    expect(r.tables.interview_round_meet_videos![0]).toMatchObject({ status: 'failed', failure_reason: 'object_missing' });
+    expect(r.row().status).toBe('ready');
+    expect(audits.some((e) => e.event === 'recording.quarantined' && (e.metadata as Row).resource === 'r1_meet_video')).toBe(true);
+  });
+  it.each([['awaiting', 'pending'], ['fetching', 'pending'], ['failed', 'unavailable']] as const)(
+    'a %s video says %s, and the audio stays playable', async (status, word) => {
+      const r = meetRig(meetRow({ status, key: null }));
+      r.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
+      const response = await r.mint();
+      expect(response.body).toMatchObject({ meet_video: word, has_video: false });
+      expect(parseMemoryUrl(response.body.url)).toMatchObject({ key: KEYS.stream });
+    });
+  it('no video row (the switch was off, or a browser round): the answer is exactly as before', async () => {
+    const r = meetRig(null);
+    r.store.putObject(KEYS.stream, mp4(64), 'audio/mp4');
+    const response = await r.mint();
+    expect('meet_video' in response.body).toBe(false);
+  });
+});
