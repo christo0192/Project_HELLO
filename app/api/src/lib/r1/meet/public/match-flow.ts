@@ -26,6 +26,11 @@
  * the one booking for the same candidate. The invite address is never decided here (calendar-sync
  * sends to the on-file address); `no_on_file_email` is checked on the owner record.
  *
+ * PERSON FIRST (0154). Right after the flags, and before any application is read or any role is
+ * offered, `r1_meet_public_person_state` answers for the whole person: dsar_hold,
+ * candidate_ineligible, already_booked or r1_completed refuse there (logged `person_<code>`), so a
+ * person who cannot book is never shown a choice. Every later check stays.
+ *
  * LOGS. Every refusal logs ONE line: `error_category` = its alert (`r1_meet_public_ambiguous_match`,
  * `r1_meet_public_unmapped_job`) or `r1_meet_public_refused` (warn), and `error_type` = the closed
  * refusal code. A read we cannot trust or bound answers `unavailable` with
@@ -53,6 +58,7 @@ import { decideR1PublicEmailRows, decideR1PublicPhoneRows, readR1PublicAshbyCand
   type R1PublicMatchRefusal, type R1PublicMatchUnavailable,
   type R1PublicAshbyCandidateHit } from './match.js';
 import { matchR1MeetChoiceOption, mintR1MeetChoiceOption } from './tokens.js';
+import { readR1PublicPersonState } from './person-state-store.js';
 import { readBounded } from './bounded-reads.js';
 
 export interface R1PublicMatchFlowDeps {
@@ -71,9 +77,12 @@ export type R1PublicMatchFlowAnswer =
     /** Every Ashby record of the person (UUID-shaped), for the SQL person check. */
     readonly ashbyCandidateIds: readonly string[] }
   | { readonly status: 'choose'; readonly options: readonly R1PublicChoiceOption[] }
-  | { readonly status: 'not_found' | 'unavailable' };
+  | { readonly status: 'not_found' | 'unavailable' }
+  /** The person-wide gate (0154) found a live booking of the person: book.ts answers 409. */
+  | { readonly status: 'already_booked' };
 const unavailable = Object.freeze({ status: 'unavailable' as const });
 const notFound = Object.freeze({ status: 'not_found' as const });
+const alreadyBooked = Object.freeze({ status: 'already_booked' as const });
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Ashby errors that mean "this record is not there" (a merged-away id), not "Ashby is down". */
@@ -199,6 +208,23 @@ export async function matchR1PublicBooking(deps: R1PublicMatchFlowDeps, input: {
     if (personIds.length === 0 || personIds.length > R1_PUBLIC_MAX_PERSON_IDS) return limit('pool_limit');
     const flags = decideR1PublicPoolFlags(people.map((p) => p.hit));
     if (!flags.ok) return refuse(flags.reason);
+
+    // The person-wide gate (0154): a DSAR hold, a decision block, a live booking or one R1 per person
+    // refuses HERE, before any application is read or any role is offered. The later steps (the
+    // import, the person check, the precheck, the create) keep every check; 0154 refuses only where
+    // they would refuse too, so this changes when the refusal comes, never whether.
+    deps.check();
+    const state = await readR1PublicPersonState(deps.db, { ashbyCandidateIds: personIds, nowIso: new Date(deps.now()).toISOString() });
+    deps.check();
+    if (state.status === 'invalid_request') {
+      deps.log.error({ error_category: 'r1_meet_public_setup_error', error_type: 'person_state_invalid' });
+      return unavailable;
+    }
+    if (state.status === 'refused') {
+      deps.log.warn({ error_category: 'r1_meet_public_refused', error_type: `person_${state.code}` });
+      // As book.ts answers the person check today: a live booking is 409 (after its replay re-read).
+      return state.code === 'already_booked' ? alreadyBooked : notFound;
+    }
 
     // The union of applications over the pool, plus the email rows' applications (hints).
     const applicationIds = [...new Map([...people.flatMap((p) => p.hit.applicationIds), ...emailRows.applicationIds]

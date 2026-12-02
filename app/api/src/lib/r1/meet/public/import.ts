@@ -85,6 +85,8 @@ export const R1_PUBLIC_IMPORT_REFUSALS = Object.freeze([
   'not_active',
   'dsar_hold',
   'candidate_ineligible',
+  // 0154: one R1 per Ashby person has its own code (logged `import_r1_completed`; still 404).
+  'r1_completed',
   'candidate_flagged',
   'ashby_unavailable',
   'invalid',

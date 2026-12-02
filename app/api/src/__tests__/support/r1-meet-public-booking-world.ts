@@ -66,7 +66,7 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
     .filter((l) => l.provider === 'ashby' && same(l.external_candidate_id, person)).map((l) => l.candidate_id));
   const s12 = async (name: string, a: Record<string, any>): Promise<FakeAnswer> => {
     if (!['r1_meet_public_local_rows', 'r1_meet_public_person_r1_check', 'r1_meet_public_import_application',
-      'r1_meet_public_person_check', 'r1_meet_public_import_person_application'].includes(name)) return db.client.rpc(name, a);
+      'r1_meet_public_person_check', 'r1_meet_public_import_person_application', 'r1_meet_public_person_state'].includes(name)) return db.client.rpc(name, a);
     db.calls.push({ kind: 'rpc', name, args: structuredClone(a) }); timeline.push(`db:${name.replace(/^r1_meet_/, '')}`);
     const ok = (data: unknown): FakeAnswer => ({ data, error: null });
     const no = (code: string) => ok({ status: 'refused', code });
@@ -84,6 +84,31 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
           dsar_hold: held(new Set([c.id])), decision_blocked: c.decision_use_blocked_at !== null });
       }
       return ok({ status: 'ok', rows: rows.slice(0, a.p_limit) });
+    }
+    // 0154 §3: the person-wide gate over the pool, no candidate and no application.
+    if (name === 'r1_meet_public_person_state') {
+      const pool = a.p_ashby_candidate_ids as string[];
+      if (!Array.isArray(pool) || pool.length < 1 || pool.length > 200) return ok({ status: 'invalid_request', field: 'ashby_candidate_ids' });
+      const mine = new Set<unknown>();
+      for (const person of pool) for (const c of personCandidates(person)) if (c !== null) mine.add(c);
+      const nowMs = Date.parse(a.p_now);
+      if (held(mine) || db.tables.ashby_application_links.some((l) => pool.some((p) => same(l.external_candidate_id, p))
+        && l.terminal_reason === 'subject_erasure')) return no('dsar_hold');
+      if (db.tables.candidates.some((c) => mine.has(c.id) && c.decision_use_blocked_at != null)) return no('candidate_ineligible');
+      const LIVE = ['pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call'];
+      const reusable = (r: Record<string, any>) => (r.channel ?? 'browser') === 'meet' && ['invited', 'in_progress'].includes(r.status)
+        && Date.parse(r.expires_at) > nowMs && (r.starts_used ?? 0) < 3 && (r.attempts_counted ?? 0) < (r.attempts_allowed ?? 2)
+        && !db.tables.call_sessions.some((x) => x.interview_round_id === r.id && ['created', 'waiting', 'in_progress'].includes(x.status))
+        && !db.tables.r1_meet_bookings.some((b) => b.round_id === r.id && !['completed', 'cancelled', 'failed', 'drained'].includes(b.status));
+      if (db.tables.r1_meet_bookings.some((b) => mine.has(b.candidate_id) && LIVE.includes(b.status))
+        || db.tables.interview_rounds.some((r) => mine.has(r.candidate_id) && r.kind === 'sales_r1'
+          && (r.status === 'in_progress' || (r.status === 'invited' && Date.parse(r.expires_at) > nowMs)) && !reusable(r))) return no('already_booked');
+      for (const c of mine) {
+        if (completed(new Set([c])) && !db.tables.interview_rounds.some((r) => r.candidate_id === c && r.kind === 'sales_r1' && reusable(r))) {
+          return no('r1_completed');
+        }
+      }
+      return ok({ status: 'eligible' });
     }
     const link = db.tables.ashby_application_links.find((l) => l.provider === 'ashby' && l.external_application_id === a.p_ashby_application_id);
     if (name === 'r1_meet_public_person_r1_check') {
@@ -117,7 +142,8 @@ export function createR1MeetPublicBookingWorld(options: R1MeetPublicBookingWorld
     if (link?.terminal_state != null) return no('application_terminal');
     if (link && link.candidate_id === null) return no('link_unbound');
     if (link) return ok({ status: 'exists', candidate_id: link.candidate_id, application_link_id: link.id });
-    if (completed(ids)) return no('candidate_ineligible');
+    // 0154 §4: one R1 per Ashby person has its own code.
+    if (completed(ids)) return no('r1_completed');
     const mapping = db.tables.ashby_job_mappings.find((m) => m.provider === 'ashby' && m.external_job_id === a.p_ashby_job_id && m.status === 'enabled' && m.archived_at === null);
     if (!mapping) return no('mapping_unavailable');
     const shell = db.seedCandidate({ id: fixtureId(), name: a.p_name, email: a.p_email, phone_e164: a.p_phone_e164,

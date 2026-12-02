@@ -843,11 +843,12 @@ describe('(7) every log line is closed and carries no personal data', () => {
   });
 });
 
-// ── (8) Parity with migration 0151 (the 0144 import with the pool) ─────────────
+// ── (8) Parity with the import's newest declaration: migration 0154 (the 0144 import with the
+// pool since 0151, its bound since 0153, its r1_completed code since 0154) ─────────────
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const M0144 = readFileSync(
-  path.resolve(here, '../../../supabase/migrations/0151_r1_meet_public_duplicates.sql'),
+  path.resolve(here, '../../../supabase/migrations/0154_r1_meet_public_person_first.sql'),
   'utf8',
 ).replace(/\r\n/g, '\n');
 
@@ -878,7 +879,8 @@ describe('(8) parity with migration 0151', () => {
 
   it('the refusal codes and the invalid fields are the RPC\'s, in its order', () => {
     const text = importFunction();
-    const codes = distinct([...text.matchAll(/'code', '([a-z_]+)'/g)].map((m) => m[1]!));
+    // Codes may carry digits (r1_completed, 0154).
+    const codes = distinct([...text.matchAll(/'code', '([a-z0-9_]+)'/g)].map((m) => m[1]!));
     const fields = distinct([...text.matchAll(/'field', '([a-z_]+)'/g)].map((m) => m[1]!));
     expect([...R1_PUBLIC_IMPORT_REFUSAL_CODES]).toEqual(codes);
     expect([...R1_PUBLIC_IMPORT_INVALID_FIELDS]).toEqual(fields);
@@ -897,6 +899,7 @@ describe('(8) parity with migration 0151', () => {
       'not_active',
       'dsar_hold',
       'candidate_ineligible',
+      'r1_completed',
       'candidate_flagged',
       'ashby_unavailable',
       'invalid',

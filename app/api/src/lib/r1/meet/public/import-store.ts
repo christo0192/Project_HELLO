@@ -40,12 +40,17 @@ type Db = typeof supabase;
  */
 export const R1_PUBLIC_IMPORT_RPC = 'r1_meet_public_import_person_application';
 
-/** The RPC's refusal codes, in its order of precedence (0144 §7). Frozen. */
+/**
+ * The RPC's refusal codes, in its order of precedence (0144 §7). `r1_completed` is its step 5, one R1
+ * per Ashby person (0154; until then that step answered `candidate_ineligible`, which stays the code
+ * of a decision block). Frozen.
+ */
 export const R1_PUBLIC_IMPORT_REFUSAL_CODES = Object.freeze([
   'dsar_hold',
   'candidate_ineligible',
   'application_terminal',
   'link_unbound',
+  'r1_completed',
   'mapping_unavailable',
 ] as const);
 export type R1PublicImportRefusalCode = (typeof R1_PUBLIC_IMPORT_REFUSAL_CODES)[number];
