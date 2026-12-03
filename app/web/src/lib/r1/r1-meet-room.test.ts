@@ -74,6 +74,7 @@ vi.mock('livekit-client', () => {
     Room: FakeRoom,
     RoomEvent: {
       TrackSubscribed: 'trackSubscribed',
+      TrackUnsubscribed: 'trackUnsubscribed',
       ActiveSpeakersChanged: 'activeSpeakersChanged',
       TranscriptionReceived: 'transcriptionReceived',
       ParticipantConnected: 'participantConnected',
@@ -839,5 +840,125 @@ describe('dispose', () => {
     const { controller, handlers } = setup();
     expect(() => controller.dispose()).not.toThrow();
     expect(handlers.onEnded).not.toHaveBeenCalled();
+  });
+});
+
+describe('the glow tile feed (agent only, never throws into the room)', () => {
+  function feedSetup() {
+    const base = setup();
+    const feed = {
+      onAgentState: vi.fn(),
+      onAgentAudioTrack: vi.fn(),
+      onReportedLevels: vi.fn(),
+      onAgentTranscript: vi.fn(),
+    };
+    Object.assign(base.handlers, feed);
+    return { ...base, feed };
+  }
+
+  it('reports lk.agent.state from the agent only, on change and on join, null when it goes', async () => {
+    const { controller, audio, feed, handlers } = feedSetup();
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    room.emit('participantConnected', { kind: 4, identity: 'agent', attributes: { 'lk.agent.state': 'listening' } });
+    expect(feed.onAgentState).toHaveBeenLastCalledWith('listening');
+    room.emit('participantAttributesChanged', { 'lk.agent.state': 'thinking' }, {
+      kind: 4, identity: 'agent', attributes: { 'lk.agent.state': 'thinking' },
+    });
+    expect(feed.onAgentState).toHaveBeenLastCalledWith('thinking');
+    // A state change alone moves nothing else: the clock is not restarted from a stale number.
+    const clockCalls = (handlers.onRoleplayLeft as ReturnType<typeof vi.fn>).mock.calls.length;
+    room.emit('participantAttributesChanged', { 'lk.agent.state': 'speaking' }, {
+      kind: 4, identity: 'agent', attributes: { 'lk.agent.state': 'speaking', rpleft: '60' },
+    });
+    expect((handlers.onRoleplayLeft as ReturnType<typeof vi.fn>).mock.calls.length).toBe(clockCalls);
+    // Anyone else claiming a state is ignored.
+    const before = feed.onAgentState.mock.calls.length;
+    room.emit('participantAttributesChanged', { 'lk.agent.state': 'thinking' }, {
+      kind: 0, identity: 'someone', attributes: { 'lk.agent.state': 'thinking' },
+    });
+    expect(feed.onAgentState.mock.calls.length).toBe(before);
+    room.emit('participantDisconnected', { kind: 4, identity: 'agent' });
+    expect(feed.onAgentState).toHaveBeenLastCalledWith(null);
+  });
+
+  it('hands over the played track of the agent audio only, and null when it is unsubscribed', async () => {
+    const { controller, audio, feed } = feedSetup();
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    const mediaStreamTrack = { id: 'played' };
+    room.emit('trackSubscribed', { kind: 'audio', attach: vi.fn(), mediaStreamTrack }, {}, { kind: 0 });
+    expect(feed.onAgentAudioTrack).not.toHaveBeenCalled();
+    room.emit('trackSubscribed', { kind: 'audio', attach: vi.fn(), mediaStreamTrack }, {}, { kind: 4 });
+    expect(feed.onAgentAudioTrack).toHaveBeenLastCalledWith(mediaStreamTrack);
+    room.emit('trackUnsubscribed', { kind: 'audio' }, {}, { kind: 0 });
+    expect(feed.onAgentAudioTrack).toHaveBeenCalledTimes(1);
+    room.emit('trackUnsubscribed', { kind: 'audio' }, {}, { kind: 4 });
+    expect(feed.onAgentAudioTrack).toHaveBeenLastCalledWith(null);
+  });
+
+  it("captions the interviewer's own transcription, never anyone else's", async () => {
+    const { controller, audio, feed } = feedSetup();
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    const segment = { id: 'SG_1', text: 'hello', final: false, language: 'en', firstReceivedTime: 1 };
+    room.emit('transcriptionReceived', [segment], { kind: 0, identity: 'candidate' });
+    room.emit('transcriptionReceived', [segment], undefined);
+    room.emit('transcriptionReceived', [segment], { kind: 0, attributes: { hello_speaker: 'interviewer' } });
+    expect(feed.onAgentTranscript).not.toHaveBeenCalled();
+    room.emit('transcriptionReceived', [segment], { kind: 4, identity: 'agent' });
+    expect(feed.onAgentTranscript).toHaveBeenCalledWith([{ id: 'SG_1', text: 'hello', final: false }]);
+  });
+
+  it("reports LiveKit's levels for the agent and the bridge itself, clamped", async () => {
+    const { controller, audio, feed } = feedSetup();
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom() as FakeRoomShape & { localParticipant: { audioLevel?: number } };
+    room.localParticipant.audioLevel = 0.3;
+    room.emit('activeSpeakersChanged', [{ kind: 4, audioLevel: 7 }, room.localParticipant, { kind: 0, audioLevel: 0.9 }]);
+    expect(feed.onReportedLevels).toHaveBeenLastCalledWith(1, 0.3);
+    room.emit('activeSpeakersChanged', []);
+    expect(feed.onReportedLevels).toHaveBeenLastCalledWith(0, 0);
+  });
+
+  it('a tile handler that throws never reaches the room, and the phase still flows', async () => {
+    const { controller, audio, feed, handlers } = feedSetup();
+    for (const fn of Object.values(feed)) {
+      fn.mockImplementation(() => {
+        throw new Error('tile broke');
+      });
+    }
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    expect(() => {
+      room.emit('participantConnected', { kind: 4, identity: 'agent', attributes: { 'lk.agent.state': 'listening', phase: 'opening' } });
+      room.emit('trackSubscribed', { kind: 'audio', attach: vi.fn(), mediaStreamTrack: {} }, {}, { kind: 4 });
+      room.emit('activeSpeakersChanged', [{ kind: 4, audioLevel: 0.5 }]);
+      room.emit('transcriptionReceived', [{ id: 'a', text: 'b', final: true }], { kind: 4 });
+    }).not.toThrow();
+    expect(handlers.onPhase).toHaveBeenCalledWith('opening');
+  });
+
+  it('the classic tile passes no feed handlers, and nothing breaks', async () => {
+    const { controller, audio } = setup();
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    expect(() => {
+      room.emit('participantConnected', { kind: 4, identity: 'agent', attributes: { 'lk.agent.state': 'listening' } });
+      room.emit('activeSpeakersChanged', [{ kind: 4, audioLevel: 0.5 }]);
+      room.emit('transcriptionReceived', [{ id: 'a', text: 'b', final: true }], { kind: 4 });
+      room.emit('trackUnsubscribed', { kind: 'audio' }, {}, { kind: 4 });
+    }).not.toThrow();
+  });
+
+  it('reports nothing after the interview ended', async () => {
+    const { controller, audio, feed } = feedSetup();
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    announce(room, 'ended');
+    room.emit('transcriptionReceived', [{ id: 'a', text: 'late', final: true }], { kind: 4 });
+    room.emit('activeSpeakersChanged', [{ kind: 4, audioLevel: 0.5 }]);
+    expect(feed.onAgentTranscript).not.toHaveBeenCalled();
+    expect(feed.onReportedLevels).not.toHaveBeenCalled();
   });
 });

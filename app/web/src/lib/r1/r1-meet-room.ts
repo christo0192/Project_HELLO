@@ -47,6 +47,13 @@
  *   - There is NO completion call and no recorder. The R1 worker owns the recording and the
  *     terminal write; the bridge only leaves the room.
  *
+ * The glow tile's feed (2026-12-03, optional handlers; the classic tile passes none): the
+ * interviewer's `lk.agent.state`, the MediaStreamTrack her audio is played from (so the tile can
+ * MEASURE what the meeting hears, read-only: r1-meet-levels.ts), LiveKit's reported levels as a
+ * fallback, and her own transcription. All four come from AGENT-kind participants only, exactly
+ * like the phase. They are reported through `feed`, which never throws back into livekit-client's
+ * event loop: a failing tile cannot disturb the voice bridge.
+ *
  * The ending rules are REPLICATED from r1-room.ts, not shared with it: the live browser
  * controller stays untouched by the Meet work, and r1-meet-room.test.ts runs the same ending
  * scenarios to keep the two in step. Do not edit r1-room.ts for the bridge.
@@ -62,15 +69,20 @@ import {
   type LocalAudioTrack,
   type Participant,
   type TrackPublishOptions,
+  type TranscriptionSegment,
 } from 'livekit-client';
 import {
   isAgentParticipant,
   R1_AGENT_ATTRIBUTES,
+  R1_AGENT_STATE_ATTRIBUTE,
   R1_LEAD_NAME_ATTRIBUTE,
   R1_ROLEPLAY_LEFT_ATTRIBUTE,
+  trustedAgentState,
   trustedSignals,
   type PhaseSource,
+  type R1AgentState,
 } from './r1-agent';
+import type { R1MeetCaptionSegment } from './r1-meet-caption';
 import { R1_ROOM_OPTIONS } from './r1-media';
 import { R1_PHASE_ATTRIBUTE, type R1Phase } from './r1-phase';
 
@@ -126,6 +138,14 @@ export interface R1MeetRoomHandlers {
   /** Whether at least one AGENT-kind participant is in the room (reported on change). */
   onAgentPresent: (present: boolean) => void;
   onEnded: (reason: R1MeetEndReason) => void;
+  /** The glow tile only: the interviewer's `lk.agent.state`, or null when absent or gone. */
+  onAgentState?: (state: R1AgentState | null) => void;
+  /** The glow tile only: the track her voice is played from (to measure, never to touch), or null. */
+  onAgentAudioTrack?: (track: MediaStreamTrack | null) => void;
+  /** The glow tile only: LiveKit's reported levels (0..1), the interviewer's and the bridge's own. */
+  onReportedLevels?: (agent: number, local: number) => void;
+  /** The glow tile only: the interviewer's own transcription segments (never anyone else's). */
+  onAgentTranscript?: (segments: R1MeetCaptionSegment[]) => void;
 }
 
 export interface R1MeetRoomController {
@@ -180,6 +200,20 @@ export function createR1MeetRoom(
     return true;
   }
 
+  /** Report to the glow tile. A tile that throws is its own problem, never the bridge's. */
+  function feed(report: () => void): void {
+    if (finished) return;
+    try {
+      report();
+    } catch {
+      // The tile falls back on its own; the room carries on.
+    }
+  }
+
+  function clampLevel(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+  }
+
   function finish(reason: R1MeetEndReason): void {
     if (claimEnd()) handlers.onEnded(reason);
   }
@@ -204,6 +238,7 @@ export function createR1MeetRoom(
     if (after) stopGrace();
     else armGrace();
     if (before !== after && !finished) handlers.onAgentPresent(after);
+    if (!after) feed(() => handlers.onAgentState?.(null));
   }
 
   function applyPhase(phase: R1Phase | null): void {
@@ -241,6 +276,10 @@ export function createR1MeetRoom(
     if (finished) return;
     if (moved(R1_LEAD_NAME_ATTRIBUTE)) handlers.onLeadName(signals.leadName);
     if (moved(R1_ROLEPLAY_LEFT_ATTRIBUTE)) handlers.onRoleplayLeft(signals.rpleft);
+    if (moved(R1_AGENT_STATE_ATTRIBUTE)) {
+      const state = trustedAgentState(participant);
+      feed(() => handlers.onAgentState?.(state));
+    }
   }
 
   function syncAgents(target: Room): void {
@@ -272,8 +311,29 @@ export function createR1MeetRoom(
       const element = getAudioElement();
       if (track.kind === Track.Kind.Audio && isAgentParticipant(participant) && element) {
         track.attach(element);
+        const played = track.mediaStreamTrack;
+        feed(() => handlers.onAgentAudioTrack?.(played ?? null));
       }
     });
+    target.on(RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
+      if (track.kind === Track.Kind.Audio && isAgentParticipant(participant)) {
+        feed(() => handlers.onAgentAudioTrack?.(null));
+      }
+    });
+    target.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
+      const agent = speakers.find((speaker) => isAgentParticipant(speaker));
+      const local = speakers.find((speaker) => speaker === target.localParticipant);
+      const levels = [clampLevel(agent?.audioLevel), clampLevel(local?.audioLevel)] as const;
+      feed(() => handlers.onReportedLevels?.(levels[0], levels[1]));
+    });
+    target.on(
+      RoomEvent.TranscriptionReceived,
+      (segments: TranscriptionSegment[], participant?: Participant) => {
+        if (!isAgentParticipant(participant)) return;
+        const lines = segments.map(({ id, text, final }) => ({ id, text, final }));
+        feed(() => handlers.onAgentTranscript?.(lines));
+      },
+    );
     target.on(RoomEvent.ParticipantConnected, (participant) => {
       trackAgent(participant, true);
       applySignals(participant);
@@ -284,7 +344,8 @@ export function createR1MeetRoom(
     target.on(
       RoomEvent.ParticipantAttributesChanged,
       (changed: Record<string, string>, participant: Participant) => {
-        if (!R1_AGENT_ATTRIBUTES.some((key) => key in changed)) return;
+        const watched = R1_AGENT_ATTRIBUTES.some((key) => key in changed);
+        if (!watched && !(R1_AGENT_STATE_ATTRIBUTE in changed)) return;
         applySignals(participant, changed);
       },
     );

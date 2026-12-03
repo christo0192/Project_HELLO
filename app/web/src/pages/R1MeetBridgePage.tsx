@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LocalAudioTrack } from 'livekit-client';
 import { R1MeetTile, type MeetStage } from '../components/candidate-r1/R1MeetTile';
 import { R1Shell } from '../components/candidate-r1/R1Screens';
+import { R1MeetGlowBoundary, R1MeetGlowTile } from '../components/r1-meet-glow/R1MeetGlowTile';
+import { logR1GlowFallback, type R1GlowFailure } from '../components/r1-meet-glow/glow-fallback';
 import { checkCapabilitySupport } from '../lib/capability-check';
 import { r1Api } from '../lib/r1/r1-api';
 import { anchorClock, retimeClock, type R1Clock } from '../lib/r1/r1-clock';
-import { captureMeetTicket } from '../lib/r1/r1-link';
+import { captureMeetTicket, readMeetTileChoice } from '../lib/r1/r1-link';
 import { runMeetExchange } from '../lib/r1/r1-meet';
+import { clearR1MeetFeed, createR1MeetFeed, pushR1MeetSegments } from '../lib/r1/r1-meet-feed';
 import {
   captureMeetAudio,
   createR1MeetRoom,
@@ -46,6 +49,13 @@ import { isLeadCardVisible, type R1Phase } from '../lib/r1/r1-phase';
  *   - The tile never shows the candidate's name (there is no source for it) and the page loads
  *     no third-party script, font, image or stylesheet. Every request already carries no
  *     referrer; the page also declares a no-referrer policy while it is mounted.
+ *   - Which tile (2026-12-03): the glow tile (components/r1-meet-glow) unless the API's
+ *     `R1_MEET_TILE` switch put `tile=classic` in the fragment (read before the strip). Any failure
+ *     of the glow tile (its chunk, Rive, a canvas, a frame, a render) brings the classic tile back
+ *     for the rest of the call, with one log line `r1_meet_tile_fallback <label>`. The hidden
+ *     <audio> element sits OUTSIDE both tiles, so switching tiles never re-creates it: the voice
+ *     the meeting hears is never interrupted by the picture. The glow tile only READS levels
+ *     (r1-meet-levels.ts) from the tracks the feed points at.
  */
 
 export function R1MeetBridgePage() {
@@ -56,6 +66,11 @@ export function R1MeetBridgePage() {
   const [leadName, setLeadName] = useState<string | null>(null);
   const [roleplayClock, setRoleplayClock] = useState<R1Clock | null>(null);
   const [lastActive, setLastActive] = useState<R1Phase | null>(null);
+  // Read during the first render, before the capture effect strips the fragment.
+  const [tileChoice] = useState(() => readMeetTileChoice());
+  const [glowFailure, setGlowFailure] = useState<R1GlowFailure | null>(null);
+  /** The glow tile's live inputs: written by the room, read by the tile's frame loop. */
+  const feedRef = useRef(createR1MeetFeed());
 
   const ticketRef = useRef<string | null>(null);
   const mountedRef = useRef(false);
@@ -81,12 +96,14 @@ export function R1MeetBridgePage() {
   // or publish a track, so every step checks `mountedRef` before it acts.
   useEffect(() => {
     mountedRef.current = true;
+    const feed = feedRef.current;
     return () => {
       mountedRef.current = false;
       controllerRef.current?.dispose();
       controllerRef.current = null;
       audioTrackRef.current?.stop();
       audioTrackRef.current = null;
+      clearR1MeetFeed(feed);
     };
   }, []);
 
@@ -100,9 +117,11 @@ export function R1MeetBridgePage() {
     const ticket = ticketRef.current;
     if (!ticket) return;
 
+    const feed = feedRef.current;
     const stopAudio = (): void => {
       audioTrackRef.current?.stop();
       audioTrackRef.current = null;
+      feed.meetingTrack = null;
     };
 
     const endInterview = (reason: R1MeetEndReason): void => {
@@ -129,6 +148,18 @@ export function R1MeetBridgePage() {
       },
       onAgentPresent: setAgentPresent,
       onEnded: endInterview,
+      // The glow tile's feed: plain writes, no re-render (r1-meet-feed.ts).
+      onAgentState: (state) => {
+        feed.agentState = state;
+      },
+      onAgentAudioTrack: (track) => {
+        feed.agentTrack = track;
+      },
+      onReportedLevels: (agent, local) => {
+        feed.reportedAgentLevel = agent;
+        feed.reportedLocalLevel = local;
+      },
+      onAgentTranscript: (segments) => pushR1MeetSegments(feed, segments),
     };
 
     const start = async (): Promise<void> => {
@@ -149,6 +180,7 @@ export function R1MeetBridgePage() {
         return;
       }
       audioTrackRef.current = audio;
+      feed.meetingTrack = audio.mediaStreamTrack ?? null;
       const outcome = await runMeetExchange({
         ticket,
         exchange: (value, resumeToken) => r1Api.meetExchange(value, resumeToken),
@@ -196,18 +228,38 @@ export function R1MeetBridgePage() {
     void start();
   }, []);
 
+  const onGlowFallback = useCallback((reason: R1GlowFailure): void => {
+    logR1GlowFallback(reason);
+    setGlowFailure((current) => current ?? reason);
+  }, []);
+
+  const tile = {
+    stage,
+    phase,
+    agentPresent,
+    leadName,
+    leadVisible: isLeadCardVisible(phase, lastActive),
+    roleplayClock,
+  };
+  const glow = tileChoice === 'glow' && glowFailure === null;
+
+  // The <audio> element is the last child in BOTH branches' parent, so changing tiles never
+  // unmounts it (the interviewer's voice keeps playing into the meeting).
   return (
-    <R1Shell>
+    <>
       <meta name="referrer" content="no-referrer" />
-      <R1MeetTile
-        stage={stage}
-        phase={phase}
-        agentPresent={agentPresent}
-        leadName={leadName}
-        leadVisible={isLeadCardVisible(phase, lastActive)}
-        roleplayClock={roleplayClock}
-      />
-      <audio ref={audioElementRef} autoPlay playsInline className="hidden" />
-    </R1Shell>
+      {glow ? (
+        <R1MeetGlowBoundary onFallback={onGlowFallback}>
+          <R1MeetGlowTile {...tile} feed={feedRef.current} onFallback={onGlowFallback} />
+        </R1MeetGlowBoundary>
+      ) : (
+        <R1Shell>
+          <div className="contents" data-tile="classic" data-fallback={glowFailure ?? undefined}>
+            <R1MeetTile {...tile} />
+          </div>
+        </R1Shell>
+      )}
+      <audio ref={audioElementRef} autoPlay playsInline className="hidden" aria-hidden="true" />
+    </>
   );
 }

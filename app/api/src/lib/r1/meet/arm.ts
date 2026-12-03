@@ -64,6 +64,7 @@ import {
   r1MeetDerivedKey,
   type MintedR1MeetTicket,
 } from './ticket.js';
+import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
 import { RECALL_DEFAULT_RETRY_AFTER_MS } from '../../../integrations/recall/client.js';
 import { isRecallError, type RecallError } from '../../../integrations/recall/errors.js';
 import type { RecallBot } from '../../../integrations/recall/types.js';
@@ -192,6 +193,10 @@ export async function armBridge(
   }
   if (r1MeetBotEnded(bot)) return r1MeetIgnored('bot_ended');
 
+  // The camera tile switch (tile-config.ts): one read, and at most one alert, per arm.
+  const tileSwitch = r1MeetTileSwitch(deps.env ?? process.env);
+  if (tileSwitch.invalid) deps.log.error({ error_category: R1_MEET_TILE_SWITCH_INVALID });
+
   // 2. A fresh ticket, armed; minted again only when the RPC says this digest cannot be used.
   let armed: Armed | null = null;
   for (let attempt = 0; attempt < R1_MEET_ARM_MINT_ATTEMPTS && armed === null; attempt += 1) {
@@ -205,7 +210,7 @@ export async function armBridge(
       deps.log.error({ error_category: R1_MEET_ALERTS.armRefused, error_type: 'no_ticket' });
       return r1MeetIgnored('arm_no_ticket');
     }
-    const pageUrl = r1MeetBridgePageUrl(deps.config.bridgePageUrl, minted.ticket);
+    const pageUrl = r1MeetBridgePageUrl(deps.config.bridgePageUrl, minted.ticket, tileSwitch.tile);
     if (pageUrl === null) {
       deps.log.error({ error_category: R1_MEET_ALERTS.armRefused, error_type: 'page_url' });
       return r1MeetIgnored('arm_page_url');

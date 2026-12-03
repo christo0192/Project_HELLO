@@ -27,6 +27,7 @@ export const ParticipantKind = { STANDARD: 0, INGRESS: 1, EGRESS: 2, SIP: 3, AGE
 
 export const RoomEvent = {
   TrackSubscribed: 'trackSubscribed',
+  TrackUnsubscribed: 'trackUnsubscribed',
   ActiveSpeakersChanged: 'activeSpeakersChanged',
   TranscriptionReceived: 'transcriptionReceived',
   ParticipantConnected: 'participantConnected',
@@ -129,6 +130,12 @@ export interface R1MockControls {
   setAgentAttributes(attributes: Record<string, string>): void;
   speak(level: number): void;
   caption(id: string, text: string, final: boolean): void;
+  /**
+   * The interviewer's voice arrives: a REMOTE audio track wrapping `mediaStreamTrack` (the test
+   * builds a real one in the page, e.g. an oscillator), subscribed and attached as the SDK does.
+   * `null` unsubscribes it.
+   */
+  subscribeAgentAudio(mediaStreamTrack: MediaStreamTrack | null): void;
   /** A non-agent participant tries to drive the page (must be ignored). */
   intrude(attributes: Record<string, string>): void;
   /** The interviewer leaves the room (it stays in the room until this is called). */
@@ -350,6 +357,17 @@ function ensureControls(): R1MockControls {
       const agent = controls.agent();
       if (!room || !agent) throw new Error('no agent in the room');
       room.emit(RoomEvent.TranscriptionReceived, [{ id, text, final, language: 'en' }], agent);
+    },
+    subscribeAgentAudio(mediaStreamTrack) {
+      const room = controls.current();
+      const agent = controls.agent();
+      if (!room || !agent) throw new Error('no agent in the room');
+      if (mediaStreamTrack === null) {
+        room.emit(RoomEvent.TrackUnsubscribed, { kind: 'audio' }, {}, agent);
+        return;
+      }
+      const remote = new MockLocalTrack('audio', mediaStreamTrack);
+      room.emit(RoomEvent.TrackSubscribed, remote, {}, agent);
     },
     intrude(attributes) {
       const room = controls.current();

@@ -1,0 +1,676 @@
+/**
+ * The glow engine under jsdom, with a fake Rive runtime, a fake 2D canvas, a fake AudioContext and
+ * a hand-driven frame clock. What it proves: everything Rive needs comes from our bundle; every
+ * load failure has its label; the state word and the caption follow the MEASURED sound, not the
+ * attribute; the meters never reach the speakers; a throwing frame stops the loop; the governor
+ * steps down and never up; stop() frees everything.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const rive = vi.hoisted(() => {
+  const state = {
+    calls: [] as string[],
+    awaitInstance: null as null | (() => Promise<unknown>),
+    drawThrows: false,
+    boolValue: undefined as unknown,
+    inputs: ['Boolean 1'],
+    machine: true as boolean,
+  };
+  const renderer = {
+    clear: () => undefined,
+    save: () => undefined,
+    restore: () => undefined,
+    align: () => undefined,
+    flush: () => undefined,
+    delete: () => {
+      state.calls.push('renderer.delete');
+    },
+  };
+  const artboard = {
+    volume: 1,
+    bounds: { minX: 0, minY: 0, maxX: 500, maxY: 500 },
+    stateMachineByName: (name: string) => (state.machine && name === 'State Machine 1' ? { name } : null),
+    draw: () => {
+      if (state.drawThrows) throw new Error('draw failed');
+      state.calls.push('artboard.draw');
+    },
+    delete: () => {
+      state.calls.push('artboard.delete');
+    },
+  };
+  const file = {
+    defaultArtboard: () => artboard,
+    unref: () => {
+      state.calls.push('file.unref');
+    },
+  };
+  class StateMachineInstance {
+    inputCount() {
+      return state.inputs.length;
+    }
+    input(i: number) {
+      return {
+        name: state.inputs[i],
+        asBool: () => ({
+          set value(next: unknown) {
+            state.boolValue = next;
+          },
+          get value() {
+            return state.boolValue;
+          },
+        }),
+      };
+    }
+    advanceAndApply() {
+      return true;
+    }
+    delete() {
+      state.calls.push('instance.delete');
+    }
+  }
+  const runtime = {
+    load: vi.fn(async (..._args: unknown[]) => file),
+    makeRenderer: vi.fn(() => renderer),
+    StateMachineInstance,
+    Fit: { contain: 1 },
+    Alignment: { center: { x: 0, y: 0 } },
+    resolveAnimationFrame: () => undefined,
+    cleanup: () => {
+      state.calls.push('rive.cleanup');
+    },
+  };
+  return { state, runtime, artboard };
+});
+
+vi.mock('@rive-app/canvas-lite', () => ({
+  RuntimeLoader: {
+    setWasmUrl: vi.fn((url: string) => rive.state.calls.push(`setWasmUrl:${url}`)),
+    setWasmFallbackUrl: vi.fn((url: string | null) => rive.state.calls.push(`setWasmFallbackUrl:${url}`)),
+    setWasmThreadsUrl: vi.fn((url: string | null) => rive.state.calls.push(`setWasmThreadsUrl:${url}`)),
+    awaitInstance: vi.fn(() => {
+      rive.state.calls.push('awaitInstance');
+      return rive.state.awaitInstance ? rive.state.awaitInstance() : Promise.resolve(rive.runtime);
+    }),
+  },
+}));
+
+import { createR1MeetFeed, type R1MeetFeed } from '../../lib/r1/r1-meet-feed';
+import { R1_MEET_STATE_WORDS } from '../candidate-r1/r1-meet-copy';
+import { startR1MeetGlowEngine, type R1GlowEngineView } from './glow-engine';
+import type { R1GlowFailure } from './glow-fallback';
+
+/* ------------------------------------------------------------------------------- fakes */
+
+const frames: Array<(now: number) => void> = [];
+let clock = 0;
+/** How long each frame "takes" (performance.now advances by this inside a frame). */
+let frameCost = 1;
+
+function fake2d() {
+  return {
+    clearRect: () => undefined,
+    drawImage: () => undefined,
+    fillRect: () => undefined,
+    createRadialGradient: () => ({ addColorStop: () => undefined }),
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '',
+  };
+}
+
+interface FakeContext {
+  state: string;
+  destination: object;
+  options: unknown;
+  sources: Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>;
+  close: ReturnType<typeof vi.fn>;
+  resume: ReturnType<typeof vi.fn>;
+}
+const contexts: FakeContext[] = [];
+/** The RMS each analysed track reads, by track id. */
+const levels = new Map<string, number>();
+
+class FakeAudioContext {
+  state = 'running';
+  destination = { kind: 'speakers' };
+  sources: FakeContext['sources'] = [];
+  close = vi.fn(() => Promise.resolve());
+  resume = vi.fn(() => Promise.resolve());
+  readonly options: unknown;
+  constructor(options: unknown) {
+    this.options = options;
+    contexts.push(this as unknown as FakeContext);
+  }
+  createMediaStreamSource(stream: { id: string }) {
+    // The analyser reads the stream of the source connected to it.
+    const source = { connect: vi.fn((node: { stream?: { id: string } }) => { node.stream = stream; }), disconnect: vi.fn(), stream };
+    this.sources.push(source);
+    return source;
+  }
+  createAnalyser() {
+    const analyser = {
+      fftSize: 0,
+      smoothingTimeConstant: 1,
+      stream: undefined as { id: string } | undefined,
+      disconnect: vi.fn(),
+      getFloatTimeDomainData(array: Float32Array) {
+        array.fill(analyser.stream ? (levels.get(analyser.stream.id) ?? 0) : 0);
+      },
+    };
+    return analyser;
+  }
+}
+
+class FakeMediaStream {
+  id: string;
+  constructor(tracks: Array<{ id: string }>) {
+    this.id = tracks[0].id;
+  }
+}
+
+const track = (id: string) => ({ id, readyState: 'live', stop: vi.fn() }) as unknown as MediaStreamTrack;
+/** Amplitude for a level on the meter's scale (r1-meet-levels.ts: (dB + 60) / 50). */
+const amp = (level: number) => 10 ** ((level * 50 - 60) / 20);
+
+function elements() {
+  document.body.innerHTML = `
+    <section id="root"><canvas id="fx"></canvas><canvas id="orb" width="640" height="640"></canvas>
+    <div id="caption"></div><p id="word" class="is-empty"></p></section>`;
+  const get = (id: string) => document.getElementById(id)!;
+  return {
+    root: get('root'),
+    fxCanvas: get('fx') as HTMLCanvasElement,
+    orbCanvas: get('orb') as HTMLCanvasElement,
+    caption: get('caption'),
+    word: get('word'),
+  };
+}
+
+function start(view: R1GlowEngineView = { live: true, look: 'live' }, feed: R1MeetFeed = createR1MeetFeed()) {
+  const els = elements();
+  const onReady = vi.fn();
+  const onFail = vi.fn<(reason: R1GlowFailure) => void>();
+  const current = { view };
+  const engine = startR1MeetGlowEngine({ ...els, feed, view: () => current.view, onReady, onFail });
+  return { ...els, feed, onReady, onFail, engine, current };
+}
+
+/** Let the async start settle. */
+async function settle() {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Run n frames at 15 fps. */
+function run(n: number) {
+  for (let i = 0; i < n; i += 1) {
+    clock += 1000 / 15;
+    const callback = frames.shift();
+    callback?.(clock);
+  }
+}
+
+beforeEach(() => {
+  frames.length = 0;
+  contexts.length = 0;
+  levels.clear();
+  clock = 1000;
+  frameCost = 1;
+  Object.assign(rive.state, {
+    calls: [],
+    awaitInstance: null,
+    drawThrows: false,
+    boolValue: undefined,
+    inputs: ['Boolean 1'],
+    machine: true,
+  });
+  rive.artboard.volume = 1;
+  rive.runtime.load.mockClear();
+  let seenClock = -1;
+  let callsAtClock = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => {
+    // Inside one frame the first call is its start and the second its end, `frameCost` later.
+    if (clock !== seenClock) {
+      seenClock = clock;
+      callsAtClock = 0;
+    }
+    callsAtClock += 1;
+    return clock + (callsAtClock >= 2 ? frameCost : 0);
+  });
+  vi.stubGlobal('requestAnimationFrame', (callback: (now: number) => void) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.stubGlobal('AudioContext', FakeAudioContext);
+  vi.stubGlobal('MediaStream', FakeMediaStream);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })),
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    () => fake2d() as unknown as CanvasRenderingContext2D,
+  );
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  document.body.innerHTML = '';
+});
+
+/* ------------------------------------------------------------------------------- tests */
+
+describe('everything Rive needs comes from our bundle', () => {
+  it('points the WASM, its fallback and the threads build at our own assets before loading', async () => {
+    const { onReady } = start();
+    await settle();
+    expect(onReady).toHaveBeenCalledTimes(1);
+    const calls = rive.state.calls;
+    const loadAt = calls.indexOf('awaitInstance');
+    const setUrl = calls.find((call) => call.startsWith('setWasmUrl:'))!;
+    const setFallback = calls.find((call) => call.startsWith('setWasmFallbackUrl:'))!;
+    expect(calls.indexOf(setUrl)).toBeLessThan(loadAt);
+    expect(calls.indexOf(setFallback)).toBeLessThan(loadAt);
+    expect(calls).toContain('setWasmThreadsUrl:null');
+    for (const url of [setUrl.split(':').slice(1).join(':'), setFallback.split(':').slice(1).join(':')]) {
+      expect(url).not.toMatch(/^[a-z]+:\/\//i);
+      expect(url).toMatch(/\.wasm/);
+    }
+    expect(setUrl).toMatch(/rive\.wasm/);
+    expect(setFallback).toMatch(/rive_fallback\.wasm/);
+  });
+
+  it('fetches the .riv from our bundle and loads it with Rive\'s asset CDN off, silenced', async () => {
+    start();
+    await settle();
+    const fetched = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
+    expect(fetched).not.toMatch(/^[a-z]+:\/\//i);
+    expect(fetched).toMatch(/ai-glow\.riv/);
+    const [, assetLoader, cdn] = rive.runtime.load.mock.calls[0];
+    expect(assetLoader).toBeUndefined();
+    expect(cdn).toBe(false);
+    expect(rive.artboard.volume).toBe(0);
+  });
+});
+
+describe('load failures have their label and fall back', () => {
+  it.each<[string, () => void, R1GlowFailure]>([
+    ['the WASM does not load', () => { rive.state.awaitInstance = () => Promise.reject(new Error('wasm')); }, 'wasm_load'],
+    ['the .riv does not load', () => {
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, arrayBuffer: async () => new ArrayBuffer(0) })));
+    }, 'riv_load'],
+    ['the .riv has no state machine', () => { rive.state.machine = false; }, 'riv_shape'],
+    ['the .riv has no glow input', () => { rive.state.inputs = ['Number 1']; }, 'riv_shape'],
+    ['there is no 2D canvas', () => {
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => null);
+    }, 'canvas_unsupported'],
+  ])('%s', async (_name, arrange, reason) => {
+    arrange();
+    const { onFail, onReady } = start();
+    await settle();
+    expect(onFail).toHaveBeenCalledTimes(1);
+    expect(onFail).toHaveBeenCalledWith(reason);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(frames).toHaveLength(0);
+  });
+
+  it('a frame that throws stops the loop and falls back once', async () => {
+    const { onFail } = start();
+    await settle();
+    rive.state.drawThrows = true;
+    run(3);
+    expect(onFail).toHaveBeenCalledTimes(1);
+    expect(onFail).toHaveBeenCalledWith('frame_error');
+    expect(frames).toHaveLength(0);
+    expect(rive.state.calls).toContain('rive.cleanup');
+  });
+});
+
+describe('the state word follows the measured sound', () => {
+  async function live(feed = createReadyFeed()) {
+    const started = start({ live: true, look: 'live' }, feed);
+    await settle();
+    return started;
+  }
+  function createReadyFeed() {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    return feed;
+  }
+
+  it('"speaking" over silence is no word at all; her audible voice is Speaking, whatever the attribute', async () => {
+    const { feed, root, word } = await live();
+    feed.agentState = 'speaking';
+    run(3);
+    expect(root.dataset.mode).toBe('idle');
+    expect(word).toHaveClass('is-empty');
+    levels.set('agent', amp(0.7));
+    feed.agentState = 'listening';
+    run(1);
+    expect(root.dataset.mode).toBe('speaking');
+    expect(word.textContent).toBe(R1_MEET_STATE_WORDS.speaking);
+    expect(word).not.toHaveClass('is-empty');
+  });
+
+  it('Thinking only with the attribute and silence; Listening with the attribute', async () => {
+    const { feed, root, word } = await live();
+    feed.agentState = 'thinking';
+    run(2);
+    // A blip shorter than the dwell shows nothing.
+    expect(word).toHaveClass('is-empty');
+    run(3);
+    expect(root.dataset.mode).toBe('thinking');
+    expect(word.textContent).toBe(R1_MEET_STATE_WORDS.thinking);
+    feed.agentState = null;
+    run(5);
+    expect(root.dataset.mode).toBe('idle');
+    expect(word).toHaveClass('is-empty');
+    feed.agentState = 'listening';
+    run(5);
+    expect(word.textContent).toBe(R1_MEET_STATE_WORDS.listening);
+  });
+
+  it('outside a live interview: mode off, no word, whatever is heard', async () => {
+    const { feed, root, word, current } = await live();
+    current.view = { live: false, look: 'ended' };
+    levels.set('agent', amp(0.9));
+    feed.agentState = 'speaking';
+    run(2);
+    expect(root.dataset.mode).toBe('off');
+    expect(word).toHaveClass('is-empty');
+  });
+
+  it('falls back to LiveKit\'s reported level when Web Audio cannot run', async () => {
+    vi.stubGlobal('AudioContext', undefined);
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    const { root } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    feed.reportedAgentLevel = 0.1; // -20 dBFS
+    run(1);
+    expect(root.dataset.mode).toBe('speaking');
+  });
+});
+
+describe('the caption', () => {
+  it('shows her turn as delivered while she is audible, as text only, and clears when the candidate talks', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    const { caption } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    feed.segments.push({ id: 'SG_1', text: 'Hello <img src=x onerror=alert(1)> there', final: false });
+    run(1);
+    expect(caption.textContent?.trim()).toBe('');
+    levels.set('agent', amp(0.7));
+    run(2);
+    expect(caption.querySelectorAll('img')).toHaveLength(0);
+    expect(caption.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hello <img src=x onerror=alert(1)> there');
+    // She stops, the candidate starts talking: the line goes at once.
+    levels.set('agent', 0);
+    levels.set('meeting', amp(0.8));
+    feed.agentState = 'listening';
+    run(4);
+    expect(caption.querySelector('.r1-glow__line:not(.is-out)')).toBeNull();
+  });
+});
+
+describe('the meters never reach the speakers', () => {
+  it('asks for no output device and connects nothing to the destination', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    start({ live: true, look: 'live' }, feed);
+    await settle();
+    run(2);
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].options).toMatchObject({ sinkId: { type: 'none' } });
+    expect(contexts[0].sources).toHaveLength(2);
+    for (const source of contexts[0].sources) {
+      expect(source.connect).toHaveBeenCalledTimes(1);
+      expect(source.connect).not.toHaveBeenCalledWith(contexts[0].destination);
+    }
+    expect((feed.agentTrack as unknown as { stop: ReturnType<typeof vi.fn> }).stop).not.toHaveBeenCalled();
+  });
+
+  it('rebinds when the played track changes and releases the old meter', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent-1');
+    start({ live: true, look: 'live' }, feed);
+    await settle();
+    run(1);
+    feed.agentTrack = track('agent-2');
+    run(1);
+    expect(contexts[0].sources).toHaveLength(2);
+    expect(contexts[0].sources[0].disconnect).toHaveBeenCalled();
+  });
+});
+
+describe('the governor', () => {
+  it('steps down after 2 s over budget, one level at a time, never back up', async () => {
+    const { root, orbCanvas } = start();
+    await settle();
+    run(5);
+    expect(root.dataset.quality).toBe('0');
+    frameCost = 40;
+    // The average needs a few frames to cross 25 ms, then 2 s (30 frames) over budget.
+    run(29);
+    expect(root.dataset.quality).toBe('0');
+    run(8);
+    expect(root.dataset.quality).toBe('1');
+    // After a step the average starts again: another 2 s over budget for each further step.
+    run(32);
+    expect(root.dataset.quality).toBe('2');
+    run(32);
+    expect(root.dataset.quality).toBe('3');
+    expect(orbCanvas.width).toBe(320);
+    run(32);
+    expect(root.dataset.quality).toBe('4');
+    frameCost = 1;
+    run(15 * 10);
+    expect(root.dataset.quality).toBe('4');
+  });
+
+  it('a single slow frame never steps it down', async () => {
+    const { root } = start();
+    await settle();
+    run(5);
+    frameCost = 200;
+    run(1);
+    frameCost = 1;
+    run(60);
+    expect(root.dataset.quality).toBe('0');
+  });
+});
+
+describe('stop', () => {
+  it('cancels the frame, disposes the meters, closes the context and frees every Rive object', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.segments.push({ id: 'SG_1', text: 'Hello', final: false });
+    const { engine, caption } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    levels.set('agent', amp(0.7));
+    run(2);
+    engine.stop();
+    engine.stop();
+    expect(cancelAnimationFrame).toHaveBeenCalled();
+    expect(contexts[0].sources[0].disconnect).toHaveBeenCalled();
+    expect(contexts[0].close).toHaveBeenCalledTimes(1);
+    for (const call of ['instance.delete', 'artboard.delete', 'renderer.delete', 'file.unref', 'rive.cleanup']) {
+      expect(rive.state.calls).toContain(call);
+    }
+    expect(caption.childElementCount).toBe(0);
+    run(3);
+    expect(frames).toHaveLength(0);
+  });
+
+  it('stopped while Rive is still loading: nothing starts, and the runtime is freed', async () => {
+    let release!: (value: unknown) => void;
+    rive.state.awaitInstance = () => new Promise((resolve) => {
+      release = resolve;
+    });
+    const { engine, onReady } = start();
+    engine.stop();
+    release(rive.runtime);
+    await settle();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(frames).toHaveLength(0);
+    expect(rive.state.calls).toContain('rive.cleanup');
+  });
+});
+
+describe('the glow input', () => {
+  it('is on while live and after a finished interview, off while connecting and on a problem', async () => {
+    const { current } = start({ live: false, look: 'connecting' });
+    await settle();
+    run(1);
+    expect(rive.state.boolValue).toBe(false);
+    current.view = { live: true, look: 'live' };
+    run(1);
+    expect(rive.state.boolValue).toBe(true);
+    current.view = { live: false, look: 'ended' };
+    run(1);
+    expect(rive.state.boolValue).toBe(true);
+    current.view = { live: false, look: 'problem' };
+    run(1);
+    expect(rive.state.boolValue).toBe(false);
+  });
+});
+
+describe('the stall watchdog (a timer, not requestAnimationFrame)', () => {
+  /** Only the interval timers are faked, so the async start still settles on real timers. */
+  const fakeIntervals = () => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+
+  it('falls back with frame_stall when no frame completes for 3 s after the engine was ready', async () => {
+    fakeIntervals();
+    const { onFail, word, caption, feed } = start();
+    await settle();
+    feed.agentTrack = track('agent');
+    levels.set('agent', amp(0.7));
+    feed.segments.push({ id: 'SG_1', text: 'Hello there', final: false });
+    run(3);
+    expect(word.textContent).toBe(R1_MEET_STATE_WORDS.speaking);
+    try {
+      // requestAnimationFrame stops (the test simply stops running frames); time moves on.
+      clock += 2900;
+      vi.advanceTimersByTime(1000);
+      expect(onFail).not.toHaveBeenCalled();
+      clock += 200;
+      vi.advanceTimersByTime(500);
+      expect(onFail).toHaveBeenCalledTimes(1);
+      expect(onFail).toHaveBeenCalledWith('frame_stall');
+    } finally {
+      vi.useRealTimers();
+    }
+    // Nothing stale survives the switch.
+    expect(word.textContent).toBe('');
+    expect(word).toHaveClass('is-empty');
+    expect(caption.childElementCount).toBe(0);
+  });
+
+  it('does not run while the engine is still loading (the load timeout covers that)', async () => {
+    rive.state.awaitInstance = () => new Promise(() => undefined);
+    fakeIntervals();
+    const { onFail } = start();
+    try {
+      clock += 60_000;
+      vi.advanceTimersByTime(60_000);
+      expect(onFail).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is cleared on stop', async () => {
+    fakeIntervals();
+    const { engine, onFail } = start();
+    await settle();
+    engine.stop();
+    try {
+      clock += 60_000;
+      vi.advanceTimersByTime(60_000);
+      expect(onFail).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('steady frames keep it quiet', async () => {
+    fakeIntervals();
+    const { onFail } = start();
+    await settle();
+    try {
+      for (let i = 0; i < 100; i += 1) {
+        run(1);
+        vi.advanceTimersByTime(1000 / 15);
+      }
+      expect(onFail).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the frame interval reaches the governor', () => {
+  it('frames that complete only 5 times a second step quality down, and the interval is published', async () => {
+    const { root } = start();
+    await settle();
+    for (let i = 0; i < 60; i += 1) {
+      clock += 200 - 1000 / 15;
+      run(1);
+    }
+    expect(Number(root.dataset.quality)).toBeGreaterThanOrEqual(1);
+    expect(Number(root.dataset.frameIntervalMs)).toBeGreaterThan(150);
+  });
+
+  it('a 20 Hz requestAnimationFrame (draws every 100 ms) keeps full quality, and data-raf-ms shows the cadence', async () => {
+    const { root } = start();
+    await settle();
+    // rAF every 50 ms: the loop draws on every second callback (100 ms apart).
+    for (let i = 0; i < 300; i += 1) {
+      clock += 50;
+      frames.shift()?.(clock);
+    }
+    expect(root.dataset.quality).toBe('0');
+    expect(Number(root.dataset.frameIntervalMs)).toBeCloseTo(100, 0);
+    expect(Number(root.dataset.rafMs)).toBeCloseTo(50, 0);
+  });
+});
+
+describe('the dead-meter guard in the engine (review G2)', () => {
+  it('a meter that reads zeros while LiveKit hears her switches to the reported level, and says so', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    const { root } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    run(2);
+    expect(root.dataset.levels).toBe('meter');
+    expect(root.dataset.meetingLevels).toBe('meter');
+    // The analyser hears nothing (levels map empty) while LiveKit reports her speaking.
+    feed.reportedAgentLevel = 0.1;
+    run(10);
+    expect(root.dataset.mode).not.toBe('speaking');
+    run(8);
+    expect(root.dataset.levels).toBe('reported');
+    expect(root.dataset.mode).toBe('speaking');
+    expect(root.dataset.meetingLevels).toBe('meter');
+  });
+
+  it('a working meter keeps the meter, and the reported level never stretches its release', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    const { root } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    levels.set('agent', amp(0.7));
+    feed.reportedAgentLevel = 0.1;
+    run(3);
+    levels.set('agent', 0);
+    run(30);
+    expect(root.dataset.levels).toBe('meter');
+    expect(root.dataset.mode).not.toBe('speaking');
+  });
+});

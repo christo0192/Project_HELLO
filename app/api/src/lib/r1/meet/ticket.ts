@@ -178,13 +178,19 @@ export function mintR1MeetTicket(
 }
 
 /**
- * The URL the bot shows as its camera: `${bridgePageUrl}#t=${ticket}`. `bridgePageUrl` is the Meet
+ * The URL the bot shows as its camera: `${bridgePageUrl}#t=${ticket}`, and with `tile` `classic`
+ * (the `R1_MEET_TILE` switch, tile-config.ts) `${bridgePageUrl}#t=${ticket}&tile=classic`: the marker
+ * stays inside the fragment, so it never reaches a server, and the default URL is unchanged. `bridgePageUrl` is the Meet
  * configuration's `bridgePageUrl` (the first WEB_ORIGIN entry plus `R1_MEET_BRIDGE_PAGE_PATH`),
  * passed in by the caller; this helper reads no environment. Null unless it is exactly an https
  * origin followed by that path (no userinfo, port spelling, query or fragment) and the ticket is
  * ticket-shaped.
  */
-export function r1MeetBridgePageUrl(bridgePageUrl: string, ticket: string): string | null {
+export function r1MeetBridgePageUrl(
+  bridgePageUrl: string,
+  ticket: string,
+  tile: 'glow' | 'classic' = 'glow',
+): string | null {
   if (typeof bridgePageUrl !== 'string' || typeof ticket !== 'string') return null;
   if (!R1_MEET_TICKET_PATTERN.test(ticket)) return null;
   let url: URL;
@@ -202,5 +208,6 @@ export function r1MeetBridgePageUrl(bridgePageUrl: string, ticket: string): stri
     && url.pathname === R1_MEET_BRIDGE_PAGE_PATH
     // Exactly origin + path: refuses a bare '?' or '#', ':443' and other spellings the parser repairs.
     && bridgePageUrl === `${url.origin}${R1_MEET_BRIDGE_PAGE_PATH}`;
-  return canonical ? `${bridgePageUrl}#t=${ticket}` : null;
+  if (!canonical) return null;
+  return tile === 'classic' ? `${bridgePageUrl}#t=${ticket}&tile=classic` : `${bridgePageUrl}#t=${ticket}`;
 }

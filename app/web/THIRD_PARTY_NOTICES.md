@@ -66,3 +66,28 @@ license grant in the README). Consistent with the project policy, **zero
 code and zero CSS** are copied from transitions.dev; its patterns were used
 as conceptual inspiration only, and all animations are implemented natively
 with CSS in this repository. No attribution is owed.
+
+## Rive web runtime (canvas-lite) — MIT License
+
+The Meet glow tile (`src/components/r1-meet-glow/`) draws its orb with the Rive web runtime,
+package `@rive-app/canvas-lite`, pinned at 2.57.1 (Canvas2D renderer; no WebGL). Its WASM is
+served from our own bundle.
+
+- Project: https://github.com/rive-app/rive-wasm
+- License: MIT — Copyright (c) Rive
+
+## Figtree — SIL Open Font License 1.1
+
+The Meet glow tile's typeface is Figtree, bundled from the package
+`@fontsource-variable/figtree` (5.3.0) and served from our own bundle. It is used by that tile
+only.
+
+- Project: https://github.com/erikdkennedy/figtree
+- License: SIL Open Font License 1.1 (https://openfontlicense.org)
+
+## "AI Glow" Rive file — Creative Commons Attribution 4.0
+
+The orb in the Meet glow tile is the Rive community file "AI Glow" by alexrengised
+(https://rive.app/marketplace/16263-30639-ai-glow), licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/), used unmodified. The file and its notice (size,
+SHA-256) are `src/components/r1-meet-glow/assets/ai-glow.riv` and `ai-glow.riv.NOTICE.txt`.

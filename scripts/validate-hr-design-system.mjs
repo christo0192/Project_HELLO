@@ -170,8 +170,16 @@ export const MONO_ALLOWED = [
 ];
 /** A hard-stop gradient is the only way to paint a WebKit range fill. */
 export const GRADIENT_ALLOWED = ['src/components/design/Slider.tsx'];
-/** Google's logo is Google's colours; an exported report cannot read the app's tokens. */
-export const RAW_COLOUR_ALLOWED = ['src/pages/LoginPage.tsx', 'src/lib/candidate-report/reportStyles.ts'];
+/**
+ * Google's logo is Google's colours; an exported report cannot read the app's tokens; the Meet
+ * camera tile's canvas renderer draws pixels and cannot use a token (owner-approved palette,
+ * 2026-12-03).
+ */
+export const RAW_COLOUR_ALLOWED = [
+  'src/pages/LoginPage.tsx',
+  'src/lib/candidate-report/reportStyles.ts',
+  'src/components/r1-meet-glow/glow-engine.ts',
+];
 /** The floating layers: the only selectors that may carry a shadow, per stylesheet. */
 export const SHADOW_ALLOWED = {
   'src/index.css': ['.glass-modal'],

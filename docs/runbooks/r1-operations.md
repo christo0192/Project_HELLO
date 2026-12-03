@@ -5000,6 +5000,87 @@ Log lines (all `r1_meet_video_*`, closed words only):
 | `r1_meet_video_create_rejected` | category, `http_status` | The video create was refused; the bot was created without video. |
 | `r1_meet_video_switch_invalid` | none | The switch holds a value that is neither on nor off: treated as off. |
 
+### Meet camera tile: the glow tile (R1_MEET_TILE, glow by default)
+
+Owner, 2026-12-03: the tile Lexy shows as her camera in Google Meet is the approved "V1 reworked"
+design, and "the speaking animation only pops up when the bot is speaking, and the listening and
+thinking, everything pops up only when the bot is actually doing that".
+
+- **What it shows.** A dark 1280x720 tile: a glowing Rive orb (centre left) with a shell of points
+  behind it, her CURRENT turn as a caption under the orb (each word condenses out of a blur, at most
+  two lines; a long turn rolls in chunks), and a right-hand column with her name ("Lexy", one constant
+  in `r1-meet-copy.ts`), "AI interviewer", the state word, the phase label (or the stage title and
+  line: preparing, complete, problem), the role-play card and the role-play clock. Every sentence is
+  the classic tile's own wording; it still never shows the candidate's name and has nothing to press.
+- **Only what is really happening.** The orb's energy (swelling, points leaping) follows her audio
+  as it is played into the meeting, and nothing else: on within one frame (about 70 ms at 15 fps plus
+  a 21 ms meter window), held 350 ms across syllables, gone within about 0.45 s of the sound stopping.
+  The WORD "Speaking" shows whenever she is audible (whatever `lk.agent.state` says) and bridges the
+  pause between her sentences for up to 1.5 s while the attribute still says `speaking` (the orb is
+  calm in that pause); "speaking" with no sound at all never shows. "Thinking" (the points sort into
+  bands) only while the attribute says `thinking` and she is silent; no attribute, never thinking.
+  "Listening" follows the attribute; the ripple moves only with the meeting audio's real level. A
+  change to Thinking or Listening (or back to no word) must hold 250 ms first, so a false end of turn
+  or an attribute that flips between two of her lines never blips a word; Speaking is immediate.
+  Outside a live interview: no word, no speech animation.
+- **The caption.** Her own transcription only (the agent participant, as the browser flow), synchronised
+  to her audio by livekit-agents; one segment is one `say()` line or one generated reply. A new
+  segment starts clean and shows only once she is audible (if its words arrive before her voice,
+  or before the attribute turns to `speaking`, it waits up to 3 s for her voice); a finished one
+  never comes back (late segments are dropped). Her turn ends when the attribute leaves `speaking` and she is silent (about
+  0.4 s after her last sound; at once on a barge-in); the candidate's audio alone never ends it (a
+  "mm-hm" or her own echo does not). With no attribute it lingers 0.6 s, and candidate audio only
+  hides it. A hidden line returns only once it has grown, so an old line never flashes. No
+  transcription: no caption, everything else unchanged. The text is never logged, stored or sent.
+- **How it measures.** Read-only Web Audio meters (an AnalyserNode on the played track and on the
+  captured meeting audio, in an AudioContext with no output device; nothing is connected to the
+  speakers and the `<audio>` element is never handed to Web Audio). If Web Audio cannot run, or a
+  meter reads silence for a whole second of sound LiveKit reports on that track (a "dead" meter),
+  LiveKit's reported levels stand in for that track (slower: a few hundred ms); the tile shows which
+  in `data-levels` (her voice) and `data-meeting-levels` (`meter` or `reported`). The worker is unchanged: livekit-agents 1.6.4
+  already publishes `lk.agent.state` and the synchronised transcription in Meet rounds.
+- **The kill switch.** `R1_MEET_TILE` on the API, read when a bridge page URL is built (at bot create,
+  and when a human is present). Unset, blank or `glow` = the glow tile, and the Recall create body is
+  byte for byte what it was before the switch. `classic` = the page URL carries `&tile=classic` in its
+  fragment and the page draws the classic tile. Anything else = classic with one alert
+  `r1_meet_tile_switch_invalid` per URL built (the value is never logged). No web redeploy needed; only
+  bots created (or pages armed) afterwards change:
+
+  ```powershell
+  fly secrets set R1_MEET_TILE=classic -a <api app>
+  ```
+
+- **The fallback.** The drawing is a lazily loaded chunk (Rive canvas-lite 2.57.1, Canvas2D, no
+  WebGL; the WASM, the `.riv` and the Figtree font all come from our own bundle, nothing from a third
+  party). If anything fails (the chunk, the WASM, the `.riv`, no 2D canvas, a frame that throws, a
+  render error, or nothing drawing 12 s after mount) the classic tile takes over for the rest of the
+  call and the page logs ONE browser console line `r1_meet_tile_fallback <label>` (`chunk_load`,
+  `canvas_unsupported`, `wasm_load`, `riv_load`, `riv_shape`, `load_timeout`, `frame_error`,
+  `frame_stall`, `render_error`). `frame_stall`: a timer (not the animation frame) saw no frame
+  complete for 3 s, so the browser throttled or stopped drawing; the word and caption are cleared at
+  once so nothing stale stays on screen. The voice is never interrupted: the hidden `<audio>` element sits outside both
+  tiles.
+- **The governor.** The frame loop runs at most 15 times a second and measures itself. If its average
+  script cost per frame stays over 25 ms for 2 s, or the average interval between completed frames
+  stays over 150 ms (a clearly starved loop; raster and compositing it cannot time) for 3 s, quality
+  steps down one level
+  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb at half resolution and
+  the caption fades without blur, 4 a static orb (the word and the caption still follow her). The tile
+  carries `data-quality` (0-4) and, once a second, `data-frame-ms`, `data-frame-interval-ms`,
+  `data-raf-ms` (the browser's raw animation-frame cadence: a slow rAF, not a slow machine, shows
+  here), `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.
+- **Credit.** The orb is "AI Glow" by alexrengised
+  (https://rive.app/marketplace/16263-30639-ai-glow), licensed under CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/), used unmodified
+  (`app/web/src/components/r1-meet-glow/assets/ai-glow.riv`, 395428 bytes, SHA-256
+  `12df693b1d1db4746aee0c2efd2400838406b1ec3ec01ec8646be1043c4c913e`, notice beside it). The Rive
+  runtime is MIT and Figtree is OFL 1.1 (`app/web/THIRD_PARTY_NOTICES.md`).
+- **Measured** (2026-12-03, a laptop, headless Chromium with `--disable-gpu`, 1280x720, Vite dev server,
+  `e2e/r1-meet-glow.e2e.ts`): full quality about 8 ms of script per frame (points 7.8 ms, Rive orb
+  0.2 ms), frames every 77 ms, main thread about 17% busy; attack 63-123 ms and release about 0.4 s
+  measured from a real audio track. Under 4x CPU throttling the governor stepped to the static orb
+  within 8 s. Recall's own box was not measured: watch `data-quality` on the first real calls.
+
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 
 The SQL above only finds receipts that exist. A trigger lost to a restart or a failed write leaves

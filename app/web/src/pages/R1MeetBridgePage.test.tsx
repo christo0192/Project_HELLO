@@ -48,6 +48,32 @@ const h = vi.hoisted(() => ({
   connectImpl: null as null | ((handlers: Handlers) => Promise<void>),
 }));
 
+/**
+ * The glow tile's engine (Rive, canvases) cannot run under jsdom: these page tests use a fake that
+ * starts at once, so the glow tile (the default) is what they see. `glow.fail` makes it fail.
+ */
+const glow = vi.hoisted(() => ({
+  starts: [] as Array<{ onReady: () => void; onFail: (reason: string) => void; feed: unknown }>,
+  stops: 0,
+  fail: null as string | null,
+}));
+vi.mock('../components/r1-meet-glow/glow-engine', () => ({
+  startR1MeetGlowEngine: vi.fn((deps: { onReady: () => void; onFail: (reason: string) => void; feed: unknown }) => {
+    glow.starts.push(deps);
+    if (glow.fail) {
+      const reason = glow.fail;
+      queueMicrotask(() => deps.onFail(reason));
+    } else {
+      deps.onReady();
+    }
+    return {
+      stop: () => {
+        glow.stops += 1;
+      },
+    };
+  }),
+}));
+
 vi.mock('../lib/supabase', () => ({ supabase: { auth: { getSession: vi.fn() } } }));
 vi.mock('../lib/r1/r1-api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/r1/r1-api')>()),
@@ -119,7 +145,8 @@ function openPage(hash: string = `#t=${TICKET}`, strict = false) {
 }
 
 const findH1 = (name: string) => screen.findByRole('heading', { level: 1, name });
-const tile = () => document.querySelector('section.r1-meet-tile') as HTMLElement;
+/** The tile on screen, glow (the default) or classic: both carry `data-state` and `data-reason`. */
+const tile = () => document.querySelector('section[data-state]') as HTMLElement;
 
 /** Let every pending promise in the page's chain settle (real timers: a macrotask drains them). */
 async function settle(): Promise<void> {
@@ -145,6 +172,9 @@ beforeEach(() => {
   h.runDeps.length = 0;
   h.created.length = 0;
   h.connectImpl = null;
+  glow.starts.length = 0;
+  glow.stops = 0;
+  glow.fail = null;
   track = { stop: vi.fn() };
   h.captureMeetAudio.mockResolvedValue(track);
   h.meetExchange.mockImplementation(async () => {
@@ -549,5 +579,83 @@ describe('the page itself', () => {
       room.handlers.onRoleplayLeft(480);
     });
     await expect(document.body).toHaveNoViolations();
+  });
+});
+
+describe('the camera tile (glow by default, classic by the switch or on any failure)', () => {
+  it('draws the glow tile by default, starts its engine once, and feeds it from the room', async () => {
+    const room = await toLive();
+    expect(tile()).toHaveAttribute('data-tile', 'glow');
+    expect(document.querySelector('section.r1-meet-tile')).toBeNull();
+    expect(glow.starts).toHaveLength(1);
+    const feed = glow.starts[0].feed as {
+      agentState: unknown;
+      agentTrack: unknown;
+      meetingTrack: unknown;
+      reportedAgentLevel: number;
+      segments: unknown[];
+    };
+    act(() => {
+      room.handlers.onPhase('icebreaker');
+      (room.handlers as unknown as { onAgentState: (s: string) => void }).onAgentState('thinking');
+      (room.handlers as unknown as { onAgentAudioTrack: (t: unknown) => void }).onAgentAudioTrack({ id: 'played' });
+      (room.handlers as unknown as { onReportedLevels: (a: number, l: number) => void }).onReportedLevels(0.2, 0.1);
+      (room.handlers as unknown as { onAgentTranscript: (s: unknown[]) => void }).onAgentTranscript([
+        { id: 'SG_1', text: 'Hello', final: false },
+      ]);
+    });
+    expect(feed.agentState).toBe('thinking');
+    expect(feed.agentTrack).toEqual({ id: 'played' });
+    expect(feed.reportedAgentLevel).toBe(0.2);
+    expect(feed.segments).toEqual([{ id: 'SG_1', text: 'Hello', final: false }]);
+    // The feed changes never re-render the page: the label is still the phase.
+    expect(screen.getByRole('status')).toHaveTextContent(R1_PHASE_LABELS.icebreaker.label);
+  });
+
+  it('the classic marker in the fragment draws the classic tile and never loads the engine', async () => {
+    openPage(`#t=${TICKET}&tile=classic`);
+    await findH1(R1_MEET_TILE_COPY.live.title);
+    expect(document.querySelector('section.r1-meet-tile')).not.toBeNull();
+    expect(document.querySelector('[data-tile="glow"]')).toBeNull();
+    expect(glow.starts).toHaveLength(0);
+    // The ticket beside the marker is the one exchanged, and the fragment is gone.
+    expect(h.meetExchange.mock.calls[0][0]).toBe(TICKET);
+    expect(window.location.hash).toBe('');
+  });
+
+  it('the classic marker survives StrictMode (read before the strip)', async () => {
+    openPage(`#t=${TICKET}&tile=classic`, true);
+    await findH1(R1_MEET_TILE_COPY.live.title);
+    expect(document.querySelector('section.r1-meet-tile')).not.toBeNull();
+    expect(glow.starts).toHaveLength(0);
+  });
+
+  it('an engine failure brings the classic tile back with one bounded log line, and the voice element is never re-created', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { resetR1GlowFallbackLog } = await import('../components/r1-meet-glow/glow-fallback');
+    resetR1GlowFallbackLog();
+    glow.fail = 'wasm_load';
+    const room = await toLive();
+    const audioBefore = room.getAudioElement();
+    expect(audioBefore).toBeInstanceOf(HTMLAudioElement);
+    await settle();
+    expect(document.querySelector('section.r1-meet-tile')).not.toBeNull();
+    expect(document.querySelector('[data-tile="classic"]')).toHaveAttribute('data-fallback', 'wasm_load');
+    expect(room.getAudioElement()).toBe(audioBefore);
+    expect(audioBefore!.isConnected).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('r1_meet_tile_fallback wasm_load');
+    // The classic tile carries on with the interview.
+    act(() => room.handlers.onPhase('wrapup'));
+    expect(screen.getByRole('status')).toHaveTextContent(R1_PHASE_LABELS.wrapup.label);
+    expect(track.stop).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('stops the engine when the page goes', async () => {
+    const view = openPage();
+    await findH1(R1_MEET_TILE_COPY.live.title);
+    view.unmount();
+    expect(glow.stops).toBe(1);
   });
 });

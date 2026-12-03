@@ -6,11 +6,14 @@ vi.mock('livekit-client', () => ({
 
 import {
   isAgentParticipant,
+  parseAgentState,
   parseAwaiting,
   parseLeadName,
   parseRoleplayLeft,
   R1_AGENT_ATTRIBUTES,
+  R1_AGENT_STATE_ATTRIBUTE,
   trustedPhase,
+  trustedAgentState,
   trustedSignals,
 } from './r1-agent';
 
@@ -180,5 +183,29 @@ describe('everything the interviewer publishes', () => {
   it('lists exactly the four keys the page reads, each a single lowercase word', () => {
     expect([...R1_AGENT_ATTRIBUTES].sort()).toEqual(['awaiting', 'leadname', 'phase', 'rpleft']);
     for (const key of R1_AGENT_ATTRIBUTES) expect(key).toMatch(/^[a-z]+$/);
+  });
+});
+
+describe('the interviewer voice state (lk.agent.state)', () => {
+  it('is read from the agent only, by its SDK key', () => {
+    expect(R1_AGENT_STATE_ATTRIBUTE).toBe('lk.agent.state');
+    for (const state of ['initializing', 'listening', 'thinking', 'speaking']) {
+      expect(trustedAgentState({ kind: AGENT, attributes: { 'lk.agent.state': state } })).toBe(state);
+      expect(trustedAgentState({ kind: STANDARD, attributes: { 'lk.agent.state': state } })).toBeNull();
+    }
+  });
+
+  it('reads a missing, empty, unknown or camel-cased value as no state', () => {
+    expect(trustedAgentState(null)).toBeNull();
+    expect(trustedAgentState({ kind: AGENT })).toBeNull();
+    expect(trustedAgentState({ kind: AGENT, attributes: {} })).toBeNull();
+    expect(trustedAgentState({ kind: AGENT, attributes: { 'lk.agent.state': '' } })).toBeNull();
+    expect(trustedAgentState({ kind: AGENT, attributes: { 'lk.agent.state': 'Thinking' } })).toBeNull();
+    expect(trustedAgentState({ kind: AGENT, attributes: { lkAgentState: 'thinking' } })).toBeNull();
+    expect(parseAgentState(3)).toBeNull();
+  });
+
+  it('is not one of the attributes the phase readers react to', () => {
+    expect(R1_AGENT_ATTRIBUTES).not.toContain(R1_AGENT_STATE_ATTRIBUTE);
   });
 });

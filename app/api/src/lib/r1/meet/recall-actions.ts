@@ -108,7 +108,7 @@ export interface R1MeetFlowDeps {
   readonly resolveCreatedBy?: (ashbyUserId: string) => Promise<string | null>;
   /** Test seam for the bridge key (the worker secret); production passes nothing. */
   readonly ticketSource?: NodeJS.ProcessEnv;
-  /** Test seam for `R1_MEET_VIDEO_ENABLED` (video-config.ts); production passes nothing (process.env). */
+  /** Test seam for `R1_MEET_VIDEO_ENABLED` (video-config.ts) and `R1_MEET_TILE` (tile-config.ts); production passes nothing (process.env). */
   readonly env?: NodeJS.ProcessEnv;
   /** Test seam for the random ticket bytes; production passes nothing (crypto.randomBytes). */
   readonly random?: (bytes: number) => Buffer;

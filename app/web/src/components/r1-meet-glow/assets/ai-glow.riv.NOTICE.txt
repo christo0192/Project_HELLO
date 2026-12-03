@@ -1,0 +1,22 @@
+ai-glow.riv: third-party artwork, used unmodified
+
+Title:    AI Glow ("ai glow")
+Author:   alexrengised
+Source:   https://rive.app/marketplace/16263-30639-ai-glow
+          (runtime file: https://public.rive.app/community/runtime-files/16263-30639-ai-glow.riv)
+Licence:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+          https://creativecommons.org/licenses/by/4.0/
+Changes:  None. The file is byte for byte the community runtime file (unmodified).
+          The Meet glow tile scales it, draws a shell of points behind it, and sets the
+          state machine "State Machine 1" input "Boolean 1" (glow on) while an interview is
+          live or has just ended; it greys it with a CSS filter on a problem screen. None of
+          that changes the file.
+Size:     395428 bytes
+SHA-256:  12df693b1d1db4746aee0c2efd2400838406b1ec3ec01ec8646be1043c4c913e
+Fetched:  2026-12-03
+
+Credit line (as shown in THIRD_PARTY_NOTICES.md and the R1 operations runbook):
+"AI Glow" by alexrengised (https://rive.app/marketplace/16263-30639-ai-glow), licensed under
+CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), used unmodified.
+
+It is served from our own bundle; nothing is fetched from Rive at runtime.
