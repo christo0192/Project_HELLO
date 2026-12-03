@@ -162,7 +162,8 @@ for (const action of ['cancel', 'reissue', 'grant-retake'] as const) r1Router.po
  * HR cancels the 24 h pending reject R1 opened (plan 6.5). Admin or the owning interviewer, like
  * the other round actions. Deliberately NOT gated on R1_ENABLED: cancelling a pending reject is
  * always the safe direction, even while R1 is switched off. The cancellation is an audited
- * override: the RPC records it in audit_events and feeds the override monitor, which switches
+ * override of the R1 interview's own status (0156: never the candidate's screening status): the RPC
+ * records it on the round in audit_events and feeds the override monitor, which switches
  * auto-status off at >10% over a rolling 20.
  */
 r1Router.post('/interview-rounds/:id/cancel-pending-reject', requireRole('interviewer'), async (req, res, next) => { try {

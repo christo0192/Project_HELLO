@@ -142,14 +142,30 @@ describe('a row', () => {
     mockApi.listR1Queue.mockResolvedValue(answer({ rounds: [round({ recommendation: 'reject', pending_reject_until: '2026-11-03T10:00:00.000Z', status_write: 'pending_reject' })] }));
     open();
     const row = (await screen.findByRole('link', { name: 'Ava Example' })).closest('tr')!;
-    expect(row).toHaveTextContent(/Rejection pending until/);
+    expect(row).toHaveTextContent(/R1 status: Reject pending until/);
   });
 
   it('says nothing is pending once the rejection has landed, though the sweep leaves the date on the row', async () => {
     mockApi.listR1Queue.mockResolvedValue(answer({ view: 'reviewed', sort: 'newest', rounds: [round({ recommendation: 'reject', pending_reject_until: '2026-10-08T10:00:00.000Z', status_write: 'rejected' })] }));
     open('?view=reviewed');
     const row = (await screen.findByRole('link', { name: 'Ava Example' })).closest('tr')!;
-    expect(row).not.toHaveTextContent(/Rejection pending/);
+    expect(row).not.toHaveTextContent(/Reject pending/);
+    expect(row).toHaveTextContent(/R1 status: Rejected/);
+  });
+
+  it('names R1 Selected as the R1 interview’s own status, never as the candidate’s status (0156)', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ view: 'reviewed', sort: 'newest', rounds: [round({ recommendation: 'advance', overall: 81, status_write: 'advanced' })] }));
+    open('?view=reviewed');
+    const row = (await screen.findByRole('link', { name: 'Ava Example' })).closest('tr')!;
+    expect(row).toHaveTextContent(/R1 status: Selected/);
+    expect(row).not.toHaveTextContent(/Advanced/);
+  });
+
+  it('adds no R1 status words while automatic R1 status is off (flag_off)', async () => {
+    mockApi.listR1Queue.mockResolvedValue(answer({ rounds: [round({ recommendation: 'advance', overall: 81, status_write: 'flag_off' })] }));
+    open();
+    const row = (await screen.findByRole('link', { name: 'Ava Example' })).closest('tr')!;
+    expect(row).not.toHaveTextContent(/R1 status:/);
   });
 
   it('reads a round nobody is in as an open link, not as an interview running', async () => {

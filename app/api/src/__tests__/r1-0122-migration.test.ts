@@ -1,5 +1,7 @@
 /**
- * 0122: the R1 scorer migration, read from its text. The behavioural half (CAS, 24 h window,
+ * 0122: the R1 scorer migration, read from its text. These pin the HISTORICAL 0122 text: 0156
+ * re-declares the five status functions so the R1 status lives on the round and never touches
+ * candidates.status (pinned in r1-0156-migration.test.ts; proven by r1_scorer_assert.sql). The behavioural half (CAS, 24 h window,
  * override monitor, attach/supersede idempotency, funnel-view exclusion, DLQ visibility) is
  * proven on real Postgres by app/supabase/tests/r1_scorer_assert.sql through
  * scripts/test-r1-scorer.sh. These pin the contract that guards it, so a regression fails in

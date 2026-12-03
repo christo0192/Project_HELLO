@@ -80,7 +80,8 @@ describe('a valid gated score', () => {
       recommendation: 'advance',
     });
     expect(row.supersedes_assessment_id).toBeUndefined();
-    expect(row.source).toBeUndefined();
+    // 0156: R1 is its own pipeline; its rows carry their own tag, never the `browser` default.
+    expect(row.source).toBe('r1');
     expect(row.raw.recommendation).toBe('advance');
     expect(row.raw.r1).toMatchObject({
       outcome: 'scored',
@@ -404,7 +405,7 @@ describe('provider and validation failures', () => {
     expect(db.tables.assessments).toHaveLength(1);
     const row = db.tables.assessments![0]!;
     expect(row).toMatchObject({
-      schema_version: 2, revision: 1, scoring_status: 'incomplete_evidence',
+      source: 'r1', schema_version: 2, revision: 1, scoring_status: 'incomplete_evidence',
       weighted_score_5: null, overall_score: null, recommendation: null,
     });
     expect(row.raw.recommendation).toBe('human_review');

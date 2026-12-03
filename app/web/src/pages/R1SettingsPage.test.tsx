@@ -110,7 +110,7 @@ describe('what the form shows', () => {
     await loaded();
     expect(toggle('R1 enabled')).toHaveAttribute('aria-checked', 'false');
     expect(toggle('Paused')).toHaveAttribute('aria-checked', 'false');
-    expect(toggle('Automatic status changes')).toHaveAttribute('aria-checked', 'false');
+    expect(toggle('Automatic R1 status')).toHaveAttribute('aria-checked', 'false');
     expect(field('Monthly cap (minutes)')).toHaveValue('4000');
     expect(field('Pause line (minutes)')).toHaveValue('4000');
     expect(field('Score for Select')).toHaveValue('65');
@@ -343,7 +343,7 @@ describe('editing', () => {
       'Interviews at the same time',
       'Score for Select',
       'Score for Borderline',
-      'Automatic status changes',
+      'Automatic R1 status',
       'New reading (minutes)',
     ]);
   });
@@ -442,16 +442,18 @@ describe('the confirmation', () => {
     expect(screen.queryByRole('group', { name: 'Confirm these changes' })).not.toBeInTheDocument();
   });
 
-  it('spells out what automatic status changes do, with both reasons when two apply', async () => {
+  it('spells out what the automatic R1 status does, with both reasons when two apply', async () => {
     const user = userEvent.setup();
     renderPage();
     await loaded();
     await user.click(toggle('R1 enabled'));
-    await user.click(toggle('Automatic status changes'));
+    await user.click(toggle('Automatic R1 status'));
     await user.click(save());
     const group = await screen.findByRole('group', { name: 'Confirm these changes' });
     expect(group).toHaveTextContent(/switch R1 on/);
-    expect(group).toHaveTextContent(/advance now, reject after 24 hours/);
+    // 0156: the R1 interview's own status, never the candidate's screening status.
+    expect(group).toHaveTextContent(/Selected now, Rejected after a 24-hour window HR can cancel/);
+    expect(group).toHaveTextContent(/never changes the candidate’s screening status/);
   });
 
   it('asks before switching R1 off or stopping automatic status changes', async () => {
@@ -459,10 +461,10 @@ describe('the confirmation', () => {
     const user = userEvent.setup();
     renderPage();
     await loaded();
-    await user.click(toggle('Automatic status changes'));
+    await user.click(toggle('Automatic R1 status'));
     await user.click(save());
     expect(await screen.findByRole('group', { name: 'Confirm these changes' })).toHaveTextContent(
-      /stop R1 changing candidate status/,
+      /stop R1 setting its own interview status/,
     );
   });
 
@@ -849,7 +851,7 @@ describe('the dashboard reading', () => {
       await user.type(field('New reading (minutes)'), '99');
       await user.click(screen.getByRole('button', { name: 'Record reading' }));
       await screen.findByText('Dashboard reading recorded.');
-      await user.click(toggle('Automatic status changes'));
+      await user.click(toggle('Automatic R1 status'));
       await user.click(save());
       await user.click(await screen.findByRole('button', { name: 'Confirm and save' }));
       await waitFor(() => expect(api.updateR1Settings).toHaveBeenCalledTimes(2));

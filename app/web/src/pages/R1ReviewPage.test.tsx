@@ -801,12 +801,36 @@ describe('a staff dry run', () => {
   });
 });
 
+describe('the R1 interview’s own status (0156)', () => {
+  it.each([
+    ['advanced', 'R1 status: Selected'],
+    ['rejected', 'R1 status: Rejected'],
+    ['pending_reject_cancelled', 'R1 status: Reject cancelled by HR'],
+  ])('%s shows as a plain chip that says it is R1’s', async (write, words) => {
+    await opened(review({ round: { ...review().round, status_write: write } }));
+    const chip = within(screen.getByRole('list', { name: 'About this interview' })).getByText(words);
+    expect(chip.className).toContain('--c-border-light');
+    expect(chip).not.toHaveClass('bg-closed-soft');
+    expect(chip).not.toHaveClass('bg-ready-soft');
+  });
+
+  it('says nothing for Borderline: the verdict carries it, whether automatic R1 status is on or off', async () => {
+    await opened(review({ round: { ...review().round, recommendation: 'hold', status_write: 'hold_flag' } }));
+    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/R1 status:/);
+  });
+
+  it('says nothing for an effect not applied (automatic R1 status off)', async () => {
+    await opened(review({ round: { ...review().round, recommendation: 'advance', status_write: 'flag_off' } }));
+    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/R1 status:/);
+  });
+});
+
 describe('a pending rejection', () => {
   const pending = () => review({ round: { ...review().round, recommendation: 'reject', status_write: 'pending_reject', pending_reject_until: '2026-11-06T10:00:00.000Z', created_by: 'interviewer-1' } });
 
   it('stays in ink: it only follows from the AI verdict, which carries the family', async () => {
     await opened(pending());
-    const tag = within(screen.getByRole('list', { name: 'About this interview' })).getByText(/Rejection pending until/);
+    const tag = within(screen.getByRole('list', { name: 'About this interview' })).getByText(/R1 status: Reject pending until/);
     expect(tag.className).toContain('--c-border-light');
     expect(tag).not.toHaveClass('bg-unresolved-soft');
     expect(tag).not.toHaveClass('bg-closed-soft');
@@ -814,7 +838,7 @@ describe('a pending rejection', () => {
 
   it('shows in the header, and Cancel asks first', async () => {
     await opened(pending());
-    expect(screen.getByRole('list', { name: 'About this interview' })).toHaveTextContent(/Rejection pending until/);
+    expect(screen.getByRole('list', { name: 'About this interview' })).toHaveTextContent(/R1 status: Reject pending until/);
     await userEvent.click(screen.getByRole('button', { name: 'Cancel rejection' }));
     expect(mockApi.cancelR1PendingReject).not.toHaveBeenCalled();
     const dialog = await screen.findByRole('dialog');
@@ -832,7 +856,7 @@ describe('a pending rejection', () => {
     await waitFor(() => expect(mockApi.cancelR1PendingReject).toHaveBeenCalledWith(ROUND));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(mockApi.getR1Review).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Rejection pending/);
+    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Reject pending/);
   });
 
   it('shows a cancel that worked even when the re-read after it fails', async () => {
@@ -842,7 +866,7 @@ describe('a pending rejection', () => {
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel the rejection' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('This page could not be refreshed, so it may be out of date.');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Rejection pending/);
+    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Reject pending/);
     expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
   });
 
@@ -885,7 +909,7 @@ describe('a pending rejection', () => {
     await opened(review({ round: { ...pending().round, status_write: 'rejected' } }));
     await waitFor(() => expect(mockApi.getMe).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
-    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Rejection pending/);
+    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/Reject pending/);
     expect(screen.queryByRole('button', { name: 'Cancel rejection' })).not.toBeInTheDocument();
   });
 });

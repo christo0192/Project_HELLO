@@ -7,6 +7,11 @@
  *   single CSV with a clear `record_type` column (`scorecard`|`transcript`)
  *   and deterministic ordering (scorecard by assessment created_at asc;
  *   transcript by session created_at asc then turn_index asc).
+ * - R1 is its own pipeline (owner 2026-12-03, 0156): an R1 sales role-play
+ *   interview's result and transcript are labelled `r1_interview_scorecard`
+ *   and `r1_interview_transcript`, never passed off as a screening scorecard.
+ *   A row is R1 when its assessment carries `source = 'r1'` or its session
+ *   belongs to an interview round.
  * - Data minimization: numeric score dimensions + recommendation + bounded
  *   transcript text + opaque IDs + timestamps. NO contact/resume/recording/
  *   object keys/model/provider/raw internals.
@@ -34,6 +39,12 @@ export const exportRouter = Router();
  * leaving rows out.
  */
 const EXPORT_MAX_PAGES = 20;
+
+/** `assessments.source` of an R1 interview result (0156; services/r1-assessment.ts R1_ASSESSMENT_SOURCE). */
+const R1_SOURCE = 'r1';
+/** The `record_type` of an R1 interview's result and of its transcript turns: never `scorecard`/`transcript`. */
+export const R1_SCORECARD_RECORD = 'r1_interview_scorecard';
+export const R1_TRANSCRIPT_RECORD = 'r1_interview_transcript';
 
 interface TranscriptTurnRow {
   session_id: string;
@@ -168,7 +179,7 @@ exportRouter.get(
       const assessmentsRead = await readAllPages<Record<string, unknown>>((from, to) => supabase
         .from('assessments')
         .select(
-          'id, session_id, english, tone, communication, motivation, role_fit, overall_score, recommendation, created_at, schema_version, weighted_score_5, scoring_status, metric_results',
+          'id, session_id, source, english, tone, communication, motivation, role_fit, overall_score, recommendation, created_at, schema_version, weighted_score_5, scoring_status, metric_results',
         )
         .eq('candidate_id', candidateId)
         .order('created_at', { ascending: true })
@@ -176,10 +187,26 @@ exportRouter.get(
         .range(from, to), EXPORT_MAX_PAGES);
       if (!assessmentsRead.ok) return next(new Error('failed to export candidate'));
 
+      // Transcript rows — bounded text, opaque session id, speaker allowlist
+      // (bot|candidate enforced by DB CHECK). Deterministic order. Read before
+      // the scorecard rows are built: a session's round says which rows are R1.
+      const sessionsRead = await readAllPages<{ id: string; created_at: string; interview_round_id?: string | null }>((from, to) => supabase
+        .from('call_sessions')
+        .select('id, created_at, interview_round_id')
+        .eq('candidate_id', candidateId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to), EXPORT_MAX_PAGES);
+      if (!sessionsRead.ok) return next(new Error('failed to export candidate'));
+      const sessions = sessionsRead.rows;
+      const r1Sessions = new Set(sessions.filter((s) => s.interview_round_id != null).map((s) => s.id));
+      const isR1Assessment = (a: Record<string, unknown>) =>
+        a.source === R1_SOURCE || (typeof a.session_id === 'string' && r1Sessions.has(a.session_id));
+
       const rows: Array<Record<string, unknown>> = assessmentsRead.rows.map((a) => {
         const isV2 = Number(a.schema_version) === 2;
         return {
-          record_type: 'scorecard',
+          record_type: isR1Assessment(a) ? R1_SCORECARD_RECORD : 'scorecard',
           candidate_id: candidateId,
           candidate_status: candidate.status ?? '',
           session_id: a.session_id ?? '',
@@ -212,17 +239,6 @@ exportRouter.get(
         };
       });
 
-      // Transcript rows — bounded text, opaque session id, speaker allowlist
-      // (bot|candidate enforced by DB CHECK). Deterministic order.
-      const sessionsRead = await readAllPages<{ id: string; created_at: string }>((from, to) => supabase
-        .from('call_sessions')
-        .select('id, created_at')
-        .eq('candidate_id', candidateId)
-        .order('created_at', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, to), EXPORT_MAX_PAGES);
-      if (!sessionsRead.ok) return next(new Error('failed to export candidate'));
-      const sessions = sessionsRead.rows;
       const sessionIds = sessions.map((s) => s.id);
       const sessionCreated = new Map(sessions.map((s) => [s.id, s.created_at]));
 
@@ -251,7 +267,7 @@ exportRouter.get(
 
         for (const t of turns) {
           rows.push({
-            record_type: 'transcript',
+            record_type: r1Sessions.has(t.session_id) ? R1_TRANSCRIPT_RECORD : 'transcript',
             candidate_id: candidateId,
             candidate_status: candidate.status ?? '',
             session_id: t.session_id,
@@ -293,7 +309,7 @@ exportRouter.get(
         target_id: candidateId,
         result: 'success',
         correlation_id: (req as { correlationId?: string | null }).correlationId ?? null,
-        metadata: { format: 'csv', record_types: ['scorecard', 'transcript'] },
+        metadata: { format: 'csv', record_types: ['scorecard', 'transcript', R1_SCORECARD_RECORD, R1_TRANSCRIPT_RECORD] },
       });
     } catch (error) {
       next(error);

@@ -616,7 +616,8 @@ test.describe('the states', () => {
     await auditA11y(page, testInfo, 'r1-review-cancel-rejection', { strict: true });
     await dialog.getByRole('button', { name: 'Cancel the rejection' }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole('list', { name: 'About this interview' })).not.toContainText('Rejection pending');
+    await expect(page.getByRole('list', { name: 'About this interview' })).not.toContainText('Reject pending');
+    await expect(page.getByRole('list', { name: 'About this interview' })).toContainText('R1 status: Reject cancelled by HR');
     expect(app.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/cancel-pending-reject'))).toHaveLength(1);
   });
 

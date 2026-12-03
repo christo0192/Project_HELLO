@@ -438,15 +438,17 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // checks for the functions it declares, then 0132 appends one for the
     // raised fleet daily cap (phone-0132-daily-cap.test.ts), then 0134 (M027)
     // appends five for the Ashby outbox functions it declares
-    // (ashby-recommendation-tag-migration.test.ts), and nothing else follows them.
-    expect(checks).toHaveLength(3 + 6 + 1 + 5);
+    // (ashby-recommendation-tag-migration.test.ts), then 0156 (R1 own status) appends six for the
+    // R1 status functions and the 0125 relabel it re-declares (r1-0156-migration.test.ts), and
+    // nothing else follows them.
+    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
       '"screening_v2.claim_voice_worker(text,text,uuid,bigint,timestamptz)|livekit_host"',
       '"screening_v2.reset_voice_worker(text,text,timestamptz)|livekit_host"',
     ]);
-    const appended = checks.slice(3).map((c) => /^\s*"screening_v2\.([a-z_]+)\(/.exec(c)?.[1]);
+    const appended = checks.slice(3).map((c) => /^\s*"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1]);
     expect(appended).toEqual([
       'admit_phone_attempt',
       'ensure_ashby_phone_engagement',
@@ -460,6 +462,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'enqueue_ashby_recommendation_tag',
       'ashby_candidate_tag_verdict',
       'backfill_ashby_recommendation_tags',
+      'r1_attach_assessment',
+      'r1_apply_status_effect',
+      'r1_check_override_rate',
+      'r1_apply_due_pending_rejects',
+      'r1_cancel_pending_reject',
+      'relabel_zero_answer_phone_engagement',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

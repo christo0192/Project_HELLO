@@ -114,7 +114,7 @@ describe('R1Section (Mission Control)', () => {
       expect(within(tile('R1 status')).getByText('On')).toBeInTheDocument();
     });
     expect(
-      within(tile('R1 status')).getByText('Automatic status changes are off.'),
+      within(tile('R1 status')).getByText('Automatic R1 status is off.'),
     ).toBeInTheDocument();
 
     const allowance = tile('R1 allowance used');

@@ -11,8 +11,9 @@
  *
  *   in-progress  status is invited or in_progress and the link has not lapsed. A retake re-opens a round,
  *                so one can carry an older result here.
- *   reviewed     a finished round whose status_write is advanced, rejected (the candidate's status was
- *                written) or pending_reject_cancelled (HR overrode the rejection).
+ *   reviewed     a finished round whose R1 status (status_write, 0156) is advanced (R1 Selected),
+ *                rejected (R1 Rejected) or pending_reject_cancelled (HR overrode the rejection). The R1
+ *                status lives on the round; it is never the candidate's screening status.
  *   to-review    every other finished round, with any other status_write or none yet (scoring has not
  *                finished).
  *   all          every round, including one that ended with nothing counted.
@@ -89,7 +90,7 @@ const MAX_PAGES = 2;
 /** A search reads its whole view, up to here: 50,000 rounds. */
 const SEARCH_MAX_PAGES = 50;
 
-/** The writes that settle a round: the candidate's status changed, or HR overrode the rejection (0122). */
+/** The R1 statuses that settle a round: R1 Selected, R1 Rejected, or HR overrode the rejection (0122, 0156). */
 const SETTLED_WRITES = ['advanced', 'rejected', 'pending_reject_cancelled'] as const;
 const SETTLED_LIST = SETTLED_WRITES.join(',');
 

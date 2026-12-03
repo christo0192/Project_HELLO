@@ -46,6 +46,7 @@ import type {
   R1UsageResponse,
 } from './r1-types';
 import { RECOMMENDATION_LABELS } from './recommendation-labels';
+import { r1OwnStatus, r1OwnStatusLine } from './r1-own-status';
 
 /** The link lifetime the API sets on send, reissue and retake (plan decision 9). */
 export const R1_LINK_VALID_HOURS = 72;
@@ -126,6 +127,9 @@ export function r1ResultRound(rounds: readonly R1Round[]): R1Round | null {
  * A result is a recommendation (`r1RoundResultView`): every scored interview has one, a failed check
  * only adds a warning, and a role-play too short to score has none. A staff dry run promises no
  * decision use, so its result is never the candidate's.
+ *
+ * The R1 interview's own status follows when it is a decision (0156, `lib/r1-own-status.ts`): "· R1 status:
+ * Selected". It is R1's, never the candidate's screening status, and is always said that way.
  */
 export function r1ResultLine(rounds: readonly R1Round[]): string | null {
   const round = r1ResultRound(rounds);
@@ -134,7 +138,8 @@ export function r1ResultLine(rounds: readonly R1Round[]): string | null {
   if (!view.recommendation) return null;
   const figure = view.overall === null ? '' : ` ${Math.round(view.overall)}`;
   const warnings = view.hasWarnings ? ', with warnings' : '';
-  return `R1 role-play: ${R1_RECOMMENDATION_LABEL[view.recommendation]}${figure} (AI${warnings})`;
+  const own = r1OwnStatusLine(r1OwnStatus(round));
+  return `R1 role-play: ${R1_RECOMMENDATION_LABEL[view.recommendation]}${figure} (AI${warnings})${own ? ` · ${own}` : ''}`;
 }
 
 export function isLiveRound(round: Pick<R1Round, 'status'>): boolean {
@@ -551,10 +556,11 @@ export function needsConfirmation(patch: R1SettingsPatch, saved?: R1Settings): s
   if (patch.enabled === true) reasons.push('switch R1 on, so HR can send candidate links');
   if (patch.auto_status_enabled === true) {
     reasons.push(
-      'let R1 change candidate status automatically (advance now, reject after 24 hours)',
+      'let R1 set its own interview status automatically (Selected now, Rejected after a 24-hour window ' +
+        'HR can cancel); it never changes the candidate’s screening status',
     );
   }
-  if (patch.auto_status_enabled === false) reasons.push('stop R1 changing candidate status');
+  if (patch.auto_status_enabled === false) reasons.push('stop R1 setting its own interview status');
   if (patch.enabled === false) reasons.push('switch R1 off, which blocks new sends and starts');
   // Unpausing is the step an operator takes after a deploy-safety pause, so it is
   // never one stray click away from taking effect.
@@ -682,8 +688,8 @@ export function r1RunState(
   runtime: R1RuntimeStatus | undefined,
 ): R1RunState {
   const auto = settings.auto_status_enabled
-    ? 'Automatic status changes are on.'
-    : 'Automatic status changes are off.';
+    ? 'Automatic R1 status is on.'
+    : 'Automatic R1 status is off.';
   if (runtime?.status === 'invalid') {
     return {
       label: 'Configuration error',

@@ -1,5 +1,6 @@
 -- Executed by scripts/test-r1-scorer.sh inside the complete Supabase schema
--- (0001..0122 applied; never stubs). Fixtures use unique ids in the
+-- (every migration applied, 0156 included; never stubs). Since 0156 the R1 status lives on the
+-- interview round (interview_rounds.status_write) and never touches candidates.status. Fixtures use unique ids in the
 -- 22000000-... namespace and encode(sha256('<tag>'::bytea), 'hex') digests.
 create schema if not exists _r1_scorer_tests;
 create table if not exists _r1_scorer_tests.passed (label text primary key);
@@ -183,22 +184,25 @@ begin
   perform screening_v2.r1_attach_assessment(rnd[2], (a->>'session')::uuid, (a->>'assessment')::uuid, 'advance', 80, true);
   r := screening_v2.r1_apply_status_effect(rnd[2], (a->>'assessment')::uuid, 'advance',
          '{"scorer_version":"r1-scoring-2026-10.1","thresholds":{"advance":65,"hold":45}}'::jsonb, v_now);
-  perform _r1_scorer_tests.assert('advance writes advanced via CAS',
-    r->>'status_write' = 'advanced' and (select status from screening_v2.candidates where id = cand[2]) = 'advanced'
+  perform _r1_scorer_tests.assert('advance sets the R1 status Selected on the round and leaves the candidate status alone',
+    r->>'status_write' = 'advanced' and (select status from screening_v2.candidates where id = cand[2]) = 'screened'
     and exists (select 1 from screening_v2.interview_rounds where id = rnd[2] and status_write = 'advanced' and status_written_at = v_now), r::text);
-  perform _r1_scorer_tests.assert('the status write is audited with prior/new status, versions and thresholds', exists (
+  perform _r1_scorer_tests.assert('the R1 status is audited on the round with prior/new R1 status, versions and thresholds', exists (
     select 1 from screening_v2.audit_events
-     where action = 'candidate_status_changed' and target_id = cand[2]::text and result = 'success'
-       and metadata->>'prior_status' = 'screened' and metadata->>'new_status' = 'advanced'
+     where action = 'resource_update' and target_type = 'interview_round' and target_id = rnd[2]::text and result = 'success'
+       and metadata->>'resource' = 'r1_status' and metadata->>'new_r1_status' = 'advanced'
+       and metadata->>'candidate_id' = cand[2]::text
        and metadata->>'assessment_id' = (a->>'assessment') and metadata->>'actor' = 'system:r1'
-       and metadata->>'scorer_version' = 'r1-scoring-2026-10.1' and metadata #>> '{thresholds,advance}' = '65'));
+       and metadata->>'scorer_version' = 'r1-scoring-2026-10.1' and metadata #>> '{thresholds,advance}' = '65')
+    and not exists (select 1 from screening_v2.audit_events
+                     where action = 'candidate_status_changed' and target_id = cand[2]::text));
 
   a := _r1_scorer_tests.attempt(rnd[3], cand[3], role_r1, owner, 1, 'cas');
   perform screening_v2.r1_attach_assessment(rnd[3], (a->>'session')::uuid, (a->>'assessment')::uuid, 'advance', 80, true);
-  update screening_v2.candidates set status = 'rejected' where id = cand[3];   -- a human acted after sending
+  update screening_v2.candidates set status = 'rejected' where id = cand[3];   -- the TA status moved after sending
   r := screening_v2.r1_apply_status_effect(rnd[3], (a->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now);
-  perform _r1_scorer_tests.assert('CAS respects a human change after sending',
-    r->>'status_write' = 'cas_lost' and (select status from screening_v2.candidates where id = cand[3]) = 'rejected'
+  perform _r1_scorer_tests.assert('a TA status change after sending neither blocks the R1 status nor is overwritten',
+    r->>'status_write' = 'advanced' and (select status from screening_v2.candidates where id = cand[3]) = 'rejected'
     and not exists (select 1 from screening_v2.audit_events where action = 'candidate_status_changed' and target_id = cand[3]::text), r::text);
 
   a := _r1_scorer_tests.attempt(rnd[4], cand[4], role_r1, owner, 1, 'blocked');
@@ -261,31 +265,32 @@ begin
   perform screening_v2.r1_attach_assessment(rnd[8], (a->>'session')::uuid, (a->>'assessment')::uuid, 'reject', 20, true);
   r := screening_v2.r1_apply_status_effect(rnd[8], (a->>'assessment')::uuid, 'reject',
          '{"scorer_version":"r1-scoring-2026-10.1","thresholds":{"advance":65,"hold":45}}'::jsonb, v_now);
-  perform _r1_scorer_tests.assert('reject opens a 24 h pending window and leaves the candidate untouched',
+  perform _r1_scorer_tests.assert('reject opens a 24 h pending R1 reject on the round and leaves the candidate untouched',
     r->>'status_write' = 'pending_reject'
     and (select pending_reject_until from screening_v2.interview_rounds where id = rnd[8]) = v_now + interval '24 hours'
     and (select status from screening_v2.candidates where id = cand[8]) = 'screened', r::text);
-  perform _r1_scorer_tests.assert('the pending reject is audited as pending', exists (
+  perform _r1_scorer_tests.assert('the pending reject is audited as pending, on the round', exists (
     select 1 from screening_v2.audit_events
-     where action = 'candidate_status_changed' and target_id = cand[8]::text and result = 'pending'
-       and metadata->>'stage' = 'pending_reject_opened'));
+     where action = 'resource_update' and target_type = 'interview_round' and target_id = rnd[8]::text
+       and result = 'pending' and metadata->>'stage' = 'pending_reject_opened'));
   n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '23 hours 59 minutes');
   perform _r1_scorer_tests.assert('nothing is due before 24 h',
     n = 0 and (select status from screening_v2.candidates where id = cand[8]) = 'screened');
   n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '24 hours');
-  perform _r1_scorer_tests.assert('the due sweep executes the reject after 24 h and audits it',
+  perform _r1_scorer_tests.assert('the due sweep sets the R1 status Rejected after 24 h, audits it, and never the candidate',
     n = 1
-    and (select status from screening_v2.candidates where id = cand[8]) = 'rejected'
+    and (select status from screening_v2.candidates where id = cand[8]) = 'screened'
     and exists (select 1 from screening_v2.interview_rounds where id = rnd[8] and status_write = 'rejected' and status_written_at is not null)
-    and exists (select 1 from screening_v2.audit_events where action = 'candidate_status_changed' and target_id = cand[8]::text
-                 and result = 'success' and metadata->>'new_status' = 'rejected'),
+    and exists (select 1 from screening_v2.audit_events where action = 'resource_update' and target_id = rnd[8]::text
+                 and result = 'success' and metadata->>'new_r1_status' = 'rejected')
+    and not exists (select 1 from screening_v2.audit_events where action = 'candidate_status_changed' and target_id = cand[8]::text),
     format('applied=%s candidate=%s round=%s flag=%s', n,
            (select status from screening_v2.candidates where id = cand[8]),
            (select status_write from screening_v2.interview_rounds where id = rnd[8]),
            (select auto_status_enabled from screening_v2.r1_settings)));
   perform _r1_scorer_tests.assert('the executed reject carries the versions the window was opened with', exists (
     select 1 from screening_v2.audit_events
-     where action = 'candidate_status_changed' and target_id = cand[8]::text and result = 'success'
+     where action = 'resource_update' and target_id = rnd[8]::text and result = 'success'
        and metadata->>'stage' = 'applied' and metadata->>'actor' = 'system:r1'
        and metadata->>'scorer_version' = 'r1-scoring-2026-10.1' and metadata #>> '{thresholds,advance}' = '65'));
   n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '48 hours');
@@ -305,17 +310,19 @@ begin
        where id = rnd[9] and status_write = 'pending_reject_cancelled' and pending_reject_until is null
          and pending_reject_cancelled_by = owner and pending_reject_cancelled_at = v_now + interval '1 hour')
     and (select status from screening_v2.candidates where id = cand[9]) = 'screened', r::text);
-  perform _r1_scorer_tests.assert('the cancellation is audited with the recruiter as actor', exists (
+  perform _r1_scorer_tests.assert('the cancellation is audited on the round with the recruiter as actor', exists (
     select 1 from screening_v2.audit_events
-     where action = 'candidate_status_changed' and target_id = cand[9]::text and actor_id = owner
-       and actor_type = 'recruiter' and metadata->>'stage' = 'pending_reject_cancelled'));
+     where action = 'resource_update' and target_type = 'interview_round' and target_id = rnd[9]::text and actor_id = owner
+       and actor_type = 'recruiter' and metadata->>'stage' = 'pending_reject_cancelled')
+    and not exists (select 1 from screening_v2.audit_events
+                     where action = 'candidate_status_changed' and target_id = cand[9]::text));
   n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '72 hours');
   perform _r1_scorer_tests.assert('a cancelled window is never executed',
     n = 0 and (select status from screening_v2.candidates where id = cand[9]) = 'screened');
   perform _r1_scorer_tests.assert('cancelling twice answers not_pending',
     (screening_v2.r1_cancel_pending_reject(rnd[9], owner)->>'status') = 'not_pending');
 
-  -- A human changing the candidate during the window wins at close.
+  -- A TA status change during the window changes nothing for R1: the window closes as R1 Rejected.
   perform _r1_scorer_tests.reset_history();
   perform _r1_scorer_tests.enable_auto();
   a := _r1_scorer_tests.attempt(rnd[10], cand[10], role_r1, owner, 1, 'human-wins');
@@ -324,12 +331,12 @@ begin
     '{"scorer_version":"r1-scoring-2026-10.1"}'::jsonb, v_now);
   update screening_v2.candidates set status = 'advanced' where id = cand[10];
   n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '25 hours');
-  perform _r1_scorer_tests.assert('a human change during the window drops the reject',
-    n = 0
+  perform _r1_scorer_tests.assert('a TA status change during an open pending reject does not drop it',
+    n = 1
     and (select status from screening_v2.candidates where id = cand[10]) = 'advanced'
-    and exists (select 1 from screening_v2.interview_rounds where id = rnd[10] and status_write = 'pending_reject_dropped')
-    and exists (select 1 from screening_v2.audit_events where target_id = cand[10]::text and result = 'failure'
-                 and metadata->>'reason' = 'status_changed_by_human'
+    and exists (select 1 from screening_v2.interview_rounds where id = rnd[10] and status_write = 'rejected')
+    and exists (select 1 from screening_v2.audit_events where target_id = rnd[10]::text and result = 'success'
+                 and metadata->>'new_r1_status' = 'rejected'
                  and metadata->>'scorer_version' = 'r1-scoring-2026-10.1'));
 
   -- A window that closes with auto-status OFF is dropped, never executed.
@@ -343,7 +350,7 @@ begin
   perform _r1_scorer_tests.assert('auto-status turned off before the window closes drops the reject',
     n = 0
     and (select status from screening_v2.candidates where id = cand[11]) = 'screened'
-    and exists (select 1 from screening_v2.audit_events where target_id = cand[11]::text and metadata->>'reason' = 'auto_status_off'));
+    and exists (select 1 from screening_v2.audit_events where target_id = rnd[11]::text and metadata->>'reason' = 'auto_status_off'));
 
   -- ===== A newer attempt supersedes the deciding assessment ===================
   perform _r1_scorer_tests.reset_history();
@@ -415,11 +422,12 @@ begin
     select 1 from screening_v2.audit_events
      where action = 'config_changed' and target_type = 'r1_settings' and metadata->>'reason' = 'override_rate_exceeded'
        and (metadata->>'overrides')::int = 2 and (metadata->>'window')::int = 12));
-  -- An executed reject later reversed by a human is an override too.
+  -- A TA status change on an R1-rejected candidate is NOT an override of R1 (0156): only HR's
+  -- cancel of a pending R1 reject is.
   perform _r1_scorer_tests.enable_auto();
   update screening_v2.candidates set status = 'screened' where id in (md5('mon-cand:1')::uuid, md5('mon-cand:2')::uuid);
   r := screening_v2.r1_check_override_rate(v_now + interval '1 hour');
-  perform _r1_scorer_tests.assert('a reversed executed reject counts as an override', (r->>'overrides')::int = 4, r::text);
+  perform _r1_scorer_tests.assert('the monitor ignores TA status changes', (r->>'overrides')::int = 2 and (r->>'window')::int = 12, r::text);
   -- Rolling window: 30 newer clean rejects push the old overrides out of the 20.
   for i in 100..129 loop
     declare c uuid := md5('mon-cand:' || i)::uuid; rd uuid := md5('mon-round:' || i)::uuid; begin
@@ -478,7 +486,7 @@ begin
     (r->'override'->>'disabled')::boolean and (r->'override'->>'window')::int = 1
     and not (select auto_status_enabled from screening_v2.r1_settings), r::text);
 
-  -- ===== A candidate status is written only when the round is final (D1) =========
+  -- ===== An R1 status is set only when the round is final (D1) ===================
   -- (a) HR grants the manual retake while a pending reject window is open.
   perform _r1_scorer_tests.reset_history();
   perform _r1_scorer_tests.enable_auto();
@@ -498,7 +506,7 @@ begin
     and exists (select 1 from screening_v2.interview_rounds
                  where id = (f->>'round')::uuid and status_write = 'pending_reject_dropped' and status_written_at is null)
     and exists (select 1 from screening_v2.audit_events
-                 where target_id = (f->>'cand') and result = 'failure' and metadata->>'reason' = 'round_not_final'),
+                 where target_id = (f->>'round') and result = 'failure' and metadata->>'reason' = 'round_not_final'),
     format('n=%s candidate=%s', n, (select status from screening_v2.candidates where id = (f->>'cand')::uuid)));
   -- (b) The retake is granted before the apply of attempt 1 ran (a late replay).
   f := _r1_scorer_tests.fixture('retake-apply', role_r1, owner);
@@ -542,7 +550,7 @@ begin
     n = 0
     and (select status from screening_v2.candidates where id = (f->>'cand')::uuid) = 'screened'
     and exists (select 1 from screening_v2.audit_events
-                 where target_id = (f->>'cand') and result = 'failure' and metadata->>'reason' = 'window_stale'),
+                 where target_id = (f->>'round') and result = 'failure' and metadata->>'reason' = 'window_stale'),
     format('n=%s', n));
   f := _r1_scorer_tests.fixture('stale-edge', role_r1, owner);
   a := _r1_scorer_tests.attempt((f->>'round')::uuid, (f->>'cand')::uuid, role_r1, owner, 1, 'stale-edge');
@@ -550,8 +558,216 @@ begin
   perform screening_v2.r1_apply_status_effect((f->>'round')::uuid, (a->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now);
   n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '25 hours');
   perform _r1_scorer_tests.assert('a window exactly one hour overdue (the grace period) still executes',
-    n = 1 and (select status from screening_v2.candidates where id = (f->>'cand')::uuid) = 'rejected',
+    n = 1 and (select status_write from screening_v2.interview_rounds where id = (f->>'round')::uuid) = 'rejected'
+    and (select status from screening_v2.candidates where id = (f->>'cand')::uuid) = 'screened',
     format('n=%s', n));
+
+  -- ===== 0156: the R1 status never touches the candidate status =====================
+  -- Select / Reject / Borderline with auto-status ON, from every starting candidate status: the R1
+  -- status is set on the round, and the candidate row stays byte-for-byte as it was, through the
+  -- apply AND the due sweep that closes the 24 h window.
+  perform _r1_scorer_tests.reset_history();
+  perform _r1_scorer_tests.enable_auto();
+  declare
+    st text; rec text; tag text; snaps jsonb := '{}'::jsonb; rounds jsonb := '{}'::jsonb;
+    expected text; bad text := ''; k text;
+  begin
+    foreach st in array array['new', 'queued', 'screening', 'screened', 'advanced', 'rejected'] loop
+      foreach rec in array array['advance', 'reject', 'hold'] loop
+        tag := 'own-' || st || '-' || rec;
+        f := _r1_scorer_tests.fixture(tag, role_r1, owner);
+        update screening_v2.candidates set status = st where id = (f->>'cand')::uuid;
+        snaps := snaps || jsonb_build_object(f->>'cand',
+          (select to_jsonb(c) from screening_v2.candidates c where c.id = (f->>'cand')::uuid));
+        rounds := rounds || jsonb_build_object(f->>'round', rec);
+        a := _r1_scorer_tests.attempt((f->>'round')::uuid, (f->>'cand')::uuid, role_r1, owner, 1, tag);
+        perform screening_v2.r1_attach_assessment((f->>'round')::uuid, (a->>'session')::uuid, (a->>'assessment')::uuid, rec, 60, true);
+        r := screening_v2.r1_apply_status_effect((f->>'round')::uuid, (a->>'assessment')::uuid, rec, '{}'::jsonb, v_now);
+        expected := case rec when 'advance' then 'advanced' when 'reject' then 'pending_reject' else 'hold_flag' end;
+        if r->>'status_write' is distinct from expected then bad := bad || tag || ':apply=' || coalesce(r->>'status_write', 'null') || ' '; end if;
+        if (select to_jsonb(c) from screening_v2.candidates c where c.id = (f->>'cand')::uuid) is distinct from snaps->(f->>'cand') then
+          bad := bad || tag || ':candidate-changed-at-apply ';
+        end if;
+      end loop;
+    end loop;
+    n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '24 hours');
+    for k in select jsonb_object_keys(snaps) loop
+      if (select to_jsonb(c) from screening_v2.candidates c where c.id = k::uuid) is distinct from snaps->k then
+        bad := bad || k || ':candidate-changed-at-sweep ';
+      end if;
+    end loop;
+    for k in select jsonb_object_keys(rounds) loop
+      expected := case rounds->>k when 'advance' then 'advanced' when 'reject' then 'rejected' else 'hold_flag' end;
+      if (select status_write from screening_v2.interview_rounds where id = k::uuid) is distinct from expected then
+        bad := bad || k || ':round=' || coalesce((select status_write from screening_v2.interview_rounds where id = k::uuid), 'null') || ' ';
+      end if;
+    end loop;
+    perform _r1_scorer_tests.assert('R1 status never touches the candidate status (6 starting statuses x Select/Reject/Borderline)',
+      bad = '' and n = 6, format('n=%s %s', n, bad));
+    perform _r1_scorer_tests.assert('no R1 status change is ever audited as a candidate status change', not exists (
+      select 1 from screening_v2.audit_events
+       where action = 'candidate_status_changed'
+         and (metadata->>'actor' = 'system:r1' or metadata ? 'round_id')));
+  end;
+
+  -- ===== 0156: a retake's decision replaces the earlier one, with nothing carried over =====
+  -- Review fix: status_written_at used to carry over, so Select -> retake -> Reject left a pending
+  -- reject that the sweep and HR's cancel (both require it null) could never close.
+  declare
+    fa jsonb; fb jsonb; fc jsonb; a1 jsonb; a2 jsonb;
+  begin
+    -- (a) Select, retake, Reject: the window closes after 24 h as R1 Rejected.
+    perform _r1_scorer_tests.reset_history();
+    perform _r1_scorer_tests.enable_auto();
+    fa := _r1_scorer_tests.fixture('rt-select-reject', role_r1, owner);
+    a1 := _r1_scorer_tests.attempt((fa->>'round')::uuid, (fa->>'cand')::uuid, role_r1, owner, 1, 'rt-select-reject-1');
+    perform screening_v2.r1_attach_assessment((fa->>'round')::uuid, (a1->>'session')::uuid, (a1->>'assessment')::uuid, 'advance', 80, true);
+    r := screening_v2.r1_apply_status_effect((fa->>'round')::uuid, (a1->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now);
+    perform _r1_scorer_tests.assert('retake (a): attempt 1 Select sets R1 Selected with its time', r->>'status_write' = 'advanced'
+      and (select status_written_at from screening_v2.interview_rounds where id = (fa->>'round')::uuid) = v_now, r::text);
+    r := screening_v2.r1_transition_round((fa->>'round')::uuid, 'grant-retake',
+           (select version from screening_v2.interview_rounds where id = (fa->>'round')::uuid),
+           null, now() + interval '3 days', v_now + interval '1 hour');
+    perform _r1_scorer_tests.assert('retake (a): HR grants the retake after an R1 Select', r->>'status' = 'ok', r::text);
+    a2 := _r1_scorer_tests.attempt((fa->>'round')::uuid, (fa->>'cand')::uuid, role_r1, owner, 2, 'rt-select-reject-2');
+    perform screening_v2.r1_attach_assessment((fa->>'round')::uuid, (a2->>'session')::uuid, (a2->>'assessment')::uuid, 'reject', 20, true);
+    r := screening_v2.r1_apply_status_effect((fa->>'round')::uuid, (a2->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now + interval '2 hours');
+    perform _r1_scorer_tests.assert('retake (a): the Reject after a retake opens a clean window (no stale written time)',
+      r->>'status_write' = 'pending_reject'
+      and (select status_written_at is null and pending_reject_until = v_now + interval '26 hours'
+             from screening_v2.interview_rounds where id = (fa->>'round')::uuid), r::text);
+    n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '26 hours');
+    perform _r1_scorer_tests.assert('retake (a): Select, retake, Reject: the sweep after 24 h gives rejected',
+      n = 1 and (select status_write = 'rejected' and status_written_at = v_now + interval '26 hours'
+                   from screening_v2.interview_rounds where id = (fa->>'round')::uuid),
+      format('n=%s write=%s', n, (select status_write from screening_v2.interview_rounds where id = (fa->>'round')::uuid)));
+
+    -- (b) The same, and HR cancels during the window.
+    perform _r1_scorer_tests.reset_history();
+    perform _r1_scorer_tests.enable_auto();
+    fb := _r1_scorer_tests.fixture('rt-select-cancel', role_r1, owner);
+    a1 := _r1_scorer_tests.attempt((fb->>'round')::uuid, (fb->>'cand')::uuid, role_r1, owner, 1, 'rt-select-cancel-1');
+    perform screening_v2.r1_attach_assessment((fb->>'round')::uuid, (a1->>'session')::uuid, (a1->>'assessment')::uuid, 'advance', 80, true);
+    perform screening_v2.r1_apply_status_effect((fb->>'round')::uuid, (a1->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now);
+    perform screening_v2.r1_transition_round((fb->>'round')::uuid, 'grant-retake',
+      (select version from screening_v2.interview_rounds where id = (fb->>'round')::uuid),
+      null, now() + interval '3 days', v_now + interval '1 hour');
+    a2 := _r1_scorer_tests.attempt((fb->>'round')::uuid, (fb->>'cand')::uuid, role_r1, owner, 2, 'rt-select-cancel-2');
+    perform screening_v2.r1_attach_assessment((fb->>'round')::uuid, (a2->>'session')::uuid, (a2->>'assessment')::uuid, 'reject', 20, true);
+    perform screening_v2.r1_apply_status_effect((fb->>'round')::uuid, (a2->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now + interval '2 hours');
+    r := screening_v2.r1_cancel_pending_reject((fb->>'round')::uuid, owner, v_now + interval '3 hours');
+    perform _r1_scorer_tests.assert('retake (b): HR can cancel the pending reject a retake produced',
+      r->>'status' = 'ok'
+      and (select status_write from screening_v2.interview_rounds where id = (fb->>'round')::uuid) = 'pending_reject_cancelled', r::text);
+
+    -- (c) Reject executed, retake, Select: the round ends advanced, with the new time and no old stamps.
+    perform _r1_scorer_tests.reset_history();
+    perform _r1_scorer_tests.enable_auto();
+    fc := _r1_scorer_tests.fixture('rt-reject-select', role_r1, owner);
+    a1 := _r1_scorer_tests.attempt((fc->>'round')::uuid, (fc->>'cand')::uuid, role_r1, owner, 1, 'rt-reject-select-1');
+    perform screening_v2.r1_attach_assessment((fc->>'round')::uuid, (a1->>'session')::uuid, (a1->>'assessment')::uuid, 'reject', 20, true);
+    perform screening_v2.r1_apply_status_effect((fc->>'round')::uuid, (a1->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now);
+    n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '24 hours');
+    perform _r1_scorer_tests.assert('retake (c): attempt 1 Reject is executed first',
+      n = 1 and (select status_write from screening_v2.interview_rounds where id = (fc->>'round')::uuid) = 'rejected', n::text);
+    r := screening_v2.r1_transition_round((fc->>'round')::uuid, 'grant-retake',
+           (select version from screening_v2.interview_rounds where id = (fc->>'round')::uuid),
+           null, now() + interval '3 days', v_now + interval '25 hours');
+    perform _r1_scorer_tests.assert('retake (c): HR grants the retake after an executed R1 reject', r->>'status' = 'ok', r::text);
+    a2 := _r1_scorer_tests.attempt((fc->>'round')::uuid, (fc->>'cand')::uuid, role_r1, owner, 2, 'rt-reject-select-2');
+    perform screening_v2.r1_attach_assessment((fc->>'round')::uuid, (a2->>'session')::uuid, (a2->>'assessment')::uuid, 'advance', 80, true);
+    r := screening_v2.r1_apply_status_effect((fc->>'round')::uuid, (a2->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now + interval '26 hours');
+    perform _r1_scorer_tests.assert('retake (c): after an executed reject, a retake that scores Select ends advanced',
+      r->>'status_write' = 'advanced'
+      and (select status_write = 'advanced' and status_written_at = v_now + interval '26 hours'
+                  and pending_reject_until is null and pending_reject_cancelled_at is null
+             from screening_v2.interview_rounds where id = (fc->>'round')::uuid)
+      and (select status from screening_v2.candidates where id = (fc->>'cand')::uuid) = 'screened', r::text);
+  end;
+
+  -- ===== 0156: nothing retroactive ================================================
+  -- A round whose effect was recorded while auto-status was off keeps it when the setting turns on.
+  update screening_v2.r1_settings set auto_status_enabled = false;
+  declare
+    fa jsonb; fr jsonb; aa2 jsonb; ar2 jsonb; ra jsonb; rr jsonb; ca jsonb; cr jsonb;
+  begin
+    fa := _r1_scorer_tests.fixture('old-flag-off-advance', role_r1, owner);
+    fr := _r1_scorer_tests.fixture('old-flag-off-reject', role_r1, owner);
+    aa2 := _r1_scorer_tests.attempt((fa->>'round')::uuid, (fa->>'cand')::uuid, role_r1, owner, 1, 'old-flag-off-advance');
+    ar2 := _r1_scorer_tests.attempt((fr->>'round')::uuid, (fr->>'cand')::uuid, role_r1, owner, 1, 'old-flag-off-reject');
+    perform screening_v2.r1_attach_assessment((fa->>'round')::uuid, (aa2->>'session')::uuid, (aa2->>'assessment')::uuid, 'advance', 80, true);
+    perform screening_v2.r1_attach_assessment((fr->>'round')::uuid, (ar2->>'session')::uuid, (ar2->>'assessment')::uuid, 'reject', 20, true);
+    perform screening_v2.r1_apply_status_effect((fa->>'round')::uuid, (aa2->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now);
+    perform screening_v2.r1_apply_status_effect((fr->>'round')::uuid, (ar2->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now);
+    ra := (select to_jsonb(x) from screening_v2.interview_rounds x where x.id = (fa->>'round')::uuid);
+    rr := (select to_jsonb(x) from screening_v2.interview_rounds x where x.id = (fr->>'round')::uuid);
+    ca := (select to_jsonb(c) from screening_v2.candidates c where c.id = (fa->>'cand')::uuid);
+    cr := (select to_jsonb(c) from screening_v2.candidates c where c.id = (fr->>'cand')::uuid);
+    -- The owner turns auto-status on; the scorer re-drives (an idempotent replay) and the sweep runs.
+    update screening_v2.r1_settings set auto_status_enabled = true;
+    r := screening_v2.r1_apply_status_effect((fa->>'round')::uuid, (aa2->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now + interval '1 day');
+    res := screening_v2.r1_apply_status_effect((fr->>'round')::uuid, (ar2->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now + interval '1 day');
+    n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '2 days');
+    perform _r1_scorer_tests.assert('turning auto-status on changes no older round (flag_off stays flag_off)',
+      r->>'status' = 'already_applied' and r->>'status_write' = 'flag_off'
+      and res->>'status' = 'already_applied' and res->>'status_write' = 'flag_off'
+      and (ra->>'status_write') = 'flag_off' and (rr->>'status_write') = 'flag_off'
+      and (select to_jsonb(x) from screening_v2.interview_rounds x where x.id = (fa->>'round')::uuid) = ra
+      and (select to_jsonb(x) from screening_v2.interview_rounds x where x.id = (fr->>'round')::uuid) = rr
+      and (select to_jsonb(c) from screening_v2.candidates c where c.id = (fa->>'cand')::uuid) = ca
+      and (select to_jsonb(c) from screening_v2.candidates c where c.id = (fr->>'cand')::uuid) = cr,
+      format('advance=%s reject=%s', r, res));
+  end;
+
+  -- ===== 0156: the source backfill ===================================================
+  -- The migration's backfill statement, run again over three rows: an R1 row still tagged `browser`
+  -- (the only one it may touch), a non-R1 browser row carrying an `r1` key (its session is not a
+  -- round's, so it stays), and a phone row. The R1 row changes in `source` only (updated_at included).
+  declare
+    prov constant jsonb := '{"schema_version":1,"provider":"deepseek","requestedModel":"deepseek-v4-pro","workload":"scoring","prompt_template_version":"2026-08-05.1","timestamp":"2026-10-06T10:00:00Z"}'::jsonb;
+    cb uuid := md5('backfill-browser-cand')::uuid; sb2 uuid := md5('backfill-browser-session')::uuid;
+    sp2 uuid := md5('backfill-phone-session')::uuid;
+    ab uuid := md5('backfill-browser-row')::uuid; ap uuid := md5('backfill-phone-row')::uuid;
+    ar3 uuid; br jsonb; bb jsonb; bp jsonb;
+  begin
+    f := _r1_scorer_tests.fixture('backfill', role_r1, owner);
+    a := _r1_scorer_tests.attempt((f->>'round')::uuid, (f->>'cand')::uuid, role_r1, owner, 1, 'backfill');
+    ar3 := (a->>'assessment')::uuid;
+    update screening_v2.assessments set raw = '{"r1":{"outcome":"scored"}}'::jsonb where id = ar3;
+    insert into screening_v2.candidates (id, role_id, name, status) values (cb, role_phone, 'Backfill browser', 'screened');
+    insert into screening_v2.call_sessions (id, candidate_id, role_id, mode, provider, external_call_id, status, owner_id)
+      values (sb2, cb, role_phone, 'browser', 'livekit', 'screening-' || sb2::text, 'created', owner),
+             (sp2, cb, role_phone, 'live', 'livekit', 'backfill-phone-room', 'created', owner);
+    insert into screening_v2.assessments (id, session_id, candidate_id, schema_version, revision, metric_results, scoring_status,
+                                          weighted_score_5, overall_score, recommendation, raw, provenance, source)
+      values (ab, sb2, cb, 2, 1, '[]'::jsonb, 'complete', 3.0, 67, 'advance', '{"r1":{}}'::jsonb, prov, 'browser'),
+             (ap, sp2, cb, 2, 1, '[]'::jsonb, 'complete', 3.0, 67, 'advance', '{}'::jsonb, prov, 'phone');
+    br := (select to_jsonb(x) from screening_v2.assessments x where x.id = ar3);
+    bb := (select to_jsonb(x) from screening_v2.assessments x where x.id = ab);
+    bp := (select to_jsonb(x) from screening_v2.assessments x where x.id = ap);
+    execute 'alter table screening_v2.assessments disable trigger trg_v2_assess_updated';
+    -- 0156 §2's statement; the alias differs only because `a` is a variable of this block.
+    update screening_v2.assessments asm
+       set source = 'r1'
+     where asm.source = 'browser'
+       and asm.raw ? 'r1'
+       and exists (select 1 from screening_v2.call_sessions s
+                    where s.id = asm.session_id and s.interview_round_id is not null);
+    execute 'alter table screening_v2.assessments enable trigger trg_v2_assess_updated';
+    perform _r1_scorer_tests.assert('the backfill tagged only the source of the R1 row',
+      (select source from screening_v2.assessments where id = ar3) = 'r1'
+      and (select to_jsonb(x) - 'source' from screening_v2.assessments x where x.id = ar3) = br - 'source'
+      and (select to_jsonb(x) from screening_v2.assessments x where x.id = ab) = bb
+      and (select to_jsonb(x) from screening_v2.assessments x where x.id = ap) = bp);
+    perform _r1_scorer_tests.assert('chk_assessments_source admits r1 and still refuses anything else',
+      (select convalidated from pg_constraint where conname = 'chk_assessments_source'));
+    begin
+      update screening_v2.assessments set source = 'bogus' where id = ap;
+      perform _r1_scorer_tests.assert('an unknown assessments.source is refused', false);
+    exception when check_violation then
+      perform _r1_scorer_tests.assert('an unknown assessments.source is refused', true);
+    end;
+  end;
 
   -- ===== Funnel views (M3) =====================================================
   perform _r1_scorer_tests.reset_history();

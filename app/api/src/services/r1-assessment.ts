@@ -7,7 +7,12 @@
  *   load session, attempt, scorecard, thresholds, phase-labelled turns, administration log
  *   -> mask (commitment lines, candidate name) -> three-run scoring -> coverage/fidelity gate
  *   -> insert the v2 assessment -> r1_attach_assessment (round + audit)
- *   -> r1_apply_status_effect (the audited CAS; the flag ships OFF).
+ *   -> r1_apply_status_effect (the R1 interview's own status, on the round; the flag ships OFF).
+ *
+ * R1 IS ITS OWN PIPELINE (owner 2026-12-03, migration 0156). Every row this service writes carries
+ * `source = 'r1'` (`R1_ASSESSMENT_SOURCE`), and the status effect sets only the round's R1 status
+ * (`interview_rounds.status_write`): Selected, Reject pending 24 h, Rejected, Borderline. It never
+ * reads or writes the candidate's screening (TA) status.
  *
  * WHICH SESSIONS ARE SCORED. A `completed` session, and a COUNTED attempt whose session ended
  * `failed` (the candidate left after the role-play started, the role-play silence ladder ran out,
@@ -101,6 +106,13 @@ import {
 } from '../lib/r1/transcript.js';
 
 const r1Log = createLogger('r1-assessment');
+
+/**
+ * `assessments.source` of every row the R1 scorer writes (0156 admits it). Every TA reader of the
+ * column compares it with `phone` or reads one session, so an R1 row reads as it always did there,
+ * and the CSV export and anyone else can tell an R1 interview result from a screening scorecard.
+ */
+export const R1_ASSESSMENT_SOURCE = 'r1';
 
 /** The slice of the Supabase client this service needs (the real singleton satisfies it). */
 export interface R1DbClient {
@@ -360,6 +372,7 @@ function buildPlaceholderPayload(input: PlaceholderInput): Record<string, unknow
   return {
     session_id: input.sessionId,
     candidate_id: input.candidateId,
+    source: R1_ASSESSMENT_SOURCE,
     schema_version: 2,
     revision: input.revision,
     ...(input.supersedes ? { supersedes_assessment_id: input.supersedes } : {}),
@@ -429,6 +442,7 @@ function buildScoredPayload(input: ScoredPayloadInput): Record<string, unknown> 
   return {
     session_id: input.sessionId,
     candidate_id: input.candidateId,
+    source: R1_ASSESSMENT_SOURCE,
     schema_version: 2,
     revision: input.revision,
     ...(input.supersedes ? { supersedes_assessment_id: input.supersedes } : {}),

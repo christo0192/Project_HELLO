@@ -618,6 +618,24 @@ describe('the rounds panel', () => {
     expect(r1ResultLine([scored])).toBe(`R1 role-play: Borderline ${shown} (AI)`);
   });
 
+  it('shows the R1 interview’s own status as R1’s, never as the candidate’s status (0156)', async () => {
+    api.listR1Rounds.mockResolvedValue({
+      rounds: [round({ status: 'completed', attempts_counted: 1, recommendation: 'reject', overall: 30,
+        status_write: 'pending_reject', pending_reject_until: '2026-12-04T10:00:00.000Z' })],
+    });
+    renderSection();
+    expect(await screen.findByText(/^R1 status: Reject pending until /)).toBeInTheDocument();
+  });
+
+  it('adds no R1 status while automatic R1 status is off (flag_off)', async () => {
+    api.listR1Rounds.mockResolvedValue({
+      rounds: [round({ status: 'completed', attempts_counted: 1, recommendation: 'advance', overall: 80, status_write: 'flag_off' })],
+    });
+    renderSection();
+    expect(await screen.findByText(/AI recommendation: Select/)).toBeInTheDocument();
+    expect(screen.queryByText(/R1 status:/)).not.toBeInTheDocument();
+  });
+
   it('says a round the scorer would not score was not scored, not that scoring is on its way', async () => {
     api.listR1Rounds.mockResolvedValue({
       rounds: [round({ status: 'completed', attempts_counted: 1, status_write: 'human_review' })],

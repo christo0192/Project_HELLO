@@ -347,8 +347,13 @@ export interface R1Round {
   overall: number | null;
   /** True while an appeal blocks decision use: the nulls above mean withheld, not unscored. Absent otherwise. */
   scores_withheld?: boolean;
-  /** What the scorer did with the round (`human_review`: it would not score it). Null while withheld. */
+  /**
+   * The R1 interview's own status (0156; `lib/r1-own-status.ts`), and what the scorer did with the round
+   * (`human_review`: it would not score it). Never the candidate's screening status. Null while withheld.
+   */
   status_write?: string | null;
+  /** When a pending R1 reject closes (`status_write` = `pending_reject`). Null otherwise and while withheld. */
+  pending_reject_until?: string | null;
   /** On the staff notice, which promises no decision use. Absent from an older API. */
   is_staff_dry_run?: boolean;
   created_at: string;

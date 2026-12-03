@@ -45,7 +45,7 @@ import { VerdictMark } from '../components/r1-review/VerdictBlock';
 import { ViaMeetTag } from '../components/r1/ViaMeetTag';
 import { CandidateShell } from '../components/talent/CandidateShell';
 import { candidateDisplayName } from '../components/talent/ResumeReviewBadge';
-import { formatDate, formatDateTime, formatRelative } from '../lib/datetime';
+import { formatDate, formatRelative } from '../lib/datetime';
 import { attemptsLabel, r1StatusTone } from '../lib/r1';
 import {
   R1_QUEUE_SORT_OPTIONS,
@@ -59,7 +59,8 @@ import {
   queueViewFrom,
   r1ResultWords,
 } from '../lib/r1-queue';
-import { rejectionPendingUntil, roundStatusWord, shownRoundStatus } from '../lib/r1-review';
+import { roundStatusWord, shownRoundStatus } from '../lib/r1-review';
+import { r1OwnStatus, r1OwnStatusLine } from '../lib/r1-own-status';
 import type { R1QueueResponse, R1QueueRound, R1QueueSort, R1QueueView } from '../lib/r1-types';
 
 /** How long the typing must stop before a search goes to the API. */
@@ -121,7 +122,8 @@ function QueueRow({ round, listSearch }: { round: R1QueueRound; listSearch: stri
   const statusShade = stateTextClass(r1StatusTone(shownRoundStatus(round, round.attempts, nowMs)));
   const recording = queueRecording(round);
   const ended = lastEnded(round);
-  const pending = rejectionPendingUntil(round);
+  // The R1 interview's own status (0156): said as R1's, never as the candidate's screening status.
+  const ownStatus = r1OwnStatusLine(r1OwnStatus(round));
   return (
     <Tr>
       <Td className="py-2.5">
@@ -145,12 +147,12 @@ function QueueRow({ round, listSearch }: { round: R1QueueRound; listSearch: stri
             </>
           )}
         </p>
-        {pending && <p className="text-meta text-ink-tertiary md:hidden">Rejection pending until {formatDateTime(pending)}</p>}
+        {ownStatus && <p className="text-meta text-ink-tertiary md:hidden">{ownStatus}</p>}
       </Td>
       <Td className="py-2.5"><ResultCell round={round} nowMs={nowMs} /></Td>
       <Td className="hidden py-2.5 md:table-cell">
         <span className={cx('text-label', statusShade)}>{status}</span>
-        {pending && <p className="text-meta text-ink-tertiary">Rejection pending until {formatDateTime(pending)}</p>}
+        {ownStatus && <p className="text-meta text-ink-tertiary">{ownStatus}</p>}
       </Td>
       <Td className="hidden whitespace-nowrap py-2.5 text-label text-ink-secondary md:table-cell">{attemptsLabel(round)}</Td>
       <Td className="hidden py-2.5 md:table-cell">
