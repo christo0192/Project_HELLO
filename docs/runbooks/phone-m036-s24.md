@@ -16,7 +16,8 @@ in the closing Q&A as if it were a question. RCA: `rca-jerin-call.md`.
 
 | Shape (reader in `phone_missed_answer.py`) | Where | What the bot does |
 |---|---|---|
-| Correction of an earlier detail (`it is not X, it is Y`, `by the way`, `correction`, `I meant`), topic unrelated, no figure, no answer evidence (`missed_answer_kind` = `correction`) | answer path, after S07 / the answer gate / S13 | ONE repair: the model acknowledges what was said and asks the SAME question again in its own words |
+| Correction of an earlier detail, topic unrelated, no figure, no answer evidence (`missed_answer_kind` = `correction`): with an explicit marker (`by the way`, `correction`, `I meant`, `I misspoke`, `let me correct`, `to correct you / that / myself`) as before on every question; a contrast alone (`it is not X, it is Y`, no marker) only on a question with a reviewed slot shape and only when the two sides are names ("it's not the money, it's the growth" and "It's not Mumbai, it's Bangalore." to a question with no reviewed shape are answers) | answer path, after S07 / the answer gate / S13 | ONE repair: the model acknowledges what was said and asks the SAME question again in its own words |
+| Follow-up 2026-12-03: a correction that carries a work word (the shared topic reader then says "related"): the WHOLE reply is one naming statement, `<my last company / the company name / my manager's name> is Scalar, not Scale` (or `is not Scale, it is Scalar`), with nothing after it (no further sentence) and only a marker or filler before it (never an answer word such as yes, no, okay, sure, haan); both sides are names; no content word and no word family in common with the question. WITHOUT a marker it is ambiguous and is repaired only when the question is clearly about something else: never on a who / whom / whose / which / where / "name of" question or a question about the candidate and their work (role, experience, profile, career, employment, product, industry ...); a bare `the name is ...` always needs a marker (`correction`) | same | same |
 | Garble on a reviewed question with two or more askable parts: every part UNCERTAIN, topic unrelated, no first person, no figure, at least four words (`garble`) | same | same |
 | A bare yes / no that settles no part of a reviewed question with two or more askable parts, a leading filler allowed (`bare_binary`) | same | ONE ask that names the open parts (S13's neutral part descriptions); the model words it |
 | An explicit deferral ("I'll come to that", "tell you later") or an indirect question to the interviewer ("I want to check whether you ...") with NO question mark (`question_back_shape`) | route stage, screening only | the inherited question-back route: answered / acknowledged briefly, then the SAME question (S20's question-back cap applies) |
@@ -73,6 +74,7 @@ runbook (`phone-m036-bundle.md`).
 ## Tests
 
 `tests.test_m036_demo_call_missed_answers`, `tests.test_m036_demo_call_tables`,
+`tests.test_m036_s24_s25_followups` (follow-up tables),
 `tests.test_m036_demo_call_whole_call`, `tests.test_m036_demo_call_decision_chain`,
 `tests.test_m036_missed_answer` and `tests.test_m036_bundle`.
 

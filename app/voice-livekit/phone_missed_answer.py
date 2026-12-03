@@ -233,6 +233,200 @@ def _blocked(question_text: Any, text: str, dims: Any) -> bool:
     return False
 
 
+# ── Fix 1 (2026-12-03): S24's own reading of a correction ──────────────
+#
+# ``phone.phone_turn_dimensions`` calls a reply "related" as soon as it
+# carries ANY work word ("company", "manager", "role" ...), so "By the way, my
+# last company is Scalar, not Scale." read as on topic for the talk-time
+# question and was never repaired (combined paid test, 3 of 3). That reader
+# is shared and stays as it is; S24 reads the shape itself, narrowly:
+#
+# * a "related" reply is a correction only when it is NOTHING BUT a naming
+#   statement about a company / employer / manager / name ("<my last company>
+#   is Scalar, not Scale", "<manager's name> is not Rajiv, it is Ravi"),
+#   optionally after a correction marker, whose two sides are names
+#   (``_name_like``), and it shares no content word (light stem) and no word
+#   family (``_FAMILIES``) with the question;
+# * an "unrelated" reply keeps today's rule, except that a contrast whose two
+#   sides are ordinary words ("it's not the money, it's the growth") is an
+#   answer shape, never a correction.
+
+#: A contrast "not Z, it is Y" (z first) or "Y, not Z" (y first).
+_CONTRAST_ZY_RE = re.compile(
+    r"\bnot\s+(?P<z>[\w'&-]+(?:\s+[\w'&-]+){0,2}?)\s*,?\s+(?:it'?s|it\s+is|its|it\s+was|but|rather)\s+"
+    r"(?P<y>[\w'&-]+(?:\s+[\w'&-]+){0,2})",
+    re.I,
+)
+_CONTRAST_YZ_RE = re.compile(
+    # The token starts a word (review NOTE 1: no quadratic scan of a long token).
+    r"(?<![\w'&-])(?P<y>[\w'&-]+)\s*,?\s+not\s+(?P<z>[\w'&-]+(?:\s+[\w'&-]+){0,2})",
+    re.I,
+)
+_DETERMINERS = frozenset("the a an my our their his her its".split())
+_PRONOUN_I = frozenset("i i'm i've i'd i'll".split())
+
+
+def _head(words: str, *, last: bool = False) -> str:
+    tokens = [t for t in words.split() if t.casefold().strip("'") not in _DETERMINERS]
+    if not tokens:
+        return ""
+    return (tokens[-1] if last else tokens[0]).strip("'.,")
+
+
+def _edit_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def _name_like(y: str, z: str) -> bool:
+    """The two sides of a contrast are names, not ordinary words: both
+    capitalised (never the pronoun "I"), or two spellings of one name
+    ("acme" / "acmex", "scale" / "scalar": a prefix or at most two edits,
+    four letters or more, not the same word)."""
+    if not y or not z:
+        return False
+    if all(w[:1].isupper() and w.casefold() not in _PRONOUN_I for w in (y, z)):
+        return True
+    a, b = y.casefold(), z.casefold()
+    if a == b or min(len(a), len(b)) < 4 or not a.isalpha() or not b.isalpha():
+        return False
+    if a.startswith(b) or b.startswith(a):
+        return True
+    if max(len(a), len(b)) > 24 or abs(len(a) - len(b)) > 2:
+        return False  # review NOTE 1: bounded cost on every turn
+    return _edit_distance(a, b) <= 2
+
+
+def _contrasts(clean: str) -> list[tuple[str, str]]:
+    """Every contrast in the reply as (y head, z head)."""
+    pairs = [(_head(m.group("y")), _head(m.group("z"))) for m in _CONTRAST_ZY_RE.finditer(clean)]
+    pairs += [(_head(m.group("y"), last=True), _head(m.group("z"))) for m in _CONTRAST_YZ_RE.finditer(clean)]
+    return [(y, z) for y, z in pairs if y and z]
+
+
+#: The naming subject of a correction in a "related" reply.
+_NAMING_SUBJECT = (
+    r"(?:company(?:'s)?(?:\s+name)?|employer(?:'s)?(?:\s+name)?|organi[sz]ation(?:'s)?(?:\s+name)?|"
+    r"firm(?:'s)?(?:\s+name)?|manager(?:'s)?(?:\s+name)?|boss(?:'s)?(?:\s+name)?|name)"
+)
+#: A name: one word in any case, then at most two more CAPITALISED words
+#: (case-sensitive on purpose). No "." inside (review BLOCKER 1: "Scale. Yes."
+#: must not become one name).
+_NAME_WORDS = r"[A-Za-z][\w'&-]*(?:\s+[A-Z][\w'&-]*){0,2}"
+_NAMING_YZ_RE = re.compile(
+    r"\b(?P<subject>(?i:" + _NAMING_SUBJECT + r"))\s+(?i:is|was)\s+(?P<y>" + _NAME_WORDS
+    + r")\s*,?\s+(?i:not)\s+(?P<z>" + _NAME_WORDS + r")(?P<end>\W*)$",
+)
+_NAMING_ZY_RE = re.compile(
+    r"\b(?P<subject>(?i:" + _NAMING_SUBJECT + r"))\s+(?i:is|was)\s+(?i:not)\s+(?P<z>" + _NAME_WORDS
+    + r")\s*,?\s+(?i:it'?s|it\s+is|its|but)\s+(?P<y>" + _NAME_WORDS + r")(?P<end>\W*)$",
+)
+#: Review BLOCKER 1: any sentence break inside the statement means a further
+#: sentence follows it (an answer may ride there): advance.
+_SENTENCE_BREAK_RE = re.compile(r"[.!?;…]")
+#: Words allowed before the naming statement: a correction marker, fillers,
+#: determiners and "last / previous / current" (nothing that can answer).
+#: Review BLOCKER 2: no word that can itself be an answer (yes, no, okay,
+#: sure, haan, ji, nahi, fine, right ...): "Yes, by the way, <name fix>"
+#: answers a closed question.
+_NAMING_LEAD = frozenset("""
+by the way correction let me correct to you that myself i misspoke sorry so um uh hmm actually just a
+small quick oh sir ma'am maam madam and also my our last previous current old earlier former
+""".split())
+#: Word families: a question that names one of these (or a word of the
+#: same family) is about what the naming statement says, so it may be an
+#: answer: advance.
+_FAMILIES = (
+    frozenset("company companies employer employers organisation organization organisations organizations "
+              "firm firms workplace startup work worked working job jobs client clients customer customers "
+              "account accounts brand brands vendor vendors partner partners employ employed employment "
+              "employee placed mnc edtech industry domain".split()),
+    frozenset("manager managers boss bosses supervisor supervisors report reported reporting lead "
+              "leader leaders tl head heads senior".split()),
+    frozenset("name names named called".split()),
+)
+#: Review SHOULD 1 / NOTE 8: a naming statement with NO strong marker is
+#: ambiguous (it may name what was asked). It is repaired only when the
+#: question is clearly about something else: never on an entity question
+#: (who / whom / whose / which / where, "name of") or on a question about the
+#: candidate and their work.
+_ABOUT_YOU_WORDS = frozenset("""
+role roles yourself background experience profile career employ employed employment employee placed mnc edtech
+industry domain product products
+""".split())
+_ENTITY_QUESTION_RE = re.compile(r"\b(?:who|whom|whose|which|where|name\s+of)\b", re.I)
+#: An explicit side-note / correction marker (the marker alternatives of
+#: ``_CORRECTION_RE``). Orchestrator review 2026-12-03: with one of these the
+#: unrelated branch keeps main's rule exactly, and a bare "name" statement
+#: is a correction only after one of these.
+_STRONG_MARKER_RE = re.compile(
+    r"\b(?:by\s+the\s+way|correction|i\s+meant|i\s+misspoke|let\s+me\s+correct|"
+    r"to\s+correct\s+(?:you|that|myself))\b",
+    re.I,
+)
+#: ``phone._TOPIC_STOPWORDS`` (copied; pinned equal in the tests): the
+#: question words that are never a content anchor.
+_QUESTION_STOPWORDS = frozenset(
+    "a about an and any are as at be been but by can could did do does for "
+    "from had has have how i if in is it its me my of on or our so tell that "
+    "the their them they this to us walk we what when which who why will "
+    "with would you your please briefly describe share me currently".split()
+)
+_COVERAGE_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _stem(token: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            return token[: -len(suffix)]
+    return token
+
+
+def _shares_question_word(question_text: Any, clean: str) -> bool:
+    """A content word (light stem) or a word family in common with the
+    question: the reply may be about what was asked."""
+    question = question_text.casefold() if isinstance(question_text, str) else ""
+    q_tokens = {t for t in _COVERAGE_TOKEN_RE.findall(question) if t not in _QUESTION_STOPWORDS}
+    a_tokens = set(_COVERAGE_TOKEN_RE.findall(clean.casefold()))
+    if {_stem(t) for t in q_tokens} & {_stem(t) for t in a_tokens}:
+        return True
+    return any(family & q_tokens and family & a_tokens for family in _FAMILIES)
+
+
+def _named_correction(question_text: Any, clean: str) -> bool:
+    """A "related" reply that is only a naming statement correcting a name
+    (see the block comment above). Pure; abstains on anything else."""
+    match = _NAMING_YZ_RE.search(clean) or _NAMING_ZY_RE.search(clean)
+    if match is None:
+        return False
+    if not _name_like(_head(match.group("y")), _head(match.group("z"))):
+        return False
+    statement = clean[match.start():].rstrip(" \t.!?…")
+    if _SENTENCE_BREAK_RE.search(statement):
+        return False  # review BLOCKER 1: a further sentence follows: advance
+    lead_text = clean[: match.start()]
+    lead = [t.strip("'") for t in _TOKEN_RE.findall(lead_text.casefold())]
+    if any(t and t not in _NAMING_LEAD for t in lead):
+        return False  # anything else in the turn may be an answer: advance
+    marked = _STRONG_MARKER_RE.search(lead_text) is not None
+    if match.group("subject").casefold() == "name" and not marked:
+        # "The name is Ravi, not Rajiv." may answer "who referred you": a bare
+        # "name" statement is a correction only after an explicit marker.
+        return False
+    if not marked:
+        question = question_text if isinstance(question_text, str) else ""
+        if _ENTITY_QUESTION_RE.search(question):
+            return False  # review SHOULD 1: it may name what was asked
+        if set(_COVERAGE_TOKEN_RE.findall(question.casefold())) & _ABOUT_YOU_WORDS:
+            return False  # review NOTE 8: about the candidate and their work
+    return not _shares_question_word(question_text, clean)
+
+
 def missed_answer_kind(question_text: Any, text: Any, dims: Any) -> str | None:
     """``correction`` / ``garble`` / ``bare_binary`` when the reply to a
     delivered question settled nothing of it; None (advance, today's path)
@@ -264,9 +458,25 @@ def missed_answer_kind(question_text: Any, text: Any, dims: Any) -> str | None:
         return None  # a fragment ("Sorry, correction:"): its continuation may follow
     if _blocked(question_text, clean, dims):
         return None
+    if dims.get("topic_relation") == "related":
+        # Fix 1: work words made it "related"; only a pure naming correction
+        # that shares nothing with the question is repaired (never a garble).
+        return CORRECTION if _named_correction(question_text, clean) else None
     if dims.get("topic_relation") != "unrelated":
         return None
     if _CORRECTION_RE.search(clean):
+        if _STRONG_MARKER_RE.search(clean) is None:
+            # The contrast shape alone made it match (no explicit marker).
+            if slots.resolve_question_spec(question_text) is None:
+                # Review NOTE 4: on a question with no reviewed spec ("Which
+                # city are you based in?" / "It's not Mumbai, it's Bangalore.")
+                # a contrast is an answer: advance.
+                return None
+            contrasts = _contrasts(clean)
+            if contrasts and not any(_name_like(y, z) for y, z in contrasts):
+                # Fix 1: "it's not the money, it's the growth" is an answer
+                # shape; with a marker main's rule stands.
+                return None
         rest = [t for t in _TOKEN_RE.findall(clean.casefold())
                 if t.strip("'") and t not in _CORRECTION_FILLER]
         return CORRECTION if len(rest) >= 2 else None

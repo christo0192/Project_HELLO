@@ -380,9 +380,14 @@ class _Calls(h.EarlyAnswerFlow):
         out = []
         for turn in result["trace"]:
             instructions = []
+            question_back = ca.CASUAL_QUESTION_BACK_TEXT.strip() in turn["instructions"]
             for text in turn["instructions"]:
                 if text in (ca.CASUAL_QUESTION_BACK_TEXT.strip(), ca.CASUAL_REPAIR_TEXT.strip()):
                     continue  # the separate question-back permission message
+                if question_back:
+                    # Follow-up Fix 2: the permitted question back's scoped lead.
+                    text = text.replace(ca.QUESTION_BACK_LEAD_CASUAL, ca.QUESTION_BACK_LEAD_ANCHOR)
+                    text = text.replace(ca.GATE_QUESTION_LEAD_CASUAL, ca.GATE_QUESTION_LEAD_ANCHOR)
                 if ca.CASUAL_ADVANCE_TEXT in text:
                     text = text.replace(ca.CASUAL_ADVANCE_TEXT, "")
                     text = text.replace(ca.ADVANCE_LEAD_CASUAL, ca.ADVANCE_LEAD)

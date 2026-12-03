@@ -56,6 +56,24 @@ off surgically turns S25 off with it.
     hiring process.
   - There is no forbidden list and no length cap. The model words everything; code
     authors no remark and no question.
+- **Question backs (follow-up 2026-12-03)**
+  - The paid combined test showed the permission losing to stricter text in the
+    same request: "answer it briefly and honestly from verified context only"
+    (the S24 deferral lead, and the answer gate's lead for a "?" counter-question)
+    and the cached "If you do not know, say honestly that you don't have that
+    detail" rule. The bot said "I don't have any details about that" to "have you
+    heard about Scalar".
+  - On a permitted question back, those two leads are scoped by anchored,
+    count-checked swaps: a question about the role, the company being hired for
+    or its office, the working conditions, pay, benefits or the hiring process
+    is still answered honestly from verified context only (or the bot says it
+    does not have that detail); small talk or a question about the bot gets a
+    sentence of warm, light chat, not a bare yes or no and no disclaimer about
+    missing details. The casual message after it says plainly that it refines
+    the rules above for this reply.
+  - S24's constant and the answer gate's text are never edited. S25 off, or a
+    question back that is not offered the permission: every byte as before. The
+    cached prefix is unchanged.
 - **S09 guard**
   - On a permitted turn, the S09 acknowledgement checks stand aside for the
     remark: no clause is dropped and no stock line is spoken in its place. These
@@ -69,7 +87,8 @@ off surgically turns S25 off with it.
   - The words read are a subset of today's, so the veto can only fire less.
 - **Latency**
   - No cached-prefix change. A permitted turn's per-turn instruction gains about
-    120 uncached tokens. Every other request is byte-identical.
+    120 uncached tokens (a permitted question back about 140, with its scoped
+    lead about 30 more). Every other request is byte-identical.
 
 ## Logs (content-free)
 
@@ -89,7 +108,7 @@ turns off), or the master rollback.
 
 ```powershell
 Set-Location app\voice-livekit
-python -m unittest tests.test_m036_casual_acks tests.test_m036_bundle tests.test_m036_warm_facts
+python -m unittest tests.test_m036_casual_acks tests.test_m036_bundle tests.test_m036_warm_facts tests.test_m036_s24_s25_followups
 ```
 
 ## Release with S24

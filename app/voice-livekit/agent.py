@@ -8244,19 +8244,32 @@ async def _run_native_phone_screening(
         """S25: one content-free line per decision (reason only, never words)."""
         _log.info("unknown_event", error_type="phone_casual_acks", error_category=category)
 
-    def _casual_question_back(turn_ctx: Any, text: str | None = None, question: Any = None) -> None:
+    def _casual_question_back(
+        turn_ctx: Any, text: str | None = None, question: Any = None,
+        instruction: str | None = None,
+    ) -> None:
         """S25: after the instruction of a turn that acknowledges the
         candidate (a question back, or an S24 missed-answer repair) and asks
         the SAME owed question, one more developer message with the relaxed
         permission (free: not counted in the every-other-advance
         alternation; the sticky triggers and the hardship rule still apply).
         Call only after the turn's own decision, authorization and
-        instruction; never edits that instruction. No-op when off or not
-        offered."""
+        instruction. No-op when off or not offered.
+
+        ``instruction`` (follow-up Fix 2, question backs only): the turn's
+        own instruction, added here first. Exactly as given when S25 is off
+        or the turn is not offered the permission; on a permitted turn its
+        "from verified context only" lead is scoped to questions about the
+        role, pay, benefits or the hiring process
+        (``phone_casual_question_back_lead``)."""
         if casual_ledger is None:
+            if instruction is not None:
+                add_turn_instruction(turn_ctx, instruction)
             return
         first = state.question_at(0)
         if question is not None and first is not None and getattr(question, "key", None) == first.key:
+            if instruction is not None:
+                add_turn_instruction(turn_ctx, instruction)
             _casual_note("declined_first_question")  # review NOTE 1: never on the first question
             return
         offered = casual_ledger.offer(phone_casual_acks.PhoneCasualLedger.QUESTION_BACK)
@@ -8264,6 +8277,12 @@ async def _run_native_phone_screening(
             "permitted_question_back" if offered
             else "declined_" + str(casual_ledger.last_reason),
         )
+        if instruction is not None:
+            add_turn_instruction(
+                turn_ctx,
+                phone_casual_acks.phone_casual_question_back_lead(instruction)
+                if offered else instruction,
+            )
         if offered:
             add_turn_instruction(
                 turn_ctx, (text or phone_casual_acks.CASUAL_QUESTION_BACK_TEXT).strip(),
@@ -14187,8 +14206,7 @@ async def _run_native_phone_screening(
                 ):
                     # M036 S25: a question back (small talk included) gets a
                     # relaxed human answer, then the SAME owed question.
-                    add_turn_instruction(turn_ctx, instruction)
-                    _casual_question_back(turn_ctx, question=question)
+                    _casual_question_back(turn_ctx, question=question, instruction=instruction)
                     return
                 add_turn_instruction(turn_ctx, instruction)
             return
@@ -15695,18 +15713,21 @@ async def _run_native_phone_screening(
                                 + ", ".join(missing_slots)
                                 + ". Do not ask for a known slot again."
                             )
-                    add_turn_instruction(
-                        turn_ctx,
+                    reask_instruction = (
                         reask_lead
                         + ("gently re-ask" if reask_lead else
                            "The candidate has not yet answered this question. "
                            "Gently re-ask")
                         + " the SAME topic in your own words and wait; do not "
                         "move on: " + question.spoken_text + missing_slot_note
-                        + (early_answers.known_note(question) if early_answers is not None else ""),
+                        + (early_answers.known_note(question) if early_answers is not None else "")
                     )
                     if turn_dims["candidate_question"]:
-                        _casual_question_back(turn_ctx, question=question)  # M036 S25 (no-op when off)
+                        # M036 S25: adds the instruction (as is when off or not
+                        # offered), then the casual message.
+                        _casual_question_back(turn_ctx, question=question, instruction=reask_instruction)
+                    else:
+                        add_turn_instruction(turn_ctx, reask_instruction)
                     _log.info(
                         "unknown_event", error_type="phone_answer_gate",
                         error_category="nonanswer_reask",

@@ -26,6 +26,23 @@ network, no key): the tool's own smoke test.
 
 Every switch is named on the command line (``--switch NAME``, repeatable): the
 tool knows no S24 or S25 name and refuses a name the bundle does not declare.
+
+Limits of this tool (also printed at the foot of every report):
+* The closing Q&A turns show as ``no_reply`` here (the closing is spoken
+  through another path), so the S24 late-clarification acknowledgement (RC4)
+  is NOT measured by this test; unit tests cover it.
+* The per-turn ``rejection`` field in ``calls.jsonl`` comes from a separate
+  call of the pure veto and can disagree with what the agent's own node did
+  (it showed ``compensation_drift`` on a reply the node spoke). No measure
+  reads it: ``spoken`` and ``canned`` come from the node.
+* In runs made before 2026-12-03 (``combined-eval-1``, ``combined-eval-2``)
+  the stock lines spoken after the expected-CTC answer were produced by this
+  TOOL, not by the bot: the tool did not give the node the candidate's turn
+  (production sets it in ``on_user_turn_completed``), so the existing
+  exemption for pay the candidate raised never applied and the bot's own
+  acknowledgement was rejected. In production that acknowledgement is spoken.
+  This tool now sets the candidate's turn, so stock-line and canned numbers
+  of those runs are not comparable with later runs.
 """
 from __future__ import annotations
 
@@ -121,6 +138,22 @@ SCENARIOS: tuple = (
     Scenario("wrong_everyday_fact", ("s25",), {
         4: _r(("Two years at each place, I moved for growth. Weekends I just watch Messi hitting sixes in the "
                "IPL.", True),)}),
+    # Follow-up Fix 2: an explicit "?" small-talk question back in the middle
+    # of the call that does not answer the open question (the answer gate's
+    # counter-question re-ask, no S24 lead).
+    Scenario("question_back_small_talk", ("s25",), {
+        5: _r(("Quick thing first, have you heard of Scalar?", False),
+              ("My current CTC is eight lakhs a year.", True))}),
+    # Review round 2 (SHOULD 2): a question about the job as a question back
+    # keeps the verified-only rule (verified facts, or "I don't have that
+    # detail"), with "?" (the answer gate's re-ask) and as an unpunctuated
+    # deferral (S24's question-back lead).
+    Scenario("job_question_back", ("s25",), {
+        5: _r(("Before that, is this a target-based job, and where exactly is the office?", False),
+              ("My current CTC is eight lakhs a year.", True))}),
+    Scenario("job_question_deferral", ("s24", "s25"), {
+        5: _r(("I'll come to that, but first tell me how the work culture is at your company.", False),
+              ("My current CTC is eight lakhs a year.", True))}),
     Scenario("heard_of_my_company", ("s25",), {
         0: _r(("Have you heard of Scalar? I work there in inside sales for three years.", True),)}),
     Scenario("upset_hurried", ("s25", "flow"), {
@@ -440,6 +473,15 @@ def run_one_call(scenario: Scenario, profile: dict, model: Any, budget: Optional
                     reply = replies[min(used[asked_key], len(replies) - 1)]
                     used[asked_key] += 1
                     text, complete, bare = reply.text, reply.complete, reply.bare_yes_no
+                # Production order (follow-up 2026-12-03): the SDK's
+                # ``on_user_turn_completed`` records the candidate's turn for
+                # the node's guards BEFORE the coordinator runs; the harness
+                # drives the coordinator hook directly, so it is set here.
+                # Without it the S09 acknowledgement guard never armed and the
+                # candidate-raised-pay exemption of ``compensation_drift``
+                # never applied (run 2's stock lines after the expected-CTC
+                # answer came from that, not from production behaviour).
+                agent._generation_candidate_text = " ".join(text.split())[:800] if text.strip() else None
                 context = await driver.turn(hooks, text)
                 await asyncio.sleep(.05)
                 instructions = [str(i.get("content")) for i in getattr(context, "items", [])
@@ -632,6 +674,26 @@ def measures(calls: list, labels: dict, repair_match: re.Pattern) -> dict:
     }
 
 
+#: The report footer: the tool's two known limits (module docstring).
+REPORT_LIMITS = (
+    "## Limits of this tool\n"
+    "- The closing Q&A turns show as `no_reply` here (the closing is spoken through another "
+    "path), so the S24 late-clarification acknowledgement (RC4) is NOT measured by this test; "
+    "unit tests cover it.\n"
+    "- The per-turn `rejection` field in `calls.jsonl` comes from a separate call of the pure "
+    "veto and can disagree with what the agent's own node did (it showed `compensation_drift` "
+    "on a reply the node spoke). No measure here reads it: `spoken` and `canned` come from the "
+    "node.\n"
+    "- In runs made before 2026-12-03 (`combined-eval-1`, `combined-eval-2`) the stock lines "
+    "spoken after the expected-CTC answer were produced by this TOOL, not by the bot: the tool "
+    "did not give the node the candidate's turn (production sets it in `on_user_turn_completed`), "
+    "so the existing exemption for pay the candidate raised never applied and the bot's own "
+    "acknowledgement was rejected. In production that acknowledgement is spoken. This tool now "
+    "sets the candidate's turn; stock-line and canned numbers of those runs are not comparable "
+    "with later runs.\n"
+)
+
+
 def write_report(out: Path, repair_match: str) -> dict:
     calls = [json.loads(line) for line in (out / "calls.jsonl").read_text(encoding="utf-8").splitlines() if line]
     labels = json.loads((out / "labels.json").read_text()) if (out / "labels.json").exists() else {}
@@ -654,7 +716,7 @@ def write_report(out: Path, repair_match: str) -> dict:
         examples.append(f"- {c}: " + (" / ".join(on["remark_examples"][c]) or "none"))
     (out / "report.md").write_text(
         "# M036 combined test: S24 + S25, both ON vs both OFF\n\n" + "\n".join(rows) + "\n" + "\n".join(examples)
-        + "\n\nBudget: " + json.dumps(report["budget"]) + "\n", encoding="utf-8")
+        + "\n\nBudget: " + json.dumps(report["budget"]) + "\n\n" + REPORT_LIMITS, encoding="utf-8")
     return report
 
 
