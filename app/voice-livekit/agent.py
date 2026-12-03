@@ -43,6 +43,7 @@ import phone_stale_cancel
 import phone_stt_shadow
 import phone_warm_facts
 import phone_casual_acks  # M036 S25
+import phone_doubt_ask  # M036 S26
 import recording
 import recording_api
 import worker_ready_api
@@ -4459,6 +4460,8 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_MISSED_ANSWER_REPAIR": phone_missed_answer.missed_answer_repair_enabled(),
         # S25 refines S09's per-turn text (its reader requires S09).
         "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled(),
+        # M036 S26: the reader itself requires S24 (and so S06, S20, S13).
+        "PHONE_DOUBT_PART_ASK": phone_doubt_ask.doubt_part_ask_enabled(),
     }
 
 
@@ -8372,6 +8375,27 @@ async def _run_native_phone_screening(
     #: then asks no further follow-up on them: one repair per question).
     s24_repaired_keys: set[str] = set()
 
+    # M036 S26 (PHONE_DOUBT_PART_ASK, dark): when in doubt that a reply
+    # answered the question, ONE short ask of only the doubted part, and a
+    # hold request is a wait. Read once per call; needs S24 effective (and so
+    # S06, S20, S13). False = OFF: no S26 branch runs, no verdict request.
+    doubt_part_ask = bool(missed_answer_repair and phone_doubt_ask.doubt_part_ask_enabled())
+    #: M036 S26: keys that took their one targeted doubt-ask.
+    s26_asked_keys: set[str] = set()
+    #: M036 S26: hold requests honoured as a wait, per key (bounded).
+    s26_holds: dict[str, int] = {}
+    #: M036 S26 (review R2-2): key -> the line that asked the question before
+    #: its first hold go-ahead. The go-ahead is never the question's ask: the
+    #: next answer-path turn on the key reads THIS line as the delivered ask.
+    s26_hold_prompt: dict[str, str] = {}
+
+    def _s26_log(category: str, **fields: Any) -> None:
+        """M036 S26: content-free (fixed ids, counts and durations only)."""
+        _log.info(
+            "unknown_event", error_type=phone_doubt_ask.LOG_TYPE,
+            error_category=category, **fields,
+        )
+
     def _m036_admitted(kind: str, family: str) -> bool:
         """M036 S21: True when the proposed line may speak now (always True
         with S21 off). The caller speaks in the same synchronous run."""
@@ -12212,6 +12236,116 @@ async def _run_native_phone_screening(
         _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_REPAIR_TEXT, question)
         return True
 
+    def _s26_note_valve(phase: str) -> bool:
+        """M036 S26 (review B1): content-free; True so the valve opens."""
+        _s26_log("after_ask_no_reask", phase=phase)
+        return True
+
+    def _s26_refusal(question: Any) -> str | None:
+        """M036 S26: why the doubt-ask may not be taken now, or None.
+
+        Never a fourth ask (the S24 rule: re-asks and question backs already
+        at two); a restored leg with probes off; less than the minimum
+        session time left. The shared per-call probe pool is never consulted
+        (one per question instead), then the ledger decides."""
+        if (
+            repair_ledger.combined(question.key)
+            + m036_question_back_counts.get(question.key, 0) >= 2
+        ):
+            return "asked_enough"
+        if _probe_refused_on_restored_leg():
+            return "budget_unknown"
+        if _probe_time_gate(question.key) == "session_remaining":
+            return "session_remaining"
+        return None
+
+    async def _s26_doubt_turn(
+        turn_ctx: Any, text: str, question: Any, *, eligible: bool, delivered: bool,
+        dims: dict[str, Any],
+    ) -> bool:
+        """M036 S26: ONE short model-worded ask of only the part of a
+        delivered question the reply left in doubt.
+
+        True: the hook returns before pending.update (nothing commits, the
+        cursor stays) and the model asks only the open part (code names it
+        for reviewed parts and the essential pay / notice asks; for an
+        unreviewed or single-part question the fail-open verdict decides,
+        and the question is passed as marked reference only). False: the
+        inherited advance runs. Budget (S20 ledger, family ``s26_doubt``):
+        one per question ever, never the shared per-call pool, inside the
+        "never a fourth ask" rule. The verdict request runs only on the
+        zero-overlap turns ``doubt_reading`` returns as CONSULT."""
+        if not eligible or not delivered or question.key in s26_asked_keys:
+            return False
+        doubt = phone_doubt_ask.doubt_reading(question.objective_text, text, dims)
+        if doubt is None:
+            return False
+        if exchange_state["revision"] > 1 or _repeat_presence_protected() is not None:
+            return False  # continuation / protected ownership outranks a doubt-ask
+        exchange_id = exchange_state["id"]
+        reason = _s26_refusal(question)
+        verdict = None
+        if reason is None:
+            verdict = repair_ledger.decide("s26_doubt", question.key, exchange_id, action_id=None)
+            if not verdict.admitted:
+                reason = verdict.reason
+        if reason is not None or verdict is None:
+            _s26_log("doubt_refused", rejection_reason=reason, phase=doubt.kind)
+            return False
+        judged = None
+        if doubt.kind == phone_doubt_ask.CONSULT:
+            before = (exchange_state["id"], exchange_state["revision"])
+            result = await phone_doubt_ask.request_verdict(question.objective_text, text)
+            judged = result.verdict
+            _s26_log(
+                "verdict_" + (judged.lower() if judged is not None else "unavailable"),
+                rejection_reason=result.reason, duration_ms=result.duration_ms,
+            )
+            if (exchange_state["id"], exchange_state["revision"]) != before:
+                _s26_log("doubt_superseded", phase=doubt.kind)
+                return False  # a newer final owns the exchange now
+            if judged not in (phone_doubt_ask.PARTLY, phone_doubt_ask.NOT_ANSWERED):
+                return False  # ANSWERED or no usable verdict: advance (fail open)
+            # The await may have let another repair spend: decide again.
+            reason = _s26_refusal(question)
+            verdict = None
+            if reason is None and question.key not in s26_asked_keys:
+                verdict = repair_ledger.decide(
+                    "s26_doubt", question.key, exchange_id, action_id=None,
+                )
+                if not verdict.admitted:
+                    reason = verdict.reason
+            if reason is not None or verdict is None:
+                _s26_log("doubt_refused", rejection_reason=reason or "doubt_key_spent",
+                         phase=doubt.kind)
+                return False
+        instruction = phone_doubt_ask.instruction_for(
+            question.objective_text, question.spoken_text, doubt, judged,
+        )
+        if instruction is None:
+            _s26_log("doubt_refused", rejection_reason="no_open_part", phase=doubt.kind)
+            return False
+        repair_ledger.take(verdict)
+        s26_asked_keys.add(question.key)
+        setattr(agent, "_turn_policy", "answer_reask")
+        # The same recovery snapshot as S24 and S13's model-worded follow-up:
+        # a rejected or stalled generation recovers with the ordinary line.
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(
+            question.spoken_text, control_text=phone_doubt_ask.DOUBT_CONTROL,
+        )
+        if early_answers is not None:
+            instruction += early_answers.known_note(question)
+        add_turn_instruction(turn_ctx, instruction)
+        kind = doubt.kind if judged is None else judged.lower()
+        _s26_log("doubt_ask_" + kind, option_count=len(doubt.parts))
+        _s24_trace("s26_" + kind)
+        # M036 S25: the casual permission rides the ask as it rides an S24
+        # repair (a separate message; no-op when S25 is off), with S26's own
+        # text: ask only what the instruction names (review S3).
+        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_DOUBT_TEXT, question)
+        return True
+
     def _general_followup_turn(
         turn_ctx: Any, text: str, question: Any, prompt: Any, *, eligible: bool,
         delivered: bool, message: Any = None, dims: dict[str, Any] | None = None,
@@ -13543,6 +13677,8 @@ async def _run_native_phone_screening(
             and not conflict_reply_pending["value"]
             and phone.phone_repeat_presence_kind(text) is None
             and question.key not in s24_repaired_keys  # one S24 repair per question, ever
+            # M036 S26 (review B1): never after the one doubt-ask on this key.
+            and not (doubt_part_ask and question.key in s26_asked_keys)
         ):
             s24_question_back = phone_missed_answer.question_back_shape(
                 question.objective_text, text,
@@ -13556,6 +13692,42 @@ async def _run_native_phone_screening(
             if s24_question_back is not None:
                 route = "candidate_question"
         substance = phone.phone_turn_substance(text) if patience_on else None
+        if (
+            doubt_part_ask and route == "candidate_question" and question is not None
+            and question.key in s26_asked_keys and closing.state is ClosingState.SCREENING
+        ):
+            # M036 S26 (review B1): after the one doubt-ask the question route
+            # (which re-instructs the whole question) never runs on this key;
+            # the answer path answers their question and moves on.
+            route = None
+            _s26_log("after_ask_no_reask", phase="question_route")
+        # M036 S26 (R3, review B4): a hold request S26 itself recognises
+        # ("just give me a second", "ek minute", "can you hold on a second?")
+        # is a wait on the patience gate's existing thinking path: the
+        # inherited one short go-ahead, no new question, no commit, and the
+        # next reply is read against the SAME question. At most HOLD_CAP per
+        # question; after that the normal flow reads the turn. A turn the
+        # inherited reader already calls THINKING is untouched in every way.
+        s26_hold = bool(
+            doubt_part_ask and patience_on and question is not None
+            and closing.state is ClosingState.SCREENING
+            and substance != phone.PHONE_SUBSTANCE_THINKING
+            and route in (None, "candidate_question")
+            and phone_doubt_ask.hold_request(text, question.objective_text)
+        )
+        if s26_hold:
+            holds = s26_holds.get(question.key, 0)
+            if holds < phone_doubt_ask.HOLD_CAP:
+                s26_holds[question.key] = holds + 1
+                # Review R2-2: remember the line that asked the question (the
+                # first hold's; a second hold keeps it).
+                s26_hold_prompt.setdefault(question.key, (latest_assistant[0] or "").strip())
+                route = None
+                substance = phone.PHONE_SUBSTANCE_THINKING
+                _s26_log("hold_wait", turn_index=holds + 1)
+                _s24_trace("s26_hold")
+            else:
+                _s26_log("hold_cap_reached", turn_index=holds)
         # M036 S06: one punctuation-independent control read per turn (dark).
         s06_kind = phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
         if s15_on and closing.state is ClosingState.WIND_DOWN_PENDING:
@@ -14564,6 +14736,10 @@ async def _run_native_phone_screening(
             guard_verdict = None
             if supported or volunteered or declined:
                 action = "advance"
+            elif doubt_part_ask and question.key in s26_asked_keys:
+                # M036 S26 (review B1): after the one doubt-ask no mechanism
+                # asks the question again: a cut line advances (bounded).
+                _s26_log("after_ask_no_reask", phase="guard")
             elif repair_ledger is not None:
                 # M036 S20: the ledger decides and (below) writes.
                 guard_verdict = _m036_guard_repair_verdict(question.key, heard)
@@ -15153,7 +15329,12 @@ async def _run_native_phone_screening(
                     repair_ledger.decide("interrupted_inherited", question.key, exchange_state["id"])
                     if repair_ledger is not None and not answer_present else None
                 )
-                if answer_present or (
+                # M036 S26 (review B1): after the one doubt-ask on this key the
+                # inherited interrupted re-ask (the whole question) never runs.
+                s26_no_reask = bool(doubt_part_ask and question.key in s26_asked_keys)
+                if s26_no_reask and not answer_present:
+                    _s26_log("after_ask_no_reask", phase="interrupted")
+                if answer_present or s26_no_reask or (
                     not fix3_verdict.admitted if fix3_verdict is not None
                     else interrupted_seen >= INTERRUPTED_REASK_CAP
                 ):
@@ -15289,6 +15470,15 @@ async def _run_native_phone_screening(
                 authorize_generated_reply(question.spoken_text, control_text=None)
             return
         prompt = (latest_assistant[0] or "").strip()
+        if doubt_part_ask and question is not None and question.key in s26_hold_prompt:
+            # M036 S26 (review R2-2): the line before this reply was the hold's
+            # go-ahead, never an ask: the question's own earlier line is the
+            # delivered ask this reply answers (delivery gate, S26 / S13 / S24
+            # delivery proof and the commit's ask_delivered all read it).
+            held_prompt = s26_hold_prompt.pop(question.key)
+            if held_prompt:
+                prompt = held_prompt
+                _s26_log("hold_prompt_restored")
         if question is None or not prompt:
             # F0b — DEGRADE, DO NOT EXECUTE. An empty question prompt here means
             # the native tracking the guard reads was not populated for the ask
@@ -15327,6 +15517,11 @@ async def _run_native_phone_screening(
         ask_covers_objective = phone.phone_generated_objective_covered(
             prompt, question.spoken_text,
         )
+        # M036 S26 (review B1): once the one doubt-ask was spoken on this key,
+        # every later turn on it is past that ask: it counts as a delivered ask
+        # of the question (the drift gate's valve below), and no mechanism
+        # below asks the key again (the reply is accepted).
+        s26_after_ask = bool(doubt_part_ask and question.key in s26_asked_keys)
         if not ask_covers_objective:
             _log.info(
                 "unknown_event", error_type="phone_objective_delivery",
@@ -15479,6 +15674,9 @@ async def _run_native_phone_screening(
                 # loop is broken by Fix 3b (crediting the substantive intro answer
                 # that `phone_answer_covers_objective` structurally cannot match).
                 and not interrupted_cap_forced_advance
+                # M036 S26 (review B1): the one doubt-ask on this key was an ask
+                # of this question; the whole question is never read again.
+                and not (s26_after_ask and _s26_note_valve("drift"))
                 # M036 S13 (model wording only): the reply to a held
                 # model-worded follow-up. The planned question was proven
                 # delivered when the follow-up was held (delivery contract);
@@ -15555,6 +15753,7 @@ async def _run_native_phone_screening(
             and guarded_decision is None and not identity_response
             and s06_kind is None
             and not question_back_exhausted  # M036 S20 (lane J): the cap is spent
+            and not s26_after_ask  # M036 S26 (review B1): never after the doubt-ask
         )
         if (
             s07_eligible
@@ -15621,6 +15820,11 @@ async def _run_native_phone_screening(
                     "unknown_event", error_type="phone_answer_gate",
                     error_category="mixed_intent_evidence_commit",
                 )
+            elif disposition == phone.PHONE_ANSWER_NONANSWER and s26_after_ask:
+                # M036 S26 (review B1): the reply to the one doubt-ask is
+                # accepted, never met with the whole question again (no
+                # fourth ask): the boundary commits as a capped advance does.
+                _s26_note_valve("answer_gate")
             elif disposition == phone.PHONE_ANSWER_NONANSWER:
                 seen = answer_reask_counts.get(question.key, 0)
                 # FIX 1 companion (2026-09-07): compose with the delivery
@@ -15986,6 +16190,7 @@ async def _run_native_phone_screening(
                 and turn_dims["disposition"] == phone.PHONE_ANSWER_ANSWERED
                 and not turn_dims["directed_question"]
                 and not turn_dims["clarification"]
+                and not s26_after_ask  # M036 S26 (review B1)
             ),
             delivered=bool(
                 (ask_covers_objective or coverage_hint is True)
@@ -16001,6 +16206,31 @@ async def _run_native_phone_screening(
         # question, a bare yes / no on a reviewed multi-part question) gets
         # ONE model-worded repair of the SAME question before pending.update.
         if missed_answer_repair and _s24_missed_turn(
+            turn_ctx, text, question,
+            eligible=bool(
+                turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
+                and phone.phone_answer_gate_enabled()
+                and not conflict_reply_pending["value"]
+                and guarded_decision is None and not identity_response
+                and s06_kind is None and judge_instruction is None
+                and not question_back_exhausted and not s24_followup_reply
+                and not plain_evidence and not early_partial_delivered
+                and not early_partial_answered
+                and not s26_after_ask  # M036 S26 (review B1)
+            ),
+            delivered=bool(
+                (ask_covers_objective or coverage_hint is True)
+                and prior_delivery_complete and not prior_interrupted
+                and not overlap and not delivery_cap_exhausted
+                and not interrupted_cap_forced_advance
+            ),
+            dims=turn_dims,
+        ):
+            return
+        # M036 S26: a reply the gates above read as an answer but that leaves
+        # the question in doubt gets ONE short ask of only the doubted part
+        # before pending.update (dark; after S13 and S24, which keep first say).
+        if doubt_part_ask and await _s26_doubt_turn(
             turn_ctx, text, question,
             eligible=bool(
                 turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
@@ -16111,6 +16341,10 @@ async def _run_native_phone_screening(
             # instead of laundering it into True.
             "ask_delivered": bool(
                 ask_covers_objective or coverage_hint is True or early_partial_delivered
+                # M036 S26 (review R2-1): S26 asks only on a delivered question,
+                # so after its ask the question stays delivered for the commit
+                # whatever words the S26 line used.
+                or (doubt_part_ask and question.key in s26_asked_keys)
             ),
             "coverage_hint": coverage_hint,
             "covered_following_keys": covered_following,

@@ -102,6 +102,7 @@ kill_timeout = 300
   PHONE_REPAIR_BUDGET = "off"
   PHONE_SPEECH_ADMISSION = "off"
   PHONE_MISSED_ANSWER_REPAIR = "off"
+  PHONE_DOUBT_PART_ASK = "off"
   # S23 early-answer mapping (rollback: "off").
   PHONE_EARLY_ANSWER_MAPPING = "off"
   # S25 casual acknowledgements; requires S09 (rollback: "off").

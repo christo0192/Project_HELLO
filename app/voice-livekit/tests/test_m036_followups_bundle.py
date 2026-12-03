@@ -33,6 +33,9 @@ PARTIAL_LINE = ("Got it, a 30 percent hike on your expected annual CTC. And how 
                 "negotiating that number if an offer comes through?")
 #: A reply to the partial ask that gives no stance.
 NO_STANCE = "6 LPA."
+#: M036 S26 is not this suite's subject: its pins run with S26 off; the
+#: S26-on run is checked separately below (the stance is still asked once).
+S26_OFF = {**h.ON, "PHONE_DOUBT_PART_ASK": "off"}
 
 
 def _categories(result, error_type):
@@ -88,7 +91,7 @@ class TestS13AbstainsOnS23PartialAsk(_Integration):
         self.assertIn("(how open they are to negotiating that expected CTC)", riders[0])
 
     def test_a_reply_without_the_stance_is_not_asked_that_part_again(self):
-        for name, profile in (("model", h.ON), ("fixed", FIXED)):
+        for name, profile in (("model", S26_OFF), ("fixed", {**FIXED, "PHONE_DOUBT_PART_ASK": "off"})):
             with self.subTest(wording=name):
                 on = self._call(profile, NO_STANCE)
                 s13 = _categories(on, "phone_general_followup")
@@ -101,6 +104,18 @@ class TestS13AbstainsOnS23PartialAsk(_Integration):
                 q7 = [c for c in on["commits"] if c["key"] == "q7"]
                 self.assertEqual(len(q7), 1)
                 self.assertEqual(on["ledger_records"], [])
+
+    def test_with_s26_on_the_stance_is_still_asked_once(self):
+        """M036 S26 on: the S23 / S13 abstention is unchanged (the stance is asked
+        once); the script's later off-topic line on q10 ('I stay in ...',
+        the q9 answer arriving on q10) gets S26's one part-ask, nothing else."""
+        on = self._call(h.ON, NO_STANCE)
+        s13 = _categories(on, "phone_general_followup")
+        self.assertNotIn("general_hold", s13)
+        self.assertIn("general_early_partial_asked", s13)
+        stance = [t for t in on["trace"] if "negotiat" in (t.get("delivered") or "").casefold()]
+        self.assertEqual(len(stance), 1)
+        self.assertEqual([r[:2] for r in on["ledger_records"]], [("s26_doubt", "q10")])
 
     def test_without_s23_the_follow_up_is_still_asked(self):
         # Control: the abstention is S23's partial ask only. S23 off, the same
