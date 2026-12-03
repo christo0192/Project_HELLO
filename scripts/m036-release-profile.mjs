@@ -8,11 +8,11 @@
 //
 //   node scripts/m036-release-profile.mjs table
 //   node scripts/m036-release-profile.mjs check-repo
-//   node scripts/m036-release-profile.mjs generate --app voice|api --target all-on|all-off|surgical-off:<NAME>|rollback:<VALUE NAME> [--out FILE]
+//   node scripts/m036-release-profile.mjs generate --app voice|api --target all-on|all-off|surgical-off:<NAME>|rollback:<VALUE NAME>|state:<TABLED NAME> [--out FILE]
 //   node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile FILE
 //   node scripts/m036-release-profile.mjs validate --voice FILE --api FILE [--expect all-on|all-off|supported]
 //   node scripts/m036-release-profile.mjs gate --health FILE --phone-machines FILE --voice-machines FILE --assessments-idle yes
-//   node scripts/m036-release-profile.mjs commands --target all-on|all-off|surgical-off:<NAME>
+//   node scripts/m036-release-profile.mjs commands --target all-on|all-off|surgical-off:<NAME>|state:<TABLED NAME>
 //   node scripts/m036-release-profile.mjs sim-profiles --out FILE   (S12 simulator --profiles arms)
 //   node scripts/m036-release-profile.mjs sim-rollback-profiles --out FILE   (config-value rollback arms)
 //
@@ -147,7 +147,10 @@ export function surgicalClosure(name, { app, contract }) {
 /** Target profiles for BOTH apps. A surgical target names one child of either
  * app; the cross-app pair closes over both apps. A `rollback:<NAME>` target is
  * the complete bundle (all-on) with one configuration value set to its tabled
- * rollback value (M036 S13: PHONE_FOLLOWUP_WORDING=fixed). */
+ * rollback value (M036 S13: PHONE_FOLLOWUP_WORDING=fixed). A `state:<NAME>`
+ * target is one of the contract's named `tabledStates` (M036 S24 + S25: the
+ * launch profile and its single-switch rollbacks): the complete bundle with
+ * the listed children off in each app, each closed over its dependents. */
 export function targetProfiles(target, contract) {
   const voice = appContract(contract, 'voice').children.map((c) => c.name);
   const api = appContract(contract, 'api').children.map((c) => c.name);
@@ -163,8 +166,16 @@ export function targetProfiles(target, contract) {
     profiles.voice.set(rollback[1], value);
     return profiles;
   }
+  const tabled = /^state:([a-z0-9][a-z0-9-]*)$/.exec(target ?? '');
+  if (tabled) {
+    const state = (contract.tabledStates ?? {})[tabled[1]];
+    if (!state) throw new UsageError(`${tabled[1]} is not a tabled state`);
+    const closeOver = (names, app) => new Set(names.flatMap((n) => surgicalClosure(n, { app, contract })));
+    return { voice: build(voice, closeOver(state.voice ?? [], 'voice'), true),
+      api: build(api, closeOver(state.api ?? [], 'api'), true) };
+  }
   const match = /^surgical-off:([A-Z][A-Z0-9_]*)$/.exec(target ?? '');
-  if (!match) throw new UsageError('target must be all-on, all-off, surgical-off:<NAME> or rollback:<NAME>');
+  if (!match) throw new UsageError('target must be all-on, all-off, surgical-off:<NAME>, rollback:<NAME> or state:<NAME>');
   const name = match[1];
   const offVoice = new Set(voice.includes(name) ? surgicalClosure(name, { app: 'voice', contract }) : []);
   const offApi = new Set(api.includes(name) ? surgicalClosure(name, { app: 'api', contract }) : []);
@@ -227,7 +238,8 @@ export function validatePair(voiceText, apiText, { contract, expect = 'supported
     };
     const children = [...appContract(contract, 'voice').children, ...appContract(contract, 'api').children];
     const targets = ['all-on', 'all-off', ...children.map((c) => `surgical-off:${c.name}`),
-      ...Object.keys(rollbackValues).map((name) => `rollback:${name}`)];
+      ...Object.keys(rollbackValues).map((name) => `rollback:${name}`),
+      ...Object.keys(contract.tabledStates ?? {}).map((name) => `state:${name}`)];
     const supported = targets.find((target) => matches(target));
     if (!supported) errors.push('untested_state: not all-on, all-off or one tabled surgical-OFF state');
   }
@@ -330,6 +342,21 @@ export function simulatorRollbackProfiles(contract) {
   return arms;
 }
 
+/** Every tabled state names only its own app's children (M036 S24 + S25). */
+export function tabledStateErrors(contract) {
+  const errors = [];
+  for (const [name, state] of Object.entries(contract.tabledStates ?? {})) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) errors.push(`tabled state ${name}: bad name`);
+    for (const app of ['voice', 'api']) {
+      const known = new Set(appContract(contract, app).children.map((c) => c.name));
+      for (const child of state[app] ?? []) {
+        if (!known.has(child)) errors.push(`tabled state ${name}: ${child} is not a ${app} child`);
+      }
+    }
+  }
+  return errors;
+}
+
 /** Every `configRollback` name must be one of the app's configuration values. */
 export function configRollbackErrors(contract) {
   const errors = [];
@@ -372,6 +399,7 @@ export function checkRepo(root = ROOT) {
     if (browser.includes(name)) errors.push(`browser manifest app/voice-livekit/fly.toml names ${name}`);
   }
   errors.push(...configRollbackErrors(contract));
+  errors.push(...tabledStateErrors(contract));
   const voiceSchema = schema.components['voice-livekit'].variables;
   for (const child of contract.apps.api.children) {
     if (!contract.apps.voice.children.some((c) => c.name === child.name) && voiceSchema[child.name]) {
