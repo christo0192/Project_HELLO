@@ -149,7 +149,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 /** Main-thread time per second of wall clock over `ms`, from the CDP Performance domain. */
-async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: number; scriptMsPerSec: number; frameMs: number; orbMs: number; quality: string }> {
+async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: number; scriptMsPerSec: number; frameMs: number; orbMs: number; fxMs: number; intervalMs: number; quality: string }> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
   const read = async () => {
@@ -163,6 +163,8 @@ async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: numbe
   const seconds = after.at - before.at;
   const frameMs = Number(await tile(page).getAttribute('data-frame-ms'));
   const orbMs = Number(await tile(page).getAttribute('data-orb-ms'));
+  const fxMs = Number(await tile(page).getAttribute('data-fx-ms'));
+  const intervalMs = Number(await tile(page).getAttribute('data-frame-interval-ms'));
   const quality = (await tile(page).getAttribute('data-quality')) ?? '';
   await cdp.detach();
   return {
@@ -170,6 +172,8 @@ async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: numbe
     scriptMsPerSec: ((after.script - before.script) * 1000) / seconds,
     frameMs,
     orbMs,
+    fxMs,
+    intervalMs,
     quality,
   };
 }

@@ -427,6 +427,7 @@ export function createR1GlowCaption(box: HTMLElement) {
       }
       const current = line;
       if (!current) return;
+      let changed = false;
       // Words already shown condense in (they get `is-on` one frame after they appear).
       for (const span of spans) if (!span.classList.contains('is-on')) span.classList.add('is-on');
       view.words.forEach((word, index) => {
@@ -437,8 +438,12 @@ export function createR1GlowCaption(box: HTMLElement) {
           current.appendChild(span);
           current.appendChild(document.createTextNode(' '));
           spans.push(span);
+          changed = true;
         }
-        if (span.textContent !== word) span.textContent = word;
+        if (span.textContent !== word) {
+          span.textContent = word;
+          changed = true;
+        }
         span.classList.toggle('is-now', index === view.words.length - 1);
       });
       while (spans.length > view.words.length) {
@@ -449,6 +454,8 @@ export function createR1GlowCaption(box: HTMLElement) {
       // At most two lines: if a chunk of long words wraps to a third, the oldest words of the
       // chunk give way, so the word being spoken is always on screen. Measured by the words'
       // layout positions (offsetTop ignores the condense transform), not by scroll overflow.
+      // Only when the words changed: reading layout every frame would force a layout every frame.
+      if (!changed) return;
       const last = spans[spans.length - 1];
       let first = spans.findIndex((span) => !span.classList.contains('is-gone'));
       while (last && first >= 0 && first < spans.length - 1 && last.offsetTop - spans[first].offsetTop > lineHeight * 1.5) {
@@ -537,6 +544,8 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let costAverage: number | null = null;
   /** The orb's (Rive's) share of it, published beside it as `data-orb-ms`. */
   let orbAverage: number | null = null;
+  /** The points' (fx canvas's) share, as `data-fx-ms`. */
+  let fxAverage: number | null = null;
   let costReportedAt = 0;
 
   const fail = (reason: R1GlowFailure): void => {
@@ -611,9 +620,12 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
         staticDrawn = false;
       }
       if (quality.animate || !staticDrawn) {
+        const fxBegin = performance.now();
         const breathe = fx
           ? fx.draw({ t, dt, look: view.look, frame: voice, points: quality.points, bloom: quality.bloom })
           : 1;
+        const fxCost = performance.now() - fxBegin;
+        fxAverage = fxAverage === null ? fxCost : fxAverage + (fxCost - fxAverage) * 0.1;
         orbCanvas.style.transform = `scale(${breathe.toFixed(4)})`;
         const orbBegin = performance.now();
         orb?.draw(quality.animate ? dt : 0, glow);
@@ -639,6 +651,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       root.dataset.frameMs = costAverage.toFixed(1);
       if (intervalAverage !== null) root.dataset.frameIntervalMs = intervalAverage.toFixed(1);
       if (orbAverage !== null) root.dataset.orbMs = orbAverage.toFixed(1);
+      if (fxAverage !== null) root.dataset.fxMs = fxAverage.toFixed(1);
       costReportedAt = now;
     }
   }
