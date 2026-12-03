@@ -12238,7 +12238,7 @@ async def _run_native_phone_screening(
 
     def _s26_note_valve(phase: str) -> bool:
         """M036 S26 (review B1): content-free; True so the valve opens."""
-        _s26_log("after_ask_no_reask", phase=phase)
+        _s26_log("after_ask_no_reask", rejection_reason=phase)
         return True
 
     def _s26_refusal(question: Any) -> str | None:
@@ -13700,7 +13700,7 @@ async def _run_native_phone_screening(
             # (which re-instructs the whole question) never runs on this key;
             # the answer path answers their question and moves on.
             route = None
-            _s26_log("after_ask_no_reask", phase="question_route")
+            _s26_log("after_ask_no_reask", rejection_reason="question_route")
         # M036 S26 (R3, review B4): a hold request S26 itself recognises
         # ("just give me a second", "ek minute", "can you hold on a second?")
         # is a wait on the patience gate's existing thinking path: the
@@ -14739,7 +14739,7 @@ async def _run_native_phone_screening(
             elif doubt_part_ask and question.key in s26_asked_keys:
                 # M036 S26 (review B1): after the one doubt-ask no mechanism
                 # asks the question again: a cut line advances (bounded).
-                _s26_log("after_ask_no_reask", phase="guard")
+                _s26_log("after_ask_no_reask", rejection_reason="guard")
             elif repair_ledger is not None:
                 # M036 S20: the ledger decides and (below) writes.
                 guard_verdict = _m036_guard_repair_verdict(question.key, heard)
@@ -15333,7 +15333,7 @@ async def _run_native_phone_screening(
                 # inherited interrupted re-ask (the whole question) never runs.
                 s26_no_reask = bool(doubt_part_ask and question.key in s26_asked_keys)
                 if s26_no_reask and not answer_present:
-                    _s26_log("after_ask_no_reask", phase="interrupted")
+                    _s26_log("after_ask_no_reask", rejection_reason="interrupted")
                 if answer_present or s26_no_reask or (
                     not fix3_verdict.admitted if fix3_verdict is not None
                     else interrupted_seen >= INTERRUPTED_REASK_CAP
