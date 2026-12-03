@@ -37,6 +37,8 @@ PROD = {
     "PHONE_BULBUL_V4": "off",
     S24: "off",
     "PHONE_M036_SIMULATION": "off",
+    # M036 S26 came after the call and ships dark: the deployed profile keeps it off.
+    "PHONE_DOUBT_PART_ASK": "off",
     "PHONE_FOLLOWUP_WORDING": "model",
     "PHONE_RECONNECT_PROBES": "fresh",
 }

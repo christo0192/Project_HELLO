@@ -153,9 +153,9 @@ class TestReconnectProbePolicy(unittest.TestCase):
             r"phone\.phone_reconnect_probe_policy\(\)\s*\n\s*if essential_answer_repair "
             r"or general_followups else None", agent_source))
         self.assertEqual(agent_source.count("_probe_budget_unknown"), 0, "old helper removed")
-        self.assertEqual(agent_source.count("_probe_refused_on_restored_leg():"), 4,
-                         "S07 single, S07 coalesced, S13 and S24 (which requires S13, so the "
-                         "policy is always read when S24 is effective)")
+        self.assertEqual(agent_source.count("_probe_refused_on_restored_leg():"), 5,
+                         "S07 single, S07 coalesced, S13, S24 and S26 (both require S13, so the "
+                         "policy is always read when S24 or S26 is effective)")
 
     def test_declared_like_the_speech_yield_values(self):
         schema = json.loads((_REPO / "config/environment.schema.json").read_text(encoding="utf-8"))

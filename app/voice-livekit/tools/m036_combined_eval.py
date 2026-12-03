@@ -176,6 +176,7 @@ def production_profile() -> dict:
     from tests import m036_early_answer_harness as h
     values = {name: "on" for name in bundle.CHILD_NAMES}
     values["PHONE_BULBUL_V4"] = "off"
+    values["PHONE_DOUBT_PART_ASK"] = "off"  # M036 S26 ships dark (an arm may turn it on)
     values["PHONE_M036_BUNDLE"] = "on"
     values["PHONE_FOLLOWUP_WORDING"] = "model"
     values.update(h.CONFIG)

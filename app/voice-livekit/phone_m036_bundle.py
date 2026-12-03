@@ -95,6 +95,10 @@ CHILDREN: tuple[Child, ...] = (
           requires=(S06, "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS")),
     # M036 S25: casual acknowledgements refine S09's per-turn text.
     Child("PHONE_CASUAL_ACKS", "S25", requires=("PHONE_WARM_FACTUAL_REPLIES",)),
+    # M036 S26: when in doubt, ONE short ask of only the doubted part, and a
+    # hold request is a wait (rides S24, the S20 ledger, S06 and S13).
+    Child("PHONE_DOUBT_PART_ASK", "S26",
+          requires=("PHONE_MISSED_ANSWER_REPAIR", S06, "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS")),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 

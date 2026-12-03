@@ -147,6 +147,17 @@ CASUAL_REPAIR_TEXT = (
     "the same question again in the same reply, keeping its key words. Keep "
     "the remark itself a statement."
 )
+#: M036 S26 (review S3): the rider on an S26 doubt-ask. It asks only what the
+#: S26 instruction names (one part, or the question shortened), so it never
+#: tells the model to ask the same question again; small talk gets warm chat.
+CASUAL_DOUBT_TEXT = (
+    " Casual this time (this refines the rules above for this reply): if what "
+    "they said or asked is small talk or about you, chat back the way a relaxed, "
+    "friendly person would with a colleague: a sentence of warm, light chat about "
+    "it, from everyday knowledge, with nothing about not having details. Then, in "
+    "the same reply, ask only what the instruction above names. Keep the remark "
+    "itself a statement."
+)
 
 
 def phone_casual_advance_instruction(instruction: Any) -> Any:
