@@ -16,7 +16,8 @@ in the closing Q&A as if it were a question. RCA: `rca-jerin-call.md`.
 
 | Shape (reader in `phone_missed_answer.py`) | Where | What the bot does |
 |---|---|---|
-| Correction of an earlier detail (`it is not X, it is Y`, `by the way`, `correction`, `I meant`), topic unrelated, no figure, no answer evidence (`missed_answer_kind` = `correction`) | answer path, after S07 / the answer gate / S13 | ONE repair: the model acknowledges what was said and asks the SAME question again in its own words |
+| Correction of an earlier detail (`it is not X, it is Y`, `by the way`, `correction`, `I meant`), topic unrelated, no figure, no answer evidence (`missed_answer_kind` = `correction`); a contrast of two ordinary words ("it's not the money, it's the growth") is an answer, never a correction | answer path, after S07 / the answer gate / S13 | ONE repair: the model acknowledges what was said and asks the SAME question again in its own words |
+| Follow-up 2026-12-03: a correction that carries a work word (the shared topic reader then says "related"): the WHOLE reply is a naming statement, `<my last company / the company name / my manager's name> is Scalar, not Scale` (or `is not Scale, it is Scalar`), after nothing but a correction marker or filler; both sides are names (capitalised, or two spellings of one name); no content word (light stem) and no word family (company / employer / work, manager / report, name) in common with the question (`correction`) | same | same |
 | Garble on a reviewed question with two or more askable parts: every part UNCERTAIN, topic unrelated, no first person, no figure, at least four words (`garble`) | same | same |
 | A bare yes / no that settles no part of a reviewed question with two or more askable parts, a leading filler allowed (`bare_binary`) | same | ONE ask that names the open parts (S13's neutral part descriptions); the model words it |
 | An explicit deferral ("I'll come to that", "tell you later") or an indirect question to the interviewer ("I want to check whether you ...") with NO question mark (`question_back_shape`) | route stage, screening only | the inherited question-back route: answered / acknowledged briefly, then the SAME question (S20's question-back cap applies) |
@@ -73,6 +74,7 @@ runbook (`phone-m036-bundle.md`).
 ## Tests
 
 `tests.test_m036_demo_call_missed_answers`, `tests.test_m036_demo_call_tables`,
+`tests.test_m036_s24_s25_followups` (follow-up tables),
 `tests.test_m036_demo_call_whole_call`, `tests.test_m036_demo_call_decision_chain`,
 `tests.test_m036_missed_answer` and `tests.test_m036_bundle`.
 

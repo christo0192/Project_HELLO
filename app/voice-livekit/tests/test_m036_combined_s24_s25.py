@@ -24,6 +24,10 @@ CASUAL_MESSAGES = (ca.CASUAL_QUESTION_BACK_TEXT.strip(), ca.CASUAL_REPAIR_TEXT.s
 
 def without_s25(text: str) -> str:
     """One turn's instructions with every S25 addition taken back out."""
+    if ca.CASUAL_QUESTION_BACK_TEXT.strip() in text:
+        # Follow-up Fix 2: the permitted question back's scoped lead.
+        text = text.replace(ca.QUESTION_BACK_LEAD_CASUAL, ca.QUESTION_BACK_LEAD_ANCHOR)
+        text = text.replace(ca.GATE_QUESTION_LEAD_CASUAL, ca.GATE_QUESTION_LEAD_ANCHOR)
     for message in CASUAL_MESSAGES:
         text = text.replace("\n" + message, "").replace(message, "")
     if ca.CASUAL_ADVANCE_TEXT in text:

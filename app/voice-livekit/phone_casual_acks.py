@@ -21,6 +21,9 @@ What it does when effective (owner decisions 2026-12-02):
   (the caller wires that), and the ``compensation_drift`` veto reads only the
   question sentences (``phone_casual_question_sentences``), which can only ever
   reject less than today.
+* Follow-up 2026-12-03: on a permitted question back the "from verified
+  context only" lead of the turn is scoped to questions about the role, pay,
+  benefits or the hiring process (``phone_casual_question_back_lead``).
 
 Pure: stdlib plus the bundle and S09 readers; no I/O beyond literal environment
 reads, no logging. Every request byte is unchanged when the child is not
@@ -76,14 +79,57 @@ CASUAL_ADVANCE_TEXT = (
     "same reply, keeping its key words so it is clearly the question. Keep the "
     "remark itself a statement."
 )
-#: Appended to the per-turn instruction of a permitted question back.
+#: The separate message after the instruction of a permitted question back.
+#: Follow-up Fix 2 (2026-12-03): the paid test showed the permission losing
+#: to the general "say you don't have that detail" rule of the cached prompt
+#: (S09) and to the "from verified context only" lead of the turn, so this
+#: text says plainly that it refines them for this reply.
 CASUAL_QUESTION_BACK_TEXT = (
-    " Casual this time: if what they asked is small talk or about you, answer it "
-    "the way a relaxed, friendly person would, with a light touch if it fits. "
-    "Saying you don't have a detail is only for questions about the role, pay or "
-    "the hiring process, which you answer from what you were given. Then come "
-    "back to the same question in the same reply, keeping its key words. Keep "
-    "the remark itself a statement."
+    " Casual this time (this refines the rules above for this reply): if what "
+    "they asked is small talk or about you (whether you have heard of a company, "
+    "a sport, the weather, how your day is going), answer it the way a relaxed, "
+    "friendly person would, with a light touch if it fits, from everyday "
+    "knowledge. Saying you don't have a detail, and answering only from "
+    "verified context, is only for questions about the role, pay, benefits or "
+    "the hiring process, not for small talk. Then come back to the same "
+    "question in the same reply, keeping its key words. Keep the remark itself "
+    "a statement."
+)
+
+#: Follow-up Fix 2: the "answer from verified context only" leads of the two
+#: question-back instructions, scoped on a PERMITTED turn to questions about
+#: the role, pay, benefits or the hiring process (the kept decision: those
+#: are answered from the verified facts, or the bot says it does not have
+#: that detail). Anchored and count-checked on the composed instruction; a
+#: missing anchor is skipped. S24's constant and the answer gate's text are
+#: never edited (pinned to their sources in the tests).
+#: S24 ``phone_missed_answer.QUESTION_BACK_LEAD`` (the deferral / indirect
+#: question back with no question mark).
+QUESTION_BACK_LEAD_ANCHOR = (
+    "If they asked you something, answer it briefly and honestly from verified "
+    "context only (never invent specifics and never make promises); if they "
+    "asked to come back to it, acknowledge that briefly."
+)
+QUESTION_BACK_LEAD_CASUAL = (
+    "If they asked you something about the role, pay, benefits or the hiring "
+    "process, answer it briefly and honestly from verified context only (never "
+    "invent specifics and never make promises); if it was small talk or about "
+    "you, answer it the way a relaxed, friendly person would; if they asked to "
+    "come back to it, acknowledge that briefly."
+)
+#: The answer gate's counter-question lead in ``agent.py`` (a candidate
+#: question that does not answer the owed question).
+GATE_QUESTION_LEAD_ANCHOR = (
+    "First give a brief, honest answer to what the candidate just asked — from "
+    "verified context only, never inventing specifics and never making promises "
+    "or commitments."
+)
+GATE_QUESTION_LEAD_CASUAL = (
+    "First give a brief answer to what the candidate just asked: a question "
+    "about the role, pay, benefits or the hiring process from verified context "
+    "only, never inventing specifics and never making promises or commitments; "
+    "small talk or a question about you the way a relaxed, friendly person "
+    "would."
 )
 
 
@@ -117,6 +163,25 @@ def phone_casual_question_back_instruction(instruction: Any) -> Any:
     if not isinstance(instruction, str):
         return instruction
     return instruction + CASUAL_QUESTION_BACK_TEXT
+
+
+def phone_casual_question_back_lead(instruction: Any) -> Any:
+    """Follow-up Fix 2: the composed instruction of a PERMITTED question back
+    with its "from verified context only" lead scoped to questions about the
+    role, pay, benefits or the hiring process. Anchored swaps, each applied
+    only when its anchor occurs exactly once; anything else is returned
+    unchanged (the same object). The caller uses it only on a turn that was
+    offered the permission."""
+    if not isinstance(instruction, str):
+        return instruction
+    text = instruction
+    for anchor, casual in (
+        (QUESTION_BACK_LEAD_ANCHOR, QUESTION_BACK_LEAD_CASUAL),
+        (GATE_QUESTION_LEAD_ANCHOR, GATE_QUESTION_LEAD_CASUAL),
+    ):
+        if text.count(anchor) == 1:
+            text = text.replace(anchor, casual, 1)
+    return text if text != instruction else instruction
 
 
 # ── compensation_drift scoped to the question (permitted turns only) ───────
