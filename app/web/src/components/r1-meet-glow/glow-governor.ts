@@ -10,12 +10,15 @@
  *
  * Script time is not everything: raster and compositing (the caption's blur, the scaled orb, the
  * software canvas flush) happen outside it. So the governor also watches the real INTERVAL between
- * completed frames: a page that should draw every 66.7 ms but averages more than 100 ms (under 10
- * frames a second) is starved, whatever its script time says.
+ * completed frames, but only for a CLEARLY starved loop: the loop draws on the first
+ * requestAnimationFrame callback at least ~65 ms after the last draw, so a browser that calls rAF
+ * at 20 Hz gives exactly 100 ms and at 24 Hz 83 ms with nothing slow at all. Only an average over
+ * 150 ms (under ~7 frames a second) held for 3 s counts. (`data-raf-ms` on the tile shows the raw
+ * rAF cadence, so a slow machine can be told from a slow rAF.)
  *
  * Rule: exponential moving averages of the frame cost and of the frame interval (alpha 0.2, about
- * a third of a second at 15 fps). When either stays over its budget for 2 s straight, quality
- * steps down ONE level and the averages start again, so each further step needs another 2 s over budget. It never steps back
+ * a third of a second at 15 fps). When the cost stays over 25 ms for 2 s, or the interval over
+ * 150 ms for 3 s, quality steps down ONE level and the averages start again, so each further step needs another 2 s over budget. It never steps back
  * up during the call: a box that was starved once is not trusted again, and a tile that flips
  * between looks would look broken. A single slow frame (a GC pause, the first draw) never counts.
  *
@@ -25,9 +28,11 @@
  */
 
 export const R1_GLOW_FRAME_BUDGET_MS = 25;
-/** The average interval between completed frames above which the page is starved (under 10 fps). */
-export const R1_GLOW_INTERVAL_BUDGET_MS = 100;
+/** The average interval between completed frames above which the page is starved (under ~7 fps). */
+export const R1_GLOW_INTERVAL_BUDGET_MS = 150;
 export const R1_GLOW_OVER_BUDGET_FOR_MS = 2000;
+/** ...held this long. */
+export const R1_GLOW_INTERVAL_OVER_FOR_MS = 3000;
 export const R1_GLOW_MAX_LEVEL = 4;
 const ALPHA = 0.2;
 
@@ -35,7 +40,10 @@ export interface R1GlowGovernor {
   level: number;
   average: number | null;
   interval: number | null;
+  /** Since when the cost average has been over budget. */
   overSince: number | null;
+  /** Since when the interval average has been over budget. */
+  intervalOverSince: number | null;
 }
 
 export const R1_GLOW_GOVERNOR_START: Readonly<R1GlowGovernor> = Object.freeze({
@@ -43,6 +51,7 @@ export const R1_GLOW_GOVERNOR_START: Readonly<R1GlowGovernor> = Object.freeze({
   average: null,
   interval: null,
   overSince: null,
+  intervalOverSince: null,
 });
 
 const fold = (average: number | null, sample: number): number =>
@@ -62,15 +71,17 @@ export function stepR1GlowGovernor(
   const average = fold(previous.average, cost);
   const usable = interval !== null && Number.isFinite(interval) && interval >= 0;
   const intervalAverage = usable ? fold(previous.interval, interval) : previous.interval;
-  const over =
-    average > R1_GLOW_FRAME_BUDGET_MS
-    || (intervalAverage !== null && intervalAverage > R1_GLOW_INTERVAL_BUDGET_MS);
-  if (!over) return { level: previous.level, average, interval: intervalAverage, overSince: null };
-  const overSince = previous.overSince ?? now;
-  if (now - overSince >= R1_GLOW_OVER_BUDGET_FOR_MS && previous.level < R1_GLOW_MAX_LEVEL) {
-    return { level: previous.level + 1, average: null, interval: null, overSince: null };
+  const costOver = average > R1_GLOW_FRAME_BUDGET_MS;
+  const intervalOver = intervalAverage !== null && intervalAverage > R1_GLOW_INTERVAL_BUDGET_MS;
+  const overSince = costOver ? (previous.overSince ?? now) : null;
+  const intervalOverSince = intervalOver ? (previous.intervalOverSince ?? now) : null;
+  const step =
+    (overSince !== null && now - overSince >= R1_GLOW_OVER_BUDGET_FOR_MS)
+    || (intervalOverSince !== null && now - intervalOverSince >= R1_GLOW_INTERVAL_OVER_FOR_MS);
+  if (step && previous.level < R1_GLOW_MAX_LEVEL) {
+    return { level: previous.level + 1, average: null, interval: null, overSince: null, intervalOverSince: null };
   }
-  return { level: previous.level, average, interval: intervalAverage, overSince };
+  return { level: previous.level, average, interval: intervalAverage, overSince, intervalOverSince };
 }
 
 /** What each level draws. */

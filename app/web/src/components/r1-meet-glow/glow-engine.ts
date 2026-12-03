@@ -542,6 +542,8 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   /** When the last frame completed (for the governor's interval), null right after a step. */
   let lastDoneAt: number | null = null;
   let intervalAverage: number | null = null;
+  let lastCallbackAt: number | null = null;
+  let rafAverage: number | null = null;
   /** When any frame last completed, for the stall watchdog. */
   let frameDoneAt = 0;
   let watchdog: ReturnType<typeof setInterval> | null = null;
@@ -565,6 +567,12 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   function frame(now: number): void {
     if (stopped) return;
     frameId = requestAnimationFrame(frame);
+    // The raw rAF cadence, drawn or skipped, for `data-raf-ms`.
+    if (lastCallbackAt !== null && now > lastCallbackAt) {
+      const gap = now - lastCallbackAt;
+      rafAverage = rafAverage === null ? gap : rafAverage + (gap - rafAverage) * 0.1;
+    }
+    lastCallbackAt = now;
     if (now - last < FRAME_MS - 2) return;
     const dt = Math.min(0.2, last === 0 ? FRAME_MS / 1000 : (now - last) / 1000);
     last = now;
@@ -683,6 +691,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
     if (now - costReportedAt >= 1000) {
       root.dataset.frameMs = costAverage.toFixed(1);
       if (intervalAverage !== null) root.dataset.frameIntervalMs = intervalAverage.toFixed(1);
+      if (rafAverage !== null) root.dataset.rafMs = rafAverage.toFixed(1);
       if (orbAverage !== null) root.dataset.orbMs = orbAverage.toFixed(1);
       if (fxAverage !== null) root.dataset.fxMs = fxAverage.toFixed(1);
       costReportedAt = now;

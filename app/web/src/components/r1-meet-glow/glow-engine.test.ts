@@ -615,15 +615,28 @@ describe('the stall watchdog (a timer, not requestAnimationFrame)', () => {
 });
 
 describe('the frame interval reaches the governor', () => {
-  it('frames that complete only 6 times a second step quality down, and the interval is published', async () => {
+  it('frames that complete only 5 times a second step quality down, and the interval is published', async () => {
     const { root } = start();
     await settle();
     for (let i = 0; i < 60; i += 1) {
-      clock += 1000 / 6 - 1000 / 15;
+      clock += 200 - 1000 / 15;
       run(1);
     }
     expect(Number(root.dataset.quality)).toBeGreaterThanOrEqual(1);
-    expect(Number(root.dataset.frameIntervalMs)).toBeGreaterThan(100);
+    expect(Number(root.dataset.frameIntervalMs)).toBeGreaterThan(150);
+  });
+
+  it('a 20 Hz requestAnimationFrame (draws every 100 ms) keeps full quality, and data-raf-ms shows the cadence', async () => {
+    const { root } = start();
+    await settle();
+    // rAF every 50 ms: the loop draws on every second callback (100 ms apart).
+    for (let i = 0; i < 300; i += 1) {
+      clock += 50;
+      frames.shift()?.(clock);
+    }
+    expect(root.dataset.quality).toBe('0');
+    expect(Number(root.dataset.frameIntervalMs)).toBeCloseTo(100, 0);
+    expect(Number(root.dataset.rafMs)).toBeCloseTo(50, 0);
   });
 });
 

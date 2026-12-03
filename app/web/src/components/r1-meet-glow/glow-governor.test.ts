@@ -3,6 +3,7 @@ import {
   r1GlowQuality,
   R1_GLOW_FRAME_BUDGET_MS,
   R1_GLOW_INTERVAL_BUDGET_MS,
+  R1_GLOW_INTERVAL_OVER_FOR_MS,
   R1_GLOW_GOVERNOR_START,
   R1_GLOW_MAX_LEVEL,
   R1_GLOW_OVER_BUDGET_FOR_MS,
@@ -87,15 +88,32 @@ describe('the frame interval (raster and compositing the script time cannot see)
     return { state, levels };
   }
 
-  it('pins the interval budget: under 10 frames a second', () => {
-    expect(R1_GLOW_INTERVAL_BUDGET_MS).toBe(100);
+  it('pins the interval budget: a clearly starved loop, over 150 ms for 3 s', () => {
+    expect(R1_GLOW_INTERVAL_BUDGET_MS).toBe(150);
+    expect(R1_GLOW_INTERVAL_OVER_FOR_MS).toBe(3000);
   });
 
-  it('steps down when frames arrive 6 a second, though each costs only 5 ms of script', () => {
-    const { levels } = cheap(40, 1000 / 6);
+  it('a browser calling rAF at 20 Hz (every draw exactly 100 ms, with jitter) never loses the animation', () => {
+    let state: R1GlowGovernor = R1_GLOW_GOVERNOR_START;
+    let t = 0;
+    for (let i = 0; i < 1200; i += 1) {
+      const interval = 100 + (i % 3 === 0 ? 12 : i % 3 === 1 ? -6 : 9);
+      t += interval;
+      state = stepR1GlowGovernor(state, 5, t, i === 0 ? null : interval);
+    }
+    expect(state.level).toBe(0);
+  });
+
+  it('nor at 24 Hz (83 ms)', () => {
+    expect(cheap(900, 1000 / 12).state.level).toBe(0);
+  });
+
+  it('steps down when frames arrive 5 a second, though each costs only 5 ms of script, after 3 s', () => {
+    const { levels } = cheap(60, 200);
     const firstStep = levels.indexOf(1);
     expect(firstStep).toBeGreaterThan(0);
-    expect(firstStep * (1000 / 6)).toBeGreaterThanOrEqual(R1_GLOW_OVER_BUDGET_FOR_MS);
+    expect(firstStep * 200).toBeGreaterThanOrEqual(R1_GLOW_INTERVAL_OVER_FOR_MS);
+    expect(firstStep * 200).toBeLessThan(R1_GLOW_INTERVAL_OVER_FOR_MS + 1000);
   });
 
   it('never steps down at a steady 15 fps, or on one late frame', () => {
@@ -106,9 +124,9 @@ describe('the frame interval (raster and compositing the script time cannot see)
   });
 
   it('starts the interval afresh after a step', () => {
-    const { state } = cheap(40, 1000 / 6);
+    const { state } = cheap(60, 200);
     expect(state.level).toBeGreaterThanOrEqual(1);
-    const fresh = stepR1GlowGovernor({ ...state, average: null, interval: null, overSince: null }, 5, 0, null);
+    const fresh = stepR1GlowGovernor({ ...state, average: null, interval: null, overSince: null, intervalOverSince: null }, 5, 0, null);
     expect(fresh.interval).toBeNull();
   });
 });

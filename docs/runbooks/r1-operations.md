@@ -4914,16 +4914,19 @@ thinking, everything pops up only when the bot is actually doing that".
   Outside a live interview: no word, no speech animation.
 - **The caption.** Her own transcription only (the agent participant, as the browser flow), synchronised
   to her audio by livekit-agents; one segment is one `say()` line or one generated reply. A new
-  segment starts clean and shows only once she is audible; a finished one never comes back (late
-  segments are dropped). Her turn ends when the attribute leaves `speaking` and she is silent (about
+  segment starts clean and shows only once she is audible (if its words arrive before her voice,
+  or before the attribute turns to `speaking`, it waits up to 3 s for her voice); a finished one
+  never comes back (late segments are dropped). Her turn ends when the attribute leaves `speaking` and she is silent (about
   0.4 s after her last sound; at once on a barge-in); the candidate's audio alone never ends it (a
   "mm-hm" or her own echo does not). With no attribute it lingers 0.6 s, and candidate audio only
   hides it. A hidden line returns only once it has grown, so an old line never flashes. No
   transcription: no caption, everything else unchanged. The text is never logged, stored or sent.
 - **How it measures.** Read-only Web Audio meters (an AnalyserNode on the played track and on the
   captured meeting audio, in an AudioContext with no output device; nothing is connected to the
-  speakers and the `<audio>` element is never handed to Web Audio). If Web Audio cannot run, LiveKit's
-  reported levels stand in (slower: a few hundred ms). The worker is unchanged: livekit-agents 1.6.4
+  speakers and the `<audio>` element is never handed to Web Audio). If Web Audio cannot run, or a
+  meter reads silence for a whole second of sound LiveKit reports on that track (a "dead" meter),
+  LiveKit's reported levels stand in for that track (slower: a few hundred ms); the tile shows which
+  in `data-levels` (her voice) and `data-meeting-levels` (`meter` or `reported`). The worker is unchanged: livekit-agents 1.6.4
   already publishes `lk.agent.state` and the synchronised transcription in Meet rounds.
 - **The kill switch.** `R1_MEET_TILE` on the API, read when a bridge page URL is built (at bot create,
   and when a human is present). Unset, blank or `glow` = the glow tile, and the Recall create body is
@@ -4947,12 +4950,14 @@ thinking, everything pops up only when the bot is actually doing that".
   once so nothing stale stays on screen. The voice is never interrupted: the hidden `<audio>` element sits outside both
   tiles.
 - **The governor.** The frame loop runs at most 15 times a second and measures itself. If its average
-  script cost per frame stays over 25 ms, or the average interval between completed frames stays over
-  100 ms (under 10 fps: raster and compositing it cannot time), for 2 s, quality steps down one level
+  script cost per frame stays over 25 ms for 2 s, or the average interval between completed frames
+  stays over 150 ms (a clearly starved loop; raster and compositing it cannot time) for 3 s, quality
+  steps down one level
   and never back up during the call: 1 half the points, 2 no bloom, 3 the orb at half resolution and
   the caption fades without blur, 4 a static orb (the word and the caption still follow her). The tile
   carries `data-quality` (0-4) and, once a second, `data-frame-ms`, `data-frame-interval-ms`,
-  `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.
+  `data-raf-ms` (the browser's raw animation-frame cadence: a slow rAF, not a slow machine, shows
+  here), `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.
 - **Credit.** The orb is "AI Glow" by alexrengised
   (https://rive.app/marketplace/16263-30639-ai-glow), licensed under CC BY 4.0
   (https://creativecommons.org/licenses/by/4.0/), used unmodified
