@@ -520,6 +520,9 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let started = 0;
   let staticDrawn = false;
   let drawnLook: R1GlowLook | null = null;
+  /** The average frame cost, published once a second as `data-frame-ms` (no content, a number). */
+  let costAverage: number | null = null;
+  let costReportedAt = 0;
 
   const fail = (reason: R1GlowFailure): void => {
     if (stopped) return;
@@ -604,7 +607,13 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       return;
     }
     // 4. Govern.
-    governor = stepR1GlowGovernor(governor, performance.now() - begin, now);
+    const cost = performance.now() - begin;
+    governor = stepR1GlowGovernor(governor, cost, now);
+    costAverage = costAverage === null ? cost : costAverage + (cost - costAverage) * 0.1;
+    if (now - costReportedAt >= 1000) {
+      root.dataset.frameMs = costAverage.toFixed(1);
+      costReportedAt = now;
+    }
   }
 
   function stop(): void {
