@@ -76,7 +76,7 @@ class TestDetectors(unittest.TestCase):
         for text in (
             "Hi Pooja.",
             "Hello Pooja, this is Arun calling from Interview Kickstart, is this a good time?",
-            "Yes, we can. Hi Pooja.",
+            "Sure, we can. Hello Pooja.",
             "Hello, am I speaking with Pooja?",
             "Hi Puja, Karan here from the academy.",
             "Good morning Pooja, how are you doing today?",
@@ -99,6 +99,53 @@ class TestDetectors(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(r1_session.is_in_role_opening(text, LEAD))
         self.assertFalse(r1_session.is_in_role_opening("Hi Pooja.", ()))
+
+    def test_a_turn_about_the_learner_is_not_an_opening_to_her(self) -> None:
+        """Review: her name as the subject of a sentence, or "she"/"her", speaks to Lexy."""
+        for text in (
+            "Hi, Pooja is the customer.",
+            "Hello Pooja Gupta is the name, right?",
+            "Hello Pooja is who I am calling, okay.",
+            "Hey Pooja will pick up now, right?",
+            "Hi. Pooja filled a form, what course was it?",
+            "Hello Pooja should I call her ma'am?",
+            "Hello Pooja, um, has she seen the fee already?",
+            "Hi Pooja already knows the price, correct?",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(r1_session.is_in_role_opening(text, LEAD))
+        for text in (
+            "Hi Pooja, is this a good time to talk?",
+            "Hello Pooja, can I take two minutes of your day?",
+            "Hi Pooja, did you get a chance to look at the brochure?",
+            "Hello Pooja, will you have a few minutes now?",
+            "Hi Pooja, um, Sameer this side from the admissions team.",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(r1_session.is_in_role_opening(text, LEAD))
+
+    def test_a_turn_that_stops_mid_thought_is_no_agreeing_yes(self) -> None:
+        for text in ("Okay, I think.", "Yes, I.", "Sure, I guess.", "Okay, let us."):
+            with self.subTest(text=text):
+                self.assertFalse(r1_session.is_agreeing_yes(text))
+        self.assertTrue(r1_session.is_agreeing_yes("Yes, I think so."))
+
+    def test_a_start_question_that_ends_by_asking_to_start(self) -> None:
+        for text in (
+            "Any questions before we start, or shall we begin?",
+            "Anything else, or shall we start?",
+            "Any other questions, or shall we begin the role-play?",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(r1_session.asks_start_last(text))
+        for text in (
+            "Shall we start the role-play now, or do you have another question?",
+            "Would you like to begin now, or ask me something first?",
+            "Shall we begin the role-play?",
+            "Take your time. Tell me when you'd like to begin.",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(r1_session.asks_start_last(text))
 
     def test_the_model_reading_is_vetoed_deterministically(self) -> None:
         for text in (
@@ -123,9 +170,13 @@ class TestDetectors(unittest.TestCase):
 
     def test_the_wrapup_no_opener(self) -> None:
         for text in ("No, we're goof.", "No, all done here.", "Nope, sorted.", "Um, no, fine.",
-                     "No, it was okay, thank you."):
+                     "No, it was okay, thank you.", "No, that is fine.", "No, everything is clear.",
+                     "No, we are sorted."):
             with self.subTest(text=text):
                 self.assertTrue(r1_session.is_no_opener_decline(text))
+        for text in ("No, is it remote", "No, are there shifts", "No no, was it recorded"):
+            with self.subTest(text=text):
+                self.assertFalse(r1_session.is_no_opener_decline(text))
         for text in (
             "No, but one thing.",
             "No, actually, when will I hear back?",
@@ -170,7 +221,6 @@ class TestStartMarkerFilter(unittest.TestCase):
     def test_a_marker_inside_a_reply_is_cut_and_starts_nothing(self) -> None:
         for chunks in (
             ["Sure. ", "[[START_ROLE", "PLAY]]", " Happy to help."],
-            [START_MARKER, " Of course, go ahead."],
             ["Of course", ", go ahead. [["],
         ):
             with self.subTest(chunks=chunks):
@@ -178,6 +228,22 @@ class TestStartMarkerFilter(unittest.TestCase):
                 self.assertNotIn("[[", passed)
                 self.assertNotIn("START_ROLEPLAY", passed)
                 self.assertFalse(marker.started)
+
+    def test_an_armed_reply_that_opens_with_the_marker_starts_and_says_nothing(self) -> None:
+        """Review: words the model adds after the marker are not spoken before a start."""
+        for chunks in (
+            [START_MARKER, " Of course, go ahead."],
+            ["[[START_ROLE", "PLAY]] Great,", " let's begin."],
+        ):
+            with self.subTest(chunks=chunks):
+                passed, marker = self.run_filter(chunks)
+                self.assertEqual(passed, "")
+                self.assertTrue(marker.started)
+                passed, marker = self.run_filter(chunks, armed=False)
+                self.assertNotIn("START_ROLEPLAY", passed)
+                self.assertNotIn("[[", passed)
+                self.assertIn("go ahead" if "go ahead" in "".join(chunks) else "begin", passed)
+                self.assertFalse(marker.started)  # never armed: the words are spoken, no start
 
     def test_a_malformed_marker_starts_nothing_and_says_nothing(self) -> None:
         for chunks in (["[[START_ROLE"], ["[["], ["   "]):
@@ -301,6 +367,8 @@ class TestReadingAfterEachLine(unittest.TestCase):
             interview.machine.transition(R1Phase.TRANSITION)
             interview._start_question = kind
             interview._start_question_line = line_id
+            start_last = interview._line_asks_start_last(line_id)
+            interview._start_last = start_last
             yes = interview._transition_action("Yes.")
             no = interview._transition_action("No.")
             ready = r1_session._TRANSITION_READY
@@ -308,14 +376,36 @@ class TestReadingAfterEachLine(unittest.TestCase):
                 if kind == r1_session._YES_NO:
                     self.assertEqual(yes, ready)
                     self.assertNotEqual(no, ready)  # "No." to "Shall we begin?" never starts
+                elif kind == r1_session._EITHER_OR and start_last:
+                    # Review: "..., or shall we begin?" "Yes." starts; so does "No." (no questions).
+                    self.assertEqual(yes, ready)
+                    self.assertEqual(no, ready)
                 elif kind == r1_session._EITHER_OR:
-                    self.assertNotEqual(yes, ready)  # a bare yes is still a question coming
+                    self.assertNotEqual(yes, ready)  # "... or a question first?" "Yes.": a question
                     self.assertEqual(no, ready)  # "no questions": start (owner 2026-12-03)
                 else:
                     self.assertNotEqual(yes, ready)
                     self.assertNotEqual(no, ready)
             with mock.patch.dict(os.environ, OFF), self.subTest(line=line_id, flag="off"):
                 self.assertNotEqual(interview._transition_action("No."), ready)
+                if kind != r1_session._YES_NO:
+                    self.assertNotEqual(interview._transition_action("Yes."), ready)
+
+    def test_the_live_brief_and_the_answer_tails_end_by_asking_to_start(self) -> None:
+        """Review: which spoken start questions a bare "yes" starts after, as they are rendered."""
+        interview = Rig().interview
+        for line_id, want in (
+            ("L-TRANSITION", True),  # "Any questions before we start, or shall we begin?"
+            ("L-TRANSITION-ASK-2", True),  # "Anything else, or shall we start?"
+            ("L-TRANSITION-ASK-3", True),
+            ("L-TRANSITION-ASK", False),  # "... or do you have another question?"
+            ("L-TRANSITION-NUDGE", False),
+        ):
+            with self.subTest(line=line_id):
+                self.assertEqual(interview._line_asks_start_last(line_id), want)
+        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+            # The old brief ends "... Any questions before we start?": a yes there is a question.
+            self.assertFalse(interview._line_asks_start_last("L-TRANSITION"))
 
     def test_nothing_reads_while_lexy_speaks_or_without_a_start_question(self) -> None:
         interview = Rig().interview
@@ -344,6 +434,22 @@ class TestTransitionDriver(R1TestCase):
         self.addCleanup(task.cancel)
         await self.settle()
         return task
+
+    async def test_a_bare_yes_starts_after_a_spoken_start_last_question(self) -> None:
+        """Review: the played line decides it ("..., or shall we begin?" against "... or do you
+        have another question?"), as it was rendered."""
+        ready = r1_session._TRANSITION_READY
+        self.interview.machine.transition(R1Phase.TRANSITION)
+        await self.interview.say("L-TRANSITION-ASK-2")
+        self.agent_state("listening")
+        self.assertTrue(self.interview._start_last)
+        self.assertEqual(self.interview._natural_start_reason("Yes."), r1_session.START_SHORT_YES)
+        self.assertEqual(self.interview._transition_action("Yes."), ready)
+        await self.interview.say("L-TRANSITION-ASK")
+        self.agent_state("listening")
+        self.assertFalse(self.interview._start_last)
+        self.assertIsNone(self.interview._natural_start_reason("Yes."))
+        self.assertNotEqual(self.interview._transition_action("Yes."), ready)
 
     def lead(self) -> str:
         return self.interview.persona.first_name
@@ -424,7 +530,7 @@ class TestTransitionDriver(R1TestCase):
         self.assertEqual(self.interview._start_by, "spoken")
 
     async def test_an_opening_to_the_learner_is_her_first_turn(self) -> None:
-        text = f"Yes, we can. Hi {self.lead()}, this is Arun from the academy."
+        text = f"Sure, let us. Hello {self.lead()}, this is Arun from the academy."
         task = await self.start(r1_session._YES_NO, "L-TRANSITION-ASK-PAUSE")
         with capture_r1_logs() as logs:
             self.final_transcript(text)

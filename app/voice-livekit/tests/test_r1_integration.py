@@ -5861,9 +5861,24 @@ class TestDiagnosis4Transition(unittest.IsolatedAsyncioTestCase):
         rig = await self.rig()
         self.assertEqual(rig.interview._transition_action("Ready."), r1_session._TRANSITION_READY)
 
+    async def test_a_bare_yes_to_the_brief_that_ends_shall_we_begin_starts(self) -> None:
+        # Owner 2026-12-03 (R1_NATURAL_START, review): the brief now ends "Any questions before
+        # we start, or shall we begin?", and a bare "Yes." answers that last clause: it starts.
+        for text in ("Yes.", "Yeah."):
+            with self.subTest(text=text):
+                rig = await self.rig()
+                self.assertTrue(rig.interview._start_last)
+                self.assertEqual(
+                    rig.interview._transition_action(text), r1_session._TRANSITION_READY
+                )
+                self.assertIsNone(await rig.converse(text))
+                self.assertTrue(rig.interview._transition_consented)
+
+    @_env(R1_NATURAL_START="0", R1_NO_SAY_READY="0")
     async def test_a_bare_yes_to_any_questions_is_invited(self) -> None:
         # Review of diagnosis 4 (BRIEF2-BARE-YES-NUDGE): "Any questions before we start?" "Yes."
         # means a question is coming: "Of course, go ahead.", never "just say ready".  Never a start.
+        # The release before 2026-12-03 (both switches off), where the brief ended with that.
         for text in ("Yes.", "Yeah."):
             with self.subTest(text=text):
                 rig = await self.rig()
@@ -5882,10 +5897,24 @@ class TestDiagnosis4Transition(unittest.IsolatedAsyncioTestCase):
     async def test_a_bare_yes_after_an_answer_s_either_or_question_still_gets_the_nudge(
         self,
     ) -> None:
+        with _env(R1_NATURAL_START="0"):  # the release before 2026-12-03
+            rig = await self.rig(reply="It's mostly calls with learners.")
+            await rig.converse("What are the shift timings?")
+            self.assertEqual(rig.interview._start_question, r1_session._EITHER_OR)
+            self.assertEqual(
+                rig.interview._transition_action("Yes."), r1_session._TRANSITION_NUDGE
+            )
+        # Owner 2026-12-03 (R1_NATURAL_START, review): the answer's start question is the rendered
+        # tail; a bare "Yes." starts only after one that ends by asking to start.
         rig = await self.rig(reply="It's mostly calls with learners.")
         await rig.converse("What are the shift timings?")
         self.assertEqual(rig.interview._start_question, r1_session._EITHER_OR)
-        self.assertEqual(rig.interview._transition_action("Yes."), r1_session._TRANSITION_NUDGE)
+        want = r1_session._TRANSITION_READY if rig.interview._start_last else None
+        got = rig.interview._transition_action("Yes.")
+        if want is None:
+            self.assertNotEqual(got, r1_session._TRANSITION_READY)
+        else:
+            self.assertEqual(got, want)
 
     def test_job_questions_never_get_a_role_play_field_answer(self) -> None:
         # Review of diagnosis 4 (RP-FIELDS-OVERMATCH): timelines, the job's targets, perks and

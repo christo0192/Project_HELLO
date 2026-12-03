@@ -1637,9 +1637,13 @@ _DECLINE_TAIL_VETO_RE = re.compile(
     r"\b(?:but|actually|except|though|although|however|also|wait|just|one|thing|things|"
     r"something|anything|question|questions|ask|asking|doubt|doubts|query|queries|what|when|"
     r"where|why|how|who|whom|whose|which|whether|can|could|would|will|should|shall|may|might|"
-    r"is|are|am|do|does|did|was|were|have|has|tell|know|want|wanted|need|needed|like|"
+    r"do|does|did|have|has|tell|know|want|wanted|need|needed|like|"
     r"wondering|about|regarding|more|else|other|another|please|kya|kab|kaise|kitna)\b"
 )
+# Review: "is", "are", "am", "was", "were" ask only when they open what follows the "no" ("No, is
+# it remote"); inside a statement they ask nothing ("No, that is fine.", "No, everything is
+# clear.").
+_DECLINE_TAIL_BE_OPENERS = frozenset({"is", "are", "am", "was", "were"})
 # At most this many unknown words after the "no" (the refusal phrases and courtesy cut out).
 _DECLINE_TAIL_MAX_WORDS = 3
 
@@ -1671,6 +1675,11 @@ def is_no_opener_decline(text: str) -> bool:
     courtesy = _COURTESY_WORDS | _COURTESY_WORDS_V2
     rest = [word for word in _NO_QUESTIONS_RE.sub(" ", folded).split() if word not in courtesy]
     if len(rest) > _DECLINE_TAIL_MAX_WORDS:
+        return False
+    after_no = _DECLINE_OPENER_RE.sub(" ", folded, count=1).split()
+    while after_no and after_no[0] in {"no", "nope", "nah"}:
+        after_no = after_no[1:]
+    if after_no and after_no[0] in _DECLINE_TAIL_BE_OPENERS:
         return False
     return _DECLINE_TAIL_VETO_RE.search(" ".join(rest)) is None
 
@@ -3401,6 +3410,22 @@ _AGREE_GO_RE = re.compile(
     r"\b(?:we can|we could|let's|lets|let us|go ahead|go on|carry on|do (?:that|it|this))\b"
 )
 _AGREE_MAX_WORDS = 10
+# Review: a turn that stops on one of these is still going somewhere ("Okay, I think", "Yes, I").
+_AGREE_DANGLING = frozenset({"i", "think", "guess", "let", "us", "could"})
+
+
+# Review: an either/or start question that ENDS by asking to start ("Any questions before we
+# start, or shall we begin?", "Anything else, or shall we start?"): a bare "yes" answers that last
+# clause.  One that ends by asking about questions ("Shall we start now, or do you have another
+# question?") keeps its reading: a bare "yes" there may mean "yes, a question".
+_START_LAST_RE = re.compile(
+    r"\bor shall we (?:begin|start)(?: the role ?play| the roleplay)?(?: now)?\s*$"
+)
+
+
+def asks_start_last(text: str) -> bool:
+    """The spoken start question ends with "..., or shall we begin?" (``_START_LAST_RE``)."""
+    return _START_LAST_RE.search(fold_speech(text)) is not None
 
 
 def is_agreeing_yes(text: str, *, go: bool = False) -> bool:
@@ -3417,6 +3442,8 @@ def is_agreeing_yes(text: str, *, go: bool = False) -> bool:
         return False
     if go and _AGREE_GO_RE.search(folded) is None:
         return False
+    if words[-1] in _AGREE_DANGLING:
+        return False  # review: "Okay, I think ..." has not said what it thinks yet
     rest = _SHORT_YES_RE.sub(" ", folded)
     return all(word in _AGREE_WORDS for word in rest.split())
 
@@ -3490,6 +3517,44 @@ _IN_ROLE_VETO_RE = re.compile(
 )
 
 
+# Review: the name as the subject of a sentence about her ("Hi, Pooja is the customer.", "Hello
+# Pooja filled a form, what course was it?", "Hey Pooja will pick up now, right?") or a word about
+# her in the third person ("Hello Pooja, should I call her ma'am?") is said to the interviewer.
+# "Hi Pooja, is this a good time?", "Hi Pooja, can I take two minutes?" and "Hi Pooja, did you get
+# a chance ..." are said to her: the verb is followed by "you", "I", "this", "it", "we".
+_IN_ROLE_ABOUT_HER_RE = re.compile(r"\b(?:she|her|hers|herself|she's|shes)\b")
+_IN_ROLE_VERBS = frozenset(
+    {
+        "is", "was", "has", "had", "will", "would", "should", "does", "did", "can", "could",
+        "isn't", "isnt", "wasn't", "wasnt", "hasn't", "hasnt", "doesn't", "doesnt", "won't",
+        "wont", "may", "might", "must",
+    }
+)
+_IN_ROLE_VERB_TO_HER = frozenset({"you", "i", "we", "this", "that", "it", "now", "there", "your"})
+_IN_ROLE_HER_VERBS = frozenset(
+    {
+        "filled", "registered", "signed", "enquired", "inquired", "applied", "attended",
+        "wants", "wanted", "needs", "needed", "knows", "knew", "picks", "lives", "works",
+        "already", "who", "whose", "asked", "said", "says",
+    }
+)
+_IN_ROLE_REST_FILLER = frozenset({"um", "uh", "so", "well", "and", "hmm", "oh", "ah"})
+
+
+def _in_role_rest_is_about_her(rest: list[str]) -> bool:
+    """What follows her name speaks ABOUT the learner, not to her."""
+    if _IN_ROLE_ABOUT_HER_RE.search(" ".join(rest)) is not None:
+        return True
+    words = [word for word in rest if word not in _IN_ROLE_REST_FILLER]
+    if not words:
+        return False
+    if words[0] in _IN_ROLE_HER_VERBS:
+        return True
+    return words[0] in _IN_ROLE_VERBS and (
+        len(words) < 2 or words[1] not in _IN_ROLE_VERB_TO_HER
+    )
+
+
 def _name_key(word: str) -> str:
     """A loose spelling key for a first name, so "Puja" finds Pooja and "Mira" finds Meera."""
     key = word.lower()
@@ -3538,8 +3603,10 @@ def is_in_role_opening(text: str, lead_names: tuple[str, ...]) -> bool:
                 part == want or _name_key(part) == _name_key(want)
                 for part, want in zip(found, name)
             ):
-                rest = " ".join(words[at + len(name):])
-                return _IN_ROLE_VETO_RE.search(rest) is None
+                after = words[at + len(name):]
+                if _in_role_rest_is_about_her(after):
+                    return False  # review: said about her, to the interviewer
+                return _IN_ROLE_VETO_RE.search(" ".join(after)) is None
         # A greeting without her name after it ("Hi, yes, hello Pooja.") is only a lead-in.
     return False
 
@@ -3582,7 +3649,10 @@ class _StartMarkerFilter:
             stripped = self._head.lstrip()
             if not stripped or START_MARKER.startswith(stripped):
                 return ""
-            if stripped.startswith(START_MARKER) and _marker_alone(stripped):
+            if stripped.startswith(START_MARKER) and (self.armed or _marker_alone(stripped)):
+                # Review: an armed reply that opens with the marker is the start; words the model
+                # added after it ("... Great, let's begin.") are not spoken before a start
+                # question that would contradict them.
                 return ""
             self._deciding = False
             text, self._head = self._head, ""
@@ -3605,7 +3675,7 @@ class _StartMarkerFilter:
         if self._deciding:
             self._deciding = False
             whole, self._head = self._head.strip(), ""
-            if whole.startswith(START_MARKER) and _marker_alone(whole):
+            if whole.startswith(START_MARKER) and (self.armed or _marker_alone(whole)):
                 self.seen = True
                 self.started = self.armed
             return ""  # the marker alone, a half of it, or nothing at all: nothing to say
@@ -4171,6 +4241,9 @@ class R1Interview:
         # answer's start question), so a bare "yes" to the reworded brief's "Any questions before
         # we start?" is told from one to an answer's "Anything else, or shall we start?".
         self._start_question_line: str | None = None
+        # Review (R1_NATURAL_START): the open either/or start question ended by asking to start
+        # ("..., or shall we begin?"), so a bare "yes" to it starts the role-play.
+        self._start_last = False
         self._transition_consented = False
         # M032 live simulation, diagnosis 1 (R1_TRANSITION_REPAIR): BR-2, how many icebreaker
         # questions were repeated in the transition and whether the answer to the last is still
@@ -5544,6 +5617,7 @@ class R1Interview:
             # Set once the line has played: a short yes said over it answers nothing yet.
             self._start_question = _START_QUESTION_OF_LINE[line_id]
             self._start_question_line = line_id
+            self._start_last = self._line_asks_start_last(line_id)
             self._start_prompt_owed = False  # christy-ready: a start question has been heard
             self._start_prompt_heard_at = self._clock()  # D3-BRIEF1
         if self.machine.phase is R1Phase.TRANSITION:
@@ -6593,6 +6667,9 @@ class R1Interview:
           agreeing words ("Yes, we can.", ``is_agreeing_yes``).  After an either/or one ("Any
           questions before we start, or shall we begin?") or a line that asks nothing, the agreeing
           words must name going ahead ("Yes, we can.", "Yeah, that's fine, go on.").
+        * After an either/or start question that ends by asking to start ("Any questions before
+          we start, or shall we begin?", ``asks_start_last``): a bare "Yes." (review).  After one
+          that ends by asking about questions, a bare yes still means a question is coming.
         * After an either/or start question (each asks whether they have questions): "No.", "No
           questions.", "Nope, I'm good.", "Nothing from my side." (``says_no_questions``).  A "no"
           to a yes/no "Shall we begin the role-play?" never starts.
@@ -6616,11 +6693,21 @@ class R1Interview:
             return None
         if kind == _YES_NO and is_agreeing_yes(text):
             return START_YES
+        if kind == _EITHER_OR and self._start_last and is_short_yes(text):
+            return START_SHORT_YES  # review: "Yes." to "..., or shall we begin?"
         if kind in (_EITHER_OR, _SAY_READY) and is_agreeing_yes(text, go=True):
             return START_YES
         if kind == _EITHER_OR and says_no_questions(text):
             return START_NO_QUESTIONS
         return None
+
+    def _line_asks_start_last(self, line_id: str) -> bool:
+        """The line as it is spoken ends by asking to start (``asks_start_last``); False when it
+        cannot be rendered here (never a reason to start)."""
+        try:
+            return asks_start_last(self.render_line(line_id))
+        except Exception:  # noqa: BLE001 - a line that does not render asks nothing
+            return False
 
     def _begin_start(self, reason: str) -> None:
         """Owner 2026-12-03 (``R1_NATURAL_START``): the role-play starts, by ``reason`` (a
@@ -7080,6 +7167,7 @@ class R1Interview:
                     )
                     self._start_question = _EITHER_OR
                     self._start_question_line = "answer"
+                    self._start_last = asks_start_last(reply.tail)
             elif action == _TRANSITION_INVITE:
                 self._start_question = None  # "of course, go ahead": no start question
             elif action == _TRANSITION_IB_REPEAT:
@@ -7145,6 +7233,7 @@ class R1Interview:
             parts.append(self.render_line(self._answer_tail_id()))
             self._start_question = _EITHER_OR
             self._start_question_line = "answer"
+            self._start_last = asks_start_last(parts[-1])
             self._last_answer_tailless = False
             self._start_asked_after_answer = True
             self._start_prompt_owed = False
