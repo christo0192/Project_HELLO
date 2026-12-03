@@ -258,7 +258,8 @@ _CONTRAST_ZY_RE = re.compile(
     re.I,
 )
 _CONTRAST_YZ_RE = re.compile(
-    r"(?P<y>[\w'&-]+)\s*,?\s+not\s+(?P<z>[\w'&-]+(?:\s+[\w'&-]+){0,2})",
+    # The token starts a word (review NOTE 1: no quadratic scan of a long token).
+    r"(?<![\w'&-])(?P<y>[\w'&-]+)\s*,?\s+not\s+(?P<z>[\w'&-]+(?:\s+[\w'&-]+){0,2})",
     re.I,
 )
 _DETERMINERS = frozenset("the a an my our their his her its".split())
@@ -294,7 +295,11 @@ def _name_like(y: str, z: str) -> bool:
     a, b = y.casefold(), z.casefold()
     if a == b or min(len(a), len(b)) < 4 or not a.isalpha() or not b.isalpha():
         return False
-    return a.startswith(b) or b.startswith(a) or _edit_distance(a, b) <= 2
+    if a.startswith(b) or b.startswith(a):
+        return True
+    if max(len(a), len(b)) > 24 or abs(len(a) - len(b)) > 2:
+        return False  # review NOTE 1: bounded cost on every turn
+    return _edit_distance(a, b) <= 2
 
 
 def _contrasts(clean: str) -> list[tuple[str, str]]:
@@ -309,22 +314,29 @@ _NAMING_SUBJECT = (
     r"(?:company(?:'s)?(?:\s+name)?|employer(?:'s)?(?:\s+name)?|organi[sz]ation(?:'s)?(?:\s+name)?|"
     r"firm(?:'s)?(?:\s+name)?|manager(?:'s)?(?:\s+name)?|boss(?:'s)?(?:\s+name)?|name)"
 )
-_NAME_WORDS = r"[A-Za-z][\w'&.-]*(?:\s+[A-Z][\w'&.-]*){0,2}"
+#: A name: one word in any case, then at most two more CAPITALISED words
+#: (case-sensitive on purpose). No "." inside (review BLOCKER 1: "Scale. Yes."
+#: must not become one name).
+_NAME_WORDS = r"[A-Za-z][\w'&-]*(?:\s+[A-Z][\w'&-]*){0,2}"
 _NAMING_YZ_RE = re.compile(
-    r"\b(?P<subject>" + _NAMING_SUBJECT + r")\s+(?:is|was)\s+(?P<y>" + _NAME_WORDS + r")\s*,?\s+not\s+(?P<z>"
-    + _NAME_WORDS + r")(?P<end>\W*)$",
-    re.I,
+    r"\b(?P<subject>(?i:" + _NAMING_SUBJECT + r"))\s+(?i:is|was)\s+(?P<y>" + _NAME_WORDS
+    + r")\s*,?\s+(?i:not)\s+(?P<z>" + _NAME_WORDS + r")(?P<end>\W*)$",
 )
 _NAMING_ZY_RE = re.compile(
-    r"\b(?P<subject>" + _NAMING_SUBJECT + r")\s+(?:is|was)\s+not\s+(?P<z>" + _NAME_WORDS
-    + r")\s*,?\s+(?:it'?s|it\s+is|its|but)\s+(?P<y>" + _NAME_WORDS + r")(?P<end>\W*)$",
-    re.I,
+    r"\b(?P<subject>(?i:" + _NAMING_SUBJECT + r"))\s+(?i:is|was)\s+(?i:not)\s+(?P<z>" + _NAME_WORDS
+    + r")\s*,?\s+(?i:it'?s|it\s+is|its|but)\s+(?P<y>" + _NAME_WORDS + r")(?P<end>\W*)$",
 )
+#: Review BLOCKER 1: any sentence break inside the statement means a further
+#: sentence follows it (an answer may ride there): advance.
+_SENTENCE_BREAK_RE = re.compile(r"[.!?;…]")
 #: Words allowed before the naming statement: a correction marker, fillers,
 #: determiners and "last / previous / current" (nothing that can answer).
+#: Review BLOCKER 2: no word that can itself be an answer (yes, no, okay,
+#: sure, haan, ji, nahi, fine, right ...): "Yes, by the way, <name fix>"
+#: answers a closed question.
 _NAMING_LEAD = frozenset("""
-by the way correction let me correct to you that myself i misspoke sorry so um uh hmm okay ok actually just a
-small quick oh yeah yes no sir ma'am maam madam and also my our last previous current old earlier former
+by the way correction let me correct to you that myself i misspoke sorry so um uh hmm actually just a
+small quick oh sir ma'am maam madam and also my our last previous current old earlier former
 """.split())
 #: Word families: a question that names one of these (or a word of the
 #: same family) is about what the naming statement says, so it may be an
@@ -332,10 +344,22 @@ small quick oh yeah yes no sir ma'am maam madam and also my our last previous cu
 _FAMILIES = (
     frozenset("company companies employer employers organisation organization organisations organizations "
               "firm firms workplace startup work worked working job jobs client clients customer customers "
-              "account accounts brand brands vendor vendors partner partners".split()),
-    frozenset("manager managers boss bosses supervisor supervisors report reported reporting lead".split()),
+              "account accounts brand brands vendor vendors partner partners employ employed employment "
+              "employee placed mnc edtech industry domain".split()),
+    frozenset("manager managers boss bosses supervisor supervisors report reported reporting lead "
+              "leader leaders tl head heads senior".split()),
     frozenset("name names named called".split()),
 )
+#: Review SHOULD 1 / NOTE 8: a naming statement with NO strong marker is
+#: ambiguous (it may name what was asked). It is repaired only when the
+#: question is clearly about something else: never on an entity question
+#: (who / whom / whose / which / where, "name of") or on a question about the
+#: candidate and their work.
+_ABOUT_YOU_WORDS = frozenset("""
+role roles yourself background experience profile career employ employed employment employee placed mnc edtech
+industry domain product products
+""".split())
+_ENTITY_QUESTION_RE = re.compile(r"\b(?:who|whom|whose|which|where|name\s+of)\b", re.I)
 #: An explicit side-note / correction marker (the marker alternatives of
 #: ``_CORRECTION_RE``). Orchestrator review 2026-12-03: with one of these the
 #: unrelated branch keeps main's rule exactly, and a bare "name" statement
@@ -382,14 +406,24 @@ def _named_correction(question_text: Any, clean: str) -> bool:
         return False
     if not _name_like(_head(match.group("y")), _head(match.group("z"))):
         return False
+    statement = clean[match.start():].rstrip(" \t.!?…")
+    if _SENTENCE_BREAK_RE.search(statement):
+        return False  # review BLOCKER 1: a further sentence follows: advance
     lead_text = clean[: match.start()]
     lead = [t.strip("'") for t in _TOKEN_RE.findall(lead_text.casefold())]
     if any(t and t not in _NAMING_LEAD for t in lead):
         return False  # anything else in the turn may be an answer: advance
-    if match.group("subject").casefold() == "name" and _STRONG_MARKER_RE.search(lead_text) is None:
+    marked = _STRONG_MARKER_RE.search(lead_text) is not None
+    if match.group("subject").casefold() == "name" and not marked:
         # "The name is Ravi, not Rajiv." may answer "who referred you": a bare
         # "name" statement is a correction only after an explicit marker.
         return False
+    if not marked:
+        question = question_text if isinstance(question_text, str) else ""
+        if _ENTITY_QUESTION_RE.search(question):
+            return False  # review SHOULD 1: it may name what was asked
+        if set(_COVERAGE_TOKEN_RE.findall(question.casefold())) & _ABOUT_YOU_WORDS:
+            return False  # review NOTE 8: about the candidate and their work
     return not _shares_question_word(question_text, clean)
 
 
@@ -431,12 +465,18 @@ def missed_answer_kind(question_text: Any, text: Any, dims: Any) -> str | None:
     if dims.get("topic_relation") != "unrelated":
         return None
     if _CORRECTION_RE.search(clean):
-        contrasts = _contrasts(clean)
-        if contrasts and not any(_name_like(y, z) for y, z in contrasts) \
-                and _STRONG_MARKER_RE.search(clean) is None:
-            # Fix 1: with no explicit marker, "it's not the money, it's the
-            # growth" is an answer shape; with a marker main's rule stands.
-            return None
+        if _STRONG_MARKER_RE.search(clean) is None:
+            # The contrast shape alone made it match (no explicit marker).
+            if slots.resolve_question_spec(question_text) is None:
+                # Review NOTE 4: on a question with no reviewed spec ("Which
+                # city are you based in?" / "It's not Mumbai, it's Bangalore.")
+                # a contrast is an answer: advance.
+                return None
+            contrasts = _contrasts(clean)
+            if contrasts and not any(_name_like(y, z) for y, z in contrasts):
+                # Fix 1: "it's not the money, it's the growth" is an answer
+                # shape; with a marker main's rule stands.
+                return None
         rest = [t for t in _TOKEN_RE.findall(clean.casefold())
                 if t.strip("'") and t not in _CORRECTION_FILLER]
         return CORRECTION if len(rest) >= 2 else None

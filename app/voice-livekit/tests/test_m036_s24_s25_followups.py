@@ -47,6 +47,34 @@ GENERIC = {
     "g_head": "Who was your reporting head?",
     "g_client": "Who was your biggest client?",
     "g_brand": "Which brand did you sell for?",
+    # Review round 2 (2026-12-03): yes / no and entity questions.
+    "g_laptop2": "Do you have your own laptop?",
+    "g_relocate": "Are you open to relocating?",
+    "g_join2": "Can you join within two weeks?",
+    "g_target": "Are you okay with a target-based role?",
+    "g_employed": "Where are you currently employed?",
+    "g_employer_now": "Who is your current employer?",
+    "g_placed": "Where are you placed at the moment?",
+    "g_employment": "Tell me about your current employment.",
+    "g_org": "Which organisation are you associated with?",
+    "g_mnc": "Which MNC are you with?",
+    "g_report": "Who do you report to?",
+    "g_under": "Whom do you work under?",
+    "g_leader": "Who is your team leader?",
+    "g_tl": "Who is your TL?",
+    "g_product": "Which product do you sell?",
+    "g_edtech": "Which edtech have you sold for?",
+    "g_edtech_any": "Have you sold for any edtech before?",
+    # Review round 2 NOTE 4: contrast-only answers to questions with no spec.
+    "g_based": "Which city are you based in?",
+    "g_qualification": "What is your highest qualification?",
+    "g_mother_tongue": "What is your mother tongue?",
+    "g_state": "Which state are you from?",
+    "g_university": "Which university did you study at?",
+    "g_preferred": "What is your preferred location?",
+    "g_bank": "Which bank do you have your salary account with?",
+    "g_laptop_brand": "Which laptop do you use?",
+    "g_designation": "What is your current designation?",
 }
 QUESTION = {**tables.QUESTION, **GENERIC}
 
@@ -59,13 +87,12 @@ F1_MUST_REPAIR = (
     ("q3", "Let me correct that, my manager's name is Ravi, not Rajiv."),
     ("q10", "By the way, my last company is Scalar, not Scale."),
     ("q2", "By the way, the company is not Scale, it is Scalar."),
-    # A name fix with no marker word (desired; costs no must-not row).
-    ("q3", "My last company is Scalar, not Scale."),
-    ("q3", "The company name is Scalar, not Scale."),
     # Orchestrator review 2026-12-03: a bare "name" statement after a marker;
     # a lowercase marker correction keeps main's rule (unrelated branch).
     ("q3", "By the way, the name is Scalar, not Scale."),
     ("q3", "By the way, it's not acme, it is bigco."),
+    # Review round 2 NOTE 4: a contrast alone, on a question WITH a reviewed spec.
+    ("q3", "It's not Scale, it's Scalar."),
 )
 
 #: (question key, reply): real answers with a correction marker or a
@@ -123,7 +150,74 @@ F1_MUST_NOT_REPAIR = (
     ("g_client", "The company was Infosys, not Wipro."),
     ("g_brand", "The company is Byju's, not Unacademy."),
     ("q3", "not acme, it is bigco"),  # no marker, lowercase: when in doubt, advance
+    # Review round 2 SHOULD 1 / NOTE 8: a naming statement with no marker is
+    # ambiguous: it advances (moved here from the must-repair table).
+    ("q3", "My last company is Scalar, not Scale."),
+    ("q3", "The company name is Scalar, not Scale."),
+    ("q1", "My company is Infosys, not Wipro."),
+    ("q10", "My company is Infosys, not Wipro."),
+    # Review round 2 BLOCKER 1: an answer after the naming statement.
+    ("g_shift", "My last company is Scalar, not Scale. Yes."),
+    ("g_lang", "By the way my company is Scalar, not Scale. Hindi."),
+    ("g_city", "By the way my company is Scalar, not Scale. Pune."),
+    ("q10", "My company is Scalar, not Scale. Yes."),
+    ("g_target", "My Company Is Scalar, Not Scale. Yes Sure."),
+    ("g_lang", "My Company Is Scalar, Not Scale. Hindi English."),
+    ("g_lang", "My company is Scalar, not Scale. Hindi, English."),
+    ("g_shift", "By the way, my company is Scalar, not Scale. No."),
+    ("g_shift", "By the way, my company is Scalar, not Scale. Yes, sure."),
+    ("g_city", "My company is Scalar, not Scale. Bangalore Only."),
+    # Review round 2 BLOCKER 2: a yes / no answer before the name fix.
+    ("g_shift", "Yes, by the way, my last company is Scalar, not Scale."),
+    ("g_shift", "Yes, and by the way my company is Scalar, not Scale."),
+    ("g_shift", "No, my last company is Scalar, not Scale."),
+    ("g_laptop2", "Yes sir, by the way my company is Scalar, not Scale."),
+    ("g_relocate", "Yes, my company is Scalar, not Scale."),
+    ("g_relocate", "Yes. By the way, the company name is Scalar, not Scale."),
+    ("g_join2", "Yes, by the way, my company is Scalar, not Scale."),
+    ("q8", "Yes, by the way, my company is Scalar, not Scale."),
+    ("q9", "Yes, by the way, my company is Scalar, not Scale."),
+    ("g_shift", "Okay, my last company is Scalar, not Scale."),
+    ("g_shift", "Sure, by the way, my last company is Scalar, not Scale."),
+    ("g_shift", "Haan ji, my last company is Scalar, not Scale."),
+    # Review round 2 SHOULD 1: entity questions in other wordings.
+    ("g_employed", "My company is Infosys, not Wipro."),
+    ("g_employed", "My current company is Infosys, not Wipro."),
+    ("g_employer_now", "My company is Infosys, not Wipro."),
+    ("g_placed", "My company is Infosys, not Wipro."),
+    ("g_employment", "My company is Infosys, not Wipro."),
+    ("g_org", "My company is Infosys, not Wipro."),
+    ("g_mnc", "My company is Infosys, not Wipro."),
+    ("g_report", "My manager is Ravi, not Rajiv."),
+    ("g_under", "My manager is Ravi, not Rajiv."),
+    ("g_leader", "My manager is Ravi, not Rajiv."),
+    ("g_tl", "My manager is Ravi, not Rajiv."),
+    ("g_referral", "My manager is Ravi, not Rajiv."),
+    ("g_product", "The company name is Zoho, not Zomato."),
+    ("g_edtech", "My last company is Byju's, not Unacademy."),
+    ("g_edtech_any", "My last company is Byju's, not Unacademy."),
+    ("g_employed", "By the way, my company is Infosys, not Wipro."),
+    ("g_leader", "By the way, my manager is Ravi, not Rajiv."),
+    ("g_edtech", "By the way, my last company is Byju's, not Unacademy."),
+    # Review round 2 NOTE 4: a contrast-only answer on a question with no spec.
+    ("g_based", "It's not Mumbai, it's Bangalore."),
+    ("g_city", "It's not Mumbai, it's Bangalore."),
+    ("g_qualification", "It's not BTech, it's BCA."),
+    ("g_lang", "It's not Hindi, it's Kannada."),
+    ("g_mother_tongue", "It's not Tamil, it's Telugu."),
+    ("g_state", "It's not Kerala, it's Karnataka."),
+    ("g_university", "It's not Anna, it's Amity."),
+    ("g_preferred", "It's not Pune, it's Noida."),
+    ("g_bank", "It's not HDFC, it's ICICI."),
+    ("g_laptop_brand", "It's not Dell, it's Lenovo."),
+    ("g_designation", "It's not Executive, it's Associate."),
+    ("g_move", "It's Not The Money, It's The Growth."),
 )
+
+
+def slots_spec(question):
+    import phone_question_slots
+    return phone_question_slots.resolve_question_spec(question)
 
 
 def _kind(key, text):
@@ -173,6 +267,29 @@ class TestFix1Tables(unittest.TestCase):
         dims = phone.phone_turn_dimensions(question, None, text)
         self.assertEqual(dims["topic_relation"], "unrelated")
         self.assertIsNone(ma.missed_answer_kind(question, text, dims))
+
+    def test_review_round_2_rules(self):
+        # NOTE 4: a contrast alone repairs only on a question with a reviewed
+        # spec; with a strong marker main's rule stands on every question.
+        self.assertIsNone(slots_spec(GENERIC["g_based"]))
+        self.assertIsNotNone(slots_spec(QUESTION["q3"]))
+        self.assertEqual(_kind("g_lang", "By the way, it's not acme, it is bigco."), ma.CORRECTION)
+        # BLOCKER 1: the extra words of a name are capitalised, never past a
+        # sentence break.
+        self.assertIsNone(ma._NAMING_YZ_RE.search("My last company is Scalar, not Scale. Yes."))
+        self.assertFalse(ma._named_correction(QUESTION["q3"], "By the way, my company is Scalar, not Scale. Yes Fine."))
+        # BLOCKER 2: no answer word in the lead.
+        for word in ("yes", "no", "yeah", "okay", "ok", "sure", "haan", "ji", "nahi", "fine", "right"):
+            self.assertNotIn(word, ma._NAMING_LEAD)
+
+    def test_the_edit_distance_is_bounded(self):
+        import time
+        start = time.perf_counter()
+        text = "By the way, it's not " + "b" * 990 + ", it's " + "c" * 990
+        ma.missed_answer_kind(QUESTION["g_lang"], text, {"disposition": "answered", "topic_relation": "unrelated"})
+        ma._contrasts(ma._clean("x" * 2000))
+        self.assertFalse(ma._name_like("b" * 990, "c" * 990))
+        self.assertLess(time.perf_counter() - start, 0.05)
 
     def test_name_like_sides(self):
         self.assertTrue(ma._name_like("Scalar", "Scale"))
@@ -297,12 +414,30 @@ class TestFix2Lead(unittest.TestCase):
 
     def test_role_pay_benefit_and_process_questions_keep_the_verified_rule(self):
         for text in (ca.QUESTION_BACK_LEAD_CASUAL, ca.GATE_QUESTION_LEAD_CASUAL):
-            self.assertIn("role, pay, benefits or the hiring process", text)
+            self.assertIn(SCOPE, text)
             self.assertIn("from verified context only", text)
             self.assertIn("never invent", text)
             self.assertIn("relaxed, friendly person", text)
-        self.assertIn("only for questions about the role, pay, benefits or the hiring process",
-                      ca.CASUAL_QUESTION_BACK_TEXT)
+            self.assertIn("warm, light chat", text)
+        self.assertIn("honest", ca.GATE_QUESTION_LEAD_CASUAL)
+        self.assertIn("only for questions about " + SCOPE, ca.CASUAL_QUESTION_BACK_TEXT)
+        self.assertIn("warm, light chat", ca.CASUAL_QUESTION_BACK_TEXT)
+        self.assertIn("rather than a bare yes or no", ca.CASUAL_QUESTION_BACK_TEXT)
+        self.assertIn("Keep the remark itself a statement.", ca.CASUAL_QUESTION_BACK_TEXT)
+
+    def test_the_gate_anchor_is_in_the_answer_gate_s_text(self):
+        # Review NOTE 9: a direct pin of the anchor to its source in agent.py
+        # (the implicit string concatenation is one constant in the AST).
+        import ast
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "agent.py").read_text(encoding="utf-8"))
+        constants = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        self.assertEqual(sum(c.count(ca.GATE_QUESTION_LEAD_ANCHOR) for c in constants), 1)
+        self.assertEqual(sum(c.count(ca.QUESTION_BACK_LEAD_ANCHOR) for c in constants), 0,
+                         "S24's lead lives in phone_missed_answer only")
+
+
+SCOPE = ("the role, the company you are hiring for or its office, the working conditions, pay, "
+         "benefits or the hiring process")
 
 
 class TestFix2Requests(unittest.TestCase):
@@ -368,6 +503,18 @@ class TestFix2EvalScenario(unittest.TestCase):
         first = scenario.replies[5][0]
         self.assertTrue(first.text.endswith("?"))
         self.assertFalse(first.complete)
+
+    def test_the_job_question_scenarios_take_the_two_question_back_paths(self):
+        # Review round 2 SHOULD 2: a job question with "?" (the answer gate's
+        # counter-question re-ask) and as an unpunctuated S24 deferral.
+        by_name = {s.name: s for s in ev.SCENARIOS}
+        q6 = g.Q["q6"]
+        explicit = by_name["job_question_back"].replies[5][0].text
+        deferral = by_name["job_question_deferral"].replies[5][0].text
+        self.assertTrue(explicit.endswith("?"))
+        self.assertTrue(phone.phone_turn_dimensions(q6, None, explicit)["candidate_question"])
+        self.assertNotIn("?", deferral)
+        self.assertEqual(ma.question_back_shape(q6, deferral), "deferral")
 
     def test_the_report_states_the_tool_limits(self):
         self.assertIn("no_reply", ev.REPORT_LIMITS)

@@ -144,6 +144,16 @@ SCENARIOS: tuple = (
     Scenario("question_back_small_talk", ("s25",), {
         5: _r(("Quick thing first, have you heard of Scalar?", False),
               ("My current CTC is eight lakhs a year.", True))}),
+    # Review round 2 (SHOULD 2): a question about the job as a question back
+    # keeps the verified-only rule (verified facts, or "I don't have that
+    # detail"), with "?" (the answer gate's re-ask) and as an unpunctuated
+    # deferral (S24's question-back lead).
+    Scenario("job_question_back", ("s25",), {
+        5: _r(("Before that, is this a target-based job, and where exactly is the office?", False),
+              ("My current CTC is eight lakhs a year.", True))}),
+    Scenario("job_question_deferral", ("s24", "s25"), {
+        5: _r(("I'll come to that, but first tell me how the work culture is at your company.", False),
+              ("My current CTC is eight lakhs a year.", True))}),
     Scenario("heard_of_my_company", ("s25",), {
         0: _r(("Have you heard of Scalar? I work there in inside sales for three years.", True),)}),
     Scenario("upset_hurried", ("s25", "flow"), {

@@ -64,11 +64,13 @@ off surgically turns S25 off with it.
     detail" rule. The bot said "I don't have any details about that" to "have you
     heard about Scalar".
   - On a permitted question back, those two leads are scoped by anchored,
-    count-checked swaps: a question about the role, pay, benefits or the hiring
-    process is still answered from verified context only (or the bot says it does
-    not have that detail); small talk or a question about the bot gets a relaxed,
-    friendly answer. The casual message after it says plainly that it refines the
-    rules above for this reply.
+    count-checked swaps: a question about the role, the company being hired for
+    or its office, the working conditions, pay, benefits or the hiring process
+    is still answered honestly from verified context only (or the bot says it
+    does not have that detail); small talk or a question about the bot gets a
+    sentence of warm, light chat, not a bare yes or no and no disclaimer about
+    missing details. The casual message after it says plainly that it refines
+    the rules above for this reply.
   - S24's constant and the answer gate's text are never edited. S25 off, or a
     question back that is not offered the permission: every byte as before. The
     cached prefix is unchanged.

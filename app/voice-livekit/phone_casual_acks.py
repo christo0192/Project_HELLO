@@ -86,14 +86,16 @@ CASUAL_ADVANCE_TEXT = (
 #: text says plainly that it refines them for this reply.
 CASUAL_QUESTION_BACK_TEXT = (
     " Casual this time (this refines the rules above for this reply): if what "
-    "they asked is small talk or about you (whether you have heard of a company, "
-    "a sport, the weather, how your day is going), answer it the way a relaxed, "
-    "friendly person would, with a light touch if it fits, from everyday "
-    "knowledge. Saying you don't have a detail, and answering only from "
-    "verified context, is only for questions about the role, pay, benefits or "
-    "the hiring process, not for small talk. Then come back to the same "
-    "question in the same reply, keeping its key words. Keep the remark itself "
-    "a statement."
+    "they asked is small talk or about you (whether you know of their own "
+    "company, a sport, the weather, how your day is going), chat back the way "
+    "a relaxed, friendly person would with a colleague: a sentence of warm, "
+    "light chat about what they asked, from everyday knowledge, rather than a "
+    "bare yes or no, and with nothing about not having details. Saying you "
+    "don't have a detail, and answering only from verified context, is only "
+    "for questions about the role, the company you are hiring for or its "
+    "office, the working conditions, pay, benefits or the hiring process. Then "
+    "come back to the same question in the same reply, keeping its key words. "
+    "Keep the remark itself a statement."
 )
 
 #: Follow-up Fix 2: the "answer from verified context only" leads of the two
@@ -111,11 +113,13 @@ QUESTION_BACK_LEAD_ANCHOR = (
     "asked to come back to it, acknowledge that briefly."
 )
 QUESTION_BACK_LEAD_CASUAL = (
-    "If they asked you something about the role, pay, benefits or the hiring "
+    "If they asked you something about the role, the company you are hiring "
+    "for or its office, the working conditions, pay, benefits or the hiring "
     "process, answer it briefly and honestly from verified context only (never "
     "invent specifics and never make promises); if it was small talk or about "
-    "you, answer it the way a relaxed, friendly person would; if they asked to "
-    "come back to it, acknowledge that briefly."
+    "you, chat back with a sentence of warm, light chat the way a relaxed, "
+    "friendly person would; if they asked to come back to it, acknowledge that "
+    "briefly."
 )
 #: The answer gate's counter-question lead in ``agent.py`` (a candidate
 #: question that does not answer the owed question).
@@ -125,11 +129,12 @@ GATE_QUESTION_LEAD_ANCHOR = (
     "or commitments."
 )
 GATE_QUESTION_LEAD_CASUAL = (
-    "First give a brief answer to what the candidate just asked: a question "
-    "about the role, pay, benefits or the hiring process from verified context "
-    "only, never inventing specifics and never making promises or commitments; "
-    "small talk or a question about you the way a relaxed, friendly person "
-    "would."
+    "First give a brief, honest answer to what the candidate just asked: a "
+    "question about the role, the company you are hiring for or its office, "
+    "the working conditions, pay, benefits or the hiring process from verified "
+    "context only, never inventing specifics and never making promises or "
+    "commitments; small talk or a question about you with a sentence of warm, "
+    "light chat, the way a relaxed, friendly person would."
 )
 
 
