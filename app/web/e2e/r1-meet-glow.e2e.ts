@@ -18,6 +18,7 @@ import type { Page } from '@playwright/test';
 import { ARTIFACTS_DIR } from './fixtures/axe';
 import { expect, test, type R1Harness } from './fixtures/candidate-harness';
 import { MEET_TICKET_HASH, openBridge } from './fixtures/candidate-flows';
+import { MOCK_API_ORIGIN } from './fixtures/env';
 
 const SHOTS = process.env.GLOW_SHOTS_DIR ?? path.join(ARTIFACTS_DIR, 'r1-meet-glow');
 
@@ -57,6 +58,7 @@ declare global {
  */
 async function installSound(page: Page): Promise<void> {
   await page.addInitScript(() => {
+    if (!navigator.mediaDevices) return;
     const tone = (frequency: number, syllables: boolean) => {
       const context = new AudioContext();
       const oscillator = context.createOscillator();
@@ -147,7 +149,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 /** Main-thread time per second of wall clock over `ms`, from the CDP Performance domain. */
-async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: number; scriptMsPerSec: number; frameMs: number; quality: string }> {
+async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: number; scriptMsPerSec: number; frameMs: number; orbMs: number; quality: string }> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
   const read = async () => {
@@ -160,12 +162,14 @@ async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: numbe
   const after = await read();
   const seconds = after.at - before.at;
   const frameMs = Number(await tile(page).getAttribute('data-frame-ms'));
+  const orbMs = Number(await tile(page).getAttribute('data-orb-ms'));
   const quality = (await tile(page).getAttribute('data-quality')) ?? '';
   await cdp.detach();
   return {
     taskMsPerSec: ((after.task - before.task) * 1000) / seconds,
     scriptMsPerSec: ((after.script - before.script) * 1000) / seconds,
     frameMs,
+    orbMs,
     quality,
   };
 }
@@ -180,6 +184,16 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     const { page } = r1;
     const requests: string[] = [];
     page.on('request', (request) => requests.push(request.url()));
+    page.on('console', (message) => {
+      if (/wasm|rive/i.test(message.text())) console.log(`[glow] console ${message.type()}: ${message.text().slice(0, 300)}`);
+    });
+    const wasmFetched: string[] = [];
+    page.on('response', (response) => {
+      if ((response.headers()['content-type'] ?? '').includes('application/wasm')) wasmFetched.push(new URL(response.url()).pathname);
+      if (/\.(wasm|riv|woff2)(\?|$)/.test(response.url())) {
+        console.log(`[glow] asset ${response.status()} ${response.headers()['content-type'] ?? ''} ${new URL(response.url()).pathname}`);
+      }
+    });
     await installSound(page);
 
     // Joining: the interviewer is still being prepared (one 202, the runner waits 3 s).
@@ -228,6 +242,7 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     const releaseMs = endedAt - voiceOff;
     test.info().annotations.push({ type: 'attack_ms', description: attackMs.toFixed(0) });
     test.info().annotations.push({ type: 'release_ms', description: releaseMs.toFixed(0) });
+    console.log(`[glow] attack ${attackMs.toFixed(0)} ms, release ${releaseMs.toFixed(0)} ms`);
     expect(attackMs).toBeLessThan(200);
     expect(releaseMs).toBeLessThan(600);
 
@@ -283,6 +298,8 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await cdp.detach();
     test.info().annotations.push({ type: 'frame_cost_4x', description: JSON.stringify(throttled) });
+    console.log(`[glow] frame cost plain ${JSON.stringify(plain)}`);
+    console.log(`[glow] frame cost 4x CPU ${JSON.stringify(throttled)}`);
     await setVoice(page, false);
 
     // The end: closing words, then ended. The glow stays on; no word, no speech animation.
@@ -301,12 +318,17 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
 
     // Everything came from our own origin: the WASM, the .riv and the font included.
     const origin = new URL(page.url()).origin;
-    const foreign = requests.filter((url) => !url.startsWith(origin) && !url.startsWith('data:') && !url.startsWith('blob:'));
+    // (The fake API origin answers the ticket exchange: it is the server, not a third party.)
+    const foreign = requests.filter(
+      (url) => !url.startsWith(origin) && !url.startsWith(MOCK_API_ORIGIN) && !url.startsWith('data:') && !url.startsWith('blob:'),
+    );
     expect(foreign).toEqual([]);
     for (const asset of [/rive\.wasm/, /ai-glow\.riv/, /figtree-latin-wght-normal\.woff2/]) {
       expect(requests.some((url) => asset.test(url)), String(asset)).toBe(true);
     }
-    expect(requests.some((url) => /rive_fallback\.wasm/.test(url))).toBe(false);
+    // Vite's dev server answers each `?url` import with a small JS module; the WASM itself is the
+    // `application/wasm` response, and only the primary build is ever fetched.
+    expect(wasmFetched).toEqual(['/node_modules/@rive-app/canvas-lite/rive.wasm']);
     r1.expectHealthy();
   });
 
@@ -324,6 +346,7 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     await shot(page, '08-problem');
 
     await page.goto('about:blank');
+    r1.state.meetClaimed = false;
     await openBridge(r1, `${MEET_TICKET_HASH}&tile=classic`);
     await expect(page.locator('section.r1-meet-tile')).toBeVisible();
     await expect(page.locator('[data-tile="glow"]')).toHaveCount(0);

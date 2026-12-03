@@ -390,6 +390,7 @@ export function createR1GlowCaption(box: HTMLElement) {
   let key: string | null = null;
   let line: HTMLElement | null = null;
   let spans: HTMLElement[] = [];
+  let lineHeight = 40;
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
   const retire = (element: HTMLElement): void => {
@@ -419,6 +420,7 @@ export function createR1GlowCaption(box: HTMLElement) {
         line.className = 'r1-glow__line';
         box.appendChild(line);
         spans = [];
+        lineHeight = parseFloat(getComputedStyle(line).lineHeight) || 40;
       }
       const current = line;
       if (!current) return;
@@ -442,9 +444,11 @@ export function createR1GlowCaption(box: HTMLElement) {
         extra?.remove();
       }
       // At most two lines: if a chunk of long words wraps to a third, the oldest words of the
-      // chunk give way, so the word being spoken is always on screen.
-      let first = 0;
-      while (current.scrollHeight > current.clientHeight + 1 && first < spans.length - 1) {
+      // chunk give way, so the word being spoken is always on screen. Measured by the words'
+      // layout positions (offsetTop ignores the condense transform), not by scroll overflow.
+      const last = spans[spans.length - 1];
+      let first = spans.findIndex((span) => !span.classList.contains('is-gone'));
+      while (last && first >= 0 && first < spans.length - 1 && last.offsetTop - spans[first].offsetTop > lineHeight * 1.5) {
         spans[first].classList.add('is-gone');
         first += 1;
       }
@@ -522,6 +526,8 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let drawnLook: R1GlowLook | null = null;
   /** The average frame cost, published once a second as `data-frame-ms` (no content, a number). */
   let costAverage: number | null = null;
+  /** The orb's (Rive's) share of it, published beside it as `data-orb-ms`. */
+  let orbAverage: number | null = null;
   let costReportedAt = 0;
 
   const fail = (reason: R1GlowFailure): void => {
@@ -599,7 +605,10 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
           ? fx.draw({ t, dt, look: view.look, frame: voice, points: quality.points, bloom: quality.bloom })
           : 1;
         orbCanvas.style.transform = `scale(${breathe.toFixed(4)})`;
+        const orbBegin = performance.now();
         orb?.draw(quality.animate ? dt : 0, glow);
+        const orbCost = performance.now() - orbBegin;
+        orbAverage = orbAverage === null ? orbCost : orbAverage + (orbCost - orbAverage) * 0.1;
         staticDrawn = !quality.animate;
       }
     } catch {
@@ -612,6 +621,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
     costAverage = costAverage === null ? cost : costAverage + (cost - costAverage) * 0.1;
     if (now - costReportedAt >= 1000) {
       root.dataset.frameMs = costAverage.toFixed(1);
+      if (orbAverage !== null) root.dataset.orbMs = orbAverage.toFixed(1);
       costReportedAt = now;
     }
   }

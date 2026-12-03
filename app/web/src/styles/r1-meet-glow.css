@@ -19,7 +19,8 @@
   font-family: 'Figtree Variable', system-ui, sans-serif;
 }
 .r1-glow *, .r1-glow *::before, .r1-glow *::after { box-sizing: border-box; }
-.r1-glow p, .r1-glow h1, .r1-glow h2, .r1-glow dl, .r1-glow dd { margin: 0; }
+/* Zero-specificity resets, so every rule below wins over them. */
+:where(.r1-glow) :where(p, h1, h2, dl, dd) { margin: 0; }
 
 .r1-glow__stage {
   position: absolute;
@@ -104,8 +105,9 @@
   transition: opacity 0.15s;
 }
 .r1-glow__word.is-empty { opacity: 0; }
-.r1-glow__label {
+.r1-glow .r1-glow__label {
   margin-top: 8px;
+  color: #eef0f4;
   font-size: 64px;
   font-weight: 700;
   letter-spacing: -0.035em;
@@ -113,15 +115,26 @@
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
-.r1-glow[data-card="full"] .r1-glow__label,
 .r1-glow[data-card="compact"] .r1-glow__label { font-size: 48px; }
+.r1-glow[data-card="full"] .r1-glow__label { font-size: 40px; }
 .r1-glow[data-look="problem"] .r1-glow__label,
 .r1-glow[data-look="idle"] .r1-glow__label { font-size: 42px; letter-spacing: -0.02em; line-height: 1.08; }
-.r1-glow__body { margin-top: 14px; font-size: 27px; line-height: 1.3; color: #c6ccda; }
-.r1-glow__phase { margin: 0; padding: 0; border: 0; background: none; }
+.r1-glow .r1-glow__body { margin-top: 14px; font-size: 27px; line-height: 1.3; color: #c6ccda; }
+/* The phase region keeps its role and its data-phase; the classic box around it goes. */
+.r1-glow .r1-phase {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+}
 
 /* The scenario card, restyled into the column: the same text, no card chrome. */
-.r1-glow .r1-scenario {
+.r1-glow .r1-scenario,
+.r1-glow .r1-scenario.r1-scenario--compact {
+  display: block;
   margin: 18px 0 0;
   padding: 0;
   border: 0;
@@ -131,12 +144,17 @@
   color: inherit;
   width: auto;
 }
-.r1-glow .r1-scenario h2 { font-size: 21px; font-weight: 400; color: #8a93a8; }
+.r1-glow .r1-scenario h2 { font-size: 21px; font-weight: 400; letter-spacing: 0; color: #8a93a8; }
 .r1-glow .r1-scenario__who { margin-top: 2px; font-size: 30px; font-weight: 700; letter-spacing: -0.02em; }
 .r1-glow .r1-scenario p { color: #c6ccda; font-size: 21px; line-height: 1.3; }
 .r1-glow .r1-scenario .r1-scenario__who { color: #eef0f4; font-size: 30px; line-height: 1.15; }
 .r1-glow .r1-scenario > p:not(.r1-scenario__who) { margin-top: 8px; }
-.r1-glow .r1-scenario__facts {
+.r1-glow .r1-scenario .r1-scenario__facts {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  line-height: 1.25;
   display: grid;
   grid-template-columns: auto auto;
   justify-content: start;
@@ -152,13 +170,24 @@
 .r1-glow .r1-scenario__facts dd:nth-of-type(2) { grid-area: 2 / 2; }
 .r1-glow .r1-scenario__facts dt:nth-of-type(3) { grid-area: 3 / 1 / 4 / 3; margin-top: 8px; }
 .r1-glow .r1-scenario__facts dd:nth-of-type(3) { grid-area: 4 / 1 / 5 / 3; white-space: normal; font-size: 24px; line-height: 1.2; }
-.r1-glow .r1-scenario__goal,
-.r1-glow .r1-scenario__note { font-size: 19px; }
+.r1-glow .r1-scenario p.r1-scenario__goal { color: #dfe4ee; font-weight: 600; }
+/* The full briefing card holds every line of the classic card: set smaller so the column fits. */
+.r1-glow[data-card="full"] .r1-scenario { margin-top: 14px; }
+.r1-glow[data-card="full"] .r1-scenario .r1-scenario__who { font-size: 26px; }
+.r1-glow[data-card="full"] .r1-scenario p { font-size: 19px; line-height: 1.28; }
+.r1-glow[data-card="full"] .r1-scenario .r1-scenario__facts { margin-top: 10px; }
+.r1-glow[data-card="full"] .r1-scenario__facts dt { font-size: 17px; }
+.r1-glow[data-card="full"] .r1-scenario__facts dd { font-size: 23px; }
+.r1-glow[data-card="full"] .r1-scenario__facts dd:nth-of-type(3) { font-size: 19px; }
+.r1-glow[data-card="full"] .r1-scenario p.r1-scenario__goal,
+.r1-glow[data-card="full"] .r1-scenario p.r1-scenario__note { font-size: 17px; }
 
 /* The role-play clock, at the foot of the column. */
 .r1-glow .r1-timer {
   margin: auto 0 0;
-  padding-top: 12px;
+  padding: 12px 0 0;
+  border-radius: 0;
+  background: none;
   font-size: 30px;
   font-weight: 700;
   letter-spacing: -0.02em;
