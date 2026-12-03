@@ -229,7 +229,7 @@ describe('the r1-storage runner and the r1-sweep loop', () => {
 
   it('registers the erase and sweep queues beside finalize, and a fourth loop', async () => {
     const { runtime } = await runtimeFor();
-    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep']);
+    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video']);
     expect(R1_RUNTIME_QUEUES).toEqual([...runtime.queues]);
     expect(Object.keys(runtime.loopIntervalsMs)).toEqual(['r1-assessment', 'r1-status', 'r1-storage', 'r1-sweep']);
     expect(R1_RUNTIME_BOUNDS.sweepBucketMs).toBe(15 * 60_000);
@@ -345,7 +345,7 @@ describe('the recording lane on its own: R1_ENABLED off must not strand a withdr
     const { runtime } = standalone();
     expect(createR1Runtime({ config: DISABLED })).toBeNull();
     expect(runtime).not.toBeNull();
-    expect(runtime!.queues).toEqual(['r1.recording.finalize', 'r1.recording.erase', 'r1.sweep']);
+    expect(runtime!.queues).toEqual(['r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video']);
     expect(R1_STORAGE_RUNTIME_QUEUES).toEqual([...runtime!.queues]);
     expect(Object.keys(runtime!.loopIntervalsMs)).toEqual(['r1-storage', 'r1-sweep']);
   });

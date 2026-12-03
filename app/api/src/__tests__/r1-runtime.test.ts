@@ -82,8 +82,8 @@ describe('construction gate', () => {
     expect(runtime).not.toBeNull();
     // R1-REC: the recording lane (finalize, erase, sweep) joined the assessment queue, on a second runner,
     // with a fourth loop (r1-sweep) that enqueues one sweep per 15-minute bucket.
-    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep']);
-    expect(R1_RUNTIME_QUEUES).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep']);
+    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video']);
+    expect(R1_RUNTIME_QUEUES).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video']);
     expect(runtime.scheduler.running()).toBe(false);
     expect(Object.keys(runtime.loopIntervalsMs)).toEqual(['r1-assessment', 'r1-status', 'r1-storage', 'r1-sweep']);
     expect(db.fromCalls).toEqual([]);

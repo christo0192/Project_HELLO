@@ -204,7 +204,7 @@ describe('flag off: nothing of the lane exists', () => {
     const w = world({ meet });
     const runtime = w.runtime!;
     expect(runtime.meetLane).toBeNull();
-    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep']);
+    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video']);
     expect(runtime.loopIntervalsMs).toEqual({
       'r1-assessment': R1_RUNTIME_BOUNDS.queuePollMs,
       'r1-status': R1_RUNTIME_BOUNDS.statusPollMs,
@@ -247,7 +247,7 @@ describe('flag on: the lane', () => {
     const runtime = w.runtime!;
     expect(MEET_ON.status).toBe('enabled');
     expect(runtime.meetLane).not.toBeNull();
-    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1-meet']);
+    expect([...runtime.queues]).toEqual(['r1.assessment', 'r1.recording.finalize', 'r1.recording.erase', 'r1.sweep', 'r1.recording.meet_video', 'r1-meet']);
     expect(Object.keys(runtime.loopIntervalsMs)).toEqual(['r1-assessment', 'r1-status', 'r1-storage', 'r1-sweep']);
     expect(runtime.scheduler.running()).toBe(false);
     expect(w.db.calls).toEqual([]);

@@ -32,6 +32,7 @@ import {
 export type MemoryStoreOp =
   | 'createMultipart'
   | 'presignPart'
+  | 'uploadPart'
   | 'listParts'
   | 'completeMultipart'
   | 'abortMultipart'
@@ -247,6 +248,13 @@ export class MemoryR1ObjectStore implements R1ObjectStore {
   async presignPart(key: string, uploadId: string, part: number, ttlSec: number): Promise<string> {
     this.enter({ op: 'presignPart', key, uploadId, part });
     return this.mint('put-part', key, ttlSec, { uploadId, partNumber: String(part) });
+  }
+
+  async uploadPart(key: string, uploadId: string, part: number, body: Uint8Array): Promise<string> {
+    this.enter({ op: 'uploadPart', key, uploadId, part });
+    const upload = this.uploads.get(uploadId);
+    if (!upload || upload.key !== key) throw new R1StoreError('no_such_upload', 404);
+    return this.putPart(uploadId, part, body);
   }
 
   async listParts(key: string, uploadId: string): Promise<R1StoredPart[]> {

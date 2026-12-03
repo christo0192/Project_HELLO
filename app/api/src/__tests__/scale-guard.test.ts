@@ -1067,6 +1067,7 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
   // M035 S06 / 0153: the public booking match facts (one person's up to 200 applications) read
   // every `.in()` through chunkIds, so they are batches and need no entry here.
+  { file: 'lib/r1/recording/meet-video-store.ts', values: '[...from]', sites: 1, why: 'the compare-and-set source states, a subset of the six video statuses' },
   { file: 'lib/r1/recording/summary.ts', values: 'roundIds', sites: 3, why: "one candidate's R1 rounds" },
   { file: 'lib/r1/review.ts', values: 'otherSessions', sites: 1, why: "one round's attempts: a few starts, less the deciding one" },
   { file: 'lib/r1/review.ts', values: 'phoneSessionIds', sites: 1, why: "one candidate's phone sessions" },

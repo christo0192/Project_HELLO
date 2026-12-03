@@ -46,7 +46,7 @@ import { readAllPages, type PageResult } from '../id-batches.js';
 import { seesEveryCandidate, type R1StaffActor } from './recording/access.js';
 import { withdrawalCutoffs } from './recording/erase.js';
 import { RECORDINGS_TABLE, type R1RecordingRow } from './recording/service.js';
-import { LIVE_SESSION_STATES, SUMMARY_COLUMNS, summarizeRecording, withdrawnSummary, type R1RecordingSummary } from './recording/summary.js';
+import { LIVE_SESSION_STATES, SUMMARY_COLUMNS, summarizeRecording, withdrawnSummary, withMeetVideo, type R1RecordingSummary } from './recording/summary.js';
 import { parseEvidenceRef } from './evidence.js';
 import { parseR1CallMap, projectR1CallMap, type R1RawEvidenceTurn, type R1ReviewCallMap } from './call-map.js';
 import { r1LearnerName, r1PersonaLabel } from './personas.js';
@@ -418,6 +418,17 @@ export async function readR1Review(
       withdrawalCutoffs(db, [storedRoundId]),
     ]);
     if (attemptsRead.error || recordingsRead.error || sessionsRead.error) return UNAVAILABLE;
+    // 0155, recording part only: the Meet video of each attempt (best effort: a failed read shows the
+    // audio summary as before).
+    const meetVideos = new Map<string, { status: string; recording_started_at: string | null; duration_ms: number | null }>();
+    try {
+      const meetRead = await db.from('interview_round_meet_videos').select('session_id,status,recording_started_at,duration_ms')
+        .eq('round_id', storedRoundId);
+      for (const meet of (meetRead.error ? [] : (meetRead.data ?? [])) as Array<Record<string, unknown>>) {
+        meetVideos.set(String(meet.session_id), { status: String(meet.status), recording_started_at: text(meet.recording_started_at),
+          duration_ms: typeof meet.duration_ms === 'number' ? meet.duration_ms : null });
+      }
+    } catch { /* the audio summary as before */ }
 
     const cutoff = cutoffs.get(storedRoundId);
     const withdrawnFor = (createdAt: unknown): boolean => {
@@ -463,7 +474,7 @@ export async function readR1Review(
       const personaId = String(row.persona_id);
       const session = sessions.get(sessionId);
       const withdrawn = withdrawnFor(row.created_at);
-      const summary = summarizeRecording(recordings.get(sessionId) ?? null, nowMs);
+      const summary = withMeetVideo(summarizeRecording(recordings.get(sessionId) ?? null, nowMs), meetVideos.get(sessionId) ?? null);
       const read = turnsRead[index];
       return {
         session_id: sessionId,
