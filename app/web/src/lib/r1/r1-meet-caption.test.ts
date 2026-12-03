@@ -309,3 +309,70 @@ describe('chunks', () => {
     }
   });
 });
+
+describe('a turn whose words arrive before the attribute turns (review G1)', () => {
+  for (const before of ['listening', 'thinking'] as const) {
+    it(`is not retired by a lagging "${before}": it waits for her voice, then shows`, () => {
+      // The orchestrator's sequence.
+      let s = tickR1MeetCaption(R1_MEET_CAPTION_START, { ...T, now: 0, speaking: false, audible: false, agentState: before });
+      s = applyR1MeetCaptionSegments(s, seg('SG_1', 'Hi,'));
+      s = tickR1MeetCaption(s, { ...T, now: 67, speaking: false, audible: false, agentState: before });
+      s = applyR1MeetCaptionSegments(s, seg('SG_1', 'Hi, thanks'));
+      s = tickR1MeetCaption(s, { ...T, now: 133 });
+      s = applyR1MeetCaptionSegments(s, seg('SG_1', 'Hi, thanks for joining'));
+      s = tickR1MeetCaption(s, { ...T, now: 200 });
+      expect(shown(s)).toBe('Hi, thanks for joining');
+      expect(s.retired).not.toContain('SG_1');
+    });
+
+    it(`its voice may even arrive before the attribute ("${before}" still showing): it shows`, () => {
+      let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Hi,'), { now: 0, speaking: false, audible: false, agentState: before });
+      s = step(s, seg('SG_1', 'Hi, thanks'), { now: 67, speaking: true, audible: true, agentState: before });
+      expect(shown(s)).toBe('Hi, thanks');
+      expect(s.retired).not.toContain('SG_1');
+    });
+  }
+
+  it('the reverse order (attribute first, text one frame later) shows once she is heard', () => {
+    let s = step(R1_MEET_CAPTION_START, [], { now: 0, speaking: false, audible: false, agentState: 'speaking' });
+    s = step(s, seg('SG_1', 'Hi,'), { now: 67, speaking: false, audible: false, agentState: 'speaking' });
+    expect(shown(s)).toBeNull();
+    s = step(s, seg('SG_1', 'Hi, thanks'), { now: 133 });
+    expect(shown(s)).toBe('Hi, thanks');
+  });
+
+  it('cut off before a sound (speaking, then listening, never heard): retired, and never flashes later', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'So what I'), { now: 0, speaking: false, audible: false, agentState: 'speaking' });
+    s = step(s, [], { now: 67, speaking: false, audible: false, agentState: 'listening' });
+    expect(s.turnId).toBeNull();
+    expect(s.retired).toContain('SG_1');
+    // Her next reply is audible before its first segment arrives: the cut-off words never show.
+    s = step(s, [], { now: 900 });
+    expect(shown(s)).toBeNull();
+    s = step(s, seg('SG_2', 'Sure,'), { now: 960 });
+    expect(shown(s)).toBe('Sure,');
+  });
+
+  it('a pending turn never heard within the bound is dropped, and does not flash afterwards', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Stale words'), { now: 0, speaking: false, audible: false, agentState: 'thinking' });
+    s = step(s, [], { now: 3000, speaking: false, audible: false, agentState: 'thinking' });
+    expect(s.turnId).toBe('SG_1');
+    s = step(s, [], { now: 3067, speaking: false, audible: false, agentState: 'thinking' });
+    expect(s.turnId).toBeNull();
+    s = step(s, [], { now: 3200 });
+    expect(shown(s)).toBeNull();
+  });
+
+  it('a never-heard old turn is replaced by a new id, never shown', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Old words'), { now: 0, speaking: false, audible: false, agentState: 'listening' });
+    s = step(s, seg('SG_2', 'New words'), { now: 100 });
+    expect(shown(s)).toBe('New words');
+    expect(s.retired).toEqual(['SG_1']);
+  });
+
+  it('null attribute: a pending turn is bounded the same way', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Words'), { now: 0, ...NULL_OFF });
+    s = step(s, [], { now: 3100, ...NULL_OFF });
+    expect(s.turnId).toBeNull();
+  });
+});

@@ -16,7 +16,11 @@
  *   - Text never runs ahead of the sound: a turn shows only once she has been audible since it
  *     began, and only while the word is Speaking (which bridges her sentence pauses while the
  *     attribute says `speaking`).
- *   - With `lk.agent.state` known, her turn is over (retired) only when the attribute has left
+ *   - A turn whose words arrived before her voice is PENDING: an attribute still at `listening`
+ *     or `thinking` (it travels separately and can lag) does not end it. It ends if the attribute
+ *     leaves `speaking` after having said `speaking` for it (cut off before a sound), if a new id
+ *     replaces it, or if she is not heard within `R1_MEET_CAPTION_PENDING_MS`.
+ *   - With `lk.agent.state` known, a HEARD turn is over (retired) only when the attribute has left
  *     `speaking` and she is not audible, at once if the meeting side is already talking (a
  *     barge-in). A hidden turn is over as soon as the attribute leaves `speaking`. Candidate audio
  *     alone never ends a turn: a backchannel or her own voice echoed back is not her turn ending.
@@ -37,6 +41,8 @@
 import type { R1AgentState } from './r1-agent';
 
 export const R1_MEET_CAPTION_LINGER_MS = 600;
+/** A turn whose words arrived but whose voice has not been heard is dropped after this long. */
+export const R1_MEET_CAPTION_PENDING_MS = 3000;
 export const R1_MEET_CAPTION_MAX_CHARS = 4000;
 export const R1_MEET_CAPTION_RETIRED_MAX = 64;
 const MAX_ID_LENGTH = 128;
@@ -64,6 +70,10 @@ export interface R1MeetCaptionState {
   heard: boolean;
   /** The text's length when the turn was hidden unfinished; it shows again only once longer. */
   hiddenLength: number | null;
+  /** The first frame this turn was current (`performance.now()` ms), for the pending bound. */
+  startedAt: number | null;
+  /** While not yet heard, the attribute has said `speaking` for this turn. */
+  sawSpeaking: boolean;
   /** Ids of finished turns, oldest first, bounded. */
   retired: readonly string[];
 }
@@ -76,6 +86,8 @@ export const R1_MEET_CAPTION_START: Readonly<R1MeetCaptionState> = Object.freeze
   lastSpokeAt: null,
   heard: false,
   hiddenLength: null,
+  startedAt: null,
+  sawSpeaking: false,
   retired: Object.freeze([]) as readonly string[],
 });
 
@@ -138,6 +150,8 @@ export function applyR1MeetCaptionSegments(
       lastSpokeAt: null,
       heard: false,
       hiddenLength: null,
+      startedAt: null,
+      sawSpeaking: false,
       retired: retire(state, state.turnId),
     };
   }
@@ -160,6 +174,23 @@ export function tickR1MeetCaption(
   if (state.turnId === null) return state.visible ? { ...state, visible: false } : state;
 
   const heard = state.heard || tick.audible;
+  const startedAt = state.startedAt ?? tick.now;
+
+  if (!heard) {
+    // PENDING: the turn's words arrived but her voice has not. The attribute and the transcription
+    // travel separately, so a `listening` or `thinking` that is still on screen when her first
+    // words arrive is a lag, not an ending: the turn waits for her audio. It is over when the
+    // attribute leaves `speaking` AFTER having said `speaking` for it (cut off before a sound),
+    // or when she has not been heard within `R1_MEET_CAPTION_PENDING_MS`.
+    const sawSpeaking = state.sawSpeaking || tick.agentState === 'speaking';
+    const left = tick.agentState === 'listening' || tick.agentState === 'thinking';
+    const waited = tick.now - startedAt;
+    if ((state.sawSpeaking && left) || waited > R1_MEET_CAPTION_PENDING_MS || waited < 0) return over();
+    if (state.visible || state.startedAt !== startedAt || state.sawSpeaking !== sawSpeaking) {
+      return { ...state, visible: false, startedAt, sawSpeaking };
+    }
+    return state;
+  }
   // A hidden turn comes back only once it has grown: a line left over from before a pause, or
   // from a turn whose end was never seen, can never flash at the start of the next one.
   const grown = state.hiddenLength === null || state.text.length > state.hiddenLength;
@@ -169,27 +200,28 @@ export function tickR1MeetCaption(
     // audible (at once if the meeting side is already talking: a barge-in). A hidden turn is over
     // as soon as the attribute leaves `speaking`. Candidate audio alone never ends a turn.
     const left = tick.agentState === 'listening' || tick.agentState === 'thinking';
-    if (left && (!tick.audible || tick.candidateActive || !state.visible)) return over();
-    if (tick.speaking && heard && (state.visible || grown)) {
-      return { ...state, heard, visible: true, lastSpokeAt: tick.now, hiddenLength: null };
+    // (A turn heard only this frame is not "hidden": its voice just began under a lagging attribute.)
+    if (left && (!tick.audible || tick.candidateActive || (!state.visible && state.heard))) return over();
+    if (tick.speaking && (state.visible || grown)) {
+      return { ...state, heard, startedAt, visible: true, lastSpokeAt: tick.now, hiddenLength: null };
     }
-    if (!tick.speaking) return { ...hide(), heard };
-    return heard === state.heard ? state : { ...state, heard };
+    if (!tick.speaking) return { ...hide(), heard, startedAt };
+    return heard === state.heard ? state : { ...state, heard, startedAt };
   }
 
   // No attribute: the sound alone. The meeting side talking while she is silent hides the line
   // (never retires it: a backchannel or her own echo is not the end of her turn).
-  if (tick.candidateActive && !tick.audible) return { ...hide(), heard };
-  if (tick.speaking && heard && (state.visible || grown)) {
-    return { ...state, heard, visible: true, lastSpokeAt: tick.now, hiddenLength: null };
+  if (tick.candidateActive && !tick.audible) return { ...hide(), heard, startedAt };
+  if (tick.speaking && (state.visible || grown)) {
+    return { ...state, heard, startedAt, visible: true, lastSpokeAt: tick.now, hiddenLength: null };
   }
-  if (!state.visible) return heard === state.heard ? state : { ...state, heard };
+  if (!state.visible) return heard === state.heard ? state : { ...state, heard, startedAt };
   const quietFor = state.lastSpokeAt === null ? Infinity : tick.now - state.lastSpokeAt;
   if (quietFor < R1_MEET_CAPTION_LINGER_MS && quietFor >= 0) return state;
   // She stopped: the line goes. A finished turn is retired; an unfinished one (a long pause
   // inside one turn) comes back once it grows.
   if (state.final) return over();
-  return { ...hide(), heard };
+  return { ...hide(), heard, startedAt };
 }
 
 export interface R1MeetCaptionChunk {
