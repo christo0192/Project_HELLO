@@ -108,9 +108,12 @@ export async function openBridge(r1: R1Harness, hash: string = MEET_TICKET_HASH)
   await r1.page.goto(`${MEET_BRIDGE_PATH}${hash}`);
 }
 
-/** The Meet bridge tile, whose `data-state` and `data-reason` name where the bridge is. */
+/**
+ * The Meet bridge tile, whose `data-state` and `data-reason` name where the bridge is: the glow
+ * tile by default, the classic one by the `R1_MEET_TILE` switch or on a fallback.
+ */
 export function meetTile(page: Page) {
-  return page.locator('section.r1-meet-tile');
+  return page.locator('section[data-state]');
 }
 
 /**
