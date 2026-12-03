@@ -17,8 +17,10 @@
     "e2e:typecheck": "tsc -p e2e/tsconfig.json"
   },
   "dependencies": {
+    "@fontsource-variable/figtree": "5.3.0",
     "@fontsource-variable/ibm-plex-sans": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@rive-app/canvas-lite": "2.57.1",
     "@supabase/supabase-js": "^2.108.2",
     "echarts": "^6.1.0",
     "echarts-for-react": "^3.0.6",
