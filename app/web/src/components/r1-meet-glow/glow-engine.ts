@@ -42,11 +42,16 @@ import {
 import { drainR1MeetSegments, type R1MeetFeed } from '../../lib/r1/r1-meet-feed';
 import {
   createR1MeetLevelMeter,
+  R1_MEET_METER_GUARD_START,
   r1MeetLevelFromRms,
+  stepR1MeetMeterGuard,
+  type R1MeetMeterGuard,
   type R1MeetAudioContextLike,
   type R1MeetLevelMeter,
 } from '../../lib/r1/r1-meet-levels';
 import {
+  R1_MEET_AUDIBLE_LEVEL,
+  R1_MEET_CANDIDATE_LEVEL,
   R1_MEET_VOICE_START,
   stepR1MeetVoice,
   type R1MeetVoiceFrame,
@@ -525,6 +530,9 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   const captionView = createR1GlowCaption(caption);
   const meters: Meters = { context: null, agent: null, meeting: null };
   let voiceTracker: R1MeetVoiceTracker = R1_MEET_VOICE_START;
+  let agentGuard: R1MeetMeterGuard = R1_MEET_METER_GUARD_START;
+  let meetingGuard: R1MeetMeterGuard = R1_MEET_METER_GUARD_START;
+  const shownSources: [string, string] = ['', ''];
   let captionState: R1MeetCaptionState = R1_MEET_CAPTION_START;
   let governor: R1GlowGovernor = R1_GLOW_GOVERNOR_START;
   let shownWord = '';
@@ -568,8 +576,33 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       // 1. Real signals.
       const agentMeter = bind(meters, 'agent', feed.agentTrack);
       const meetingMeter = bind(meters, 'meeting', feed.meetingTrack);
-      const agentLevel = agentMeter?.read() ?? r1MeetLevelFromRms(feed.reportedAgentLevel);
-      const candidateLevel = meetingMeter?.read() ?? r1MeetLevelFromRms(feed.reportedLocalLevel);
+      // The meters, unless one reads silence while LiveKit hears sound (the dead-meter guard).
+      const agentPick = stepR1MeetMeterGuard(agentGuard, {
+        now,
+        track: feed.agentTrack,
+        meter: agentMeter?.read() ?? null,
+        reported: r1MeetLevelFromRms(feed.reportedAgentLevel),
+        audibleAt: R1_MEET_AUDIBLE_LEVEL,
+      });
+      const meetingPick = stepR1MeetMeterGuard(meetingGuard, {
+        now,
+        track: feed.meetingTrack,
+        meter: meetingMeter?.read() ?? null,
+        reported: r1MeetLevelFromRms(feed.reportedLocalLevel),
+        audibleAt: R1_MEET_CANDIDATE_LEVEL,
+      });
+      agentGuard = agentPick.guard;
+      meetingGuard = meetingPick.guard;
+      const agentLevel = agentPick.level;
+      const candidateLevel = meetingPick.level;
+      if (agentPick.source !== shownSources[0]) {
+        root.dataset.levels = agentPick.source;
+        shownSources[0] = agentPick.source;
+      }
+      if (meetingPick.source !== shownSources[1]) {
+        root.dataset.meetingLevels = meetingPick.source;
+        shownSources[1] = meetingPick.source;
+      }
 
       // 2. Mode, caption, word.
       const step = stepR1MeetVoice(voiceTracker, {

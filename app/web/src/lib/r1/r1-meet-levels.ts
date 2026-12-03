@@ -90,3 +90,68 @@ export function createR1MeetLevelMeter(
     },
   };
 }
+
+/** A meter that never reads above this (about -55 dBFS) on a track it is bound to has heard nothing. */
+export const R1_MEET_METER_FLOOR = 0.1;
+/** LiveKit must report sound for this long (cumulative) before a silent meter is declared dead. */
+export const R1_MEET_METER_DEAD_AFTER_MS = 1000;
+/** One frame never counts for more than this (a stalled page must not age the guard at once). */
+const MAX_STEP_MS = 200;
+
+export type R1MeetLevelSource = 'meter' | 'reported';
+
+/**
+ * The dead-meter guard. Web Audio has been known to deliver zeros for a remote WebRTC track in
+ * some Chrome setups; a meter that reads silence would then hide her voice for the whole call.
+ * While LiveKit's own reported level says the track is audible (`audibleAt`, on the meter's
+ * scale) for a cumulative second, and the meter has NEVER read above `R1_MEET_METER_FLOOR` since
+ * it was bound to that track, the meter is dead: the reported level is used for the rest of that
+ * track's life. A new track starts afresh. Otherwise the meter alone is used (never the larger of
+ * the two, which would stretch the release by LiveKit's lag).
+ */
+export interface R1MeetMeterGuard {
+  track: unknown;
+  everAbove: boolean;
+  reportedAudibleMs: number;
+  dead: boolean;
+  lastAt: number | null;
+}
+
+export const R1_MEET_METER_GUARD_START: Readonly<R1MeetMeterGuard> = Object.freeze({
+  track: null,
+  everAbove: false,
+  reportedAudibleMs: 0,
+  dead: false,
+  lastAt: null,
+});
+
+export interface R1MeetMeterGuardInput {
+  now: number;
+  /** The track the meter is bound to (identity only). */
+  track: unknown;
+  /** What the meter read (0..1), or null when it cannot read. */
+  meter: number | null;
+  /** LiveKit's reported level, already on the meter's scale (r1MeetLevelFromRms). */
+  reported: number;
+  /** The level at which this track counts as audible. */
+  audibleAt: number;
+}
+
+export function stepR1MeetMeterGuard(
+  previous: Readonly<R1MeetMeterGuard>,
+  input: R1MeetMeterGuardInput,
+): { guard: R1MeetMeterGuard; level: number; source: R1MeetLevelSource } {
+  const base = previous.track === input.track ? previous : { ...R1_MEET_METER_GUARD_START, track: input.track };
+  const reported = Number.isFinite(input.reported) ? Math.max(0, Math.min(1, input.reported)) : 0;
+  const step =
+    base.lastAt === null || !Number.isFinite(input.now) || input.now < base.lastAt
+      ? 0
+      : Math.min(MAX_STEP_MS, input.now - base.lastAt);
+  const meter = input.meter;
+  const everAbove = base.everAbove || (meter !== null && meter > R1_MEET_METER_FLOOR);
+  const reportedAudibleMs = base.reportedAudibleMs + (reported >= input.audibleAt ? step : 0);
+  const dead = base.dead || (meter !== null && !everAbove && reportedAudibleMs >= R1_MEET_METER_DEAD_AFTER_MS);
+  const guard: R1MeetMeterGuard = { track: input.track, everAbove, reportedAudibleMs, dead, lastAt: input.now };
+  if (meter === null || dead) return { guard, level: reported, source: 'reported' };
+  return { guard, level: meter, source: 'meter' };
+}

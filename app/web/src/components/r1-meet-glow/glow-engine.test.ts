@@ -626,3 +626,38 @@ describe('the frame interval reaches the governor', () => {
     expect(Number(root.dataset.frameIntervalMs)).toBeGreaterThan(100);
   });
 });
+
+describe('the dead-meter guard in the engine (review G2)', () => {
+  it('a meter that reads zeros while LiveKit hears her switches to the reported level, and says so', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    const { root } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    run(2);
+    expect(root.dataset.levels).toBe('meter');
+    expect(root.dataset.meetingLevels).toBe('meter');
+    // The analyser hears nothing (levels map empty) while LiveKit reports her speaking.
+    feed.reportedAgentLevel = 0.1;
+    run(10);
+    expect(root.dataset.mode).not.toBe('speaking');
+    run(8);
+    expect(root.dataset.levels).toBe('reported');
+    expect(root.dataset.mode).toBe('speaking');
+    expect(root.dataset.meetingLevels).toBe('meter');
+  });
+
+  it('a working meter keeps the meter, and the reported level never stretches its release', async () => {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    const { root } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    levels.set('agent', amp(0.7));
+    feed.reportedAgentLevel = 0.1;
+    run(3);
+    levels.set('agent', 0);
+    run(30);
+    expect(root.dataset.levels).toBe('meter');
+    expect(root.dataset.mode).not.toBe('speaking');
+  });
+});

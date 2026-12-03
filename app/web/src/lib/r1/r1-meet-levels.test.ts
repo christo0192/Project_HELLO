@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createR1MeetLevelMeter, r1MeetLevelFromRms, type R1MeetAudioContextLike } from './r1-meet-levels';
+import {
+  createR1MeetLevelMeter,
+  R1_MEET_METER_DEAD_AFTER_MS,
+  R1_MEET_METER_GUARD_START,
+  r1MeetLevelFromRms,
+  stepR1MeetMeterGuard,
+  type R1MeetAudioContextLike,
+  type R1MeetMeterGuard,
+} from './r1-meet-levels';
 
 function fakeContext(samples: number, state = 'running') {
   const destination = { kind: 'destination' };
@@ -84,5 +92,78 @@ describe('the meter never changes what the meeting hears', () => {
     });
     const meter = createR1MeetLevelMeter(context as unknown as R1MeetAudioContextLike, fakeTrack(), () => ({}) as MediaStream);
     expect(() => meter.dispose()).not.toThrow();
+  });
+});
+
+describe('the dead-meter guard (review G2)', () => {
+  const FRAME = 1000 / 15;
+  const AUDIBLE = 0.24;
+  function run(samples: Array<{ meter: number | null; reported: number; track?: string }>) {
+    let guard: R1MeetMeterGuard = R1_MEET_METER_GUARD_START;
+    return samples.map((sample, index) => {
+      const out = stepR1MeetMeterGuard(guard, {
+        now: index * FRAME,
+        track: sample.track ?? 'agent-1',
+        meter: sample.meter,
+        reported: sample.reported,
+        audibleAt: AUDIBLE,
+      });
+      guard = out.guard;
+      return out;
+    });
+  }
+
+  it('a meter reading zeros while LiveKit hears her for a second is declared dead: the reported level takes over', () => {
+    const out = run(Array.from({ length: 30 }, () => ({ meter: 0, reported: 0.7 })));
+    const firstReported = out.findIndex((step) => step.source === 'reported');
+    expect(firstReported * FRAME).toBeGreaterThanOrEqual(R1_MEET_METER_DEAD_AFTER_MS);
+    expect(firstReported * FRAME).toBeLessThan(R1_MEET_METER_DEAD_AFTER_MS + FRAME + 1);
+    expect(out[out.length - 1]).toMatchObject({ source: 'reported', level: 0.7 });
+  });
+
+  it('stays dead for the rest of that track, even when LiveKit then reports silence', () => {
+    const out = run([
+      ...Array.from({ length: 20 }, () => ({ meter: 0, reported: 0.7 })),
+      ...Array.from({ length: 10 }, () => ({ meter: 0, reported: 0 })),
+    ]);
+    expect(out[out.length - 1]).toMatchObject({ source: 'reported', level: 0 });
+  });
+
+  it('a working meter is never replaced, and its silence is trusted (no max: the release is not stretched)', () => {
+    const out = run([
+      ...Array.from({ length: 5 }, () => ({ meter: 0.6, reported: 0.7 })),
+      ...Array.from({ length: 30 }, () => ({ meter: 0, reported: 0.7 })),
+    ]);
+    expect(out.every((step) => step.source === 'meter')).toBe(true);
+    expect(out[out.length - 1].level).toBe(0);
+  });
+
+  it('a short burst of reported sound is not enough', () => {
+    const out = run([
+      ...Array.from({ length: 10 }, () => ({ meter: 0, reported: 0.7 })),
+      ...Array.from({ length: 30 }, () => ({ meter: 0, reported: 0 })),
+    ]);
+    expect(out.every((step) => step.source === 'meter')).toBe(true);
+  });
+
+  it('a new track starts afresh', () => {
+    const out = run([
+      ...Array.from({ length: 20 }, () => ({ meter: 0, reported: 0.7 })),
+      { meter: 0.5, reported: 0.7, track: 'agent-2' },
+    ]);
+    expect(out[19].source).toBe('reported');
+    expect(out[20]).toMatchObject({ source: 'meter', level: 0.5 });
+  });
+
+  it('a meter that cannot read (null) uses the reported level, as before', () => {
+    expect(run([{ meter: null, reported: 0.3 }])[0]).toMatchObject({ source: 'reported', level: 0.3 });
+  });
+
+  it('a stalled page does not age the guard in one step', () => {
+    let guard = stepR1MeetMeterGuard(R1_MEET_METER_GUARD_START, { now: 0, track: 't', meter: 0, reported: 0.7, audibleAt: AUDIBLE }).guard;
+    const out = stepR1MeetMeterGuard(guard, { now: 10_000, track: 't', meter: 0, reported: 0.7, audibleAt: AUDIBLE });
+    guard = out.guard;
+    expect(out.source).toBe('meter');
+    expect(guard.reportedAudibleMs).toBeLessThanOrEqual(200);
   });
 });
