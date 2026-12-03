@@ -7,7 +7,8 @@
  *   - the two switches (enabled, paused);
  *   - the monthly cap (R1's own allocation) and the pause line (the shared Cloud
  *     pool's line), in WebRTC minutes;
- *   - the advance and hold score thresholds, and automatic status changes;
+ *   - the advance and hold score thresholds, and the automatic R1 status (0156: the R1 interview's own
+ *     status, never the candidate's screening status);
  *   - how many R1 interviews may run at once (0131, 1 to 15), shown with the number of interview
  *     machines the server reports: admission never runs more than that, the server refuses a
  *     higher value, and raising it asks for a second click;
@@ -19,7 +20,7 @@
  * Behaviour that matters:
  *  - Only changed fields are sent, so two admins editing different fields do
  *    not overwrite each other.
- *  - Switching R1 on or off, and turning automatic status changes on or off,
+ *  - Switching R1 on or off, and turning the automatic R1 status on or off,
  *    ask for a second click that says what will happen.
  *  - Nothing is applied optimistically: the form shows what the server
  *    answered. The PUT response carries no `runtime`, so the last known one
@@ -106,8 +107,10 @@ const SCORING_DESCRIPTION =
   'Scores run from 0 to 100. At or above the Select score the recommendation is Select; at or ' +
   'above the Borderline score it is Borderline; below that it is Reject.';
 const AUTO_STATUS_DESCRIPTION =
-  'Off until calibration is signed off. When on, R1 advances candidates itself and rejects ' +
-  'after a 24-hour window HR can cancel.';
+  'When on, each scored R1 interview sets its own R1 status: Select makes it Selected at once, ' +
+  'Reject makes it Rejected after a 24-hour window HR can cancel, and Borderline is shown as ' +
+  'Borderline. This is the R1 interview’s status only: it never changes the candidate’s ' +
+  'screening status. Interviews scored while it was off keep their result as it is.';
 const READING_DESCRIPTION =
   'Copy the month-to-date WebRTC minutes from the LiveKit dashboard. The Cloud-pool guard never ' +
   'goes below it, and counts the pool’s growth since as its baseline. Record a new one each ' +
@@ -532,7 +535,7 @@ export function R1SettingsPage() {
               id="r1-auto-status"
               checked={draft.auto_status_enabled}
               onCheckedChange={(next) => update('auto_status_enabled', next)}
-              label="Automatic status changes"
+              label="Automatic R1 status"
               description={AUTO_STATUS_DESCRIPTION}
             />
           </div>

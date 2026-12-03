@@ -1011,10 +1011,11 @@ role-play before scoring, "yes". So (`lib/r1/verdict.ts`):
   `invited`/`in_progress` (a retake HR granted before the score attached is closed again, as a
   gate-passing verdict always did); `r1_apply_status_effect`: Borderline = `hold_flag` (no
   write); Select/Reject = `round_not_final` on a round that is not final, `flag_off` while
-  `r1_settings.auto_status_enabled` is off (production today), and with it on a Select moves the
-  candidate to `advanced` (compare-and-set) and a Reject opens the 24 h cancellable pending reject,
-  which `r1_apply_due_pending_rejects` executes as `rejected` unless HR cancels it; a pending or
-  executed reject counts towards the override monitor (`r1_check_override_rate`); a Meet round
+  `r1_settings.auto_status_enabled` is off, and with it on (since 0156: the R1 interview's OWN
+  status, on the round, never the candidate's screening status) a Select sets the R1 status
+  `advanced` (R1 Selected) and a Reject opens the 24 h cancellable pending R1 reject, which
+  `r1_apply_due_pending_rejects` closes as `rejected` (R1 Rejected) unless HR cancels it; an
+  executed or cancelled reject counts towards the override monitor (`r1_check_override_rate`); a Meet round
   posts Lexy's Ashby scorecard (below) with the "Needs human review" reasons line when checks failed.
 - Rollback: `fly secrets set R1_VERDICT_ALWAYS_ACTS=0 -a project-hello-api`. With it off a failed
   check withholds the verdict (`human_review`, no status effect), every role-play is scored, and
@@ -1136,8 +1137,33 @@ procedure (step 3) once the balance is topped up; this change does not touch it.
 
 **Switches.** `R1_ENABLED` (API env) builds the runtime. `r1_settings.enabled`
 gates claiming. `r1_settings.auto_status_enabled` (default **off**, owner-only,
-audited) gates every candidate status write. With it off the outcome is recorded
-as `status_write = 'flag_off'` and is never applied retroactively. Thresholds
+audited; the settings page calls it "Automatic R1 status") gates the R1 interview's
+own status. With it off the outcome is recorded as `status_write = 'flag_off'` and
+is never applied retroactively.
+
+**R1 is its own pipeline (0156, owner 2026-12-03).** The R1 status lives ONLY on the
+round (`interview_rounds.status_write`). Nothing in R1 reads or writes
+`candidates.status` (the TA / Logsheet / Dashboard status): an R1 Select never makes
+the candidate `advanced`, an R1 reject never makes them `rejected`, and a TA status
+change (a phone result, a re-screen, a browser screening start, HR moving the status)
+never blocks, drops or changes an R1 status or an open pending R1 reject. The one
+candidate column R1 reads is `decision_use_blocked_at` (an open appeal still blocks the
+R1 status: `decision_blocked`). `candidate_status_at_send` is still stored and decides
+nothing. R1 assessments carry `assessments.source = 'r1'` (older ones were backfilled;
+only that column changed), and the CSV export labels them `r1_interview_scorecard` /
+`r1_interview_transcript`. The pages show the R1 status as "R1 status: Selected",
+"R1 status: Reject pending until <time>", "R1 status: Rejected", "R1 status:
+Borderline" or "R1 status: Reject cancelled by HR" (R1 review, R1 interviews list,
+candidate R1 tab and header line); the Logsheet and the Dashboard never show it.
+
+What turning `auto_status_enabled` ON does after 0156: for a NEW scored interview, a
+Select sets R1 Selected at once, a Reject sets "Reject pending" for 24 h (HR can
+cancel) and then R1 Rejected, a Borderline stays the `hold_flag` it already is. Every
+round scored before the switch keeps its recorded effect (`flag_off`, `human_review`,
+...): `r1_apply_status_effect` answers `already_applied` for it, so nothing is applied
+retroactively. The override window restarts at the switch (trigger, below). Turning it
+OFF again stops new R1 statuses and drops any open pending R1 reject at its close
+(`auto_status_off`); no candidate is touched either way, so there is nothing to undo. Thresholds
 (`advance_threshold` 65, `hold_threshold` 45) live in `r1_settings`; a level 1 on
 objection handling or negotiation caps an advance at hold. The recommendation is
 stored as `advance`/`hold`/`reject` and shown as Select/Borderline/Reject; the
@@ -1149,16 +1175,16 @@ Borderline".
 | Value | Meaning |
 |---|---|
 | `human_review` | No auto effect: no verdict (a placeholder, too little role-play, no overall), or, with `R1_VERDICT_ALWAYS_ACTS` off or before it, a gate failure, disagreeing runs or invalid evidence |
-| `hold_flag` | Hold (shown as Borderline): a flag only, no write |
-| `flag_off` | An advance (shown as Select) or reject was recommended but auto-status is off |
-| `advanced` | An advance (shown as Select): candidate moved to `advanced` by compare-and-set |
-| `pending_reject` | 24 h cancellable window open (`pending_reject_until`) |
-| `rejected` | The window closed and the candidate was moved to `rejected` |
+| `hold_flag` | Hold: R1 Borderline (a flag) |
+| `flag_off` | An advance (shown as Select) or reject was recommended but auto-status is off: no R1 status set |
+| `advanced` | R1 Selected (0156: on the round only; the candidate's status is never touched) |
+| `pending_reject` | R1 Reject pending: 24 h cancellable window open (`pending_reject_until`) |
+| `rejected` | R1 Rejected: the window closed (the candidate's status is never touched) |
 | `pending_reject_cancelled` | HR cancelled the window (an override) |
-| `pending_reject_dropped` | Closed without executing: auto-status off, window overdue by more than an hour (`window_stale`), round no longer final (`round_not_final`), candidate changed by a human, appeal block, or a newer attempt replaced the assessment. The reason is in the audit row |
-| `cas_lost` | A human changed the candidate after sending; the human change wins |
+| `pending_reject_dropped` | Closed without executing: auto-status off, window overdue by more than an hour (`window_stale`), round no longer final (`round_not_final`), appeal block (`decision_blocked`), or a newer attempt replaced the assessment. The reason is in the audit row. (Before 0156 also `status_changed_by_human`.) |
+| `cas_lost` | Historic only (0122's compare-and-set on the candidate status); never written since 0156 |
 | `decision_blocked` | `decision_use_blocked_at` is set (appeal) |
-| `round_not_final` | The round was cancelled by HR, or a manual retake re-opened it, so no candidate status is written (D1: status is written only when the round is final) |
+| `round_not_final` | The round was cancelled by HR, or a manual retake re-opened it, so no R1 status is set (D1: only a final round gets one) |
 
 **Pending reject.** HR cancels on the card (`POST
 /api/interview-rounds/{id}/cancel-pending-reject`, admin or owning interviewer).
@@ -1166,13 +1192,19 @@ The `r1-status` loop closes due windows once a minute, and only while R1 is enab
 A window the loop did not get to within an hour of its close (R1 was switched off, or
 the API was down) is dropped as `window_stale`, never executed late: a human decides.
 A window whose round HR cancelled or re-opened with a manual retake is dropped as
-`round_not_final`. Every write, drop and cancellation is in `audit_events` (actor
+`round_not_final`. Every R1 status change, drop and cancellation is in `audit_events`
+on the ROUND (since 0156: action `resource_update`, target_type `interview_round`,
+metadata `resource: r1_status`, `prior_r1_status`/`new_r1_status`, `candidate_id`; actor
 `system:r1` or the recruiter; scorer, rubric and thresholds versions the window was
-opened with; prior and new status).
+opened with). It is never recorded as `candidate_status_changed`, because the
+candidate's status did not change; rows written before 0156 used that action on the
+candidate.
 
 **Override monitor.** Over the latest 20 resolved R1 rejects (executed or
-cancelled), an override is an HR cancellation or an executed reject whose candidate
-was later moved off `rejected`. Above 10% auto-status is switched off and audited
+cancelled), an override is HR cancelling the pending R1 reject (since 0156 the
+candidate's status is not read, so no TA status change, phone result or re-screen
+can count as an override; a manual retake is a new decision, not an override). Above
+10% auto-status is switched off and audited
 (`reason: override_rate_exceeded`). With fewer than 20 resolved rejects the
 denominator is the actual count, so a single early override trips it: switching off
 is the safe direction. The owner re-enables only after reviewing the overrides, and

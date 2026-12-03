@@ -4,6 +4,9 @@
  * The breadcrumb goes back to the queue, at the view and page the row was opened from, and the name to
  * the candidate's R1 interview tab.
  *
+ * The R1 interview's own status (0156: Selected, Reject pending, Rejected, Borderline) is a plain chip
+ * that always says "R1 status:". It lives on the interview and is never the candidate's screening status.
+ *
  * A pending rejection can be cancelled from here, after a confirmation, by an admin or the interviewer
  * who sent the round: the API's own rule, so nobody is offered a button that can only answer 403.
  * Cancelling is the safe direction, and it is an audited override. Once the API has said yes the
@@ -19,11 +22,12 @@ import { Tag } from '../design/candidate';
 import type { TagTone } from '../design/candidate';
 import { api } from '../../api';
 import { plainErrorText } from '../../lib/api-error-copy';
-import { formatDateTime, formatRelative } from '../../lib/datetime';
+import { formatRelative } from '../../lib/datetime';
 import { r1RecordingStateCopy, attemptLabels } from '../../lib/r1-recording';
 import { isMeetRound, r1StatusTone } from '../../lib/r1';
 import { ViaMeetTag } from '../r1/ViaMeetTag';
 import { rejectionPendingUntil, roundStatusWord, shownRoundStatus } from '../../lib/r1-review';
+import { R1_OWN_STATUS_PREFIX, r1OwnStatus } from '../../lib/r1-own-status';
 import type { R1ReviewAttempt, R1ReviewResponse } from '../../lib/r1-types';
 
 const nameLink =
@@ -70,6 +74,10 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
 
   const [cancelledRound, setCancelledRound] = useState<string | null>(null);
   const pending = rejectionPendingUntil(round) !== null && cancelledRound !== round.id;
+  // Once the API has said yes to a cancel, the chip says so even if the re-read cannot get through.
+  const ownStatus = cancelledRound === round.id && round.status_write === 'pending_reject'
+    ? r1OwnStatus({ status_write: 'pending_reject_cancelled' })
+    : r1OwnStatus(round);
 
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -137,9 +145,10 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
             <ViaMeetTag channel={round.channel} />
           </li>
         )}
-        {pending && (
+        {ownStatus && !pending && <Chip>{R1_OWN_STATUS_PREFIX} {ownStatus.text}</Chip>}
+        {pending && ownStatus && (
           <li className="flex items-center gap-2">
-            <Tag>Rejection pending until {formatDateTime(round.pending_reject_until)}</Tag>
+            <Tag>{R1_OWN_STATUS_PREFIX} {ownStatus.text}</Tag>
             {mayCancelRejection && (
               <Button
                 ref={cancelRef}
@@ -161,7 +170,7 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
         open={confirming}
         onClose={() => setConfirming(false)}
         title="Cancel this pending rejection?"
-        description="The candidate's status stays as it is. The cancellation is recorded as an override of the AI result."
+        description="The R1 interview's status will not become Rejected. The candidate's screening status is not changed either way. The cancellation is recorded as an override of the AI result."
         idPrefix="r1-cancel-rejection"
         returnFocusRef={cancelRef}
         busy={busy}

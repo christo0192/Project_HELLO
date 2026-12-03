@@ -185,6 +185,56 @@ describe('GET /api/export/:candidateId/csv — content contract', () => {
     expect(inserted.some((a) => JSON.stringify(a).includes('export_completed'))).toBe(true);
   });
 
+  it('labels an R1 interview result and its transcript as R1, never as a screening scorecard (0156)', async () => {
+    const PHONE_SESSION = '00000000-0000-4000-8000-0000000000aa';
+    const R1_SESSION = '00000000-0000-4000-8000-0000000000bb';
+    const LEGACY_R1_SESSION = '00000000-0000-4000-8000-0000000000cc';
+    mockFrom
+      .mockReturnValueOnce(chainable({ data: { owner_id: RECRUITER_ID, status: 'screened' }, error: null }))
+      .mockReturnValueOnce(chainable({
+        data: [
+          { ...ASSESSMENT_ROW, id: '00000000-0000-4000-8000-0000000000d1', session_id: PHONE_SESSION, source: 'phone' },
+          { ...ASSESSMENT_ROW, id: '00000000-0000-4000-8000-0000000000d2', session_id: R1_SESSION, source: 'r1', recommendation: 'reject' },
+          // An R1 row still tagged `browser` (written before the backfill): its round session says R1.
+          { ...ASSESSMENT_ROW, id: '00000000-0000-4000-8000-0000000000d3', session_id: LEGACY_R1_SESSION, source: 'browser', recommendation: 'hold' },
+        ],
+        error: null,
+      }))
+      .mockReturnValueOnce(chainable({
+        data: [
+          { id: PHONE_SESSION, created_at: '2025-01-01T00:00:00.000Z', interview_round_id: null },
+          { id: R1_SESSION, created_at: '2025-01-02T00:00:00.000Z', interview_round_id: '00000000-0000-4000-8000-0000000000e1' },
+          { id: LEGACY_R1_SESSION, created_at: '2025-01-03T00:00:00.000Z', interview_round_id: '00000000-0000-4000-8000-0000000000e2' },
+        ],
+        error: null,
+      }))
+      .mockReturnValueOnce(chainable({
+        data: [
+          { session_id: PHONE_SESSION, turn_index: 0, speaker: 'bot', text: 'Phone hello', created_at: '2025-01-01T00:00:00.000Z' },
+          { session_id: R1_SESSION, turn_index: 0, speaker: 'bot', text: 'R1 hello', created_at: '2025-01-02T00:00:00.000Z' },
+        ],
+        error: null,
+      }))
+      .mockReturnValueOnce(chainable({ data: null, error: null }));
+    const res = await request(makeApp(makeUser('interviewer')))
+      .get(`/api/export/${CANDIDATE_ID}/csv`)
+      .set(AUTH);
+    expect(res.status).toBe(200);
+    const lines = res.text.replace(CSV_BOM, '').split('\r\n').filter((l) => l.length > 0);
+    const byAssessment = (id: string) => lines.find((l) => l.includes(id))!;
+    expect(byAssessment('00000000-0000-4000-8000-0000000000d1').startsWith('scorecard,')).toBe(true);
+    expect(byAssessment('00000000-0000-4000-8000-0000000000d2').startsWith('r1_interview_scorecard,')).toBe(true);
+    expect(byAssessment('00000000-0000-4000-8000-0000000000d3').startsWith('r1_interview_scorecard,')).toBe(true);
+    expect(lines.find((l) => l.includes('Phone hello'))!.startsWith('transcript,')).toBe(true);
+    expect(lines.find((l) => l.includes('R1 hello'))!.startsWith('r1_interview_transcript,')).toBe(true);
+    // Exactly one screening scorecard row: the R1 results are not counted as screening scorecards.
+    expect(lines.filter((l) => l.startsWith('scorecard,'))).toHaveLength(1);
+    // The column set is unchanged; the label is the record type.
+    expect(lines[0]).toBe(
+      'record_type,candidate_id,candidate_status,session_id,assessment_id,turn_index,speaker,transcript_text,english,tone,communication,motivation,role_fit,overall_score,recommendation,created_at,schema_version,weighted_score_5,scoring_status,metric_scores',
+    );
+  });
+
   it('admin can export any candidate (including empty transcript/assessment)', async () => {
     mockFrom
       .mockReturnValueOnce(chainable({ data: { owner_id: OTHER_RECRUITER_ID, status: 'rejected' }, error: null }))

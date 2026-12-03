@@ -413,8 +413,10 @@ describe('settings draft', () => {
     expect(needsConfirmation({ monthly_cap_minutes: 10, paused: true })).toEqual([]);
     expect(needsConfirmation({ enabled: true })[0]).toMatch(/switch R1 on/);
     expect(needsConfirmation({ enabled: false })[0]).toMatch(/switch R1 off/);
-    expect(needsConfirmation({ auto_status_enabled: true })[0]).toMatch(/change candidate status/);
-    expect(needsConfirmation({ auto_status_enabled: false })[0]).toMatch(/stop R1 changing/);
+    // 0156: the switch sets the R1 interview's own status and says it never changes the candidate's.
+    expect(needsConfirmation({ auto_status_enabled: true })[0]).toMatch(/set its own interview status/);
+    expect(needsConfirmation({ auto_status_enabled: true })[0]).toMatch(/never changes the candidate’s screening status/);
+    expect(needsConfirmation({ auto_status_enabled: false })[0]).toMatch(/stop R1 setting its own interview status/);
     expect(needsConfirmation({ enabled: true, auto_status_enabled: true })).toHaveLength(2);
   });
 
@@ -643,6 +645,18 @@ describe('r1ResultLine', () => {
 
   it('names the pipeline, the verdict, a whole figure and the AI', () => {
     expect(r1ResultLine([round({ recommendation: 'hold', overall: 57.6 })])).toBe('R1 role-play: Borderline 58 (AI)');
+  });
+
+  it('adds the R1 interview’s own status when it is a decision (0156), said as R1’s', () => {
+    expect(r1ResultLine([round({ recommendation: 'advance', overall: 80, status_write: 'advanced' })]))
+      .toBe('R1 role-play: Select 80 (AI) · R1 status: Selected');
+    expect(r1ResultLine([round({ recommendation: 'reject', overall: 30, status_write: 'rejected' })]))
+      .toBe('R1 role-play: Reject 30 (AI) · R1 status: Rejected');
+    expect(r1ResultLine([round({ recommendation: 'reject', overall: 30, status_write: 'pending_reject', pending_reject_until: '2026-12-04T10:00:00.000Z' })]))
+      .toMatch(/^R1 role-play: Reject 30 \(AI\) · R1 status: Reject pending until /);
+    // Borderline would only repeat the verdict; a not-applied record (auto-status off) adds nothing.
+    expect(r1ResultLine([round({ recommendation: 'hold', overall: 58, status_write: 'hold_flag' })])).toBe('R1 role-play: Borderline 58 (AI)');
+    expect(r1ResultLine([round({ recommendation: 'advance', overall: 80, status_write: 'flag_off' })])).toBe('R1 role-play: Select 80 (AI)');
   });
 
   it('leaves the figure out when the round has none', () => {

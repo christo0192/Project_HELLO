@@ -370,7 +370,7 @@ begin
     and (select x.status = 'completed' and x.assessment_id = v_assessment from screening_v2.interview_rounds x where x.id = p_round),
     v_res::text);
   -- The verdict's status effect (services/r1-assessment.ts, when R1 auto-status is on): the
-  -- audited candidate status write, on a candidate that may have no role.
+  -- R1 interview's own status on the round (0156; never the candidate's status), audited.
   v_res := screening_v2.r1_apply_status_effect(p_round, v_assessment, 'advance', '{}'::jsonb, v_start + interval '45 minutes');
   raise notice 'R1 REHEARSAL INFO: % status effect %', p_label, v_res::text;
   perform _r1_rehearsal.assert(p_label || ' r1_apply_status_effect (auto-status ON) answers ok with a real status write',

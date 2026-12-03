@@ -122,7 +122,10 @@ test.describe('the queue', () => {
     await page.getByRole('button', { name: 'Reviewed' }).click();
     await expect(page.getByRole('link', { name: 'Isha Kulkarni' })).toBeVisible();
     await expect(page.getByTestId('queue-summary')).toHaveText('1 interview with a settled outcome');
+    // 0156: the R1 interview's own status, said as R1's (never the candidate's "Advanced").
+    await expect(page.getByRole('row').filter({ hasText: 'Isha Kulkarni' })).toContainText('R1 status: Selected');
     await page.getByRole('button', { name: 'All' }).click();
+    await expect(page.getByRole('row').filter({ hasText: 'Diego Ferreira' })).toContainText('R1 status: Reject pending until');
     await expect(page.getByTestId('queue-summary')).toHaveText('7 interviews, newest first');
     // A withheld row says so, and prints no score.
     await expect(page.getByRole('row').filter({ hasText: 'Tanvi Joshi' })).toContainText('Scorecards are suppressed while an appeal is under review.');

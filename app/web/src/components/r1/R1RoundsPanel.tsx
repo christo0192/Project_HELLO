@@ -52,6 +52,7 @@ import { CandidateButton, Tag } from '../design/candidate';
 import { FAMILY_CLASSES, verdictFamily } from '../design/tones';
 import type { IssuedLinkValue } from './SendR1Controls';
 import { ViaMeetTag } from './ViaMeetTag';
+import { R1_OWN_STATUS_PREFIX, r1OwnStatus } from '../../lib/r1-own-status';
 import { formatDateTime } from '../../lib/datetime';
 import {
   R1_LINK_VALID_HOURS,
@@ -276,6 +277,7 @@ export function R1RoundsPanel({
           view.recommendation === null &&
           (view.notEnoughRoleplay || round.status_write === 'human_review' || round.overall !== null || scoreGone);
         const withheld = decisionBlocked || round.scores_withheld === true;
+        const ownStatus = r1OwnStatus(round);
         const showsResult =
           view.recommendation !== null ||
           notScored ||
@@ -300,6 +302,8 @@ export function R1RoundsPanel({
               <Tag tone={r1StatusTone(status)} srPrefix="Status:">
                 {roundStatusWord(round, attempts, nowMs)}
               </Tag>
+              {/* The R1 interview's own status (0156): a plain chip, never the candidate's screening status. */}
+              {!withheld && ownStatus && <Tag>{R1_OWN_STATUS_PREFIX} {ownStatus.text}</Tag>}
               {round.is_staff_dry_run === true && <Tag>Staff dry run</Tag>}
               <ViaMeetTag channel={round.channel} />
               <span className="text-label text-ink-secondary">{attemptsLabel(round)}</span>
