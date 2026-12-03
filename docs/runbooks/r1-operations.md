@@ -968,12 +968,63 @@ handler scores the phase-labelled transcript three times (median per metric),
 evaluates the coverage and fidelity gate, stores a v2 assessment, attaches it to
 the round (`r1_attach_assessment`) and applies the status effect
 (`r1_apply_status_effect`). A re-run adopts the stored assessment and never calls
-the model again. Anything that cannot be trusted ends in `human_review`, which has
-no status effect: a gate failure, disagreeing runs, invalid evidence references (a
-metric scored 3 or 4 must cite at least one valid candidate turn), an incomplete
-scorecard, a role whose active scorecard is not the R1 scorecard, or (on the final
-queue attempt) a provider or validation failure, which first records a `human_review`
-placeholder and then dead-letters.
+the model again.
+
+**The AI verdict always shows and acts (owner, 2026-11-26 and 2026-12-02; switch
+`R1_VERDICT_ALWAYS_ACTS`, default on).** The owner's words: "Show and act on it" ...
+"doesn't matter even for human review generate a ai recommendation score"; "nothing on
+this should block a verdict candidate side nor the bot side."; a minimum amount of
+role-play before scoring, "yes". So (`lib/r1/verdict.ts`):
+
+- Whenever the scorer produced an overall, its verdict (`advance`/`hold`/`reject` from the
+  65/45 thresholds on the median-based overall, with the integrity cap) is stored in
+  `assessments.recommendation`, attached to the round and applied, exactly as a gate-passing
+  verdict always was. No gate failure, run disagreement, invalid quote, session end or
+  "candidate left" turns it into `human_review`. The checks are still recorded
+  (`raw.r1.valid` false, `raw.r1.gate.failures`, `raw.r1.agreement`, the audit's
+  `gate_passed`/`gate_failures`, `raw.r1.verdict_policy = always_acts`) and HR reads them
+  as warnings beside the verdict on the review page ("This verdict has warnings ...", the
+  "Check before trusting it" list), "With warnings" on the R1 queue and R1 tab, and "(AI,
+  with warnings)" on the candidate header. No migration: the API passes 0122's `p_valid`
+  as "a verdict decided" (true for every scored verdict).
+- Too little role-play is not scored: fewer than 8 candidate role-play turns of 3 or more
+  words (`R1_GATE_LIMITS.MIN_QUALIFYING_TURNS`, the same count the gate's
+  `too_few_candidate_turns` uses). No model call; every metric `insufficient_evidence`, no
+  overall, no verdict, no status effect (`raw.r1.outcome = too_little_roleplay`, with the
+  turn count in `administration_quality.counts`). The page says "Not scored: there was not
+  enough role-play to score. The candidate gave N role-play answers; at least 8 are needed."
+  The 10-minute role-play clock is NOT a floor: `roleplay_too_short` is a warning like the others.
+- Assessments written before this rule are shown, not acted on: when the column is NULL
+  because a check failed, the review page and the R1 lists show `raw.r1.scored_recommendation`
+  and the overall with warnings and the line "It was recorded while verdicts with failed
+  checks were withheld, so it is here for review only: no status change was made from it." The floor
+  applies at read time (an older one-minute role-play reads "not enough role-play"). No stored
+  assessment or round row is rewritten and nothing is applied retroactively (a re-drive of an
+  older row keeps `p_valid` false: only rows with `verdict_policy = always_acts` decide).
+  One exception to know before replaying old jobs: an older session that holds only a
+  `scoring_failed` placeholder has never been scored, so a dead-letter or manual replay of its
+  job scores it NOW, under the current rule, and that verdict acts like any new one (with
+  `auto_status_enabled` on, a Reject opens the pending reject). Replay such a job only when that
+  is what you want, or turn `R1_VERDICT_ALWAYS_ACTS` off for the replay.
+- **What a verdict now triggers on its own** (whatever the checks said): the round's
+  `recommendation`, `overall` and `assessment_id`; the round turns `completed` if it was still
+  `invited`/`in_progress` (a retake HR granted before the score attached is closed again, as a
+  gate-passing verdict always did); `r1_apply_status_effect`: Borderline = `hold_flag` (no
+  write); Select/Reject = `round_not_final` on a round that is not final, `flag_off` while
+  `r1_settings.auto_status_enabled` is off (production today), and with it on a Select moves the
+  candidate to `advanced` (compare-and-set) and a Reject opens the 24 h cancellable pending reject,
+  which `r1_apply_due_pending_rejects` executes as `rejected` unless HR cancels it; a pending or
+  executed reject counts towards the override monitor (`r1_check_override_rate`); a Meet round
+  posts Lexy's Ashby scorecard (below) with the "Needs human review" reasons line when checks failed.
+- Rollback: `fly secrets set R1_VERDICT_ALWAYS_ACTS=0 -a project-hello-api`. With it off a failed
+  check withholds the verdict (`human_review`, no status effect), every role-play is scored, and
+  the page reads an older withheld verdict as "Not scored" again. Rows written while it was on
+  keep their stored verdict (a re-drive does not flip them).
+
+Still `human_review` (no verdict): a role whose active scorecard is not the R1 scorecard, a
+candidate with no evidence-eligible speech, a role-play below the floor, a result with no overall,
+or (on the final queue attempt) a provider or validation failure, which first records a
+`human_review` placeholder and then dead-letters.
 
 **Wrong scorecard.** If the R1 role's active scorecard is not exactly the five R1
 metric keys with their plan 6.1 weights (for example the role still carries the
@@ -1097,7 +1148,7 @@ Borderline".
 
 | Value | Meaning |
 |---|---|
-| `human_review` | No auto effect: gate failed, runs disagreed, evidence invalid, or scoring failed |
+| `human_review` | No auto effect: no verdict (a placeholder, too little role-play, no overall), or, with `R1_VERDICT_ALWAYS_ACTS` off or before it, a gate failure, disagreeing runs or invalid evidence |
 | `hold_flag` | Hold (shown as Borderline): a flag only, no write |
 | `flag_off` | An advance (shown as Select) or reject was recommended but auto-status is off |
 | `advanced` | An advance (shown as Select): candidate moved to `advanced` by compare-and-set |
@@ -1170,7 +1221,8 @@ posts after the transition. A gate failure on `fidelity_facts_missing` for every
 session is the symptom of the wrong order.
 
 **Admission contract (PR-3).** "The later attempt wins" is safe only if attempt 2 can
-start solely when attempt 1 has no valid gated score (the D1 automatic retake) or HR
+start solely when attempt 1 has no verdict that decided (the D1 automatic retake; since
+`R1_VERDICT_ALWAYS_ACTS` every scored verdict decides, so only an unscored attempt qualifies) or HR
 granted the manual retake. Between attempt 1's completion and its attach (queue poll
 plus three model runs) the round is still `in_progress` with one attempt counted, and
 the admission in 0117 would admit attempt 2. PR-3's `r1_admit_attempt` must refuse a
@@ -1194,8 +1246,8 @@ the role-play began (or whom the residency cap ends) is a COUNTED attempt (plan 
 same transaction when the counted attempt's session is `failed` and the round holds a live
 (not withdrawn) consent. The scorer scores it, and the gate can never pass it
 (`session_not_completed`, `session_not_clean`, plus `system_failure_outcome` for the
-residency cap): HR sees a real scorecard with a `human_review` recommendation and the
-failure codes, and may Grant retake (it now needs exactly one counted attempt, whatever its
+residency cap): HR sees a real scorecard with its verdict and those checks as warnings
+(`R1_VERDICT_ALWAYS_ACTS`; with it off, a `human_review` recommendation and the failure codes), and may Grant retake (it now needs exactly one counted attempt, whatever its
 session status). An attempt that did not count (a no-show, leaving before TRANSITION, a
 system failure) is never scored and the link keeps its start. A withdrawn consent is never
 scored. To find rounds in this state:
@@ -4608,7 +4660,11 @@ precondition of the S06 go-live order above: HR now sees "Via Meet", and no Reis
     others: the card is posted and names them (owner, 2026-12-02: "nothing on this should block a
     verdict candidate side nor the bot side"). Still `not_postable`: a result with no overall score at
     all (no metric scored), and a role-play too short to score (`too_few_candidate_turns`: fewer than
-    8 qualifying candidate turns in the role-play).
+    8 qualifying candidate turns in the role-play, or the scorer's `too_little_roleplay` placeholder).
+  - With `R1_VERDICT_ALWAYS_ACTS` on (the default) the verdict COLUMN holds the verdict even when
+    checks failed. The card then posts the column's verdict and still carries the same "Needs human
+    review" line whenever `raw.r1.gate.failures` lists closed codes, so a verdict decided over failed
+    checks never loses its reasons. A clean verdict (no failed check) has no such line.
 - **Guards (D-S09-5): no card, closed reason.** An open appeal (`decision_use_blocked`), a withdrawn
   or declined consent of the round (`consent_withdrawn`), or more than 7 days after the slot ended
   (`stale`).

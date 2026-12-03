@@ -87,16 +87,20 @@ function messageOf(error: unknown): string {
 
 const RESULT_CELL = 'inline-flex items-center gap-2 whitespace-nowrap';
 
+/** The verdict a mark stands for: the row's family follows what it shows, a stored older result included. */
+const VERDICT_OF_MARK = { full: 'advance', half: 'hold', empty: 'reject' } as const;
+
 function ResultCell({ round, nowMs }: { round: R1QueueRound; nowMs: number }) {
   const result = r1ResultWords(round, nowMs);
   if (result.kind === 'text') return <span className="text-label text-ink-secondary">{result.text}</span>;
-  const { word, mark, overall } = result.verdict;
-  const family = verdictFamily(round.recommendation);
+  const { word, mark, overall, warnings } = result.verdict;
+  const family = verdictFamily(VERDICT_OF_MARK[mark]);
   return (
     <span className={cx(RESULT_CELL, family && FAMILY_CLASSES[family].text)}>
       <VerdictMark mark={mark} />
       <span className="font-medium">{word}</span>
       {overall !== null && <span className="tabular-nums">{Math.round(overall)}</span>}
+      {warnings && <span className="text-label text-ink-secondary">With warnings</span>}
     </span>
   );
 }

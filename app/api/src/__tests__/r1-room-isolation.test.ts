@@ -472,6 +472,9 @@ describe('R1 source fences', () => {
       // IK offers): declared in config/environment.schema.json (api) and read ONLY by
       // lib/r1/config.ts, like R1_INDIA_PLAYBOOK.
       'R1_IK_OFFERS',
+      // Owner decisions 2026-11-26 / 2026-12-02 (the AI verdict always shows and acts): declared in
+      // config/environment.schema.json (api) and read ONLY by lib/r1/config.ts.
+      'R1_VERDICT_ALWAYS_ACTS',
       // S02 dark staged contracts; read only by the isolated R1 config module.
       'R1_STAGED_ROLEPLAY_ENABLED',
       // M034 Meet surface, declared in config/environment.schema.json (api) and read ONLY by

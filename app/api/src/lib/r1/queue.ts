@@ -56,8 +56,8 @@
  * not move when a round is touched, which `updated_at` would.
  *
  * SCALE. One counted `.range()` page of rounds, filtered in SQL through the `candidates!inner` join (the
- * idiom of `phone-runtime/read.ts`). Everything else is read for that page only: at most four id-batched
- * reads, however long the list grows, with no read per round. A failed read fails the page, because a
+ * idiom of `phone-runtime/read.ts`). Everything else is read for that page only: at most five id-batched
+ * reads (the fifth: each round's deciding assessment, for the result it shows), however long the list grows, with no read per round. A failed read fails the page, because a
  * row with no attempts would say "no recording" about something that exists. A search is the exception:
  * it reads every round of its view, one read per 1000, because its match cannot be a filter. It fails
  * rather than miss a name past `SEARCH_MAX_PAGES`.
@@ -70,6 +70,8 @@ import { withdrawalCutoffs } from './recording/erase.js';
 import { RECORDINGS_TABLE, type R1RecordingRow } from './recording/service.js';
 import { ATTEMPT_SESSION_COLUMNS, SUMMARY_COLUMNS, listedAttempt, type R1ListedAttempt } from './recording/summary.js';
 import { STAFF_LOCALE } from './review.js';
+import { r1VerdictAlwaysActsEnabled } from './config.js';
+import { R1_SHOWN_VERDICT_COLUMNS, r1ShownVerdictOfSelect, type R1ShownVerdict } from './verdict.js';
 
 export const R1_QUEUE_VIEWS = ['to-review', 'in-progress', 'reviewed', 'all'] as const;
 export type R1QueueView = (typeof R1_QUEUE_VIEWS)[number];
@@ -113,7 +115,7 @@ const reviewedFilter = (nowIso: string): string =>
 
 const ROUND_COLUMNS =
   'id,candidate_id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,'
-  + 'pending_reject_until,consent_locale,created_at,channel';
+  + 'pending_reject_until,consent_locale,created_at,channel,assessment_id';
 const CANDIDATE_EMBED = 'candidates!inner(name,decision_use_blocked_at)';
 const ATTEMPT_COLUMNS = 'session_id,round_id,attempt_number,counted,outcome,created_at';
 
@@ -147,6 +149,48 @@ export interface R1QueueRound {
   attempts: R1ListedAttempt[];
   /** How the candidate joins (0142, M034): our browser link or Google Meet. Not a verdict, so never withheld. */
   channel: 'browser' | 'meet';
+  /**
+   * What the round's result reads as (`readR1RoundResults`): its deciding assessment's shown verdict,
+   * null with no assessment or while withheld.
+   */
+  result: R1ShownVerdict | null;
+}
+
+/**
+ * The shown verdict (lib/r1/verdict.ts `r1ShownVerdict`) of each round's deciding assessment, keyed by
+ * round id: one id-batched read of `assessments` by `interview_rounds.assessment_id`, selecting only the
+ * columns and the closed `raw.r1` fields by JSON path (never `raw`, a quote or a rationale). A round
+ * written before the owner's rule (its recommendation NULL because a check failed) reads its stored
+ * verdict BY DISPLAY ONLY. Null when the read failed.
+ */
+export async function readR1RoundResults(
+  db: R1DbClient,
+  rounds: ReadonlyArray<{ readonly id?: unknown; readonly assessment_id?: unknown }>,
+): Promise<Map<string, R1ShownVerdict> | null> {
+  const byAssessment = new Map<string, string[]>();
+  for (const round of rounds) {
+    if (typeof round.assessment_id !== 'string' || round.assessment_id === '') continue;
+    const list = byAssessment.get(round.assessment_id) ?? [];
+    list.push(String(round.id));
+    byAssessment.set(round.assessment_id, list);
+  }
+  const results = new Map<string, R1ShownVerdict>();
+  if (byAssessment.size === 0) return results;
+  const reads = await mapChunks(
+    chunkIds([...byAssessment.keys()]),
+    (chunk) => readAllPages<Row>((from, to) => db.from('assessments').select(R1_SHOWN_VERDICT_COLUMNS).in('id', chunk)
+      .order('id', { ascending: true }).range(from, to) as unknown as PageResult, MAX_PAGES),
+    { stopWhen: (result) => !result.ok },
+  );
+  const alwaysActs = r1VerdictAlwaysActsEnabled();
+  for (const read of reads) {
+    if (!read?.ok) return null;
+    for (const row of read.rows) {
+      const shown = r1ShownVerdictOfSelect(row, alwaysActs);
+      for (const roundId of byAssessment.get(String(row.id)) ?? []) results.set(roundId, shown);
+    }
+  }
+  return results;
 }
 
 export interface R1QueueBody {
@@ -340,6 +384,12 @@ export async function readR1Queue(
           withdrawalCutoffs(db, roundIds),
         ]);
     if (attemptRows === null || recordingRows === null || sessionRows === null) return UNAVAILABLE;
+    // The result each row shows. Withheld rounds are not asked for.
+    const shownResults = await readR1RoundResults(db, window.rows.filter((round) => {
+      const candidate = isRecord(round.candidates) ? round.candidates : null;
+      return candidate !== null && (candidate.decision_use_blocked_at === null || candidate.decision_use_blocked_at === undefined);
+    }));
+    if (shownResults === null) return UNAVAILABLE;
 
     const sessions = new Map(sessionRows.map((row) => [String(row.id), row]));
     const recordings = new Map((recordingRows as unknown as R1RecordingRow[]).map((row) => [row.session_id, row]));
@@ -372,6 +422,7 @@ export async function readR1Queue(
         attempts: attemptsByRound.get(String(round.id)) ?? [],
         // Only the two closed words leave: anything else, absent included, is our browser link.
         channel: round.channel === 'meet' ? 'meet' : 'browser',
+        result: withheld ? null : shownResults.get(String(round.id)) ?? null,
       };
     });
 

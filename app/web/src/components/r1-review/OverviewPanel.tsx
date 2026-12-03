@@ -17,6 +17,7 @@ import { isEvidenceInsufficient } from '../../lib/evidence-hold';
 import { R1_RESULT_WITHHELD, openUntilLead } from '../../lib/r1';
 import { attemptLabels, clockText } from '../../lib/r1-recording';
 import {
+  assessmentVerdictOf,
   evidenceMarks,
   neededReveals,
   notScoredSentence,
@@ -25,7 +26,7 @@ import {
   replacedAssessmentOf,
   reviewStage,
   trustChecks,
-  verdictOf,
+  verdictWarningSentence,
 } from '../../lib/r1-review';
 import type { EvidenceMark, NeedReveal, PlacedTurn } from '../../lib/r1-review';
 import { stagedCallMapFor, stagedScoreOf } from '../../lib/r1-staged-review';
@@ -288,7 +289,9 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
   const reveals = scored ? neededReveals(events, scored.session_id, turns) : [];
   const checks = trustChecks(assessment, scored);
   const scaleMax = assessment.score_scale_max ?? 4;
-  const verdict = stage === 'scored' ? verdictOf(round) : null;
+  const verdict = stage === 'scored' ? assessmentVerdictOf(assessment, round) : null;
+  // A verdict with warnings reads as a verdict, with one plain line saying to check the list beside it.
+  const warning = verdict ? verdictWarningSentence(assessment) : null;
   const metrics = assessment.metric_results;
   const scoredCount = metrics.filter((metric) => metric.score !== null).length;
   const provisional = assessment.scoring_status === 'incomplete_evidence' && verdict !== null;
@@ -346,10 +349,16 @@ function AttemptResult({ review, attempt, candidateName, onOpenTurn, onCheckAgai
             ) : (
               current
             )}
-            {provisional && (
-              // "Provisional" needs a second look, in the same family as the stamp above it: see RoleScorecardView.
+            {(warning || provisional) && (
+              // A verdict with warnings and a provisional score both need a second look, in the same family
+              // as the stamp above them (see RoleScorecardView): one notice, a line each.
               <InlineNotice tone="warning" role="none" className="mt-3">
-                {`Provisional: scored from ${scoredCount} of ${metrics.length} metrics. The others lacked evidence and are left out of the weighted score, so confirm before deciding.`}
+                {warning && <span className="block">{warning}</span>}
+                {provisional && (
+                  <span className={warning ? 'mt-2 block' : 'block'}>
+                    {`Provisional: scored from ${scoredCount} of ${metrics.length} metrics. The others lacked evidence and are left out of the weighted score, so confirm before deciding.`}
+                  </span>
+                )}
               </InlineNotice>
             )}
             {scoredLabel && (

@@ -1815,6 +1815,47 @@ const R1_REVIEW: R1ReviewResponse = {
   rubric: R1_METRIC_ROWS.map(([name, weight], index) => ({ key: `r1_metric_${index}`, name, weight_bps: weight, levels: R1_RUBRIC_LEVELS })),
 };
 
+/**
+ * The owner's rule (2026-11-26 / 2026-12-02): every scored interview shows its verdict, a failed check is a
+ * warning beside it. An older interview whose verdict a failed check withheld (column NULL, the round with
+ * no recommendation) shows the stored verdict by display only.
+ */
+export function r1ReviewWithWarnings(review: R1ReviewResponse): R1ReviewResponse {
+  const assessment = review.assessment!;
+  return {
+    ...review,
+    round: { ...review.round, recommendation: null, overall: 40 },
+    assessment: {
+      ...assessment,
+      recommendation: null,
+      raw_recommendation: 'human_review',
+      overall_score: 40,
+      shown: { state: 'verdict', recommendation: 'reject', overall: 40, source: 'stored', has_warnings: true, qualifying_turns: 25, min_turns: 8 },
+      r1: { ...assessment.r1, valid: false, gate: { passed: false, failures: ['latency_p95_exceeded', 'runs_disagree'] } },
+    },
+  };
+}
+
+/** A role-play below the floor of 8 qualifying candidate turns: not scored, and the page says why. */
+export function r1ReviewTooShort(review: R1ReviewResponse): R1ReviewResponse {
+  const assessment = review.assessment!;
+  return {
+    ...review,
+    round: { ...review.round, recommendation: null, overall: null },
+    assessment: {
+      ...assessment,
+      recommendation: null,
+      raw_recommendation: 'human_review',
+      overall_score: null,
+      scoring_status: 'incomplete_evidence',
+      metric_results: assessment.metric_results.map((metric) => ({ ...metric, score: null, evidence_status: 'insufficient_evidence', rationale: null, evidence: [] })),
+      shown: { state: 'not_enough_roleplay', recommendation: null, overall: null, source: null, has_warnings: false, qualifying_turns: 3, min_turns: 8 },
+      r1: { ...assessment.r1, outcome: 'too_little_roleplay', valid: false, code: 'too_little_roleplay',
+        gate: { passed: false, failures: ['too_little_roleplay', 'too_few_candidate_turns'] } },
+    },
+  };
+}
+
 /* ── The dataset ──────────────────────────────────────────────────────── */
 
 export interface Dataset {

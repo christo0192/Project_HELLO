@@ -162,3 +162,16 @@ describe('queueFigureTone', () => {
     expect(queueFigureTone('all')).toBeUndefined();
   });
 });
+
+describe('the result cell reads the round\'s `result` (owner 2026-11-26 / 2026-12-02)', () => {
+  it('an older round whose verdict a failed check withheld shows it, with warnings', () => {
+    expect(r1ResultWords(row({ recommendation: null, overall: 40, status_write: 'human_review',
+      result: { state: 'verdict', recommendation: 'reject', overall: 40, source: 'stored', has_warnings: true, qualifying_turns: 25, min_turns: 8 } }), NOW))
+      .toEqual({ kind: 'verdict', verdict: { word: 'Reject', mark: 'empty', overall: 40, warnings: true } });
+  });
+  it('too little role-play says so', () => {
+    expect(r1ResultWords(row({ recommendation: null, overall: 42, status_write: 'human_review',
+      result: { state: 'not_enough_roleplay', recommendation: null, overall: null, source: null, has_warnings: false, qualifying_turns: 3, min_turns: 8 } }), NOW))
+      .toEqual({ kind: 'text', text: 'Not scored: not enough role-play' });
+  });
+});

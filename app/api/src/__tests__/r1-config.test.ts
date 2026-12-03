@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { getR1Config, r1IkOffersEnabled, r1IndiaPlaybookEnabled } from '../lib/r1/config.js';
+import { getR1Config, r1IkOffersEnabled, r1IndiaPlaybookEnabled, r1VerdictAlwaysActsEnabled } from '../lib/r1/config.js';
 import { createApp } from '../app.js';
 
 describe('R1 lazy configuration', () => {
@@ -24,6 +24,16 @@ describe('R1 lazy configuration', () => {
     expect(() => r1IkOffersEnabled({ R1_IK_OFFERS: 123 } as unknown as NodeJS.ProcessEnv))
       .not.toThrow();
     expect(r1IkOffersEnabled({ R1_INDIA_PLAYBOOK: '0' })).toBe(true);
+  });
+  it('defaults the verdict-always-acts rule on and accepts explicit off values (owner 2026-11-26 / 2026-12-02)', () => {
+    for (const value of [undefined, '', '1', 'true']) {
+      expect(r1VerdictAlwaysActsEnabled({ R1_VERDICT_ALWAYS_ACTS: value })).toBe(true);
+    }
+    for (const value of ['0', ' Off ', 'NO', 'false']) {
+      expect(r1VerdictAlwaysActsEnabled({ R1_VERDICT_ALWAYS_ACTS: value })).toBe(false);
+    }
+    expect(() => r1VerdictAlwaysActsEnabled({ R1_VERDICT_ALWAYS_ACTS: 123 } as unknown as NodeJS.ProcessEnv)).not.toThrow();
+    expect(r1VerdictAlwaysActsEnabled({ R1_IK_OFFERS: '0' })).toBe(true);
   });
   it('never throws and disables invalid values', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);

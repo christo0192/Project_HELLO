@@ -369,6 +369,8 @@ describe('what the answer carries', () => {
     const { body } = await review(appFor('viewer', OTHER));
     expect(body.assessment).toEqual({
       id: ASSESSMENT, session_id: SESSION_1, recommendation: 'hold', raw_recommendation: 'hold', overall_score: 58,
+      // The column holds the decided verdict; the runs did not fully agree, so it carries warnings.
+      shown: { state: 'verdict', recommendation: 'hold', overall: 58, source: 'decided', has_warnings: true, qualifying_turns: null, min_turns: 8 },
       scoring_status: 'complete', score_scale_max: 4, created_at: '2026-11-02T10:40:00Z',
       metric_results: [
         { metric_id: 'm1', name: 'Probing & discovery', weight_bps: 2500, score: 3, evidence_status: 'scored', rationale: 'Probing & discovery rationale.', evidence: [{ turn_index: 1, quote: 'Tell me about your goals' }] },
@@ -380,6 +382,38 @@ describe('what the answer carries', () => {
         agreement: { runs_agree: false, disagreement: 1.2 }, thresholds: { advance: 65, hold: 45 },
       },
     });
+  });
+
+  it('shows an OLDER gate-failed verdict by display only, and a too-short one as not enough role-play', async () => {
+    const tables = tablesFor();
+    Object.assign(tables.assessments[0], { recommendation: null, overall_score: 40,
+      raw: { ...tables.assessments[0].raw, recommendation: 'human_review', r1: { ...tables.assessments[0].raw.r1, valid: false,
+        scored_recommendation: 'reject', gate: { passed: false, failures: ['latency_p95_exceeded'] },
+        administration_quality: { status: 'review', failures: ['latency_p95_exceeded'], counts: { qualifyingTurns: 25 } } } } });
+    const { body } = await review(appFor('admin', OWNER, tables));
+    expect(body.assessment.recommendation).toBeNull();
+    expect(body.assessment.shown).toEqual({ state: 'verdict', recommendation: 'reject', overall: 40, source: 'stored', has_warnings: true, qualifying_turns: 25, min_turns: 8 });
+    // The stored row is untouched.
+    expect(tables.assessments[0].recommendation).toBeNull();
+
+    tables.assessments[0].raw.r1.gate.failures = ['too_few_candidate_turns', 'latency_unknown'];
+    tables.assessments[0].raw.r1.administration_quality.counts.qualifyingTurns = 3;
+    const short = await review(appFor('admin', OWNER, tables));
+    expect(short.body.assessment.shown).toMatchObject({ state: 'not_enough_roleplay', recommendation: null, overall: null, qualifying_turns: 3 });
+  });
+
+  it('with R1_VERDICT_ALWAYS_ACTS off an older gate-failed verdict reads not scored, as before', async () => {
+    vi.stubEnv('R1_VERDICT_ALWAYS_ACTS', 'off');
+    try {
+      const tables = tablesFor();
+      Object.assign(tables.assessments[0], { recommendation: null, overall_score: 40,
+        raw: { ...tables.assessments[0].raw, r1: { ...tables.assessments[0].raw.r1, valid: false, scored_recommendation: 'reject',
+          gate: { passed: false, failures: ['latency_p95_exceeded'] } } } });
+      const { body } = await review(appFor('admin', OWNER, tables));
+      expect(body.assessment.shown).toMatchObject({ state: 'not_scored', recommendation: null });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('reads structured evidence from the refs of a row written before `evidence` existed', async () => {

@@ -48,3 +48,17 @@ export function r1IkOffersEnabled(source: NodeJS.ProcessEnv = process.env): bool
   const raw: unknown = source === process.env ? process.env.R1_IK_OFFERS : source?.R1_IK_OFFERS;
   return typeof raw !== 'string' || !R1_INDIA_PLAYBOOK_OFF.has(raw.trim().toLowerCase());
 }
+
+/**
+ * Owner decisions 2026-11-26 ("Show and act on it") and 2026-12-02 ("nothing on this should block a
+ * verdict candidate side nor the bot side"; a minimum of role-play before scoring): every scored R1
+ * interview's verdict is stored, shown and acted on, with the failed checks as warnings, and a
+ * role-play under the turn floor is not scored at all (`lib/r1/verdict.ts`). Off restores the
+ * old rule: any failed check withholds the verdict (`human_review`) and every role-play is scored.
+ * On when unset, blank or any value other than 0/off/false/no (trimmed, any case). Never throws;
+ * read lazily, never by env.ts.
+ */
+export function r1VerdictAlwaysActsEnabled(source: NodeJS.ProcessEnv = process.env): boolean {
+  const raw: unknown = source === process.env ? process.env.R1_VERDICT_ALWAYS_ACTS : source?.R1_VERDICT_ALWAYS_ACTS;
+  return typeof raw !== 'string' || !R1_INDIA_PLAYBOOK_OFF.has(raw.trim().toLowerCase());
+}

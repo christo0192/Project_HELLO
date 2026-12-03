@@ -32,6 +32,7 @@ import {
   readingMonthLabel,
   linkLapsed,
   r1ResultLine,
+  r1RoundResultView,
   rebaseDraft,
   sendGate,
   sendGateNotice,
@@ -703,5 +704,27 @@ describe('a round held over Google Meet', () => {
     expect(openUntilLead({ channel: null })).toBe('Link valid until');
     expect(openUntilLead({})).toBe('Link valid until');
     expect(openUntilLead(round())).toBe('Link valid until');
+  });
+});
+
+describe('r1RoundResultView and the header line: the verdict always shows (owner 2026-11-26 / 2026-12-02)', () => {
+  const result = (over: Partial<NonNullable<R1Round['result']>> = {}): NonNullable<R1Round['result']> => ({
+    state: 'verdict', recommendation: 'reject', overall: 40, source: 'stored', has_warnings: true, qualifying_turns: 25, min_turns: 8, ...over,
+  });
+  it('an older round whose verdict a failed check withheld shows it, with warnings, in the header', () => {
+    const older = round({ status: 'completed', recommendation: null, overall: 40, result: result() });
+    expect(r1RoundResultView(older)).toEqual({ recommendation: 'reject', overall: 40, hasWarnings: true, notEnoughRoleplay: false });
+    expect(r1ResultLine([older])).toBe('R1 role-play: Reject 40 (AI, with warnings)');
+  });
+  it('a clean verdict reads as before; too little role-play has no verdict and no header line', () => {
+    const clean = round({ status: 'completed', recommendation: 'hold', overall: 58, result: result({ recommendation: 'hold', overall: 58, source: 'decided', has_warnings: false }) });
+    expect(r1ResultLine([clean])).toBe('R1 role-play: Borderline 58 (AI)');
+    const short = round({ status: 'completed', recommendation: null, overall: 42,
+      result: result({ state: 'not_enough_roleplay', recommendation: null, overall: null, source: null, has_warnings: false, qualifying_turns: 3 }) });
+    expect(r1RoundResultView(short)).toEqual({ recommendation: null, overall: null, hasWarnings: false, notEnoughRoleplay: true });
+    expect(r1ResultLine([short])).toBeNull();
+  });
+  it('an older API with no result reads the round itself', () => {
+    expect(r1RoundResultView(round({ recommendation: 'advance', overall: 70 }))).toEqual({ recommendation: 'advance', overall: 70, hasWarnings: false, notEnoughRoleplay: false });
   });
 });

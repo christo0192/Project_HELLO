@@ -422,7 +422,7 @@ describe('Overview, scored', () => {
     await opened(body);
     const checks = screen.getByRole('region', { name: 'Check before trusting it' });
     expect(checks).toHaveTextContent('The role-play was too short to score reliably.');
-    expect(checks).toHaveTextContent('The two scoring runs disagreed.');
+    expect(checks).toHaveTextContent('The scoring runs disagreed.');
   });
 
   it('labels the ratings as AI, as it does the result', async () => {

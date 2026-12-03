@@ -1371,6 +1371,19 @@ describe('11. a failed trust gate posts the scorer\'s own verdict and says it ne
     expect(errorLines(w)).toEqual([]);
   });
 
+  it('a verdict the COLUMN holds over failed checks (R1_VERDICT_ALWAYS_ACTS) posts with the same reasons line', async () => {
+    const { w, b } = await world();
+    gateFailed(w);
+    w.tables.assessments[0]!.recommendation = 'reject';
+    (w.tables.assessments[0]!.raw as { recommendation: string }).recommendation = 'reject';
+    expect(await run(w, b)).toEqual(r1MeetProcessed('submitted'));
+    const summary = JSON.stringify(w.ashby.submits()[0]!.body);
+    expect(summary).toContain('Verdict: Reject.');
+    expect(summary).toContain('Needs human review: the AI verdict is shown, but these checks did not pass. The AI voice was slow to respond.');
+    const sent = w.ashby.requests.map((request) => request.raw).join('\n');
+    for (const sentinel of Object.values(SENTINELS)) expect(sent).not.toContain(sentinel);
+  });
+
   it('a receipt that already ended ignored (not_postable before this fix) is re-sent by a re-post once the operator marks it failed', async () => {
     const { w, b } = await world();
     gateFailed(w);

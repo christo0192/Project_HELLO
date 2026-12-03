@@ -42,6 +42,7 @@ import type {
   R1Settings,
   R1SettingsPatch,
   R1SettingsResponse,
+  R1ShownResult,
   R1UsageResponse,
 } from './r1-types';
 import { RECOMMENDATION_LABELS } from './recommendation-labels';
@@ -84,9 +85,37 @@ export const R1_RECOMMENDATION_LABEL: Readonly<Record<R1Recommendation, string>>
 /** A round's result while an appeal blocks decision use: the Review tab's own sentence, not new copy. */
 export const R1_RESULT_WITHHELD = 'Scorecards are suppressed while an appeal is under review.';
 
+/** What a round's result reads as on a list, the candidate header and the R1 tab. */
+export interface R1RoundResultView {
+  recommendation: R1Recommendation | null;
+  overall: number | null;
+  /** A check failed or the scoring runs did not fully agree: the verdict stands, with warnings. */
+  hasWarnings: boolean;
+  /** Below the floor of qualifying candidate role-play turns: never scored. */
+  notEnoughRoleplay: boolean;
+}
+
+/**
+ * The round's result, from the API's `result` (owner 2026-11-26 / 2026-12-02: every scored interview shows
+ * its verdict, a failed check is a warning; an older round whose verdict a failed check withheld shows it by
+ * display only). An older API sends no `result`, and then the round's own columns are the result, as before.
+ */
+export function r1RoundResultView(
+  round: Pick<R1Round, 'recommendation' | 'overall'> & { result?: R1ShownResult | null },
+): R1RoundResultView {
+  const result = round.result;
+  if (result?.state === 'verdict' && result.recommendation) {
+    return { recommendation: result.recommendation, overall: result.overall, hasWarnings: result.has_warnings, notEnoughRoleplay: false };
+  }
+  if (result?.state === 'not_enough_roleplay') {
+    return { recommendation: null, overall: null, hasWarnings: false, notEnoughRoleplay: true };
+  }
+  return { recommendation: round.recommendation, overall: round.overall, hasWarnings: false, notEnoughRoleplay: false };
+}
+
 /** The round `r1ResultLine` speaks for, so the page can print that line in its verdict's family. */
 export function r1ResultRound(rounds: readonly R1Round[]): R1Round | null {
-  const round = rounds.find((item) => item.recommendation !== null && item.is_staff_dry_run !== true);
+  const round = rounds.find((item) => r1RoundResultView(item).recommendation !== null && item.is_staff_dry_run !== true);
   return round && round.scores_withheld !== true ? round : null;
 }
 
@@ -94,15 +123,18 @@ export function r1ResultRound(rounds: readonly R1Round[]): R1Round | null {
  * The line under the phone score in the candidate header, from the newest round with a result (the
  * rounds arrive newest first). Null when there is none, or while the result is withheld.
  *
- * A result is a recommendation. Only a valid gated score carries one (0122): `overall` alone is the
- * figure of an interview that failed its checks, which the review page calls not scored. A staff dry
- * run promises no decision use, so its result is never the candidate's.
+ * A result is a recommendation (`r1RoundResultView`): every scored interview has one, a failed check
+ * only adds a warning, and a role-play too short to score has none. A staff dry run promises no
+ * decision use, so its result is never the candidate's.
  */
 export function r1ResultLine(rounds: readonly R1Round[]): string | null {
   const round = r1ResultRound(rounds);
-  if (!round?.recommendation) return null;
-  const figure = round.overall === null ? '' : ` ${Math.round(round.overall)}`;
-  return `R1 role-play: ${R1_RECOMMENDATION_LABEL[round.recommendation]}${figure} (AI)`;
+  if (!round) return null;
+  const view = r1RoundResultView(round);
+  if (!view.recommendation) return null;
+  const figure = view.overall === null ? '' : ` ${Math.round(view.overall)}`;
+  const warnings = view.hasWarnings ? ', with warnings' : '';
+  return `R1 role-play: ${R1_RECOMMENDATION_LABEL[view.recommendation]}${figure} (AI${warnings})`;
 }
 
 export function isLiveRound(round: Pick<R1Round, 'status'>): boolean {

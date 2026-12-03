@@ -135,6 +135,22 @@ export interface R1ReviewMetric {
   evidence: R1ReviewEvidence[];
 }
 
+/**
+ * What a result reads as (API lib/r1/verdict.ts `r1ShownVerdict`, owner 2026-11-26 / 2026-12-02): a verdict
+ * and overall (with a has-warnings flag when a check failed), "not enough role-play" below the floor of
+ * `min_turns` qualifying candidate turns, or not scored. `source` `stored`: a result written before the
+ * rule, shown by display only.
+ */
+export interface R1ShownResult {
+  state: 'verdict' | 'not_enough_roleplay' | 'not_scored';
+  recommendation: R1Recommendation | null;
+  overall: number | null;
+  source: 'decided' | 'stored' | null;
+  has_warnings: boolean;
+  qualifying_turns: number | null;
+  min_turns: number;
+}
+
 export interface R1ReviewAssessment {
   id: string;
   /** The attempt this was scored from: evidence turns belong to that attempt. */
@@ -142,6 +158,8 @@ export interface R1ReviewAssessment {
   recommendation: R1Recommendation | null;
   /** `human_review` is stored as NULL in the column, so it is only here. */
   raw_recommendation: string | null;
+  /** What the page shows. Absent from an older API: the page then reads the round as before. */
+  shown?: R1ShownResult;
   overall_score: number | null;
   scoring_status: string | null;
   score_scale_max: number | null;
@@ -339,6 +357,8 @@ export interface R1Round {
   attempts?: R1ListedAttempt[];
   /** How the candidate joins (0142). Absent until the API sends it, and read as a browser round then. */
   channel?: R1RoundChannel | null;
+  /** What the round's result reads as. Null: no assessment yet. Absent from an older API, while withheld, or when unread. */
+  result?: R1ShownResult | null;
 }
 
 export interface R1RoundsResponse {
@@ -392,6 +412,8 @@ export interface R1QueueRound {
   attempts: R1ListedAttempt[];
   /** How the candidate joins (0142). Absent until the API sends it, and read as a browser round then. */
   channel?: R1RoundChannel | null;
+  /** What the round's result reads as. Null: no assessment, or withheld. Absent from an older API. */
+  result?: R1ShownResult | null;
 }
 
 export interface R1QueueResponse {

@@ -61,7 +61,7 @@ import { latestScreeningAssessment } from "../lib/latest-screening-assessment";
 import { evidenceHoldReason, isEvidenceInsufficient } from "../lib/evidence-hold";
 import { candidateTabFrom, defaultCandidateTab, hasPhoneReview, hasR1Session } from "../lib/candidate-tabs";
 import type { CandidateTab } from "../lib/candidate-tabs";
-import { r1ResultLine, r1ResultRound } from "../lib/r1";
+import { r1ResultLine, r1ResultRound, r1RoundResultView } from "../lib/r1";
 import type { R1Round } from "../lib/r1-types";
 import {
   DUPLICATE_HOLD_NOTICE,
@@ -445,7 +445,8 @@ export function CandidateDetailPage() {
   // One figure per pipeline. Hidden with the phone score while an appeal blocks decision use.
   const r1Line = decisionBlocked ? null : r1ResultLine(r1Rounds);
   // A verdict, so it reads as it does on the R1 tab below it.
-  const r1LineFamily = verdictFamily(r1ResultRound(r1Rounds)?.recommendation);
+  const r1ResultOf = r1ResultRound(r1Rounds);
+  const r1LineFamily = verdictFamily(r1ResultOf ? r1RoundResultView(r1ResultOf).recommendation : null);
   const r1LineShade = r1LineFamily ? FAMILY_CLASSES[r1LineFamily].text : "text-ink-secondary";
   // The rounds answer after this header has painted. The line would then widen the facts under it, and
   // that can wrap them or take the rating summary out of the name row, so the panes would jump. Its room

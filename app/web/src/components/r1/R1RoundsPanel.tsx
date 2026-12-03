@@ -8,8 +8,10 @@
  * scored, as the queue does.
  * While an appeal blocks decision use the result reads as withheld instead.
  * The result stays on the row through a retake, which re-opens the round.
- * A score with no recommendation is not a result: only a valid gated score
- * carries one (0122), so that figure never prints here.
+ * Every scored interview has its verdict (owner 2026-11-26 / 2026-12-02, read
+ * through `r1RoundResultView`): a failed check adds "with warnings", and a
+ * role-play too short to score says so. An older round whose verdict a failed
+ * check withheld shows it by display only.
  *
  * A status reads as it does on the queue and the review: a lapsed link is
  * Expired whatever is stored, so nobody here waits on a dead link.
@@ -63,6 +65,7 @@ import {
   isMeetRound,
   openUntilLead,
   r1ErrorMessage,
+  r1RoundResultView,
   r1StatusTone,
 } from '../../lib/r1';
 import { attemptLabels, r1RecordingStateCopy, showsRecordingRow } from '../../lib/r1-recording';
@@ -268,17 +271,18 @@ export function R1RoundsPanel({
           round.status === 'completed' &&
           Array.isArray(round.attempts) &&
           !attempts.some((attempt) => scoreCanArrive(attempt, round.created_at, nowMs));
+        const view = r1RoundResultView(round);
         const notScored =
-          round.recommendation === null &&
-          (round.status_write === 'human_review' || round.overall !== null || scoreGone);
+          view.recommendation === null &&
+          (view.notEnoughRoleplay || round.status_write === 'human_review' || round.overall !== null || scoreGone);
         const withheld = decisionBlocked || round.scores_withheld === true;
         const showsResult =
-          round.recommendation !== null ||
+          view.recommendation !== null ||
           notScored ||
           status === 'completed' ||
           status === 'in_progress';
         // A verdict takes its family, as the header above this card does. No verdict, no hue.
-        const family = verdictFamily(round.recommendation);
+        const family = verdictFamily(view.recommendation);
         const active = pending?.roundId === round.id ? pending : null;
         const headingId = `r1-round-${uid}-${round.id}`;
         const labels = attemptLabels(attempts);
@@ -317,11 +321,14 @@ export function R1RoundsPanel({
               <p className="mt-1 text-label text-ink-secondary">
                 {withheld ? (
                   R1_RESULT_WITHHELD
-                ) : round.recommendation !== null ? (
+                ) : view.recommendation !== null ? (
                   <span className={family ? FAMILY_CLASSES[family].text : undefined}>
-                    {`AI recommendation: ${R1_RECOMMENDATION_LABEL[round.recommendation]}` +
-                      (round.overall !== null ? ` · Overall ${Math.round(round.overall)} of 100` : '')}
+                    {`AI recommendation: ${R1_RECOMMENDATION_LABEL[view.recommendation]}` +
+                      (view.overall !== null ? ` · Overall ${Math.round(view.overall)} of 100` : '') +
+                      (view.hasWarnings ? ' · With warnings: open the R1 review for the checks.' : '')}
                   </span>
+                ) : view.notEnoughRoleplay ? (
+                  'AI result: not scored. There was not enough role-play to score.'
                 ) : notScored ? (
                   'AI result: not scored. Open the R1 review for the reason.'
                 ) : (

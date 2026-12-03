@@ -697,3 +697,55 @@ describe('what the sidebar reads', () => {
     expect(res.body.total).toBe(1);
   });
 });
+
+describe('the result a row shows (owner 2026-11-26 / 2026-12-02, lib/r1/verdict.ts r1ShownVerdict)', () => {
+  const ASSESSMENT = (i: number): string => `60000000-0000-4000-8000-${pad(i)}`;
+  /** An assessments row as PostgREST answers R1_SHOWN_VERDICT_COLUMNS: the JSON paths under their aliases. */
+  function addAssessment(i: number, over: Row): void {
+    (engine.tables.assessments ??= []).push({
+      id: ASSESSMENT(i), session_id: sessionId(i), recommendation: null, overall_score: 40,
+      r1_outcome: 'scored', r1_scored_recommendation: 'reject', r1_valid: false, r1_gate_failures: ['latency_p95_exceeded'],
+      r1_runs_agree: true, r1_qualifying_turns: 25, ...over,
+    });
+  }
+
+  it('an older round whose verdict a failed check withheld shows it by display only; a short one says not enough role-play', async () => {
+    addRound(0, { recommendation: null, overall: 40, status_write: 'human_review', assessment_id: ASSESSMENT(0) });
+    addAssessment(0, {});
+    addRound(1, { recommendation: null, overall: 42, status_write: 'human_review', assessment_id: ASSESSMENT(1) });
+    addAssessment(1, { overall_score: 42, r1_qualifying_turns: 3, r1_gate_failures: ['too_few_candidate_turns'] });
+    addRound(2, { recommendation: 'hold', overall: 50, status_write: 'hold_flag', assessment_id: ASSESSMENT(2) });
+    addAssessment(2, { recommendation: 'hold', overall_score: 50, r1_scored_recommendation: 'hold' });
+    addRound(3, { recommendation: null, overall: null, status_write: null });
+    const res = await list('?view=all&sort=oldest');
+    expect(res.status).toBe(200);
+    const byId = new Map(res.body.rounds.map((round: Row) => [round.id, round]));
+    expect((byId.get(roundId(0)) as Row).result).toMatchObject({ state: 'verdict', recommendation: 'reject', overall: 40, source: 'stored', has_warnings: true });
+    // The round row itself is untouched: still no recommendation of its own.
+    expect((byId.get(roundId(0)) as Row).recommendation).toBeNull();
+    expect((byId.get(roundId(1)) as Row).result).toMatchObject({ state: 'not_enough_roleplay', qualifying_turns: 3, overall: null });
+    expect((byId.get(roundId(2)) as Row).result).toMatchObject({ state: 'verdict', recommendation: 'hold', source: 'decided', has_warnings: true });
+    expect((byId.get(roundId(3)) as Row).result).toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain('assessment_id');
+  });
+
+  it('a withheld round (an open appeal) reads no result', async () => {
+    addRound(0, { recommendation: null, overall: 40, assessment_id: ASSESSMENT(0) }, { decision_use_blocked_at: '2026-11-01T00:00:00Z' });
+    addAssessment(0, {});
+    const res = await list('?view=all');
+    expect(res.body.rounds[0]).toMatchObject({ scores_withheld: true, result: null });
+  });
+
+  it('the candidate\'s R1 tab carries the same result, and none while an appeal blocks decision use', async () => {
+    addRound(0, { recommendation: null, overall: 40, status_write: 'human_review', assessment_id: ASSESSMENT(0) });
+    addAssessment(0, {});
+    const res = await request(appFor('admin')).get(`/api/candidates/${candidateId(0)}/interview-rounds`);
+    expect(res.status).toBe(200);
+    expect(res.body.rounds[0]).toMatchObject({ recommendation: null, result: { state: 'verdict', recommendation: 'reject', source: 'stored' } });
+    expect(res.body.rounds[0]).not.toHaveProperty('assessment_id');
+    engine.tables.candidates![0]!.decision_use_blocked_at = '2026-11-01T00:00:00Z';
+    const blocked = await request(appFor('admin')).get(`/api/candidates/${candidateId(0)}/interview-rounds`);
+    expect(blocked.body.rounds[0]).toMatchObject({ scores_withheld: true, recommendation: null });
+    expect(blocked.body.rounds[0]).not.toHaveProperty('result');
+  });
+});

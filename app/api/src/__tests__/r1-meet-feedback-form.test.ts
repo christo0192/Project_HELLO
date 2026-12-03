@@ -803,7 +803,7 @@ describe('r1MeetFeedbackSource: a failed trust gate still posts the scorer\'s ow
   it('several failures read as their plain sentences, each once, a family detail dropped, an unknown code generic', () => {
     const src = source({ ...GATE_FAILED, r1_gate_failures: ['runs_disagree', 'family_missing:f2', 'family_missing:f3', 'brand_new_check'] });
     expect(r1MeetFeedbackSummary(src, DEX).split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
-      + 'The two scoring runs disagreed. The learner did not raise every planned objection. Another check did not pass.');
+      + 'The scoring runs disagreed. The learner did not raise every planned objection. Another check did not pass.');
   });
   it('runs that disagreed and an invalid quote still post the card, named as reasons (the production shape)', () => {
     const src = source({ ...GATE_FAILED, overall_score: 50, r1_scored_recommendation: 'hold',
@@ -811,7 +811,23 @@ describe('r1MeetFeedbackSource: a failed trust gate still posts the scorer\'s ow
     expect(src.recommendation).toBe('hold');
     expect(src.humanReview).toEqual({ gateFailures: ['latency_p95_exceeded', 'runs_disagree', 'evidence_invalid'] });
     expect(r1MeetFeedbackSummary(src, DEX).split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
-      + 'The AI voice was slow to respond. The two scoring runs disagreed. A quote could not be matched to the transcript.');
+      + 'The AI voice was slow to respond. The scoring runs disagreed. A quote could not be matched to the transcript.');
+  });
+  it('a verdict the column holds over failed checks (R1_VERDICT_ALWAYS_ACTS) still carries the reasons line', () => {
+    const src = source({ ...GATE_FAILED, recommendation: 'reject', r1_gate_failures: ['latency_p95_exceeded', 'runs_disagree'] });
+    expect(src.recommendation).toBe('reject');
+    expect(src.overallValue).toBe(1);
+    expect(src.humanReview).toEqual({ gateFailures: ['latency_p95_exceeded', 'runs_disagree'] });
+    const summary = r1MeetFeedbackSummary(src, DEX);
+    expect(summary.split('\n')[1]).toBe('Needs human review: the AI verdict is shown, but these checks did not pass. '
+      + 'The AI voice was slow to respond. The scoring runs disagreed.');
+    for (const value of Object.values(PII)) expect(JSON.stringify([src, summary])).not.toContain(value);
+  });
+  it('a too_little_roleplay placeholder (below the floor, never scored) is not_postable', () => {
+    expect(r1MeetFeedbackSource(row({ ...GATE_FAILED, r1_outcome: 'too_little_roleplay', overall_score: null, weighted_score_5: null,
+      r1_gate_failures: ['too_little_roleplay', 'too_few_candidate_turns'],
+      metric_results: R1_METRICS.map((_, i) => metricResult(i, null, 'There was not enough role-play to score.')) })))
+      .toStrictEqual({ refused: 'not_postable' });
   });
   it('a verdict the column holds needs no human-review line', () => {
     const src = source({ r1_outcome: 'scored', r1_scored_recommendation: 'advance', r1_valid: true, r1_gate_failures: [] });
