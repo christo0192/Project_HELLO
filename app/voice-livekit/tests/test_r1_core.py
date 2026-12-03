@@ -9623,6 +9623,8 @@ class TestBriefRepairOnRequest(R1TestCase):
                         "R1_TRANSITION_REPAIR": repair,
                         "R1_BRIEF_VARIETY": "0",
                         "R1_BRIEF_WORDING_V2": "0",  # D4-BRIEF2: revision 30's wording here
+                        # Owner 2026-12-03: byte for byte only with the say-ready wording back.
+                        "R1_NO_SAY_READY": "0",
                     },
                 ):
                     first = self.interview._brief_line_id(bridged=bridged)
@@ -9634,6 +9636,12 @@ class TestBriefRepairOnRequest(R1TestCase):
                         self.assertEqual(self.interview.render_line(first), old)
                         self.assertEqual(self.interview.render_line(replay), old)
                         self.assertIn("We'll now move to the role-play.", old)
+                        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "1"}):
+                            # Owner 2026-12-03: the rollback brief loses only that instruction.
+                            plain = self.interview.render_line(first)
+                        self.assertNotIn("just say 'ready'", plain)
+                        self.assertIn("just say 'ready'", old)
+                        self.assertIn("We'll now move to the role-play.", plain)
                     else:
                         self.assertEqual(replay, "L-TRANSITION-AGAIN")
                         for line_id in (first, replay):
@@ -10190,6 +10198,9 @@ class TestBriefRepairOnRequest(R1TestCase):
             self.assertTrue(self.spoken_line("L-PICKUP").startswith("Hello? Yes, this is "))
             self.assertEqual(self.transition_facts(), {})
 
+    # Owner 2026-12-03 (R1_NATURAL_START): with the flag on, a bare "Yes." to "Anything else, or
+    # shall we start?" starts the role-play (``test_r1_natural_start``); this pins the flag off.
+    @mock.patch.dict(os.environ, {"R1_NATURAL_START": "0"})
     async def test_answers_rotate_the_start_question_and_a_bare_yes_still_gets_the_nudge(
         self,
     ) -> None:
@@ -11218,6 +11229,10 @@ class TestTransitionConsent(R1TestCase):
                 self.assertEqual(self.interview._transition_answers, 0)
                 self.assertEqual(self.session.spoken[-1], self.spoken_line("L-PICKUP"))
 
+    # Owner 2026-12-03 (R1_NATURAL_START): with the flag on, a "no" to the brief's "Any questions
+    # before we start, or shall we begin?" starts the role-play (``test_r1_natural_start``); this
+    # pins the flag-off behaviour.
+    @mock.patch.dict(os.environ, {"R1_NATURAL_START": "0"})
     async def test_a_bare_no_to_any_questions_first_gets_the_nudge(self) -> None:
         # Repair (round 2): "No." / "Nope." / "No, thank you." are backchannel words and got
         # nothing at all: 20 s of dead air until L-TRANSITION-REASK.
@@ -11272,10 +11287,8 @@ class TestTransitionConsent(R1TestCase):
         await self.advance_to_transition(run)
         brief = self.spoken_line("L-TRANSITION")
         # D4-BRIEF2 (R1_BRIEF_WORDING_V2): one start prompt.  Owner 2026-11-24 (R1_SPOKEN_LINES):
-        # the instruction first and the question last.
-        self.assertTrue(brief.endswith(
-            "Just say 'ready' to begin, and she'll pick up. Any questions before we start?"
-        ))
+        # the question last.  Owner 2026-12-03 (R1_NO_SAY_READY): no "just say 'ready'" any more.
+        self.assertTrue(brief.endswith("Any questions before we start, or shall we begin?"))
         agent = R1Agent(run.interview)
         for text in (
             "So can I ask couple of questions before we start the role play?",
@@ -12766,9 +12779,11 @@ class TestTransitionStartAskedOnce(R1TestCase):
         await self._every_answer_asks({"R1_TRANSITION_REPAIR": "0"})
 
     def test_the_pause_prompt_is_one_clear_yes_no_start_question(self) -> None:
+        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+            self.assertIn("ready", self.spoken_line("L-TRANSITION-ASK-PAUSE"))
         line = self.spoken_line("L-TRANSITION-ASK-PAUSE")
         self.assertEqual(line.count("?"), 1)
-        self.assertIn("ready", line)
+        self.assertNotIn("ready", line)  # owner 2026-12-03: it asks, it names no word to say
         self.assertEqual(
             r1_session._START_QUESTION_OF_LINE["L-TRANSITION-ASK-PAUSE"], r1_session._YES_NO
         )
@@ -13059,8 +13074,15 @@ class TestBriefVariety(R1TestCase):
         for text in (again, recap_2, take_time):
             with self.subTest(text=text[:30]):
                 self.assertFalse(text.startswith("Of course"))
-                self.assertIn("'ready'", text)
+                # Owner 2026-12-03 (R1_NO_SAY_READY): "let me know when you'd like to begin".
+                self.assertNotIn("'ready'", text)
+                self.assertIn("let me know", text)
                 self.assertNotIn("?", text)
+        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+            for line_id in (
+                "L-TRANSITION-AGAIN-PLAIN", "L-TRANSITION-RECAP-2", "L-TRANSITION-TAKE-TIME"
+            ):
+                self.assertIn("'ready'", self.spoken_line(line_id))
         brief = self.spoken_line("L-TRANSITION")
         self.assertNotIn(again[len("Sure. "):60], brief)  # re-explained, not the brief again
         for line_id in ("L-TRANSITION-AGAIN-PLAIN", "L-TRANSITION-RECAP-2", "L-TRANSITION-TAKE-TIME"):

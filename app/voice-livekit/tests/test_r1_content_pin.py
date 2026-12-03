@@ -294,7 +294,11 @@ import r1_world
 # 55: owner 2026-11-27: Lexy, the female interviewer, in the spoken lines (R1_INTERVIEWER_LEXY,
 #     LEXY_LINES) and her prompts: prefixes, wrap-up note, end-intent system, after-aside context.
 #     No existing text changed.
-PINNED_CONTENT_SHA256 = "40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc"
+# 65: owner 2026-12-03: the "-NR" twins of every line that told the candidate to say "ready"
+#     (R1_NO_SAY_READY, NO_SAY_READY_TEXTS) and the transition answer's start note and marker
+#     (R1_NATURAL_START, TRANSITION_START_NOTE, START_MARKER).  No existing text changed; 56-64
+#     are the staged engine's revisions.
+PINNED_CONTENT_SHA256 = "601a35ec41d56a9595277d6db8019cc763845999d276ce09c6d3e725a846da65"
 
 CONTENT_MODULES = (
     "r1_text",

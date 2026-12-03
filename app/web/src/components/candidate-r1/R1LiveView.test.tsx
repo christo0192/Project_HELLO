@@ -217,7 +217,8 @@ describe('"I\'m ready" button', () => {
     expect(status).toHaveTextContent(R1_PHASE_LABELS.transition.detail);
     rerender(<R1LiveView {...props} awaitingReady />);
     expect(status).toHaveTextContent(R1_READY_DETAIL);
-    expect(R1_READY_DETAIL).toMatch(/say .*ready/);
+    expect(R1_READY_DETAIL).toMatch(/or just say so\.$/);
+    expect(R1_READY_DETAIL).not.toMatch(/say .*ready/);
   });
 
   it('sends once, locks while sending, and confirms', async () => {

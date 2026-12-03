@@ -306,7 +306,9 @@ from r1_replies import (
 )
 from r1_prompts import (
     ROLEPLAY_PHASE,
+    START_MARKER,
     TRANSITION_IB_ANSWER_NOTE,
+    TRANSITION_START_NOTE,
     assemble_messages,
     control_prose,
     interviewer_control_prose,
@@ -353,6 +355,8 @@ from r1_script import (
     known_first_name,
     line,
     meet_line_id,
+    no_say_ready_enabled,
+    say_ready_free_id,
     spoken_first_name,
     TRANSITION_QUIET_FALLBACK,
     transition_answers_enabled,
@@ -1081,6 +1085,14 @@ _START_QUESTION_OF_LINE = {
     # "Any questions before we start? If not, just say 'ready'" keeps the either/or kind: never a
     # start on a bare "yes".  Review of diagnosis 4 (BRIEF2-BARE-YES-NUDGE): there "yes" means a
     # question is coming, so it gets the invite (``_ANY_QUESTIONS_BRIEFS``); "no" gets the nudge.
+    # Owner 2026-12-03 (R1_NO_SAY_READY): the "-NR" twins speak under the same ids and keep these
+    # kinds, re-derived from their wording: every either/or line still asks whether there are
+    # questions ("Any questions before we start, or shall we begin?"), so under R1_NATURAL_START a
+    # "no" to it starts; L-TRANSITION-ASK-PAUSE ("Shall we begin the role-play?") and
+    # L-TRANSITION-REASK ("... Otherwise, shall we start the role-play?") still end on a yes/no
+    # question, so a bare "yes" starts and a "no" never does; and the ``_SAY_READY`` lines ("Take
+    # your time. Tell me when you'd like to begin.") still ask no question, so a bare yes or no
+    # answers nothing (the label is kept: it is a stored kind, not wording).
 }
 # The briefs whose reworded text (``R1_BRIEF_WORDING_V2``) ends "Any questions before we start?".
 _ANY_QUESTIONS_BRIEFS = frozenset(
@@ -1607,6 +1619,69 @@ def is_affirmation_only(text: str) -> bool:
         and any(word in _AFFIRMATION_CORE for word in words)
         and all(word in _AFFIRMATION_WORDS for word in words)
     )
+
+
+def wrapup_no_opener_enabled() -> bool:
+    """``R1_WRAPUP_NO_OPENER`` (default on; owner 2026-12-03): in the wrap-up, a short turn that
+    opens with a clear "no" and asks nothing ends it, even when a word or two after the "no" is
+    one the refusal allowlist does not know (a garbled "No, we're good." got a model reply and
+    "Is there anything else ...?" again).  Read at use.  Rollback: ``fly secrets set
+    R1_WRAPUP_NO_OPENER=0 -a project-hello-voice`` (only ``is_no_questions``, as before)."""
+    return _env_switch(os.getenv("R1_WRAPUP_NO_OPENER"))
+
+
+# The opener: "No," "Nope," "Nah," (after a hesitation at most).  "Oh no" is not one.
+_DECLINE_OPENER_RE = re.compile(r"^(?:(?:um|uh|hmm|hm|mm|mhm|well) )*(?:no|nope|nah)\b")
+# Words that make the rest of a "no" turn a question, a request or a "but": never a decline.
+_DECLINE_TAIL_VETO_RE = re.compile(
+    r"\b(?:but|actually|except|though|although|however|also|wait|just|one|thing|things|"
+    r"something|anything|question|questions|ask|asking|doubt|doubts|query|queries|what|when|"
+    r"where|why|how|who|whom|whose|which|whether|can|could|would|will|should|shall|may|might|"
+    r"do|does|did|have|has|tell|know|want|wanted|need|needed|like|"
+    r"wondering|about|regarding|more|else|other|another|please|kya|kab|kaise|kitna)\b"
+)
+# Review: "is", "are", "am", "was", "were" ask only when they open what follows the "no" ("No, is
+# it remote"); inside a statement they ask nothing ("No, that is fine.", "No, everything is
+# clear.").
+_DECLINE_TAIL_BE_OPENERS = frozenset({"is", "are", "am", "was", "were"})
+# At most this many unknown words after the "no" (the refusal phrases and courtesy cut out).
+_DECLINE_TAIL_MAX_WORDS = 3
+
+
+def is_no_opener_decline(text: str) -> bool:
+    """C1 (``R1_WRAPUP_NO_OPENER``): a short wrap-up turn that opens with a clear "no" and asks
+    nothing ("No, all done.", a "No, we're good." whose last words the speech-to-text garbled).
+
+    ``is_no_questions`` is an allowlist, so one word it does not know after "No," kept such a
+    turn a question.  Here the turn must open with the "no" (``_DECLINE_OPENER_RE``), carry no
+    question mark, no question form, no job topic and no feedback or next-steps ask, and leave at
+    most ``_DECLINE_TAIL_MAX_WORDS`` unknown words once the refusal phrases and courtesy are cut,
+    none of them a word that asks, wants or turns it round (``_DECLINE_TAIL_VETO_RE``): "No, but
+    one thing ..." and "No, actually, when will I hear back?" are questions and are answered.
+    """
+    if not text or _has_question_mark(text):
+        return False
+    folded = _refusal_folded(text)
+    if _DECLINE_OPENER_RE.match(folded) is None:
+        return False
+    if (
+        wrapup_ask_kind(text) is not None
+        or _WRAPUP_JOB_RE.search(folded) is not None
+        or _JOB_TOPIC_RE.search(folded) is not None
+        or any(is_question_like(sentence) for sentence in split_sentences(text))
+        or turn_asks(text)
+    ):
+        return False
+    courtesy = _COURTESY_WORDS | _COURTESY_WORDS_V2
+    rest = [word for word in _NO_QUESTIONS_RE.sub(" ", folded).split() if word not in courtesy]
+    if len(rest) > _DECLINE_TAIL_MAX_WORDS:
+        return False
+    after_no = _DECLINE_OPENER_RE.sub(" ", folded, count=1).split()
+    while after_no and after_no[0] in {"no", "nope", "nah"}:
+        after_no = after_no[1:]
+    if after_no and after_no[0] in _DECLINE_TAIL_BE_OPENERS:
+        return False
+    return _DECLINE_TAIL_VETO_RE.search(" ".join(rest)) is None
 
 
 def ends_with_question(text: str) -> bool:
@@ -3294,6 +3369,350 @@ def _is_wide_consent(text: str, folded: str) -> bool:
     return all(word in _READY_TAIL_FILLER for word in tail.split())
 
 
+# Owner 2026-12-03 (R1_NATURAL_START): the candidate starts the role-play in their own words, not
+# only by saying "ready".  Closed labels for ``session_facts.start_reason`` and the
+# ``r1_transition_start`` log line: which rule started it.
+START_BUTTON = "button"
+START_CONSENT = "consent"  # a start phrase ("ready", "let's start"), as before
+START_SHORT_YES = "short_yes"  # a bare yes to a yes/no start question, as before
+START_HAND_BACK = "hand_back"  # "Go ahead." after a start question, as before
+START_YES = "yes"  # a yes with a few words that only agree ("Yes, we can.")
+START_NO_QUESTIONS = "no_questions"  # "No questions." to "Any questions, or shall we begin?"
+START_IN_ROLE = "in_role"  # the candidate opened the call to the learner ("Hi Pooja.")
+START_MODEL = "model"  # the transition reply's own reading (the start marker)
+
+
+def natural_start_enabled() -> bool:
+    """``R1_NATURAL_START`` (default on; owner 2026-12-03): the transition also starts the
+    role-play on a yes with a few agreeing words, on "no questions" to a start question that asked
+    about questions, on an opening addressed to the learner by name, and on the transition reply's
+    own reading of a plain "start now" (a marker that is never spoken).  A question, "not yet", a
+    request for time and a request to repeat or explain never start it.  Read at use.  Rollback:
+    ``fly secrets set R1_NATURAL_START=0 -a project-hello-voice`` (only "ready", a start phrase, a
+    bare yes to a yes/no start question, "go ahead" or the button, as before)."""
+    return _env_switch(os.getenv("R1_NATURAL_START"))
+
+
+# A.1: a yes with a few more words that only agree ("Yes, we can.", "Sure, we can do that.",
+# "Yeah, that's fine, go on.").  An allowlist, as for a consent: "but", "first", "question",
+# "wait", "not" and every other word keep the turn out.
+_AGREE_WORDS = _SHORT_YES_FILLER | frozenset(
+    {
+        "we", "can", "could", "do", "that", "it", "this", "that's", "thats", "is", "go", "on",
+        "ahead", "let's", "lets", "let", "us", "i", "i'm", "im", "am", "all", "carry", "think",
+        "guess", "so", "now", "haan", "han", "haa", "haanji", "ji", "achha", "acha", "accha",
+        "theek", "thik", "hai", "chalo",
+    }
+)
+# After an either/or start question ("Any questions before we start, or shall we begin?") or a
+# line that asks nothing, the agreeing yes must also name the going ahead ("we can", "go on").
+_AGREE_GO_RE = re.compile(
+    r"\b(?:we can|we could|let's|lets|let us|go ahead|go on|carry on|do (?:that|it|this))\b"
+)
+_AGREE_MAX_WORDS = 10
+# Review: a turn that stops on one of these is still going somewhere ("Okay, I think", "Yes, I").
+_AGREE_DANGLING = frozenset({"i", "think", "guess", "let", "us", "could"})
+
+
+# Review: an either/or start question that ENDS by asking to start ("Any questions before we
+# start, or shall we begin?", "Anything else, or shall we start?"): a bare "yes" answers that last
+# clause.  One that ends by asking about questions ("Shall we start now, or do you have another
+# question?") keeps its reading: a bare "yes" there may mean "yes, a question".
+_START_LAST_RE = re.compile(
+    r"\bor shall we (?:begin|start)(?: the role ?play| the roleplay)?(?: now)?\s*$"
+)
+
+
+def asks_start_last(text: str) -> bool:
+    """The spoken start question ends with "..., or shall we begin?" (``_START_LAST_RE``)."""
+    return _START_LAST_RE.search(fold_speech(text)) is not None
+
+
+def is_agreeing_yes(text: str, *, go: bool = False) -> bool:
+    """A.1 (``R1_NATURAL_START``): a yes with a few more words that still only agree ("Yes, we
+    can.", "Sure, we can do that.", "Yeah, that's fine, go on.").  Never a bare yes (that is
+    ``is_short_yes``'s), never a question, and never a word off the allowlist (``_AGREE_WORDS``:
+    "Yes, but one question.", "Yes, wait." and "Yes, not yet." are none).  ``go``: the words
+    must also name going ahead (``_AGREE_GO_RE``)."""
+    if _has_question_mark(text) or is_short_yes(text):
+        return False
+    folded = fold_speech(text)
+    words = folded.split()
+    if not words or len(words) > _AGREE_MAX_WORDS or _SHORT_YES_RE.search(folded) is None:
+        return False
+    if go and _AGREE_GO_RE.search(folded) is None:
+        return False
+    if words[-1] in _AGREE_DANGLING:
+        return False  # review: "Okay, I think ..." has not said what it thinks yet
+    rest = _SHORT_YES_RE.sub(" ", folded)
+    return all(word in _AGREE_WORDS for word in rest.split())
+
+
+# A.3: "No.", "No questions.", "Nope, I'm good.", "Nothing from my side." are a refusal
+# (``is_no_questions``) that says "no" (not a bare thank-you or okay), and puts nothing off: "Not
+# right now.", "Not yet." and "No questions for now." may mean "not now", so they never start.
+_NO_QUESTIONS_PUT_OFF_RE = re.compile(
+    r"\b(?:not|yet|wait|later|moment|minute|minutes|second|seconds|sec|now|first|before|"
+    r"still|again)\b"
+)
+
+
+def says_no_questions(text: str) -> bool:
+    """A.3 (``R1_NATURAL_START``): the turn says the candidate has no questions, and nothing else.
+
+    Read only after a start question that asked whether they have any (an either/or one), where a
+    "no" means "no questions" (owner 2026-12-03); a "no" to a yes/no "Shall we begin?" never
+    starts anything."""
+    if _has_question_mark(text) or not is_no_questions(text):
+        return False
+    folded = fold_speech(text)
+    if _NO_QUESTIONS_RE.search(_SOFT_CLOSE_RE.sub(" ", folded)) is None:
+        return False  # only "Thank you." or "Okay.": no refusal in it
+    return _NO_QUESTIONS_PUT_OFF_RE.search(folded) is None
+
+
+# A.2: the candidate opens the call to the learner by her name ("Hi Pooja.", "Hello Pooja, this is
+# Arun calling from Interview Kickstart, is this a good time?", "Hello, am I speaking with
+# Pooja?").  The greeting opens the turn (after a yes or filler only), and nothing after the name
+# speaks to the interviewer about the role-play or asks for time.
+_IN_ROLE_GREETINGS = frozenset({"hi", "hello", "hey", "hii", "helo", "hallo", "hiya"})
+_IN_ROLE_DAY_PARTS = frozenset({"morning", "afternoon", "evening"})
+_IN_ROLE_LEAD_WORDS = _CONSENT_FILLER | _SHORT_YES_FILLER | frozenset(
+    {
+        "start", "begin", "starting", "ready", "great", "perfect", "cool", "fine", "good",
+        "sounds", "yes", "yeah", "yep", "yup", "sure", "okay", "ok", "alright", "do",
+    }
+)
+# What may stand between the greeting and her name ("Hello, is this Pooja?", "Hi, am I speaking
+# with Pooja?", "Hello there, Pooja").
+_IN_ROLE_ASK_FOR = (
+    ("there",),
+    ("is", "this"),
+    ("is", "that"),
+    ("am", "i", "speaking", "to"),
+    ("am", "i", "speaking", "with"),
+    ("am", "i", "talking", "to"),
+    ("am", "i", "talking", "with"),
+    ("can", "i", "speak", "to"),
+    ("can", "i", "speak", "with"),
+    ("could", "i", "speak", "to"),
+    ("could", "i", "speak", "with"),
+    ("may", "i", "speak", "to"),
+    ("may", "i", "speak", "with"),
+    ("i'm", "speaking", "to"),
+    ("i'm", "speaking", "with"),
+    ("speaking", "to"),
+    ("speaking", "with"),
+)
+_IN_ROLE_TITLES = frozenset({"miss", "ms", "mrs", "madam", "ma'am", "maam"})
+# After her name: never a word for the interviewer, the brief or the roles, a hold, a "not yet",
+# or a question about what to do ("Hi Pooja is the learner, right?", "Hi Pooja, wait, what do I
+# say first?").
+_IN_ROLE_VETO_RE = re.compile(
+    r"\b(?:" + INTERVIEWER_ADDRESS_ALT + r"|interviewer|role ?play|roleplay|brief|scenario|"
+    r"instructions?|learner|lead|prospect|candidate|wait|hold on|hang on|"
+    r"one (?:sec|second|minute|moment)|give me|not (?:yet|ready)|before (?:we|i) (?:start|begin)|"
+    r"(?:what|how) (?:do|should|shall|can) i|am i supposed|supposed to|repeat|explain|"
+    r"(?:can|could|may) i ask)\b"
+)
+
+
+# Review: the name as the subject of a sentence about her ("Hi, Pooja is the customer.", "Hello
+# Pooja filled a form, what course was it?", "Hey Pooja will pick up now, right?") or a word about
+# her in the third person ("Hello Pooja, should I call her ma'am?") is said to the interviewer.
+# "Hi Pooja, is this a good time?", "Hi Pooja, can I take two minutes?" and "Hi Pooja, did you get
+# a chance ..." are said to her: the verb is followed by "you", "I", "this", "it", "we".
+_IN_ROLE_ABOUT_HER_RE = re.compile(r"\b(?:she|her|hers|herself|she's|shes)\b")
+_IN_ROLE_VERBS = frozenset(
+    {
+        "is", "was", "has", "had", "will", "would", "should", "does", "did", "can", "could",
+        "isn't", "isnt", "wasn't", "wasnt", "hasn't", "hasnt", "doesn't", "doesnt", "won't",
+        "wont", "may", "might", "must",
+    }
+)
+_IN_ROLE_VERB_TO_HER = frozenset({"you", "i", "we", "this", "that", "it", "now", "there", "your"})
+_IN_ROLE_HER_VERBS = frozenset(
+    {
+        "filled", "registered", "signed", "enquired", "inquired", "applied", "attended",
+        "wants", "wanted", "needs", "needed", "knows", "knew", "picks", "lives", "works",
+        "already", "who", "whose", "asked", "said", "says",
+    }
+)
+_IN_ROLE_REST_FILLER = frozenset({"um", "uh", "so", "well", "and", "hmm", "oh", "ah"})
+
+
+def _in_role_rest_is_about_her(rest: list[str]) -> bool:
+    """What follows her name speaks ABOUT the learner, not to her."""
+    if _IN_ROLE_ABOUT_HER_RE.search(" ".join(rest)) is not None:
+        return True
+    words = [word for word in rest if word not in _IN_ROLE_REST_FILLER]
+    if not words:
+        return False
+    if words[0] in _IN_ROLE_HER_VERBS:
+        return True
+    return words[0] in _IN_ROLE_VERBS and (
+        len(words) < 2 or words[1] not in _IN_ROLE_VERB_TO_HER
+    )
+
+
+def _name_key(word: str) -> str:
+    """A loose spelling key for a first name, so "Puja" finds Pooja and "Mira" finds Meera."""
+    key = word.lower()
+    for old, new in (("oo", "u"), ("ee", "i"), ("aa", "a"), ("ph", "f"), ("w", "v")):
+        key = key.replace(old, new)
+    key = re.sub(r"(?<=[^aeiou])h", "", key)
+    return re.sub(r"(.)\1+", r"\1", key)
+
+
+def is_in_role_opening(text: str, lead_names: tuple[str, ...]) -> bool:
+    """A.2 (``R1_NATURAL_START``): the turn opens the call to the learner by her name.
+
+    The learner's names (``lead_names``: her full and first name, per session) are matched as the
+    speech-to-text spelled them or by a loose key (``_name_key``).  A question addressed to her
+    ("is this a good time?") belongs to the opening; nothing after her name may speak to the
+    interviewer, name the role-play or the roles, or put the start off (``_IN_ROLE_VETO_RE``)."""
+    words = fold_speech(text).split()
+    names = [fold_speech(name).split() for name in lead_names if fold_speech(name)]
+    names = [name for name in names if name and all(len(part) >= 2 for part in name)]
+    if not words or not names:
+        return False
+    for start, word in enumerate(words):
+        if word in _IN_ROLE_GREETINGS:
+            at = start + 1
+        elif word == "good" and start + 1 < len(words) and words[start + 1] in _IN_ROLE_DAY_PARTS:
+            at = start + 2
+        else:
+            if word not in _IN_ROLE_LEAD_WORDS:
+                return False  # the greeting must open the turn
+            continue
+        lead_in = " ".join(words[:start])
+        if lead_in and (
+            _WIDE_ASK_START_RE.search(lead_in) is not None
+            or _CONSENT_QUESTION_RE.search(lead_in) is not None
+        ):
+            return False  # "Can I start with hi Pooja?" asks Lexy; it opens nothing
+        for ask in _IN_ROLE_ASK_FOR:
+            if tuple(words[at:at + len(ask)]) == ask:
+                at += len(ask)
+                break
+        if at < len(words) and words[at] in _IN_ROLE_TITLES:
+            at += 1
+        for name in sorted(names, key=len, reverse=True):
+            found = words[at:at + len(name)]
+            if len(found) == len(name) and all(
+                part == want or _name_key(part) == _name_key(want)
+                for part, want in zip(found, name)
+            ):
+                after = words[at + len(name):]
+                if _in_role_rest_is_about_her(after):
+                    return False  # review: said about her, to the interviewer
+                return _IN_ROLE_VETO_RE.search(" ".join(after)) is None
+        # A greeting without her name after it ("Hi, yes, hello Pooja.") is only a lead-in.
+    return False
+
+
+# A.4: any mention of seconds, minutes or a moment vetoes the model's reading of a start.
+_TIME_WORD_RE = re.compile(r"\b(?:secs?|seconds?|mins?|minutes?|moments?|time)\b")
+
+
+def _marker_alone(text: str) -> bool:
+    """``text`` (which starts with ``START_MARKER``) is the marker with nothing after it but
+    whitespace or a closing full stop or exclamation mark (a model's habit)."""
+    return not text[len(START_MARKER):].strip(" \t\r\n.!")
+
+
+class _StartMarkerFilter:
+    """A.4 (``R1_NATURAL_START``): cut ``START_MARKER`` out of a transition reply's stream, before
+    the output guard, so it can never be spoken, captioned or stored.
+
+    While the reply so far could still be the marker alone (it is a prefix of it, or the marker
+    with only whitespace after it), nothing is passed on.  Once it is anything else, the held text
+    is passed on and every later occurrence of the marker is cut out, with a possible half of one
+    held back at a chunk's end (a dangling half is dropped at the end).  ``finish`` ends the
+    stream (nothing it still holds is passed on); ``started`` is True only for a reply that was
+    the marker alone AND was armed
+    (``Reply.start_armed``).  A malformed marker (a half of it alone) passes nothing and starts
+    nothing: the guard's own fallback answers, as for any reply with nothing usable in it.
+    """
+
+    def __init__(self, armed: bool) -> None:
+        self.armed = armed
+        self.started = False
+        self.seen = False
+        self._deciding = True
+        self._head = ""
+        self._carry = ""
+
+    def feed(self, text: str) -> str:
+        if self._deciding:
+            self._head += text
+            stripped = self._head.lstrip()
+            if not stripped or START_MARKER.startswith(stripped):
+                return ""
+            if stripped.startswith(START_MARKER) and (self.armed or _marker_alone(stripped)):
+                # Review: an armed reply that opens with the marker is the start; words the model
+                # added after it ("... Great, let's begin.") are not spoken before a start
+                # question that would contradict them.
+                return ""
+            self._deciding = False
+            text, self._head = self._head, ""
+        return self._cut(text)
+
+    def _cut(self, text: str) -> str:
+        buffer = self._carry + text
+        if START_MARKER in buffer:
+            self.seen = True
+            buffer = buffer.replace(START_MARKER, "")
+        keep = 0
+        for size in range(min(len(buffer), len(START_MARKER) - 1), 0, -1):
+            if START_MARKER.startswith(buffer[-size:]):
+                keep = size
+                break
+        self._carry = buffer[-keep:] if keep else ""
+        return buffer[:-keep] if keep else buffer
+
+    def finish(self) -> str:
+        if self._deciding:
+            self._deciding = False
+            whole, self._head = self._head.strip(), ""
+            if whole.startswith(START_MARKER) and (self.armed or _marker_alone(whole)):
+                self.seen = True
+                self.started = self.armed
+            return ""  # the marker alone, a half of it, or nothing at all: nothing to say
+        self._carry = ""  # a dangling half of the marker is never spoken
+        return ""
+
+
+def start_vetoed(text: str, *, lead_names: tuple[str, ...] = ()) -> bool:
+    """A.4 (``R1_NATURAL_START``): a transition turn the model's reading may never start the
+    role-play on, whatever it says: a question (marked or not), a negation ("not yet", "not
+    ready"), a request for time ("give me a minute", "30 seconds", "wait", "let me check") or a
+    request to repeat or explain the brief.  The deterministic vetoes always win over the model."""
+    folded = fold_speech(text)
+    if not folded or _has_question_mark(text) or turn_asks(text):
+        return True
+    if any(
+        _WIDE_ASK_START_RE.search(fold_speech(clause)) is not None
+        for clause in _CLAUSE_SPLIT_RE.split(str(text))
+    ):
+        return True
+    if _CONSENT_QUESTION_RE.search(_WHEN_YOU_ARE_RE.sub(" ", folded)) is not None:
+        return True
+    if _READY_NEGATION_RE.search(folded) is not None:
+        return True
+    if _WIDE_CONSENT_HOLD_RE.search(folded) is not None or is_hold_request(text):
+        return True
+    if _TIME_WORD_RE.search(folded) is not None:
+        return True  # "thirty seconds", "a few minutes": time asked for, however it is put
+    if re.search(r"\b\d+\b", folded) is not None:
+        return True  # "30 seconds", "2 minutes": a number is time asked for more often than not
+    return (
+        is_repeat_request(text)
+        or is_brief_request(text, wide=True, lead_names=lead_names)
+        or is_short_brief_request(text, after_brief=True, lead_names=lead_names)
+    )
+
+
 def lead_display_name(value: object) -> str:
     """The simulated learner's name for the candidate's scenario card, or "" when it cannot go out.
 
@@ -3822,6 +4241,9 @@ class R1Interview:
         # answer's start question), so a bare "yes" to the reworded brief's "Any questions before
         # we start?" is told from one to an answer's "Anything else, or shall we start?".
         self._start_question_line: str | None = None
+        # Review (R1_NATURAL_START): the open either/or start question ended by asking to start
+        # ("..., or shall we begin?"), so a bare "yes" to it starts the role-play.
+        self._start_last = False
         self._transition_consented = False
         # M032 live simulation, diagnosis 1 (R1_TRANSITION_REPAIR): BR-2, how many icebreaker
         # questions were repeated in the transition and whether the answer to the last is still
@@ -4124,6 +4546,14 @@ class R1Interview:
         self._pickup_ended_at: float | None = None
         self._pressed_during: str | None = None
         self._start_by: str | None = None
+        # Owner 2026-12-03 (R1_NATURAL_START): which rule started the role-play (``START_*``), and,
+        # for an opening addressed to the learner that the driver read at its final, whether the
+        # SDK committed a turn in the transition after that (the learner can no longer answer it,
+        # so the pickup line is said after all).
+        self._start_reason: str | None = None
+        self._over_line_row: int | None = None
+        self._in_role_at_final = False
+        self._in_role_committed = False
         self._transition_started_at: float | None = None
         # Repair (round 2): seconds the transition spent in PAUSED_DISCONNECTED.  The 6:00 ceiling
         # is moved by them, so a candidate who rejoins in time is never closed for being away.
@@ -4247,10 +4677,16 @@ class R1Interview:
         button, link and window wording.  Only the spoken text changes: markers, the warm order,
         cache labels, start questions and transcript markers keep ``line_id``.  A browser round
         (``self._meet`` None) renders exactly as before.
+
+        Owner 2026-12-03 (``R1_NO_SAY_READY``): last, the "-NR" twin of a line that told the
+        candidate to say "ready" (``say_ready_free_id``), in the legacy flow only (a staged
+        session keeps its texts).
         """
         spoken = active_line_id(line_id)
         if self._meet is not None:
             spoken = meet_line_id(spoken)
+        if not self._staged_roleplay:
+            spoken = say_ready_free_id(spoken)
         return line(
             spoken,
             staged=self._staged_roleplay,
@@ -4911,6 +5347,8 @@ class R1Interview:
             if self._start_by == "button" and self._pressed_during is not None:
                 facts["pressed_during"] = self._pressed_during
             facts["transition_recaps"] = self._recaps_played
+        if natural_start_enabled() and self._start_reason is not None:
+            facts["start_reason"] = self._start_reason  # owner 2026-12-03: which rule started it
         if icebreaker_repair_enabled():
             facts["icebreaker_repeat_deferrals"] = self._ib_repeat_deferrals
             facts["boundary_presence_lines"] = self._ib_boundary_presence_lines
@@ -5179,6 +5617,7 @@ class R1Interview:
             # Set once the line has played: a short yes said over it answers nothing yet.
             self._start_question = _START_QUESTION_OF_LINE[line_id]
             self._start_question_line = line_id
+            self._start_last = self._line_asks_start_last(line_id)
             self._start_prompt_owed = False  # christy-ready: a start question has been heard
             self._start_prompt_heard_at = self._clock()  # D3-BRIEF1
         if self.machine.phase is R1Phase.TRANSITION:
@@ -5804,12 +6243,23 @@ class R1Interview:
             return self._roleplay_over()
         if phase is R1Phase.WRAPUP:
             return (
-                is_no_questions(text)
+                self._wrapup_declined(text)
                 or self.machine.remaining_wrapup_seconds() <= 0
                 # D3-WRAP1: the driver answers it with a scripted line (``_run_wrapup``).
                 or self._wrapup_scripted_kind(text) is not None
             )
         return True
+
+    def _wrapup_declined(self, text: str) -> bool:
+        """The wrap-up turn says the candidate has nothing to ask: ``is_no_questions``, or (C1,
+        ``R1_WRAPUP_NO_OPENER``, legacy flow only) a short "no" turn that asks nothing."""
+        if is_no_questions(text):
+            return True
+        return (
+            wrapup_no_opener_enabled()
+            and not self._staged_roleplay
+            and is_no_opener_decline(text)
+        )
 
     def _wrapup_scripted_kind(self, text: str) -> str | None:
         """D3-WRAP1 (R1_WRAPUP_NEXT_STEPS): the scripted wrap-up answer this turn gets, or None.
@@ -5963,6 +6413,8 @@ class R1Interview:
             return _TRANSITION_QUIET
         if self._brief_due():
             return _TRANSITION_BRIEF
+        if self._natural_start_reason(text) is not None:
+            return _TRANSITION_READY  # owner 2026-12-03 (R1_NATURAL_START): a start in their words
         if transition_repair_enabled():
             return self._repaired_transition_action(text)
         if not self._brief_repeated and is_brief_request(text):
@@ -6191,6 +6643,114 @@ class R1Interview:
         if recap_left:
             return _TRANSITION_RECAP
         return _TRANSITION_REASK
+
+    def _natural_start_on(self) -> bool:
+        """``R1_NATURAL_START``, in the legacy flow only (a staged session keeps its transition)."""
+        return natural_start_enabled() and not self._staged_roleplay
+
+    def _consent_reason(self, text: str) -> str:
+        """The ``START_*`` label of a turn ``_transition_consent`` agreed to start on."""
+        if is_transition_consent(text):
+            return START_CONSENT
+        if is_short_yes(text):
+            return START_SHORT_YES
+        return START_HAND_BACK
+
+    def _natural_start_reason(self, text: str) -> str | None:
+        """Owner 2026-12-03 (``R1_NATURAL_START``): the rule by which a COMMITTED transition turn
+        starts the role-play in the candidate's own words, or None (``_transition_consent``'s
+        readings come first and are unchanged).
+
+        * An opening addressed to the learner by her name ("Hi Pooja.", ``is_in_role_opening``),
+          whatever Lexy asked last.
+        * After a yes/no start question that finished playing, with Lexy quiet: a yes with a few
+          agreeing words ("Yes, we can.", ``is_agreeing_yes``).  After an either/or one ("Any
+          questions before we start, or shall we begin?") or a line that asks nothing, the agreeing
+          words must name going ahead ("Yes, we can.", "Yeah, that's fine, go on.").
+        * After an either/or start question that ends by asking to start ("Any questions before
+          we start, or shall we begin?", ``asks_start_last``): a bare "Yes." (review).  After one
+          that ends by asking about questions, a bare yes still means a question is coming.
+        * After an either/or start question (each asks whether they have questions): "No.", "No
+          questions.", "Nope, I'm good.", "Nothing from my side." (``says_no_questions``).  A "no"
+          to a yes/no "Shall we begin the role-play?" never starts.
+
+        Read on the whole committed turn, never on one final of it ("No," may go on "but ...").
+        Never while a brief, a replay or a recap plays or is due, or the bridge composes.
+        """
+        if not text or self._ready_latched or not self._natural_start_on():
+            return None
+        if (
+            self._bridging
+            or self._brief_playing is not None
+            or self._brief_due()
+            or self._recap_due()
+        ):
+            return None
+        if is_in_role_opening(text, self._lead_names()):
+            return START_IN_ROLE
+        kind = self._start_question
+        if kind is None or self._agent_state not in _QUIET_AGENT_STATES:
+            return None
+        if kind == _YES_NO and is_agreeing_yes(text):
+            return START_YES
+        if kind == _EITHER_OR and self._start_last and is_short_yes(text):
+            return START_SHORT_YES  # review: "Yes." to "..., or shall we begin?"
+        if kind in (_EITHER_OR, _SAY_READY) and is_agreeing_yes(text, go=True):
+            return START_YES
+        if kind == _EITHER_OR and says_no_questions(text):
+            return START_NO_QUESTIONS
+        return None
+
+    def _line_asks_start_last(self, line_id: str) -> bool:
+        """The line as it is spoken ends by asking to start (``asks_start_last``); False when it
+        cannot be rendered here (never a reason to start)."""
+        try:
+            return asks_start_last(self.render_line(line_id))
+        except Exception:  # noqa: BLE001 - a line that does not render asks nothing
+            return False
+
+    def _begin_start(self, reason: str) -> None:
+        """Owner 2026-12-03 (``R1_NATURAL_START``): the role-play starts, by ``reason`` (a
+        ``START_*`` label, logged and kept for ``session_facts``); the driver is woken."""
+        self._transition_consented = True
+        if self._start_reason is None:
+            self._start_reason = reason
+        _log.info("unknown_event", error_type="r1_transition_start", error_category=reason)
+        self._wake()
+
+    def _note_transition_commit(self, text: str, action: str | None) -> None:
+        """A transition turn the SDK committed (``R1_NATURAL_START``).
+
+        A start read only now (on the whole turn) is latched here and wakes the driver, which
+        speaks the pickup; before, the driver read finals only, so a start that showed only in
+        the joined turn was lost.  A commit after an opening to the learner that the driver read
+        at its final means that turn can no longer reach her: the pickup line is said after all.
+        """
+        if not text or not self._natural_start_on():
+            return
+        if self._in_role_at_final:
+            self._in_role_committed = True
+        if action != _TRANSITION_READY or self._transition_consented or self._ready_latched:
+            return
+        reason = self._natural_start_reason(text)
+        if reason is None and self._transition_consent(text):
+            reason = self._consent_reason(text)
+        if reason is not None:
+            self._begin_start(reason)
+
+    def _in_role_pickup_skipped(self) -> bool:
+        """Owner 2026-12-03 (``R1_NATURAL_START``): the candidate opened the call to the learner
+        ("Hi Pooja, this is Arun ..."), the driver read it at its final and the SDK has not
+        committed that turn yet: it will commit in the role-play, where the learner answers it
+        herself as the call's first turn, so the scripted pickup is not said over it."""
+        return (
+            self._natural_start_on()
+            and self._start_reason == START_IN_ROLE
+            and self._in_role_at_final
+            and not self._in_role_committed
+            and not self._ready_latched
+            and not self._pickup_spoken
+        )
 
     def _transition_consent(self, text: str) -> bool:
         """M1: does this transition turn agree to start the role-play?
@@ -6509,6 +7069,8 @@ class R1Interview:
             raise StopResponse()
         deferral = self._icebreaker_deferral(text) if phase is R1Phase.ICEBREAKER else None
         action = self._transition_action(text) if phase is R1Phase.TRANSITION else None
+        if phase is R1Phase.TRANSITION:
+            self._note_transition_commit(text, action)  # owner 2026-12-03 (R1_NATURAL_START)
         suppressed = self.reply_suppressed(text)
         # Diagnosis 1 (BR-2): this turn answers her repeated icebreaker question (it is not one of
         # the candidate's questions); any turn but one that answers nothing closes that.
@@ -6577,6 +7139,8 @@ class R1Interview:
                 entry=entry,
                 candidate_index=index,
             )
+            if phase is R1Phase.TRANSITION and self._natural_start_on():
+                self._arm_start_marker(reply, text, action, ib_answer=ib_answer)
             if action == _TRANSITION_ANSWER:
                 # M1: Christy's answer ends with the start question, in the same speech (so the
                 # candidate can cut in with "ready" or the next question at any point).
@@ -6603,6 +7167,7 @@ class R1Interview:
                     )
                     self._start_question = _EITHER_OR
                     self._start_question_line = "answer"
+                    self._start_last = asks_start_last(reply.tail)
             elif action == _TRANSITION_INVITE:
                 self._start_question = None  # "of course, go ahead": no start question
             elif action == _TRANSITION_IB_REPEAT:
@@ -6635,6 +7200,26 @@ class R1Interview:
             while len(self._replies) > _REPLIES_KEPT:
                 self._replies.pop(next(iter(self._replies)))
 
+    def _arm_start_marker(
+        self, reply: Reply, text: str, action: str | None, *, ib_answer: bool
+    ) -> None:
+        """Owner 2026-12-03 (``R1_NATURAL_START``, A.4): the transition reply's own reading.
+
+        Every model reply before the role-play has the start marker cut out of its stream
+        (``start_filter``).  An answer to a turn that passed every deterministic veto
+        (``start_vetoed``: a question, "not yet", time asked for, a repeat or explain request) is
+        also told, in its note, to reply with the marker alone when the candidate asks nothing
+        and plainly tells Lexy to start (``start_armed``): the same one model call, no second
+        one.  The answer to her repeated icebreaker question is never armed (it answers her)."""
+        reply.start_filter = True
+        if action != _TRANSITION_ANSWER or ib_answer:
+            return
+        if start_vetoed(text, lead_names=self._lead_names()):
+            return
+        reply.start_armed = True
+        base = reply.note or interviewer_reminder(reply.phase, rider=False) or ""
+        reply.note = f"{base}\n{TRANSITION_START_NOTE}" if base else TRANSITION_START_NOTE
+
     def _transition_field_reply(self, reply: Reply, text: str) -> None:
         """D4-TRANS-Q1 (``R1_TRANSITION_ANSWERS``): the L-RP-* answer to a question about the
         role-play, then the start question as after any answer (``_answer_tail_id``; withheld under
@@ -6648,6 +7233,7 @@ class R1Interview:
             parts.append(self.render_line(self._answer_tail_id()))
             self._start_question = _EITHER_OR
             self._start_question_line = "answer"
+            self._start_last = asks_start_last(parts[-1])
             self._last_answer_tailless = False
             self._start_asked_after_answer = True
             self._start_prompt_owed = False
@@ -7179,7 +7765,7 @@ class R1Interview:
         a bare yes) and only while ``WRAP_MORE_MIN_SECONDS`` of the wrap-up are left.
         """
         if not flag_on(FLAG_WRAPUP_ANSWERS) or (
-            is_no_questions(text)
+            self._wrapup_declined(text)
             or is_lead_in_only(text)
             or is_name_only(text)
             or is_affirmation_only(text)
@@ -8620,6 +9206,9 @@ class R1Interview:
         buffered: list[str] = []
         trim = (reply.plan is not None and reply.plan.mode is TurnMode.LLM_REPLY
                 and self.engine.restatement_trim_applies())
+        # Owner 2026-12-03 (R1_NATURAL_START, A.4): the start marker never reaches the guard.
+        marker = _StartMarkerFilter(reply.start_armed) if reply.start_filter else None
+        started = False  # the reply was the marker alone: the role-play starts instead
         iterator: Any = None
         try:
             self._latency.mark("llm_start")
@@ -8632,7 +9221,9 @@ class R1Interview:
                 text = delta_text(item)
                 if text:
                     self._latency.mark("llm_first_token")
-                    for sentence in guard.feed(text):
+                    if marker is not None:
+                        text = marker.feed(text)
+                    for sentence in guard.feed(text) if text else ():
                         if trim and self.engine.is_restatement(sentence):
                             buffered.append(sentence)
                             continue
@@ -8641,7 +9232,21 @@ class R1Interview:
                         spoken.append(sentence)
                         self._latency.mark("guard_release")
                         yield sentence + " "
-            for sentence in guard.flush():
+            if marker is not None:
+                marker.finish()
+                started = marker.started and self._model_start_allowed(reply)
+                if marker.seen and not started:
+                    _log.info("unknown_event", error_type="r1_transition_marker_dropped")
+            if started:
+                # The marker alone, on a turn that passed every veto: the role-play starts.  What
+                # Lexy says is the pickup bridge (scripted), never the marker and never a start
+                # question; the driver speaks the pickup after it.
+                bridge = self.render_line("L-PICKUP-BRIDGE")
+                spoke = True
+                last_sentence = bridge
+                self._begin_start(START_MODEL)
+                yield bridge + " "
+            for sentence in () if started else guard.flush():
                 if trim and self.engine.is_restatement(sentence):
                     buffered.append(sentence)
                     continue
@@ -8659,7 +9264,12 @@ class R1Interview:
                     spoken.append(sentence)
                     self._latency.mark("guard_release")
                     yield sentence + " "
-            if spoke and reply.confirm_extra and is_bare_confirmation(" ".join(spoken)):
+            if (
+                spoke
+                and not started
+                and reply.confirm_extra
+                and is_bare_confirmation(" ".join(spoken))
+            ):
                 # D5-TRANS1: "That's right, yes." alone left their second question unanswered.
                 last_sentence = reply.confirm_extra
                 _log.info("unknown_event", error_type="r1_transition_confirm_extra")
@@ -8684,6 +9294,8 @@ class R1Interview:
             # M032 S5: in the icebreaker the plan's current question, not "Sorry, what were you
             # saying?" (the candidate was clear; the provider was not).
             yield (reply.fallback or FALLBACK_REPLY) + " "
+        elif started:
+            pass  # A.4: the pickup follows; no start question after the bridge
         elif spoke and reply.tail_id == "L-WRAP-MORE":
             # M032 SWEEP-26: the one invitation, never after an answer that already asked, and
             # used up only now that it is spoken.
@@ -8699,6 +9311,19 @@ class R1Interview:
                 self._start_asked_after_answer = True  # christy-ready: asked once after an answer
                 self._start_prompt_owed = False
                 yield reply.tail + " "
+
+    def _model_start_allowed(self, reply: Reply) -> bool:
+        """A.4: the transition reply's marker may start the role-play only while the transition
+        is still waiting for a start (no press, no start already, nothing ending the session)."""
+        return (
+            reply.start_armed
+            and self._natural_start_on()
+            and self.machine.phase is R1Phase.TRANSITION
+            and not self._transition_consented
+            and not self._ready_latched
+            and not self._exiting
+            and self._stop_outcome() is None
+        )
 
     def _reply_failed(self, exc: BaseException, reported_before: int) -> bool:
         """Count one failed model reply and say whether a recovery line should be spoken.
@@ -9320,6 +9945,15 @@ class R1Interview:
         row.last_final_at = self._event_seconds(event)
         self._latest_candidate_index = row.index  # the SDK turn that follows is judged at this row
         self._learn_spoken_name(" ".join(row.parts))
+        if (
+            self.machine.phase is R1Phase.TRANSITION
+            and natural_start_enabled()
+            and self._agent_state not in _QUIET_AGENT_STATES
+            and not self._ack_holdable_speech()
+        ):
+            # Owner 2026-12-03 (R1_NATURAL_START): heard over a scripted line, which the SDK
+            # drops: this row's turn may never commit, so an opening in it gets the pickup line.
+            self._over_line_row = row.index
         if self.machine.phase is R1Phase.TRANSITION and transition_repair_enabled():
             self._latch_brief_at_transcript(text, row)
         elif (
@@ -11514,7 +12148,11 @@ class R1Interview:
           readiness statement anywhere in the turn is a consent (``is_transition_consent``).
 
         Consent is unchanged throughout: only a spoken "ready" (or a start phrase,
-        ``is_transition_consent``) or the "I'm ready" button starts the role-play.
+        ``is_transition_consent``) or the "I'm ready" button starts the role-play.  Owner
+        2026-12-03 (``R1_NATURAL_START``): also the candidate's own words, read on the committed
+        turn (``_natural_start_reason``, latched by ``_note_transition_commit``), an opening to the
+        learner by name read at its final (``_in_role_final``; its turn then reaches the learner,
+        ``_in_role_pickup_skipped``), and the transition answer's marker (``_screened``).
         """
         self._drop_stale_turns()
         self._transition_lines.clear()
@@ -11525,6 +12163,8 @@ class R1Interview:
         def left() -> float:
             return ceiling + self._transition_paused_seconds - loop.time()
 
+        natural = self._natural_start_on()
+
         def interrupted() -> bool:
             return (
                 self._ready_latched
@@ -11532,11 +12172,16 @@ class R1Interview:
                 or self._recap_due()
                 or bool(self._transition_lines)
                 or self._quiet_reask_pending  # diagnosis 1 (DA-1): the short window is due
+                # Owner 2026-12-03 (R1_NATURAL_START): a start read at the turn's commit, or the
+                # transition reply's own reading (its marker).
+                or (natural and self._transition_consented)
             )
 
         step = 0  # the silence steps used since the candidate last spoke
         quiet_window = False  # DA-1: the first rung waits TRANSITION_QUIET_TURN_REASK_SECONDS
         while not self._ready_latched:
+            if natural and self._transition_consented:
+                break  # R1_NATURAL_START: started at a commit or by the reply's marker
             if self._brief_due():
                 self._quiet_reask_pending = quiet_window = False
                 if await self._repeat_brief():
@@ -11586,7 +12231,18 @@ class R1Interview:
             step = 0
             quiet_window = False
             if self._transition_consent(value or ""):
+                if natural:
+                    self._begin_start(self._consent_reason(value or ""))
                 self._transition_consented = True
+                break
+            if natural and self._in_role_final(value or ""):
+                # Owner 2026-12-03: "Hi Pooja, ..." opens the call to the learner.  Read at its
+                # final, so that turn commits in the role-play and the learner answers it; not
+                # when it has committed already or was heard over a scripted line (the SDK drops
+                # that turn): then the pickup line answers it.
+                row = self._open_row
+                self._in_role_at_final = row is not None and row.index != self._over_line_row
+                self._begin_start(START_IN_ROLE)
                 break
             # Anything else is decided when the SDK commits the turn (``_transition_action``).
         # Waiting is over: a press that arrives from now on is not "ready" for anything (the
@@ -11594,6 +12250,9 @@ class R1Interview:
         self._awaiting_ready = False
         self._transition_lines.clear()
         self._start_by = "button" if self._ready_latched else "spoken"
+        if natural and self._ready_latched and self._start_reason is None:
+            self._start_reason = START_BUTTON
+            _log.info("unknown_event", error_type="r1_transition_start", error_category=START_BUTTON)
         # M032 S6 item 6: a press while a brief was playing gets a short bridge before the pickup,
         # so the brief's either/or question does not hang unanswered.
         bridge = (
@@ -11609,8 +12268,33 @@ class R1Interview:
         if self._candidate_present:
             if bridge and not self._pickup_spoken:
                 await self.say("L-PICKUP-BRIDGE")
-            await self._speak_pickup_once()
+            if self._in_role_pickup_skipped():
+                # Owner 2026-12-03 (R1_NATURAL_START): their opening is the role-play's first turn
+                # (no await from here to the role-play's start: it cannot commit in between).
+                _log.info("unknown_event", error_type="r1_transition_in_role_pickup")
+                row = self._open_row
+                if row is not None and not row.held_only:
+                    row.phase = ROLEPLAY_PHASE  # the opening is the role-play's, in the transcript
+            else:
+                await self._speak_pickup_once()
         return None
+
+    def _in_role_final(self, text: str) -> bool:
+        """A final (or the turn so far) that opens the call to the learner (``is_in_role_opening``),
+        read only once the brief has played and no brief, replay or recap is playing or due."""
+        if (
+            not text
+            or self._bridging
+            or self._brief_playing is not None
+            or self._brief_due()
+            or self._recap_due()
+        ):
+            return False
+        leads = self._lead_names()
+        joined = " ".join(self._turn_finals)
+        return is_in_role_opening(text, leads) or (
+            bool(joined) and joined != text and is_in_role_opening(joined, leads)
+        )
 
     async def _wait_while_candidate_speaks(self, limit: float) -> None:
         """Wait, at most ``limit`` seconds, while the candidate is speaking (or a stop fires)."""
@@ -11660,9 +12344,23 @@ class R1Interview:
     def _consent_queued(self) -> bool:
         """Drain what the candidate said over a replay or a recap: True when a consent was in it."""
         ready = False
+        natural = self._natural_start_on()
         while not self._turns.empty():
-            if is_transition_consent(self._turns.get_nowait()):
+            text = self._turns.get_nowait()
+            if is_transition_consent(text):
                 ready = True
+                if natural and self._start_reason is None:
+                    self._start_reason = START_CONSENT
+            elif natural and is_in_role_opening(text, self._lead_names()):
+                # Owner 2026-12-03: "Hi Pooja." over the replay or the recap starts it too (that
+                # turn was dropped by the SDK, so the pickup line answers it).
+                ready = True
+                if self._start_reason is None:
+                    self._start_reason = START_IN_ROLE
+        if ready and natural:
+            _log.info(
+                "unknown_event", error_type="r1_transition_start", error_category=self._start_reason
+            )
         return ready
 
     async def _say_recap(self) -> bool:
@@ -11810,7 +12508,7 @@ class R1Interview:
         ("Christy, so.", ``is_lead_in_only``) is joined the same way: it is the start of the
         question in the next final, not a question of its own.
         """
-        while is_no_questions(text) or is_lead_in_only(text):
+        while self._wrapup_declined(text) or is_lead_in_only(text):
             self._restart_silence_window()
             kind, more = await self._await_turn(
                 wrapup_settle_seconds(text), hard=self.machine.remaining_wrapup_seconds
@@ -11870,7 +12568,7 @@ class R1Interview:
                 if questions >= WRAPUP_QUESTION_LIMIT:
                     return await self._end_wrapup()
                 continue
-            if is_no_questions(text):
+            if self._wrapup_declined(text):
                 # "Thank you." also cancels a reply before any audio (the logged 4/10 pattern),
                 # and a refusal gets no reply of its own: the owed answer is said first.
                 return await self._end_wrapup()

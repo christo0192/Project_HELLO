@@ -1179,6 +1179,18 @@ TRANSITION_IB_ANSWER_NOTE = (
     "This turn: they are answering your earlier question, which you just asked again. React in "
     "one short sentence to what they said, and ask nothing."
 )
+# Owner 2026-12-03 (R1_NATURAL_START, A.4): the transition answer's own reading of a plain "start
+# now" (the same model call, no second one).  The marker is cut out of the stream before the guard,
+# so it is never spoken, captioned or stored (``r1_session._StartMarkerFilter``); a reply that is
+# the marker alone starts the role-play, and only for a turn that passed every deterministic veto
+# (a question, "not yet", time asked for, a request to repeat or explain never get this line).
+START_MARKER = "[[START_ROLEPLAY]]"
+TRANSITION_START_NOTE = (
+    "This turn: if the candidate asks you nothing and is plainly telling you to begin the "
+    "role-play now (for example \"alright, let's get going\" or \"put me through to her\"), "
+    "reply with exactly " + START_MARKER + " and nothing else. In every other case answer as "
+    "usual and never write " + START_MARKER + "."
+)
 _TRANSITION_PHASES = frozenset({"transition"})
 
 # M032 S5 item 1 (owner's call fda9e9f6, #3-#21: every icebreaker reply opened with a verdict on

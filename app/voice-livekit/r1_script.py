@@ -742,6 +742,140 @@ LINES: dict[str, str] = {
     ),
 }
 
+# Owner 2026-12-03 (R1_NO_SAY_READY): "the bot says when you are ready, say I am ready ... that
+# kind of makes the bot more botty".  No line tells the candidate to say a trigger word any more:
+# each line below that did gets a "-NR" twin in which only that instruction is reworded, in plain
+# spoken English (the I'm ready button may still be named: it is real UI).  A spoken "ready" and
+# the button still start the role-play exactly as before; the session reads natural starts too.
+# Each twin keeps its line's start-question kind (``r1_session._START_QUESTION_OF_LINE``): the
+# briefs' either/or question still asks about questions ("Any questions before we start, or shall
+# we begin?"), the pause prompt and the re-ask still end on a yes/no start question, and the rest
+# still ask no question.  The twins live in their own table, so ``LINES`` (and with it the flag-off
+# texts, the provisional ``r1_lines`` copy and the staged script overrides) is unchanged.
+BRIEF_START_PROMPT_NR = "Shall we start the role-play now, or do you have any questions first?"
+BRIEF_START_PROMPT_NR_2 = "Any questions before we start, or shall we begin?"
+_BRIEF_START_V20 = "When you'd like to begin, just say 'ready' and she'll pick up. "
+_REASK_2_NR = (
+    "I'm still here whenever you're ready. Just tell me when you'd like to begin, or press the "
+    "I'm ready button, and she'll pick up."
+)
+# (the id whose text is spoken today, the instruction in it, what it becomes)
+_NO_SAY_READY_SWAPS: tuple[tuple[str, str, str], ...] = (
+    *(
+        (line_id, BRIEF_START_PROMPT, BRIEF_START_PROMPT_NR)
+        for line_id in (
+            "L-TRANSITION", "L-TRANSITION-THANKS-A", "L-TRANSITION-THANKS-B",
+            "L-TRANSITION-THANKS-C", "L-TRANSITION-BRIDGED", "L-TRANSITION-AGAIN",
+        )
+    ),
+    *(
+        (line_id, BRIEF_START_PROMPT_2, BRIEF_START_PROMPT_NR_2)
+        for line_id in (
+            "L-TRANSITION-W2", "L-TRANSITION-THANKS-A-W2", "L-TRANSITION-THANKS-B-W2",
+            "L-TRANSITION-THANKS-C-W2", "L-TRANSITION-BRIDGED-W2", "L-TRANSITION-AGAIN-W2",
+        )
+    ),
+    *(
+        (line_id, BRIEF_START_PROMPT_SP, BRIEF_START_PROMPT_NR_2)
+        for line_id in (
+            "L-TRANSITION-SP", "L-TRANSITION-THANKS-A-SP", "L-TRANSITION-THANKS-B-SP",
+            "L-TRANSITION-THANKS-C-SP", "L-TRANSITION-BRIDGED-SP", "L-TRANSITION-AGAIN-SP",
+        )
+    ),
+    ("L-TRANSITION-V20", _BRIEF_START_V20, ""),
+    ("L-TRANSITION-BRIDGED-V20", _BRIEF_START_V20, ""),
+    (
+        "L-TRANSITION-AGAIN-PLAIN",
+        "Whenever you're ready, just say 'ready'.",
+        "Just let me know when you'd like to begin.",
+    ),
+    (
+        "L-TRANSITION-AGAIN-PLAIN-SP",
+        "Whenever you're ready, just say 'ready'.",
+        "Just let me know when you'd like to begin.",
+    ),
+    (
+        "L-TRANSITION-RECAP-2",
+        "Say 'ready' when you'd like to start.",
+        "Just let me know when you'd like to start.",
+    ),
+    (
+        "L-TRANSITION-RECAP-2-SP",
+        "Say 'ready' when you'd like to start.",
+        "Just let me know when you'd like to start.",
+    ),
+    (
+        "L-TRANSITION-TAKE-TIME",
+        "Take your time, just say 'ready' when you are.",
+        "Take your time, and let me know when you'd like to begin.",
+    ),
+    (
+        "L-PRESENT-TAKE-TIME",
+        "Take your time, and just say 'ready' whenever you like.",
+        "Take your time, and let me know whenever you'd like to begin.",
+    ),
+    (
+        "L-TRANSITION-NUDGE",
+        "Whenever you're ready, just say ready.",
+        "Take your time. Tell me when you'd like to begin.",
+    ),
+    (
+        "L-TRANSITION-ASK-PAUSE",
+        "shall we begin the role-play? Just say 'ready' whenever you like.",
+        "shall we begin the role-play?",
+    ),
+    (
+        "L-TRANSITION-ASK-PAUSE-SP",
+        "If that covers everything, just say 'ready'. Shall we begin the role-play?",
+        "Shall we begin the role-play?",
+    ),
+    (
+        "L-TRANSITION-REASK",
+        "Shall we start the role-play now? Just say 'ready' when you are, or ask me a question "
+        "first if you have one.",
+        "If you have a question, just ask. Otherwise, shall we start the role-play now?",
+    ),
+    (
+        "L-TRANSITION-REASK-SP",
+        "Just say 'ready', or ask me a question first. Shall we start the role-play?",
+        "If you'd like to ask me something first, go ahead. Otherwise, shall we start the "
+        "role-play?",
+    ),
+    (
+        "L-TRANSITION-REASK-2",
+        "I'm still here whenever you're ready. Just say 'ready', or press the I'm ready button, "
+        "and she'll pick up.",
+        _REASK_2_NR,
+    ),
+    # M034 S08's Meet text (no button), applied after ``meet_line_id``.
+    (
+        "L-TRANSITION-REASK-2-MEET",
+        "Just say 'ready', and she'll pick up.",
+        "Just tell me when you'd like to begin, and she'll pick up.",
+    ),
+)
+
+
+def _no_say_ready_texts() -> dict[str, str]:
+    """The "-NR" twins: each source text with its one instruction reworded, nothing else."""
+    texts: dict[str, str] = {}
+    for line_id, old, new in _NO_SAY_READY_SWAPS:
+        source = LINES[line_id]
+        if source.count(old) != 1:
+            raise ValueError(f"R1_NO_SAY_READY: {line_id} does not hold its instruction once")
+        texts[f"{line_id}-NR"] = source.replace(old, new)
+    return texts
+
+
+NO_SAY_READY_TEXTS: dict[str, str] = _no_say_ready_texts()
+# The id whose "-NR" twin is spoken while ``R1_NO_SAY_READY`` is on.  Applied by the session after
+# ``active_line_id`` and ``meet_line_id`` (``say_ready_free_id``), so every older flag still picks
+# which text is reworded, a Google Meet round gets the button-free twin, and markers, the warm-up
+# order, start questions and the transcript keep the caller's id.  No value is a key.
+NO_SAY_READY_LINES: dict[str, str] = {
+    line_id: f"{line_id}-NR" for line_id, _, _ in _NO_SAY_READY_SWAPS
+}
+
 # Owner 2026-11-19, R1_INTERVIEWER_DEX: swap the name in each Christy line.
 # No line has an interviewer pronoun; placeholders remain unchanged.
 DEX_LINES: dict[str, str] = {
@@ -890,6 +1024,24 @@ def meet_line_id(line_id: str) -> str:
     return MEET_LINES.get(line_id, line_id)
 
 
+def no_say_ready_enabled() -> bool:
+    """``R1_NO_SAY_READY`` (default on; owner 2026-12-03): no scripted line tells the candidate to
+    say the word "ready" (``NO_SAY_READY_LINES``); every line asks or invites in plain words, and
+    each keeps its start-question kind.  Read at use.  Off speaks content revision 55's texts byte
+    for byte.  Rollback: ``fly secrets set R1_NO_SAY_READY=0 -a project-hello-voice``.
+    """
+    return (os.getenv("R1_NO_SAY_READY") or "1").strip().lower() not in _OFF_VALUES
+
+
+def say_ready_free_id(line_id: str) -> str:
+    """The id whose text is spoken for an id ``active_line_id`` (and, in a Google Meet round,
+    ``meet_line_id``) already chose: its "-NR" twin while ``R1_NO_SAY_READY`` is on, else itself.
+    """
+    if no_say_ready_enabled():
+        return NO_SAY_READY_LINES.get(line_id, line_id)
+    return line_id
+
+
 def brief_wording_v2_enabled() -> bool:
     """``R1_BRIEF_WORDING_V2`` (default on; M032 diagnosis 4, D4-BRIEF2): the opening agenda and
     every brief in a person's words (``WORDING_LINES``), with the same facts and the same consent
@@ -963,10 +1115,13 @@ def interviewer_pronouns() -> tuple[str, str, str]:
 
 
 def persona_text(line_id: str) -> str:
-    """Return the active persona's text for a reviewed line."""
+    """Return the active persona's text for a reviewed line (a "-NR" twin included; none of them
+    names the interviewer)."""
     named = _PERSONA_LINES.get(interviewer_persona())
     if named is not None and line_id in named:
         return named[line_id]
+    if line_id in NO_SAY_READY_TEXTS:
+        return NO_SAY_READY_TEXTS[line_id]
     return LINES[line_id]
 
 

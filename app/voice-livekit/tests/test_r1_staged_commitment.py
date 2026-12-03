@@ -685,7 +685,8 @@ class FlagOff(unittest.TestCase):
 
     def test_content_identity_moves_only_the_staged_pin(self):
         from r1_content import content_identity
-        self.assertEqual(content_identity(False).revision, 55)
+        # Owner 2026-12-03: the legacy content moved to revision 65 (R1_NO_SAY_READY); staged stays.
+        self.assertEqual(content_identity(False).revision, 65)
         self.assertEqual(content_identity(True).revision, 64)
 
 

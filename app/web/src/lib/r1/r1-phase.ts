@@ -95,10 +95,11 @@ export const R1_PHASE_LABELS: Readonly<Record<R1Phase, R1PhaseLabel>> = Object.f
 /**
  * The line under the `transition` label while the interviewer is waiting for the candidate and
  * the "I'm ready" button is on screen. It is part of the polite phase region, so the button's
- * arrival is announced; the spoken "ready" is named as an equal way to start.
+ * arrival is announced; telling the interviewer is named as an equal way to start (owner
+ * 2026-12-03: no trigger word to say, the interviewer understands "yes, let's begin").
  */
 export const R1_READY_DETAIL =
-  'Press “I’m ready” when you want to start, or just say “ready”.';
+  'Press “I’m ready” when you want to start, or just say so.';
 
 /**
  * What the label says while the interviewer has announced no phase: waiting for

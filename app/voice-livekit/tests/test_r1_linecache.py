@@ -1097,8 +1097,8 @@ class TestBuildLineCacheVoices(unittest.TestCase):
             self.assertEqual(r1_tts.r1_voice_set().kwargs("interviewer"), roopa)
 
     def test_the_default_cache_builds_two_bulbul_v3_synthesizers(self) -> None:
-        """Owner 2026-12-01: Simran and Kavya on bulbul:v3 are two voices, so two synthesizers
-        and two cache keys for the same line."""
+        """Owner 2026-12-01: Simran and Ritu (Kavya before 2026-12-03) on bulbul:v3 are two
+        voices, so two synthesizers and two cache keys for the same line."""
         import r1_tts
 
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -1113,7 +1113,7 @@ class TestBuildLineCacheVoices(unittest.TestCase):
         self.assertEqual(synths["interviewer"]._kwargs, {
             "model": "bulbul:v3", "speaker": "simran", "pace": 1.0, "temperature": 0.8})
         self.assertEqual(synths["learner"]._kwargs, {
-            "model": "bulbul:v3", "speaker": "kavya", "pace": 1.0, "temperature": 0.8})
+            "model": "bulbul:v3", "speaker": "ritu", "pace": 1.0, "temperature": 0.8})
         self.assertNotEqual(cache.key("Hello there.", "interviewer"),
                             cache.key("Hello there.", "learner"))
 

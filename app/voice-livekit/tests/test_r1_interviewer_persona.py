@@ -516,7 +516,9 @@ class TestLexyInterviewer(unittest.TestCase):
                 hashes.add(r1_content.content_sha256())
                 manifest = r1_content.manifest()
                 script, prompts = manifest["script"], manifest["prompts"]
-                self.assertEqual(manifest["revision"], 55)
+                # Owner 2026-12-03: revision 65 (the "-NR" lines and the start note); 56-64 are
+                # the staged engine's.  The Lexy texts below are unchanged.
+                self.assertEqual(manifest["revision"], 65)
                 self.assertEqual(script["interviewer_name_lexy"], "Lexy")
                 self.assertEqual(script["lexy_lines"], r1_script.LEXY_LINES)
                 for key in ("interviewer_prefix_lexy", "interviewer_prefix_reactions_lexy",

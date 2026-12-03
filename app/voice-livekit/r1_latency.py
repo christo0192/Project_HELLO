@@ -91,8 +91,9 @@ INTERRUPT_MIN_WORDS = 0
 # resumes.  The SDK's own default: it leaves room for Sarvam's final, which cuts the line instead.
 FALSE_INTERRUPTION_TIMEOUT_SEC = 2.0
 # The transition phase used to wait for one word ("ready"), so a turn there committed quickly
-# (unused since 2026-11-03, see the module docstring).  CEILINGS on the session's own numbers
-# (``r1_transition_endpointing``), never a way to wait longer.
+# (unused since 2026-11-03, see the module docstring; no line asks for that word since
+# 2026-12-03).  CEILINGS on the session's own numbers (``r1_transition_endpointing``), never a way
+# to wait longer.
 TRANSITION_ENDPOINT_MIN_DELAY_SEC = 0.4
 TRANSITION_ENDPOINT_MAX_DELAY_SEC = 1.2
 
@@ -238,7 +239,10 @@ def r1_turn_handling() -> dict[str, Any]:
 def r1_transition_endpointing() -> dict[str, float]:
     """The endpointing pair for the TRANSITION phase: the session's, capped at 0.4 / 1.2 s.
 
-    The candidate's only job there is to say "ready", so a short turn should commit quickly.
+    The candidate's only job there was to say "ready", so a short turn should commit quickly.
+    Unused since 2026-11-03 (module docstring), and the premise is gone since owner 2026-12-03:
+    no line asks for the word any more and the candidate starts in their own words
+    (``R1_NO_SAY_READY``, ``R1_NATURAL_START``), so re-applying it would cut those turns short.
     The pair never exceeds the session's own (an operator who lowered
     ``R1_ENDPOINT_MIN_DELAY_SEC`` below 0.4 s keeps the lower value), and its maximum never
     undercuts its minimum.  Handed to ``AgentSession.update_options(endpointing_opts=...)`` on
