@@ -8,11 +8,9 @@ import { R1RoleplayTimer } from '../candidate-r1/R1RoleplayTimer';
 import { R1ScenarioCard } from '../candidate-r1/R1ScenarioCard';
 import { R1_MEET_INTERVIEWER_NAME, R1_MEET_TILE_COPY } from '../candidate-r1/r1-meet-copy';
 import type { MeetStage } from '../candidate-r1/R1MeetTile';
-import type { R1GlowEngine, R1GlowEngineView, R1GlowLook } from './glow-engine';
+import type { R1GlowEngine, R1GlowEngineView } from './glow-engine';
 import type { R1GlowFailure } from './glow-fallback';
-
-/** The engine must be drawing within this long of the tile mounting, or the classic tile returns. */
-export const R1_GLOW_LOAD_TIMEOUT_MS = 12_000;
+import { lookOf, R1_GLOW_LOAD_TIMEOUT_MS } from './glow-look';
 
 /** The 1280x720 stage the Recall bot renders and sends; any other window scales it to fit. */
 const STAGE_W = 1280;
@@ -60,21 +58,6 @@ function textOf(stage: MeetStage): { title: string; body: string | null } {
       return R1_MEET_TILE_COPY.ended[stage.reason];
     case 'unavailable':
       return R1_MEET_TILE_COPY.unavailable;
-  }
-}
-
-export function lookOf(stage: MeetStage): R1GlowLook {
-  switch (stage.name) {
-    case 'idle':
-      return 'idle';
-    case 'connecting':
-      return 'connecting';
-    case 'live':
-      return 'live';
-    case 'ended':
-      return stage.reason === 'agent_ended' ? 'ended' : 'problem';
-    case 'unavailable':
-      return 'problem';
   }
 }
 

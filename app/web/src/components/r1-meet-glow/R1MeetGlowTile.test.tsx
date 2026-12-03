@@ -11,9 +11,8 @@ import {
 import { R1_SCENARIO_COPY } from '../candidate-r1/r1-scenario';
 import type { MeetStage } from '../candidate-r1/R1MeetTile';
 import type { R1GlowEngineDeps } from './glow-engine';
+import { lookOf, R1_GLOW_LOAD_TIMEOUT_MS } from './glow-look';
 import {
-  lookOf,
-  R1_GLOW_LOAD_TIMEOUT_MS,
   R1MeetGlowBoundary,
   R1MeetGlowTile,
   type R1MeetGlowTileProps,

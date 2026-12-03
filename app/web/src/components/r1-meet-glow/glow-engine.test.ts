@@ -136,7 +136,9 @@ class FakeAudioContext {
   sources: FakeContext['sources'] = [];
   close = vi.fn(() => Promise.resolve());
   resume = vi.fn(() => Promise.resolve());
-  constructor(readonly options: unknown) {
+  readonly options: unknown;
+  constructor(options: unknown) {
+    this.options = options;
     contexts.push(this as unknown as FakeContext);
   }
   createMediaStreamSource(stream: { id: string }) {

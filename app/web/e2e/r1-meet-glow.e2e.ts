@@ -179,11 +179,9 @@ async function mainThread(page: Page, ms: number): Promise<{ taskMsPerSec: numbe
 }
 
 test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
-  test.beforeEach(({}, testInfo) => {
-    test.skip(testInfo.project.name !== 'desktop', 'one 1280x720 run is the check');
-  });
 
-  test('walks the interview: every state only while it is really happening', async ({ r1 }) => {
+  test('walks the interview: every state only while it is really happening', async ({ r1 }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'one 1280x720 run is the check');
     test.setTimeout(180_000);
     const { page } = r1;
     const requests: string[] = [];
@@ -336,7 +334,8 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     r1.expectHealthy();
   });
 
-  test('a technical stop shows the problem look, and the classic marker draws the classic tile', async ({ r1 }) => {
+  test('a technical stop shows the problem look, and the classic marker draws the classic tile', async ({ r1 }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'one 1280x720 run is the check');
     const { page } = r1;
     await installSound(page);
     await openBridge(r1);

@@ -96,13 +96,14 @@ export function R1MeetBridgePage() {
   // or publish a track, so every step checks `mountedRef` before it acts.
   useEffect(() => {
     mountedRef.current = true;
+    const feed = feedRef.current;
     return () => {
       mountedRef.current = false;
       controllerRef.current?.dispose();
       controllerRef.current = null;
       audioTrackRef.current?.stop();
       audioTrackRef.current = null;
-      clearR1MeetFeed(feedRef.current);
+      clearR1MeetFeed(feed);
     };
   }, []);
 
