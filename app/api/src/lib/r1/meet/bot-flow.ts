@@ -74,6 +74,7 @@ import {
   type R1MeetTransitionAnswer,
 } from './runtime-store.js';
 import { r1MeetBridgePageUrl, type MintedR1MeetTicket } from './ticket.js';
+import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
 
 /** No bot is created once the slot is this far in (or the slot has ended, whichever is first). */
 export const R1_MEET_LATE_CREATE_LIMIT_MS = 15 * 60 * 1000;
@@ -213,7 +214,12 @@ export async function ensureBot(
   let outputMediaUrl: string | null = null;
   if (deps.config.armAtCreate) {
     createTicket = deriveR1MeetCreateTicket(deps, booking, profile.botJoinLeadSec, nowMs);
-    outputMediaUrl = createTicket === null ? null : r1MeetBridgePageUrl(deps.config.bridgePageUrl, createTicket.ticket);
+    // The camera tile switch (tile-config.ts), read only when a page goes into the body.
+    const tileSwitch = r1MeetTileSwitch(deps.env ?? process.env);
+    if (tileSwitch.invalid) deps.log.error({ error_category: R1_MEET_TILE_SWITCH_INVALID });
+    outputMediaUrl = createTicket === null
+      ? null
+      : r1MeetBridgePageUrl(deps.config.bridgePageUrl, createTicket.ticket, tileSwitch.tile);
     if (outputMediaUrl === null) createTicket = null;
   }
 
