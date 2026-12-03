@@ -2857,6 +2857,44 @@ its 12 characters hold ten digits in a row (revision 24's do), as the logger dro
   Rollback: `fly secrets set R1_START_ASK_ONCE=0 -a project-hello-voice` (a start question after
   every answer, rotated, as before).
 
+**Natural starts and no "say ready" (owner 2026-12-03, content revision 65; 56-64 are the staged engine's):**
+
+* **`R1_NO_SAY_READY`** (default on). No scripted line tells the candidate to say the word "ready"
+  (the HR business head found it "botty"). 33 "-NR" twins (`r1_script.NO_SAY_READY_TEXTS`) reword
+  only that instruction: the brief ends "Any questions before we start, or shall we begin?", the
+  quiet-pause prompt is "Shall we begin the role-play?", the nudge is "Take your time. Tell me when
+  you'd like to begin.", the re-ask is "If you'd like to ask me something first, go ahead.
+  Otherwise, shall we start the role-play?". The browser re-ask still names the I'm ready button
+  (real UI); the Google Meet one does not. Each twin keeps its line's start-question kind, so a
+  bare "yes" and "no" are read as before. Applied after the older routing and the Meet variants
+  (`say_ready_free_id`), legacy flow only. Rollback: `fly secrets set R1_NO_SAY_READY=0 -a
+  project-hello-voice` (revision 55's lines byte for byte).
+* **`R1_NATURAL_START`** (default on). Saying "ready", a start phrase and the button work as
+  before; the role-play also starts on: a yes with a few agreeing words ("Yes, we can.", "Yeah,
+  that's fine, go on.") after a yes/no start question, or after an either/or one when the words
+  name going ahead; "No.", "No questions.", "Nope, I'm good.", "Nothing from my side." after an
+  either/or start question (each asks about questions; a "no" to the yes/no "Shall we begin the
+  role-play?" never starts); an opening addressed to the learner by her name ("Hi Pooja.", "Hello
+  Pooja, this is Arun from Interview Kickstart, is this a good time?"); and the transition
+  answer's own reading of a plain "start now" (the same model call writes a marker that is cut out
+  of the stream before the guard, so it is never spoken or stored; Lexy says the pickup bridge).
+  These are read on the committed turn, never on one final of it. An opening read at its final
+  skips the scripted pickup when its turn has not committed yet: the turn commits in the role-play
+  and the learner answers it herself (`r1_transition_in_role_pickup`); otherwise the pickup line
+  is said as before. Never a start: a question, "not yet", a request for time ("give me a
+  minute", "30 seconds", "wait", "let me check") or a request to repeat or explain; a model error,
+  a timeout or a malformed marker starts nothing (`r1_transition_marker_dropped`).
+  `session_facts.start_reason` and the `r1_transition_start` log line name the rule: `button`,
+  `consent`, `short_yes`, `hand_back`, `yes`, `no_questions`, `in_role`, `model`. Legacy flow
+  only. Rollback: `fly secrets set R1_NATURAL_START=0 -a project-hello-voice` (only "ready", a
+  start phrase, a bare yes to a yes/no start question, "go ahead" or the button, as before).
+* **`R1_WRAPUP_NO_OPENER`** (default on). In the wrap-up, a short turn that opens with a clear
+  "no", carries no question and leaves at most three unknown words ("No, all done.", a garbled "No,
+  we're good.") ends the wrap-up after Lexy's first question; before, one word the refusal
+  allowlist did not know made it a question, the model answered "Good to know" and asked for more
+  questions again. "No, but one thing ..." and "No, actually, when will I hear back?" are still
+  answered. Rollback: `fly secrets set R1_WRAPUP_NO_OPENER=0 -a project-hello-voice`.
+
 ### Diagnosis 3 fixes (M032 live simulation int-live-3, Christy lane)
 
 * **`R1_BRIEF_VARIETY`** (default on, only with `R1_TRANSITION_REPAIR`). The replay is

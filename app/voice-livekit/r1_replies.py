@@ -394,6 +394,12 @@ class Reply:
     # the model's reply when the guard cut that reply down to a bare confirmation ("That's right,
     # yes.") and the candidate's turn asked a second question ("" for none).
     confirm_extra: str = ""
+    # Owner 2026-12-03 (R1_NATURAL_START): a reply of Lexy's before the role-play has the start
+    # marker cut out of its stream (``start_filter``), and, when the turn passed every veto
+    # (``start_armed``), a reply that is the marker alone starts the role-play instead of being
+    # spoken.  The marker never reaches speech, captions or the transcript.
+    start_filter: bool = False
+    start_armed: bool = False
 
 
 def llm_messages(
@@ -593,6 +599,9 @@ def fidelity_events(
 # "button" or "spoken"; ``pressed_during`` is "brief", "replay", "recap", "answer" or "wait".
 EXTRA_FACT_KEYS = (
     "start_by",
+    # Owner 2026-12-03 (R1_NATURAL_START): which rule started the role-play (a closed label:
+    # "button", "consent", "short_yes", "hand_back", "yes", "no_questions", "in_role", "model").
+    "start_reason",
     "pressed_during",
     "transition_recaps",
     "icebreaker_repeat_deferrals",

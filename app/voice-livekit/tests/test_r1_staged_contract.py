@@ -148,17 +148,20 @@ class DarkContracts(unittest.TestCase):
                 # Preserve insertion order too: the persisted JSON wire bytes,
                 # not merely equality of parsed objects or sorted keys.
                 self.assertEqual(json.dumps(actual), expected)
+        # Owner 2026-12-03 (legacy content revision 65): the legacy pin moved on purpose; the
+        # staged identity below is unchanged.
         self.assertEqual(hashlib.sha256(canonical(r1_content.legacy_manifest()).encode()).hexdigest(),
-                         '40f8e71a6675dcc240264f64c4b6c66c89a41bf33e479f427c773f86920e97bc')
+                         '601a35ec41d56a9595277d6db8019cc763845999d276ce09c6d3e725a846da65')
 
     def test_content_selection_is_explicit_and_environment_independent(self):
         legacy = r1_content.content_identity(False)
         staged = r1_content.content_identity(True)
-        self.assertEqual(legacy.revision, 55)
+        self.assertEqual(legacy.revision, 65)
         self.assertEqual(staged.revision, 64)
         self.assertNotEqual(legacy.sha256, staged.sha256)
         self.assertEqual(staged.sha256, hashlib.sha256(canonical(staged_manifest()).encode()).hexdigest())
-        # S05 adds the enrolment outcome, condition, confirmation and rescue lines; legacy keeps v55.
+        # S05 adds the enrolment outcome, condition, confirmation and rescue lines; legacy kept v55
+        # until owner 2026-12-03 moved it to v65 (no staged text changed).
         self.assertEqual(staged.sha256, '40b5c1fd3273b08b0db89171b7ceeead46769bb058cfbf6861e38447ed033e64')
         with mock.patch.dict(os.environ, {'R1_STAGED_ROLEPLAY': '1'}):
             self.assertEqual(r1_content.content_identity(False), legacy)

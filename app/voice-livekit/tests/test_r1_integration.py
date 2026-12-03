@@ -5610,8 +5610,11 @@ class TestReactionVarietyWiring(unittest.IsolatedAsyncioTestCase):
             texts["L-TRANSITION-THANKS-B"].startswith(f"Thanks for walking me through that, {name}.")
         )
         self.assertTrue(texts["L-TRANSITION-THANKS-C"].startswith(f"Got it, thank you, {name}."))
-        # D4-BRIEF2: the body the session speaks (R1_BRIEF_WORDING_V2 picks the reworded one).
-        active = r1_script.active_line_id
+        # D4-BRIEF2: the body the session speaks (R1_BRIEF_WORDING_V2 picks the reworded one;
+        # owner 2026-12-03, R1_NO_SAY_READY: then its "-NR" twin, ``say_ready_free_id``).
+        def active(line_id: str) -> str:
+            return r1_script.say_ready_free_id(r1_script.active_line_id(line_id))
+
         body = r1_script.line(active("L-TRANSITION-BRIDGED"), **rig.persona.line_values)
         for text in texts.values():
             self.assertTrue(text.endswith(body))
@@ -5823,22 +5826,38 @@ class TestDiagnosis4Transition(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rig.interview._presence_lines(), ("L-PRESENT",))
         self.assertEqual(
             rig.interview.render_line("L-PRESENT-TAKE-TIME"),
-            "Yes, I'm here. Take your time, and just say 'ready' whenever you like.",
+            "Yes, I'm here. Take your time, and let me know whenever you'd like to begin.",
         )
+        with _env(R1_NO_SAY_READY="0"):  # owner 2026-12-03: the rollback is revision 55's text
+            self.assertEqual(
+                rig.interview.render_line("L-PRESENT-TAKE-TIME"),
+                "Yes, I'm here. Take your time, and just say 'ready' whenever you like.",
+            )
 
     async def test_the_reworded_brief_keeps_consent(self) -> None:
         rig = await self.rig()
         brief = rig.interview.render_line(rig.interview._brief_line)
-        # Owner 2026-11-24 (R1_SPOKEN_LINES): the 'ready' instruction, then the question last.
-        self.assertTrue(brief.endswith(
-            "Just say 'ready' to begin, and she'll pick up. Any questions before we start?"
-        ))
+        # Owner 2026-11-24 (R1_SPOKEN_LINES): the question last.  Owner 2026-12-03
+        # (R1_NO_SAY_READY): no 'ready' instruction; the either/or question asks about questions.
+        self.assertTrue(brief.endswith("Any questions before we start, or shall we begin?"))
+        with _env(R1_NO_SAY_READY="0"):
+            self.assertTrue(rig.interview.render_line(rig.interview._brief_line).endswith(
+                "Just say 'ready' to begin, and she'll pick up. Any questions before we start?"
+            ))
         for text in ("No questions.", "No."):
             with self.subTest(text=text):
+                # Owner 2026-12-03 (R1_NATURAL_START): "no questions" to it starts the role-play.
                 rig = await self.rig()
+                self.assertEqual(rig.interview._transition_action(text), r1_session._TRANSITION_READY)
                 self.assertIsNone(await rig.converse(text))
-                self.assertFalse(rig.interview._transition_consented)
-                self.assertEqual(rig.interview._transition_action(text), r1_session._TRANSITION_NUDGE)
+                self.assertTrue(rig.interview._transition_consented)
+                with _env(R1_NATURAL_START="0"):  # the release before: the nudge, no consent
+                    rig = await self.rig()
+                    self.assertIsNone(await rig.converse(text))
+                    self.assertFalse(rig.interview._transition_consented)
+                    self.assertEqual(
+                        rig.interview._transition_action(text), r1_session._TRANSITION_NUDGE
+                    )
         rig = await self.rig()
         self.assertEqual(rig.interview._transition_action("Ready."), r1_session._TRANSITION_READY)
 

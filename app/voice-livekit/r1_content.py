@@ -434,8 +434,17 @@ import r1_world
 #    the spoken lines (r1_script.LEXY_LINES, the name swapped and nothing else); her prefixes,
 #    wrap-up note, end-intent system and after-aside context are pinned beside Dex's and
 #    Christy's, which stay as the rollbacks.  No existing text changed.
-CONTENT_REVISION = 55
-LEGACY_CONTENT_REVISION = 55
+# 65: owner 2026-12-03 (R1_NO_SAY_READY, R1_NATURAL_START): no scripted line tells the candidate to
+#    say "ready" any more: 33 "-NR" twins (r1_script.NO_SAY_READY_TEXTS, NO_SAY_READY_LINES) reword
+#    only that instruction ("Any questions before we start, or shall we begin?", "Shall we begin
+#    the role-play?", "Take your time. Tell me when you'd like to begin."), each keeping its
+#    start-question kind; and the transition answer's start reading (r1_prompts.START_MARKER,
+#    TRANSITION_START_NOTE), cut from the stream before it can be spoken.  No existing text
+#    changed: with both flags off every line and note is revision 55's.  Revisions 56-64 are the
+#    staged engine's (r1_staged_content; the API reads 56-58 as superseded staged pins), so the
+#    legacy line takes the next free number: CONTENT_REVISION = max(55, 64) + 1.
+CONTENT_REVISION = 65
+LEGACY_CONTENT_REVISION = 65
 
 
 def _persona_manifest(persona: r1_personas.Persona) -> dict[str, Any]:
@@ -917,6 +926,9 @@ def manifest() -> dict[str, Any]:
             "agenda_w4_lines": dict(r1_script.AGENDA_W4_LINES),
             # Revision 54 (R1_SPOKEN_LINES).
             "spoken_lines": dict(r1_script.SPOKEN_LINES),
+            # Revision 65 (R1_NO_SAY_READY).
+            "no_say_ready_lines": dict(r1_script.NO_SAY_READY_LINES),
+            "no_say_ready_texts": dict(r1_script.NO_SAY_READY_TEXTS),
             "transition_quiet_fallback": r1_script.TRANSITION_QUIET_FALLBACK,
             "learner_filler_variants": list(r1_script.LEARNER_FILLER_VARIANTS),
             "learner_filler_short": r1_script.LEARNER_FILLER_SHORT,
@@ -1152,6 +1164,9 @@ def manifest() -> dict[str, Any]:
             "transition_reminder": r1_prompts.TRANSITION_REMINDER,
             "transition_reminder_repaired": r1_prompts.TRANSITION_REMINDER_REPAIRED,
             "transition_ib_answer_note": r1_prompts.TRANSITION_IB_ANSWER_NOTE,
+            # Revision 65 (R1_NATURAL_START): the transition answer's start reading.
+            "transition_start_note": r1_prompts.TRANSITION_START_NOTE,
+            "start_marker": r1_prompts.START_MARKER,
             "getting_to_know_you_note": r1_prompts.GETTING_TO_KNOW_YOU_NOTE,
             "learner_prefixes": {
                 f"{p.id}.{v.id}": r1_prompts.learner_prefix(r1_personas.resolve_persona(

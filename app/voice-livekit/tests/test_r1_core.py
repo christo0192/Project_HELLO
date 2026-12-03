@@ -11218,6 +11218,10 @@ class TestTransitionConsent(R1TestCase):
                 self.assertEqual(self.interview._transition_answers, 0)
                 self.assertEqual(self.session.spoken[-1], self.spoken_line("L-PICKUP"))
 
+    # Owner 2026-12-03 (R1_NATURAL_START): with the flag on, a "no" to the brief's "Any questions
+    # before we start, or shall we begin?" starts the role-play (``test_r1_natural_start``); this
+    # pins the flag-off behaviour.
+    @mock.patch.dict(os.environ, {"R1_NATURAL_START": "0"})
     async def test_a_bare_no_to_any_questions_first_gets_the_nudge(self) -> None:
         # Repair (round 2): "No." / "Nope." / "No, thank you." are backchannel words and got
         # nothing at all: 20 s of dead air until L-TRANSITION-REASK.
@@ -11272,10 +11276,8 @@ class TestTransitionConsent(R1TestCase):
         await self.advance_to_transition(run)
         brief = self.spoken_line("L-TRANSITION")
         # D4-BRIEF2 (R1_BRIEF_WORDING_V2): one start prompt.  Owner 2026-11-24 (R1_SPOKEN_LINES):
-        # the instruction first and the question last.
-        self.assertTrue(brief.endswith(
-            "Just say 'ready' to begin, and she'll pick up. Any questions before we start?"
-        ))
+        # the question last.  Owner 2026-12-03 (R1_NO_SAY_READY): no "just say 'ready'" any more.
+        self.assertTrue(brief.endswith("Any questions before we start, or shall we begin?"))
         agent = R1Agent(run.interview)
         for text in (
             "So can I ask couple of questions before we start the role play?",

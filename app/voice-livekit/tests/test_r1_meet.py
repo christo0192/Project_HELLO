@@ -1164,7 +1164,14 @@ class TestMeetSessionPlumbing(MeetRunnerRig, unittest.IsolatedAsyncioTestCase):
 import re  # noqa: E402
 
 from r1_phases import R1Phase  # noqa: E402
-from r1_script import LINES, MEET_LINES, active_line_id, line, meet_line_id  # noqa: E402
+from r1_script import (  # noqa: E402
+    LINES,
+    MEET_LINES,
+    active_line_id,
+    line,
+    meet_line_id,
+    say_ready_free_id,
+)
 from tests.test_r1_core import (  # noqa: E402
     Clock,
     FakePublication,
@@ -1309,7 +1316,8 @@ class TestMeetRendering(MeetCase):
                 values = {"first_name": meet._first_name(), **meet.persona.line_values}
                 for line_id in LINES:
                     if line_id in MEET_LINES:
-                        expected = line(MEET_LINES[line_id], **values)
+                        # Owner 2026-12-03 (R1_NO_SAY_READY): the Meet text's "-NR" twin, if any.
+                        expected = line(say_ready_free_id(MEET_LINES[line_id]), **values)
                         self.assertEqual(meet.render_line(line_id), expected, line_id)
                         self.assertNotEqual(browser.render_line(line_id), expected, line_id)
                     else:
@@ -1324,10 +1332,15 @@ class TestMeetRendering(MeetCase):
                 self.assertIsNone(browser._meet)
                 values = {"first_name": browser._first_name(), **browser.persona.line_values}
                 for line_id in LINES:
-                    self.assertEqual(
-                        browser.render_line(line_id), line(active_line_id(line_id), **values),
-                        line_id,
-                    )
+                    # Owner 2026-12-03 (R1_NO_SAY_READY): then the "-NR" twin, if any.
+                    spoken = say_ready_free_id(active_line_id(line_id))
+                    self.assertEqual(browser.render_line(line_id), line(spoken, **values), line_id)
+                with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+                    for line_id in LINES:  # the rollback: revision 55's routing exactly
+                        self.assertEqual(
+                            browser.render_line(line_id), line(active_line_id(line_id), **values),
+                            line_id,
+                        )
 
     async def test_the_meet_openings_name_the_interviewer_the_flag_picks(self) -> None:
         for persona, name in INTERVIEWERS:
@@ -1558,10 +1571,17 @@ class TestMeetNoButtonOrLinkWording(MeetCase):
         said = self.record_markers(self.interview)
         self.interview._enter(R1Phase.TRANSITION)
         await self.interview.say("L-TRANSITION-REASK-2")
-        text = self.text_of("L-TRANSITION-REASK-2-MEET")
+        # Owner 2026-12-03 (R1_NO_SAY_READY): the Meet text's button-free twin, with no "say
+        # 'ready'" either (``say_ready_free_id`` runs after ``meet_line_id``).
+        text = self.text_of("L-TRANSITION-REASK-2-MEET-NR")
         self.assertEqual(self.session.spoken, [text])
-        self.assertIn("say 'ready'", text)
+        self.assertNotIn("say 'ready'", text)
+        self.assertIn("she'll pick up", text)
         self.assertIsNone(BANNED.search(text))
+        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+            old = self.interview.render_line("L-TRANSITION-REASK-2")
+        self.assertEqual(old, self.text_of("L-TRANSITION-REASK-2-MEET"))
+        self.assertIn("say 'ready'", old)
         self.assertEqual(said, [("L-TRANSITION-REASK-2", text)])  # the marker is the base id
         self.assertEqual(
             self.interview._start_question,
