@@ -805,7 +805,6 @@ describe('the R1 interview’s own status (0156)', () => {
   it.each([
     ['advanced', 'R1 status: Selected'],
     ['rejected', 'R1 status: Rejected'],
-    ['hold_flag', 'R1 status: Borderline'],
     ['pending_reject_cancelled', 'R1 status: Reject cancelled by HR'],
   ])('%s shows as a plain chip that says it is R1’s', async (write, words) => {
     await opened(review({ round: { ...review().round, status_write: write } }));
@@ -813,6 +812,11 @@ describe('the R1 interview’s own status (0156)', () => {
     expect(chip.className).toContain('--c-border-light');
     expect(chip).not.toHaveClass('bg-closed-soft');
     expect(chip).not.toHaveClass('bg-ready-soft');
+  });
+
+  it('says nothing for Borderline: the verdict carries it, whether automatic R1 status is on or off', async () => {
+    await opened(review({ round: { ...review().round, recommendation: 'hold', status_write: 'hold_flag' } }));
+    expect(screen.getByRole('list', { name: 'About this interview' })).not.toHaveTextContent(/R1 status:/);
   });
 
   it('says nothing for an effect not applied (automatic R1 status off)', async () => {

@@ -42,6 +42,14 @@
 # token `no_assessment` is its own answer, and the backfill's token
 # `ashby_candidate_tag_verdict` is the call only its candidate-wide body makes.
 #
+# 0156 (R1 own status) re-declares the five R1 status RPCs and the 0125 zero-answer
+# relabel. The R1 status bodies audit on the round with `new_r1_status`, a key no
+# earlier body writes; r1_apply_status_effect is pinned on `status_written_at =
+# v_written,` (the review fix: 0122 carried the old time over), the override
+# monitor on its one-line `filter (where w.status_write` (0122 split it over two
+# lines and joined the candidate), and the relabel on the R1 exclusion
+# `rs.interview_round_id is not null`, which 0125's body does not contain.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -72,6 +80,12 @@ CHECKS=(
   "screening_v2.enqueue_ashby_recommendation_tag(uuid,uuid,uuid,timestamptz)|enqueue_ashby_operation"
   "screening_v2.ashby_candidate_tag_verdict(uuid,text)|no_assessment"
   "screening_v2.backfill_ashby_recommendation_tags(boolean,timestamptz)|ashby_candidate_tag_verdict"
+  "screening_v2.r1_attach_assessment(uuid,uuid,uuid,text,numeric,boolean,jsonb,timestamptz)|new_r1_status"
+  "screening_v2.r1_apply_status_effect(uuid,uuid,text,jsonb,timestamptz)|status_written_at = v_written,"
+  "screening_v2.r1_check_override_rate(timestamptz,integer,numeric)|filter (where w.status_write"
+  "screening_v2.r1_apply_due_pending_rejects(timestamptz,integer)|new_r1_status"
+  "screening_v2.r1_cancel_pending_reject(uuid,uuid,timestamptz)|new_r1_status"
+  "screening_v2.relabel_zero_answer_phone_engagement(uuid,uuid,timestamptz)|rs.interview_round_id is not null"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -138,9 +138,7 @@ export function r1ResultLine(rounds: readonly R1Round[]): string | null {
   if (!view.recommendation) return null;
   const figure = view.overall === null ? '' : ` ${Math.round(view.overall)}`;
   const warnings = view.hasWarnings ? ', with warnings' : '';
-  // Borderline would only repeat the verdict beside it, so the line names the decision states only.
-  const status = r1OwnStatus(round);
-  const own = status && status.key !== 'borderline' ? r1OwnStatusLine(status) : null;
+  const own = r1OwnStatusLine(r1OwnStatus(round));
   return `R1 role-play: ${R1_RECOMMENDATION_LABEL[view.recommendation]}${figure} (AI${warnings})${own ? ` · ${own}` : ''}`;
 }
 

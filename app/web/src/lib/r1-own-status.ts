@@ -6,13 +6,15 @@
  * never the candidate's screening status, so it is always said with "R1 status:" in front and is drawn
  * as a plain (neutral) chip: never in the words or the colours of the Logsheet's candidate status.
  *
- * Only the states a recruiter acts on get words. The records of an effect NOT applied (`flag_off`,
- * `human_review`, `round_not_final`, `decision_blocked`, `pending_reject_dropped`, the historic
- * `cas_lost`) show nothing here, as before: the verdict line already says what the AI recommended.
+ * Only the decisions automatic R1 status makes get words: Selected, Reject pending, Rejected, and HR's
+ * cancel. Borderline (`hold_flag`) is not one: the database records it whether or not the switch is on,
+ * and the AI verdict beside it already says Borderline, so it adds nothing here. The records of an effect
+ * NOT applied (`flag_off`, `human_review`, `round_not_final`, `decision_blocked`, `pending_reject_dropped`,
+ * the historic `cas_lost`) show nothing either, as before.
  */
 import { formatDateTime } from './datetime';
 
-export type R1OwnStatusKey = 'selected' | 'reject_pending' | 'rejected' | 'borderline' | 'reject_cancelled';
+export type R1OwnStatusKey = 'selected' | 'reject_pending' | 'rejected' | 'reject_cancelled';
 
 export interface R1OwnStatus {
   key: R1OwnStatusKey;
@@ -35,8 +37,6 @@ export function r1OwnStatus(
         : { key: 'reject_pending', text: 'Reject pending' };
     case 'rejected':
       return { key: 'rejected', text: 'Rejected' };
-    case 'hold_flag':
-      return { key: 'borderline', text: 'Borderline' };
     case 'pending_reject_cancelled':
       return { key: 'reject_cancelled', text: 'Reject cancelled by HR' };
     default:

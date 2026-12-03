@@ -107,9 +107,9 @@ const SCORING_DESCRIPTION =
   'Scores run from 0 to 100. At or above the Select score the recommendation is Select; at or ' +
   'above the Borderline score it is Borderline; below that it is Reject.';
 const AUTO_STATUS_DESCRIPTION =
-  'When on, each scored R1 interview sets its own R1 status: Select makes it Selected at once, ' +
-  'Reject makes it Rejected after a 24-hour window HR can cancel, and Borderline is shown as ' +
-  'Borderline. This is the R1 interview’s status only: it never changes the candidate’s ' +
+  'When on, each scored R1 interview sets its own R1 status: Select makes it Selected at once, and ' +
+  'Reject makes it Rejected after a 24-hour window HR can cancel. Borderline sets no status: the AI ' +
+  'recommendation says it. This is the R1 interview’s status only: it never changes the candidate’s ' +
   'screening status. Interviews scored while it was off keep their result as it is.';
 const READING_DESCRIPTION =
   'Copy the month-to-date WebRTC minutes from the LiveKit dashboard. The Cloud-pool guard never ' +

@@ -276,9 +276,13 @@ begin
     v_write := 'flag_off';
   else
     -- The ONE candidate column read: an open appeal blocks decision use (unchanged rule). The round's
-    -- foreign key guarantees the candidate exists. Read, never locked: nothing is written to it.
+    -- foreign key guarantees the candidate exists. FOR SHARE, as 0122's FOR UPDATE did, serialises
+    -- with an appeal being opened (create_appeal UPDATEs this row) so the check cannot miss it; nothing
+    -- is written to the candidate. Lock order: settings, round, then the candidate (share). Neither
+    -- create_appeal nor any TA status writer locks a round or r1_settings, so no cycle can form.
     select c.decision_use_blocked_at into v_blocked
-      from screening_v2.candidates c where c.id = v_round.candidate_id;
+      from screening_v2.candidates c where c.id = v_round.candidate_id
+       for share;
     if v_blocked is not null then
       v_write := 'decision_blocked';
     elsif v_rec = 'advance' then
@@ -315,7 +319,14 @@ begin
   update screening_v2.interview_rounds
      set status_write = v_write,
          status_write_assessment_id = p_assessment_id,
-         status_written_at = coalesce(v_written, status_written_at),
+         -- The new assessment's decision REPLACES the round's previous one (the latest attempt is the
+         -- round's result). Nothing of an earlier decision carries over: a stale status_written_at
+         -- would leave a new pending reject that neither the due sweep nor HR's cancel can ever close
+         -- (both require it null), and would mis-order the override window; a stale cancel stamp
+         -- would describe a decision that is no longer the round's. The audit rows keep the history.
+         status_written_at = v_written,
+         pending_reject_cancelled_at = null,
+         pending_reject_cancelled_by = null,
          pending_reject_until = case when v_write = 'pending_reject' then v_pending else null end,
          -- Kept only while a window is open: the close of the window audits with the same versions.
          status_write_audit = case when v_write = 'pending_reject' then v_audit else null end,
@@ -436,8 +447,10 @@ begin
     v_drop := null;
     -- The versions the window was opened with ride along on every audit row written here.
     v_audit := coalesce(v_round.status_write_audit, '{}'::jsonb);
+    -- FOR SHARE: the same appeal serialisation and lock order (settings, round, candidate) as §4.
     select c.decision_use_blocked_at into v_blocked
-      from screening_v2.candidates c where c.id = v_round.candidate_id;
+      from screening_v2.candidates c where c.id = v_round.candidate_id
+       for share;
     if not v_settings.auto_status_enabled then
       v_drop := 'auto_status_off';
     elsif v_round.pending_reject_until < p_now - interval '1 hour' then

@@ -1152,13 +1152,48 @@ R1 status: `decision_blocked`). `candidate_status_at_send` is still stored and d
 nothing. R1 assessments carry `assessments.source = 'r1'` (older ones were backfilled;
 only that column changed), and the CSV export labels them `r1_interview_scorecard` /
 `r1_interview_transcript`. The pages show the R1 status as "R1 status: Selected",
-"R1 status: Reject pending until <time>", "R1 status: Rejected", "R1 status:
-Borderline" or "R1 status: Reject cancelled by HR" (R1 review, R1 interviews list,
-candidate R1 tab and header line); the Logsheet and the Dashboard never show it.
+"R1 status: Reject pending until <time>", "R1 status: Rejected" or "R1 status: Reject
+cancelled by HR" (R1 review, R1 interviews list, candidate R1 tab and header line); the
+Logsheet and the Dashboard never show it. Borderline gets no R1 status words: the
+database records `hold_flag` whether or not the switch is on, and the AI recommendation
+beside it already says Borderline. Every other value (`flag_off`, `human_review`, ...)
+shows nothing either.
+
+**Post-deploy check after 0156 (read-only).** The migration runs before the new API
+starts, so an R1 result scored by the OLD API in that gap keeps `source = 'browser'` and
+the one-time backfill never sees it. Nothing breaks: the CSV export and the 0125 phone
+relabel recognise an R1 row by its interview-round session, not only by the tag. Run
+this once the new API is live; it should answer 0:
+
+```sql
+select count(*) as r1_rows_not_tagged
+  from screening_v2.assessments a
+ where a.source <> 'r1'
+   and exists (select 1 from screening_v2.call_sessions s
+                where s.id = a.session_id and s.interview_round_id is not null);
+```
+
+If it is not 0, the corrective statement below is a **MANUAL PRODUCTION WRITE** (owner
+approval first, never from an agent). It is 0156 §2 again: it changes `source` only, with
+the `updated_at` trigger held off inside the same transaction.
+
+```sql
+begin;
+alter table screening_v2.assessments disable trigger trg_v2_assess_updated;
+update screening_v2.assessments a
+   set source = 'r1'
+ where a.source = 'browser'
+   and a.raw ? 'r1'
+   and exists (select 1 from screening_v2.call_sessions s
+                where s.id = a.session_id and s.interview_round_id is not null);
+alter table screening_v2.assessments enable trigger trg_v2_assess_updated;
+commit;
+```
 
 What turning `auto_status_enabled` ON does after 0156: for a NEW scored interview, a
 Select sets R1 Selected at once, a Reject sets "Reject pending" for 24 h (HR can
-cancel) and then R1 Rejected, a Borderline stays the `hold_flag` it already is. Every
+cancel) and then R1 Rejected, a Borderline stays the `hold_flag` it already is (no R1
+status words; the verdict says Borderline). Every
 round scored before the switch keeps its recorded effect (`flag_off`, `human_review`,
 ...): `r1_apply_status_effect` answers `already_applied` for it, so nothing is applied
 retroactively. The override window restarts at the switch (trigger, below). Turning it
@@ -1175,7 +1210,7 @@ Borderline".
 | Value | Meaning |
 |---|---|
 | `human_review` | No auto effect: no verdict (a placeholder, too little role-play, no overall), or, with `R1_VERDICT_ALWAYS_ACTS` off or before it, a gate failure, disagreeing runs or invalid evidence |
-| `hold_flag` | Hold: R1 Borderline (a flag) |
+| `hold_flag` | Hold (shown as Borderline): a flag only, written whether or not auto-status is on; no R1 status words are shown for it |
 | `flag_off` | An advance (shown as Select) or reject was recommended but auto-status is off: no R1 status set |
 | `advanced` | R1 Selected (0156: on the round only; the candidate's status is never touched) |
 | `pending_reject` | R1 Reject pending: 24 h cancellable window open (`pending_reject_until`) |
@@ -1192,7 +1227,13 @@ The `r1-status` loop closes due windows once a minute, and only while R1 is enab
 A window the loop did not get to within an hour of its close (R1 was switched off, or
 the API was down) is dropped as `window_stale`, never executed late: a human decides.
 A window whose round HR cancelled or re-opened with a manual retake is dropped as
-`round_not_final`. Every R1 status change, drop and cancellation is in `audit_events`
+`round_not_final`. A manual retake's scored attempt sets a NEW R1 status that replaces
+the earlier one (the latest attempt is the round's result): since 0156 nothing of the
+earlier decision carries over (`status_written_at`, the cancel stamps), so Select ->
+retake -> Reject gives a fresh 24 h window that the loop closes and HR can cancel. The
+appeal check reads the candidate row `for share` after the settings and the round
+(lock order settings -> round -> candidate); `create_appeal` and the TA status writers
+never lock a round or `r1_settings`, so no deadlock cycle can form. Every R1 status change, drop and cancellation is in `audit_events`
 on the ROUND (since 0156: action `resource_update`, target_type `interview_round`,
 metadata `resource: r1_status`, `prior_r1_status`/`new_r1_status`, `candidate_id`; actor
 `system:r1` or the recruiter; scorer, rubric and thresholds versions the window was

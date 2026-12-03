@@ -610,6 +610,81 @@ begin
          and (metadata->>'actor' = 'system:r1' or metadata ? 'round_id')));
   end;
 
+  -- ===== 0156: a retake's decision replaces the earlier one, with nothing carried over =====
+  -- Review fix: status_written_at used to carry over, so Select -> retake -> Reject left a pending
+  -- reject that the sweep and HR's cancel (both require it null) could never close.
+  declare
+    fa jsonb; fb jsonb; fc jsonb; a1 jsonb; a2 jsonb;
+  begin
+    -- (a) Select, retake, Reject: the window closes after 24 h as R1 Rejected.
+    perform _r1_scorer_tests.reset_history();
+    perform _r1_scorer_tests.enable_auto();
+    fa := _r1_scorer_tests.fixture('rt-select-reject', role_r1, owner);
+    a1 := _r1_scorer_tests.attempt((fa->>'round')::uuid, (fa->>'cand')::uuid, role_r1, owner, 1, 'rt-select-reject-1');
+    perform screening_v2.r1_attach_assessment((fa->>'round')::uuid, (a1->>'session')::uuid, (a1->>'assessment')::uuid, 'advance', 80, true);
+    r := screening_v2.r1_apply_status_effect((fa->>'round')::uuid, (a1->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now);
+    perform _r1_scorer_tests.assert('retake (a): attempt 1 Select sets R1 Selected with its time', r->>'status_write' = 'advanced'
+      and (select status_written_at from screening_v2.interview_rounds where id = (fa->>'round')::uuid) = v_now, r::text);
+    r := screening_v2.r1_transition_round((fa->>'round')::uuid, 'grant-retake',
+           (select version from screening_v2.interview_rounds where id = (fa->>'round')::uuid),
+           null, now() + interval '3 days', v_now + interval '1 hour');
+    perform _r1_scorer_tests.assert('retake (a): HR grants the retake after an R1 Select', r->>'status' = 'ok', r::text);
+    a2 := _r1_scorer_tests.attempt((fa->>'round')::uuid, (fa->>'cand')::uuid, role_r1, owner, 2, 'rt-select-reject-2');
+    perform screening_v2.r1_attach_assessment((fa->>'round')::uuid, (a2->>'session')::uuid, (a2->>'assessment')::uuid, 'reject', 20, true);
+    r := screening_v2.r1_apply_status_effect((fa->>'round')::uuid, (a2->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now + interval '2 hours');
+    perform _r1_scorer_tests.assert('retake (a): the Reject after a retake opens a clean window (no stale written time)',
+      r->>'status_write' = 'pending_reject'
+      and (select status_written_at is null and pending_reject_until = v_now + interval '26 hours'
+             from screening_v2.interview_rounds where id = (fa->>'round')::uuid), r::text);
+    n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '26 hours');
+    perform _r1_scorer_tests.assert('retake (a): Select, retake, Reject: the sweep after 24 h gives rejected',
+      n = 1 and (select status_write = 'rejected' and status_written_at = v_now + interval '26 hours'
+                   from screening_v2.interview_rounds where id = (fa->>'round')::uuid),
+      format('n=%s write=%s', n, (select status_write from screening_v2.interview_rounds where id = (fa->>'round')::uuid)));
+
+    -- (b) The same, and HR cancels during the window.
+    perform _r1_scorer_tests.reset_history();
+    perform _r1_scorer_tests.enable_auto();
+    fb := _r1_scorer_tests.fixture('rt-select-cancel', role_r1, owner);
+    a1 := _r1_scorer_tests.attempt((fb->>'round')::uuid, (fb->>'cand')::uuid, role_r1, owner, 1, 'rt-select-cancel-1');
+    perform screening_v2.r1_attach_assessment((fb->>'round')::uuid, (a1->>'session')::uuid, (a1->>'assessment')::uuid, 'advance', 80, true);
+    perform screening_v2.r1_apply_status_effect((fb->>'round')::uuid, (a1->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now);
+    perform screening_v2.r1_transition_round((fb->>'round')::uuid, 'grant-retake',
+      (select version from screening_v2.interview_rounds where id = (fb->>'round')::uuid),
+      null, now() + interval '3 days', v_now + interval '1 hour');
+    a2 := _r1_scorer_tests.attempt((fb->>'round')::uuid, (fb->>'cand')::uuid, role_r1, owner, 2, 'rt-select-cancel-2');
+    perform screening_v2.r1_attach_assessment((fb->>'round')::uuid, (a2->>'session')::uuid, (a2->>'assessment')::uuid, 'reject', 20, true);
+    perform screening_v2.r1_apply_status_effect((fb->>'round')::uuid, (a2->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now + interval '2 hours');
+    r := screening_v2.r1_cancel_pending_reject((fb->>'round')::uuid, owner, v_now + interval '3 hours');
+    perform _r1_scorer_tests.assert('retake (b): HR can cancel the pending reject a retake produced',
+      r->>'status' = 'ok'
+      and (select status_write from screening_v2.interview_rounds where id = (fb->>'round')::uuid) = 'pending_reject_cancelled', r::text);
+
+    -- (c) Reject executed, retake, Select: the round ends advanced, with the new time and no old stamps.
+    perform _r1_scorer_tests.reset_history();
+    perform _r1_scorer_tests.enable_auto();
+    fc := _r1_scorer_tests.fixture('rt-reject-select', role_r1, owner);
+    a1 := _r1_scorer_tests.attempt((fc->>'round')::uuid, (fc->>'cand')::uuid, role_r1, owner, 1, 'rt-reject-select-1');
+    perform screening_v2.r1_attach_assessment((fc->>'round')::uuid, (a1->>'session')::uuid, (a1->>'assessment')::uuid, 'reject', 20, true);
+    perform screening_v2.r1_apply_status_effect((fc->>'round')::uuid, (a1->>'assessment')::uuid, 'reject', '{}'::jsonb, v_now);
+    n := screening_v2.r1_apply_due_pending_rejects(v_now + interval '24 hours');
+    perform _r1_scorer_tests.assert('retake (c): attempt 1 Reject is executed first',
+      n = 1 and (select status_write from screening_v2.interview_rounds where id = (fc->>'round')::uuid) = 'rejected', n::text);
+    r := screening_v2.r1_transition_round((fc->>'round')::uuid, 'grant-retake',
+           (select version from screening_v2.interview_rounds where id = (fc->>'round')::uuid),
+           null, now() + interval '3 days', v_now + interval '25 hours');
+    perform _r1_scorer_tests.assert('retake (c): HR grants the retake after an executed R1 reject', r->>'status' = 'ok', r::text);
+    a2 := _r1_scorer_tests.attempt((fc->>'round')::uuid, (fc->>'cand')::uuid, role_r1, owner, 2, 'rt-reject-select-2');
+    perform screening_v2.r1_attach_assessment((fc->>'round')::uuid, (a2->>'session')::uuid, (a2->>'assessment')::uuid, 'advance', 80, true);
+    r := screening_v2.r1_apply_status_effect((fc->>'round')::uuid, (a2->>'assessment')::uuid, 'advance', '{}'::jsonb, v_now + interval '26 hours');
+    perform _r1_scorer_tests.assert('retake (c): after an executed reject, a retake that scores Select ends advanced',
+      r->>'status_write' = 'advanced'
+      and (select status_write = 'advanced' and status_written_at = v_now + interval '26 hours'
+                  and pending_reject_until is null and pending_reject_cancelled_at is null
+             from screening_v2.interview_rounds where id = (fc->>'round')::uuid)
+      and (select status from screening_v2.candidates where id = (fc->>'cand')::uuid) = 'screened', r::text);
+  end;
+
   -- ===== 0156: nothing retroactive ================================================
   -- A round whose effect was recorded while auto-status was off keeps it when the setting turns on.
   update screening_v2.r1_settings set auto_status_enabled = false;

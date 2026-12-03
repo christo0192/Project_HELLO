@@ -258,4 +258,73 @@ describe('0156 SQL test wiring', () => {
     }
     expect(readFileSync(path.join(root, 'scripts/supabase-test.sh'), 'utf8')).toContain('bash scripts/test-r1-scorer.sh');
   });
+
+  it('proves the retake fixes and the relabel R1 case on real Postgres', () => {
+    const suite = readFileSync(path.join(root, 'app/supabase/tests/r1_scorer_assert.sql'), 'utf8');
+    for (const label of [
+      'retake (a): Select, retake, Reject: the sweep after 24 h gives rejected',
+      'retake (b): HR can cancel the pending reject a retake produced',
+      'retake (c): after an executed reject, a retake that scores Select ends advanced',
+    ]) {
+      expect(suite, label).toContain(label);
+    }
+    const relabel = readFileSync(path.join(root, 'app/supabase/tests/phone_0125_relabel.sql'), 'utf8');
+    expect(relabel).toContain("a newer R1 assessment must not block the TA relabel");
+    expect(relabel).toMatch(/values \('r1', 36\), \('browser', 37\)/);
+  });
+});
+
+describe('0156: nothing of an earlier decision carries over to a retake', () => {
+  it('sets status_written_at to this decision’s own time and clears the old cancel stamps', () => {
+    const apply = bodyOf(SQL, 'r1_apply_status_effect');
+    expect(apply).toContain('status_written_at = v_written,');
+    expect(apply).not.toMatch(/coalesce\(v_written, status_written_at\)/);
+    expect(apply).toContain('pending_reject_cancelled_at = null,');
+    expect(apply).toContain('pending_reject_cancelled_by = null,');
+  });
+
+  it('reads the appeal block FOR SHARE after the settings and the round (lock order)', () => {
+    for (const name of ['r1_apply_status_effect', 'r1_apply_due_pending_rejects']) {
+      const body = bodyOf(SQL, name).replace(/^\s*--.*$/gm, '');
+      const read = body.indexOf('from screening_v2.candidates c where c.id = v_round.candidate_id');
+      expect(read, name).toBeGreaterThan(-1);
+      expect(body.slice(read, read + 120), name).toMatch(/^from screening_v2\.candidates c where c\.id = v_round\.candidate_id\s+for share;/);
+      expect(body.indexOf('from screening_v2.r1_settings where singleton for update'), name).toBeLessThan(read);
+      expect(body.indexOf('from screening_v2.interview_rounds where id ='), name).toBeLessThan(read);
+    }
+  });
+});
+
+describe('0156 production drift checks', () => {
+  const script = readFileSync(path.join(root, 'scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
+  const checks = [.../CHECKS=\(\n([\s\S]*?)\n\)/.exec(script)![1]!.matchAll(/^\s*"([^"|]+)\|([^"]+)"\s*$/gm)]
+    .map((m) => ({ signature: m[1]!, token: m[2]! }));
+  const EXPECTED: Record<string, string> = {
+    r1_attach_assessment: '(uuid,uuid,uuid,text,numeric,boolean,jsonb,timestamptz)',
+    r1_apply_status_effect: '(uuid,uuid,text,jsonb,timestamptz)',
+    r1_check_override_rate: '(timestamptz,integer,numeric)',
+    r1_apply_due_pending_rejects: '(timestamptz,integer)',
+    r1_cancel_pending_reject: '(uuid,uuid,timestamptz)',
+    relabel_zero_answer_phone_engagement: '(uuid,uuid,timestamptz)',
+  };
+  for (const [name, args] of Object.entries(EXPECTED)) {
+    it(`${name}: its token is in the 0156 body and in no earlier body`, () => {
+      const check = checks.find((c) => c.signature === `screening_v2.${name}${args}`);
+      expect(check, name).toBeDefined();
+      expect(check!.token).not.toContain("'");
+      expect(bodyOf(SQL, name)).toContain(check!.token);
+      const earlier = readdirSync(migrations).filter((f) => f.endsWith('.sql') && f < FILE);
+      for (const file of earlier) {
+        const sql = read(file);
+        let from = 0;
+        for (;;) {
+          const start = sql.indexOf(`create or replace function screening_v2.${name}(`, from);
+          if (start === -1) break;
+          const end = sql.indexOf('\n$$;', start);
+          expect(sql.slice(start, end), `${file} ${name}`).not.toContain(check!.token);
+          from = end;
+        }
+      }
+    });
+  }
 });

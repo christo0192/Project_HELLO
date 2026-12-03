@@ -8,7 +8,6 @@ describe('r1OwnStatus: the R1 interview’s own status (0156), never the candida
     ['advanced', null, 'selected', 'Selected'],
     ['pending_reject', '2026-12-04T10:00:00.000Z', 'reject_pending', 'Reject pending until at 2026-12-04T10:00:00.000Z'],
     ['rejected', null, 'rejected', 'Rejected'],
-    ['hold_flag', null, 'borderline', 'Borderline'],
     ['pending_reject_cancelled', null, 'reject_cancelled', 'Reject cancelled by HR'],
   ])('%s reads as %s', (write, until, key, text) => {
     expect(r1OwnStatus({ status_write: write, pending_reject_until: until }, at)).toEqual({ key, text });
@@ -18,8 +17,8 @@ describe('r1OwnStatus: the R1 interview’s own status (0156), never the candida
     expect(r1OwnStatus({ status_write: 'pending_reject', pending_reject_until: null }, at)?.text).toBe('Reject pending');
   });
 
-  it.each(['flag_off', 'human_review', 'round_not_final', 'decision_blocked', 'pending_reject_dropped', 'cas_lost', null, undefined])(
-    'the not-applied record %s adds no words', (write) => {
+  it.each(['hold_flag', 'flag_off', 'human_review', 'round_not_final', 'decision_blocked', 'pending_reject_dropped', 'cas_lost', null, undefined])(
+    '%s adds no words (Borderline is carried by the AI verdict; the rest were not applied)', (write) => {
       expect(r1OwnStatus({ status_write: write, pending_reject_until: null }, at)).toBeNull();
     },
   );

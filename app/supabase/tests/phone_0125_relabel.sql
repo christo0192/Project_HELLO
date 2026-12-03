@@ -497,6 +497,42 @@ begin
     raise exception 'p115r cand newer: a newer assessment owns the candidate status; got %', v_res;
   end if;
 
+  -- 0156: a NEWER R1 interview assessment never owns the candidate's TA status. The zero-answer
+  -- phone row is still the latest TA assessment, so the candidate moves screened -> screening. Both
+  -- the `r1` tag and an R1 row still tagged `browser` (scored by an older API before the tag) are
+  -- recognised by their interview-round session.
+  declare
+    v_role constant uuid := md5('p115r-r1-role')::uuid;
+    v_tag record; v_round uuid; v_sess uuid;
+  begin
+    insert into screening_v2.roles (id, title, jd, required_skills, screening_template, owner_id)
+    values (v_role, 'p115r R1 role', 'Synthetic R1 role for the 0156 relabel case.', '[]'::jsonb,
+            jsonb_build_array(jsonb_build_object('id','q1','question','Tell me about yourself?','weight',1)),
+            v_op)
+    on conflict (id) do nothing;
+    for v_tag in select * from (values ('r1', 36), ('browser', 37)) t(source, n) loop
+      v_ids := _p115.rl_chain('c-r1-' || v_tag.source, v_tag.n, 'screened', '2026-10-05T13:50:00Z');
+      perform _p115.rl_assess(v_ids[2], v_ids[3], 'phone', 'insufficient', 'no_candidate_speech', 0, 5,
+                              '2026-10-05T13:52:00Z');
+      v_round := md5('p115r-r1-round-' || v_tag.source)::uuid;
+      v_sess := md5('p115r-r1-session-' || v_tag.source)::uuid;
+      insert into screening_v2.interview_rounds
+        (id, candidate_id, role_id, link_token_digest, expires_at, created_by, status)
+      values (v_round, v_ids[3], v_role, encode(sha256(('p115r-r1-digest-' || v_tag.source)::bytea), 'hex'),
+              '2026-10-08T00:00:00Z', v_op, 'in_progress');
+      insert into screening_v2.call_sessions
+        (id, candidate_id, role_id, mode, provider, external_call_id, status, interview_round_id, owner_id)
+      values (v_sess, v_ids[3], v_role, 'browser', 'livekit', 'screening-' || v_sess::text, 'created', v_round, v_op);
+      perform _p115.rl_assess(v_sess, v_ids[3], v_tag.source, null, null, null, null, '2026-10-05T13:53:00Z');
+      v_res := screening_v2.relabel_zero_answer_phone_engagement(v_ids[1], v_sys, '2026-10-05T13:55:00Z');
+      if v_res->>'status' <> 'applied' or (v_res->>'candidate_moved')::boolean is not true
+         or (select status from screening_v2.candidates where id = v_ids[3]) <> 'screening' then
+        raise exception 'p115r cand r1-% : a newer R1 assessment must not block the TA relabel; got %',
+          v_tag.source, v_res;
+      end if;
+    end loop;
+  end;
+
   -- The operator correction audits as `recruiter` with the operator id.
   v_ids := _p115.rl_chain('c-operator', 35, 'screened', '2026-10-05T13:40:00Z');
   perform _p115.rl_assess(v_ids[2], v_ids[3], 'phone', 'insufficient', 'no_candidate_speech', 0, 5,
