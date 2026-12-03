@@ -99,6 +99,9 @@ const TILT_S = Math.sin(0.38);
 const STATE_MACHINE = 'State Machine 1';
 const GLOW_INPUT = 'Boolean 1';
 const PALETTE = { pt: '#7fd6ff', hot: '#ffe9f7', haze: '#2a6bff', off: '#6d7388' };
+/** No completed frame for this long after the engine was ready: the classic tile takes over. */
+export const R1_GLOW_STALL_MS = 3000;
+const R1_GLOW_STALL_CHECK_MS = 500;
 /** How long a caption line takes to leave before it is removed. */
 const LINE_OUT_MS = 700;
 
@@ -521,6 +524,12 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let shownMode = '';
   let shownLevel = -1;
   let last = 0;
+  /** When the last frame completed (for the governor's interval), null right after a step. */
+  let lastDoneAt: number | null = null;
+  let intervalAverage: number | null = null;
+  /** When any frame last completed, for the stall watchdog. */
+  let frameDoneAt = 0;
+  let watchdog: ReturnType<typeof setInterval> | null = null;
   let started = 0;
   let staticDrawn = false;
   let drawnLook: R1GlowLook | null = null;
@@ -568,6 +577,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
         now,
         live: view.live,
         speaking: voice.speaking,
+        audible: voice.audible,
         candidateActive: voice.candidateActive,
         agentState: feed.agentState,
       });
@@ -616,11 +626,18 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       return;
     }
     // 4. Govern.
-    const cost = performance.now() - begin;
-    governor = stepR1GlowGovernor(governor, cost, now);
+    const end = performance.now();
+    const cost = end - begin;
+    const levelBefore = governor.level;
+    governor = stepR1GlowGovernor(governor, cost, now, lastDoneAt === null ? null : end - lastDoneAt);
+    // After a step the interval starts again from the next frame.
+    lastDoneAt = governor.level === levelBefore ? end : null;
+    frameDoneAt = end;
+    intervalAverage = governor.interval ?? intervalAverage;
     costAverage = costAverage === null ? cost : costAverage + (cost - costAverage) * 0.1;
     if (now - costReportedAt >= 1000) {
       root.dataset.frameMs = costAverage.toFixed(1);
+      if (intervalAverage !== null) root.dataset.frameIntervalMs = intervalAverage.toFixed(1);
       if (orbAverage !== null) root.dataset.orbMs = orbAverage.toFixed(1);
       costReportedAt = now;
     }
@@ -631,7 +648,13 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
     stopped = true;
     if (frameId !== null) cancelAnimationFrame(frameId);
     frameId = null;
+    if (watchdog !== null) clearInterval(watchdog);
+    watchdog = null;
+    // Nothing stale may survive: no caption, no state word.
     captionView.clear();
+    word.textContent = '';
+    word.classList.add('is-empty');
+    delete root.dataset.mode;
     meters.agent?.meter.dispose();
     meters.meeting?.meter.dispose();
     meters.agent = null;
@@ -673,7 +696,13 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
     root.dataset.quality = '0';
     started = performance.now();
     deps.onReady();
+    frameDoneAt = performance.now();
     frameId = requestAnimationFrame(frame);
+    // The frame loop rides on requestAnimationFrame. If the browser throttles or stops it, the
+    // tile would freeze on a stale word and caption: a timer (not rAF) watches for that.
+    watchdog = setInterval(() => {
+      if (!stopped && performance.now() - frameDoneAt > R1_GLOW_STALL_MS) fail('frame_stall');
+    }, R1_GLOW_STALL_CHECK_MS);
   };
   void start();
 

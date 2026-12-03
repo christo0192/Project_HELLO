@@ -12,13 +12,22 @@ import {
   type R1MeetCaptionTick,
 } from './r1-meet-caption';
 
+/** She is audibly speaking and the attribute agrees. */
 const T: R1MeetCaptionTick = {
   now: 0,
   live: true,
   speaking: true,
+  audible: true,
   candidateActive: false,
   agentState: 'speaking',
 };
+/** A pause between her sentences: the word is bridged, the sound is not there. */
+const GAP: Partial<R1MeetCaptionTick> = { speaking: true, audible: false, agentState: 'speaking' };
+/** She has stopped and the attribute says so. */
+const STOPPED: Partial<R1MeetCaptionTick> = { speaking: false, audible: false, agentState: 'listening' };
+/** No attribute at all: the sound alone. */
+const NULL_ON: Partial<R1MeetCaptionTick> = { speaking: true, audible: true, agentState: null };
+const NULL_OFF: Partial<R1MeetCaptionTick> = { speaking: false, audible: false, agentState: null };
 
 function seg(id: string, text: string, final = false) {
   return [{ id, text, final }];
@@ -40,41 +49,136 @@ describe('one turn, in step with the sound', () => {
   });
 
   it('never runs ahead of the audio: text that arrives before her voice waits for it', () => {
-    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Hello there.'), { now: 0, speaking: false });
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Hello there.'), { now: 0, ...GAP });
     expect(shown(s)).toBeNull();
-    s = step(s, [], { now: 100, speaking: true });
+    s = step(s, [], { now: 50, speaking: false, audible: false });
+    expect(shown(s)).toBeNull();
+    s = step(s, [], { now: 100 });
     expect(shown(s)).toBe('Hello there.');
   });
 
-  it('clears within about a second after she stops, and the finished turn never returns', () => {
+  it('attribute known: clears when the attribute has left speaking and she is silent, and never returns', () => {
     let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Thanks for joining.', true), { now: 0 });
-    s = step(s, [], { now: R1_MEET_CAPTION_LINGER_MS - 1, speaking: false, agentState: 'listening' });
+    // The attribute has flipped but her last syllable is still audible: keep it.
+    s = step(s, [], { now: 100, speaking: true, audible: true, agentState: 'listening' });
     expect(shown(s)).toBe('Thanks for joining.');
-    s = step(s, [], { now: R1_MEET_CAPTION_LINGER_MS, speaking: false, agentState: 'listening' });
+    s = step(s, [], { now: 450, ...STOPPED });
     expect(shown(s)).toBeNull();
-    // A late re-delivery of the same final segment is dropped.
-    s = step(s, seg('SG_1', 'Thanks for joining.', true), { now: 900, speaking: true });
+    expect(s.retired).toContain('SG_1');
+    s = step(s, seg('SG_1', 'Thanks for joining.', true), { now: 900 });
+    expect(shown(s)).toBeNull();
+  });
+
+  it('no attribute: lingers after her sound stops, then clears a finished turn', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Thanks for joining.', true), { now: 0, ...NULL_ON });
+    s = step(s, [], { now: R1_MEET_CAPTION_LINGER_MS - 1, ...NULL_OFF });
+    expect(shown(s)).toBe('Thanks for joining.');
+    s = step(s, [], { now: R1_MEET_CAPTION_LINGER_MS, ...NULL_OFF });
     expect(shown(s)).toBeNull();
     expect(s.retired).toContain('SG_1');
   });
+});
 
-  it('a long pause inside an unfinished turn hides the line, and it returns when she carries on', () => {
-    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'So, let me'), { now: 0 });
-    s = step(s, [], { now: 1000, speaking: false, agentState: null });
+describe('one segment id = one reply of several sentences (the bridge)', () => {
+  it('stays through the pauses between her sentences, and grows on', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_r', 'That is helpful.'), { now: 0 });
+    for (let t = 100; t <= 1200; t += 100) s = step(s, [], { now: t, ...GAP });
+    expect(shown(s)).toBe('That is helpful.');
+    s = step(s, seg('SG_r', 'That is helpful. What drew you to sales?'), { now: 1300 });
+    expect(shown(s)).toBe('That is helpful. What drew you to sales?');
+  });
+
+  it('a backchannel in a sentence gap never ends her turn (attribute known)', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_r', 'So tell me.'), { now: 0 });
+    s = step(s, [], { now: 400, ...GAP, candidateActive: true });
+    expect(shown(s)).toBe('So tell me.');
+    expect(s.retired).toEqual([]);
+    s = step(s, seg('SG_r', 'So tell me. What made you apply?'), { now: 900 });
+    expect(shown(s)).toBe('So tell me. What made you apply?');
+  });
+
+  it('her own voice echoed back while she speaks never ends her turn, attribute or not', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_r', 'As I was saying'), { now: 0, candidateActive: true });
+    expect(shown(s)).toBe('As I was saying');
+    s = step(s, [], { now: 100, ...NULL_ON, candidateActive: true });
+    expect(shown(s)).toBe('As I was saying');
+  });
+
+  it('no attribute: the meeting side talking in a gap hides the line WITHOUT retiring it; it returns as she carries on', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_r', 'So tell me.'), { now: 0, ...NULL_ON });
+    s = step(s, [], { now: 500, ...NULL_OFF, candidateActive: true });
     expect(shown(s)).toBeNull();
-    s = step(s, seg('SG_1', 'So, let me think about that'), { now: 1500, speaking: true });
+    expect(s.retired).toEqual([]);
+    expect(s.turnId).toBe('SG_r');
+    // Same text, audible again: it stays hidden (it has not grown).
+    s = step(s, [], { now: 700, ...NULL_ON });
+    expect(shown(s)).toBeNull();
+    // She carries on: the same id grows, and the line returns.
+    s = step(s, seg('SG_r', 'So tell me. What made you apply?'), { now: 900, ...NULL_ON });
+    expect(shown(s)).toBe('So tell me. What made you apply?');
+  });
+});
+
+describe('one segment id per sentence (consecutive lines)', () => {
+  it('each line starts clean; a listening blip between them ends the first; the old line never flashes', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_a', 'Thanks for joining.', true), { now: 0 });
+    expect(shown(s)).toBe('Thanks for joining.');
+    // Between the two says the SDK reports listening for a moment while she is silent.
+    s = step(s, [], { now: 400, ...STOPPED });
+    expect(shown(s)).toBeNull();
+    // Her next line is audible before its first segment arrives: nothing old shows.
+    s = step(s, [], { now: 500 });
+    expect(shown(s)).toBeNull();
+    s = step(s, seg('SG_b', 'Let me explain'), { now: 600 });
+    expect(shown(s)).toBe('Let me explain');
+    expect(s.retired).toEqual(['SG_a']);
+  });
+
+  it('back-to-back lines with no listening seen: the new id replaces the old line at once', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_a', 'First line here.', true), { now: 0 });
+    s = step(s, seg('SG_b', 'Second'), { now: 100 });
+    expect(shown(s)).toBe('Second');
+    expect(s.retired).toEqual(['SG_a']);
+  });
+});
+
+describe('an old caption never flashes (F3)', () => {
+  it('a hidden unfinished turn is retired as soon as the attribute is seen at listening or thinking', () => {
+    for (const state of ['listening', 'thinking'] as const) {
+      let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'So, let me'), { now: 0 });
+      // A stale attribute beyond the bridge: the word ends, the line hides unfinished.
+      s = step(s, [], { now: 2000, speaking: false, audible: false, agentState: 'speaking' });
+      expect(shown(s)).toBeNull();
+      expect(s.turnId).toBe('SG_1');
+      s = step(s, [], { now: 2100, speaking: false, audible: false, agentState: state });
+      expect(s.turnId).toBeNull();
+      expect(s.retired).toContain('SG_1');
+      s = step(s, [], { now: 2300 });
+      expect(shown(s)).toBeNull();
+    }
+  });
+
+  it('no attribute: a hidden turn only comes back once its text has grown', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'So, let me'), { now: 0, ...NULL_ON });
+    s = step(s, [], { now: 1000, ...NULL_OFF });
+    expect(shown(s)).toBeNull();
+    s = step(s, [], { now: 1500, ...NULL_ON });
+    expect(shown(s)).toBeNull();
+    s = step(s, seg('SG_1', 'So, let me think about that'), { now: 1600, ...NULL_ON });
     expect(shown(s)).toBe('So, let me think about that');
+  });
+
+  it('attribute known: a turn hidden by a stale attribute also needs to grow to come back', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'So, let me'), { now: 0 });
+    s = step(s, [], { now: 2000, speaking: false, audible: false, agentState: 'speaking' });
+    s = step(s, [], { now: 2100 });
+    expect(shown(s)).toBeNull();
+    s = step(s, seg('SG_1', 'So, let me see'), { now: 2200 });
+    expect(shown(s)).toBe('So, let me see');
   });
 });
 
 describe('turn boundaries', () => {
-  it('a new turn starts clean and retires the one before it', () => {
-    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'First line here.', true), { now: 0 });
-    s = step(s, seg('SG_2', 'Second'), { now: 100 });
-    expect(shown(s)).toBe('Second');
-    expect(s.retired).toEqual(['SG_1']);
-  });
-
   it('late or out-of-order segments of an old turn never reappear', () => {
     let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Old turn'), { now: 0 });
     s = step(s, seg('SG_2', 'New turn'), { now: 100 });
@@ -102,43 +206,31 @@ describe('turn boundaries', () => {
     for (let i = 0; i < R1_MEET_CAPTION_RETIRED_MAX + 20; i += 1) {
       s = applyR1MeetCaptionSegments(s, seg(`SG_${i}`, `line ${i}`));
     }
-    expect(s.retired.length).toBe(R1_MEET_CAPTION_RETIRED_MAX);
     // 84 turns: the last is current, 83 retired, the oldest 19 forgotten.
+    expect(s.retired.length).toBe(R1_MEET_CAPTION_RETIRED_MAX);
     expect(s.retired[0]).toBe('SG_19');
     expect(s.turnId).toBe('SG_83');
   });
 });
 
-describe('barge-in and the candidate', () => {
-  it('clears at once when the candidate talks and she has stopped (audio still held)', () => {
+describe('barge-in', () => {
+  it('clears at once when the attribute says she stopped and the candidate talks, even while her audio is held', () => {
     let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'And what about'), { now: 0 });
-    // her audio is still within its hold (speaking true) but the attribute says she was cut off
-    s = step(s, [], { now: 100, speaking: true, candidateActive: true, agentState: 'listening' });
+    s = step(s, [], { now: 100, speaking: true, audible: true, candidateActive: true, agentState: 'listening' });
     expect(shown(s)).toBeNull();
     expect(s.retired).toContain('SG_1');
-    // the rest of the interrupted turn, arriving late, never comes back
-    s = step(s, seg('SG_1', 'And what about the price', true), { now: 150, speaking: true, agentState: 'speaking' });
+    s = step(s, seg('SG_1', 'And what about the price', true), { now: 150 });
     expect(shown(s)).toBeNull();
   });
 
-  it('clears at once when the candidate talks after she is silent, attribute or not', () => {
-    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'Tell me more.'), { now: 0 });
-    s = step(s, [], { now: 200, speaking: false, candidateActive: true, agentState: null });
-    expect(shown(s)).toBeNull();
+  it('the candidate alone (attribute still speaking, she is audible) never clears it', () => {
+    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'And what about'), { now: 0 });
+    s = step(s, [], { now: 100, candidateActive: true });
+    expect(shown(s)).toBe('And what about');
   });
 
-  it('keeps her words while she is audibly speaking over the meeting audio (overlap or echo)', () => {
-    let s = step(R1_MEET_CAPTION_START, seg('SG_1', 'As I was saying'), { now: 0 });
-    s = step(s, [], { now: 100, speaking: true, candidateActive: true, agentState: 'speaking' });
-    expect(shown(s)).toBe('As I was saying');
-    s = step(s, [], { now: 200, speaking: true, candidateActive: true, agentState: null });
-    expect(shown(s)).toBe('As I was saying');
-  });
-
-  it('only the segments it is given are captioned: the candidate is filtered out by the room', () => {
-    // The reducer has no notion of participants; r1-meet-room.test.ts proves only the agent's
-    // segments reach it. Here: no segments, no caption, everything else unaffected.
-    const s = step(R1_MEET_CAPTION_START, [], { now: 0, speaking: true });
+  it('no segments, no caption, nothing else affected', () => {
+    const s = step(R1_MEET_CAPTION_START, [], { now: 0 });
     expect(shown(s)).toBeNull();
     expect(s).toEqual(R1_MEET_CAPTION_START);
   });
@@ -169,14 +261,12 @@ describe('bounds and hostile input', () => {
     const words = Array.from({ length: 2000 }, (_, i) => `word${i}`);
     const s = step(R1_MEET_CAPTION_START, seg('SG_1', words.join(' ')), { now: 0 });
     expect(s.text.length).toBeLessThanOrEqual(R1_MEET_CAPTION_MAX_CHARS);
-    const view = viewR1MeetCaption(s)!;
-    expect(view.words.join(' ').length).toBeLessThanOrEqual(60);
+    expect(viewR1MeetCaption(s)!.words.join(' ').length).toBeLessThanOrEqual(60);
   });
 
   it('cuts an unbroken run of characters so one word cannot overflow the box', () => {
     const s = step(R1_MEET_CAPTION_START, seg('SG_1', 'a'.repeat(300)), { now: 0 });
-    const view = viewR1MeetCaption(s)!;
-    expect(view.words[0].length).toBeLessThanOrEqual(40);
+    expect(viewR1MeetCaption(s)!.words[0].length).toBeLessThanOrEqual(40);
   });
 
   it('collapses whitespace and newlines', () => {
@@ -205,8 +295,7 @@ describe('chunks', () => {
     const words = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen'.split(' ');
     const full = chunkR1MeetCaption(words);
     for (let n = 1; n <= words.length; n += 1) {
-      const partial = chunkR1MeetCaption(words.slice(0, n));
-      partial.slice(0, -1).forEach((chunk, index) => {
+      chunkR1MeetCaption(words.slice(0, n)).slice(0, -1).forEach((chunk, index) => {
         expect(chunk).toEqual(full[index]);
       });
     }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   r1GlowQuality,
   R1_GLOW_FRAME_BUDGET_MS,
+  R1_GLOW_INTERVAL_BUDGET_MS,
   R1_GLOW_GOVERNOR_START,
   R1_GLOW_MAX_LEVEL,
   R1_GLOW_OVER_BUDGET_FOR_MS,
@@ -71,5 +72,43 @@ describe('the frame-cost governor', () => {
     expect(r1GlowQuality(4)).toEqual({ points: 450, bloom: false, orbScale: 0.5, animate: false });
     expect(r1GlowQuality(99)).toEqual(r1GlowQuality(4));
     expect(r1GlowQuality(-1)).toEqual(r1GlowQuality(0));
+  });
+});
+
+describe('the frame interval (raster and compositing the script time cannot see)', () => {
+  /** Cheap frames (5 ms of script) that arrive every `interval` ms. */
+  function cheap(count: number, interval: number, start: R1GlowGovernor = R1_GLOW_GOVERNOR_START) {
+    let state = start;
+    const levels: number[] = [];
+    for (let i = 0; i < count; i += 1) {
+      state = stepR1GlowGovernor(state, 5, i * interval, i === 0 ? null : interval);
+      levels.push(state.level);
+    }
+    return { state, levels };
+  }
+
+  it('pins the interval budget: under 10 frames a second', () => {
+    expect(R1_GLOW_INTERVAL_BUDGET_MS).toBe(100);
+  });
+
+  it('steps down when frames arrive 6 a second, though each costs only 5 ms of script', () => {
+    const { levels } = cheap(40, 1000 / 6);
+    const firstStep = levels.indexOf(1);
+    expect(firstStep).toBeGreaterThan(0);
+    expect(firstStep * (1000 / 6)).toBeGreaterThanOrEqual(R1_GLOW_OVER_BUDGET_FOR_MS);
+  });
+
+  it('never steps down at a steady 15 fps, or on one late frame', () => {
+    expect(cheap(900, FRAME).state.level).toBe(0);
+    let state: R1GlowGovernor = R1_GLOW_GOVERNOR_START;
+    for (let i = 0; i < 200; i += 1) state = stepR1GlowGovernor(state, 5, i * FRAME, i === 50 ? 900 : FRAME);
+    expect(state.level).toBe(0);
+  });
+
+  it('starts the interval afresh after a step', () => {
+    const { state } = cheap(40, 1000 / 6);
+    expect(state.level).toBeGreaterThanOrEqual(1);
+    const fresh = stepR1GlowGovernor({ ...state, average: null, interval: null, overSince: null }, 5, 0, null);
+    expect(fresh.interval).toBeNull();
   });
 });

@@ -81,6 +81,11 @@
 .r1-glow__w.is-on { opacity: 1; filter: none; transform: none; }
 .r1-glow__w.is-now { text-shadow: 0 0 20px rgba(90, 190, 255, 0.95); }
 .r1-glow__w.is-gone { display: none; }
+/* On a starved box (governor level 3 and 4) the blur goes: plain fades are far cheaper without a GPU. */
+.r1-glow[data-quality="3"] .r1-glow__w,
+.r1-glow[data-quality="4"] .r1-glow__w { filter: none; transform: none; transition: opacity 0.3s; }
+.r1-glow[data-quality="3"] .r1-glow__line.is-out,
+.r1-glow[data-quality="4"] .r1-glow__line.is-out { filter: none; transition: opacity 0.3s; }
 
 /* The right-hand column. */
 .r1-glow__col {

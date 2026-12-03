@@ -169,10 +169,21 @@ describe('one bounded log line, text only, nothing stored', () => {
       for (const entry of readdirSync(resolve(WEB, dir), { withFileTypes: true })) {
         const rel = `${dir}/${entry.name}`;
         if (entry.isDirectory()) walk(rel);
-        else if (/\.(ts|tsx|css)$/.test(entry.name) && read(rel).includes('r1-meet-glow.css')) importers.push(rel);
+        else if (/\.(ts|tsx|css)$/.test(entry.name) && /(?:import|@import)\s*\(?\s*['"][^'"]*r1-meet-glow\.css['"]/.test(read(rel))) importers.push(rel);
       }
     };
     walk('src');
     expect(importers.filter((rel) => !/\.test\.tsx?$/.test(rel))).toEqual([`${GLOW_DIR}/R1MeetGlowTile.tsx`]);
+  });
+});
+
+describe('a starved box drops the costly CSS', () => {
+  it('at governor levels 3 and 4 the caption words fade without blur', () => {
+    const css = read('src/styles/r1-meet-glow.css');
+    for (const level of ['3', '4']) {
+      expect(css).toContain(`.r1-glow[data-quality="${level}"] .r1-glow__w`);
+      expect(css).toContain(`.r1-glow[data-quality="${level}"] .r1-glow__line.is-out`);
+    }
+    expect(css).toMatch(/\[data-quality="4"\] \.r1-glow__w \{ filter: none;/);
   });
 });

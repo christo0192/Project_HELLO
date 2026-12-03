@@ -355,15 +355,18 @@ describe('the state word follows the measured sound', () => {
   it('Thinking only with the attribute and silence; Listening with the attribute', async () => {
     const { feed, root, word } = await live();
     feed.agentState = 'thinking';
-    run(1);
+    run(2);
+    // A blip shorter than the dwell shows nothing.
+    expect(word).toHaveClass('is-empty');
+    run(3);
     expect(root.dataset.mode).toBe('thinking');
     expect(word.textContent).toBe(R1_MEET_STATE_WORDS.thinking);
     feed.agentState = null;
-    run(1);
+    run(5);
     expect(root.dataset.mode).toBe('idle');
     expect(word).toHaveClass('is-empty');
     feed.agentState = 'listening';
-    run(1);
+    run(5);
     expect(word.textContent).toBe(R1_MEET_STATE_WORDS.listening);
   });
 
@@ -532,5 +535,92 @@ describe('the glow input', () => {
     current.view = { live: false, look: 'problem' };
     run(1);
     expect(rive.state.boolValue).toBe(false);
+  });
+});
+
+describe('the stall watchdog (a timer, not requestAnimationFrame)', () => {
+  /** Only the interval timers are faked, so the async start still settles on real timers. */
+  const fakeIntervals = () => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+
+  it('falls back with frame_stall when no frame completes for 3 s after the engine was ready', async () => {
+    fakeIntervals();
+    const { onFail, word, caption, feed } = start();
+    await settle();
+    feed.agentTrack = track('agent');
+    levels.set('agent', amp(0.7));
+    feed.segments.push({ id: 'SG_1', text: 'Hello there', final: false });
+    run(3);
+    expect(word.textContent).toBe(R1_MEET_STATE_WORDS.speaking);
+    try {
+      // requestAnimationFrame stops (the test simply stops running frames); time moves on.
+      clock += 2900;
+      vi.advanceTimersByTime(1000);
+      expect(onFail).not.toHaveBeenCalled();
+      clock += 200;
+      vi.advanceTimersByTime(500);
+      expect(onFail).toHaveBeenCalledTimes(1);
+      expect(onFail).toHaveBeenCalledWith('frame_stall');
+    } finally {
+      vi.useRealTimers();
+    }
+    // Nothing stale survives the switch.
+    expect(word.textContent).toBe('');
+    expect(word).toHaveClass('is-empty');
+    expect(caption.childElementCount).toBe(0);
+  });
+
+  it('does not run while the engine is still loading (the load timeout covers that)', async () => {
+    rive.state.awaitInstance = () => new Promise(() => undefined);
+    fakeIntervals();
+    const { onFail } = start();
+    try {
+      clock += 60_000;
+      vi.advanceTimersByTime(60_000);
+      expect(onFail).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is cleared on stop', async () => {
+    fakeIntervals();
+    const { engine, onFail } = start();
+    await settle();
+    engine.stop();
+    try {
+      clock += 60_000;
+      vi.advanceTimersByTime(60_000);
+      expect(onFail).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('steady frames keep it quiet', async () => {
+    fakeIntervals();
+    const { onFail } = start();
+    await settle();
+    try {
+      for (let i = 0; i < 100; i += 1) {
+        run(1);
+        vi.advanceTimersByTime(1000 / 15);
+      }
+      expect(onFail).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the frame interval reaches the governor', () => {
+  it('frames that complete only 6 times a second step quality down, and the interval is published', async () => {
+    const { root } = start();
+    await settle();
+    for (let i = 0; i < 60; i += 1) {
+      clock += 1000 / 6 - 1000 / 15;
+      run(1);
+    }
+    expect(Number(root.dataset.quality)).toBeGreaterThanOrEqual(1);
+    expect(Number(root.dataset.frameIntervalMs)).toBeGreaterThan(100);
   });
 });

@@ -11,6 +11,7 @@ export const R1_GLOW_FAILURES = [
   'riv_shape',
   'load_timeout',
   'frame_error',
+  'frame_stall',
   'render_error',
 ] as const;
 
