@@ -258,7 +258,7 @@ export function R1MeetBridgePage() {
           </div>
         </R1Shell>
       )}
-      <audio ref={audioElementRef} autoPlay playsInline className="hidden" />
+      <audio ref={audioElementRef} autoPlay playsInline className="hidden" aria-hidden="true" />
     </>
   );
 }

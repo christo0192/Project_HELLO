@@ -156,6 +156,8 @@ export function R1MeetGlowTile(props: R1MeetGlowTileProps) {
           onReady: () => window.clearTimeout(timeout),
           onFail: fail,
         });
+        // An engine that failed while starting is stopped all the same.
+        if (failed) engine.stop();
       })
       .catch(() => fail('chunk_load'));
     return () => {

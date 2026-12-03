@@ -386,7 +386,7 @@ function createFx(canvas: HTMLCanvasElement) {
 /* -------------------------------------------------------------------------------------- caption */
 
 /** Keeps the caption box in step with the view: one line per chunk, a span per word, textContent only. */
-function createCaption(box: HTMLElement) {
+export function createR1GlowCaption(box: HTMLElement) {
   let key: string | null = null;
   let line: HTMLElement | null = null;
   let spans: HTMLElement[] = [];
@@ -508,7 +508,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let frameId: number | null = null;
   let orb: Orb | null = null;
   let fx: ReturnType<typeof createFx> | null = null;
-  const captionView = createCaption(caption);
+  const captionView = createR1GlowCaption(caption);
   const meters: Meters = { context: null, agent: null, meeting: null };
   let voiceTracker: R1MeetVoiceTracker = R1_MEET_VOICE_START;
   let captionState: R1MeetCaptionState = R1_MEET_CAPTION_START;
