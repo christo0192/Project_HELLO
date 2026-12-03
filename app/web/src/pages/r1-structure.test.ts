@@ -341,6 +341,12 @@ describe('the Meet bridge is audio-only and narrow', () => {
   const R1_MEET_FILES = [
     'src/lib/r1/r1-meet.ts',
     'src/lib/r1/r1-meet-room.ts',
+    // The glow tile's pure rules and its read-only meters and feed (2026-12-03); the tile itself
+    // lives in src/components/r1-meet-glow, guarded by glow-isolation.test.ts.
+    'src/lib/r1/r1-meet-voice.ts',
+    'src/lib/r1/r1-meet-caption.ts',
+    'src/lib/r1/r1-meet-levels.ts',
+    'src/lib/r1/r1-meet-feed.ts',
     'src/pages/R1MeetBridgePage.tsx',
     'src/components/candidate-r1/R1MeetTile.tsx',
     'src/components/candidate-r1/r1-meet-copy.ts',

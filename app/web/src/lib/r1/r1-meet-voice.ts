@@ -33,7 +33,7 @@ import type { R1AgentState } from './r1-agent';
 /** Her audio is audible at or above this level (about -48 dBFS RMS; TTS silence is far below). */
 export const R1_MEET_AUDIBLE_LEVEL = 0.24;
 /** Speaking holds this long after the last audible frame, bridging syllables and short pauses. */
-export const R1_MEET_SPEAKING_HOLD_MS = 360;
+export const R1_MEET_SPEAKING_HOLD_MS = 350;
 /** The meeting audio counts as someone talking at or above this level (about -40 dBFS RMS). */
 export const R1_MEET_CANDIDATE_LEVEL = 0.4;
 /** ...for at least this long without a gap longer than the hold. */
