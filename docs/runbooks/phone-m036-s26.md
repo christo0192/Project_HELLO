@@ -108,7 +108,7 @@ today's handling.
 
 - `phone_doubt_ask`:
   - `hold_wait` (`turn_index` = the hold's count), `hold_cap_reached`
-  - `after_ask_no_reask` (`phase` = the mechanism that stood aside: `guard`,
+  - `after_ask_no_reask` (`rejection_reason` = the mechanism that stood aside: `guard`,
     `interrupted`, `question_route`, `drift`, `answer_gate`)
   - `doubt_ask_parts`, `doubt_ask_essential`, `doubt_ask_partly`,
     `doubt_ask_not_answered` (`option_count` = the number of named parts)
