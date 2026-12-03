@@ -1,0 +1,183 @@
+/* The Meet glow tile (2026-12-03): the AI interviewer's camera tile in a Google Meet call, as the
+   owner approved it ("V1 reworked"). Imported by R1MeetGlowTile.tsx only.
+
+   This is a broadcast picture, not an app screen: Recall renders the page at 1280x720 and sends it
+   at 15 frames a second as the interviewer's camera, on a dark ground like every camera tile in
+   Meet. Its look (dark ground, glow, the caption's blur-in) was approved by the owner on
+   2026-12-03, so it sits outside the Logsheet stylesheets on purpose; nothing else imports it, and
+   r1-structure.test.ts pins that. The fixed 1280x720 stage is scaled to any other window.
+
+   Layout (stage pixels): the orb centred at (350, 256), the caption box under it (x 70-630,
+   y 508-640, 30px, centred, at most two lines), the text column on the right (x 744-1216). */
+
+.r1-glow {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #0d0f14;
+  color: #eef0f4;
+  font-family: 'Figtree Variable', system-ui, sans-serif;
+}
+.r1-glow *, .r1-glow *::before, .r1-glow *::after { box-sizing: border-box; }
+.r1-glow p, .r1-glow h1, .r1-glow h2, .r1-glow dl, .r1-glow dd { margin: 0; }
+
+.r1-glow__stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1280px;
+  height: 720px;
+  overflow: hidden;
+  transform-origin: 50% 50%;
+}
+
+/* The points sit BEHIND the orb: the fx canvas first, the Rive canvas over it. */
+.r1-glow__fx { position: absolute; left: 0; top: 0; width: 700px; height: 520px; display: block; }
+.r1-glow__orb {
+  position: absolute;
+  left: 23px;
+  top: -78px;
+  width: 640px;
+  height: 640px;
+  display: block;
+  transform-origin: 327px 334px;
+}
+.r1-glow[data-look="problem"] .r1-glow__orb,
+.r1-glow[data-look="idle"] .r1-glow__orb { filter: grayscale(1) brightness(0.55); }
+
+/* Her current turn, condensing word by word out of a blur. */
+.r1-glow__caption {
+  position: absolute;
+  left: 70px;
+  top: 508px;
+  width: 560px;
+  height: 132px;
+  text-align: center;
+  font-size: 30px;
+  line-height: 1.32;
+  font-weight: 500;
+  color: #dfe9ff;
+}
+.r1-glow__line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  max-height: 2.64em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.r1-glow__line.is-out { opacity: 0; filter: blur(8px); transition: opacity 0.4s, filter 0.4s; }
+.r1-glow__w {
+  display: inline-block;
+  position: relative;
+  max-width: 100%;
+  opacity: 0;
+  filter: blur(10px);
+  transform: scale(1.25);
+  transition: opacity 0.45s, filter 0.45s, transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.r1-glow__w.is-on { opacity: 1; filter: none; transform: none; }
+.r1-glow__w.is-now { text-shadow: 0 0 20px rgba(90, 190, 255, 0.95); }
+.r1-glow__w.is-gone { display: none; }
+
+/* The right-hand column. */
+.r1-glow__col {
+  position: absolute;
+  right: 64px;
+  top: 54px;
+  bottom: 60px;
+  width: 472px;
+  display: flex;
+  flex-direction: column;
+}
+.r1-glow__name { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+.r1-glow__role { font-size: 27px; color: #8a93a8; }
+.r1-glow__mid { margin: auto 0; }
+.r1-glow[data-card="full"] .r1-glow__mid,
+.r1-glow[data-card="compact"] .r1-glow__mid { margin: 18px 0 0; }
+.r1-glow__word {
+  min-height: 36px;
+  font-size: 28px;
+  font-weight: 600;
+  color: #9db4ff;
+  transition: opacity 0.15s;
+}
+.r1-glow__word.is-empty { opacity: 0; }
+.r1-glow__label {
+  margin-top: 8px;
+  font-size: 64px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.r1-glow[data-card="full"] .r1-glow__label,
+.r1-glow[data-card="compact"] .r1-glow__label { font-size: 48px; }
+.r1-glow[data-look="problem"] .r1-glow__label,
+.r1-glow[data-look="idle"] .r1-glow__label { font-size: 42px; letter-spacing: -0.02em; line-height: 1.08; }
+.r1-glow__body { margin-top: 14px; font-size: 27px; line-height: 1.3; color: #c6ccda; }
+.r1-glow__phase { margin: 0; padding: 0; border: 0; background: none; }
+
+/* The scenario card, restyled into the column: the same text, no card chrome. */
+.r1-glow .r1-scenario {
+  margin: 18px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  width: auto;
+}
+.r1-glow .r1-scenario h2 { font-size: 21px; font-weight: 400; color: #8a93a8; }
+.r1-glow .r1-scenario__who { margin-top: 2px; font-size: 30px; font-weight: 700; letter-spacing: -0.02em; }
+.r1-glow .r1-scenario p { color: #c6ccda; font-size: 21px; line-height: 1.3; }
+.r1-glow .r1-scenario .r1-scenario__who { color: #eef0f4; font-size: 30px; line-height: 1.15; }
+.r1-glow .r1-scenario > p:not(.r1-scenario__who) { margin-top: 8px; }
+.r1-glow .r1-scenario__facts {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  column-gap: 40px;
+  row-gap: 2px;
+  margin-top: 12px;
+}
+.r1-glow .r1-scenario__facts dt { font-size: 20px; color: #8a93a8; font-weight: 400; }
+.r1-glow .r1-scenario__facts dd { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; color: #eef0f4; }
+.r1-glow .r1-scenario__facts dt:nth-of-type(1) { grid-area: 1 / 1; }
+.r1-glow .r1-scenario__facts dd:nth-of-type(1) { grid-area: 2 / 1; }
+.r1-glow .r1-scenario__facts dt:nth-of-type(2) { grid-area: 1 / 2; }
+.r1-glow .r1-scenario__facts dd:nth-of-type(2) { grid-area: 2 / 2; }
+.r1-glow .r1-scenario__facts dt:nth-of-type(3) { grid-area: 3 / 1 / 4 / 3; margin-top: 8px; }
+.r1-glow .r1-scenario__facts dd:nth-of-type(3) { grid-area: 4 / 1 / 5 / 3; white-space: normal; font-size: 24px; line-height: 1.2; }
+.r1-glow .r1-scenario__goal,
+.r1-glow .r1-scenario__note { font-size: 19px; }
+
+/* The role-play clock, at the foot of the column. */
+.r1-glow .r1-timer {
+  margin: auto 0 0;
+  padding-top: 12px;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #9db4ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.r1-glow__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .r1-glow__w, .r1-glow__line.is-out, .r1-glow__word { transition: none; }
+}
