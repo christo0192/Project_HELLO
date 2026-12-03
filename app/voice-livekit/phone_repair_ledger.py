@@ -121,6 +121,11 @@ _FAMILY_LIST = (
     Family("guard_heard", ANSWER, "guard_heard", "interrupted"),
     Family("s07_essential", ANSWER, None, "answer"),
     Family("s13_followup", ANSWER, None, "answer"),
+    # M036 S24: one missed-answer repair per question, ever. A plan question
+    # marked mandatory is passed with no action id (it never touches the
+    # shared per-call probe pool); an optional one passes its action id and
+    # is checked against / reserves that pool exactly like S07 / S13.
+    Family("s24_missed", ANSWER, None, "answer"),
     # delivery repairs (the question was never heard)
     Family("interrupted_inherited", DELIVERY, "interrupted_inherited", "interrupted"),
     Family("drift", DELIVERY, "drift", "drift"),
@@ -160,6 +165,8 @@ REASONS = frozenset({
     "delivery_combined_spent", "probe_key_spent", "probe_call_spent", "probe_essential_spent",
     "probe_action_conflict", "probe_already_reserved", "unchecked_write",
     "no_key", "advanced", "held",
+    # M036 S24
+    "missed_key_spent",
 })
 
 
@@ -264,13 +271,17 @@ class RepairLedger:
                 if self.count("interrupted", key) >= self.interrupted_cap:
                     return "interrupted_key_spent"
                 return "admitted" if self.combined(key) < self.combined_cap else "answer_combined_spent"
+            if name == "s24_missed" and any(
+                    r.family == "s24_missed" and r.question_key == key for r in self.records):
+                return "missed_key_spent"  # M036 S24: one per question, ever
             if self.count("answer", key) >= self._answer_cap():
                 return "answer_key_spent"
             if self.combined(key) >= self.combined_cap:
                 return "answer_combined_spent"
             if self.combined(key) >= self.combined_cap - 1:
                 return "answer_reserved_for_delivery"
-            if name in {"s07_essential", "s13_followup"}:
+            if name in {"s07_essential", "s13_followup"} or (
+                    name == "s24_missed" and action_id is not None):
                 verdict = self._probe.check(action_id, key, essential=essential)
                 if verdict != "admissible":
                     return "probe_" + str(verdict)
@@ -374,7 +385,8 @@ class RepairLedger:
         if family.counter is not None:
             counter = self._counters[family.counter]
             counter[key] = counter.get(key, 0) + 1
-        if family.name in {"s07_essential", "s13_followup"}:
+        if family.name in {"s07_essential", "s13_followup"} or (
+                family.name == "s24_missed" and verdict.action_id is not None):
             self._probe.reserve(verdict.action_id, key, essential=verdict.essential)
         if family.kind == REQUESTED and isinstance(verdict.exchange_id, int):
             self._repeat_exchanges.add(verdict.exchange_id)
