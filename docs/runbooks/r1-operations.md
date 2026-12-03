@@ -4901,19 +4901,25 @@ thinking, everything pops up only when the bot is actually doing that".
   in `r1-meet-copy.ts`), "AI interviewer", the state word, the phase label (or the stage title and
   line: preparing, complete, problem), the role-play card and the role-play clock. Every sentence is
   the classic tile's own wording; it still never shows the candidate's name and has nothing to press.
-- **Only what is really happening.** "Speaking" (and the orb swelling, points leaping) only while her
-  audio is audible on the track the page plays into the meeting: on within one frame (about 70 ms at
-  15 fps plus a 21 ms meter window), held 350 ms across syllables, off within about 0.45 s of the
-  sound stopping. The `lk.agent.state` attribute never shows speech: "speaking" over silence shows
-  nothing, audible audio under a stale attribute shows Speaking. "Thinking" (the points sort into
+- **Only what is really happening.** The orb's energy (swelling, points leaping) follows her audio
+  as it is played into the meeting, and nothing else: on within one frame (about 70 ms at 15 fps plus
+  a 21 ms meter window), held 350 ms across syllables, gone within about 0.45 s of the sound stopping.
+  The WORD "Speaking" shows whenever she is audible (whatever `lk.agent.state` says) and bridges the
+  pause between her sentences for up to 1.5 s while the attribute still says `speaking` (the orb is
+  calm in that pause); "speaking" with no sound at all never shows. "Thinking" (the points sort into
   bands) only while the attribute says `thinking` and she is silent; no attribute, never thinking.
-  "Listening" follows the attribute; the ripple moves only with the meeting audio's real level, so a
-  silent room gives a calm orb. Outside a live interview: no word, no speech animation.
+  "Listening" follows the attribute; the ripple moves only with the meeting audio's real level. A
+  change to Thinking or Listening (or back to no word) must hold 250 ms first, so a false end of turn
+  or an attribute that flips between two of her lines never blips a word; Speaking is immediate.
+  Outside a live interview: no word, no speech animation.
 - **The caption.** Her own transcription only (the agent participant, as the browser flow), synchronised
-  to her audio by livekit-agents. A new turn starts clean; a finished turn never comes back (late
-  segments are dropped); it clears about a second after she stops, and at once when the candidate
-  starts talking. No transcription: no caption, everything else unchanged. The text is never logged,
-  stored or sent.
+  to her audio by livekit-agents; one segment is one `say()` line or one generated reply. A new
+  segment starts clean and shows only once she is audible; a finished one never comes back (late
+  segments are dropped). Her turn ends when the attribute leaves `speaking` and she is silent (about
+  0.4 s after her last sound; at once on a barge-in); the candidate's audio alone never ends it (a
+  "mm-hm" or her own echo does not). With no attribute it lingers 0.6 s, and candidate audio only
+  hides it. A hidden line returns only once it has grown, so an old line never flashes. No
+  transcription: no caption, everything else unchanged. The text is never logged, stored or sent.
 - **How it measures.** Read-only Web Audio meters (an AnalyserNode on the played track and on the
   captured meeting audio, in an AudioContext with no output device; nothing is connected to the
   speakers and the `<audio>` element is never handed to Web Audio). If Web Audio cannot run, LiveKit's
@@ -4936,20 +4942,28 @@ thinking, everything pops up only when the bot is actually doing that".
   render error, or nothing drawing 12 s after mount) the classic tile takes over for the rest of the
   call and the page logs ONE browser console line `r1_meet_tile_fallback <label>` (`chunk_load`,
   `canvas_unsupported`, `wasm_load`, `riv_load`, `riv_shape`, `load_timeout`, `frame_error`,
-  `render_error`). The voice is never interrupted: the hidden `<audio>` element sits outside both
+  `frame_stall`, `render_error`). `frame_stall`: a timer (not the animation frame) saw no frame
+  complete for 3 s, so the browser throttled or stopped drawing; the word and caption are cleared at
+  once so nothing stale stays on screen. The voice is never interrupted: the hidden `<audio>` element sits outside both
   tiles.
 - **The governor.** The frame loop runs at most 15 times a second and measures itself. If its average
-  frame cost stays over 25 ms for 2 s, quality steps down one level and never back up during the call:
-  1 half the points, 2 no bloom, 3 the orb at half resolution, 4 a static orb (the word and the
-  caption still follow her). The tile carries `data-quality` (0-4) and, once a second,
-  `data-frame-ms` (its average frame cost) for checks.
+  script cost per frame stays over 25 ms, or the average interval between completed frames stays over
+  100 ms (under 10 fps: raster and compositing it cannot time), for 2 s, quality steps down one level
+  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb at half resolution and
+  the caption fades without blur, 4 a static orb (the word and the caption still follow her). The tile
+  carries `data-quality` (0-4) and, once a second, `data-frame-ms`, `data-frame-interval-ms`,
+  `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.
 - **Credit.** The orb is "AI Glow" by alexrengised
   (https://rive.app/marketplace/16263-30639-ai-glow), licensed under CC BY 4.0
   (https://creativecommons.org/licenses/by/4.0/), used unmodified
   (`app/web/src/components/r1-meet-glow/assets/ai-glow.riv`, 395428 bytes, SHA-256
   `12df693b1d1db4746aee0c2efd2400838406b1ec3ec01ec8646be1043c4c913e`, notice beside it). The Rive
   runtime is MIT and Figtree is OFL 1.1 (`app/web/THIRD_PARTY_NOTICES.md`).
-- **Measured** (this laptop, headless Chromium with `--disable-gpu`, 1280x720, see the PR): FRAME_COST_LINE
+- **Measured** (2026-12-03, a laptop, headless Chromium with `--disable-gpu`, 1280x720, Vite dev server,
+  `e2e/r1-meet-glow.e2e.ts`): full quality about 8 ms of script per frame (points 7.8 ms, Rive orb
+  0.2 ms), frames every 77 ms, main thread about 17% busy; attack 63-123 ms and release about 0.4 s
+  measured from a real audio track. Under 4x CPU throttling the governor stepped to the static orb
+  within 8 s. Recall's own box was not measured: watch `data-quality` on the first real calls.
 
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 
