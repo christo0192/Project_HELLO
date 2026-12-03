@@ -2202,7 +2202,7 @@ class TestR1VoicesOnTheRealSdk(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tts.model, "bulbul:v3")
             self.assertEqual(tts._opts.speaker, "simran")
             self.assertEqual(tts._opts.temperature, 0.8)
-            self.assertEqual(tts.r1_voice_set.speaker("learner"), "kavya")
+            self.assertEqual(tts.r1_voice_set.speaker("learner"), "ritu")
             self.assertEqual(captured["stt"], ("stt", {"model": "saaras:v4", "language": "en-IN"}))
         finally:
             await tts.aclose()
@@ -2215,7 +2215,7 @@ class TestR1VoicesOnTheRealSdk(unittest.IsolatedAsyncioTestCase):
             for line in lines
             if line.get("error_type") == "r1_tts_voice"
         }
-        self.assertEqual(voices, {"interviewer": "simran", "learner": "kavya"})
+        self.assertEqual(voices, {"interviewer": "simran", "learner": "ritu"})
         profile = next(line for line in lines if line.get("error_type") == "r1_tts_profile")
         self.assertEqual(profile.get("model"), "bulbul:v3")
 

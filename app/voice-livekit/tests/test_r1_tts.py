@@ -474,18 +474,19 @@ class TestVoices(unittest.TestCase):
                 self.assertEqual(voices.kwargs("interviewer"), {
                     "model": "bulbul:v3", "speaker": "simran", "pace": 1.0, "temperature": 0.8})
                 self.assertEqual(voices.kwargs("learner"), {
-                    "model": "bulbul:v3", "speaker": "kavya", "pace": 1.0, "temperature": 0.8})
+                    "model": "bulbul:v3", "speaker": "ritu", "pace": 1.0, "temperature": 0.8})
                 self.assertEqual(voices.model, "bulbul:v3")
                 self.assertEqual(voices.notes, ())
                 self.assertTrue(voices.distinct)
         self.assertEqual(r1_tts.PROFILE_DEFAULT, "v3duo")
 
     def test_the_duo_overrides_take_bulbul_v3_names_only(self) -> None:
-        os.environ["R1_TTS_LEARNER_VOICE"] = "ritu"
+        # Owner 2026-12-03: the learner's default is Ritu; Kavya (the voice before) is an override.
+        os.environ["R1_TTS_LEARNER_VOICE"] = "kavya"
         os.environ["R1_TTS_INTERVIEWER_VOICE"] = " priya "
         voices = r1_tts.r1_voice_set()
         self.assertEqual(voices.profile, "v3duo")
-        self.assertEqual(voices.speaker("learner"), "ritu")
+        self.assertEqual(voices.speaker("learner"), "kavya")
         self.assertEqual(voices.speaker("interviewer"), "priya")
         self.assertEqual(voices.notes, ())
         # A v4 id (for example a leftover secret from the v4 days), a typo or a blank is refused.
@@ -495,7 +496,7 @@ class TestVoices(unittest.TestCase):
                 os.environ["R1_TTS_INTERVIEWER_VOICE"] = bad
                 voices = r1_tts.r1_voice_set()
                 self.assertEqual(voices.speaker("interviewer"), "simran")
-                self.assertEqual(voices.speaker("learner"), "kavya")
+                self.assertEqual(voices.speaker("learner"), "ritu")
                 self.assertEqual(
                     voices.notes, ("interviewer_voice_rejected", "learner_voice_rejected")
                 )
@@ -522,7 +523,7 @@ class TestVoices(unittest.TestCase):
     def test_the_bulbul_v3_speaker_lists(self) -> None:
         self.assertEqual(r1_tts.V3_MODEL, "bulbul:v3")
         self.assertEqual(dict(r1_tts.V3_LEXY_SPEAKERS),
-                         {"interviewer": "simran", "learner": "kavya"})
+                         {"interviewer": "simran", "learner": "ritu"})
         for speaker in r1_tts.V3_LEXY_SPEAKERS.values():
             self.assertIn(speaker, r1_tts.V3_FEMALE_SPEAKERS)
         self.assertEqual(r1_tts.V3_FEMALE_SPEAKERS & r1_tts.V3_MALE_SPEAKERS, frozenset())

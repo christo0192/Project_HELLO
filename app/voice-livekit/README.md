@@ -6,7 +6,8 @@ that remains the rollback path.
 
 Stack: Sarvam STT (`saaras:v3`, en-IN) + Sarvam TTS (`bulbul:v3`, speaker `simran`)
 + DeepSeek/OpenAI-compatible LLM. Turn handling uses LiveKit Agents defaults. R1 speaks
-Bulbul v3 in two voices (owner 2026-12-01: the interviewer Lexy `simran`, the learner `kavya`);
+Bulbul v3 in two voices (owner 2026-12-01: the interviewer Lexy `simran`, the learner `ritu`
+since 2026-12-03, `kavya` before);
 the secret `R1_TTS_PROFILE=v4` gives the Bulbul v4 Flash voices back (`bulbul:v4-flash`: Lexy
 `simran_en_conversation`, the learner `zarina_en_conversation`), and `R1_TTS_PROFILE=v3` is the
 single-voice legacy set

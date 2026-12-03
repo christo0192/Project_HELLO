@@ -32,9 +32,9 @@ R1's two voices (owner decision 2026-10-30) are resolved here too, in pure code:
 
 * ``R1_TTS_PROFILE`` picks a WHOLE voice set, atomically.  The default since 2026-12-01
   (``v3duo``, owner decision) is Bulbul v3 in two voices, Lexy as ``simran`` and the learner as
-  ``kavya``; speech recognition is a separate setting and stays on Saaras v4.  ``v4`` is Bulbul v4
-  Flash with Lexy as ``simran_en_conversation`` since 2026-11-30 (``roopa_en_conversational``
-  from 2026-11-27; Dex as
+  ``ritu`` (owner 2026-12-03; ``kavya`` before); speech recognition is a separate setting and
+  stays on Saaras v4.  ``v4`` is Bulbul v4 Flash with Lexy as ``simran_en_conversation`` since
+  2026-11-30 (``roopa_en_conversational`` from 2026-11-27; Dex as
   ``deven_en_conversation`` with ``R1_INTERVIEWER_LEXY=0``, Christy as ``simran_en_customer`` with
   ``R1_INTERVIEWER_DEX=0``) and the learner as ``zarina_en_conversation`` whoever the interviewer
   is; ``v3`` is the single-voice legacy set (``r1_tts_kwargs``, the browser screener's Simran)
@@ -113,17 +113,20 @@ VOICES = (INTERVIEWER, LEARNER)
 PROFILE_V4 = "v4"
 PROFILE_V3 = "v3"
 # Owner 2026-12-01: R1 speaks with Bulbul v3 again, in two voices (Lexy on Simran, the learner on
-# Kavya).  ``v4`` is the way back to the v4 voices; ``v3`` stays the single-voice legacy set.
+# Kavya; owner 2026-12-03: the learner on Ritu).  ``v4`` is the way back to the v4 voices;
+# ``v3`` stays the single-voice legacy set.
 PROFILE_V3_DUO = "v3duo"
 PROFILE_DEFAULT = PROFILE_V3_DUO
 
 V3_MODEL = "bulbul:v3"
 V3_PACE = 1.0
 V3_TEMPERATURE = 0.8
-# Bulbul v3 voices are plain names (no styled variants such as "_en_conversation").
+# Bulbul v3 voices are plain names (no styled variants such as "_en_conversation").  Owner
+# 2026-12-03: the role-play learner speaks as Ritu ("kavya" before); ``R1_TTS_LEARNER_VOICE=kavya``
+# gives the old learner voice back.
 V3_LEXY_SPEAKERS: Mapping[str, str] = {
     INTERVIEWER: "simran",
-    LEARNER: "kavya",
+    LEARNER: "ritu",
 }
 # The speakers plugin 1.6.4 lists for bulbul:v3 (``MODEL_SPEAKER_COMPATIBILITY``), by gender;
 # ``test_r1_sdk_contract`` pins this copy to the installed plugin.
@@ -332,7 +335,7 @@ def r1_voice_set() -> R1VoiceSet:
     """R1's voices for this session, read from the environment (once per session).
 
     ``R1_TTS_PROFILE`` unset, empty or ``v3duo`` is the default (owner 2026-12-01): Bulbul v3 in
-    two voices, the interviewer on ``simran`` and the learner on ``kavya``, at today's pace and
+    two voices, the interviewer on ``simran`` and the learner on ``ritu``, at today's pace and
     temperature.  ``v4`` is the Bulbul v4 Flash set, whose defaults follow the persona
     (``R1_INTERVIEWER_LEXY``, ``R1_INTERVIEWER_DEX``); it sends no temperature (the plugin never
     sends one for a non-v3 model).  ``v3`` is the single-voice legacy set (the browser screener's

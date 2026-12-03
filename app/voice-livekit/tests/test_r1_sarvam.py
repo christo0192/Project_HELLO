@@ -303,7 +303,8 @@ class TestVoicedStreams(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(sarvam is not None, "livekit-plugins-sarvam is not installed (bare CI)")
 class TestVoicedStreamsOnBulbulV3(TestVoicedStreams):
-    """The same streams on the default set (owner 2026-12-01): Simran and Kavya on bulbul:v3."""
+    """The same streams on the default set (owner 2026-12-01): Simran and, since 2026-12-03, Ritu
+    on bulbul:v3."""
 
     PROFILE = None
 
@@ -313,7 +314,7 @@ class TestVoicedStreamsOnBulbulV3(TestVoicedStreams):
                 r1_tts.bind_voice(voice)
             return self.open()._opts.speaker
 
-        self.assertEqual(await asyncio.create_task(speech("learner")), "kavya")
+        self.assertEqual(await asyncio.create_task(speech("learner")), "ritu")
         self.assertEqual(await asyncio.create_task(speech("interviewer")), "simran")
         self.assertEqual(await asyncio.create_task(speech(None)), "simran")
         self.assertEqual(self.tts._opts.speaker, "simran")
@@ -341,7 +342,7 @@ class TestVoicedStreamsOnBulbulV3(TestVoicedStreams):
         learner, interviewer = await asyncio.gather(
             asyncio.create_task(speech("learner")), asyncio.create_task(speech("interviewer"))
         )
-        self.assertEqual(learner, ["kavya"] * 2)
+        self.assertEqual(learner, ["ritu"] * 2)
         self.assertEqual(interviewer, ["simran"] * 2)
         self.assertEqual(self.tts._opts.speaker, "simran")
 
