@@ -144,6 +144,23 @@ export function captureMeetTicket(win: Window = window): string | null {
   return isMeetTicket(value) ? value : null;
 }
 
+/**
+ * Which camera tile the Meet bridge draws (2026-12-03): the API's `R1_MEET_TILE` switch puts
+ * `tile=classic` beside the ticket in the fragment (`#t=<ticket>&tile=classic`) to bring back the
+ * tile that shipped before the glow tile. Anything else, or nothing, is the glow tile. Read-only:
+ * call it BEFORE `captureMeetTicket` strips the fragment. Never touches storage.
+ */
+export type R1MeetTileChoice = 'glow' | 'classic';
+
+export function readMeetTileChoice(win: Window = window): R1MeetTileChoice {
+  const raw = win.location.hash.slice(1);
+  try {
+    return raw && new URLSearchParams(raw).get('tile') === 'classic' ? 'classic' : 'glow';
+  } catch {
+    return 'glow';
+  }
+}
+
 /** The rejoin nonce stored for THIS link, or null. */
 export function readNonce(linkToken: string): string | null {
   const stored = readRaw();

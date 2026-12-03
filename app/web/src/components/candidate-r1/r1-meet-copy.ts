@@ -7,7 +7,8 @@
  *   - never claims anything about recording (the interviewer says that aloud);
  *   - never addresses the candidate with browser wording ("keep this tab open"): the live tile
  *     shows only the phase LABEL, never its detail line;
- *   - names the interviewer only as "AI interviewer", because the persona is pluggable.
+ *   - names the interviewer as "AI interviewer"; the glow tile also shows her display name,
+ *     `R1_MEET_INTERVIEWER_NAME`, the one place it is written (owner approval, 2026-12-03).
  *
  * One title per state; a failure keeps its machine reason out of the copy (the tile carries it
  * in a `data-reason` attribute for tests only).
@@ -19,6 +20,22 @@ export interface R1MeetTileText {
   title: string;
   body: string;
 }
+
+/**
+ * The interviewer's display name on the glow tile's name line. The owner approved showing it on
+ * 2026-12-03. Nothing else may hard-code it: change the persona here.
+ */
+export const R1_MEET_INTERVIEWER_NAME = 'Lexy';
+
+/**
+ * The glow tile's state word, shown only while she is actually doing it (r1-meet-voice.ts): the
+ * idle and off modes show no word at all.
+ */
+export const R1_MEET_STATE_WORDS = Object.freeze({
+  speaking: 'Speaking',
+  listening: 'Listening',
+  thinking: 'Thinking',
+});
 
 export const R1_MEET_TILE_COPY = Object.freeze({
   /** Above the heading in every state. */

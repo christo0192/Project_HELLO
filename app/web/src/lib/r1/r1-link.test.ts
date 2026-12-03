@@ -10,6 +10,7 @@ import {
   linkDigest,
   R1_MEET_PATH,
   R1_NONCE_STORAGE_KEY,
+  readMeetTileChoice,
   readNonce,
   saveNonce,
 } from './r1-link';
@@ -283,5 +284,34 @@ describe('Meet ticket shape', () => {
     for (const bad of [`${TICKET}=`, `${TICKET}+`, `${TICKET}/`, `${TICKET} `, `<b>${TICKET}`, '']) {
       expect(isMeetTicket(bad), bad).toBe(false);
     }
+  });
+});
+
+describe('readMeetTileChoice (the R1_MEET_TILE switch, 2026-12-03)', () => {
+  it('is classic only for the exact marker beside the ticket, glow otherwise', () => {
+    const cases: Array<[string, 'glow' | 'classic']> = [
+      [`#t=${TICKET}&tile=classic`, 'classic'],
+      [`#tile=classic&t=${TICKET}`, 'classic'],
+      [`#t=${TICKET}`, 'glow'],
+      ['', 'glow'],
+      ['#', 'glow'],
+      [`#t=${TICKET}&tile=glow`, 'glow'],
+      [`#t=${TICKET}&tile=Classic`, 'glow'],
+      [`#t=${TICKET}&tile=classic2`, 'glow'],
+      ['#tile=%E0%A4%A', 'glow'],
+    ];
+    for (const [hash, choice] of cases) {
+      window.history.replaceState(null, '', `/candidate/r1/meet${hash}`);
+      expect(readMeetTileChoice(), hash).toBe(choice);
+    }
+  });
+
+  it('reads without stripping; the ticket capture still finds the ticket and strips both', () => {
+    window.history.replaceState(null, '', `/candidate/r1/meet#t=${TICKET}&tile=classic`);
+    expect(readMeetTileChoice()).toBe('classic');
+    expect(window.location.hash).toContain('tile=classic');
+    expect(captureMeetTicket()).toBe(TICKET);
+    expect(window.location.hash).toBe('');
+    expect(readMeetTileChoice()).toBe('glow');
   });
 });
