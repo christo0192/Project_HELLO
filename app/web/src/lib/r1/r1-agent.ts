@@ -107,3 +107,30 @@ export function trustedSignals(participant: PhaseSource | null | undefined): Age
     awaiting: parseAwaiting(attributes?.[R1_AWAITING_ATTRIBUTE]),
   };
 }
+
+/**
+ * The SDK's own voice state, which livekit-agents publishes on the interviewer participant
+ * (`lk.agent.state`, set by RoomIO on every `agent_state_changed`). Unlike the keys above it is
+ * written by the SDK itself, from the worker's Python room client, so it reaches the browser
+ * unchanged (the camel-casing of #332 is the node server SDK reading a Twirp response).
+ *
+ * It is read ONLY for the Meet tile's state word and its thinking look (r1-meet-voice.ts), never
+ * to show speech: what the meeting hears decides that. Missing or unknown reads as null, and null
+ * never shows "thinking".
+ */
+export const R1_AGENT_STATE_ATTRIBUTE = 'lk.agent.state';
+
+export const R1_AGENT_STATES = ['initializing', 'listening', 'thinking', 'speaking'] as const;
+export type R1AgentState = (typeof R1_AGENT_STATES)[number];
+
+export function parseAgentState(value: unknown): R1AgentState | null {
+  return typeof value === 'string' && (R1_AGENT_STATES as readonly string[]).includes(value)
+    ? (value as R1AgentState)
+    : null;
+}
+
+/** The interviewer's voice state, from an AGENT-kind participant only: null for anyone else. */
+export function trustedAgentState(participant: PhaseSource | null | undefined): R1AgentState | null {
+  if (!participant || !isAgentParticipant(participant)) return null;
+  return parseAgentState(participant.attributes?.[R1_AGENT_STATE_ATTRIBUTE]);
+}
