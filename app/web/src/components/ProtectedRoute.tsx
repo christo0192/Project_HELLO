@@ -36,6 +36,16 @@ const SharedCandidatePage = lazy(async () => ({
 export const SHARED_ONLY_PATH = '/shared-only';
 
 /**
+ * M039: the address as a shared link is matched: ONE trailing slash dropped
+ * (`/candidates/<uuid>/` is the same link). The patterns themselves stay exact
+ * (lib/return-to.ts), so two slashes, an extra segment, a non-UUID or an
+ * encoded slash still match nothing. `/` stays `/`.
+ */
+function sharedLinkPath(pathname: string): string {
+  return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+}
+
+/**
  * M039: a shared viewer at `/`, the sign-in fallback landing (`PostAuthLanding`
  * never renders for them). A parked shared link is consumed and followed;
  * anything else is the shared-only page.
@@ -51,7 +61,7 @@ function SharedLanding() {
  * place of `<Outlet/>`, so `Layout` and every staff page are never mounted.
  */
 function SharedViewerRoute({ pathname }: { pathname: string }) {
-  const target = sharedLinkTarget(pathname);
+  const target = sharedLinkTarget(sharedLinkPath(pathname));
   if (target) {
     return (
       <Suspense
@@ -95,7 +105,10 @@ export function ProtectedRoute({ requireRole }: ProtectedRouteProps = {}) {
   // an exact path allowlist BEFORE it is handed to the login page, and travels
   // in router state only, so no attacker-supplied destination can ride along.
   if (!isAuthenticated) {
-    const returnTo = sanitizeReturnTo(location.pathname);
+    // M039: a shared link with one trailing slash is parked without it; every
+    // other address is sanitized exactly as it was (the scoped review included).
+    const shared = sharedLinkPath(location.pathname);
+    const returnTo = sanitizeReturnTo(sharedLinkTarget(shared) ? shared : location.pathname);
     return (
       <Navigate
         to="/login"

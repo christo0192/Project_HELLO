@@ -785,6 +785,19 @@ describe('AuthProvider principal (M039)', () => {
     },
   );
 
+  it('a staff login whose /api/me failed as 403 gets the shared route\'s 503: the Retry state, never a shared viewer', async () => {
+    // The server's staff check can answer 403 on a database error; /api/shared/me then refuses to call
+    // a login with an active staff role a shared viewer and answers 503 service_unavailable.
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockRejectedValue(Object.assign(err(503), { code: 'service_unavailable' }));
+    await boot('null:null:true');
+    expect(getSharedMe).toHaveBeenCalledTimes(1);
+    // The Retry asks again, and a recovered staff check is staff.
+    getMe.mockResolvedValue(admin);
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('staff:admin:false'));
+  });
+
   it('a 401 from /api/me keeps today\'s sign-out and never asks the shared route', async () => {
     getMe.mockImplementation(async () => {
       window.dispatchEvent(new CustomEvent('auth:unauthorized'));
@@ -909,6 +922,29 @@ describe('AuthProvider principal (M039)', () => {
       getSharedMe.mockRejectedValue(err(503));
       await announce('SIGNED_IN');
       await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:true'));
+    });
+
+    it('a signed-in staff user whose quiet /api/me fails as 403 and gets the shared 503 is in the Retry state, never shared', async () => {
+      const seen = new Set<string>();
+      function Watch() {
+        const { principal } = useAuth();
+        seen.add(String(principal));
+        return null;
+      }
+      render(
+        <AuthProvider>
+          <Probe />
+          <Watch />
+        </AuthProvider>,
+      );
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('staff:admin:false'));
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockRejectedValue(Object.assign(err(503), { code: 'service_unavailable' }));
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:true'));
+      expect(getSharedMe).toHaveBeenCalledTimes(1);
+      // Never a shared viewer on the way.
+      expect(seen.has('shared_viewer')).toBe(false);
     });
 
     it('a staff user refused by /api/me and refused by the shared route is denied', async () => {

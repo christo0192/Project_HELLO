@@ -367,6 +367,8 @@ describe('App route wiring: the shared viewer (M039)', () => {
   it.each([
     [`/candidates/${UUID}`, `candidate:${UUID}`],
     [`/interviews/${UUID}`, `interview_round:${UUID}`],
+    [`/candidates/${UUID}/`, `candidate:${UUID}`],
+    [`/interviews/${UUID}/`, `interview_round:${UUID}`],
   ])('renders the shared page at %s, outside the app shell', async (path, shown) => {
     renderApp(path);
     expect(await screen.findByTestId('page-shared', {}, { timeout: 5000 })).toHaveTextContent(shown);
@@ -389,6 +391,9 @@ describe('App route wiring: the shared viewer (M039)', () => {
     '/does-not-exist',
     '/login',
     '/candidates/c-123',
+    `/candidates/${UUID}//`,
+    `/candidates/${UUID}/extra`,
+    `/interviews/${UUID}/x/`,
   ])('sends a shared viewer at %s to the shared-only page', async (path) => {
     renderApp(path);
     expect(
@@ -399,9 +404,9 @@ describe('App route wiring: the shared viewer (M039)', () => {
     expect(screen.queryByTestId('page-shared')).not.toBeInTheDocument();
   });
 
-  it('keeps staff on their pages at the same links (unchanged)', async () => {
+  it.each([`/candidates/${UUID}`, `/candidates/${UUID}/`])('keeps staff on their pages at %s (unchanged)', async (path) => {
     authedViewer();
-    renderApp(`/candidates/${UUID}`);
+    renderApp(path);
     expect(await screen.findByTestId('page-candidate-detail')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument();
     expect(screen.queryByTestId('page-shared')).not.toBeInTheDocument();

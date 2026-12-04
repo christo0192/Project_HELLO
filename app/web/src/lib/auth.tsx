@@ -224,17 +224,22 @@ function statusOf(error: unknown): number | undefined {
  * M039: who the session is, as the server answers it.
  *
  *   - `staff`: GET /api/me said 200 (an app role). The shared route is never asked.
- *   - `shared_viewer`: /api/me said a definitive 403, THEN GET /api/shared/me said 200.
+ *   - `shared_viewer`: /api/me said 403, THEN GET /api/shared/me said 200.
  *   - `denied`: /api/me said 401 (the client has already fired the sign-out
  *     event, today's behaviour, and the shared route is never asked), or 403
  *     and the shared route said no (any 4xx but 408/429).
  *   - `failed`: no answer either way (a network error, a 5xx, a 408/429, or
  *     anything /api/me said that was not 200/401/403): today's "role check
- *     failed, retry" state. `staffDenied` records that /api/me itself had said a
- *     definitive 403, so a staff role is gone whatever the shared route did.
+ *     failed, retry" state. `staffDenied` records that /api/me itself had said
+ *     403, so the staff role it once gave is not kept on the screen.
  *
- * A transport failure can therefore never make a staff user a shared viewer or
- * the reverse: only two definitive answers in a row make a shared viewer.
+ * Why a staff user cannot become a shared viewer: the web alone could not tell.
+ * The server's staff check answers 403 for a real "no", but ALSO when its own
+ * database read fails, so a 403 from /api/me does not prove "no app role". The
+ * SERVER decides it: GET /api/shared/me answers 503 `service_unavailable` (never
+ * 200) for a login that has an active staff role, which lands here as `failed`,
+ * the Retry. A network error or a 5xx on either call is `failed` too. Only a 403
+ * from /api/me followed by a 200 from /api/shared/me makes a shared viewer.
  */
 type AccessAnswer =
   | { kind: 'staff'; me: MeResponse }
@@ -379,9 +384,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       case 'failed':
         // Only a transport failure keeps what was resolved; the server
-        // enforces every call. When /api/me itself said 403, a staff role is
-        // gone whatever the shared check did: fail closed with the Retry. A
-        // shared viewer keeps their place (403 is what /api/me says to them).
+        // enforces every call. When /api/me itself said 403 and the shared check
+        // gave no answer (a staff login gets 503 there, M039), the staff role is
+        // not kept on screen: fail closed in place with the Retry, never the
+        // shared-only page. A shared viewer keeps their place (403 is what
+        // /api/me says to them).
         if (!answer.staffDenied || principalRef.current === 'shared_viewer') return;
         setRole(null);
         setPrincipal(null);

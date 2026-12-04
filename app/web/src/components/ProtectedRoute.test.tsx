@@ -317,6 +317,8 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
               <Route path="/interviews" element={page('interviews')} />
               <Route path="/interviews/meet-bookings" element={page('meet-bookings')} />
               <Route path="/interviews/:roundId" element={page('review')} />
+              {/* Any other address meets the guard too: what it decides for a path no page has. */}
+              <Route path="*" element={page('other')} />
             </Route>
           </Route>
           <Route element={<ProtectedRoute />}>
@@ -476,6 +478,87 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
       expect(await screen.findByTestId('login-page')).toHaveTextContent(path);
     },
   );
+
+  it.each(['/dashboard', `/candidates/${UUID}`])(
+    'a staff user whose check failed (the shared route said 503) stays at %s in the Retry state, never /shared-only',
+    async (path) => {
+      authedWithRole('admin');
+      mockAuth.role = null;
+      (mockAuth as any).principal = null;
+      (mockAuth as any).roleCheckFailed = true;
+      (mockAuth as any).retryRoleCheck = vi.fn();
+      renderApp(path);
+      expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't check your access.");
+      expect(screen.queryByTestId('shared-only')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('unauthorized-page')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+      expectNoShell();
+    },
+  );
+
+  describe('one trailing slash is the same shared link', () => {
+    it.each([
+      [`/candidates/${UUID}/`, `candidate:${UUID}`],
+      [`/interviews/${UUID}/`, `interview_round:${UUID}`],
+    ])('a shared viewer at %s gets the shared page', async (path, shown) => {
+      sharedViewer();
+      renderApp(path);
+      expect(await screen.findByTestId('shared-page')).toHaveTextContent(shown);
+      expectNoShell();
+    });
+
+    it.each([`/candidates/${UUID}`, `/interviews/${UUID}`])(
+      'a signed-out visitor at %s/ goes to /login carrying the link without the slash',
+      async (link) => {
+        renderApp(`${link}/`);
+        const login = await screen.findByTestId('login-page');
+        expect(login.textContent).toBe(link);
+      },
+    );
+
+    it.each([
+      `/candidates/${UUID}//`,
+      `/interviews/${UUID}//`,
+      `/candidates/${UUID}/extra`,
+      `/candidates/${UUID}/extra/`,
+      `/interviews/${UUID}/x/`,
+      '/candidates/not-a-uuid/',
+      `/candidates/${UUID}x/`,
+      `/candidates%2F${UUID}/`,
+      `/candidates/${UUID.replace(/-/g, '%2F')}/`,
+      '/candidates/',
+      '/interviews/meet-bookings/',
+    ])('a shared viewer at %s still goes to /shared-only', async (path) => {
+      sharedViewer();
+      renderApp(path);
+      expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+      expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+      expectNoShell();
+    });
+
+    it.each([
+      `/candidates/${UUID}//`,
+      `/candidates/${UUID}/extra/`,
+      '/candidates/not-a-uuid/',
+      `/candidates%2F${UUID}/`,
+      `/ashby/review/${UUID}/`,
+    ])('a signed-out visitor at %s is sent to /login with nothing parked', async (path) => {
+      renderApp(path);
+      expect(await screen.findByTestId('login-page')).toHaveTextContent('none');
+    });
+
+    it.each([
+      [`/candidates/${UUID}/`, 'candidate'],
+      [`/interviews/${UUID}/`, 'review'],
+    ])('leaves staff exactly as before at %s: the shell and the staff page', async (path, name) => {
+      authedWithRole('viewer');
+      (mockAuth as any).principal = 'staff';
+      renderApp(path);
+      expect(await screen.findByTestId('staff-page')).toHaveTextContent(name);
+      expect(screen.getByTestId('layout')).toBeInTheDocument();
+      expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+    });
+  });
 
   it('a signed-in account with no access (neither staff nor shared) is still /unauthorized', async () => {
     sharedViewer();
