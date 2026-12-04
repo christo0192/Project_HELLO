@@ -56,7 +56,12 @@ import {
 } from './lib/validation.js';
 import { createRequireAuth, isPublicRoute, setAuthSupabaseClient, type MembershipResolver, type TokenVerifier } from './lib/auth.js';
 import { createRateLimitMiddleware, type RateLimitConfig } from './lib/rate-limit.js';
-import { createR1MeetExchangeRateLimit, createR1RateLimit, createR1StartRateLimit } from './lib/r1/rate-limit.js';
+import {
+  createR1MeetExchangeRateLimit,
+  createR1MeetTileReportRateLimit,
+  createR1RateLimit,
+  createR1StartRateLimit,
+} from './lib/r1/rate-limit.js';
 import { viewerReadOnly } from './lib/rbac.js';
 import { supabase } from './lib/supabase.js';
 import { setAuditSink, createDbAuditSink } from './lib/audit.js';
@@ -434,6 +439,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // bridge ticket its body names (a digest), else the IP: it neither spends nor is
   // spent by the link-keyed start bucket. The per-IP bucket above covers it too.
   app.post('/api/r1/meet/exchange', r1StartBody, createR1MeetExchangeRateLimit(rateWindowSec));
+  // The bridge page's tile health report: a tiny body (2 kb cap) and its own per-ticket bucket, so
+  // it never spends the exchange's. The per-IP bucket above covers it too.
+  app.post('/api/r1/meet/tile-report', express.json({ limit: '2kb' }), createR1MeetTileReportRateLimit(rateWindowSec));
   app.use('/api/screening', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'screening:', useUserKey: true }));
   app.use('/api/assess', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'assess:', useUserKey: true }));
   app.use('/api/resumes', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'resumes:', useUserKey: true }));

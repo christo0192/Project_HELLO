@@ -30,6 +30,10 @@
  *    call and its 202 retries), so twelve per window sits just above what the
  *    page needs and still bounds a replay. It has its own prefix: it never
  *    spends, and is never spent by, the link-keyed start bucket.
+ *  - the Meet tile health report (owner 2026-12-04): its own bucket, keyed like the exchange's on
+ *    the ticket its body names (a digest), else the IP, under its own prefix, so a report never
+ *    spends the exchange's allowance. The page sends at most 30 reports per page load, never two
+ *    within 10 s except the last one, so twelve per window is far above what it needs.
  */
 
 import type { NextFunction, Request, Response } from 'express';
@@ -105,6 +109,18 @@ export function createR1MeetExchangeRateLimit(windowSec: number): Middleware {
   return createRateLimitMiddleware({
     config: { limit: R1_MEET_EXCHANGE_LIMIT, windowSec, maxKeys: 100_000 },
     prefix: 'r1-meet:',
+    useUserKey: false,
+    getIpOverride: r1MeetExchangeKey,
+  });
+}
+
+export const R1_MEET_TILE_REPORT_LIMIT = 12;
+
+/** Per-TICKET bucket for the Meet tile health report (mounted on that POST only; never the exchange's bucket). */
+export function createR1MeetTileReportRateLimit(windowSec: number): Middleware {
+  return createRateLimitMiddleware({
+    config: { limit: R1_MEET_TILE_REPORT_LIMIT, windowSec, maxKeys: 100_000 },
+    prefix: 'r1-meet-tile:',
     useUserKey: false,
     getIpOverride: r1MeetExchangeKey,
   });

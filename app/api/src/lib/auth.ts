@@ -621,6 +621,8 @@ export const PUBLIC_ROUTES: { method: string; path: string }[] = [
   // M034 (dark): the Meet bridge exchange authenticates inline with its single-use bridge
   // ticket before any dependent read or write. Exact method+path only.
   { method: 'POST', path: '/api/r1/meet/exchange' },
+  // The bridge page's tile health report: authenticates inline with the same ticket (claimed only).
+  { method: 'POST', path: '/api/r1/meet/tile-report' },
   // M035 S06 (dark): Lexy's public booking link. No session and no link token: each operation answers
   // 503 booking_disabled before any read while the public booking flag is off (an early boundary in
   // app.ts), and a manage operation authenticates inline with its manage token. Exact method+path

@@ -102,6 +102,13 @@
  *     the claim, or on a resume) carries `retry_after_sec`; one after the claim of a fresh ticket
  *     never does. A refusal of an authenticated ticket is one closed log line. Nothing in an answer
  *     or a log names the candidate, the round, the booking, the session, the ticket or its digest.
+
+ * 13. The Meet tile health report (`POST /api/r1/meet/tile-report`, owner 2026-12-04) sits behind the
+ *     same switch and is authenticated by the same ticket: only a ticket the bridge has already
+ *     exchanged (claimed), up to 15 minutes past its window. Any other ticket is answered exactly as
+ *     the exchange answers an unknown one (404 ticket_unknown). The body is closed words and bounded
+ *     numbers only (lib/r1/meet/tile-report.ts); a recorded report is one closed log line and 204,
+ *     a storage error still 204. It never claims, binds, admits or reads anything else.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -195,6 +202,13 @@ import {
   type R1MeetClaimRefusal,
   type R1MeetTicketBooking,
 } from '../lib/r1/meet/bridge-store.js';
+import {
+  R1_MEET_TILE_REPORT_GRACE_MS,
+  r1MeetTileReportIsWarning,
+  r1MeetTileReportSchema,
+  r1MeetTileReportWord,
+  recordR1MeetTileReport,
+} from '../lib/r1/meet/tile-report.js';
 
 const log = createLogger('r1-candidate');
 
@@ -2149,6 +2163,61 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
     }
     if (body.resume_token !== undefined) await meetResume(res, peeked.booking, body.resume_token);
     else await meetFirstExchange(req, res, call, peeked.booking, digest);
+  }));
+
+  // ── POST /api/r1/meet/tile-report (invariant 13) ──────────────────
+
+  /**
+   * The bridge page's tile health report (owner 2026-12-04): which camera tile runs, any fallback,
+   * the quality level, what a frame costs. Behind the same switch as the exchange. Authenticated
+   * by the bridge ticket the page holds: only a known ticket that the bridge already EXCHANGED
+   * (claimed), and not more than 15 minutes past its window, is accepted; every other ticket is
+   * answered exactly as the exchange answers an unknown one (404 ticket_unknown), so this route
+   * cannot tell a probe anything the exchange would not. A recorded report is one closed log line
+   * (`r1_meet_tile_report`, info, or warn on a fallback or quality 3 and above) and 204 with no
+   * body; a storage error is still 204 (the page never has a reason to retry) and one closed warn.
+   * Nothing logs the ticket, its digest or an id.
+   */
+  router.post('/meet/tile-report', meetExchangeOn, route(async (req, res) => {
+    const parsed = r1MeetTileReportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      refuse(res, 400, 'invalid_request');
+      return;
+    }
+    const { ticket, ...report } = parsed.data;
+    if (!r1MeetBridgeKeysConfigured()) {
+      refuse(res, 503, 'r1_unavailable');
+      return;
+    }
+    const digest = r1MeetTicketDigest(ticket);
+    if (digest === null) {
+      refuse(res, 503, 'r1_unavailable');
+      return;
+    }
+    const peeked = await peekR1MeetTicket(db, digest);
+    if (peeked.kind === 'error') {
+      log.warn('unknown_event', { error_category: 'r1_meet_tile_report_failed', error_type: 'peek_failed' });
+      refuse(res, 503, 'service_unavailable');
+      return;
+    }
+    const nowMs = now();
+    if (
+      peeked.kind === 'unknown'
+      || peeked.booking.ticketClaimedAtMs === null
+      || nowMs > peeked.booking.ticketExpiresAtMs + R1_MEET_TILE_REPORT_GRACE_MS
+    ) {
+      refuse(res, 404, 'ticket_unknown');
+      return;
+    }
+    const recorded = await recordR1MeetTileReport(db, peeked.booking.id, new Date(nowMs).toISOString(), report);
+    if (recorded === 'error') {
+      log.warn('unknown_event', { error_category: 'r1_meet_tile_report_failed', error_type: 'store_failed' });
+    } else if (recorded === 'recorded') {
+      const meta = { error_category: 'r1_meet_tile_report', error_type: r1MeetTileReportWord(report) };
+      if (r1MeetTileReportIsWarning(report)) log.warn('unknown_event', meta);
+      else log.info('unknown_event', meta);
+    }
+    res.status(204).end();
   }));
 
   return router;

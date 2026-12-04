@@ -1339,6 +1339,120 @@ paths:
                 type: integer
         '503':
           description: Meet off (meet_disabled, answered first, before anything is read), maintenance (the shared maintenance body), R1 unavailable (r1_unavailable - the worker secret is missing or short, DeepSeek unhealthy, no worker gate for the Meet join on any endpoint, the endpoint is not configured, or the Cloud fallback while the legacy browser lane is enabled), endpoint mismatch (r1_endpoint_mismatch), or service unavailable (service_unavailable). A 503 that spent nothing (before the claim, or on a resume) also carries retry_after_sec in the body and as Retry-After (3, or 30 for DeepSeek); meet_disabled, the maintenance body and any 503 after the claim of a fresh ticket do not.
+  /api/r1/meet/tile-report:
+    post:
+      tags: [r1]
+      operationId: reportR1MeetTileHealth
+      summary: The Meet bridge page reports the health of its camera tile (owner 2026-12-04)
+      description: 'The bridge page (the Recall bot''s camera) reports which tile it draws (glow or classic), whether the glow tile fell back and why, the quality level its governor reached, what a frame costs, which level source its meters use, and the viewport, pixel ratio and core count: about 15 s after the interview is live, on any change of tile, fallback, quality or level source, every 120 s, and once when the interview ends; at most 30 reports per page load, fire and forget (never retried). Behind the same switch as the exchange (R1_MEET_ENABLED: off answers 503 meet_disabled before the body is read). Authenticated by the bridge ticket: only a ticket the bridge has already exchanged (claimed), and not more than 15 minutes past its window, is accepted; every other ticket is answered exactly as the exchange answers an unknown one (404 ticket_unknown). A report is stored per booking (screening_v2.r1_meet_tile_reports, migration 0158: last values, maxima, the first fallback, at most 40 reports) and logged as one closed line r1_meet_tile_report; a storage failure is still 204. Every field is a closed word or a bounded integer: nothing the candidate said, no id. Its own per-ticket rate bucket (12 per window) and a 2 KB body cap.'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ticket, tile, fallback, quality, frame_ms, interval_ms, raf_ms, fx_ms, orb_ms, levels, meeting_levels, viewport_w, viewport_h, dpr_x100, cores, stage, uptime_s, seq]
+              properties:
+                ticket:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{32,128}$'
+                  description: The bridge ticket the page exchanged.
+                tile:
+                  type: string
+                  enum: [glow, classic]
+                fallback:
+                  type: string
+                  nullable: true
+                  enum: [chunk_load, canvas_unsupported, wasm_load, riv_load, riv_shape, load_timeout, frame_error, frame_stall, render_error]
+                  description: Why the glow tile gave up for the rest of the call, or null.
+                quality:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 4
+                  description: The glow tile's governor level (null on the classic tile).
+                frame_ms:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10000
+                  description: Average script time of one frame, ms.
+                interval_ms:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10000
+                  description: Average interval between completed frames, ms.
+                raf_ms:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10000
+                  description: Average animation-frame cadence of the browser, ms.
+                fx_ms:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10000
+                  description: Average cost of the points layer, ms.
+                orb_ms:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10000
+                  description: Average cost of one orb draw, ms.
+                levels:
+                  type: string
+                  nullable: true
+                  enum: [meter, reported]
+                meeting_levels:
+                  type: string
+                  nullable: true
+                  enum: [meter, reported]
+                viewport_w:
+                  type: integer
+                  minimum: 0
+                  maximum: 10000
+                viewport_h:
+                  type: integer
+                  minimum: 0
+                  maximum: 10000
+                dpr_x100:
+                  type: integer
+                  minimum: 0
+                  maximum: 1000
+                  description: The device pixel ratio times 100.
+                cores:
+                  type: integer
+                  minimum: 0
+                  maximum: 256
+                  description: navigator.hardwareConcurrency (0 when unknown).
+                stage:
+                  type: string
+                  enum: [idle, connecting, live, ended, unavailable]
+                uptime_s:
+                  type: integer
+                  minimum: 0
+                  maximum: 86400
+                  description: Seconds since the page loaded.
+                seq:
+                  type: integer
+                  minimum: 1
+                  maximum: 30
+                  description: This report's number in the page load.
+      responses:
+        '204':
+          description: Accepted (recorded, past the 40-report cap, or not stored because of a storage failure). No body.
+        '400':
+          description: The body is not exactly the report in its shapes (invalid_request). A body that is not JSON is the app-wide malformed_request; one larger than 2 KB is refused by the body parser.
+        '404':
+          description: No booking holds this ticket, the ticket was never exchanged, or it is more than 15 minutes past its window (ticket_unknown, as the exchange answers an unknown ticket).
+        '429':
+          description: Rate limited by the app - this route's per-ticket bucket (12 calls per window, keyed on a digest of the ticket, else the client IP) or the per-IP bucket of every candidate route. The page never retries.
+        '503':
+          description: Meet off (meet_disabled, answered first), R1 unavailable (r1_unavailable - the worker secret is missing or short), or the ticket could not be looked up (service_unavailable).
   # ── Lexy's public R1 booking link (M035 S06, dark) ───────────────────
   /api/r1/book/consent-template:
     get:
