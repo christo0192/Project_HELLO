@@ -206,6 +206,11 @@ export interface R1MeetParticipantEventRow {
   readonly participantId: number | null;
   readonly isBot: boolean | null;
   readonly occurredAt: string | null;
+  /**
+   * Recall's `is_host` of the event's participant (microphone and camera required: tells the
+   * candidate from HR when two people are in the call). Optional: rows built elsewhere may omit it.
+   */
+  readonly isHost?: boolean | null;
 }
 
 export type R1MeetReceiptFinal = 'processed' | 'ignored' | 'failed';
@@ -769,6 +774,10 @@ function parseParticipantRow(row: unknown): { receiptId: string | null; event: R
       participantId: person.orNull('id', (key) => person.int(key, 0, Number.MAX_SAFE_INTEGER)),
       isBot: person.orNull('is_bot', person.bool),
       occurredAt: read.orNull('occurred_at', read.instant),
+      // Absent in a payload is null (read leniently: this flag only picks the candidate of a media event).
+      isHost: isPlainObject(row) && isPlainObject(row.participant) && typeof row.participant.is_host === 'boolean'
+        ? row.participant.is_host
+        : null,
     }),
   };
 }

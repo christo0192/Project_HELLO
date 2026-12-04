@@ -46,6 +46,7 @@ import type { R1MeetCalendarDeps } from './calendar-sync.js';
 import type { R1MeetAshbyTagDeps } from './ashby-booked-tag.js';
 import type { R1MeetMultiHumanPolicy } from './config.js';
 import type { R1MeetFeedbackDeps } from './feedback.js';
+import type { R1MeetMediaDeps } from './media.js';
 import {
   R1MeetJobError,
   canDeferR1MeetJob,
@@ -139,6 +140,12 @@ export interface R1MeetFlowDeps {
    * compile unchanged; absent, an `ashby_booked_tag` job throws `r1_meet_ashby_tag_unwired`.
    */
   readonly ashbyTag?: R1MeetAshbyTagDeps;
+  /**
+   * The ports of "microphone and camera required" (`R1_MEET_MEDIA_REQUIRED`, media.ts): the media
+   * event rows and the LiveKit push. Optional so the older flows and harnesses compile unchanged;
+   * absent, a media event or `media_sync` job with the switch on throws `r1_meet_media_unwired`.
+   */
+  readonly media?: R1MeetMediaDeps;
 }
 
 /**

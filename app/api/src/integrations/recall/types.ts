@@ -61,8 +61,17 @@ export interface RecallAutomaticLeaveRequest {
   readonly bot_detection?: RecallBotDetectionRequest;
 }
 
-/** The realtime events R1 asks for: whether a human is in the call. */
-export type RecallRealtimeEvent = 'participant_events.join' | 'participant_events.leave';
+/**
+ * The realtime events R1 asks for: whether a human is in the call, and (only with
+ * `R1_MEET_MEDIA_REQUIRED` = observe or on) whether that person's microphone and camera are on.
+ */
+export type RecallRealtimeEvent =
+  | 'participant_events.join'
+  | 'participant_events.leave'
+  | 'participant_events.microphone_on'
+  | 'participant_events.microphone_off'
+  | 'participant_events.webcam_on'
+  | 'participant_events.webcam_off';
 
 export interface RecallRealtimeWebhookEndpoint {
   readonly type: 'webhook';

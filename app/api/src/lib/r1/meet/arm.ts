@@ -64,6 +64,7 @@ import {
   r1MeetDerivedKey,
   type MintedR1MeetTicket,
 } from './ticket.js';
+import { queueR1MeetMediaSync } from './media.js';
 import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
 import { RECALL_DEFAULT_RETRY_AFTER_MS } from '../../../integrations/recall/client.js';
 import { isRecallError, type RecallError } from '../../../integrations/recall/errors.js';
@@ -239,6 +240,8 @@ export async function armBridge(
   await deps.enqueue(r1MeetJobs.bridgeCheck(booking.id, booking.version, armed.ticketArms), {
     scheduledAt: toIso(nowMs + R1_MEET_BRIDGE_CHECK_DELAY_SEC * 1000),
   });
+  // Microphone and camera required (media.ts): this arm's room gets the state once the page is in.
+  await queueR1MeetMediaSync(deps, booking, armed.ticketArms);
 
   // 4. The page as the bot's camera.
   return postBridgePage(deps, botId, armed.pageUrl, meta);

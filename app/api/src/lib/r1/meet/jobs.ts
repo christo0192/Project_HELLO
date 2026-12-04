@@ -85,6 +85,7 @@ export const R1_MEET_JOB_KINDS = Object.freeze([
   'scorecard_feedback',
   'calendar_sync',
   'ashby_booked_tag',
+  'media_sync',
 ] as const);
 export type R1MeetJobKind = (typeof R1_MEET_JOB_KINDS)[number];
 
@@ -112,6 +113,8 @@ export const R1_MEET_JOB_MAX_ATTEMPTS: Readonly<Record<R1MeetJobKind, number>> =
   calendar_sync: 10,
   // Fixed by 0143: the create RPC and the terminal trigger insert 10.
   ashby_booked_tag: 10,
+  // Microphone and camera required (2026-12-04): written only by this build (`r1MeetJobs.mediaSync`).
+  media_sync: 10,
 });
 
 /** The Recall events a `recall_event` job may carry: nine bot statuses and two participant events. Frozen. */
@@ -130,8 +133,19 @@ export const R1_MEET_RECALL_PARTICIPANT_EVENTS = Object.freeze([
   'participant_events.join',
   'participant_events.leave',
 ] as const);
+/**
+ * The four participant media events (`R1_MEET_MEDIA_REQUIRED` = observe or on): the receiver admits
+ * them only while the switch is on. Same payload as a join or leave. Frozen.
+ */
+export const R1_MEET_RECALL_MEDIA_EVENTS = Object.freeze([
+  'participant_events.microphone_on',
+  'participant_events.microphone_off',
+  'participant_events.webcam_on',
+  'participant_events.webcam_off',
+] as const);
 export type R1MeetRecallBotEvent = (typeof R1_MEET_RECALL_BOT_EVENTS)[number];
 export type R1MeetRecallParticipantEvent = (typeof R1_MEET_RECALL_PARTICIPANT_EVENTS)[number];
+export type R1MeetRecallMediaEvent = (typeof R1_MEET_RECALL_MEDIA_EVENTS)[number];
 
 /** The decisions a `schedule` job may carry: no event of that schedule has Dex any more. Frozen. */
 export const R1_MEET_SCHEDULE_SCOPE_DECISIONS = Object.freeze(['cancelled', 'dex_absent'] as const);
@@ -242,6 +256,7 @@ export type R1MeetRecallEventJob = R1MeetRecallEventBase &
   (
     | { readonly eventType: R1MeetRecallBotEvent; readonly participant: null }
     | { readonly eventType: R1MeetRecallParticipantEvent; readonly participant: R1MeetParticipant }
+    | { readonly eventType: R1MeetRecallMediaEvent; readonly participant: R1MeetParticipant }
   );
 
 export interface R1MeetBotReleaseJob {
@@ -314,6 +329,19 @@ export interface R1MeetAshbyBookedTagJob {
   readonly bookingId: string;
 }
 
+/**
+ * Push the candidate's microphone and camera state into the LiveKit room of the session this arm's
+ * page binds (microphone and camera required, media.ts): one per arm, so a re-armed attempt's new
+ * room gets the state too.
+ */
+export interface R1MeetMediaSyncJob {
+  readonly kind: 'media_sync';
+  readonly bookingId: string;
+  /** The bot generation and the arm (`ticket_arms` after it) this sync is about. */
+  readonly version: number;
+  readonly arm: number;
+}
+
 export interface R1MeetJobByKind {
   readonly ashby_schedule: R1MeetAshbyScheduleJob;
   readonly recall_event: R1MeetRecallEventJob;
@@ -329,6 +357,7 @@ export interface R1MeetJobByKind {
   readonly scorecard_feedback: R1MeetScorecardFeedbackJob;
   readonly calendar_sync: R1MeetCalendarSyncJob;
   readonly ashby_booked_tag: R1MeetAshbyBookedTagJob;
+  readonly media_sync: R1MeetMediaSyncJob;
 }
 
 /** A parser of one kind: the frozen job, or null for anything else. Never throws. */
@@ -506,6 +535,10 @@ export const parseRecallEventJob = parserOf('recall_event', (fields) => {
   if (participantEvent !== undefined) {
     return { ...base, eventType: participantEvent, participant: participant(fields.participant) };
   }
+  const mediaEvent = R1_MEET_RECALL_MEDIA_EVENTS.find((event) => event === fields.event_type);
+  if (mediaEvent !== undefined) {
+    return { ...base, eventType: mediaEvent, participant: participant(fields.participant) };
+  }
   if (fields.participant !== null) refuse();
   return { ...base, eventType: oneOf(fields.event_type, R1_MEET_RECALL_BOT_EVENTS), participant: null };
 });
@@ -588,6 +621,13 @@ export const parseAshbyBookedTagJob = parserOf('ashby_booked_tag', (fields) => (
   bookingId: uuid(fields.booking_id),
 }));
 
+export const parseMediaSyncJob = parserOf('media_sync', (fields) => ({
+  kind: 'media_sync',
+  bookingId: uuid(fields.booking_id),
+  version: integer(fields.version, 0, R1_MEET_MAX_VERSION),
+  arm: integer(fields.arm, 1, R1_MEET_MAX_TICKET_ARMS),
+}));
+
 /** Every parser, by kind. Frozen. */
 export const R1_MEET_JOB_PARSERS: { readonly [K in R1MeetJobKind]: R1MeetJobParser<R1MeetJobByKind[K]> } =
   Object.freeze({
@@ -605,6 +645,7 @@ export const R1_MEET_JOB_PARSERS: { readonly [K in R1MeetJobKind]: R1MeetJobPars
     scorecard_feedback: parseScorecardFeedbackJob,
     calendar_sync: parseCalendarSyncJob,
     ashby_booked_tag: parseAshbyBookedTagJob,
+    media_sync: parseMediaSyncJob,
   });
 
 /** The `kind` a payload names (it need not be one this build knows), or null. Never throws. */
@@ -663,6 +704,9 @@ export const r1MeetDedupKeys = Object.freeze({
   /** M035 S11: one live job per booking and op; 0143 prints the same key from `uuid::text`. */
   ashbyBookedTag: (bookingId: string, op: R1MeetAshbyTagOp): string =>
     `r1-meet:ashby-tag:${bookingId.toLowerCase()}:${op}`,
+  /** One live media sync per bot generation and arm. */
+  mediaSync: (bookingId: string, version: number, arm: number): string =>
+    `r1-meet:media-sync:${bookingId.toLowerCase()}:v${version}:a${arm}`,
 });
 
 /** What to hand the queue for one job: ids, kinds, counters and times only. */
@@ -741,6 +785,12 @@ export const r1MeetJobs = Object.freeze({
   /** M035 S11: tests and an operator's re-drive. The key order is 0143's `jsonb_build_object`. */
   ashbyBookedTag: (op: R1MeetAshbyTagOp, bookingId: string): R1MeetJobSpec =>
     spec({ kind: 'ashby_booked_tag', op, booking_id: bookingId }, r1MeetDedupKeys.ashbyBookedTag(bookingId, op)),
+  /** Microphone and camera required: queued next to each arm's bridge check while the switch is on. */
+  mediaSync: (bookingId: string, version: number, arm: number): R1MeetJobSpec =>
+    spec(
+      { kind: 'media_sync', booking_id: bookingId, version, arm },
+      r1MeetDedupKeys.mediaSync(bookingId, version, arm),
+    ),
 });
 
 // ── Job facts, results, errors and the deferral bound ───────────────────────

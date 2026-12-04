@@ -185,6 +185,12 @@ import {
   type R1MeetParticipantEventRow,
   type R1MeetSessionStatus,
 } from './runtime-store.js';
+import {
+  createR1MeetMediaSyncDefinition,
+  isR1MeetMediaEvent,
+  queueR1MeetMediaSync,
+  runR1MeetMediaEvent,
+} from './media.js';
 import { R1_MEET_CONFLICT } from './schedule-handler.js';
 import { R1_MEET_TICKET_TAIL_SEC } from './ticket.js';
 
@@ -829,6 +835,7 @@ async function humanPresent(
         await deps.enqueue(r1MeetJobs.bridgeCheck(booking.id, booking.version, booking.ticketArms), {
           scheduledAt: toIso(deps.now() + R1_MEET_BRIDGE_CHECK_DELAY_SEC * SECOND_MS),
         });
+        await queueR1MeetMediaSync(deps, booking, booking.ticketArms);
       }
       return arrived;
     }
@@ -988,6 +995,9 @@ export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJ
   kind: 'recall_event',
   parse: parseRecallEventJob,
   async run(deps: R1MeetFlowDeps, job: R1MeetRecallEventJob, meta: R1MeetJobMeta): Promise<R1MeetJobResult> {
+    // Microphone and camera required (media.ts): the four media events have their own handler and
+    // never reach the status mapping below.
+    if (isR1MeetMediaEvent(job.eventType)) return runR1MeetMediaEvent(deps, job, meta, botParticipantOf);
     for (let pass = 0; pass < R1_MEET_EVENT_MAX_PASSES; pass += 1) {
       const match = await matchBooking(deps, job);
       // Not one of ours: never touched (no Recall call, no job).
@@ -1200,3 +1210,9 @@ export const R1_MEET_EVENT_DEFINITIONS: readonly R1MeetJobDefinition[] = Object.
   r1MeetBridgeCheckDefinition,
   r1MeetMultiHumanCheckDefinition,
 ] as R1MeetJobDefinition[]);
+
+/**
+ * `media_sync` (microphone and camera required, media.ts): built here so media.ts can use this file's
+ * own-participant rule without importing it.
+ */
+export const r1MeetMediaSyncDefinition = createR1MeetMediaSyncDefinition(botParticipantOf);

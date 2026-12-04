@@ -222,7 +222,7 @@ const sql0143 = readFileSync(path.resolve(here, '../../../supabase/migrations/01
   .replace(/\s+/g, ' ');
 
 describe('the r1-meet queue contract', () => {
-  it('has one queue, fourteen kinds and one parser per kind', () => {
+  it('has one queue, fifteen kinds and one parser per kind', () => {
     expect(R1_MEET_QUEUE).toBe('r1-meet');
     expect([...R1_MEET_JOB_KINDS]).toEqual([
       'ashby_schedule',
@@ -239,6 +239,8 @@ describe('the r1-meet queue contract', () => {
       'scorecard_feedback',
       'calendar_sync',
       'ashby_booked_tag',
+      // Microphone and camera required (2026-12-04): written only by this build.
+      'media_sync',
     ]);
     expect(Object.keys(R1_MEET_JOB_PARSERS)).toEqual([...R1_MEET_JOB_KINDS]);
     expect(Object.keys(R1_MEET_JOB_MAX_ATTEMPTS)).toEqual([...R1_MEET_JOB_KINDS]);
@@ -265,6 +267,7 @@ describe('the r1-meet queue contract', () => {
       scorecard_feedback: 5,
       calendar_sync: 10,
       ashby_booked_tag: 10,
+      media_sync: 10,
     });
     expect(sql).toContain(
       "values ('r1-meet', jsonb_build_object('kind', 'bot_release', 'recall_bot_id', old.recall_bot_id, 'booking_id', old.id), "
@@ -679,6 +682,16 @@ const SIMPLE: Array<{ kind: R1MeetJobKind; payload: Payload; parsed: Payload; ba
     payload: { kind: 'ashby_booked_tag', op: 'add', booking_id: BOOKING },
     parsed: { kind: 'ashby_booked_tag', op: 'add', bookingId: BOOKING },
     bad: { op: [null, 'Add', 'ADD', 'delete', 'remove ', '', 1, true], booking_id: NOT_UUIDS },
+  },
+  {
+    kind: 'media_sync',
+    payload: { kind: 'media_sync', booking_id: BOOKING, version: 3, arm: 2 },
+    parsed: { kind: 'media_sync', bookingId: BOOKING, version: 3, arm: 2 },
+    bad: {
+      booking_id: NOT_UUIDS,
+      version: [null, -1, R1_MEET_MAX_VERSION + 1, 0.5, '3'],
+      arm: [null, 0, R1_MEET_MAX_TICKET_ARMS + 1, 1.5, '2'],
+    },
   },
 ];
 

@@ -67,6 +67,7 @@ import {
   type RecallWebhookVerifyReason,
 } from '../integrations/recall/webhook-verify.js';
 import { getR1MeetConfig, r1MeetActive, type R1MeetConfig } from '../lib/r1/meet/config.js';
+import { r1MeetMediaActive } from '../lib/r1/meet/media-config.js';
 import { createR1MeetReceiptStore, type R1MeetReceiptPort } from '../lib/r1/meet/receipts.js';
 import {
   R1_MEET_RECALL_SUBPATHS,
@@ -116,6 +117,8 @@ export interface RecallWebhookRouterDeps {
   maxBytes?: number;
   /** Metadata-only logger component name. */
   loggerComponent?: string;
+  /** Test seam for `R1_MEET_MEDIA_REQUIRED` (media-config.ts), read per delivery; production passes nothing. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -127,6 +130,7 @@ export function createRecallWebhookRouter(deps: RecallWebhookRouterDeps = {}): R
   const logger = createLogger(deps.loggerComponent ?? 'recall-webhook');
   const maxBytes = deps.maxBytes ?? RECALL_WEBHOOK_DEFAULT_MAX_BYTES;
   const now = deps.now ?? Date.now;
+  const mediaEnv = deps.env ?? process.env;
 
   // Built once, at first use, so a dark receiver never touches the store.
   let cachedReceipts: R1MeetReceiptPort | undefined = deps.receipts;
@@ -228,7 +232,11 @@ export function createRecallWebhookRouter(deps: RecallWebhookRouterDeps = {}): R
           return;
         }
 
-        const job = buildR1MeetRecallEventJob(parsed, endpoint, { botNameOverride: meet.botNameOverride });
+        const job = buildR1MeetRecallEventJob(parsed, endpoint, {
+          botNameOverride: meet.botNameOverride,
+          // Microphone and camera required (media-config.ts): off = the media events stay ignored.
+          ...(r1MeetMediaActive(mediaEnv) ? { mediaEvents: true } : {}),
+        });
         if (!job.ok) {
           if (job.reason === 'ignored_event') respond(res, 200, 'ignored');
           else respond(res, 400, 'malformed_event');
