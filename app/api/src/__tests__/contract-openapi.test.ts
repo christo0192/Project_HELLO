@@ -792,7 +792,9 @@ describe('OpenAPI document integrity', () => {
     // M039 adds THREE shared-viewer reads, mounted before recruiter auth with their own gate: GET
     // /api/shared/me, GET /api/shared/candidates/{id} and GET /api/shared/interview-rounds/{roundId}.
     // 199 + 3 = 202.
-    expect(Object.keys(paths).length).toBe(202);
+    // The Meet tile health report adds ONE public candidate path: POST /api/r1/meet/tile-report
+    // (inline bodies, no new schema). 202 + 1 = 203.
+    expect(Object.keys(paths).length).toBe(203);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1339,6 +1341,8 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/r1/ready',
     // M034 S05 (dark): the Meet bridge exchange authenticates inline with its single-use ticket.
     'POST /api/r1/meet/exchange',
+    // The Meet tile health report authenticates inline with the same ticket (claimed only).
+    'POST /api/r1/meet/tile-report',
     // M035 S06 (dark): Lexy's one public booking link. Public by exact method+path in lib/auth.ts;
     // no bearer or link token (the manage token rides in the body). While the public flag is off
     // the early boundary answers 503 booking_disabled before authentication, never the 401.

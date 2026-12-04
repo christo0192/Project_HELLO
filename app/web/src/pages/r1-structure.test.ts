@@ -347,6 +347,8 @@ describe('the Meet bridge is audio-only and narrow', () => {
     'src/lib/r1/r1-meet-caption.ts',
     'src/lib/r1/r1-meet-levels.ts',
     'src/lib/r1/r1-meet-feed.ts',
+    // The tile health report's pure rules (2026-12-04); the page sends, this module never does.
+    'src/lib/r1/r1-meet-tile-report.ts',
     'src/pages/R1MeetBridgePage.tsx',
     'src/components/candidate-r1/R1MeetTile.tsx',
     'src/components/candidate-r1/r1-meet-copy.ts',
@@ -383,12 +385,16 @@ describe('the Meet bridge is audio-only and narrow', () => {
     }
   });
 
-  it('calls the ticket exchange and no other R1 route', () => {
+  it('calls the ticket exchange and the tile health report, and no other R1 route', () => {
     const page = codeOf(PAGE);
     expect(page).toContain('r1Api.meetExchange(');
     expect([...new Set([...page.matchAll(/\br1Api\.(\w+)/g)].map((match) => match[1]))]).toEqual([
       'meetExchange',
+      'meetTileReport',
     ]);
+    // The health report (owner 2026-12-04) is fire and forget: never awaited, its promise caught.
+    expect(page).toContain('void r1Api.meetTileReport(ticket, step.send).catch(() => undefined);');
+    expect(page).not.toMatch(/await r1Api\.meetTileReport/);
     expect(page).not.toMatch(
       /r1Api\.status\(|consentTemplate\(|submitConsent\(|withdrawConsent\(|preflight\(|createAttempt\(|r1Api\.exchange\(|r1Api\.ready\(/,
     );

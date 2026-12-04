@@ -22,9 +22,13 @@
  * up during the call: a box that was starved once is not trusted again, and a tile that flips
  * between looks would look broken. A single slow frame (a GC pause, the first draw) never counts.
  *
- * Levels: 0 full; 1 half the points; 2 no bloom; 3 the orb drawn at half resolution and the
- * caption words fade in without their blur (r1-meet-glow.css keys on `data-quality`); 4 a static
- * orb (nothing is drawn per frame; the state word and the caption still follow her).
+ * Levels: 0 full; 1 half the points; 2 no bloom; 3 the orb redrawn on every SECOND frame (7.5 a
+ * second, still at full resolution; the points and the state word keep every frame) and the caption
+ * words fade in without their blur (r1-meet-glow.css keys on `data-quality`); 4 a static orb
+ * (nothing is drawn per frame; the state word and the caption still follow her).
+ *
+ * No level ever draws anything at reduced resolution (owner 2026-12-04: the tile "only ever drops
+ * effects, never sharpness"): a starved box loses points, bloom, blur and frames, never pixels.
  */
 
 export const R1_GLOW_FRAME_BUDGET_MS = 25;
@@ -88,8 +92,11 @@ export function stepR1GlowGovernor(
 export interface R1GlowQuality {
   points: number;
   bloom: boolean;
-  /** The Rive canvas's backing size as a share of its CSS size. */
-  orbScale: number;
+  /**
+   * The orb is advanced and redrawn on every `orbEvery`-th frame (1 = every frame, 2 = every second
+   * frame); always at full resolution. Its breathing scale moves with it.
+   */
+  orbEvery: number;
   /** Draw per frame at all (false = the static orb). */
   animate: boolean;
 }
@@ -97,14 +104,14 @@ export interface R1GlowQuality {
 export function r1GlowQuality(level: number): R1GlowQuality {
   switch (Math.max(0, Math.min(R1_GLOW_MAX_LEVEL, Math.floor(level)))) {
     case 0:
-      return { points: 900, bloom: true, orbScale: 1, animate: true };
+      return { points: 900, bloom: true, orbEvery: 1, animate: true };
     case 1:
-      return { points: 450, bloom: true, orbScale: 1, animate: true };
+      return { points: 450, bloom: true, orbEvery: 1, animate: true };
     case 2:
-      return { points: 450, bloom: false, orbScale: 1, animate: true };
+      return { points: 450, bloom: false, orbEvery: 1, animate: true };
     case 3:
-      return { points: 450, bloom: false, orbScale: 0.5, animate: true };
+      return { points: 450, bloom: false, orbEvery: 2, animate: true };
     default:
-      return { points: 450, bloom: false, orbScale: 0.5, animate: false };
+      return { points: 450, bloom: false, orbEvery: 2, animate: false };
   }
 }

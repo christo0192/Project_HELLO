@@ -66,6 +66,11 @@ export const R1_NONCE = 'e2e-nonce-0123456789abcdef';
 export const R1_MEET_TICKET = 'e2e-meet-ticket-not-a-secret-0123456789';
 /** What a 202 `preparing` hands the bridge to present on its next call (contract section 9 item 4). */
 export const R1_MEET_RESUME_TOKEN = 'e2e-meet-resume-not-a-secret';
+/** The keys of the bridge page's tile health report after `ticket` (openapi.yaml, /api/r1/meet/tile-report). */
+export const R1_MEET_TILE_REPORT_KEYS = [
+  'tile', 'fallback', 'quality', 'frame_ms', 'interval_ms', 'raf_ms', 'fx_ms', 'orb_ms', 'levels',
+  'meeting_levels', 'viewport_w', 'viewport_h', 'dpr_x100', 'cores', 'stage', 'uptime_s', 'seq',
+] as const;
 
 export interface R1RecordedRequest {
   method: string;
@@ -436,6 +441,17 @@ export function r1Router(state: R1MockState): ApiRouter {
           livekit_token: 'e2e-meet-room-token',
           expires_at: '2026-10-07T00:10:00.000Z',
         });
+      }
+      case 'POST /api/r1/meet/tile-report': {
+        // The bridge page's tile health report (owner 2026-12-04): the switch first, then the strict
+        // body, then the ticket (only one the bridge exchanged); 204 with no body.
+        if (state.meetDisabled) return json(503, { error: 'meet_disabled' });
+        if (!onlyKeys(body, ['ticket', ...R1_MEET_TILE_REPORT_KEYS]) || typeof body?.ticket !== 'string'
+          || R1_MEET_TILE_REPORT_KEYS.some((key) => !(key in (body ?? {})))) {
+          return validationError();
+        }
+        if (body.ticket !== R1_MEET_TICKET || !state.meetClaimed) return json(404, { error: 'ticket_unknown' });
+        return { status: 204 };
       }
       default:
         // An /api/r1/ route the page called that this fake does not know:

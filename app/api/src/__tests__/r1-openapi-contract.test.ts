@@ -52,6 +52,8 @@ const fixtures = [
   ['/api/interview-rounds/{id}/review', 'get', '200'],
   // M034 S05 (dark): the Meet bridge's single-use ticket exchange, a public candidate route.
   ['/api/r1/meet/exchange', 'post', '200'],
+  // The bridge page's tile health report (owner 2026-12-04): 204, no body.
+  ['/api/r1/meet/tile-report', 'post', '204'],
   // M034 S05 (dark): the HR read of the Meet bookings (viewer+), staff routes outside /api/r1.
   ['/api/interview-rounds/meet-bookings', 'get', '200'],
   ['/api/interview-rounds/meet-bookings/{id}', 'get', '200'],
@@ -150,6 +152,17 @@ describe('R1 candidate surface contract', () => {
     }
     expect(meet).toMatch(/\bresume_token\b/);
     expect(meet).toMatch(/operationId: exchangeR1MeetTicket/);
+    // The tile health report: 204 with no body, and an unknown, unclaimed or late ticket is the
+    // exchange's own ticket_unknown.
+    const tile = sectionFor('/api/r1/meet/tile-report');
+    for (const status of ['204', '400', '404', '429', '503']) {
+      expect(tile, status).toMatch(new RegExp(`'${status}'\\s*:`));
+    }
+    for (const code of ['invalid_request', 'ticket_unknown', 'meet_disabled', 'r1_meet_tile_report']) {
+      expect(tile, code).toMatch(new RegExp(`\\b${code}\\b`));
+    }
+    expect(tile).toMatch(/operationId: reportR1MeetTileHealth/);
+    expect(tile).toMatch(/additionalProperties: false/);
     // M035 S06: each booking route documents its statuses and names every section-6 word it can
     // answer INSIDE its own path block (the web contract test reads them per route).
     const book: Array<[string, string, string[], string[]]> = [
@@ -206,6 +219,9 @@ describe('R1 candidate surface contract', () => {
       ['POST', '/api/r1/meet/exchange/'],
       ['POST', '/api/r1/meet/exchange/extra'],
       ['POST', '/api/r1/meet'],
+      ['GET', '/api/r1/meet/tile-report'],
+      ['POST', '/api/r1/meet/tile-report/'],
+      ['POST', '/api/r1/meet/tile-report/extra'],
       // M035 S06: the seven booking operations are public by exact method and path only.
       ['HEAD', '/api/r1/book/slots'],
       ['HEAD', '/api/r1/book/consent-template'],

@@ -25,6 +25,7 @@
  */
 
 import { ApiError, apiClient } from '../api-client';
+import { R1_MEET_TILE_REPORT_KEYS, type R1MeetTileReport } from './r1-meet-tile-report';
 
 export const R1_ROUTES = Object.freeze({
   status: '/api/r1/status',
@@ -36,6 +37,7 @@ export const R1_ROUTES = Object.freeze({
   exchange: '/api/r1/exchange',
   ready: '/api/r1/ready',
   meetExchange: '/api/r1/meet/exchange',
+  meetTileReport: '/api/r1/meet/tile-report',
 });
 
 /**
@@ -178,6 +180,15 @@ export const R1_CONTRACT: Readonly<Record<R1RouteName, R1RouteContract>> = Objec
     requestOptional: ['resume_token'],
     response: ['url', 'livekit_token'],
     responseOptional: ['status', 'retry_after_sec', 'resume_token', 'expires_at'],
+  }),
+  // The bridge page's tile health report (owner 2026-12-04): the same ticket, and closed words and
+  // bounded numbers about the camera tile only (r1-meet-tile-report.ts). 204, no body; the page
+  // never reads the answer.
+  meetTileReport: route('meetTileReport', {
+    request: ['ticket', ...R1_MEET_TILE_REPORT_KEYS],
+    requestOptional: [],
+    response: [],
+    responseOptional: [],
   }),
 });
 
@@ -756,6 +767,33 @@ export const r1Api = {
         ...(resumeToken ? { resume_token: resumeToken } : {}),
       }),
     ),
+
+  /**
+   * The Meet tile health report, fire and forget: `keepalive` (so the end report survives the page
+   * closing), credential-free like every R1 call, never retried, and it NEVER rejects or throws:
+   * every failure (a throwing or refused fetch, any status) resolves quietly, with no console line.
+   * The caller does not await it.
+   */
+  meetTileReport: (ticket: string, report: R1MeetTileReport): Promise<void> => {
+    try {
+      const body: Json = { ticket };
+      for (const key of R1_MEET_TILE_REPORT_KEYS) body[key] = report[key];
+      return fetch(`${apiClient.BASE_URL}${R1_CONTRACT.meetTileReport.path}`, {
+        method: R1_CONTRACT.meetTileReport.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        keepalive: true,
+      }).then(
+        () => undefined,
+        () => undefined,
+      );
+    } catch {
+      return Promise.resolve();
+    }
+  },
 };
 
 /**

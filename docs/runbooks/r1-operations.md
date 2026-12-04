@@ -5087,8 +5087,11 @@ thinking, everything pops up only when the bot is actually doing that".
   script cost per frame stays over 25 ms for 2 s, or the average interval between completed frames
   stays over 150 ms (a clearly starved loop; raster and compositing it cannot time) for 3 s, quality
   steps down one level
-  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb at half resolution and
-  the caption fades without blur, 4 a static orb (the word and the caption still follow her). The tile
+  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb advanced and redrawn on
+  every second frame (7.5 a second, still at full resolution; the points and the word keep every
+  frame) and the caption fades without blur, 4 a static orb (the word and the caption still follow
+  her). No level ever draws anything at reduced resolution (owner, 2026-12-04: the tile only ever
+  drops effects, never sharpness; until then level 3 drew the orb at half resolution). The tile
   carries `data-quality` (0-4) and, once a second, `data-frame-ms`, `data-frame-interval-ms`,
   `data-raf-ms` (the browser's raw animation-frame cadence: a slow rAF, not a slow machine, shows
   here), `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.
@@ -5103,6 +5106,64 @@ thinking, everything pops up only when the bot is actually doing that".
   0.2 ms), frames every 77 ms, main thread about 17% busy; attack 63-123 ms and release about 0.4 s
   measured from a real audio track. Under 4x CPU throttling the governor stepped to the static orb
   within 8 s. Recall's own box was not measured: watch `data-quality` on the first real calls.
+- **Level 3 measured** (2026-12-04, same laptop and flags, the orb forced to each level while she
+  speaks, total CPU of every browser process over 10 s, noisy by 100 ms/s or more between runs): level 2
+  about 400-600 ms of CPU per second; the old level 3 (orb at half resolution) about 410-480; the new
+  level 3 (orb at full resolution, redrawn on every second frame) about 330-450. Script time per
+  frame is 1-2 ms at levels 2 and 3 either way: the cost the step saves is raster and compositing of
+  the 640x640 orb canvas, which the script timer cannot see.
+
+### Meet tile health report (migration 0158, with the Meet switch)
+
+Owner, 2026-12-04: "Have the tile report its health to our logs (quality level, any fallback to the
+old tile)". After any real Meet call we can now say which tile ran, whether it fell back and why, the
+quality level it reached, what a frame cost, whether the page was starved, which level source it used
+and what the browser looked like.
+
+- **What the page sends** (`app/web/src/lib/r1/r1-meet-tile-report.ts`, `POST /api/r1/meet/tile-report`):
+  `tile` (`glow` or `classic`), `fallback` (the closed fallback label above, or null), `quality`
+  (0-4, null on the classic tile), `frame_ms`, `interval_ms`, `raf_ms`, `fx_ms`, `orb_ms` (the tile's
+  own `data-*` averages, whole ms, 0-10000), `levels` and `meeting_levels` (`meter`, `reported` or
+  null), `viewport_w`, `viewport_h`, `dpr_x100` (device pixel ratio x 100), `cores`
+  (`navigator.hardwareConcurrency`, 0-256), `stage` (`idle`, `connecting`, `live`, `ended`,
+  `unavailable`), `uptime_s` (seconds since the page loaded) and `seq`. Closed words and bounded
+  numbers only: nothing anybody said, no id, no URL. The ticket the page already holds is in the body.
+- **When.** About 15 s after the interview is live; on any change of tile, fallback, quality or level
+  source (never two within 10 s); every 120 s while live; once when the interview ends. At most 30 per
+  page load. Fire and forget: never awaited, never retried, every error swallowed, no console line. A
+  failed or slow report changes nothing on the page, the voice or the call.
+- **The API.** Behind the same switch as the exchange (`R1_MEET_ENABLED`; off answers 503
+  `meet_disabled`), strict body (2 KB cap), its own per-ticket bucket (12 per window). Only a ticket
+  the bridge has already exchanged (claimed), up to 15 minutes past its window, is accepted; any other
+  ticket gets exactly the exchange's unknown-ticket answer (404 `ticket_unknown`). A recorded report
+  answers 204 and writes ONE log line, `error_category = r1_meet_tile_report`, info (warn on a
+  fallback or quality 3 and above), `error_type` a closed word: `<tile>_fallback_<label>` (for
+  example `classic_fallback_frame_stall`) or `<tile>_q<level>_<levels>_<meeting levels>` (for example
+  `glow_q0_meter_meter`, `classic_qx_none_none`). A storage error still answers 204 and logs one warn
+  `r1_meet_tile_report_failed` / `store_failed` (a look-up failure: `peek_failed`, answered 503). The
+  ticket, its digest and every id are never logged.
+- **The table.** `screening_v2.r1_meet_tile_reports`, one row per Meet booking (cascades with the
+  booking, so every booking or candidate erase removes it): `reports`, `first_at`, `last_at`, `tile`,
+  `fallback` (the FIRST one of the call), `quality_last`, `quality_max`, `frame_ms_last`,
+  `frame_ms_max`, `interval_ms_last`, `interval_ms_max`, `raf_ms_last`, `fx_ms_last`, `orb_ms_last`,
+  `levels`, `meeting_levels`, `viewport_w`, `viewport_h`, `dpr_x100`, `cores`, `stage_last`,
+  `uptime_s_last`. At most 40 reports per booking (later ones are ignored). service_role only.
+- **Reading a call's report** (read-only; put the round id in):
+
+  ```sql
+  select t.*
+    from screening_v2.r1_meet_tile_reports t
+    join screening_v2.r1_meet_bookings b on b.id = t.booking_id
+   where b.round_id = '<round id>'
+   order by t.last_at;
+  ```
+
+  How to read it: `fallback` set = the classic tile ran from then on (`frame_stall` = the browser
+  stopped drawing for 3 s); `quality_max` 3 or 4 = the governor stepped down (the box was starved);
+  `interval_ms_max` well over 150 with a small `frame_ms_max` = the page was starved by something
+  other than our script; `raf_ms_last` far from 16-17 = the browser's own frame cadence was slow;
+  `viewport_w`/`viewport_h` other than 1280x720 or `dpr_x100` other than 100 = Recall rendered the page
+  at another size; `cores` = what Recall's machine told the page.
 
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 

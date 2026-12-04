@@ -17,7 +17,7 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { ARTIFACTS_DIR } from './fixtures/axe';
 import { expect, test, type R1Harness } from './fixtures/candidate-harness';
-import { MEET_TICKET_HASH, openBridge } from './fixtures/candidate-flows';
+import { bodiesOf, expectTileReportsClosed, MEET_TICKET_HASH, openBridge } from './fixtures/candidate-flows';
 import { MOCK_API_ORIGIN } from './fixtures/env';
 
 const SHOTS = process.env.GLOW_SHOTS_DIR ?? path.join(ARTIFACTS_DIR, 'r1-meet-glow');
@@ -331,6 +331,14 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     // Vite's dev server answers each `?url` import with a small JS module; the WASM itself is the
     // `application/wasm` response, and only the primary build is ever fetched.
     expect(wasmFetched).toEqual(['/node_modules/@rive-app/canvas-lite/rive.wasm']);
+    // The tile health report (owner 2026-12-04): to our own API only, closed words and numbers,
+    // the first about 15 s after live and the last when the interview ended.
+    const reports = bodiesOf(r1, '/api/r1/meet/tile-report');
+    console.log(`[glow] tile reports ${JSON.stringify(reports.map((report) => ({ ...report, ticket: undefined })))}`);
+    expect(reports.length).toBeGreaterThanOrEqual(2);
+    expect(reports[0]).toMatchObject({ tile: 'glow', fallback: null, stage: 'live', seq: 1, viewport_w: 1280, viewport_h: 720 });
+    expect(reports[reports.length - 1]).toMatchObject({ tile: 'glow', stage: 'ended' });
+    expectTileReportsClosed(r1);
     r1.expectHealthy();
   });
 

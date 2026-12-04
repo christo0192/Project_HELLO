@@ -26,6 +26,7 @@ const TILE_FILES = [
   'src/lib/r1/r1-meet-levels.ts',
   'src/lib/r1/r1-meet-feed.ts',
   'src/lib/r1/r1-meet-room.ts',
+  'src/lib/r1/r1-meet-tile-report.ts',
   'src/pages/R1MeetBridgePage.tsx',
 ];
 
