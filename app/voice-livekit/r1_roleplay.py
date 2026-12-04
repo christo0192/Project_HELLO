@@ -453,6 +453,7 @@ from r1_script import (
     LEARNER_FILLER_SHORT,
     LEARNER_FILLER_VARIANTS,
     active_line_id,
+    mock_call_id,
     wrap_offer_variant_enabled,
 )
 from r1_script import line as script_line
@@ -5338,11 +5339,20 @@ class RolePlayEngine:
             TurnMode.SAY_ONLY,
             ["aside_coach", f"character_break:{kind}"],
             # M032 S6 (SWEEP-30): the reworded aside, or revision 21's with R1_TRANSITION_REPAIR=0.
-            scripted=script_line(active_line_id("L-ASIDE-COACH"), **self.persona.line_values),
+            scripted=self._aside_text("L-ASIDE-COACH"),
             voice="interviewer",
             aside=True,
             line_id="L-ASIDE-COACH",
         )
+
+    def _aside_text(self, line_id: str) -> str:
+        """An interviewer aside as the session's ``render_line`` speaks and warms it: the text
+        ``active_line_id`` picks, then, in the legacy flow, its "-MC" twin (owner 2026-12-04,
+        ``R1_MOCK_CALL_WORDING``: "the mock call"); a staged session keeps its texts."""
+        spoken = active_line_id(line_id)
+        if not self._staged_roleplay:
+            spoken = mock_call_id(spoken)
+        return script_line(spoken, **self.persona.line_values)
 
     def _end_aside_plan(
         self, r_sec: float, turn_index: int | None, *, by_model: bool = False
@@ -5375,9 +5385,8 @@ class RolePlayEngine:
             # line id (and its answer handling: a settled bare yes confirms) is unchanged.  Owner
             # 2026-11-24 (R1_SPOKEN_LINES): rendered through ``active_line_id``, like the session's
             # ``render_line``, so the warmed clip and the quoted question are what is spoken.
-            scripted=script_line(
-                active_line_id(END_ASIDE_TEXT_V2 if flag_on(FLAG_END_ASIDE_V2) else "L-ASIDE-END"),
-                **self.persona.line_values,
+            scripted=self._aside_text(
+                END_ASIDE_TEXT_V2 if flag_on(FLAG_END_ASIDE_V2) else "L-ASIDE-END"
             ),
             voice="interviewer",
             aside=True,
@@ -6652,11 +6661,10 @@ class RolePlayEngine:
         Owner 2026-11-24 (R1_SPOKEN_LINES): the text is ``active_line_id``'s, as the session's
         ``render_line`` warms and quotes it; the plan's ``line_id`` (the marker) is the caller's.
         """
-        spoken = None if line_id is None else active_line_id(line_id)
         return self._plan(
             TurnMode.SAY_ONLY,
             reasons,
-            scripted="" if spoken is None else script_line(spoken, **self.persona.line_values),
+            scripted="" if line_id is None else self._aside_text(line_id),
             voice="interviewer",
             aside=True,
             line_id=line_id,

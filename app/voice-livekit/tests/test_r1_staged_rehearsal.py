@@ -544,9 +544,10 @@ class Isolation(unittest.TestCase):
         ST.run_call(ST.RunSpec(7))
         self.assertEqual(legacy_plans(), before)
         self.assertFalse(before[1])
-        # 65 since 2026-12-03 (the legacy line's next free number after the staged 56-64).
-        self.assertEqual(content_identity(False).revision, 65)
-        self.assertNotEqual(content_identity(True).revision, 65)
+        # 65 since 2026-12-03 (the legacy line's next free number after the staged 56-64), 66 since
+        # 2026-12-04 (R1_MOCK_CALL_WORDING).
+        self.assertEqual(content_identity(False).revision, 66)
+        self.assertNotEqual(content_identity(True).revision, 66)
 
 
 class Session(unittest.IsolatedAsyncioTestCase):

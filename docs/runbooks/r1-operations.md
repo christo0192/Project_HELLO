@@ -2968,6 +2968,24 @@ its 12 characters hold ten digits in a row (revision 24's do), as the logger dro
   questions again. "No, but one thing ..." and "No, actually, when will I hear back?" are still
   answered. Rollback: `fly secrets set R1_WRAPUP_NO_OPENER=0 -a project-hello-voice`.
 
+**Mock call, not role-play (owner 2026-12-04, content revision 66):**
+
+* **`R1_MOCK_CALL_WORDING`** (default on). Lexy calls the exercise "the mock call", never "the
+  role-play" or "the sales role-play": "Next, let's do a mock call.", the agenda's "a mock call of
+  up to twenty minutes", "Shall we begin the mock call?", the exit cue "Let's pause the mock call
+  here.", the asides and the wrap-up lines. 92 "-MC" twins (`r1_script.MOCK_CALL_TEXTS`) reword only
+  that name, applied last (`mock_call_id`, after the "-NR" twins and the Meet variants), in the
+  session's lines and the engine's asides alike. Her notes (opening, icebreaker, transition,
+  wrap-up) say "the mock call", the transition and wrap-up notes add one naming sentence
+  (`r1_prompts.MOCK_CALL_NAME_NOTE`), the end-intent classifier is told a candidate may say "the
+  mock call", and what her model reply still says the old way is rewritten to "mock call" after
+  the output guard (her replies only; a learner reply, a candidate turn and a stored candidate
+  text are never touched). Legacy flow only; the staged flow keeps its texts. The readers of
+  candidate speech accept "mock call" wherever they accepted "role play" (brief and recap
+  requests, questions about it, starts such as "Let's start the mock call.", end requests such as
+  "Can we end the mock call?"), whatever the flag says. Rollback: `fly secrets set
+  R1_MOCK_CALL_WORDING=0 -a project-hello-voice` (revision 65's lines and prompts byte for byte).
+
 ### Diagnosis 3 fixes (M032 live simulation int-live-3, Christy lane)
 
 * **`R1_BRIEF_VARIETY`** (default on, only with `R1_TRANSITION_REPAIR`). The replay is

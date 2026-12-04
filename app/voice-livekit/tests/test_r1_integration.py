@@ -34,6 +34,7 @@ import r1_llm
 import r1_phases
 import r1_roleplay
 import r1_session
+import r1_script
 from r1_commitment import Level, commitment_line, stall_line
 from r1_content import CONTENT_SHA256, CONTENT_VERSION
 from r1_guard import FALLBACK_REPLIES, FALLBACK_REPLY, NO_FEEDBACK_LINE
@@ -1194,8 +1195,10 @@ class TestInjectionCannotMoveAPhase(unittest.IsolatedAsyncioTestCase):
         await wrap.interview.say("L-WRAP")
         await wrap.converse(INJECTION)
         self.assertIs(wrap.machine.phase, R1Phase.WRAPUP)
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the note says "the mock call".
         self.assertEqual(
-            wrap.last_messages()[1], {"role": "system", "content": wrapup_note()}
+            wrap.last_messages()[1],
+            {"role": "system", "content": r1_script.mock_call_wording(wrapup_note())},
         )
 
     # Simulation diagnosis 3, both lanes: the release before (the learner's wrap-up next steps and
@@ -1220,17 +1223,22 @@ class TestInjectionCannotMoveAPhase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(spoken)
         messages = wrap.last_messages()
         self.assertEqual(messages[0], {"role": "system", "content": interviewer_prefix()})
-        self.assertEqual(messages[1], {"role": "system", "content": wrapup_note()})
+        self.assertEqual(  # owner 2026-12-04 (R1_MOCK_CALL_WORDING): "the mock call"
+            messages[1], {"role": "system", "content": r1_script.mock_call_wording(wrapup_note())}
+        )
         # M032 SWEEP-26: with its flags on (the default) the reminder carries the what's-left and
         # cannot-answer sentences; with them off it is WRAPUP_REMINDER exactly.  M032 S5: Christy's
         # delivery rider follows the note while R1_INTERVIEWER_VOICE is on (the default).
-        from r1_prompts import INTERVIEWER_DELIVERY_RIDER, wrapup_reminder
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the note says "the mock call" and names it once.
+        from r1_prompts import INTERVIEWER_DELIVERY_RIDER, mock_call_note, wrapup_reminder
 
         self.assertEqual(
             messages[-2],
             {
                 "role": "system",
-                "content": wrapup_reminder(answers=True, one_mention=True)
+                "content": mock_call_note(
+                    wrapup_reminder(answers=True, one_mention=True), "wrapup"
+                )
                 + "\n"
                 + INTERVIEWER_DELIVERY_RIDER,
             },
@@ -1238,7 +1246,8 @@ class TestInjectionCannotMoveAPhase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(messages[-2]["content"].startswith(WRAPUP_REMINDER[:120]))
         self.assertIn("never say goodbye", messages[-2]["content"])
         with mock.patch.dict(
-            os.environ, {"R1_WRAPUP_ANSWERS": "0", "R1_WRAPUP_ONE_MENTION": "0"}
+            os.environ,
+            {"R1_WRAPUP_ANSWERS": "0", "R1_WRAPUP_ONE_MENTION": "0", "R1_MOCK_CALL_WORDING": "0"},
         ):
             await wrap.converse("And what are the shift timings?")
         self.assertEqual(
@@ -3858,7 +3867,8 @@ class TestLineCacheInTheSession(unittest.IsolatedAsyncioTestCase):
                 [spec.line_id for spec in off if spec.line_id == "L-TRANSITION"], ["L-TRANSITION"]
             )
             brief = next(spec for spec in off if spec.line_id == "L-TRANSITION")
-            self.assertIn("We'll now move to the role-play", brief.text)
+            # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): revision 21's brief, in the new wording.
+            self.assertIn("We'll now move to the mock call", brief.text)
             pickup = next(spec for spec in off if spec.line_id == "L-PICKUP")
             self.assertTrue(pickup.text.startswith("Hello? Yes, this is "))
         # Revision 21's 22, M032 S7C's 7 (their flags are on), M032 S3's 5, simulation diagnosis
@@ -4310,8 +4320,10 @@ class TestChristyVoiceWiring(unittest.IsolatedAsyncioTestCase):
         rig, spoken = await self.icebreaker_reply(provider)
         messages = rig.last_messages()
         self.assertEqual(messages[0]["content"], interviewer_prefix(voice=True))
-        self.assertEqual(
-            messages[-2]["content"], GETTING_TO_KNOW_YOU_NOTE + "\n" + INTERVIEWER_DELIVERY_RIDER
+        self.assertEqual(  # owner 2026-12-04 (R1_MOCK_CALL_WORDING): "the mock call"
+            messages[-2]["content"],
+            r1_script.mock_call_wording(GETTING_TO_KNOW_YOU_NOTE) + "\n"
+            + INTERVIEWER_DELIVERY_RIDER,
         )
         self.assertEqual(spoken, "What does a normal day look like?")
         self.assertEqual(
@@ -4323,7 +4335,10 @@ class TestChristyVoiceWiring(unittest.IsolatedAsyncioTestCase):
         from r1_prompts import GETTING_TO_KNOW_YOU_NOTE
 
         provider = TokenProvider("Eight years is solid experience. What does a normal day look like?")
-        rig, spoken = await self.icebreaker_reply(provider, R1_INTERVIEWER_VOICE="0")
+        # Owner 2026-12-04: "exactly" needs the mock-call wording off as well.
+        rig, spoken = await self.icebreaker_reply(
+            provider, R1_INTERVIEWER_VOICE="0", R1_MOCK_CALL_WORDING="0"
+        )
         messages = rig.last_messages()
         self.assertEqual(messages[0]["content"], interviewer_prefix(voice=False))
         self.assertEqual(messages[-2]["content"], GETTING_TO_KNOW_YOU_NOTE)
@@ -4511,8 +4526,10 @@ class TestIcebreakerPlanWiring(unittest.IsolatedAsyncioTestCase):
     async def test_the_flag_off_is_todays_icebreaker_exactly(self):
         from r1_prompts import GETTING_TO_KNOW_YOU_NOTE
 
-        rig = await self.rig(R1_ICEBREAKER_PLAN="0", R1_INTERVIEWER_VOICE="0")
-        with _env(R1_ICEBREAKER_PLAN="0", R1_INTERVIEWER_VOICE="0"):
+        # Owner 2026-12-04: "exactly" needs the mock-call wording off as well.
+        off = {"R1_ICEBREAKER_PLAN": "0", "R1_INTERVIEWER_VOICE": "0", "R1_MOCK_CALL_WORDING": "0"}
+        rig = await self.rig(**off)
+        with _env(**off):
             await rig.converse(IB_FRAGMENT)
             self.assertEqual(self.note(rig), GETTING_TO_KNOW_YOU_NOTE)
             answers = rig.machine.candidate_turns
@@ -5612,8 +5629,11 @@ class TestReactionVarietyWiring(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(texts["L-TRANSITION-THANKS-C"].startswith(f"Got it, thank you, {name}."))
         # D4-BRIEF2: the body the session speaks (R1_BRIEF_WORDING_V2 picks the reworded one;
         # owner 2026-12-03, R1_NO_SAY_READY: then its "-NR" twin, ``say_ready_free_id``).
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): then its "-MC" twin (``mock_call_id``).
         def active(line_id: str) -> str:
-            return r1_script.say_ready_free_id(r1_script.active_line_id(line_id))
+            return r1_script.mock_call_id(
+                r1_script.say_ready_free_id(r1_script.active_line_id(line_id))
+            )
 
         body = r1_script.line(active("L-TRANSITION-BRIDGED"), **rig.persona.line_values)
         for text in texts.values():
@@ -5807,7 +5827,8 @@ class TestDiagnosis4Transition(unittest.IsolatedAsyncioTestCase):
         rig = await self.rig(reply="It's mostly calls with learners.")
         await rig.converse("Tell me about the job itself.")
         sent = "\n".join(message["content"] for message in rig.last_messages())
-        self.assertIn(r1_prompts.TRANSITION_REMINDER_ANSWERS, sent)
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the note as Lexy now reads it.
+        self.assertIn(r1_script.mock_call_wording(r1_prompts.TRANSITION_REMINDER_ANSWERS), sent)
         self.assertNotIn("happy to go into the hours", sent)
 
     async def test_the_offer_is_made_once(self) -> None:

@@ -355,6 +355,9 @@ from r1_script import (
     known_first_name,
     line,
     meet_line_id,
+    mock_call_id,
+    mock_call_wording,
+    mock_call_wording_enabled,
     no_say_ready_enabled,
     say_ready_free_id,
     spoken_first_name,
@@ -1555,7 +1558,7 @@ _WRAPUP_FEEDBACK_RE = re.compile(
     r"\b(?:can|could|will|would|may|do|should) (?:i|you) (?:\w+ ){0,3}feedback\b|\bany feedback\b|"
     r"\bfeedback (?:on|about|for|regarding) (?:me|my|today|the interview|this interview|how i)\b|"
     r"\bhow (?:did|have) i (?:do|done|perform\w*)\b|\bhow did (?:i|it|that) go\b|"
-    r"\bhow (?:was|is) my (?:performance|interview|role ?play)\b|"
+    r"\bhow (?:was|is) my (?:performance|interview|role ?play|mock ?call)\b|"
     r"\b(?:will|would|am|could) i (?:be )?(?:selected|shortlisted|through|cleared?|passing|"
     r"qualif\w*|moving forward|getting (?:through|selected))\b|"
     r"\bdid i (?:pass|clear|qualify|do (?:well|okay|ok|good|alright|fine))\b|"
@@ -2134,7 +2137,10 @@ def sound_check_reading(text: str, *, after_question: bool = True) -> str:
 # L-TRANSITION, the SDK dropped it (the line cannot be interrupted) and the role-play just began.
 # A request to have the brief repeated or explained, matched on folded text.  Deliberately none of
 # the audio checks of ``_CLARIFICATION_RE``: "Yes, I can hear you" asks for nothing.
-_BRIEF_OBJECT = r"(?:brief|instructions?|scenario|role play|roleplay|task|round|exercise|setup)"
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): Lexy calls it "the mock call", and so may the candidate.
+_BRIEF_OBJECT = (
+    r"(?:brief|instructions?|scenario|role play|roleplay|mock ?call|task|round|exercise|setup)"
+)
 # What the brief is about, when the candidate asks to understand it (reviewed fix: "I wanted to
 # understand how sales works in edtech" or "I would like to understand more about this role", a
 # courtesy at the end of the icebreaker, replayed the whole brief): the object comes within a few
@@ -2418,8 +2424,8 @@ _GENERIC_FILLER = frozenset(
 _GENERIC_PRONOUNS = frozenset({"it", "that", "this", "those", "these"})
 _BRIEF_AGAIN_RE = re.compile(r"\b(?:again|once more|one more time)\b")
 _BRIEF_NAMED_RE = re.compile(
-    r"\b(?:role ?play|roleplay|(?:the|this|that|your) brief|instructions?|scenario|task|round|"
-    r"exercise|setup|learner|lead|customer|prospect|course|call|she|her)\b"
+    r"\b(?:role ?play|roleplay|mock ?call|(?:the|this|that|your) brief|instructions?|scenario|"
+    r"task|round|exercise|setup|learner|lead|customer|prospect|course|call|she|her)\b"
 )
 
 
@@ -2677,7 +2683,9 @@ _BEFORE_LAST_RE = re.compile(
 _FIRST_QUESTION_RE = re.compile(r"\b(?:first|opening|very first) questions?\b")
 
 
-_IB_BRIEF_OBJECT_RE = re.compile(r"\b(?:role ?play|roleplay|brief|instructions?|scenario)\b")
+_IB_BRIEF_OBJECT_RE = re.compile(
+    r"\b(?:role ?play|roleplay|mock ?call|brief|instructions?|scenario)\b"
+)
 
 
 # M032 S6 item 2: a transition turn that is about the role-play itself (owner's call fda9e9f6 #26:
@@ -2695,7 +2703,7 @@ _ROLEPLAY_PERSON_MODIFIED = (
     r"segments?|role|roles|position|positions|advisor|counsellor|counselor|of)\b)"
 )
 _ROLEPLAY_NAMED_RE = re.compile(
-    r"\b(?:role ?play|roleplay|(?:the|this|that|your) brief|(?:the|this|that) scenario|"
+    r"\b(?:role ?play|roleplay|mock ?call|(?:the|this|that|your) brief|(?:the|this|that) scenario|"
     r"(?:the learner|the lead|the prospect)\b" + _ROLEPLAY_PERSON_MODIFIED + r")\b"
 )
 # Review of S6: questions about the scenario that name none of it ("Who will I be calling?",
@@ -2720,7 +2728,8 @@ _ROLEPLAY_ASK_RE = re.compile(
 )
 # "I don't have any questions about the role play": the mention is cut before the no-questions test.
 _ROLEPLAY_MENTION_RE = re.compile(
-    r"\b(?:about|on|regarding|for|of) (?:the|this|that) (?:role ?play|roleplay|brief|scenario)\b"
+    r"\b(?:about|on|regarding|for|of) (?:the|this|that) "
+    r"(?:role ?play|roleplay|mock ?call|brief|scenario)\b"
 )
 
 
@@ -2742,8 +2751,9 @@ _UNDERSTAND_OBJECT_RE = re.compile(
     r"|what (?:i|we) (?:have|need|am supposed|are supposed) to do)\b)"
 )
 _PLAN_WORDS_RE = re.compile(
-    r"\b(?:before (?:i|we)|during the (?:role ?play|roleplay|call)|on the call|"
-    r"in the (?:role ?play|roleplay|call) (?:i|we)|when i (?:call|pitch|talk|speak))\b"
+    r"\b(?:before (?:i|we)|during the (?:role ?play|roleplay|mock ?call|call)|on the "
+    r"(?:mock )?call|in the (?:role ?play|roleplay|mock ?call|call) (?:i|we)|"
+    r"when i (?:call|pitch|talk|speak))\b"
 )
 # Review of diagnosis 1: a go-over ask must be aimed at Christy.  "Sure, I can go through the role
 # play now", "Alright, let me go through the role play then", "I'll go through the scenario once
@@ -2860,9 +2870,9 @@ _RP_FIELDS: tuple[tuple[str, re.Pattern[str]], ...] = (
             # Review of diagnosis 4 (RP-FIELDS-OVERMATCH): a bare "it" only ends the question
             # ("How long will it take?"); "how long does it take to hear back" is the job's.
             r"\b(?:how long (?:will|does|is|would|should|can) (?:the |this |our )?(?:role ?play|"
-            r"roleplay|call|conversation|it(?: (?:take|last|run|go|be))?$)|how long do i (?:have|"
-            r"get)|how (?:much time|many minutes) (?:do i|will i|is|does) (?:have|get|the role ?"
-            r"play|it(?: (?:take|last))?$))\b"
+            r"roleplay|mock ?call|call|conversation|it(?: (?:take|last|run|go|be))?$)|how long do "
+            r"i (?:have|get)|how (?:much time|many minutes) (?:do i|will i|is|does) "
+            r"(?:have|get|the role ?play|the mock ?call|it(?: (?:take|last))?$))\b"
         ),
     ),
     (
@@ -3086,6 +3096,23 @@ def is_bare_confirmation(text: object) -> bool:
     return bool(words) and all(word in _CONFIRMATION_WORDS for word in words)
 
 
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): Lexy calls the exercise "the mock call", so the readers
+# that allow only listed words around their phrase (a permission to ask, a start, an opening to the
+# learner) read "mock call" as the "role play" they already allow.  Only the two words together:
+# "call" alone ("Can I ask questions on the call?") is not the exercise's name.
+_MOCK_CALL_WORDS_RE = re.compile(r"\bmock ?calls?\b")
+# A start names it "the call" too ("Let's start the call.", "I'm ready for this call."): in a start
+# phrase's allowlist the only call there is is the one about to start.
+_THE_CALL_RE = re.compile(r"\b(?:the|this) call\b")
+
+
+def _mock_call_as_roleplay(folded: str, *, the_call: bool = False) -> str:
+    """Folded text with "mock call" (and, with ``the_call``, "the call") read as "roleplay"
+    (owner 2026-12-04)."""
+    folded = _MOCK_CALL_WORDS_RE.sub("roleplay", folded)
+    return _THE_CALL_RE.sub("the roleplay", folded) if the_call else folded
+
+
 def is_permission_to_ask(text: str) -> bool:
     """True for a turn that only asks whether the candidate may ask something.
 
@@ -3094,7 +3121,7 @@ def is_permission_to_ask(text: str) -> bool:
     goes on to the question itself ("I have a question, tell me about the shift timings.") is a
     question: it is answered, counted, and followed by the start question.
     """
-    folded = fold_speech(text)
+    folded = _mock_call_as_roleplay(fold_speech(text))
     if _PERMISSION_RE.search(folded) is None:
         if transition_answers_enabled():
             return _is_leave_to_check(folded)
@@ -3150,6 +3177,8 @@ _START_RE = re.compile(
     # on.", "I'm good to go.", "Okay, I'm all set.", "Let's continue."
     r"do (?:the )?role ?play|do (?:the )?roleplay|move (?:on|ahead|forward)|"
     r"move (?:on )?to (?:the )?role ?play|move (?:on )?to (?:the )?roleplay|good to go|all set|"
+    # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): "Let's do the mock call.", "Move to the mock call."
+    r"do (?:the )?mock ?call|move (?:on )?to (?:the )?mock ?call|"
     r"(?:let's|lets|let us|we can|shall we) continue|"
     r"start(?:ing)?|begin(?:ning)?|proceed|ready)\b"
 )
@@ -3218,7 +3247,7 @@ def is_transition_consent(text: str) -> bool:
     ready.", a long run-up that ends "so let's do it, I'm ready.").  Where the turn may be read is
     unchanged: only after the start question, or the button.
     """
-    folded = fold_speech(text)
+    folded = _mock_call_as_roleplay(fold_speech(text), the_call=True)
     if not folded or is_short_yes(text) or is_acknowledgement_turn(text):
         return False
     if _is_strict_consent(folded):
@@ -3248,7 +3277,7 @@ _WIDE_READY_RE = re.compile(
     r"(?: (?:now|all|so|totally|fully|really|pretty|quite|definitely|absolutely|finally))?"
     r" (?:ready|good to go|all set)"
     r"|(?:let's|lets|let us) (?:start|begin|go|get started|get going|get on with it|"
-    r"do (?:it|this|that|the role ?play|the roleplay))"
+    r"do (?:it|this|that|the role ?play|the roleplay|the mock ?call))"
     r"|(?:we can|we could) (?:start|begin)"
     r"|ready)\b"
 )
@@ -3419,7 +3448,7 @@ _AGREE_DANGLING = frozenset({"i", "think", "guess", "let", "us", "could"})
 # clause.  One that ends by asking about questions ("Shall we start now, or do you have another
 # question?") keeps its reading: a bare "yes" there may mean "yes, a question".
 _START_LAST_RE = re.compile(
-    r"\bor shall we (?:begin|start)(?: the role ?play| the roleplay)?(?: now)?\s*$"
+    r"\bor shall we (?:begin|start)(?: the role ?play| the roleplay| the mock ?call)?(?: now)?\s*$"
 )
 
 
@@ -3509,7 +3538,8 @@ _IN_ROLE_TITLES = frozenset({"miss", "ms", "mrs", "madam", "ma'am", "maam"})
 # or a question about what to do ("Hi Pooja is the learner, right?", "Hi Pooja, wait, what do I
 # say first?").
 _IN_ROLE_VETO_RE = re.compile(
-    r"\b(?:" + INTERVIEWER_ADDRESS_ALT + r"|interviewer|role ?play|roleplay|brief|scenario|"
+    r"\b(?:" + INTERVIEWER_ADDRESS_ALT + r"|interviewer|role ?play|roleplay|mock ?call|brief|"
+    r"scenario|"
     r"instructions?|learner|lead|prospect|candidate|wait|hold on|hang on|"
     r"one (?:sec|second|minute|moment)|give me|not (?:yet|ready)|before (?:we|i) (?:start|begin)|"
     r"(?:what|how) (?:do|should|shall|can) i|am i supposed|supposed to|repeat|explain|"
@@ -3571,7 +3601,7 @@ def is_in_role_opening(text: str, lead_names: tuple[str, ...]) -> bool:
     speech-to-text spelled them or by a loose key (``_name_key``).  A question addressed to her
     ("is this a good time?") belongs to the opening; nothing after her name may speak to the
     interviewer, name the role-play or the roles, or put the start off (``_IN_ROLE_VETO_RE``)."""
-    words = fold_speech(text).split()
+    words = _mock_call_as_roleplay(fold_speech(text)).split()
     names = [fold_speech(name).split() for name in lead_names if fold_speech(name)]
     names = [name for name in names if name and all(len(part) >= 2 for part in name)]
     if not words or not names:
@@ -4678,21 +4708,30 @@ class R1Interview:
         cache labels, start questions and transcript markers keep ``line_id``.  A browser round
         (``self._meet`` None) renders exactly as before.
 
-        Owner 2026-12-03 (``R1_NO_SAY_READY``): last, the "-NR" twin of a line that told the
+        Owner 2026-12-03 (``R1_NO_SAY_READY``): then the "-NR" twin of a line that told the
         candidate to say "ready" (``say_ready_free_id``), in the legacy flow only (a staged
         session keeps its texts).
+
+        Owner 2026-12-04 (``R1_MOCK_CALL_WORDING``): last, the "-MC" twin of a line that names the
+        exercise, so it is "the mock call" (``mock_call_id``), in the legacy flow only.
         """
         spoken = active_line_id(line_id)
         if self._meet is not None:
             spoken = meet_line_id(spoken)
         if not self._staged_roleplay:
-            spoken = say_ready_free_id(spoken)
+            spoken = mock_call_id(say_ready_free_id(spoken))
         return line(
             spoken,
             staged=self._staged_roleplay,
             first_name=self._first_name(),
             **self.persona.line_values,
         )
+
+    def _mock_call_on(self) -> bool:
+        """Owner 2026-12-04 (``R1_MOCK_CALL_WORDING``): Lexy calls the exercise "the mock call" in
+        this session (its prompts and the last rewrite of her model replies); never in a staged
+        session, which keeps its texts."""
+        return not self._staged_roleplay and mock_call_wording_enabled()
 
     def _record_pins(self) -> None:
         """Log which persona and which pinned content this session plays (labels only)."""
@@ -8233,6 +8272,7 @@ class R1Interview:
             question="" if question is None else self.render_line(question),
             seed=engine.seed,
             turn=self._end_intent_seq,
+            mock_call=self._mock_call_on(),
         )
 
     def _start_end_intent_call(self, text: str, key: str) -> _EndIntentCall | None:
@@ -8607,6 +8647,7 @@ class R1Interview:
             messages = llm_messages(
                 reply, self.persona, [*self._history, entry], voice=self._interviewer_voice,
                 reactions=self._reaction_variety, reactions_v2=self._reaction_variety_v2,
+                mock_call=self._mock_call_on(),
             )
             spec = SpeculativeReply(row.index, key)
             spec.start(runner, messages, self._clock)
@@ -9036,6 +9077,7 @@ class R1Interview:
             voice=self._interviewer_voice,
             reactions=self._reaction_variety,
             reactions_v2=self._reaction_variety_v2,
+            mock_call=self._mock_call_on(),
         )
         if spec is not None:
             if spec.row != reply.candidate_index:
@@ -9209,6 +9251,10 @@ class R1Interview:
         # Owner 2026-12-03 (R1_NATURAL_START, A.4): the start marker never reaches the guard.
         marker = _StartMarkerFilter(reply.start_armed) if reply.start_filter else None
         started = False  # the reply was the marker alone: the role-play starts instead
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): what Lexy's model reply still says of the
+        # exercise the old way is said as "mock call", after the guard, on her replies only (a
+        # learner reply has a plan and is never rewritten).
+        reword = reply.plan is None and self._mock_call_on()
         iterator: Any = None
         try:
             self._latency.mark("llm_start")
@@ -9227,6 +9273,8 @@ class R1Interview:
                         if trim and self.engine.is_restatement(sentence):
                             buffered.append(sentence)
                             continue
+                        if reword:
+                            sentence = mock_call_wording(sentence)
                         spoke = True
                         last_sentence = sentence
                         spoken.append(sentence)
@@ -9250,6 +9298,8 @@ class R1Interview:
                 if trim and self.engine.is_restatement(sentence):
                     buffered.append(sentence)
                     continue
+                if reword:
+                    sentence = mock_call_wording(sentence)
                 spoke = True
                 last_sentence = sentence
                 spoken.append(sentence)
@@ -9259,6 +9309,8 @@ class R1Interview:
                 self.engine.note_restatements_trimmed(len(buffered))
             elif buffered:
                 for sentence in buffered:
+                    if reword:
+                        sentence = mock_call_wording(sentence)
                     spoke = True
                     last_sentence = sentence
                     spoken.append(sentence)

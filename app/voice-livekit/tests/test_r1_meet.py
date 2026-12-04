@@ -1170,6 +1170,7 @@ from r1_script import (  # noqa: E402
     active_line_id,
     line,
     meet_line_id,
+    mock_call_id,
     say_ready_free_id,
 )
 from tests.test_r1_core import (  # noqa: E402
@@ -1316,8 +1317,11 @@ class TestMeetRendering(MeetCase):
                 values = {"first_name": meet._first_name(), **meet.persona.line_values}
                 for line_id in LINES:
                     if line_id in MEET_LINES:
-                        # Owner 2026-12-03 (R1_NO_SAY_READY): the Meet text's "-NR" twin, if any.
-                        expected = line(say_ready_free_id(MEET_LINES[line_id]), **values)
+                        # Owner 2026-12-03 (R1_NO_SAY_READY): the Meet text's "-NR" twin, if any;
+                        # 2026-12-04 (R1_MOCK_CALL_WORDING): then its "-MC" twin, if any.
+                        expected = line(
+                            mock_call_id(say_ready_free_id(MEET_LINES[line_id])), **values
+                        )
                         self.assertEqual(meet.render_line(line_id), expected, line_id)
                         self.assertNotEqual(browser.render_line(line_id), expected, line_id)
                     else:
@@ -1332,10 +1336,12 @@ class TestMeetRendering(MeetCase):
                 self.assertIsNone(browser._meet)
                 values = {"first_name": browser._first_name(), **browser.persona.line_values}
                 for line_id in LINES:
-                    # Owner 2026-12-03 (R1_NO_SAY_READY): then the "-NR" twin, if any.
-                    spoken = say_ready_free_id(active_line_id(line_id))
+                    # Owner 2026-12-03 (R1_NO_SAY_READY): then the "-NR" twin, if any, and
+                    # 2026-12-04 (R1_MOCK_CALL_WORDING) its "-MC" twin, if any.
+                    spoken = mock_call_id(say_ready_free_id(active_line_id(line_id)))
                     self.assertEqual(browser.render_line(line_id), line(spoken, **values), line_id)
-                with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+                rollback = {"R1_NO_SAY_READY": "0", "R1_MOCK_CALL_WORDING": "0"}
+                with mock.patch.dict(os.environ, rollback):
                     for line_id in LINES:  # the rollback: revision 55's routing exactly
                         self.assertEqual(
                             browser.render_line(line_id), line(active_line_id(line_id), **values),
@@ -1412,8 +1418,9 @@ class TestMeetDisclosure(MeetRunnerRig, unittest.IsolatedAsyncioTestCase):
                 first = rig.session.spoken[0]
                 expected = SimpleNamespace(
                     interview=interview,
-                    browser=line(base, **values),
-                    meet=line(meet_line_id(base), **values),
+                    # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the "-MC" twin, if any.
+                    browser=line(mock_call_id(base), **values),
+                    meet=line(mock_call_id(meet_line_id(base)), **values),
                 )
             finally:
                 task.cancel()
@@ -1541,7 +1548,7 @@ class TestMeetSoundCheckRepeat(R1TestCase):
             [
                 line("L-OPEN-HELLO-MEET", **values),
                 line("L-OPEN-HELLO-AGAIN-MEET", **values),
-                line(active_line_id("L-OPEN-AGENDA"), **values),
+                line(mock_call_id(active_line_id("L-OPEN-AGENDA")), **values),
             ],
         )
         again = spoken[1]

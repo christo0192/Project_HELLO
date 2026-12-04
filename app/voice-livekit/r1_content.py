@@ -443,8 +443,16 @@ import r1_world
 #    changed: with both flags off every line and note is revision 55's.  Revisions 56-64 are the
 #    staged engine's (r1_staged_content; the API reads 56-58 as superseded staged pins), so the
 #    legacy line takes the next free number: CONTENT_REVISION = max(55, 64) + 1.
-CONTENT_REVISION = 65
-LEGACY_CONTENT_REVISION = 65
+# 66: owner 2026-12-04 (R1_MOCK_CALL_WORDING): "we needed to use the term mock call".  92 "-MC"
+#    twins (r1_script.MOCK_CALL_TEXTS, MOCK_CALL_LINES) say "the mock call" wherever a line or a
+#    "-NR" twin named the role-play ("Next, let's do a mock call.", "Let's pause the mock call
+#    here."), with the exit cue in that wording (r1_script.EXIT_CUE_MOCK_CALL); the interviewer's
+#    notes in the same wording with one naming sentence (r1_prompts.MOCK_CALL_NAME_NOTE); and the
+#    end-intent prompt's sentence that the candidate may call it the mock call.  No existing text
+#    changed: with the flag off every line and prompt is revision 65's.  56-64 stay the staged
+#    engine's.
+CONTENT_REVISION = 66
+LEGACY_CONTENT_REVISION = 66
 
 
 def _persona_manifest(persona: r1_personas.Persona) -> dict[str, Any]:
@@ -929,6 +937,11 @@ def manifest() -> dict[str, Any]:
             # Revision 65 (R1_NO_SAY_READY).
             "no_say_ready_lines": dict(r1_script.NO_SAY_READY_LINES),
             "no_say_ready_texts": dict(r1_script.NO_SAY_READY_TEXTS),
+            # Revision 66 (R1_MOCK_CALL_WORDING).
+            "mock_call_term": r1_script.MOCK_CALL_TERM,
+            "exit_cue_mock_call": r1_script.EXIT_CUE_MOCK_CALL,
+            "mock_call_lines": dict(r1_script.MOCK_CALL_LINES),
+            "mock_call_texts": dict(r1_script.MOCK_CALL_TEXTS),
             "transition_quiet_fallback": r1_script.TRANSITION_QUIET_FALLBACK,
             "learner_filler_variants": list(r1_script.LEARNER_FILLER_VARIANTS),
             "learner_filler_short": r1_script.LEARNER_FILLER_SHORT,
@@ -1167,6 +1180,33 @@ def manifest() -> dict[str, Any]:
             # Revision 65 (R1_NATURAL_START): the transition answer's start reading.
             "transition_start_note": r1_prompts.TRANSITION_START_NOTE,
             "start_marker": r1_prompts.START_MARKER,
+            # Revision 66 (R1_MOCK_CALL_WORDING): the interviewer's notes as she now reads them.
+            "mock_call_name_note": r1_prompts.MOCK_CALL_NAME_NOTE,
+            "mock_call_notes": {
+                "wrapup_note": r1_script.mock_call_wording(r1_prompts.WRAPUP_NOTE),
+                "wrapup_note_dex": r1_script.mock_call_wording(r1_prompts.WRAPUP_NOTE_DEX),
+                "wrapup_note_lexy": r1_script.mock_call_wording(r1_prompts.WRAPUP_NOTE_LEXY),
+                "wrapup_reminder": r1_prompts.mock_call_note(r1_prompts.WRAPUP_REMINDER, "wrapup"),
+                "transition_reminder": r1_prompts.mock_call_note(
+                    r1_prompts.TRANSITION_REMINDER, "transition"
+                ),
+                "transition_reminder_repaired": r1_prompts.mock_call_note(
+                    r1_prompts.TRANSITION_REMINDER_REPAIRED, "transition"
+                ),
+                "transition_reminder_answers": r1_prompts.mock_call_note(
+                    r1_prompts.TRANSITION_REMINDER_ANSWERS, "transition"
+                ),
+                "transition_start_note": r1_script.mock_call_wording(
+                    r1_prompts.TRANSITION_START_NOTE
+                ),
+                "getting_to_know_you_note": r1_prompts.mock_call_note(
+                    r1_prompts.GETTING_TO_KNOW_YOU_NOTE, "icebreaker"
+                ),
+                "plan_note_tail": r1_script.mock_call_wording(r1_icebreaker.PLAN_NOTE_TAIL),
+                "plan_note_tail_skip": r1_script.mock_call_wording(
+                    r1_icebreaker.PLAN_NOTE_TAIL_SKIP
+                ),
+            },
             "getting_to_know_you_note": r1_prompts.GETTING_TO_KNOW_YOU_NOTE,
             "learner_prefixes": {
                 f"{p.id}.{v.id}": r1_prompts.learner_prefix(r1_personas.resolve_persona(
@@ -1360,6 +1400,8 @@ def manifest() -> dict[str, Any]:
             # Revision 55 (R1_INTERVIEWER_LEXY).
             "system_lexy": r1_end_intent.END_INTENT_SYSTEM_LEXY,
             "after_aside_context_lexy": r1_end_intent.AFTER_ASIDE_CONTEXT_LEXY,
+            # Revision 66 (R1_MOCK_CALL_WORDING).
+            "mock_call_sentence": r1_end_intent.END_INTENT_MOCK_CALL_SENTENCE,
             "window_words": r1_end_intent.END_INTENT_WINDOW_WORDS,
             "labels": list(r1_end_intent.END_INTENT_LABELS),
         },

@@ -3602,7 +3602,8 @@ class TestRunFlow(R1TestCase):
         tail = ["L-LEARNER-BYE-1", "L-EXIT-WRAP", "L-CLOSE"]
         self.assertEqual(spoken[-3:], [self.spoken_line(name) for name in tail])
         self.assertNotIn(self.spoken_line("L-WRAP"), spoken)
-        self.assertTrue(self.spoken_line("L-EXIT-WRAP").startswith("Let's stop the role-play here."))
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): "the mock call".
+        self.assertTrue(self.spoken_line("L-EXIT-WRAP").startswith("Let's stop the mock call here."))
 
     @mock.patch.dict(os.environ, {"R1_EXIT_WRAP_V2": "0"})  # Simulation diagnosis 4: the release before
     async def test_an_explicit_first_request_ends_the_roleplay_with_no_question(self) -> None:
@@ -3626,7 +3627,7 @@ class TestRunFlow(R1TestCase):
         for old in ("L-EXIT", "L-WRAP", "L-EXIT-WRAP"):
             self.assertNotIn(self.spoken_line(old), spoken)
         text = self.spoken_line(exit_line)
-        self.assertIn("let's pause the role-play here", text.lower())
+        self.assertIn("let's pause the mock call here", text.lower())
         self.assertIn("do you have any questions for me about the role or the next steps?", text)
         self.assertEqual(text.count("Lexy"), 0 if exit_line == "L-EXIT-WRAP-ASIDE" else 1)
         phases = {row["text"]: row["phase"] for row in self.bot_rows()}
@@ -4593,7 +4594,8 @@ class TestUnknownAndSpokenFirstName(R1TestCase):
     async def test_the_placeholder_name_is_dropped_from_every_line(self) -> None:
         rendered = self.spoken_lines()
         self.assertTrue(rendered["L-OPEN"].startswith("Hi, I'm Lexy,"))
-        self.assertTrue(rendered["L-TRANSITION"].startswith("Thank you. Next, let's do a sales"))
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): "Next, let's do a mock call."
+        self.assertTrue(rendered["L-TRANSITION"].startswith("Thank you. Next, let's do a mock call."))
         self.assertIn("for your time today. The hiring team", rendered["L-CLOSE"])
         self.assertEqual(rendered["L-SIL-IB"], "Are you still with me?")
         self.assertEqual(rendered["L-REJOIN"], "Welcome back. Let's pick up where we left off.")
@@ -9623,8 +9625,10 @@ class TestBriefRepairOnRequest(R1TestCase):
                         "R1_TRANSITION_REPAIR": repair,
                         "R1_BRIEF_VARIETY": "0",
                         "R1_BRIEF_WORDING_V2": "0",  # D4-BRIEF2: revision 30's wording here
-                        # Owner 2026-12-03: byte for byte only with the say-ready wording back.
+                        # Owner 2026-12-03: byte for byte only with the say-ready wording back,
+                        # and 2026-12-04 with the role-play wording back (R1_MOCK_CALL_WORDING).
                         "R1_NO_SAY_READY": "0",
+                        "R1_MOCK_CALL_WORDING": "0",
                     },
                 ):
                     first = self.interview._brief_line_id(bridged=bridged)
@@ -12032,7 +12036,10 @@ class TestTheOpeningWithoutHearingCheck(R1TestCase):
                 await self.until(lambda: run.interview.machine.phase is R1Phase.ICEBREAKER)
             hello = run.interview.render_line("L-OPEN-HI")
             agenda = run.interview.render_line("L-OPEN-AGENDA-PLAIN")
-            self.assertEqual(agenda, r1_script.LINES["L-OPEN-AGENDA-PLAIN-W4"])
+            # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the W4 agenda in the mock-call wording.
+            self.assertEqual(
+                agenda, r1_script.mock_call_wording(r1_script.LINES["L-OPEN-AGENDA-PLAIN-W4"])
+            )
             self.assertEqual(run.session.spoken, [hello, agenda])
             self.assertNotIn("?", hello)
             self.assertEqual(run.session.generated, [])
@@ -12075,7 +12082,10 @@ class TestTheOpeningWithoutHearingCheck(R1TestCase):
                                         "R1_OPENING_NO_HEARING_CHECK": "1"}):
             run = await self.opening()
             await self.until(lambda: run.interview.machine.phase is R1Phase.ICEBREAKER)
-            self.assertEqual(run.session.spoken[1], r1_script.LINES["L-OPEN-AGENDA-PLAIN"])
+            self.assertEqual(  # owner 2026-12-04 (R1_MOCK_CALL_WORDING): "a mock call"
+                run.session.spoken[1],
+                r1_script.mock_call_wording(r1_script.LINES["L-OPEN-AGENDA-PLAIN"]),
+            )
 
     def test_flag_defaults_and_rollbacks(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -13069,7 +13079,8 @@ class TestBriefVariety(R1TestCase):
         take_time = self.spoken_line("L-TRANSITION-TAKE-TIME")
         lead = self.interview.persona.first_name
         self.assertIn(self.interview.persona.lead_name, again)
-        self.assertIn("'Let's pause the role-play here.'", again)  # the exit cue, unchanged
+        # The exit cue, in the mock-call wording since owner 2026-12-04 (R1_MOCK_CALL_WORDING).
+        self.assertIn("'Let's pause the mock call here.'", again)
         self.assertIn(lead, recap_2)
         for text in (again, recap_2, take_time):
             with self.subTest(text=text[:30]):

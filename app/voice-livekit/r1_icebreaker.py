@@ -1285,7 +1285,8 @@ BRIDGE_MAX_WORDS = 16
 # What the brief already does or must not be pre-empted: what comes next, thanks, a goodbye.
 # Broad on purpose: a word too many only means the brief plays without a reaction, as today.
 _BRIDGE_FORWARD_RE = re.compile(
-    r"\b(?:role ?plays?|roleplays?|role playing|next|move on|moving on|move (?:to|into|ahead)|"
+    r"\b(?:role ?plays?|roleplays?|role playing|mock ?calls?|next|move on|moving on|"
+    r"move (?:to|into|ahead)|"
     r"moving (?:to|into|ahead)|let's|let us|brings? us|interview|learner|scenario|brief|ready|"
     r"begin|start (?:the|our|with))\b"
 )

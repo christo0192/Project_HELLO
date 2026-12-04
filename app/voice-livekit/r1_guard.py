@@ -92,7 +92,7 @@ from r1_personas import (
     RenderedPersona,
 )
 from r1_scheduler import open_question_topics
-from r1_script import EXIT_CUE, LINES
+from r1_script import EXIT_CUE, EXIT_CUE_MOCK_CALL, LINES
 from r1_text import (
     CLOSER,
     CONCESSION_TAG,
@@ -763,7 +763,8 @@ _PROTECTED = _ci(
 # prospective learner") is the driver's job, never the model's.  Repeating the candidate's own
 # history ("you ran role-plays for new hires") has no such marker and passes, as does any
 # question.
-_ROLEPLAY_WORD = r"role[- ]?play(?:s|ing|ed)?"
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): she now calls it "the mock call"; that name counts too.
+_ROLEPLAY_WORD = r"(?:role[- ]?play(?:s|ing|ed)?|mock[- ]?calls?)"
 _ROLEPLAY_ANNOUNCE = _ci(
     r"\b(?:let'?s|let us|shall we|we\b|i(?:'ll| will|'m going to| am going to)|"
     r"time (?:to|for)|ready (?:to|for)|about to|"
@@ -2125,7 +2126,10 @@ def _shared_hits(sentence: str, ctx: GuardContext) -> list[Hit]:
         hits.append(_hit(EVALUATION, "scoring_vocabulary", sentence))
     if has_contact_detail(sentence, narrow=ctx.contact_v2):
         hits.append(_hit(CONTACT, "contact_detail", sentence))
-    if fuzzy_contains(sentence, EXIT_CUE, 0.9) and word_count(sentence) <= 12:
+    if (
+        fuzzy_contains(sentence, EXIT_CUE, 0.9) or fuzzy_contains(sentence, EXIT_CUE_MOCK_CALL, 0.9)
+    ) and word_count(sentence) <= 12:
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the cue in either wording.
         hits.append(_hit(SCRIPTED_CUE, "exit_line_imitation", sentence))
     return hits
 

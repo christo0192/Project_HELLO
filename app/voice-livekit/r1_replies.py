@@ -410,6 +410,7 @@ def llm_messages(
     voice: bool | None = None,
     reactions: bool | None = None,
     reactions_v2: bool | None = None,
+    mock_call: bool = False,
 ) -> list[dict[str, str]]:
     """The only messages the model may see for ``reply`` (the llm_node context filter).
 
@@ -420,6 +421,9 @@ def llm_messages(
     the delivery rider on the note.  ``reactions`` (D3-ICE1) is its reading of
     ``R1_REACTION_VARIETY`` (``None`` reads it now): the reworded react clause in both.
     ``reactions_v2`` (D4-ICE-ECHO1) is its reading of ``R1_REACTION_VARIETY_V2``.
+    ``mock_call`` (owner 2026-12-04) is its reading of ``R1_MOCK_CALL_WORDING`` in a legacy
+    session: an interviewer call's notes and wrap-up note call the exercise "the mock call"
+    (a learner call is never changed).
     """
     ordered = sorted(
         (item for item in history if item is not reply.entry),
@@ -446,7 +450,7 @@ def llm_messages(
         )
     return assemble_messages(
         interviewer_prefix(voice=voice, reactions=reactions, reactions_v2=reactions_v2),
-        select_context(ordered, reply.phase),
+        select_context(ordered, reply.phase, mock_call=mock_call),
         reply.candidate_text,
         interviewer_reminder(
             reply.phase,
@@ -459,6 +463,7 @@ def llm_messages(
             wrapup_next_steps=flag_on(FLAG_WRAPUP_NEXT_STEPS),
             reactions=reactions,
             reactions_v2=reactions_v2,
+            mock_call=mock_call,
         ),
     )
 

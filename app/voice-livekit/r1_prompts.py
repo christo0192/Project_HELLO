@@ -34,6 +34,7 @@ from r1_script import (
     interviewer_name,
     interviewer_persona,
     LINES,
+    mock_call_wording,
     transition_answers_enabled,
     transition_repair_enabled,
 )
@@ -1192,6 +1193,15 @@ TRANSITION_START_NOTE = (
     "usual and never write " + START_MARKER + "."
 )
 _TRANSITION_PHASES = frozenset({"transition"})
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the interviewer's notes say "the mock call" wherever they
+# said "the role-play" (``mock_call_wording``; the start marker is not a name of the exercise and
+# stays as it is), and the notes of the phases in which she may speak of the exercise (the questions
+# before it and the wrap-up) say once how to name it.  Never in a learner prompt.
+MOCK_CALL_NAME_NOTE = (
+    "If you mention the part where the candidate calls the learner, call it the mock call, never "
+    "the role-play."
+)
+_MOCK_CALL_NAME_PHASES = _TRANSITION_PHASES | _WRAPUP_PHASES
 
 # M032 S5 item 1 (owner's call fda9e9f6, #3-#21: every icebreaker reply opened with a verdict on
 # the answer, "solid experience", "a real asset", and the part read as an interrogation).  Christy's
@@ -1406,6 +1416,7 @@ def interviewer_reminder(
     wrapup_next_steps: bool = False,
     reactions: bool | None = None,
     reactions_v2: bool | None = None,
+    mock_call: bool = False,
 ) -> str | None:
     """The ephemeral note for an interviewer-phase reply (``None`` where the prefix is enough).
 
@@ -1415,7 +1426,8 @@ def interviewer_reminder(
     appends ``INTERVIEWER_DELIVERY_RIDER_REACTIONS`` in its place (``None`` reads
     ``R1_REACTION_VARIETY``).  Without either, the notes are exactly what they were.  M032
     SWEEP-26: the wrap-up's flags go to the wrap-up's own note (``_phase_reminder``); the rider,
-    when on, still comes last.
+    when on, still comes last.  ``mock_call`` (owner 2026-12-04, ``R1_MOCK_CALL_WORDING``): the
+    note says "the mock call" (``mock_call_note``); off, the note is exactly as before.
     """
     base = note or _phase_reminder(
         phase,
@@ -1426,6 +1438,8 @@ def interviewer_reminder(
     )
     if base is None:
         return None
+    if mock_call:
+        base = mock_call_note(base, phase)
     if rider is None:
         rider = interviewer_voice_enabled()
     if rider and phase in _RIDER_PHASES:
@@ -1439,6 +1453,15 @@ def interviewer_reminder(
                 tail = INTERVIEWER_DELIVERY_RIDER_REACTIONS_V2  # D4-ICE-ECHO1
         return base + "\n" + tail
     return base
+
+
+def mock_call_note(note: str, phase: str) -> str:
+    """Owner 2026-12-04 (``R1_MOCK_CALL_WORDING``): an interviewer note in the new wording, with
+    ``MOCK_CALL_NAME_NOTE`` after it in the transition and the wrap-up."""
+    reworded = mock_call_wording(note)
+    if phase in _MOCK_CALL_NAME_PHASES:
+        return reworded + "\n" + MOCK_CALL_NAME_NOTE
+    return reworded
 
 
 def _phase_reminder(
@@ -1839,6 +1862,8 @@ def _merge(messages: list[dict[str, str]]) -> list[dict[str, str]]:
 def select_context(
     items: Sequence[Mapping[str, str]],
     phase: str,
+    *,
+    mock_call: bool = False,
 ) -> list[dict[str, str]]:
     """The conversation a model call may see in ``phase`` (the llm_node context filter).
 
@@ -1850,6 +1875,8 @@ def select_context(
     transition call also gets the transition's turns except its scripted lines (``scripted``:
     the brief names the persona).
     Returns plain ``user``/``assistant`` messages; the caller adds the prefix and reminder.
+    ``mock_call`` (owner 2026-12-04, ``R1_MOCK_CALL_WORDING``): the wrap-up note says "the mock
+    call"; the turns themselves are never changed.
     """
     selected: list[dict[str, str]] = []
     if phase == ROLEPLAY_PHASE:
@@ -1878,7 +1905,8 @@ def select_context(
         else:
             selected.append({"role": "user", "content": text})
     if phase in ("wrapup", "closing"):
-        selected.insert(0, {"role": "system", "content": wrapup_note()})
+        note = mock_call_wording(wrapup_note()) if mock_call else wrapup_note()
+        selected.insert(0, {"role": "system", "content": note})
     return _merge(selected)
 
 

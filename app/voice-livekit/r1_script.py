@@ -876,6 +876,59 @@ NO_SAY_READY_LINES: dict[str, str] = {
     line_id: f"{line_id}-NR" for line_id, _, _ in _NO_SAY_READY_SWAPS
 }
 
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): "in the R1 interview, we not need to use the term role
+# play here. We needed to use the term mock call."  Every line the interviewer speaks with the
+# exercise's name in it gets a "-MC" twin that calls it "the mock call" ("sales role-play" too:
+# "Next, let's do a mock call."), and nothing else in the line changes.  The twins live in their
+# own table, made from ``LINES`` and the "-NR" twins, so ``LINES`` (the flag-off texts, the
+# provisional ``r1_lines`` copy and the staged script overrides) is unchanged.
+MOCK_CALL_TERM = "mock call"
+# The exit cue in the new wording (``EXIT_CUE`` stays the flag-off cue; the guard reads both).
+EXIT_CUE_MOCK_CALL = "Let's pause the mock call here."
+# The exercise's name as a whole word: "role-play", "role play", "roleplay", their plurals, and
+# "sales role-play".  Never inside another word ("parole", "role-playing", "START_ROLEPLAY").
+_ROLE_PLAY_TERM_RE = re.compile(r"\b(?:sales )?role[- ]?play(s)?\b", re.IGNORECASE)
+
+
+def _mock_call_term(match: re.Match[str]) -> str:
+    """One name of the exercise as "mock call", keeping its plural and its case."""
+    found = match.group(0)
+    term = MOCK_CALL_TERM + ("s" if match.group(1) else "")
+    if found.isupper():
+        return term.upper()
+    return term[:1].upper() + term[1:] if found[:1].isupper() else term
+
+
+def mock_call_wording(text: str) -> str:
+    """``text`` with every name of the exercise said as "mock call" ("a sales role-play" -> "a
+    mock call", "the role-play" -> "the mock call", "Role-plays" -> "Mock calls"); nothing else
+    changes, and a word that only contains one ("role-playing") is left as it is."""
+    return _ROLE_PLAY_TERM_RE.sub(_mock_call_term, text)
+
+
+def names_role_play(text: str) -> bool:
+    """``text`` names the exercise the old way (what ``mock_call_wording`` rewrites)."""
+    return _ROLE_PLAY_TERM_RE.search(text) is not None
+
+
+def _mock_call_texts() -> dict[str, str]:
+    """The "-MC" twins: every line and "-NR" twin that names the exercise, in the new wording."""
+    texts: dict[str, str] = {}
+    for line_id, source in (*LINES.items(), *NO_SAY_READY_TEXTS.items()):
+        if names_role_play(source):
+            texts[f"{line_id}-MC"] = mock_call_wording(source)
+    return texts
+
+
+MOCK_CALL_TEXTS: dict[str, str] = _mock_call_texts()
+# The id whose "-MC" twin is spoken while ``R1_MOCK_CALL_WORDING`` is on.  Applied by the session
+# after ``say_ready_free_id`` (``mock_call_id``), so every older flag still picks which text is
+# reworded and a "-NR" twin gets its own "-MC" twin; markers, the warm-up order, start questions and
+# the transcript keep the caller's id.  No value is a key.
+MOCK_CALL_LINES: dict[str, str] = {
+    twin[: -len("-MC")]: twin for twin in MOCK_CALL_TEXTS
+}
+
 # Owner 2026-11-19, R1_INTERVIEWER_DEX: swap the name in each Christy line.
 # No line has an interviewer pronoun; placeholders remain unchanged.
 DEX_LINES: dict[str, str] = {
@@ -1042,6 +1095,24 @@ def say_ready_free_id(line_id: str) -> str:
     return line_id
 
 
+def mock_call_wording_enabled() -> bool:
+    """``R1_MOCK_CALL_WORDING`` (default on; owner 2026-12-04): the interviewer calls the exercise
+    "the mock call", never "the role-play": every scripted line that names it (``MOCK_CALL_LINES``),
+    her prompts, and her model replies (a last rewrite of what she says).  Legacy flow only.  Read
+    at use.  Off speaks content revision 65's texts and prompts byte for byte.  Rollback:
+    ``fly secrets set R1_MOCK_CALL_WORDING=0 -a project-hello-voice``.
+    """
+    return (os.getenv("R1_MOCK_CALL_WORDING") or "1").strip().lower() not in _OFF_VALUES
+
+
+def mock_call_id(line_id: str) -> str:
+    """The id whose text is spoken for an id ``say_ready_free_id`` already chose: its "-MC" twin
+    while ``R1_MOCK_CALL_WORDING`` is on, else itself."""
+    if mock_call_wording_enabled():
+        return MOCK_CALL_LINES.get(line_id, line_id)
+    return line_id
+
+
 def brief_wording_v2_enabled() -> bool:
     """``R1_BRIEF_WORDING_V2`` (default on; M032 diagnosis 4, D4-BRIEF2): the opening agenda and
     every brief in a person's words (``WORDING_LINES``), with the same facts and the same consent
@@ -1116,7 +1187,12 @@ def interviewer_pronouns() -> tuple[str, str, str]:
 
 def persona_text(line_id: str) -> str:
     """Return the active persona's text for a reviewed line (a "-NR" twin included; none of them
-    names the interviewer)."""
+    names the interviewer).  A "-MC" twin gets the active name the way ``DEX_LINES`` and
+    ``LEXY_LINES`` give it to its source (the name swapped and nothing else)."""
+    if line_id in MOCK_CALL_TEXTS:
+        text = MOCK_CALL_TEXTS[line_id]
+        name = interviewer_name()
+        return text if name == INTERVIEWER_NAME else text.replace(INTERVIEWER_NAME, name)
     named = _PERSONA_LINES.get(interviewer_persona())
     if named is not None and line_id in named:
         return named[line_id]
