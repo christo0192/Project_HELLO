@@ -125,8 +125,16 @@ class TestTheTracker(unittest.TestCase):
             values["r1_meet_cam"] = f"{cam}:{at}"
         return self.tracker.observe(values)
 
+    def test_with_no_state_at_all_nothing_is_inferred(self) -> None:
+        self.tracker.start()
+        self.clock.advance(600)
+        self.assertEqual(self.tracker.off_kinds(), ())
+        self.assertFalse(self.tracker.pause_due())
+        self.assertIsNone(self.tracker.wake_in())
+
     def test_an_unknown_camera_is_off_after_the_grace_and_an_unknown_microphone_is_on(self) -> None:
         self.tracker.start()
+        self.set(mic="on")
         self.assertEqual(self.tracker.off_kinds(), ())
         self.clock.advance(29.9)
         self.assertEqual(self.tracker.off_kinds(), ())
@@ -512,6 +520,14 @@ class TestMediaSimulations(MediaSim):
         await self.tick(sim, 2)
         self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
         self.assertEqual(self.said(sim).count(RESUME_LINE), 2)
+
+    async def test_no_events_at_all_never_pause_anyone(self) -> None:
+        sim = await self.boot("on")
+        await self.in_icebreaker(sim)
+        before = list(sim.transcript)
+        await self.tick(sim, 120, step=5)
+        self.assertEqual(sim.transcript, before)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
 
     async def test_out_of_order_values_never_win(self) -> None:
         sim = await self.boot("on", mic="on", cam="on")

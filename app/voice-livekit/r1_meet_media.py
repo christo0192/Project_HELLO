@@ -19,7 +19,10 @@ identity this session links): ``r1_meet_mic`` and ``r1_meet_cam``, each ``on:<ms
 time per kind it has ever seen, so a stale or repeated value never wins, and a bridge that
 rejoins without its attributes changes nothing.  Recall sends nothing for a camera that was off
 the whole call, so an unknown camera counts as OFF once the candidate has been here
-``CAM_UNKNOWN_GRACE_SECONDS``; an unknown microphone counts as ON.  Whether Google Meet delivers
+``CAM_UNKNOWN_GRACE_SECONDS`` AND the microphone's state has arrived (proof that the events reach
+this session; with no attribute at all nothing is inferred, so a Meet that sends no events, or a
+call where the API cannot tell the candidate from another guest, never pauses anyone); an unknown
+microphone counts as ON.  Whether Google Meet delivers
 these events at all is UNPROVEN until the first real call: run ``observe`` first.
 
 THE PAUSE (``on``).  A not-OK state must hold ``PAUSE_HOLD_SECONDS`` before she intervenes, and an
@@ -68,7 +71,8 @@ _ATTRIBUTE_OF = {"mic": ATTRIBUTE_MIC, "cam": ATTRIBUTE_CAM}
 
 # ---- Product choices not stated by the owner (named so he can change them) -----------------------
 # An unknown camera counts as OFF once the candidate has been in the call this long (Recall emits
-# webcam_on for a camera that is on, and nothing for one that never was).
+# webcam_on for a camera that is on, and nothing for one that never was), and only once the
+# microphone's state has arrived (``MediaTracker._unknown_camera_counts``).
 CAM_UNKNOWN_GRACE_SECONDS = 30.0
 # A not-OK state must hold this long before she intervenes; an OK state this long before she resumes.
 PAUSE_HOLD_SECONDS = 5.0
@@ -233,11 +237,17 @@ class MediaTracker:
         raw = self._raw[kind]
         return "unknown" if raw is None else ("on" if raw.on else "off")
 
+    def _unknown_camera_counts(self) -> bool:
+        """The unknown-camera rule applies only once the microphone's state has arrived: proof that
+        the events reach this session for this candidate.  With nothing at all (Meet sends no
+        events, or the API cannot tell the candidate from another guest) nothing is inferred."""
+        return self.started_at is not None and self._raw["mic"] is not None
+
     def _bad_since(self, kind: str, now: float) -> float | None:
         raw = self._raw[kind]
         if raw is not None:
             return None if raw.on else raw.observed_at
-        if kind == "cam" and self.started_at is not None:
+        if kind == "cam" and self._unknown_camera_counts():
             grace_end = self.started_at + CAM_UNKNOWN_GRACE_SECONDS
             return grace_end if now >= grace_end else None
         return None
@@ -246,7 +256,7 @@ class MediaTracker:
         raw = self._raw[kind]
         if raw is not None:
             return raw.observed_at if raw.on else None
-        if kind == "cam" and self.started_at is not None:
+        if kind == "cam" and self._unknown_camera_counts():
             return self.started_at if now < self.started_at + CAM_UNKNOWN_GRACE_SECONDS else None
         return float("-inf")
 
@@ -283,7 +293,7 @@ class MediaTracker:
             bad = self._bad_since(kind, now)
             if bad is not None:
                 moments.append(bad + PAUSE_HOLD_SECONDS)
-            elif kind == "cam" and self._raw["cam"] is None and self.started_at is not None:
+            elif kind == "cam" and self._raw["cam"] is None and self._unknown_camera_counts():
                 moments.append(self.started_at + CAM_UNKNOWN_GRACE_SECONDS + PAUSE_HOLD_SECONDS)
         goods = [self._good_since(kind, now) for kind in KINDS]
         if all(since is not None for since in goods):

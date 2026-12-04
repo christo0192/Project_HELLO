@@ -5146,7 +5146,9 @@ and how quickly, is unknown. Run `observe` on a real call first and read the log
   the queue and dead-lettered after its attempts; it never touches the booking, the attempt or the
   bot.
 - **What Lexy does (`on`).** An unknown camera (Recall sends nothing for a camera that was never on)
-  counts as off once the candidate has been in the call 30 s; an unknown microphone counts as on.
+  counts as off once the candidate has been in the call 30 s, but only after the microphone's state
+  has arrived: with no attribute at all (Meet sends nothing, or the API could not tell the candidate
+  from another guest) nothing is inferred and nobody is paused. An unknown microphone counts as on.
   A camera or microphone that is off for 5 s (a quick toggle is ignored): she lets her current line
   finish (at most 10 s, then cuts it), steps out in her own voice (also in the mock call) and says
   what is off, and the interview pauses. The page tile says "Interview paused". The mock call's
