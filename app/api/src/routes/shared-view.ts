@@ -2,7 +2,7 @@
  * M039: the shared candidate scorecard view, the ONLY routes a shared viewer
  * may call (lib/shared-viewer.ts says who that is).
  *
- *   GET /api/shared/me                          → { principal: 'shared_viewer' }
+ *   GET /api/shared/me                          → { principal: 'shared_viewer' } (503 for a staff login)
  *   GET /api/shared/candidates/:id              → the candidate's two scorecards
  *   GET /api/shared/interview-rounds/:roundId   → the same answer, for the round's candidate (D2)
  *
@@ -24,9 +24,11 @@
  *      DISTINCT candidates per viewer per rolling 24 h; re-opening one already
  *      counted is allowed. Over it: 429 `{"error":"shared_view_daily_limit"}`
  *      before any scorecard is read;
- *   3. the reads (explicit columns only) and the projection
- *      (lib/shared-projection.ts); R1 through the review read model as a
- *      synthetic viewer that exists only inside that call;
+ *   3. the reads (explicit columns only, never an assessment's whole `raw`,
+ *      which holds the model's runs) and the projection (lib/shared-projection.ts);
+ *      R1 through `readR1RoundAssessment` (lib/r1/review.ts): the round's deciding
+ *      assessment under the staff review's own rules (shown verdict, withdrawal,
+ *      appeal), with none of the review's transcript, log or recording reads;
  *   4. one audit row (`resource.read`, user role `shared_viewer`, metadata
  *      `{resource:'shared_scorecard', candidate_id, via}`: exactly one `_id`
  *      key, the candidate's, which the sink takes as the target), written
@@ -42,7 +44,7 @@ import { supabase } from '../lib/supabase.js';
 import { getAuditSink, minimizeIp, type AuditSink } from '../lib/audit.js';
 import { consumeToken } from '../lib/rate-limit.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
-import { readR1Review, STAFF_LOCALE } from '../lib/r1/review.js';
+import { readR1RoundAssessment, STAFF_LOCALE } from '../lib/r1/review.js';
 import type { R1DbClient } from '../services/r1-assessment.js';
 import { createRequireSharedViewer, type SharedViewerDeps } from '../lib/shared-viewer.js';
 import { projectSharedCandidate, type SharedR1RoundInput } from '../lib/shared-projection.js';
@@ -52,6 +54,8 @@ export interface SharedViewDeps extends SharedViewerDeps {
   db?: R1DbClient;
   /** Clock in epoch ms (tests). */
   now?: () => number;
+  /** Audit sink for successful views (tests). Defaults to the app's sink. */
+  auditSink?: AuditSink;
 }
 
 /** D9: requests per viewer per window on /api/shared/*. */
@@ -63,9 +67,10 @@ const CANDIDATE_COLUMNS = 'id,name,role_id,decision_use_blocked_at';
 const SESSION_COLUMNS = 'id,interview_round_id';
 const ASSESSMENT_COLUMNS =
   'id,session_id,source,created_at,schema_version,recommendation,overall_score,score_scale_max,'
-  + 'weighted_score_5,scoring_status,evidence_grade,evidence_reason,partial,metric_results,raw,'
+  + 'weighted_score_5,scoring_status,evidence_grade,evidence_reason,partial,metric_results,'
+  + 'raw_recommendation:raw->>recommendation,raw_r1:raw->r1,'
   + 'english,tone,communication,motivation,role_fit';
-const ROUND_COLUMNS = 'id,status,channel,consent_locale,created_at';
+const ROUND_COLUMNS = 'id,status,channel,consent_locale,created_at,assessment_id';
 
 type Row = Record<string, unknown>;
 
@@ -79,6 +84,12 @@ class Unavailable extends Error {}
 function rows(read: { data?: unknown; error?: unknown }): Row[] {
   if (read.error) throw new Unavailable();
   return Array.isArray(read.data) ? (read.data as Row[]) : [];
+}
+
+/** An assessment read with `raw`'s two needed parts by JSON path, with them put back under `raw`. */
+function withRawParts(row: Row): Row {
+  if ('raw' in row || !('raw_r1' in row || 'raw_recommendation' in row)) return row;
+  return { ...row, raw: { r1: row.raw_r1, recommendation: row.raw_recommendation } };
 }
 
 export function createSharedViewRouter(deps: SharedViewDeps = {}): Router {
@@ -100,7 +111,6 @@ export function createSharedViewRouter(deps: SharedViewDeps = {}): Router {
     getUser: deps.getUser,
     resolveShared: deps.resolveShared,
     db,
-    auditSink: deps.auditSink,
   });
   const perViewerLimit = (req: Request, res: Response, next: NextFunction): void => {
     const result = consumeToken(`shared:user:${req.sharedViewer!.id}`, SHARED_VIEW_RATE_LIMIT, now());
@@ -175,19 +185,17 @@ export function createSharedViewRouter(deps: SharedViewDeps = {}): Router {
       db.from('interview_rounds').select(ROUND_COLUMNS).eq('candidate_id', storedId).order('created_at', { ascending: false }),
     ]);
     const sessions = rows(sessionsRead);
-    const assessments = rows(assessmentsRead);
+    const assessments = rows(assessmentsRead).map(withRawParts);
     const roundRows = rows(roundsRead).filter((round) => round.consent_locale !== STAFF_LOCALE);
 
-    // R1: the review read model, as a synthetic viewer that exists only inside this call. Its answer
-    // goes through the projection's allowlist and nothing else of it leaves.
-    const actor = { id: viewer.id, appRole: 'viewer' as const, active: true };
+    // R1: each round's deciding assessment, under the staff review's own rules. It goes through the
+    // projection's allowlist and nothing else of it leaves.
     const rounds: SharedR1RoundInput[] = await Promise.all(roundRows.map(async (round): Promise<SharedR1RoundInput> => {
       if (withheld) return { round, assessment: null };
-      const roundId = toCanonicalUuid(round.id);
-      if (!roundId) throw new Unavailable();
-      const review = await readR1Review(db, actor, roundId, now());
-      if (review.kind !== 'ok') throw new Unavailable();
-      return { round, assessment: review.scoresWithheld ? null : review.body.assessment };
+      if (!toCanonicalUuid(round.id)) throw new Unavailable();
+      const decided = await readR1RoundAssessment(db, { id: String(round.id), assessment_id: round.assessment_id }, withheld);
+      if (!decided.ok) throw new Unavailable();
+      return { round, assessment: decided.assessment };
     }));
 
     const view = projectSharedCandidate({ candidate, roleTitle: title, sessions, assessments, rounds });
@@ -221,7 +229,11 @@ export function createSharedViewRouter(deps: SharedViewDeps = {}): Router {
       });
     };
 
-  router.get('/me', ...guard, (_req: Request, res: Response) => {
+  // A staff login (an active allowlist entry linked to it) is never told it is a shared viewer: the
+  // web only asks after /api/me said 403, so that answer was wrong or stale, and a 503 makes the web
+  // retry its role check instead of showing a staff member the shared-only shell.
+  router.get('/me', ...guard, (req: Request, res: Response) => {
+    if (req.sharedViewer!.hasRole) { res.status(503).json(UNAVAILABLE); return; }
     res.json({ principal: 'shared_viewer' });
   });
 
