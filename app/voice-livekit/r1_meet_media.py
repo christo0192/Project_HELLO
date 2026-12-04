@@ -3,14 +3,15 @@
 Owner request: when the candidate mutes the microphone or turns the camera off, the interviewer
 says so, explains that both must be on to go forward, and pauses the interview; when they stay
 off for more than five minutes she ends the call with a short goodbye.  Meet rounds only (a
-browser round never has this guard), and only with ``R1_MEET_MEDIA_REQUIRED`` set on the worker:
+browser round never has this guard).  ``R1_MEET_MEDIA_REQUIRED`` on the worker, ON by default (owner
+2026-12-05):
 
-* unset, blank, ``off`` (trimmed, any case): nothing changes, nothing is read, nothing is logged;
+* unset, blank, ``on`` (trimmed, any case): the pause below;
+* ``off`` (the kill switch): nothing changes, nothing is read, nothing is logged;
 * ``observe``: each change of the candidate's microphone or camera state is logged as one closed
   line (``r1_meet_media_state``), and with the same timers as ``on`` one closed line says when ``on``
   would have paused, resumed or ended (``r1_meet_media_would_pause`` / ``_would_resume`` /
   ``_would_end``); nothing is said and nothing pauses;
-* ``on``: the pause below;
 * anything else: off, plus one closed alert ``r1_meet_media_switch_invalid`` per session (the
   value itself is never logged).
 
@@ -167,11 +168,11 @@ def media_mode(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
     source = os.environ if environ is None else environ
     raw = source.get(MEDIA_SWITCH)
     if raw is None:
-        return MEDIA_OFF, False
+        return MEDIA_ON, False  # ON by default (owner 2026-12-05)
     value = str(raw).strip().lower()
-    if value in ("", MEDIA_OFF):
-        return MEDIA_OFF, False
-    if value in (MEDIA_OBSERVE, MEDIA_ON):
+    if value in ("", MEDIA_ON):
+        return MEDIA_ON, False
+    if value in (MEDIA_OFF, MEDIA_OBSERVE):
         return value, False
     return MEDIA_OFF, True
 

@@ -69,8 +69,11 @@ TRANSCRIPTS = os.environ.get("R1_MEDIA_SIM_TRANSCRIPTS")  # optional: a folder t
 
 class TestTheSwitch(unittest.TestCase):
     def test_closed_values(self) -> None:
-        self.assertEqual(media_mode({}), ("off", False))
-        for value in ("", " ", "off", "OFF"):
+        # ON by default (owner 2026-12-05); off is the kill switch.
+        self.assertEqual(media_mode({}), ("on", False))
+        for value in ("", " ", "on", "ON"):
+            self.assertEqual(media_mode({"R1_MEET_MEDIA_REQUIRED": value}), ("on", False))
+        for value in ("off", " OFF "):
             self.assertEqual(media_mode({"R1_MEET_MEDIA_REQUIRED": value}), ("off", False))
         self.assertEqual(media_mode({"R1_MEET_MEDIA_REQUIRED": " Observe "}), ("observe", False))
         self.assertEqual(media_mode({"R1_MEET_MEDIA_REQUIRED": "ON"}), ("on", False))
@@ -767,9 +770,16 @@ class TestMediaSimulations(MediaSim):
         self.assertNotIn("r1_meet_media_pause", error_types(logs))
         self.assertFalse(sim.task.done())
 
+    async def test_unset_is_on(self) -> None:
+        sim = await self.boot(None, mic="on", cam="on")
+        await self.in_icebreaker(sim)
+        self.media(sim, cam="off")
+        await self.tick(sim, 5)
+        self.assertEqual(self.said(sim)[-1], PAUSE_LINES["cam"])
+
     async def test_off_changes_nothing_and_logs_nothing(self) -> None:
         with capture_r1_logs() as logs:
-            sim = await self.boot(None, mic="off", cam="off")
+            sim = await self.boot("off", mic="off", cam="off")
             await self.in_icebreaker(sim)
             before = list(sim.transcript)
             self.media(sim, cam="off")
