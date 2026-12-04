@@ -409,6 +409,15 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
     expect(await screen.findByTestId('shared-page')).toHaveAttribute('data-tab', tab);
   });
 
+  it('sends an upper-case link to the same link in lower case, its tab kept (the API matches ids in lower case)', async () => {
+    sharedViewer();
+    const UPPER = 'ABCDEF12-1111-4111-8111-111111111111';
+    renderApp(`/candidates/${UPPER}?tab=phone`);
+    const page = await screen.findByTestId('shared-page');
+    expect(page).toHaveTextContent(`candidate:${UPPER.toLowerCase()}`);
+    expect(page).toHaveAttribute('data-tab', 'phone');
+  });
+
   it('Sign out signs out and goes to /login', async () => {
     sharedViewer();
     renderApp(`/candidates/${UUID}`);
