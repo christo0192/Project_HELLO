@@ -7,7 +7,7 @@
  *
  * Built from the staff pages' own pieces and words (M6): the phone v2 card is
  * `CandidateScorecardV2` (the Review tab's), a held card carries the Review
- * tab's `EvidenceHoldNotice`, a v1 card is the legacy `ScoreVerdict` and
+ * tab's hold heading and reason (`evidenceHoldReason`), a v1 card is the legacy `ScoreVerdict` and
  * `Meter`s, the R1 verdict is the review page's `VerdictBlock`, and every
  * recommendation, round status and rating reads through the same label helpers
  * (`RECOMMENDATION_LABELS`, `r1StatusLabel`, `scoreLabel`). No raw enum string
@@ -29,9 +29,9 @@ import { VerdictBlock } from '../r1-review/VerdictBlock';
 import { ViaMeetTag } from '../r1/ViaMeetTag';
 import { CandidateHeader } from '../talent/CandidateShell';
 import { CandidateScorecardV2 } from '../talent/CandidateScorecardV2';
-import { EvidenceHoldNotice } from '../talent/EvidenceHoldNotice';
 import { candidateDisplayName } from '../talent/ResumeReviewBadge';
 import { formatDateTime } from '../../lib/datetime';
+import { evidenceHoldReason } from '../../lib/evidence-hold';
 import { RECOMMENDATION_LABELS } from '../../lib/recommendation-labels';
 import { R1_RESULT_WITHHELD, r1StatusLabel, r1StatusTone } from '../../lib/r1';
 import { formatWeightPercent } from '../../lib/scorecard-weights';
@@ -136,15 +136,14 @@ function PhoneScorecard({ card }: { card: SharedPhoneScorecard }) {
     <div>
       <ScoredAt value={card.scored_at} />
       {card.held && (
-        // The Review tab's own notice and words, with no re-screen action: there is none here.
-        <EvidenceHoldNotice
-          assessment={{
-            evidence_grade: 'insufficient',
-            evidence_reason: card.held_reason,
-            evidence_answered: null,
-            evidence_planned: null,
-          }}
-        />
+        // The Review tab's heading and reason sentence (EvidenceHoldNotice, lib/evidence-hold), without
+        // its HR lines (Ashby, status, a re-screen): none of that is this page's to say.
+        <div role="note" aria-label="Not enough interview evidence" data-evidence-hold="" className="mb-4 rounded-control border border-glass-ring px-3.5 py-3 text-sm">
+          <p className="font-medium text-ink">Not enough interview evidence to decide</p>
+          <p className="mt-1 max-w-prose leading-6 text-ink-secondary">
+            {evidenceHoldReason({ evidence_reason: card.held_reason, evidence_answered: null, evidence_planned: null })}
+          </p>
+        </div>
       )}
       {card.kind === 'v2' ? (
         <CandidateScorecardV2 scorecard={phoneDisplay(card)} held={card.held} />

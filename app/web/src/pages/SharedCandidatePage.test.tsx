@@ -220,7 +220,16 @@ describe('SharedCandidatePage: the scorecards', () => {
     body.phone.scorecard = { ...body.phone.scorecard!, held: true, held_reason: 'no_candidate_speech' };
     await ready(body);
     expect(screen.getByText('Not enough interview evidence to decide')).toBeInTheDocument();
-    expect(screen.getByText(/The candidate did not answer any screening question\./)).toBeInTheDocument();
+    expect(screen.getByText('The candidate did not answer any screening question.')).toBeInTheDocument();
+    // The staff notice's HR lines are not this page's to say.
+    expect(document.body.textContent ?? '').not.toMatch(/Ashby|re-screen/i);
+  });
+
+  it('a held card with no recorded reason says so in the staff words', async () => {
+    const body = view();
+    body.phone.scorecard = { ...body.phone.scorecard!, held: true, held_reason: null };
+    await ready(body);
+    expect(screen.getByText('How much of the interview took place could not be confirmed.')).toBeInTheDocument();
   });
 
   it('shows a v1 card by its dimensions, leaving out the ones with no score', async () => {
