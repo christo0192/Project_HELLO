@@ -26,7 +26,7 @@ import { lazy, Suspense, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, type MembershipRole } from '../lib/auth';
-import { consumeReturnTo, sanitizeReturnTo, sharedLinkTarget } from '../lib/return-to';
+import { consumeReturnTo, returnToFor, sharedLinkTarget } from '../lib/return-to';
 import type { SharedLinkTarget } from '../lib/return-to';
 import { Button, ErrorPanel, LoadingPanel } from './design';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -142,10 +142,10 @@ export function ProtectedRoute({ requireRole }: ProtectedRouteProps = {}) {
   // an exact path allowlist BEFORE it is handed to the login page, and travels
   // in router state only, so no attacker-supplied destination can ride along.
   if (!isAuthenticated) {
-    // M039: a shared link with one trailing slash is parked without it; every
-    // other address is sanitized exactly as it was (the scoped review included).
-    const shared = sharedLinkPath(location.pathname);
-    const returnTo = sanitizeReturnTo(sharedLinkTarget(shared) ? shared : location.pathname);
+    // M039: a shared link with one trailing slash is parked without it, keeping
+    // only an allowlisted `?tab=`; every other address is sanitized exactly as
+    // it was (the scoped review included).
+    const returnTo = returnToFor(location.pathname, location.search);
     return (
       <Navigate
         to="/login"

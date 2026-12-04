@@ -519,6 +519,27 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
     },
   );
 
+  it.each([
+    [`/candidates/${UUID}?tab=phone`, `/candidates/${UUID}?tab=phone`],
+    [`/candidates/${UUID}/?tab=phone`, `/candidates/${UUID}?tab=phone`],
+    [`/candidates/${UUID}?tab=phone&next=//evil.example`, `/candidates/${UUID}?tab=phone`],
+    [`/candidates/${UUID}?tab=bogus`, `/candidates/${UUID}`],
+    [`/interviews/${UUID}?tab=recording&attempt=2`, `/interviews/${UUID}?tab=recording`],
+  ])('a signed-out visitor at %s goes to /login carrying %s (the tab survives, nothing else)', async (path, carried) => {
+    renderApp(path);
+    expect((await screen.findByTestId('login-page')).textContent).toBe(carried);
+  });
+
+  it('follows a parked shared link WITH its tab from / to the real page on that tab', async () => {
+    sharedViewer();
+    rememberReturnTo(`/candidates/${UUID}?tab=phone`);
+    renderApp('/');
+    const page = await screen.findByTestId('shared-page');
+    expect(page).toHaveTextContent(`candidate:${UUID}`);
+    expect(page).toHaveAttribute('data-tab', 'phone');
+    expectNoShell();
+  });
+
   it.each(['/dashboard', `/candidates/${UUID}`])(
     'a staff user whose check failed (the shared route said 503) stays at %s in the Retry state, never /shared-only',
     async (path) => {

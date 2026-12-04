@@ -2,9 +2,10 @@
  * return-to allowlist — open-redirect posture.
  *
  * The allowlist is EXACT: only `/ashby/review/<uuid>` and (M039) the two shared
- * scorecard links `/candidates/<uuid>` and `/interviews/<uuid>`. Everything else — other
- * app paths, prefix look-alikes, absolute URLs, protocol-relative hosts,
- * anything carrying a query or fragment — fails closed to null.
+ * links `/candidates/<uuid>` and `/interviews/<uuid>`, which may carry one `tab`
+ * value from the page's own keys. Everything else — other app paths, prefix
+ * look-alikes, absolute URLs, protocol-relative hosts, any other query or a
+ * fragment — fails closed to null.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
@@ -15,6 +16,7 @@ import {
   clearReturnTo,
   resetReturnToReplay,
   sharedLinkTarget,
+  returnToFor,
 } from './return-to';
 
 const UUID = '11111111-1111-4111-8111-111111111111';
@@ -64,7 +66,17 @@ describe('sanitizeReturnTo: the two shared scorecard links', () => {
   );
 
   it.each([
-    `/candidates/${UUID}?tab=phone`,
+    `/candidates/${UUID}?tab=review`,
+    `/candidates/${UUID}?tab=phone&x=1`,
+    `/candidates/${UUID}?x=1&tab=phone`,
+    `/candidates/${UUID}?tab=phone#r1`,
+    `/candidates/${UUID}?tab=phone/`,
+    `/candidates/${UUID}?tab=`,
+    `/candidates/${UUID}?tab=recording`,
+    `/candidates/${UUID}/?tab=phone`,
+    `/candidates/${UUID}tab=phone`,
+    `/candidates/${UUID}?Tab=phone`,
+    `/candidates/${UUID}?tab=PHONE`,
     `/candidates/${UUID}#r1`,
     `/candidates/${UUID}/`,
     `/candidates/${UUID}/extra`,
@@ -77,7 +89,11 @@ describe('sanitizeReturnTo: the two shared scorecard links', () => {
     '/candidates/',
     `/candidates/${UUID}x`,
     `/candidates/x${UUID}`,
-    `/interviews/${UUID}?tab=recording`,
+    `/interviews/${UUID}?tab=phone`,
+    `/interviews/${UUID}?tab=recording&attempt=2`,
+    `/interviews/${UUID}?attempt=2`,
+    `/interviews/${UUID}?t=12`,
+    `/ashby/review/${UUID}?tab=phone`,
     `/interviews/${UUID}#t`,
     `/interviews/${UUID}/`,
     `//evil.example/interviews/${UUID}`,
@@ -99,11 +115,56 @@ describe('sanitizeReturnTo: the two shared scorecard links', () => {
     rememberReturnTo(`/interviews/${UUID}`, 1_700_000_000_000);
     expect(consumeReturnTo(1_700_000_001_000)).toBe(`/interviews/${UUID}`);
     resetReturnToReplay();
+    rememberReturnTo(`/candidates/${UUID}?tab=phone`, 1_700_000_000_000);
+    expect(consumeReturnTo(1_700_000_001_000)).toBe(`/candidates/${UUID}?tab=phone`);
+    resetReturnToReplay();
     window.sessionStorage.setItem(
       'ashby.returnTo',
-      JSON.stringify({ p: `/candidates/${UUID}?tab=phone`, t: 1_700_000_000_000 }),
+      JSON.stringify({ p: `/candidates/${UUID}?tab=phone&next=//evil.example`, t: 1_700_000_000_000 }),
     );
     expect(consumeReturnTo(1_700_000_001_000)).toBeNull();
+  });
+
+  // M039: the owner's link is `/candidates/<uuid>?tab=phone`; the tab is one of the page's own keys.
+  it.each([
+    `/candidates/${UUID}?tab=phone`,
+    `/candidates/${UUID}?tab=r1`,
+    `/candidates/${UUID}?tab=profile`,
+    `/interviews/${UUID}?tab=overview`,
+    `/interviews/${UUID}?tab=briefing`,
+    `/interviews/${UUID}?tab=resume`,
+    `/interviews/${UUID}?tab=recording`,
+  ])('accepts %s, one tab key from the page’s closed list', (value) => {
+    expect(sanitizeReturnTo(value)).toBe(value);
+  });
+});
+
+describe('returnToFor: the address a signed-out visitor asked for', () => {
+  it.each([
+    [`/candidates/${UUID}`, '', `/candidates/${UUID}`],
+    [`/candidates/${UUID}`, '?tab=phone', `/candidates/${UUID}?tab=phone`],
+    [`/candidates/${UUID}/`, '?tab=phone', `/candidates/${UUID}?tab=phone`],
+    [`/candidates/${UUID}`, '?x=1&tab=r1&y=2', `/candidates/${UUID}?tab=r1`],
+    [`/candidates/${UUID}`, '?tab=review', `/candidates/${UUID}`],
+    [`/candidates/${UUID}`, '?tab=https://evil.example', `/candidates/${UUID}`],
+    [`/candidates/${UUID}`, '?tab=phone%26next%3D%2F%2Fevil', `/candidates/${UUID}`],
+    [`/candidates/${UUID}`, '?next=//evil.example', `/candidates/${UUID}`],
+    [`/interviews/${UUID}`, '?tab=recording&attempt=2&t=30', `/interviews/${UUID}?tab=recording`],
+    [`/interviews/${UUID}/`, '', `/interviews/${UUID}`],
+    [`/interviews/${UUID}`, '?tab=phone', `/interviews/${UUID}`],
+    [`/ashby/review/${UUID}`, '?tab=phone', `/ashby/review/${UUID}`],
+  ])('%s%s parks %s', (pathname, search, parked) => {
+    expect(returnToFor(pathname, search)).toBe(parked);
+  });
+
+  it.each([
+    [`/ashby/review/${UUID}/`, ''],
+    [`/candidates/${UUID}//`, '?tab=phone'],
+    ['/candidates', '?tab=phone'],
+    ['/dashboard', ''],
+    [`/sessions/${UUID}`, '?tab=phone'],
+  ])('%s%s parks nothing', (pathname, search) => {
+    expect(returnToFor(pathname, search)).toBeNull();
   });
 });
 
