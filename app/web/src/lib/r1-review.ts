@@ -21,7 +21,7 @@ import { activeTurnAt } from '../components/talent/sessionLegs';
 import { isEvidenceInsufficient } from './evidence-hold';
 import { RECOMMENDATION_LABELS } from './recommendation-labels';
 import { isMeetRound, linkLapsed, r1RoundResultView, r1StatusLabel } from './r1';
-import { r1RecordingStateCopy, turnMediaSec, viewState } from './r1-recording';
+import { isPlayableState, r1RecordingStateCopy, turnMediaSec, viewState } from './r1-recording';
 import type { Note } from '../types';
 import type {
   R1RecordingSummary,
@@ -141,6 +141,11 @@ export interface PlacedTurn extends R1ReviewTurn {
   endSec: number | null;
   /** Seconds after the call's first timed turn, for the label when there is no recording. */
   callSec: number | null;
+  /**
+   * `startSec` is an estimate: the recording can play but its start was not stored, so the call's first
+   * timed turn stands for the file's t = 0 (`placeTurns`). Prints "≈" and seeks by its own offset.
+   */
+  approximate?: boolean;
   citations: R1Citation[];
 }
 
@@ -148,6 +153,11 @@ function metricName(name: string | null, index: number): string {
   return name?.trim() || `Metric ${index + 1}`;
 }
 
+/**
+ * Every turn placed on the recording. A playable recording with no stored start (`started_at_ms`) is
+ * placed from the call's first timed turn, as the phone Review places a call whose rows are gone: each
+ * turn is marked `approximate`, prints "≈" and still plays. With a start, nothing changes.
+ */
 export function placeTurns(
   attempt: R1ReviewAttempt,
   candidateName: string,
@@ -157,17 +167,25 @@ export function placeTurns(
     .map((turn) => turn.turn_started_at_ms)
     .filter((ms): ms is number => typeof ms === 'number');
   const firstMs = anchors.length > 0 ? Math.min(...anchors) : null;
+  const sinceFirst = (ms: number | null | undefined) =>
+    firstMs !== null && typeof ms === 'number' ? Math.max(0, (ms - firstMs) / 1000) : null;
+  const estimated =
+    firstMs !== null &&
+    isPlayableState(viewState(attempt.recording)) &&
+    turnMediaSec(firstMs, attempt.recording) === null;
   const turns = attempt.turns.map((turn, row): PlacedTurn => {
     const kind = speakerKindOf(turn);
+    const cutOff = turn.speaker === 'bot' && turn.interrupted;
     return {
       ...turn,
       row,
       speakerKind: kind,
       speakerLabel:
         kind === 'candidate' ? candidateName : kind === 'learner' ? learnerLabel(attempt.learner_name) : R1_INTERVIEWER_LABEL,
-      startSec: turnMediaSec(turn.turn_started_at_ms, attempt.recording),
-      endSec: turn.speaker === 'bot' && turn.interrupted ? null : turnMediaSec(turn.turn_ended_at_ms, attempt.recording),
+      startSec: estimated ? sinceFirst(turn.turn_started_at_ms) : turnMediaSec(turn.turn_started_at_ms, attempt.recording),
+      endSec: cutOff ? null : estimated ? sinceFirst(turn.turn_ended_at_ms) : turnMediaSec(turn.turn_ended_at_ms, attempt.recording),
       callSec: firstMs !== null && typeof turn.turn_started_at_ms === 'number' ? (turn.turn_started_at_ms - firstMs) / 1000 : null,
+      approximate: estimated && typeof turn.turn_started_at_ms === 'number',
       citations: [],
     };
   });
