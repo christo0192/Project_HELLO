@@ -1,6 +1,7 @@
 /**
  * The recording chips on the R1 tab: which attempts get one, what each says, and that the tab embeds no
- * player, so each page has only one. The recording plays on the review page, which every row links to.
+ * player, so each page has only one. The recording plays on the review page, which every row links to,
+ * and each chip links to its own attempt there.
  */
 import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -102,6 +103,22 @@ describe('no player on this tab', () => {
     renderSection(role);
     await rows();
     expect(screen.getByRole('link', { name: 'Open R1 review' })).toHaveAttribute('href', '/interviews/round-1');
+  });
+});
+
+describe('a chip leads to its own recording', () => {
+  it('links each attempt to the Recording tab of the review, on that attempt', async () => {
+    api.listR1Rounds.mockResolvedValue({
+      rounds: [round({ attempts: [attempt(1, { counted: false }), attempt(1, { session_id: 'session-2' })] })],
+    });
+    renderSection();
+    await rows();
+    const links = within(screen.getByRole('list', { name: 'Recordings' })).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/interviews/round-1?attempt=1&tab=recording',
+      '/interviews/round-1?attempt=2&tab=recording',
+    ]);
+    expect(links[1]).toHaveAccessibleName(/^Recording:.*Ready$/);
   });
 });
 
