@@ -36,7 +36,13 @@ from r1_negotiation import (
 from r1_personas import PERSONAS, resolve_persona
 from r1_prompts import CHARACTER_BREAK_NOTE
 from r1_roleplay import RolePlayEngine, TurnMode
-from r1_script import LEARNER_FILLER_VARIANTS, active_line_id, line
+from r1_script import LEARNER_FILLER_VARIANTS, active_line_id, line, mock_call_id
+
+
+def aside_line(line_id: str, **values) -> str:
+    """A line as the engine speaks it: its "-MC" twin while R1_MOCK_CALL_WORDING is on (owner
+    2026-12-04: "the mock call"), else itself."""
+    return line(mock_call_id(line_id), **values)
 from r1_scheduler import (
     COMMIT_STALL,
     EARLY_CLOSE_BEFORE_SEC,
@@ -1914,7 +1920,7 @@ class CharacterBreakTests(unittest.TestCase):
         self.assertTrue(plan.aside)
         self.assertEqual(plan.voice, "interviewer")
         self.assertEqual(
-            plan.scripted_text, line(active_line_id("L-ASIDE-COACH"), **P1.line_values)
+            plan.scripted_text, aside_line(active_line_id("L-ASIDE-COACH"), **P1.line_values)
         )
         # M032 S6 (SWEEP-30): Christy is PLAYING the learner; never "I'm the learner ... She".
         self.assertIn("I'm playing the learner, Meera Iyer, who enquired", plan.scripted_text)
@@ -1938,7 +1944,7 @@ class CharacterBreakTests(unittest.TestCase):
             plan = s.say("Seriously, is this the test?", 100)
         self.assertTrue(plan.aside)
         self.assertEqual(plan.line_id, "L-ASIDE-COACH")
-        self.assertEqual(plan.scripted_text, line("L-ASIDE-COACH-V20", **P1.line_values))
+        self.assertEqual(plan.scripted_text, aside_line("L-ASIDE-COACH-V20", **P1.line_values))
         self.assertIn("I'm the learner, Meera Iyer.", plan.scripted_text)
 
     def test_a_coaching_request_plays_the_aside_immediately_and_only_once(self):
@@ -2029,7 +2035,7 @@ class EndRequestTests(unittest.TestCase):
         self.assertFalse(ended(plan))
         self.assertFalse(s.eng.exit_requested)
         self.assertEqual((plan.voice, plan.line_id), ("interviewer", "L-ASIDE-END"))
-        self.assertEqual(plan.scripted_text, line("L-ASIDE-END", **P1.line_values))
+        self.assertEqual(plan.scripted_text, aside_line("L-ASIDE-END", **P1.line_values))
         self.assertEqual(
             plan.scripted_text,
             "This is Lexy, your interviewer. If you want to end the interview now, please say: "
@@ -2595,7 +2601,7 @@ class EndRequestTests(unittest.TestCase):
         self.assertTrue(first.aside)
         self.assertEqual(first.line_id, "L-ASIDE-COACH")
         self.assertEqual(
-            first.scripted_text, line(active_line_id("L-ASIDE-COACH"), **P1.line_values)
+            first.scripted_text, aside_line(active_line_id("L-ASIDE-COACH"), **P1.line_values)
         )
         again = s.say("Oh, I thought I am the one buying here.", 120)
         self.assertFalse(again.aside)  # one-off: the learner deflects in character
@@ -7277,7 +7283,7 @@ class WrapUpOfferEngineTests(unittest.TestCase):
             (plan.aside, plan.line_id, plan.voice), (True, "L-ASIDE-WRAP", "interviewer")
         )
         self.assertEqual(
-            plan.scripted_text, line(active_line_id("L-ASIDE-WRAP"), **P1.line_values)
+            plan.scripted_text, aside_line(active_line_id("L-ASIDE-WRAP"), **P1.line_values)
         )
         self.assertIn("wrap_offer:commitment_resolved", plan.reasons)
         self.assertTrue(s.eng.wrap_question_open)
@@ -7355,7 +7361,7 @@ class WrapUpOfferEngineTests(unittest.TestCase):
         turn, resolved = s.eng.turn, s.eng.commitment_resolved
         plan = s.say("No, let's keep going.", self.R + 5)
         self.assertEqual((plan.aside, plan.line_id), (True, "L-ASIDE-WRAP-RESUME"))
-        self.assertEqual(plan.scripted_text, line("L-ASIDE-WRAP-RESUME", **P1.line_values))
+        self.assertEqual(plan.scripted_text, aside_line("L-ASIDE-WRAP-RESUME", **P1.line_values))
         self.assertFalse(s.eng.wrap_question_open or s.eng.exit_requested)
         self.assertEqual((s.eng.turn, s.eng.commitment_resolved), (turn, resolved))
         # The learner answers the next turn, and a pause within the cool-down is hers too.
@@ -7397,10 +7403,10 @@ class WrapUpOfferEngineTests(unittest.TestCase):
             self.assertEqual((second.aside, second.line_id), (True, "L-ASIDE-WRAP-AGAIN"))
             self.assertEqual(
                 second.scripted_text,
-                line(active_line_id("L-ASIDE-WRAP-AGAIN"), **P1.line_values),
+                aside_line(active_line_id("L-ASIDE-WRAP-AGAIN"), **P1.line_values),
             )
             self.assertNotEqual(
-                second.scripted_text, line(active_line_id("L-ASIDE-WRAP"), **P1.line_values)
+                second.scripted_text, aside_line(active_line_id("L-ASIDE-WRAP"), **P1.line_values)
             )
             self.assertEqual(s.eng.open_question_line, "L-ASIDE-WRAP-AGAIN")
             again = s.say("Sorry?", self.R + 8 + cool, repair=True)
@@ -7418,7 +7424,7 @@ class WrapUpOfferEngineTests(unittest.TestCase):
                 s = self.offered()
                 s.say("No.", self.R + 5)
                 self.assertEqual(s.say("Okay, great.", self.R + 5 + cool).line_id, "L-ASIDE-WRAP")
-        text = line(active_line_id("L-ASIDE-WRAP-AGAIN"), **P1.line_values)
+        text = aside_line(active_line_id("L-ASIDE-WRAP-AGAIN"), **P1.line_values)
         self.assertNotIn(", or ", text)  # not an either/or: a bare "yes" still means wrap up
         self.assertIn(P1.line_values["lead_first_name"], text)
 
@@ -11270,7 +11276,7 @@ class EarlyCloseAsideTests(unittest.TestCase):
         self.assertEqual(
             plan.scripted_text,
             "This is Lexy, stepping in for a moment. It sounds like you're wrapping up the call "
-            "with Meera. Would you like to stop the role-play here, or keep going with her?",
+            "with Meera. Would you like to stop the mock call here, or keep going with her?",
         )
         with mock.patch.dict(r1_roleplay.os.environ, {"R1_SPOKEN_LINES": "0"}):
             rollback = done_session().say("Thanks for your time, bye.", 650)
@@ -11278,7 +11284,7 @@ class EarlyCloseAsideTests(unittest.TestCase):
             rollback.scripted_text,
             "This is Lexy, stepping in for a moment. It sounds like you're wrapping up the call "
             "with Meera. You're welcome to keep going with her, or if you'd rather stop the "
-            "role-play here, just say so.",
+            "mock call here, just say so.",  # owner 2026-12-04 (R1_MOCK_CALL_WORDING)
         )
         self.assertIn("early_close:offer", plan.reasons)  # the turn was said to her: evidence
         self.assertTrue(s.eng.wrap_question_open)
@@ -11289,7 +11295,7 @@ class EarlyCloseAsideTests(unittest.TestCase):
         s = done_session()
         plan = s.say("Thanks for your time, bye.", 400)
         self.assertEqual(plan.line_id, "L-ASIDE-EARLY-CLOSE-TIME")
-        self.assertIn("We still have some time for the role-play", plan.scripted_text)
+        self.assertIn("We still have some time for the mock call", plan.scripted_text)
 
     def test_a_move_owed_keeps_the_single_redirect_then_asks(self):
         s = Session(engine())
@@ -11376,10 +11382,10 @@ class EarlyCloseAsideTests(unittest.TestCase):
                 s = done_session()
                 asked = s.say("Thanks for your time, bye.", r)
                 self.assertEqual(asked.line_id, line_id)
-                self.assertEqual(asked.scripted_text, line(line_id + "-SP", **P1.line_values))
+                self.assertEqual(asked.scripted_text, aside_line(line_id + "-SP", **P1.line_values))
                 question = asked.scripted_text.rsplit(". ", 1)[-1]
                 self.assertEqual(
-                    question, "Would you like to stop the role-play here, or keep going with her?"
+                    question, "Would you like to stop the mock call here, or keep going with her?"
                 )
                 for answer in ("No.", "No, thanks.", "Nope."):
                     with self.subTest(answer=answer):
@@ -11640,7 +11646,7 @@ class AbuseHangUpTests(unittest.TestCase):
         self.assertEqual((plan.voice, plan.line_id), ("interviewer", "L-ASIDE-HANGUP"))
         self.assertEqual(
             plan.scripted_text,
-            "Meera has ended the call. Shall we pause the role-play here and move on?",
+            "Meera has ended the call. Shall we pause the mock call here and move on?",
         )
         self.assertIn("abuse_hangup", plan.reasons)  # said to her: the turn stays evidence
         self.assertEqual(s.eng.scheduler.turn, turns + 1)
@@ -13741,7 +13747,7 @@ class EndAsideV2Tests(unittest.TestCase):
         self.assertEqual(
             plan.scripted_text,
             "This is Lexy, your interviewer. If you want to keep going, just carry on with Meera. "
-            "Would you like to stop the role-play here and finish the interview?",
+            "Would you like to stop the mock call here and finish the interview?",
         )
         self.assertNotIn("please say", plan.scripted_text)
         with d3_flags(R1_SPOKEN_LINES="0"):
@@ -13750,8 +13756,8 @@ class EndAsideV2Tests(unittest.TestCase):
             plan = s.say("You can disconnect the call.", 300)
         self.assertEqual(
             plan.scripted_text,
-            "This is Lexy, your interviewer. Would you like to stop the role-play here and "
-            "finish the interview? Just say yes, or carry on with Meera.",
+            "This is Lexy, your interviewer. Would you like to stop the mock call here and "
+            "finish the interview? Just say yes, or carry on with Meera.",  # owner 2026-12-04
         )
         with d3_flags(R1_END_ASIDE_V2="0"):
             s = Session(engine())
@@ -13827,7 +13833,7 @@ class FarewellExitTests(unittest.TestCase):
             if not s.eng._last_reply_closer:
                 self.assertIn(s.eng._early_close_bye, r1_roleplay.LEARNER_BYE_LINES)
             if plan.line_id == "L-ASIDE-EARLY-CLOSE-2":
-                self.assertIn("Shall we stop the role-play there", plan.scripted_text)
+                self.assertIn("Shall we stop the mock call there", plan.scripted_text)
 
 
 class FigureMemoryEngineTests(unittest.TestCase):
@@ -16439,25 +16445,25 @@ class SpokenLinesEngineTests(unittest.TestCase):
                 plan = s.say("You can disconnect the call.", 300)
                 self.assertEqual(plan.line_id, "L-ASIDE-END")
                 self.assertEqual(
-                    plan.scripted_text, line(active_line_id("L-ASIDE-END-2"), **P1.line_values)
+                    plan.scripted_text, aside_line(active_line_id("L-ASIDE-END-2"), **P1.line_values)
                 )
                 for line_id in self.ASIDES:
                     with self.subTest(line=line_id):
                         aside = s.eng._wrap_line_plan(line_id, ["test"])
                         self.assertEqual(aside.line_id, line_id)  # the marker keeps the caller id
                         self.assertEqual(
-                            aside.scripted_text, line(active_line_id(line_id), **P1.line_values)
+                            aside.scripted_text, aside_line(active_line_id(line_id), **P1.line_values)
                         )
         with d3_flags(R1_END_ASIDE_V2="0"):
             s = Session(engine())
             s.say(OPENER, 20)
             plan = s.say("You can disconnect the call.", 300)
-        self.assertEqual(plan.scripted_text, line("L-ASIDE-END", **P1.line_values))
+        self.assertEqual(plan.scripted_text, aside_line("L-ASIDE-END", **P1.line_values))
 
     def test_the_spoken_offer_differs_from_revision_53s(self):
         s = Session(engine())
         s.say(OPENER, 20)
         offer = s.eng._wrap_line_plan("L-ASIDE-WRAP", ["test"]).scripted_text
-        self.assertEqual(offer, line("L-ASIDE-WRAP-SP", **P1.line_values))
+        self.assertEqual(offer, aside_line("L-ASIDE-WRAP-SP", **P1.line_values))
         self.assertTrue(offer.endswith("Would you like to wrap it up here?"))
-        self.assertNotEqual(offer, line("L-ASIDE-WRAP", **P1.line_values))
+        self.assertNotEqual(offer, aside_line("L-ASIDE-WRAP", **P1.line_values))

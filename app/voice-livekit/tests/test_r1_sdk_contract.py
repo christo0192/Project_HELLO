@@ -1288,7 +1288,9 @@ class TestR1LlmNodeOnTheRealSdk(unittest.IsolatedAsyncioTestCase):
         # The interviewer prefix, the getting-to-know-you note (the model may not start the
         # role-play itself), then the newest candidate turn.
         self.assertEqual(roles, ["system", "system", "user"])
-        self.assertIn("role-play", call["ctx"].items[1].text_content)
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the note calls it "the mock call".
+        self.assertIn("mock call", call["ctx"].items[1].text_content)
+        self.assertNotIn("role-play", call["ctx"].items[1].text_content)
         self.assertEqual(call["ctx"].items[-1].text_content, "I sold courses")
 
     async def test_a_leak_from_the_real_stream_is_replaced_before_the_tts_split(self) -> None:

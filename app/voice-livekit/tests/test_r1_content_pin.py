@@ -298,7 +298,10 @@ import r1_world
 #     (R1_NO_SAY_READY, NO_SAY_READY_TEXTS) and the transition answer's start note and marker
 #     (R1_NATURAL_START, TRANSITION_START_NOTE, START_MARKER).  No existing text changed; 56-64
 #     are the staged engine's revisions.
-PINNED_CONTENT_SHA256 = "601a35ec41d56a9595277d6db8019cc763845999d276ce09c6d3e725a846da65"
+# 66: owner 2026-12-04: the "-MC" twins that say "the mock call" (R1_MOCK_CALL_WORDING,
+#     MOCK_CALL_TEXTS, EXIT_CUE_MOCK_CALL), the interviewer's notes in that wording with one naming
+#     sentence, and the end-intent prompt's mock-call sentence.  No existing text changed.
+PINNED_CONTENT_SHA256 = "5c6157e6920d966e56fddc3222e8ae93b1daa1e483b964df5c48499da10bb5f4"
 
 CONTENT_MODULES = (
     "r1_text",

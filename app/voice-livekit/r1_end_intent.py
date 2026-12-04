@@ -93,8 +93,8 @@ _STOP_WORDS = (
     # detectors heard them ("Interview over.", "I give up on this interview.", "I'm through with
     # this interview.", "Kill the role play.", "Interview yahin rok do.", "Abhi ke liye itna hi.",
     # "Let's call it off.", "That will be all.").
-    r"(?:inter ?views?|role ?play|roleplay) over|give up|through with|call it off|"
-    r"kill (?:the |this )?(?:inter ?views?|role ?play|roleplay)|"
+    r"(?:inter ?views?|role ?play|roleplay|mock ?call) over|give up|through with|call it off|"
+    r"kill (?:the |this )?(?:inter ?views?|role ?play|roleplay|mock ?call)|"
     r"(?:that will|thatll|that would) be all|rok (?:do|dijiye|dena|lo)|itna hi"
 )
 _PREFILTER_WORDS = re.compile(r"\b(?:" + _STOP_WORDS + r")\b")
@@ -143,14 +143,28 @@ AFTER_ASIDE_CONTEXT_DEX = 'Dex has just asked: "{question}"'
 END_INTENT_SYSTEM_LEXY = END_INTENT_SYSTEM.replace("Christy", "Lexy")
 AFTER_ASIDE_CONTEXT_LEXY = 'Lexy has just asked: "{question}"'
 CONTEXTS = ("roleplay", "after_aside")
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the interviewer now calls the role-play "the mock call",
+# so a candidate may name it that way.  Said after the mishearings, in a legacy session only
+# (``build_end_intent_messages(mock_call=True)``); off, the prompt is exactly as before.
+_MOCK_CALL_AFTER = 'mean the same.'
+END_INTENT_MOCK_CALL_SENTENCE = (
+    ' The interviewer calls the role-play "the mock call", so "end the mock call" and "let\'s '
+    'stop the mock call" name it too.'
+)
 
 
-def end_intent_system() -> str:
+def end_intent_system(*, mock_call: bool = False) -> str:
     """Follow the persona: Lexy (default), Dex (``R1_INTERVIEWER_LEXY=0``), Christy
-    (``R1_INTERVIEWER_DEX=0``)."""
-    return {PERSONA_LEXY: END_INTENT_SYSTEM_LEXY, PERSONA_DEX: END_INTENT_SYSTEM_DEX}.get(
+    (``R1_INTERVIEWER_DEX=0``).  ``mock_call`` (owner 2026-12-04) adds
+    ``END_INTENT_MOCK_CALL_SENTENCE`` after the mishearings."""
+    system = {PERSONA_LEXY: END_INTENT_SYSTEM_LEXY, PERSONA_DEX: END_INTENT_SYSTEM_DEX}.get(
         interviewer_persona(), END_INTENT_SYSTEM
     )
+    if mock_call:
+        system = system.replace(
+            _MOCK_CALL_AFTER, _MOCK_CALL_AFTER + END_INTENT_MOCK_CALL_SENTENCE, 1
+        )
+    return system
 
 
 def after_aside_context() -> str:
@@ -189,6 +203,7 @@ def build_end_intent_messages(
     question: object = "",
     seed: str,
     turn: int,
+    mock_call: bool = False,
 ) -> list[dict[str, str]]:
     """The classifier's messages: the pinned system prompt, then the fenced candidate turn.
 
@@ -197,7 +212,7 @@ def build_end_intent_messages(
     through ``neutralise_candidate_text``, and no candidate text is put in the system message.
     """
     sentinel = sentinel_for(seed, turn)
-    system = end_intent_system().replace("{sentinel}", sentinel)
+    system = end_intent_system(mock_call=mock_call).replace("{sentinel}", sentinel)
     if context == "after_aside":
         lead = after_aside_context().replace(
             "{question}", neutralise_candidate_text(question, sentinel)

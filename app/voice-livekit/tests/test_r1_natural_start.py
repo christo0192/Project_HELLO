@@ -295,8 +295,9 @@ class TestNoSayReadyLines(unittest.TestCase):
                 "Any questions before we start, or shall we begin?"
             )
         )
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): "the mock call".
         self.assertEqual(
-            interview.render_line("L-TRANSITION-ASK-PAUSE"), "Shall we begin the role-play?"
+            interview.render_line("L-TRANSITION-ASK-PAUSE"), "Shall we begin the mock call?"
         )
         self.assertEqual(
             interview.render_line("L-TRANSITION-NUDGE"),
@@ -309,7 +310,8 @@ class TestNoSayReadyLines(unittest.TestCase):
         self.assertIsNone(SAY_READY_RE.search(meet))
 
     def test_the_flag_off_speaks_revision_55(self) -> None:
-        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0"}):
+        # Owner 2026-12-04: revision 55's bytes need the mock-call wording off as well.
+        with mock.patch.dict(os.environ, {"R1_NO_SAY_READY": "0", "R1_MOCK_CALL_WORDING": "0"}):
             interview = self.interview()
             for line_id in ("L-TRANSITION-NUDGE", "L-TRANSITION-ASK-PAUSE", "L-TRANSITION-REASK",
                             "L-TRANSITION-REASK-2", "L-TRANSITION-BRIDGED"):
@@ -618,7 +620,11 @@ class TestModelReading(unittest.IsolatedAsyncioTestCase):
         with capture_r1_logs() as logs:
             spoken = await rig.converse("Alright then, put me through to her.")
         self.assertEqual(len(rig.provider.calls), calls + 1)  # one call, no second one
-        self.assertIn(TRANSITION_START_NOTE, "\n".join(m["content"] for m in rig.last_messages()))
+        # Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the note as Lexy now reads it, marker intact.
+        self.assertIn(
+            r1_script.mock_call_wording(TRANSITION_START_NOTE),
+            "\n".join(m["content"] for m in rig.last_messages()),
+        )
         self.assertEqual(spoken, rig.interview.render_line("L-PICKUP-BRIDGE"))
         self.assertTrue(rig.interview._transition_consented)
         self.assertEqual(rig.interview._start_reason, r1_session.START_MODEL)
@@ -646,6 +652,7 @@ class TestModelReading(unittest.IsolatedAsyncioTestCase):
                 if rig.provider.calls:
                     blob = "\n".join(m["content"] for m in rig.last_messages())
                     self.assertNotIn(TRANSITION_START_NOTE, blob)
+                    self.assertNotIn(r1_script.mock_call_wording(TRANSITION_START_NOTE), blob)
                 await rig.flush()
                 self.assert_marker_nowhere(rig, spoken)
 

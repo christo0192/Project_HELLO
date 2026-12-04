@@ -326,6 +326,7 @@
         "R1_START_ASK_ONCE": { "requiredInProduction": false, "secret": false },
         "R1_NO_SAY_READY": { "requiredInProduction": false, "secret": false },
         "R1_NATURAL_START": { "requiredInProduction": false, "secret": false },
+        "R1_MOCK_CALL_WORDING": { "requiredInProduction": false, "secret": false },
         "R1_BRIEF_VARIETY": { "requiredInProduction": false, "secret": false },
         "R1_REACTION_VARIETY": { "requiredInProduction": false, "secret": false },
         "R1_IB_REASK_V2": { "requiredInProduction": false, "secret": false },

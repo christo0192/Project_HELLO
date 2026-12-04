@@ -52,8 +52,9 @@ def legacy_bytes():
 class LegacyBytes(unittest.TestCase):
     def test_flag_off_exact_bytes(self):
         expected = Path(__file__).with_name('fixtures').joinpath('r1_s03_legacy.sha256').read_text().strip()
-        # Owner 2026-12-03: re-pinned for legacy content revision 65 (R1_NO_SAY_READY); only the
-        # content identity in ``pins`` and ``content`` moved, every other byte is the S03 golden.
+        # Owner 2026-12-03: re-pinned for legacy content revision 65 (R1_NO_SAY_READY), and on
+        # 2026-12-04 for 66 (R1_MOCK_CALL_WORDING); only the content identity in ``pins`` and
+        # ``content`` moved, every other byte is the S03 golden.
         # The fixture pins the role-play before R1_ENROL_EASIER (owner 2026-11-30, default on):
         # with that flag at 0 the legacy bytes are still exactly these, staged flag off.
         for flag in (None, '0', 'false', 'off'):

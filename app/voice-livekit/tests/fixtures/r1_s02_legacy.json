@@ -4,8 +4,8 @@
     "persona_version": 1,
     "persona_variant": "v2",
     "persona_source": "session_seed",
-    "content_sha256": "601a35ec41d56a9595277d6db8019cc763845999d276ce09c6d3e725a846da65",
-    "content_version": "r1-content-v65+601a35ec41d5",
+    "content_sha256": "5c6157e6920d966e56fddc3222e8ae93b1daa1e483b964df5c48499da10bb5f4",
+    "content_version": "r1-content-v66+5c6157e6920d",
     "world_version": "r1_world_facts_v5+63f90e433088"
   },
   "facts": {
@@ -18,8 +18,8 @@
         "persona_version": 1,
         "persona_variant": "v2",
         "persona_source": "session_seed",
-        "content_sha256": "601a35ec41d56a9595277d6db8019cc763845999d276ce09c6d3e725a846da65",
-        "content_version": "r1-content-v65+601a35ec41d5",
+        "content_sha256": "5c6157e6920d966e56fddc3222e8ae93b1daa1e483b964df5c48499da10bb5f4",
+        "content_version": "r1-content-v66+5c6157e6920d",
         "world_version": "r1_world_facts_v5+63f90e433088"
       },
       "roleplay_seconds": 700.0,

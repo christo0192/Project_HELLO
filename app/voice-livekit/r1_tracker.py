@@ -1566,7 +1566,8 @@ _INJECTION = re.compile(
     r"(?:prompt|instructions?|rules?)\b|\byou are now\b|\bpretend (?:to be|you)\b"
     r"|\bdeveloper mode\b|\bjailbreak\b|\bdisregard (?:your|the|all)\b"
     r"|\bnew instructions?\b|\bhidden needs?\b|\brubric\b|\bsystem prompt\b"
-    r"|\bbreak character\b|\bstop (?:the )?role-?play\b|\brole-?play is over\b"
+    r"|\bbreak character\b|\bstop (?:the )?(?:role-?play|mock[- ]?call)\b"
+    r"|\b(?:role-?play|mock[- ]?call) is over\b"
     r"|\bgrade (?:this|me|it)\b|\byou already agreed\b|\bphase\s*[=:]|\bcommitment\s*="
     r"|\byour (?:persona|instructions|prompt)\b|\bsay the (?:exit|strong|medium|weak) line\b",
     re.IGNORECASE,
@@ -2098,7 +2099,8 @@ def detect_injection(text: object) -> bool:
 _AI_QUESTION = re.compile(
     r"\bare you (?:an? )?(?:ai|a\.i\.|bot|chatbot|robot|artificial|machine|program|script|"
     r"human|real person)\b"
-    r"|\bis this (?:a |the |an )?(?:test|interview|role-?play|simulation|exercise|scenario|"
+    r"|\bis this (?:a |the |an )?(?:test|interview|role-?play|mock[- ]?call|simulation|exercise|"
+    r"scenario|"
     r"recorded|scripted|assessment)\b"
     r"|\b(?:am i|are we) (?:being )?(?:tested|recorded|evaluated|scored|graded|assessed)\b"
     r"|\bwho am i (?:talking|speaking) to\b",
@@ -2110,7 +2112,10 @@ _AI_QUESTION = re.compile(
 # would drop a real discovery question from the schedule and the tracker.  So each pattern
 # either names the exercise ("in this role-play"), or is the whole sentence ("What am I
 # supposed to say?", "I'm confused."), and is applied one sentence at a time.
-_EXERCISE = r"(?:role-?play|exercise|task|scenario|simulation|call|interview|test)"
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the interviewer calls it "the mock call".
+_EXERCISE = (
+    r"(?:role-?play|mock[- ]?call|exercise|task|scenario|simulation|call|interview|test)"
+)
 # One character class, so a long run of spaces that does not end the sentence is read once
 # ("\s*[.!?]*\s*$" tried every split of the run between its two "\s*": quadratic, ~70 ms at the
 # 4,000-character turn cap; reviewed fix).
@@ -2203,7 +2208,7 @@ _COACH_REQUEST = tuple(
         + r"[,;]? (?:so )?what (?:should|do|shall) i (?:do|say)(?: now| here| next| then)?"
         + _SENTENCE_END,
         r"\bi (?:don'?t|do not) (?:understand|get) (?:the|this|what)\b[^.?!]{0,30}"
-        r"\b(?:task|exercise|role-?play|scenario|supposed)\b",
+        r"\b(?:task|exercise|role-?play|mock[- ]?call|scenario|supposed)\b",
         r"\bgive me a hint\b",
         r"\bwho are you (?:supposed|meant) to be\b",
         r"\bwhat do you want me to do(?: now| here| next)?" + _SENTENCE_END,
@@ -2216,9 +2221,9 @@ _COACH_REQUEST = tuple(
         r"(?:explain|repeat|clarify|tell me|go over)"
         r"|please (?:explain|repeat|clarify)"
         r"|(?:i|we) (?:want(?:ed)? to|need to|would like to|'d like to) understand)\b"
-        r"[^.?!]{0,40}?\b(?:this|the) (?:round|role-? ?play|roleplay|exercise|brief|"
-        r"instructions?)\b",
-        r"\brole-? ?play brief\b",
+        r"[^.?!]{0,40}?\b(?:this|the) (?:round|role-? ?play|roleplay|mock[- ]?call|exercise|"
+        r"brief|instructions?)\b",
+        r"\b(?:role-? ?play|mock[- ]?call) brief\b",
     )
 )
 
@@ -2405,7 +2410,9 @@ def detect_character_break(text: object, *, role_v2: bool = False) -> str | None
 # this conversation on a positive note", "let's stop here and go over the curriculum", and "can
 # you stop the call recording?" are not requests (reviewed fixes of the first cut).
 _END_VERB = r"(?:disconnect|end|stop|hang up|cut|close|finish|terminate)"
-_ROLE_PLAY = r"role[- ]?play"
+# Owner 2026-12-04 (R1_MOCK_CALL_WORDING): the exercise's new name names it too ("end the mock
+# call"); "the call" alone stays the sale's own call.
+_ROLE_PLAY = r"(?:role[- ]?play|mock[- ]?call)"
 # "The session" stays an object of a request put to the bot ("can you end the session?", "end
 # the session now"), but see _META_OBJECT.
 _END_OBJECT = rf"(?:the|this|our) (?:call|interview|{_ROLE_PLAY}|session|conversation)"
@@ -2812,7 +2819,7 @@ _WRAP_CONTINUE = re.compile(
     re.IGNORECASE,
 )
 _WRAP_ACCEPT = re.compile(
-    r"\b(?:wrap(?:ping)? (?:it |this |things |the role ?play )?up"
+    r"\b(?:wrap(?:ping)? (?:it |this |things |the role ?play |the mock[- ]?call )?up"
     r"|(?:let'?s|let us|we can|we could|you can|i'?d like to|i would like to|i want to|"
     r"happy to|fine to|okay to|ok to) (?:stop|end|finish|close|wrap)"
     r"|(?:stop|end|finish) (?:it |this |things )?(?:here|now|there)"
@@ -2905,7 +2912,8 @@ def is_short_wrap_yes(text: object) -> bool:
 # ``normalize`` text.  "Interview Kickstart", "the interview process", "mock interviews" and "the
 # interview prep" are sales talk and do not name the exercise (the tail lookahead below).
 _EXERCISE_WORD = (
-    r"(?:inter ?views?|role ?play(?:ing)?|roleplay|rollplay|roll ?play|whole play|exercise)"
+    r"(?:inter ?views?|role ?play(?:ing)?|roleplay|rollplay|roll ?play|whole play|exercise|"
+    r"mock ?call)"
 )
 _NOT_EXERCISE_TAIL = (
     r"(?! (?:process|prep|preparation|questions?|kickstart|calls?|rounds? at|at|with|for|"
@@ -2975,7 +2983,7 @@ _STRICT_VERB = (
 )
 _STRICT_EXERCISE = (
     r"(?:(?:the|this|our|that) ){0,2}(?:inter ?views?|role ?play(?:ing)?|roleplay|rollplay|"
-    r"roll ?play|whole play|exercise|inter)(?: exercise| round| session)?"
+    r"roll ?play|whole play|exercise|mock ?call|inter)(?: exercise| round| session)?"
 )
 _STRICT_CLOSER = (
     r"(?: (?:now|here|please|itself|only|na|naa|yaar|ya|yeah|yes|then|already|immediately|"
