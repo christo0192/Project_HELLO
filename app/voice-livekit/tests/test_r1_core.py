@@ -937,6 +937,8 @@ class TestPhaseAndConfiguration(unittest.TestCase):
             "shutdown_forced",
             "configuration_failed",
             "context_failed",
+            # 0159 (Meet, microphone and camera required): the interviewer ended it, camera or mic off.
+            "media_off",
         }
         self.assertEqual(set(OUTCOME_DISPOSITIONS), expected)
 

@@ -79,7 +79,8 @@ class TestTheSwitch(unittest.TestCase):
     def test_attribute_values(self) -> None:
         self.assertEqual(parse_attribute("on:1764800000000"), (True, 1764800000000))
         self.assertEqual(parse_attribute("off:5"), (False, 5))
-        for value in (None, 3, "", "on", "on:", "on:-1", "ON:5", "maybe:5", "on:5:6", "on:1.5"):
+        self.assertEqual(parse_attribute("unknown:9"), (None, 9))
+        for value in (None, 3, "", "on", "on:", "on:-1", "ON:5", "maybe:5", "on:5:6", "on:1.5", "unknown"):
             self.assertIsNone(parse_attribute(value), value)
 
 
@@ -164,6 +165,25 @@ class TestTheTracker(unittest.TestCase):
         self.assertFalse(self.tracker.resume_due())
         self.clock.advance(0.1)
         self.assertTrue(self.tracker.resume_due())
+
+    def test_a_rejoin_unknown_resets_an_old_on_and_the_camera_grace_runs_again(self) -> None:
+        # S1: Recall gives a rejoining candidate a new participant id; the API then writes unknown with
+        # the new join time, so the old id's "on" does not carry over.
+        self.tracker.start()
+        self.set(mic="on", cam="on")
+        self.clock.advance(100)
+        self.assertEqual(self.set(mic="unknown", cam="unknown"), ["mic_unknown", "cam_unknown"])
+        self.assertEqual(self.tracker.state("cam"), "unknown")
+        self.clock.advance(29)
+        self.assertEqual(self.tracker.off_kinds(), ())
+        self.clock.advance(1)
+        self.assertEqual(self.tracker.off_kinds(), ("cam",))
+        self.clock.advance(5)
+        self.assertTrue(self.tracker.pause_due())
+        # An older unknown (a stale write) never resets a newer state.
+        self.set(cam="on")
+        self.assertEqual(self.set(cam="unknown", ms=1), [])
+        self.assertEqual(self.tracker.state("cam"), "on")
 
     def test_stale_or_repeated_values_never_win(self) -> None:
         self.set(cam="on", ms=500)
@@ -391,11 +411,15 @@ class TestMediaSimulations(MediaSim):
         self.assertFalse(sim.task.done())
         await self.tick(sim, 1)
         await asyncio.wait_for(sim.task, 10)
-        self.assertEqual(sim.task.result(), "candidate_left")
-        self.assertEqual(sim.early_ends, ["candidate_left"])
+        # Its own closed outcome (0159): the API ends the Meet call on it for good.
+        self.assertEqual(sim.task.result(), "media_off")
+        self.assertEqual(sim.early_ends, ["media_off"])
         self.assertEqual(self.said(sim)[-1], END_LINES["cam"])
         self.assertEqual(self.said(sim).count(END_LINES["cam"]), 1)
-        self.assertEqual(self.writer.outcomes, ["candidate_left"])
+        self.assertEqual(self.writer.outcomes, ["media_off"])
+        # A quiet ending: the page is never told "aborted" and no system-stop line is said.
+        published = [item[1].get("phase") for item in self.order if isinstance(item, tuple) and item[0] == "attributes"]
+        self.assertNotIn("aborted", published)
         self.assert_reads_like_a_person(sim)
 
     async def test_mic_muted_in_the_mock_call_then_back(self) -> None:
@@ -552,18 +576,40 @@ class TestMediaSimulations(MediaSim):
         self.assertGreater(len(self.said(sim)), 2)  # then the opening as always
         self.assert_reads_like_a_person(sim)
 
-    async def test_observe_only_logs(self) -> None:
+    async def test_observe_only_logs_what_on_would_do(self) -> None:
         with capture_r1_logs() as logs:
             sim = await self.boot("observe", mic="on", cam="on")
             await self.in_icebreaker(sim)
             before = list(sim.transcript)
             self.media(sim, cam="off")
-            await self.tick(sim, 60, step=5)
-        self.assertEqual(sim.transcript, before)
-        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+            await self.tick(sim, 4)
+            would = [line for line in logs if line.get("error_type", "").startswith("r1_meet_media_would")]
+            self.assertEqual(would, [])
+            await self.tick(sim, 1)
+            self.media(sim, cam="on")
+            await self.tick(sim, 2)
+            self.media(sim, mic="off")
+            await self.tick(sim, 5)
+            await self.tick(sim, 300, step=20)
+        # Nothing of hers is said (the icebreaker runs on and, past its 4:30, the briefing starts as
+        # usual: S was never stopped in observe), and the interview never paused.
+        self.assertEqual(sim.transcript[: len(before)], before)
+        media_lines = r1_meet_media._MEDIA_LINES
+        self.assertFalse([text for _at, _who, text in sim.transcript if text in media_lines])
+        self.assertNotIn("paused_media", [item[1].get("phase") for item in self.order
+                                          if isinstance(item, tuple) and item[0] == "attributes"])
         states = [line.get("error_category") for line in logs if line.get("error_type") == "r1_meet_media_state"]
-        self.assertEqual(states, ["mic_on", "cam_on", "cam_off"])
+        self.assertEqual(states, ["mic_on", "cam_on", "cam_off", "cam_on", "mic_off"])
+        would = [(line["error_type"], line.get("error_category")) for line in logs
+                 if line.get("error_type", "").startswith("r1_meet_media_would")]
+        self.assertEqual(would, [
+            ("r1_meet_media_would_pause", "cam"),
+            ("r1_meet_media_would_resume", "cam"),
+            ("r1_meet_media_would_pause", "mic"),
+            ("r1_meet_media_would_end", "mic"),
+        ])
         self.assertNotIn("r1_meet_media_pause", error_types(logs))
+        self.assertFalse(sim.task.done())
 
     async def test_off_changes_nothing_and_logs_nothing(self) -> None:
         with capture_r1_logs() as logs:
@@ -584,6 +630,40 @@ class TestMediaSimulations(MediaSim):
         self.assertIsNone(sim.interview._media)
         self.assertEqual(error_types(logs).count("r1_meet_media_switch_invalid"), 1)
         self.assertNotIn("yes", [line.get("error_category") for line in logs])
+
+    async def test_a_rejoin_with_the_camera_off_is_caught_after_the_grace(self) -> None:
+        # S1 end to end: on, then the candidate rejoins Meet (a new Recall id) with the camera off and
+        # toggles nothing. The API writes unknown with the new join time; the old "on" is dropped.
+        sim = await self.boot("on", mic="on", cam="on")
+        await self.in_icebreaker(sim)
+        await self.tick(sim, 20)
+        self.media(sim, mic="unknown", cam="unknown")
+        await self.tick(sim, 34)
+        self.assertNotIn(PAUSE_LINES["cam"], self.said(sim))
+        await self.tick(sim, 1)
+        self.assertEqual(self.said(sim)[-1], PAUSE_LINES["cam"])
+
+    async def test_the_worker_off_and_the_api_on_changes_nothing(self) -> None:
+        # S2: the owner sets the two secrets one after the other. API on, worker off: the attributes
+        # arrive and are never read.
+        with capture_r1_logs() as logs:
+            sim = await self.boot("off", mic="off", cam="off")
+            await self.in_icebreaker(sim)
+            before = list(sim.transcript)
+            self.media(sim, mic="off", cam="off")
+            await self.tick(sim, 60, step=5)
+        self.assertEqual(sim.transcript, before)
+        self.assertIsNone(sim.interview._media)
+        self.assertFalse([kind for kind in error_types(logs) if kind.startswith("r1_meet_media")])
+
+    async def test_the_worker_on_and_the_api_off_pauses_nobody(self) -> None:
+        # S2, the other order: worker on, API off (no attribute ever arrives): nothing is inferred.
+        sim = await self.boot("on")
+        await self.in_icebreaker(sim)
+        before = list(sim.transcript)
+        await self.tick(sim, 120, step=10)
+        self.assertEqual(sim.transcript, before)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
 
     async def test_a_browser_session_never_intervenes(self) -> None:
         with capture_r1_logs() as logs:

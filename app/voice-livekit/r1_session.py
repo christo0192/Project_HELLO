@@ -526,7 +526,7 @@ _TECHNICAL_OUTCOMES = frozenset(
 )
 # Outcomes of an ending nobody is told off for: the candidate chose to go, or the interview
 # finished.  The finishing speech is the closing line (or nothing), never the apology.
-_QUIET_OUTCOMES = frozenset({"candidate_left", "complete"})
+_QUIET_OUTCOMES = frozenset({"candidate_left", "complete", "media_off"})  # M-MEDIA hook: media_off
 # The fidelity record is posted a few rows at a time: the route costs two database round trips
 # per row, and a one-by-one post of a 10-20 row record can outlast the shared drain bound.  The
 # rows the plan 6.4 gate and the negotiation evidence need go first, so a record that is cut

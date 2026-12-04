@@ -7,7 +7,9 @@ browser round never has this guard), and only with ``R1_MEET_MEDIA_REQUIRED`` se
 
 * unset, blank, ``off`` (trimmed, any case): nothing changes, nothing is read, nothing is logged;
 * ``observe``: each change of the candidate's microphone or camera state is logged as one closed
-  line (``r1_meet_media_state``) and nothing else happens;
+  line (``r1_meet_media_state``), and with the same timers as ``on`` one closed line says when ``on``
+  would have paused, resumed or ended (``r1_meet_media_would_pause`` / ``_would_resume`` /
+  ``_would_end``); nothing is said and nothing pauses;
 * ``on``: the pause below;
 * anything else: off, plus one closed alert ``r1_meet_media_switch_invalid`` per session (the
   value itself is never logged).
@@ -15,14 +17,17 @@ browser round never has this guard), and only with ``R1_MEET_MEDIA_REQUIRED`` se
 WHERE THE STATE COMES FROM.  The API (``app/api/src/lib/r1/meet/media.ts``) turns Recall's
 participant media events into two participant attributes on the Meet bridge participant (the
 identity this session links): ``r1_meet_mic`` and ``r1_meet_cam``, each ``on:<ms>`` or
-``off:<ms>`` with Recall's event time in epoch milliseconds.  ``MediaTracker`` keeps the newest
+``off:<ms>`` with Recall's event time in epoch milliseconds, or ``unknown:<ms>`` (the candidate's
+join time) for a kind with no event of the current candidate, which resets that kind: a candidate who
+rejoins Meet gets a new participant id, and its old state must not carry over.  ``MediaTracker`` keeps the newest
 time per kind it has ever seen, so a stale or repeated value never wins, and a bridge that
 rejoins without its attributes changes nothing.  Recall sends nothing for a camera that was off
 the whole call, so an unknown camera counts as OFF once the candidate has been here
-``CAM_UNKNOWN_GRACE_SECONDS`` AND the microphone's state has arrived (proof that the events reach
-this session; with no attribute at all nothing is inferred, so a Meet that sends no events, or a
-call where the API cannot tell the candidate from another guest, never pauses anyone); an unknown
-microphone counts as ON.  Whether Google Meet delivers
+``CAM_UNKNOWN_GRACE_SECONDS`` AND some attribute has arrived (the API writes none until the call has
+delivered at least one media event: with no attribute at all nothing is inferred, so a Meet that
+sends no events, or a call where the API cannot tell the candidate from another guest, never pauses
+anyone; the cost: a candidate whose camera is never on and whose microphone sends no event either is
+never caught); an unknown microphone counts as ON.  Whether Google Meet delivers
 these events at all is UNPROVEN until the first real call: run ``observe`` first.
 
 THE PAUSE (``on``).  A not-OK state must hold ``PAUSE_HOLD_SECONDS`` before she intervenes, and an
@@ -34,8 +39,9 @@ session clock S (so the icebreaker, the mock call's cap, the wrap-up and the for
 wait), the page shows the pause, the SDK generates no reply and the silence ladders do not run
 (the driver is held here).  While paused, a candidate who speaks gets the short ask, at most once
 per ``ASK_INTERVAL_SECONDS``; one reminder at ``REMINDER_AT_SECONDS``; at ``END_AT_SECONDS`` she
-says the end line and the interview ends through the existing early-end path (``candidate_left``,
-or ``complete`` after a finished mock call, exactly as a candidate who goes silent).  Restored:
+says the end line and the interview ends through the existing early-end path with its own outcome,
+``media_off`` (the API ends the Meet call for good on it, migration 0159; ``complete`` after a
+finished mock call, exactly as any ending then).  Restored:
 "Thank you. Let us continue.", then the question she was on is asked again (in the mock call the
 learner's last line, in the learner's voice), and every clock runs again.  Each pause has its own
 five minutes.  At the very start, a camera or microphone already known to be off is raised before
@@ -71,8 +77,8 @@ _ATTRIBUTE_OF = {"mic": ATTRIBUTE_MIC, "cam": ATTRIBUTE_CAM}
 
 # ---- Product choices not stated by the owner (named so he can change them) -----------------------
 # An unknown camera counts as OFF once the candidate has been in the call this long (Recall emits
-# webcam_on for a camera that is on, and nothing for one that never was), and only once the
-# microphone's state has arrived (``MediaTracker._unknown_camera_counts``).
+# webcam_on for a camera that is on, and nothing for one that never was), and only once some
+# attribute has arrived (``MediaTracker._evidence``).
 CAM_UNKNOWN_GRACE_SECONDS = 30.0
 # A not-OK state must hold this long before she intervenes; an OK state this long before she resumes.
 PAUSE_HOLD_SECONDS = 5.0
@@ -87,8 +93,11 @@ CLEAN_POINT_SECONDS = 10.0
 ASK_SPEECH_WAIT_SECONDS = 3.0
 # ---- The owner's rule ------------------------------------------------------------------------------
 END_AT_SECONDS = 300.0
+# The attempt outcome of an interview she ended for a camera or microphone left off (API 0159).
+MEDIA_END_OUTCOME = "media_off"
 
-_VALUE_RE = re.compile(r"^(on|off):(\d{1,16})$")
+_VALUE_RE = re.compile(r"^(on|off|unknown):(\d{1,16})$")
+_STATE_WORD = {True: "on", False: "off", None: "unknown"}
 
 # ---- Spoken lines (interviewer voice; no "role-play" anywhere) -------------------------------------
 PAUSE_LINES = {
@@ -155,14 +164,15 @@ def media_mode(environ: Mapping[str, str] | None = None) -> tuple[str, bool]:
     return MEDIA_OFF, True
 
 
-def parse_attribute(value: Any) -> tuple[bool, int] | None:
-    """``on:<ms>`` / ``off:<ms>`` as ``(on, ms)``, or None for anything else."""
+def parse_attribute(value: Any) -> tuple[bool | None, int] | None:
+    """``on:<ms>`` / ``off:<ms>`` / ``unknown:<ms>`` as ``(True | False | None, ms)``, or None."""
     if not isinstance(value, str):
         return None
     match = _VALUE_RE.fullmatch(value.strip())
     if match is None:
         return None
-    return match.group(1) == "on", int(match.group(2))
+    word = match.group(1)
+    return (None if word == "unknown" else word == "on"), int(match.group(2))
 
 
 def kinds_label(kinds: tuple[str, ...]) -> str:
@@ -185,9 +195,9 @@ def start_pause_line(label: str) -> str:
 
 @dataclass
 class _Raw:
-    on: bool
+    on: bool | None  # None: "unknown" (the API knows the candidate, no event of this kind yet)
     ms: int
-    observed_at: float  # the worker clock when this ON/OFF state was first seen
+    observed_at: float  # the worker clock when this state was first seen
 
 
 class MediaTracker:
@@ -196,12 +206,19 @@ class MediaTracker:
     ``observe`` keeps the newest Recall time per kind; ``start`` marks when the candidate was first
     present (the camera's grace runs from there).  ``pause_due``, ``resume_due``, ``off_kinds`` and
     ``wake_in`` answer on the worker clock.
+
+    ``unknown:<ms>`` (the API: this candidate, a rejoin's new participant id included, has no event of
+    that kind yet) resets the kind to unknown from the moment it is seen, so an old "on" never carries
+    over.  Evidence: the unknown-camera rule applies only once ANY attribute has arrived; the API writes
+    none until the call has delivered at least one media event, so a Meet that sends no events at all
+    never pauses anyone.
     """
 
     def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         self._raw: dict[str, _Raw | None] = {"mic": None, "cam": None}
         self.started_at: float | None = None
+        self._evidence = False
 
     def start(self) -> None:
         """The candidate is present: the unknown camera's grace starts now (first call only)."""
@@ -209,7 +226,7 @@ class MediaTracker:
             self.started_at = self._clock()
 
     def observe(self, attributes: Any) -> list[str]:
-        """Read the two attributes; return the state changes (``mic_off``, ``cam_on``, ...)."""
+        """Read the two attributes; return the state changes (``mic_off``, ``cam_unknown``, ...)."""
         changes: list[str] = []
         if not isinstance(attributes, Mapping):
             return changes
@@ -221,13 +238,14 @@ class MediaTracker:
                 parsed = None
             if parsed is None:
                 continue
+            self._evidence = True
             on, ms = parsed
             current = self._raw[kind]
             if current is not None and ms <= current.ms:
                 continue  # stale or repeated: the newest time wins
-            if current is None or current.on != on:
+            if current is None or current.on is not on:
                 self._raw[kind] = _Raw(on, ms, now)
-                changes.append(f"{kind}_{'on' if on else 'off'}")
+                changes.append(f"{kind}_{_STATE_WORD[on]}")
             else:
                 current.ms = ms
         return changes
@@ -235,30 +253,37 @@ class MediaTracker:
     def state(self, kind: str) -> str:
         """``on``, ``off`` or ``unknown`` (as reported, before the unknown-camera rule)."""
         raw = self._raw[kind]
-        return "unknown" if raw is None else ("on" if raw.on else "off")
+        return "unknown" if raw is None else _STATE_WORD[raw.on]
 
-    def _unknown_camera_counts(self) -> bool:
-        """The unknown-camera rule applies only once the microphone's state has arrived: proof that
-        the events reach this session for this candidate.  With nothing at all (Meet sends no
-        events, or the API cannot tell the candidate from another guest) nothing is inferred."""
-        return self.started_at is not None and self._raw["mic"] is not None
+    def _unknown_since(self, kind: str) -> float | None:
+        """When an unknown kind became unknown (the presence start, or the reset), or None."""
+        raw = self._raw[kind]
+        if raw is not None and raw.on is not None:
+            return None
+        if self.started_at is None:
+            return None
+        return self.started_at if raw is None else max(self.started_at, raw.observed_at)
 
     def _bad_since(self, kind: str, now: float) -> float | None:
         raw = self._raw[kind]
-        if raw is not None:
+        if raw is not None and raw.on is not None:
             return None if raw.on else raw.observed_at
-        if kind == "cam" and self._unknown_camera_counts():
-            grace_end = self.started_at + CAM_UNKNOWN_GRACE_SECONDS
-            return grace_end if now >= grace_end else None
-        return None
+        if kind != "cam" or not self._evidence:
+            return None  # an unknown microphone counts as on; no evidence, nothing inferred
+        since = self._unknown_since(kind)
+        if since is None:
+            return None
+        grace_end = since + CAM_UNKNOWN_GRACE_SECONDS
+        return grace_end if now >= grace_end else None
 
     def _good_since(self, kind: str, now: float) -> float | None:
         raw = self._raw[kind]
-        if raw is not None:
+        if raw is not None and raw.on is not None:
             return raw.observed_at if raw.on else None
-        if kind == "cam" and self._unknown_camera_counts():
-            return self.started_at if now < self.started_at + CAM_UNKNOWN_GRACE_SECONDS else None
-        return float("-inf")
+        if self._bad_since(kind, now) is not None:
+            return None
+        since = self._unknown_since(kind)
+        return float("-inf") if since is None else since
 
     def off_kinds(self, now: float | None = None) -> tuple[str, ...]:
         """The kinds not OK now (no hold applied)."""
@@ -293,8 +318,10 @@ class MediaTracker:
             bad = self._bad_since(kind, now)
             if bad is not None:
                 moments.append(bad + PAUSE_HOLD_SECONDS)
-            elif kind == "cam" and self._raw["cam"] is None and self._unknown_camera_counts():
-                moments.append(self.started_at + CAM_UNKNOWN_GRACE_SECONDS + PAUSE_HOLD_SECONDS)
+            elif kind == "cam" and self._evidence:
+                since = self._unknown_since(kind)
+                if since is not None:
+                    moments.append(since + CAM_UNKNOWN_GRACE_SECONDS + PAUSE_HOLD_SECONDS)
         goods = [self._good_since(kind, now) for kind in KINDS]
         if all(since is not None for since in goods):
             moments.append(max(goods) + RESUME_HOLD_SECONDS)  # type: ignore[type-var]
@@ -315,6 +342,7 @@ class MeetMediaMixin:
         self._media: MediaTracker | None = None
         self._media_mode = MEDIA_OFF
         self._media_holding = False
+        self._media_shadow: dict[str, Any] | None = None  # observe: what `on` would be doing
         self._media_log = log
         if meet is None:
             return
@@ -351,14 +379,10 @@ class MeetMediaMixin:
     def _media_active(self) -> bool:
         return getattr(self, "_media", None) is not None and self._media_mode == MEDIA_ON
 
-    def _media_pause_due(self) -> bool:
-        """The pause must start now (used by ``_needs_attention``)."""
-        if not self._media_active() or getattr(self, "_media_holding", False):
-            return False
+    def _media_in_live_phase(self) -> bool:
         if self._exiting or not self._candidate_present:  # type: ignore[attr-defined]
             return False
-        machine = self.machine  # type: ignore[attr-defined]
-        if machine.phase not in (
+        return self.machine.phase in (  # type: ignore[attr-defined]
             R1Phase.OPENING,
             R1Phase.ICEBREAKER,
             R1Phase.TRANSITION,
@@ -366,15 +390,63 @@ class MeetMediaMixin:
             R1Phase.ASIDE,
             R1Phase.ROLEPLAY_EXIT,
             R1Phase.WRAPUP,
-        ):
+        )
+
+    def _media_pause_due(self) -> bool:
+        """The pause must start now (used by ``_needs_attention``).  In ``observe`` it never is: the
+        same timers only log what ``on`` would have done (``_media_observe_step``)."""
+        tracker = getattr(self, "_media", None)
+        if tracker is None or getattr(self, "_media_holding", False):
             return False
-        return self._media.pause_due(self._clock())  # type: ignore[union-attr,attr-defined]
+        if self._media_mode == MEDIA_OBSERVE:
+            self._media_observe_step()
+            return False
+        if self._media_mode != MEDIA_ON or not self._media_in_live_phase():
+            return False
+        return tracker.pause_due(self._clock())  # type: ignore[attr-defined]
+
+    def _media_observe_step(self) -> None:
+        """``observe``: one closed line when ``on`` would pause, resume or end (no speech, no pause)."""
+        tracker = self._media
+        if tracker is None or not self._media_in_live_phase():
+            return
+        now = self._clock()  # type: ignore[attr-defined]
+        shadow = getattr(self, "_media_shadow", None)
+        if shadow is None:
+            if tracker.pause_due(now):
+                kinds = tracker.off_kinds(now) or ("cam",)
+                self._media_shadow = {"since": now, "label": kinds_label(kinds), "ended": False}
+                self._media_log.info(
+                    "unknown_event", error_type="r1_meet_media_would_pause",
+                    error_category=kinds_label(kinds),
+                )
+            return
+        if tracker.resume_due(now):
+            self._media_log.info(
+                "unknown_event", error_type="r1_meet_media_would_resume", error_category=shadow["label"]
+            )
+            self._media_shadow = None
+            return
+        if not shadow["ended"] and now - shadow["since"] >= END_AT_SECONDS:
+            shadow["ended"] = True
+            current = tracker.off_kinds(now) or ("cam",)
+            self._media_log.info(
+                "unknown_event", error_type="r1_meet_media_would_end",
+                error_category=kinds_label(current),
+            )
 
     def _media_wake_in(self) -> float | None:
-        """Seconds until the pause may become due (``_await_turn`` wakes then), or None."""
-        if not self._media_active() or getattr(self, "_media_holding", False):
+        """Seconds until the pause (or, in ``observe``, a would-be line) may become due, or None."""
+        tracker = getattr(self, "_media", None)
+        if tracker is None or getattr(self, "_media_holding", False):
             return None
-        return self._media.wake_in(self._clock())  # type: ignore[union-attr,attr-defined]
+        now = self._clock()  # type: ignore[attr-defined]
+        wake = tracker.wake_in(now)
+        shadow = getattr(self, "_media_shadow", None)
+        if self._media_mode == MEDIA_OBSERVE and shadow is not None and not shadow["ended"]:
+            left = max(0.01, shadow["since"] + END_AT_SECONDS - now)
+            wake = left if wake is None else min(wake, left)
+        return wake
 
     def _media_turn_held(self, turn: Any) -> bool:
         """While paused, a committed candidate turn gets no SDK reply (its row is still written)."""
@@ -500,8 +572,7 @@ class MeetMediaMixin:
                     # The existing early-end path: the goodbye is the last line (no closing line).
                     self._goodbye_spoken = True
                     await self._media_say(end_line(current), "L-MEDIA-END")
-                    outcome = self._stop_outcome() or self._after_roleplay("candidate_left")  # type: ignore[attr-defined]
-                    return outcome
+                    return self._stop_outcome() or self._media_end_outcome()  # type: ignore[attr-defined]
                 if not reminded and elapsed >= REMINDER_AT_SECONDS:
                     reminded = True
                     last_ask = now
@@ -556,6 +627,11 @@ class MeetMediaMixin:
             return None
         finally:
             self._media_holding = False
+
+    def _media_end_outcome(self) -> str:
+        """``media_off`` (the attempt outcome the API reads to end the Meet call for good, 0159), or
+        ``complete`` when the mock call had already been played to its end (as for any ending then)."""
+        return "complete" if self.machine.roleplay_finished else MEDIA_END_OUTCOME  # type: ignore[attr-defined]
 
     async def _media_wait_speech_end(self) -> None:
         """Let a candidate who is still talking finish (bounded) before the short ask."""
