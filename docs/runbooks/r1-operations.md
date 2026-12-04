@@ -5104,6 +5104,101 @@ thinking, everything pops up only when the bot is actually doing that".
   measured from a real audio track. Under 4x CPU throttling the governor stepped to the static orb
   within 8 s. Recall's own box was not measured: watch `data-quality` on the first real calls.
 
+### Meet: microphone and camera required (R1_MEET_MEDIA_REQUIRED, off by default)
+
+Owner request (2026-12-04): when the candidate mutes the microphone or turns the camera off, Lexy
+says so, explains that both must be on to take the interview forward, and pauses the interview; if
+they stay off for more than five minutes she ends the call with a short goodbye. Meet rounds only:
+the browser interview and the phone bot never have this.
+
+**UNPROVEN until the first real call.** Recall documents the four participant media events
+(`participant_events.microphone_on`, `microphone_off`, `webcam_on`, `webcam_off`) but not which
+platforms send them, and gives no way to read the current state. Whether Google Meet delivers them,
+and how quickly, is unknown. Run `observe` on a real call first and read the logs before `on`.
+
+- **The switch.** `R1_MEET_MEDIA_REQUIRED`, set on BOTH apps (the same value):
+  - unset, blank or `off`: nothing changes anywhere. The Recall create body is byte for byte what it
+    was before the switch, the real-time endpoint answers the four media events `ignored` (no
+    receipt), no media job runs, and the worker reads nothing.
+  - `observe`: a NEW bot subscribes to the four events; the API logs each event of the candidate and
+    pushes the state into the call's LiveKit room; the worker logs each state change. Nothing is
+    said, nothing pauses.
+  - `on`: as `observe`, and the worker pauses the interview (below).
+  - anything else: off, plus one alert `r1_meet_media_switch_invalid` (the value is never logged).
+  Only bots created after the API change subscribe; a bot created while off sends no media events
+  for its whole call.
+
+  ```powershell
+  fly secrets set R1_MEET_MEDIA_REQUIRED=observe -a project-hello-api
+  fly secrets set R1_MEET_MEDIA_REQUIRED=observe -a project-hello-voice
+  ```
+
+- **How the state reaches Lexy.** Each media event is an ordinary `recall_event` job. The API keeps
+  it only when it is about THE CANDIDATE: never the bot's own participant; the one person in the
+  call, or, with HR also in the call, the one person who is not the Meet host. With two guests it is
+  ignored (`media_not_candidate`). Once the bridge page is in the session's LiveKit room, the API
+  sets two participant attributes on the bridge participant (`meet-<first 8 of the session id>`):
+  `r1_meet_mic` and `r1_meet_cam`, each `on:<ms>` or `off:<ms>` (Recall's event time). The value is
+  computed from all the media events of the bot, newest event time per kind, so a late or repeated
+  delivery never wins. Before the room exists the event is only noted; a `media_sync` job queued
+  with each arm (8 s re-checks, at most 30 in an hour) pushes the state once the page is in the
+  room, so a re-armed attempt's new room gets it too. A LiveKit or database failure is retried by
+  the queue and dead-lettered after its attempts; it never touches the booking, the attempt or the
+  bot.
+- **What Lexy does (`on`).** An unknown camera (Recall sends nothing for a camera that was never on)
+  counts as off once the candidate has been in the call 30 s; an unknown microphone counts as on.
+  A camera or microphone that is off for 5 s (a quick toggle is ignored): she lets her current line
+  finish (at most 10 s, then cuts it), steps out in her own voice (also in the mock call) and says
+  what is off, and the interview pauses. The page tile says "Interview paused". The mock call's
+  clock, the session clock (so the icebreaker, the mock call's cap, the wrap-up and the forced close
+  all wait) and the silence prompts stop. If the candidate speaks, she repeats a short ask, at most
+  once every 20 s. At 4:00 she reminds them one minute is left. At 5:00 she says the goodbye (the
+  camera's if the camera is involved, else the microphone's) and the interview ends as a candidate
+  who goes silent does (`candidate_left`). Back on for 2 s: "Thank you. Let us continue.", the
+  question she was on again (in the mock call, the learner's last line in the learner's voice), and
+  every clock runs again. Each pause has its own five minutes. A camera or microphone already off
+  when she would begin is raised before the opening. The residency cap (36 minutes from the worker's
+  start, the usage ledger's bound) does NOT pause, so very long pauses in a long interview can end
+  it there.
+- **What an ending at 5:00 means.** The session ends `failed` (terminal reason `worker_crash`, as
+  every `candidate_left`) and the attempt is settled `candidate_left`. `r1_settle_attempt` counts it
+  only when the transcript already reached the mock call's briefing (a `transition` or later row);
+  then the round closes with that attempt, the scorer gets the failed session (the gate cannot pass
+  it, so HR sees a human-review scorecard; a mock call too short to score is not scored), and the
+  Ashby feedback follows as for any counted attempt. Before the briefing it does not count: the Meet
+  runtime re-arms the bridge while the round has a start left and a person is still in the call, so
+  Lexy starts again (and pauses again if the camera is still off).
+- **Logs (closed words only, never an id, a name, a time or speech).**
+
+| Where | `error_category` / `error_type` | Meaning |
+|---|---|---|
+| API | `r1_meet_media_event` / `mic_on`, `mic_off`, `cam_on`, `cam_off` | One media event of the candidate. |
+| API | `r1_meet_media_switch_invalid` | The API switch holds an unknown value: off. |
+| Worker | `r1_meet_media_state` / `mic_on` ... `cam_off` | The worker saw the state change (observe and on). |
+| Worker | `r1_meet_media_pause` / `mic`, `cam`, `both` | She paused the interview. |
+| Worker | `r1_meet_media_reminder` / the same | The 4:00 reminder. |
+| Worker | `r1_meet_media_resume` / the same | Both back on; the interview goes on. |
+| Worker | `r1_meet_media_end` / the same | 5:00 reached; she ended the call. |
+| Worker | `r1_meet_media_switch_invalid` | The worker switch holds an unknown value: off. |
+
+  Job results to look for in the `r1-meet` lane: `media_pushed`, `media_noted`, `media_no_bridge`,
+  `media_not_candidate`, `media_bot_participant`, `media_synced`, `media_sync_waiting`,
+  `media_sync_gave_up`.
+- **The first real call (`observe`).** Check that `r1_meet_media_event` lines appear for the
+  candidate's own mute and camera toggles (and none for Lexy's own tile), how many seconds after the
+  toggle, and that the worker's `r1_meet_media_state` lines follow. No lines at all means Meet does
+  not deliver the events: leave the switch off.
+- **Rollback.** Set the worker first (`off` there stops every pause at once, in new sessions), then
+  the API:
+
+  ```powershell
+  fly secrets set R1_MEET_MEDIA_REQUIRED=off -a project-hello-voice
+  fly secrets set R1_MEET_MEDIA_REQUIRED=off -a project-hello-api
+  ```
+
+  A session already running keeps the value it started with. Bots created while the API switch was
+  on keep sending events; with the API switch off they are ignored at the endpoint.
+
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 
 The SQL above only finds receipts that exist. A trigger lost to a restart or a failed write leaves
