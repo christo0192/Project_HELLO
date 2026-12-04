@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   captionSpeakerFor,
   isLeadCardVisible,
+  isR1ResumingPause,
   mergeCaptions,
   parseR1Phase,
   R1_MAX_CAPTIONS,
@@ -34,6 +35,7 @@ const WORKER_PHASES = [
   'finishing',
   'paused_disconnected',
   'aborted',
+  'paused_media',
 ] as const;
 
 const WORKER_PHASES_FILE = resolve(process.cwd(), '..', 'voice-livekit', 'r1_phases.py');
@@ -95,7 +97,17 @@ describe('phase vocabulary', () => {
     }
   });
 
+  it('names the media pause plainly, and asks for both the camera and the microphone', () => {
+    expect(R1_PHASE_LABELS.paused_media).toEqual({
+      label: 'Interview paused',
+      detail: 'Please turn on your camera and microphone to continue.',
+    });
+  });
+
   it('accepts exact vocabulary only', () => {
+    expect(parseR1Phase('paused_media')).toBe('paused_media');
+    // A phase a future worker adds is ignored, never rendered (how an older page treats paused_media).
+    expect(parseR1Phase('paused_for_something_new')).toBeNull();
     expect(parseR1Phase('roleplay')).toBe('roleplay');
     expect(parseR1Phase('ended')).toBe('ended');
     const bad = ['ROLEPLAY', 'Roleplay', ' roleplay', 'role-play', '', 'constructor', 7, null];
@@ -130,6 +142,18 @@ describe('lead card visibility', () => {
     expect(isLeadCardVisible('paused_disconnected', 'roleplay')).toBe(true);
     expect(isLeadCardVisible('paused_disconnected', 'icebreaker')).toBe(false);
     expect(isLeadCardVisible('paused_disconnected', null)).toBe(false);
+  });
+
+  it('follows the resume phase while a Meet interview is paused for the camera or microphone', () => {
+    expect(isLeadCardVisible('paused_media', 'roleplay')).toBe(true);
+    expect(isLeadCardVisible('paused_media', 'transition')).toBe(true);
+    expect(isLeadCardVisible('paused_media', 'icebreaker')).toBe(false);
+    expect(isLeadCardVisible('paused_media', null)).toBe(false);
+    expect(isR1ResumingPause('paused_media')).toBe(true);
+    expect(isR1ResumingPause('paused_disconnected')).toBe(true);
+    for (const phase of R1_PHASES.filter((p) => p !== 'paused_media' && p !== 'paused_disconnected')) {
+      expect(isR1ResumingPause(phase)).toBe(false);
+    }
   });
 });
 

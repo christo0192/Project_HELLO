@@ -310,11 +310,13 @@ describe('the frozen contract of the job', () => {
     expect(Object.values(R1_MEET_ALERTS).filter((value) => value === 'r1_meet_ashby_tag_failed')).toHaveLength(1);
   });
 
-  it('is a frozen definition with the registered parser, registered last in the dispatcher', () => {
+  it('is a frozen definition with the registered parser, registered before only the media sync', () => {
     expect(Object.isFrozen(r1MeetAshbyBookedTagDefinition)).toBe(true);
     expect(r1MeetAshbyBookedTagDefinition.kind).toBe('ashby_booked_tag');
     expect(r1MeetAshbyBookedTagDefinition.parse).toBe(R1_MEET_JOB_PARSERS.ashby_booked_tag);
-    expect(R1_MEET_DEFINITIONS.at(-1)).toBe(r1MeetAshbyBookedTagDefinition);
+    // Microphone and camera required (2026-12-04) appended media_sync after it.
+    expect(R1_MEET_DEFINITIONS.at(-2)).toBe(r1MeetAshbyBookedTagDefinition);
+    expect(R1_MEET_DEFINITIONS.at(-1)!.kind).toBe('media_sync');
   });
 
   it('carries ids and the op only, in the payload and the parsed job', () => {

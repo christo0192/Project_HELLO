@@ -231,7 +231,9 @@ export function createR1MeetHarness(options: HarnessOptions = {}): R1MeetHarness
     now: () => nowMs,
     log,
     ticketSource: options.ticketSource ?? BRIDGE_SOURCE,
-    env: options.env ?? { R1_MEET_VIDEO_ENABLED: 'off' },
+    // Microphone and camera required ships ON (2026-12-05); the flow tests pin the bodies and jobs of
+    // before it, so they run with its kill switch, as with the video. media tests pass their own env.
+    env: options.env ?? { R1_MEET_VIDEO_ENABLED: 'off', R1_MEET_MEDIA_REQUIRED: 'off' },
     ...(options.random === undefined ? {} : { random: options.random }),
     hotUntil: (untilMs) => {
       hot.push(untilMs);

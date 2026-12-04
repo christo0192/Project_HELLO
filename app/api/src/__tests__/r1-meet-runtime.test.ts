@@ -387,7 +387,8 @@ describe('flag on: the lane', () => {
     const laneJobs = enqueueSpy.mock.calls
       .map((call) => call[1] as Record<string, unknown>)
       .filter((payload) => !testKinds.has(String(payload.kind)));
-    expect(laneJobs.map((payload) => payload.kind).sort()).toEqual(['attempt_ended', 'bridge_check', 'maintenance']);
+    // Microphone and camera required ships ON (2026-12-05): the arm also queues its media sync.
+    expect(laneJobs.map((payload) => payload.kind).sort()).toEqual(['attempt_ended', 'bridge_check', 'maintenance', 'media_sync']);
     for (const payload of laneJobs) {
       for (const value of Object.values(payload)) expect(['string', 'number']).toContain(typeof value);
     }

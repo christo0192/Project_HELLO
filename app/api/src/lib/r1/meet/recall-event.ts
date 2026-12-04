@@ -9,7 +9,11 @@
  *  - `realtime` = `POST /api/integrations/recall/realtime`: the per-bot real-time endpoint that the
  *    S01 bot builder writes into every bot's `recording_config.realtime_endpoints`
  *    (`R1_MEET_RECALL_REALTIME_PATH`). It accepts exactly `R1_MEET_REALTIME_EVENTS`
- *    (participant join and leave).
+ *    (participant join and leave), plus the four participant media events
+ *    (`R1_MEET_MEDIA_REALTIME_EVENTS`) when the caller passes `mediaEvents: true`
+ *    (`R1_MEET_MEDIA_REQUIRED` = observe or on). A media event's payload is a participant event's:
+ *    `occurred_at` from `data.data.timestamp.absolute` and the participant's id and two flags; its
+ *    name is never read.
  * Both are signed with the SAME workspace verification secret (`RECALL_WEBHOOK_SECRET`; accounts
  * created on or after 2025-12-15), verified over the raw bytes by
  * `integrations/recall/webhook-verify.ts` BEFORE this module ever sees the parsed body.
@@ -61,7 +65,7 @@ import { isRecallIsoDateTime } from '../../../integrations/recall/client.js';
 import type { RecallRealtimeEvent } from '../../../integrations/recall/types.js';
 import { R1_MEET_BOT_NAME_MAX_LENGTH, R1_MEET_RECALL_REALTIME_PATH } from './config.js';
 import { getR1MeetProfile } from './profiles.js';
-import { R1_MEET_REALTIME_EVENTS } from './recall-bot.js';
+import { R1_MEET_MEDIA_REALTIME_EVENTS, R1_MEET_REALTIME_EVENTS } from './recall-bot.js';
 
 // ── Contract constants ──────────────────────────────────────────────────────
 
@@ -121,6 +125,12 @@ export interface R1MeetRecallEventOptions {
    * shows instead of its profile's. Used only when it is a string of 1 to 100 characters.
    */
   readonly botNameOverride?: string | null;
+  /**
+   * `R1_MEET_MEDIA_REQUIRED` is observe or on (media-config.ts, read by the route per delivery): the
+   * real-time endpoint also accepts the four participant media events. Absent or false = they are
+   * `ignored_event`, exactly as before the switch.
+   */
+  readonly mediaEvents?: boolean;
 }
 
 /** The `recall_event` job payload (contract §2), in this exact key order. */
@@ -286,9 +296,12 @@ export function buildR1MeetRecallEventJob(
     if (!isPlainObject(body)) return MALFORMED;
     const event = body.event;
     if (typeof event !== 'string') return MALFORMED;
-    if (!r1MeetRecallEventsFor(endpoint).includes(event)) return IGNORED;
+    const mediaEvent = options.mediaEvents === true
+      && endpoint === 'realtime'
+      && (R1_MEET_MEDIA_REALTIME_EVENTS as readonly string[]).includes(event);
+    if (!mediaEvent && !r1MeetRecallEventsFor(endpoint).includes(event)) return IGNORED;
     const eventType = event as R1MeetRecallEventType;
-    const participantEvent = (R1_MEET_REALTIME_EVENTS as readonly string[]).includes(event);
+    const participantEvent = mediaEvent || (R1_MEET_REALTIME_EVENTS as readonly string[]).includes(event);
 
     const data = body.data;
     if (!isPlainObject(data)) return MALFORMED;

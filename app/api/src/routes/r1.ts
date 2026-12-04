@@ -353,6 +353,8 @@ const R1_ATTEMPT_OUTCOMES: ReadonlySet<string> = new Set([
   'shutdown_forced',
   'configuration_failed',
   'context_failed',
+  // 0159 (Meet, R1_MEET_MEDIA_REQUIRED): the interviewer ended it, the camera or microphone stayed off.
+  'media_off',
 ]);
 
 /**

@@ -752,7 +752,7 @@ describe('the IST day of the bot cap', () => {
       ['gte', 'start_at', '2030-01-01T18:30:00.000Z'],
       ['lt', 'start_at', '2030-01-02T18:30:00.000Z'],
       ['in', 'status', ['bot_scheduled', 'bot_joining', 'human_present', 'in_call', 'completed', 'failed']],
-      ['in', 'reason', ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans']],
+      ['in', 'reason', ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans', 'media_off']],
       ['neq', 'id', BOOKING],
     ]);
     expect(await fakeDb({ data: null, error: null, count: 0 }).store.countBotsInDay({ ...window, excludeId: BOOKING })).toBe(0);
@@ -811,7 +811,7 @@ describe('participantEvents: the durable join and leave jobs of one bot', () => 
   it('filters the r1-meet jobs by JSON path, newest first, and selects only the ids it needs', async () => {
     const { store, calls } = fakeDb(rows([event()]));
     expect(await store.participantEvents(BOT)).toEqual([
-      { type: 'join', participantId: 100, isBot: null, occurredAt: '2030-01-02T10:00:01.250Z' },
+      { type: 'join', participantId: 100, isBot: null, occurredAt: '2030-01-02T10:00:01.250Z', isHost: true },
     ]);
     expect(calls).toEqual([
       ['from', 'job_queue'],
@@ -829,7 +829,9 @@ describe('participantEvents: the durable join and leave jobs of one bot', () => 
     ]);
   });
 
-  it('parses joins and leaves, null facts and a declared bot; the host flag and any name are not read', async () => {
+  // Microphone and camera required (2026-12-04): the host flag is read now (it tells the candidate from
+  // HR in the call when a media event arrives); a missing or non-boolean flag is null. A name never is.
+  it('parses joins and leaves, null facts, a declared bot and the host flag; any name is not read', async () => {
     const events = await fakeDb(
       rows([
         event({ receipt_id: id('c5'), event_type: 'participant_events.leave', occurred_at: null }),
@@ -838,9 +840,9 @@ describe('participantEvents: the durable join and leave jobs of one bot', () => 
       ]),
     ).store.participantEvents(BOT);
     expect(events).toEqual([
-      { type: 'leave', participantId: 100, isBot: null, occurredAt: null },
-      { type: 'join', participantId: null, isBot: true, occurredAt: '2030-01-02T10:00:01.250Z' },
-      { type: 'join', participantId: 0, isBot: false, occurredAt: '2030-01-02T10:00:01.250Z' },
+      { type: 'leave', participantId: 100, isBot: null, occurredAt: null, isHost: true },
+      { type: 'join', participantId: null, isBot: true, occurredAt: '2030-01-02T10:00:01.250Z', isHost: null },
+      { type: 'join', participantId: 0, isBot: false, occurredAt: '2030-01-02T10:00:01.250Z', isHost: false },
     ]);
     expect(JSON.stringify(events)).not.toContain('ignored');
     expect(Object.isFrozen(events)).toBe(true);
@@ -1455,7 +1457,7 @@ describe('through the real client (no network: fetch is a stub)', () => {
     const { store, requests } = realStore(
       JSON.stringify([{ receipt_id: RECEIPT, event_type: 'participant_events.leave', occurred_at: null, participant: { id: 3, is_host: null, is_bot: null } }]),
     );
-    expect(await store.participantEvents(BOT)).toEqual([{ type: 'leave', participantId: 3, isBot: null, occurredAt: null }]);
+    expect(await store.participantEvents(BOT)).toEqual([{ type: 'leave', participantId: 3, isBot: null, occurredAt: null, isHost: null }]);
     expect(requests).toEqual([
       {
         method: 'GET',

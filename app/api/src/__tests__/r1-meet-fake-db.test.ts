@@ -198,6 +198,10 @@ const sql0143 = readFileSync(path.resolve(here, '../../../supabase/migrations/01
   .replace(/\r\n/g, '\n')
   .replace(/^\s*--.*$/gm, '')
   .replace(/\s+/g, ' ');
+const sql0159 = readFileSync(path.resolve(here, '../../../supabase/migrations/0159_r1_meet_media_off.sql'), 'utf8')
+  .replace(/\r\n/g, '\n')
+  .replace(/^\s*--.*$/gm, '')
+  .replace(/\s+/g, ' ');
 
 /** The reasons of each status in one `chk_r1_meet_bookings_status_reason` text (8 families). */
 function statusReasons(block: string): Record<string, string[]> {
@@ -357,13 +361,14 @@ function expectAnswerSet(name: string, seen: Set<string>, expected: readonly str
 // ── The port's vocabulary is the migration's ─────────────────────────────────
 
 describe('the port is pinned to the 0142 text', () => {
-  it('chk_r1_meet_bookings_status_reason: the reasons of each status are 0143 swapped CHECK (0142 plus two)', () => {
+  it('chk_r1_meet_bookings_status_reason: the reasons of each status are the latest swapped CHECK (0142, plus two in 0143, plus media_off in 0159)', () => {
     const start = sql.indexOf('constraint chk_r1_meet_bookings_status_reason check (');
     const from0142 = statusReasons(sql.slice(start, sql.indexOf('constraint chk_r1_meet_bookings_version', start)));
     // 0143 (M035 S01) drops and re-adds the CHECK: this text is the one the database enforces.
-    const start0143 = sql0143.indexOf('add constraint chk_r1_meet_bookings_status_reason check (');
-    expect(start0143, '0143 chk_r1_meet_bookings_status_reason').toBeGreaterThan(-1);
-    const fromSql = statusReasons(sql0143.slice(start0143, sql0143.indexOf(') not valid;', start0143)));
+    // 0159 (Meet, microphone and camera required) swaps it once more, adding failed/media_off.
+    const start0143 = sql0159.indexOf('add constraint chk_r1_meet_bookings_status_reason check (');
+    expect(start0143, '0159 chk_r1_meet_bookings_status_reason').toBeGreaterThan(-1);
+    const fromSql = statusReasons(sql0159.slice(start0143, sql0159.indexOf(') not valid;', start0143)));
     expect(Object.keys(fromSql)).toEqual(Object.keys(from0142));
     // 0143 only appends: each status keeps 0142's reasons in 0142's order, and what it adds is new to
     // 0142 and is exactly the two reasons 0143 appends to the reason CHECK.
@@ -376,10 +381,10 @@ describe('the port is pinned to the 0142 text', () => {
       expect([...FAKE_STATUS_REASONS[s]!], s).toEqual(reasons);
       added.push(...delta);
     }
-    const reasonList0143 = /add constraint chk_r1_meet_bookings_reason check \(reason in \(([^)]*)\)\) not valid;/.exec(sql0143);
+    const reasonList0143 = /add constraint chk_r1_meet_bookings_reason check \(reason in \(([^)]*)\)\) not valid;/.exec(sql0159);
     expect(reasonList0143, '0143 chk_r1_meet_bookings_reason').not.toBeNull();
     expect(added.sort()).toEqual(quoted(reasonList0143![1]!).slice(32).sort());
-    expect(added).toHaveLength(2);
+    expect(added).toHaveLength(3);
     const sorted = (record: Readonly<Record<string, readonly string[]>>): Record<string, string[]> =>
       Object.fromEntries(
         Object.entries(record)
@@ -390,7 +395,7 @@ describe('the port is pinned to the 0142 text', () => {
     expect(Object.keys(FAKE_STATUS_REASONS).sort()).toEqual([...R1_MEET_BOOKING_STATUSES].sort());
     // The flat reason set is the runtime's closed list, the two public reasons included (34).
     const flat = [...new Set(Object.values(FAKE_STATUS_REASONS).flat())];
-    expect(flat).toHaveLength(34);
+    expect(flat).toHaveLength(35);
     expect(flat.sort()).toEqual([...R1_MEET_BOOKING_REASONS].sort());
   });
 
@@ -1017,8 +1022,8 @@ describe('the tables answer the store, and the test aids work', () => {
     h.db.enqueue({ payload: { kind: 'recall_event', event_type: 'bot.done', recall_bot_id: bot, booking_id: a.id, occurred_at: NOW, sub_code: null, participant: null }, dedupKey: 'r1-meet:receipt:x4' });
     const events = await h.db.store.participantEvents(bot);
     expect(events).toEqual([
-      { type: 'leave', participantId: 11, isBot: null, occurredAt: NOW },
-      { type: 'join', participantId: 11, isBot: null, occurredAt: NOW },
+      { type: 'leave', participantId: 11, isBot: null, occurredAt: NOW, isHost: null },
+      { type: 'join', participantId: 11, isBot: null, occurredAt: NOW, isHost: null },
     ]);
   });
 

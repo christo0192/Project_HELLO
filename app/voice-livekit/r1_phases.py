@@ -25,6 +25,9 @@ class R1Phase(str, Enum):
     FINISHING = "finishing"
     PAUSED_DISCONNECTED = "paused_disconnected"
     ABORTED = "aborted"
+    # Microphone and camera required (``R1_MEET_MEDIA_REQUIRED=on``, Meet only, ``r1_meet_media``):
+    # the interviewer paused the interview until the candidate's camera and microphone are on.
+    PAUSED_MEDIA = "paused_media"
 
 
 # S-clock hard caps (plan section 5.1): icebreaker S=4:30, role-play S=26:00, forced close S=30:00.
@@ -75,8 +78,22 @@ _TRANSCRIPT_PHASE_ALIASES = {
     R1Phase.FINISHING: "closing",
     R1Phase.ABORTED: "closing",
 }
-# R is paused while role-play is in either of these (one continuous paused span).
-_PAUSED_PHASES = frozenset({R1Phase.ASIDE, R1Phase.PAUSED_DISCONNECTED})
+# R is paused while role-play is in any of these (one continuous paused span).
+_PAUSED_PHASES = frozenset({R1Phase.ASIDE, R1Phase.PAUSED_DISCONNECTED, R1Phase.PAUSED_MEDIA})
+# The two pauses that resume the phase they interrupted (``_resume_phase``).
+_RESUMING_PAUSES = frozenset({R1Phase.PAUSED_DISCONNECTED, R1Phase.PAUSED_MEDIA})
+# The phases a media pause may interrupt (the live phases, as for a disconnect).
+_MEDIA_PAUSABLE = frozenset(
+    {
+        R1Phase.OPENING,
+        R1Phase.ICEBREAKER,
+        R1Phase.TRANSITION,
+        R1Phase.ROLEPLAY,
+        R1Phase.ASIDE,
+        R1Phase.ROLEPLAY_EXIT,
+        R1Phase.WRAPUP,
+    }
+)
 # Entering any of these means the role-play is over, however it ended: R stops counting.
 _AFTER_ROLEPLAY = frozenset(
     {R1Phase.ROLEPLAY_EXIT, R1Phase.WRAPUP, R1Phase.CLOSING, R1Phase.FINISHING, R1Phase.ABORTED}
@@ -152,7 +169,24 @@ class R1PhaseMachine:
         },
         R1Phase.ABORTED: {R1Phase.FINISHING},
         R1Phase.FINISHING: set(),
+        # Microphone and camera required: back to the interrupted phase, or out of the interview.
+        # A disconnect during it first resumes that phase (``r1_meet_media``), so no edge to it.
+        R1Phase.PAUSED_MEDIA: {
+            R1Phase.FINISHING,
+            R1Phase.OPENING,
+            R1Phase.ICEBREAKER,
+            R1Phase.TRANSITION,
+            R1Phase.ROLEPLAY,
+            R1Phase.ASIDE,
+            R1Phase.ROLEPLAY_EXIT,
+            R1Phase.WRAPUP,
+            R1Phase.CLOSING,
+            R1Phase.ABORTED,
+        },
     }
+    for _pausable in _MEDIA_PAUSABLE:
+        _FORWARD[_pausable] = _FORWARD[_pausable] | {R1Phase.PAUSED_MEDIA}
+    del _pausable
 
     def __init__(self, clock=time.monotonic, *, timing_profile: TimingProfile = LEGACY_TIMING) -> None:
         self.timing_profile = timing_profile
@@ -173,6 +207,11 @@ class R1PhaseMachine:
         # M032 diagnosis 4 (D4-ICE-SKIP1, R1_IB_SKIP_V2): a second request to skip ahead ended the
         # icebreaker's plan; the answer to her next question is its last.
         self.icebreaker_capped = False
+        # Microphone and camera required: S stops while the interview is paused for them (every S
+        # budget then waits with it), and so does the clock of the phase it interrupted.
+        self._s_paused_at: float | None = None
+        self._s_pause_total = 0.0
+        self._s_pause_at_roleplay = 0.0
 
     def transition(self, target: R1Phase) -> None:
         """Move only along an allowed edge and accurately maintain the paused role-play clock.
@@ -190,8 +229,19 @@ class R1PhaseMachine:
         if target not in _PAUSED_PHASES and self._roleplay_paused_at is not None:
             self._roleplay_pause_total += now - self._roleplay_paused_at
             self._roleplay_paused_at = None
-        if self.phase is R1Phase.PAUSED_DISCONNECTED and target is not self.phase:
+        if self.phase in _RESUMING_PAUSES and target is not self.phase:
             self._resume_phase = None
+        s_paused_at = getattr(self, "_s_paused_at", None)
+        if target is R1Phase.PAUSED_MEDIA and s_paused_at is None:
+            self._s_paused_at = now
+        elif target is not R1Phase.PAUSED_MEDIA and s_paused_at is not None:
+            span = max(0.0, now - s_paused_at)
+            self._s_pause_total = getattr(self, "_s_pause_total", 0.0) + span
+            self._s_paused_at = None
+            entered = getattr(self, "_phase_entered", {}).get(target)
+            if entered is not None:
+                # The interrupted phase's own budget (the wrap-up's 2:00) does not run in the pause.
+                self._phase_entered[target] = entered + span
         if (
             self._roleplay_started is not None
             and self._roleplay_ended is None
@@ -205,6 +255,7 @@ class R1PhaseMachine:
             self._activated_at = now
         if target is R1Phase.ROLEPLAY and self._roleplay_started is None:
             self._roleplay_started = now
+            self._s_pause_at_roleplay = getattr(self, "_s_pause_total", 0.0)
 
     def begin_disconnect(self) -> None:
         """Enter the reconnect pause from a live phase and retain exactly one resume target."""
@@ -230,10 +281,34 @@ class R1PhaseMachine:
         self.transition(target)
         return target
 
+    def begin_media_pause(self) -> None:
+        """Pause for the candidate's microphone or camera (Meet): R and S stop, one resume target."""
+        if self.phase not in _MEDIA_PAUSABLE:
+            raise RuntimeError("r1_invalid_media_pause_transition")
+        self._resume_phase = self.phase
+        self.transition(R1Phase.PAUSED_MEDIA)
+
+    def end_media_pause(self) -> R1Phase:
+        """Return from a media pause to the exact phase it interrupted."""
+        if self.phase is not R1Phase.PAUSED_MEDIA or self._resume_phase is None:
+            raise RuntimeError("r1_invalid_media_resume_transition")
+        target = self._resume_phase
+        self.transition(target)
+        return target
+
     @property
     def resume_phase(self) -> R1Phase | None:
-        """The phase a reconnect pause will return to (None outside the pause)."""
-        return self._resume_phase if self.phase is R1Phase.PAUSED_DISCONNECTED else None
+        """The phase a reconnect (or media) pause will return to (None outside the pause)."""
+        return self._resume_phase if self.phase in _RESUMING_PAUSES else None
+
+    @property
+    def media_paused_seconds(self) -> float:
+        """S time spent in media pauses so far, the current one included."""
+        paused = getattr(self, "_s_pause_total", 0.0)
+        paused_at = getattr(self, "_s_paused_at", None)
+        if paused_at is not None:
+            paused += max(0.0, self._clock() - paused_at)
+        return paused
 
     @property
     def session_elapsed(self) -> float:
@@ -244,7 +319,7 @@ class R1PhaseMachine:
     def session_clock(self) -> float:
         """Return S: wall time since activation (the first OPENING), or since start before it."""
         origin = self.started_at if self._activated_at is None else self._activated_at
-        return max(0.0, self._clock() - origin)
+        return max(0.0, self._clock() - origin - self.media_paused_seconds)
 
     @property
     def roleplay_elapsed(self) -> float:
@@ -300,7 +375,7 @@ class R1PhaseMachine:
             origin = self.session_clock
         else:
             base = self.started_at if self._activated_at is None else self._activated_at
-            origin = max(0.0, self._roleplay_started - base)
+            origin = max(0.0, self._roleplay_started - base - getattr(self, "_s_pause_at_roleplay", 0.0))
         profile = self.timing_profile
         span = origin + profile.roleplay_hard_sec + profile.pause_allowance_sec
         return min(float(profile.cap_ceiling_sec), max(float(profile.cap_floor_sec), span))
@@ -350,7 +425,10 @@ class R1PhaseMachine:
         neighbour's label, and a reconnect pause reports the phase it will resume.
         """
         phase = self.phase
-        if phase is R1Phase.PAUSED_DISCONNECTED and self._resume_phase is not None:
+        if phase is R1Phase.PAUSED_MEDIA and self._resume_phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE):
+            # The interviewer steps out of the mock call to ask for the camera or microphone.
+            return "aside"
+        if phase in _RESUMING_PAUSES and self._resume_phase is not None:
             phase = self._resume_phase
         label = _TRANSCRIPT_PHASE_ALIASES.get(phase, phase.value)
         return label if label in TRANSCRIPT_PHASES else "closing"

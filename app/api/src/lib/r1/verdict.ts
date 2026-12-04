@@ -137,6 +137,7 @@ export const R1_GATE_FAILURE_WORDS: Readonly<Record<string, string>> = Object.fr
   system_failure_outcome: 'The interview ended on a system failure.',
   session_not_completed: 'The interview did not finish.',
   session_not_clean: 'The interview did not end cleanly.',
+  media_off_outcome: 'The interviewer ended the interview because the candidate\'s camera or microphone stayed off.',
 });
 
 /** The sentence for an unknown code. */

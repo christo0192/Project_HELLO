@@ -54,6 +54,10 @@ OUTCOME_DISPOSITIONS: dict[str, TerminalDisposition] = {
     "shutdown_forced": TerminalDisposition("shutdown_forced"),
     "configuration_failed": TerminalDisposition("room_create_error"),
     "context_failed": TerminalDisposition("worker_crash"),
+    # Meet, microphone and camera required (r1_meet_media): the interviewer ended it because the
+    # candidate's camera or microphone stayed off.  The session ends as a candidate_left one does (no
+    # shared reason is added); the attempt outcome (0159) carries the truth.
+    "media_off": TerminalDisposition("worker_crash"),
 }
 
 

@@ -152,6 +152,13 @@ describe('the same words as the classic tile', () => {
     expect(root()).toHaveAttribute('data-card', 'compact');
   });
 
+  it('paused for the camera or microphone: the label says so, the briefing card follows the resumed phase', () => {
+    renderTile({ phase: 'paused_media', leadVisible: true, roleplayClock: anchorClock(480, performance.now()) });
+    expect(screen.getByRole('status')).toHaveTextContent(R1_PHASE_LABELS.paused_media.label);
+    expect(screen.getByRole('status')).toHaveTextContent('Interview paused');
+    expect(root()).toHaveAttribute('data-card', 'compact');
+  });
+
   it('has no control to press', () => {
     renderTile({ leadVisible: true, phase: 'transition' });
     expect(root().querySelectorAll('button, a, input, select, textarea, [tabindex]')).toHaveLength(0);

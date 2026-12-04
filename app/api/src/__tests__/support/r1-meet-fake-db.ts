@@ -86,7 +86,7 @@ export const FAKE_STATUS_REASONS: Readonly<Record<string, readonly string[]>> = 
   ],
   completed: ['attempt_settled'],
   cancelled: ['cancelled', 'dex_absent', 'event_removed', 'round_cancelled', 'candidate_cancelled'],
-  failed: ['in_past', 'bot_create_failed', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans', 'round_expired', 'invite_undeliverable'],
+  failed: ['in_past', 'bot_create_failed', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans', 'round_expired', 'invite_undeliverable', 'media_off'],
   drained: ['flag_off'],
 });
 
@@ -1382,7 +1382,7 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
   const countDay = (day: string, exclude?: unknown): { total: number; public: number } => {
     const rows = tables.r1_meet_bookings.filter((b) => b.id !== exclude && dayOf(b.start_at) === day
       && (livePublic(b) || (['bot_scheduled', ...DISPATCHED, 'completed', 'failed'].includes(b.status)
-        && ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans'].includes(b.reason))));
+        && ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans', 'media_off'].includes(b.reason))));
     return { total: rows.length, public: rows.filter((b) => b.source === 'public_page').length };
   };
   const slotCount = (a: Row, exclude?: unknown): number => tables.r1_meet_bookings.filter((b) => b.id !== exclude

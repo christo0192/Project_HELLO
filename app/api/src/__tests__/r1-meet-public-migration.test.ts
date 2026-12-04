@@ -758,7 +758,8 @@ describe('migration 0143: T2 helpers and RPC bodies', () => {
     expect(m, day).not.toBeNull();
     expect(quoted(m![1]!)).toEqual([...LIVE]);
     expect(quoted(m![2]!)).toEqual([...R1_MEET_CAP_STATUSES]);
-    expect(quoted(m![3]!)).toEqual([...R1_MEET_CAP_REASONS]);
+    // 0159 adds media_off to the TS list and to its own copy of this function (r1-meet-media-off-migration).
+    expect(quoted(m![3]!)).toEqual(R1_MEET_CAP_REASONS.filter((reason) => reason !== 'media_off'));
     expect(functionBody('r1_meet_public_slot_count')).toContain(`where b.status in ${sqlList(LIVE)}`);
     expect(functionBody('r1_meet_public_capacity')).toContain(`where b.status in ${sqlList(LIVE)}`);
     expect(functionBody('r1_meet_public_refusal')).toContain(`and b.status in ${sqlList(LIVE)}`);

@@ -5165,6 +5165,149 @@ and what the browser looked like.
   `viewport_w`/`viewport_h` other than 1280x720 or `dpr_x100` other than 100 = Recall rendered the page
   at another size; `cores` = what Recall's machine told the page.
 
+### Meet: microphone and camera required (R1_MEET_MEDIA_REQUIRED, ON by default)
+
+Owner request (2026-12-04): when the candidate mutes the microphone or turns the camera off, Lexy
+says so, explains that both must be on to take the interview forward, and pauses the interview; if
+they stay off for more than five minutes she ends the call with a short goodbye. Meet rounds only:
+the browser interview and the phone bot never have this.
+
+**UNPROVEN until the first real call.** Recall documents the four participant media events
+(`participant_events.microphone_on`, `microphone_off`, `webcam_on`, `webcam_off`) but not which
+platforms send them, and gives no way to read the current state. Whether Google Meet delivers them,
+and how quickly, is unknown. The owner chose to ship it ON (2026-12-05); `observe` keeps the logs
+without the behaviour if the first real calls show a problem.
+
+- **The switch.** `R1_MEET_MEDIA_REQUIRED`, read by BOTH apps (set both to the same value):
+  - unset, blank or `on`: ON (the default since 2026-12-05).
+  - `off` (the kill switch): nothing changes anywhere. The Recall create body is byte for byte what
+    it was before this feature, the real-time endpoint answers the four media events `ignored` (no
+    receipt), no media job runs, and the worker reads nothing.
+  - `observe`: a NEW bot subscribes to the four events; the API logs each event of the candidate and
+    pushes the state into the call's LiveKit room; the worker logs each state change. Nothing is
+    said, nothing pauses.
+  - anything else: OFF (fail safe), plus one alert `r1_meet_media_switch_invalid` (the value is never
+    logged).
+  Only bots created after the API change subscribe; a bot created while off sends no media events
+  for its whole call.
+
+  Keep the logs without the behaviour:
+
+  ```powershell
+  fly secrets set R1_MEET_MEDIA_REQUIRED=observe -a project-hello-api
+  fly secrets set R1_MEET_MEDIA_REQUIRED=observe -a project-hello-voice
+  ```
+
+- **How the state reaches Lexy.** Each media event is an ordinary `recall_event` job. The API keeps
+  it only when it is about THE CANDIDATE: never the bot's own participant; the one person in the
+  call, or, with HR also in the call, the one person who is not the Meet host. With two guests it is
+  ignored (`media_not_candidate`). Once the bridge page is in the session's LiveKit room, the API
+  sets two participant attributes on the bridge participant (`meet-<first 8 of the session id>`):
+  `r1_meet_mic` and `r1_meet_cam`, each `on:<ms>` or `off:<ms>` (Recall's event time). The value is
+  computed from all the media events of the bot, newest event time per kind, so a late or repeated
+  delivery never wins. Before the room exists the event is only noted; a `media_sync` job queued
+  with each arm (8 s re-checks, at most 30 in an hour) pushes the state once the page is in the
+  room, so a re-armed attempt's new room gets it too. A LiveKit or database failure is retried by
+  the queue and dead-lettered after its attempts; it never touches the booking, the attempt or the
+  bot.
+- **What Lexy does (`on`).** An unknown camera (Recall sends nothing for a camera that was never on)
+  counts as off once the candidate has been in the call 30 s, but only after some state has arrived:
+  with no attribute at all (Meet sends nothing, or the API could not tell the candidate from another
+  guest) nothing is inferred and nobody is paused. The cost of that guard: a candidate whose camera
+  is never on and whose microphone never sends an event either is never asked to turn the camera on.
+  An unknown microphone counts as on. A candidate who rejoins Meet gets a new participant id: once
+  the call has delivered any media event, the API writes `unknown:<their join time>` for each kind
+  with no event of the new id, so their old state never carries over and the 30 s rule runs again.
+  A muted microphone counts only on the candidate's turn to speak (owner, 2026-12-04): not while
+  Lexy or the learner is speaking or thinking, not during the opening before her first question, and
+  its 5 s start when her line has ended, so a candidate who unmutes within 5 s of her question is
+  never interrupted. The camera counts at any time. A pause waits only for what it named: after a
+  camera pause she resumes, asks her question again, and a microphone still muted is raised 5 s into
+  the candidate's turn; a microphone pause in which the camera also goes off gets the camera line
+  once (at most every 20 s with the asks) and then waits for both, its 5:00 still counted from its
+  start.
+  A camera, or a microphone on the candidate's turn, that is off for 5 s (a quick toggle is ignored): she lets her current line
+  finish (at most 10 s, then cuts it), steps out in her own voice (also in the mock call) and says
+  what is off, and the interview pauses. The page tile says "Interview paused". The mock call's
+  clock, the session clock (so the icebreaker, the mock call's cap, the wrap-up and the forced close
+  all wait) and the silence prompts stop. If the candidate speaks, she repeats a short ask, at most
+  once every 20 s. At 4:00 she reminds them one minute is left. At 5:00 she says the goodbye (the
+  camera's if the camera is involved, else the microphone's) and the interview ends with its own
+  outcome, `media_off` (below). Back on for 2 s: "Thank you. Let us continue.", the
+  question she was on again (in the mock call, the learner's last line in the learner's voice), and
+  every clock runs again. Each pause has its own five minutes. A camera or microphone already off
+  when she would begin is raised before the opening. The residency cap (36 minutes from the worker's
+  start, the usage ledger's bound) does NOT pause, so very long pauses in a long interview can end
+  it there.
+- **What an ending at 5:00 means (migration 0159).** The worker settles the attempt `media_off` (or
+  `complete` if the mock call had already been played to its end). `r1_settle_attempt` counts
+  `media_off` exactly as `candidate_left`: only once the transcript reached the mock call's briefing
+  (a `transition` or later row). The `attempt_ended` job reads that settlement on every run (the
+  route's job, a retry, maintenance's re-drive with ids only, whatever the switch says now), so the
+  call always ends: the bot leaves and nothing starts again in it. The session itself ends `failed`
+  with terminal reason `worker_crash`, as a `candidate_left` one; no staff page shows that reason.
+
+  | Case | Attempt | Round | Scored | Booking (Meet bookings page) | Ashby | Can book again |
+  |---|---|---|---|---|---|---|
+  | Before the briefing (the common case: camera never on) | not counted (it used one of the round's 3 starts, as any started attempt) | stays open, `in_progress` | no | `Not completed`: "Lexy ended the interview because the candidate's camera or microphone stayed off." | no card (nothing scored; a failed booking is never posted) | yes, as after a no-show: the public page re-links the open round while it has a start left and has not expired; for an Ashby booking HR schedules Lexy again |
+  | During or after the briefing, mock call not finished | counted (one of the round's attempts is spent) | closed `completed` | yes, the failed session is scored; the verdict always shows, with the checks "The interview did not finish.", "The interview did not end cleanly." and "The interviewer ended the interview because the candidate's camera or microphone stayed off." (too little mock call to score: "Not scored") | `Completed`: "The interview has ended." | the scorecard card posts as for any counted attempt, with those check lines | HR can grant a retake, as for any counted attempt |
+  | After the mock call was played to its end | `complete`, counted | closed `completed` | as any completed interview | `Completed` | the card as usual | as usual |
+
+  A counted mid-interview case reads, on the scorecard and the Ashby card, like a scored interview
+  with warnings; the third check line is what says why it ended.
+
+  **The lost outcome post.** The worker's one outcome post is best effort. If it is lost or refused,
+  the transcript still holds her goodbye line (written during the call, before that post), and
+  `attempt_ended` reads it: the call ends `failed/media_off` all the same, never re-armed. Only an
+  attempt that did not count and has no goodbye row is recovered as before.
+
+  **Deploy order (the pipeline: migrations first, then the API and both voice apps in parallel).**
+
+  | State | What happens |
+  |---|---|
+  | 0159 applied, API new, worker old | New bots subscribe to the events and the API pushes the state; the old worker never reads it. Nothing changes for the candidate. |
+  | 0159 applied, API old, worker new | No attribute arrives, so nothing is inferred and nobody is paused. |
+  | Both new | The feature runs. |
+  | Worker new, 0159 not applied (only if the migration job failed; the pipeline then stops every deploy) | A 5:00 end settles `media_off`, which the old function refuses; the goodbye row still ends the call, but the booking move to `failed/media_off` is refused by the old CHECK, so that job retries and dead-letters and the booking stays `in_call` until the bot leaves on its own timers. |
+
+- **Logs (closed words only, never an id, a name, a time or speech).**
+
+| Where | `error_category` / `error_type` | Meaning |
+|---|---|---|
+| API | `r1_meet_media_event` / `mic_on`, `mic_off`, `cam_on`, `cam_off` | One media event of the candidate. |
+| API | `r1_meet_media_switch_invalid` | The API switch holds an unknown value: off. |
+| Worker | `r1_meet_media_state` / `mic_on` ... `cam_off` | The worker saw the state change (observe and on). |
+| Worker | `r1_meet_media_pause` / `mic`, `cam`, `both` | She paused the interview. |
+| Worker | `r1_meet_media_reminder` / the same | The 4:00 reminder. |
+| Worker | `r1_meet_media_resume` / the same | Both back on; the interview goes on. |
+| Worker | `r1_meet_media_end` / the same | 5:00 reached; she ended the call. |
+| Worker | `r1_meet_media_would_pause` / `mic`, `cam`, `both` | `observe` only: `on` would have paused here. |
+| Worker | `r1_meet_media_would_resume` / the same | `observe` only: `on` would have resumed here. |
+| Worker | `r1_meet_media_would_end` / the same | `observe` only: `on` would have ended the call here. |
+| Worker | `r1_meet_media_switch_invalid` | The worker switch holds an unknown value: off. |
+
+  Job results to look for in the `r1-meet` lane: `media_pushed`, `media_noted`, `media_no_bridge`,
+  `media_not_candidate`, `media_bot_participant`, `media_synced`, `media_sync_waiting`,
+  `media_sync_gave_up`.
+- **The first real call (`observe`).** Check that `r1_meet_media_event` lines appear for the
+  candidate's own mute and camera toggles (and none for Lexy's own tile), how many seconds after the
+  toggle, and that the worker's `r1_meet_media_state` lines follow, then the `r1_meet_media_would_*`
+  lines show what `on` would have done (when it would have paused, resumed or ended). No lines at all
+  means Meet does not deliver the events: leave the switch off.
+- **Rollback (the owner runs these).** Set the worker first (`off` there stops every pause at once,
+  in new sessions), then the API:
+
+  ```powershell
+  fly secrets set R1_MEET_MEDIA_REQUIRED=off -a project-hello-voice
+  fly secrets set R1_MEET_MEDIA_REQUIRED=off -a project-hello-api
+  ```
+
+  A session already running keeps the value it started with. Bots created while the API switch was
+  on keep sending events; with the API switch off they are ignored at the endpoint. Either order of
+  the two secrets is safe: worker off ignores the attributes, worker on with the API off receives none
+  and so pauses nobody. Migration 0159 stays (its outcome and reason are only ever written by this
+  feature).
+
 ### Lost trigger: a completed Meet interview with no feedback receipt at all
 
 The SQL above only finds receipts that exist. A trigger lost to a restart or a failed write leaves

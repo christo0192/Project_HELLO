@@ -74,6 +74,7 @@ import {
   type R1MeetTransitionAnswer,
 } from './runtime-store.js';
 import { r1MeetBridgePageUrl, type MintedR1MeetTicket } from './ticket.js';
+import { R1_MEET_MEDIA_SWITCH_INVALID, r1MeetMediaSwitch } from './media-config.js';
 import { R1_MEET_TILE_SWITCH_INVALID, r1MeetTileSwitch } from './tile-config.js';
 
 /** No bot is created once the slot is this far in (or the slot has ended, whichever is first). */
@@ -226,6 +227,10 @@ export async function ensureBot(
   // The Meet video kill switch, read now: a bot is created with or without video for good.
   const videoSwitch = r1MeetVideoSwitch(deps.env ?? process.env);
   if (videoSwitch.invalid) deps.log.error({ error_category: R1_MEET_VIDEO_SWITCH_INVALID });
+  // Microphone and camera required (media-config.ts), read now: only a bot created with the media
+  // events subscribed ever sends them. Off = the body that shipped before the switch.
+  const mediaSwitch = r1MeetMediaSwitch(deps.env ?? process.env);
+  if (mediaSwitch.invalid) deps.log.error({ error_category: R1_MEET_MEDIA_SWITCH_INVALID });
   const build = (meetVideo: boolean) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
@@ -235,6 +240,7 @@ export async function ensureBot(
       googleLoginGroupId: deps.config.recall.googleLoginGroupId,
       outputMediaUrl,
       meetVideo,
+      ...(mediaSwitch.mode === 'off' ? {} : { mediaEvents: true }),
     },
   );
   const built = build(videoSwitch.enabled);

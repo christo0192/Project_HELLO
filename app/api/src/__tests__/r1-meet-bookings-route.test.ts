@@ -60,6 +60,8 @@ const SPEC = parseYamlDocument(readFileSync(path.resolve(here, '../../openapi/op
 const MIGRATION = readFileSync(path.resolve(here, '../../../supabase/migrations/0142_r1_meet_bookings.sql'), 'utf8')
   .replace(/\r\n/g, '\n');
 /** M035 S01: the source column and the swapped reason CHECK. */
+const MIGRATION_0159 = readFileSync(path.resolve(here, '../../../supabase/migrations/0159_r1_meet_media_off.sql'), 'utf8')
+  .replace(/\r\n/g, '\n');
 const MIGRATION_0143 = readFileSync(path.resolve(here, '../../../supabase/migrations/0143_r1_meet_public_bookings.sql'), 'utf8')
   .replace(/\r\n/g, '\n');
 
@@ -884,10 +886,13 @@ describe('the closed lists', () => {
     // 0143 (M035 S01) swaps the CHECK: 0142's 32 in 0142's order, then its own two.
     expect(reasons0143.slice(0, 32)).toEqual(reasons0142);
     for (const reason of reasons0143.slice(32)) expect(reasons0142, reason).not.toContain(reason);
-    expect([...R1_MEET_BOOKING_REASONS]).toEqual(reasons0143);
+    // 0159 (Meet, microphone and camera required) swaps the CHECK again: 0143's 34, then media_off.
+    const reasons0159 = inList('chk_r1_meet_bookings_reason', 'reason', strip(MIGRATION_0159));
+    expect(reasons0159).toEqual([...reasons0143, 'media_off']);
+    expect([...R1_MEET_BOOKING_REASONS]).toEqual(reasons0159);
     expect(R1_MEET_BOOKING_STATUSES).toHaveLength(12);
-    expect(R1_MEET_BOOKING_REASONS).toHaveLength(34);
-    expect(new Set(R1_MEET_BOOKING_REASONS).size).toBe(34);
+    expect(R1_MEET_BOOKING_REASONS).toHaveLength(35);
+    expect(new Set(R1_MEET_BOOKING_REASONS).size).toBe(35);
     expect(Object.isFrozen(R1_MEET_BOOKING_STATUSES)).toBe(true);
     expect(Object.isFrozen(R1_MEET_BOOKING_REASONS)).toBe(true);
   });
@@ -916,7 +921,7 @@ describe('the closed lists', () => {
       expect(schema.additionalProperties).toBe(false);
       expect((props.status as YMap).enum).toEqual([...R1_MEET_BOOKING_STATUSES]);
       expect((props.reason as YMap).enum).toEqual([...R1_MEET_BOOKING_REASONS]);
-      expect((props.reason as YMap).enum).toHaveLength(34);
+      expect((props.reason as YMap).enum).toHaveLength(35);
       expect((props.source as YMap).type).toBe('string');
       expect((props.source as YMap).enum).toEqual([...R1_MEET_BOOKING_SOURCES]);
       expect((props.source as YMap).nullable).toBeUndefined();

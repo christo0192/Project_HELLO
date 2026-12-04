@@ -58,6 +58,8 @@ export const R1_MEET_BOOKING_REASONS = [
   'flag_off',
   'candidate_cancelled',
   'invite_undeliverable',
+  // 0159 (Meet, R1_MEET_MEDIA_REQUIRED): Lexy ended the call, the camera or microphone stayed off.
+  'media_off',
 ] as const;
 export type R1MeetBookingReason = (typeof R1_MEET_BOOKING_REASONS)[number];
 

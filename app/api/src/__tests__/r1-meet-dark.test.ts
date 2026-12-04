@@ -234,6 +234,8 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'app/api/src/routes/recall-webhook.ts': [
     'app/api/src/integrations/recall/webhook-verify.js',
     'app/api/src/lib/r1/meet/config.js',
+    // Microphone and camera required (2026-12-04): the switch only (a pure reader, no I/O).
+    'app/api/src/lib/r1/meet/media-config.js',
     'app/api/src/lib/r1/meet/receipts.js',
     'app/api/src/lib/r1/meet/recall-event.js',
   ],

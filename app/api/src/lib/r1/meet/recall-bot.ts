@@ -61,6 +61,19 @@ export const R1_MEET_REALTIME_EVENTS: readonly RecallRealtimeEvent[] = Object.fr
   'participant_events.leave',
 ] as const);
 
+/**
+ * The four participant media events (`R1_MEET_MEDIA_REQUIRED` = observe or on, media-config.ts),
+ * asked for AFTER join and leave only when the caller passes `mediaEvents: true`. Recall documents
+ * them ("A participant muted their microphone.") but not which platforms send them: whether Google
+ * Meet does is UNPROVEN until the first real call. Frozen.
+ */
+export const R1_MEET_MEDIA_REALTIME_EVENTS: readonly RecallRealtimeEvent[] = Object.freeze([
+  'participant_events.microphone_on',
+  'participant_events.microphone_off',
+  'participant_events.webcam_on',
+  'participant_events.webcam_off',
+] as const);
+
 export interface R1MeetBotBooking {
   /** The booking row id: a lowercase UUID. */
   readonly bookingId: string;
@@ -90,6 +103,12 @@ export interface R1MeetBotSettings {
    * byte.
    */
   readonly meetVideo?: boolean;
+  /**
+   * Subscribe to the four media events too (`R1_MEET_MEDIA_REQUIRED` = observe or on, read by the
+   * caller when the bot is created; media-config.ts). Absent or false = the body that shipped before
+   * the switch, byte for byte.
+   */
+  readonly mediaEvents?: boolean;
 }
 
 /** The longest join lead the builder accepts, in seconds. */
@@ -226,6 +245,9 @@ export function buildR1MeetCreateBotRequest(
 
   const leave = profile.automaticLeave;
   const detection = leave.botDetection;
+  const realtimeEvents: RecallRealtimeEvent[] = settings.mediaEvents === true
+    ? [...R1_MEET_REALTIME_EVENTS, ...R1_MEET_MEDIA_REALTIME_EVENTS]
+    : [...R1_MEET_REALTIME_EVENTS];
   const body: RecallCreateBotRequest = {
     meeting_url: meetingUrl,
     bot_name: botName,
@@ -265,7 +287,7 @@ export function buildR1MeetCreateBotRequest(
           start_recording_on: 'participant_join' as const,
           retention: { type: 'timed' as const, hours: R1_MEET_VIDEO_RECALL_RETENTION_HOURS },
           realtime_endpoints: [
-            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: [...R1_MEET_REALTIME_EVENTS] },
+            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
           ],
         }
       : {
@@ -276,7 +298,7 @@ export function buildR1MeetCreateBotRequest(
           start_recording_on: 'participant_join' as const,
           retention: { type: 'timed' as const, hours: profile.participantMetadataRetentionHours },
           realtime_endpoints: [
-            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: [...R1_MEET_REALTIME_EVENTS] },
+            { type: 'webhook' as const, url: settings.realtimeWebhookUrl, events: realtimeEvents },
           ],
         },
     chat: {

@@ -32,7 +32,7 @@ import type { QueueJob } from '../../queue/types.js';
 import { r1MeetCalendarSyncDefinition } from './calendar-sync.js';
 import { r1MeetAshbyBookedTagDefinition } from './ashby-booked-tag.js';
 import { r1MeetDrainDefinition } from './drain.js';
-import { R1_MEET_EVENT_DEFINITIONS } from './event-handler.js';
+import { R1_MEET_EVENT_DEFINITIONS, r1MeetMediaSyncDefinition } from './event-handler.js';
 import { r1MeetScorecardFeedbackDefinition } from './feedback.js';
 import {
   R1MeetJobError,
@@ -44,6 +44,7 @@ import {
   type R1MeetJobResult,
 } from './jobs.js';
 import { r1MeetMaintenanceDefinition } from './maintenance.js';
+
 import { R1_MEET_ALERTS, type R1MeetFlowDeps, type R1MeetJobDefinition } from './recall-actions.js';
 import type { R1MeetReceiptFinal } from './runtime-store.js';
 import { R1_MEET_SCHEDULE_DEFINITIONS } from './schedule-handler.js';
@@ -61,6 +62,8 @@ export const R1_MEET_DEFINITIONS: readonly R1MeetJobDefinition[] = Object.freeze
   r1MeetCalendarSyncDefinition as R1MeetJobDefinition,
   // M035 S11: the Lexy R1 Booked tag lane, registered after S05's calendar kind, so it is now the last.
   r1MeetAshbyBookedTagDefinition as R1MeetJobDefinition,
+  // Microphone and camera required (2026-12-04): the arm's media sync, last.
+  r1MeetMediaSyncDefinition as R1MeetJobDefinition,
 ]);
 
 /** The deferral of a job claimed just before Meet turned off. */

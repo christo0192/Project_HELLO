@@ -69,7 +69,7 @@ export type R1MeetBookingSource = (typeof R1_MEET_BOOKING_SOURCES)[number];
  * The booking reasons, in the order of 0143's `chk_r1_meet_bookings_reason` (M035): the 32 of 0142 in
  * 0142's order, then the two of the public booking page, `candidate_cancelled` (a `cancelled` reason:
  * the candidate cancelled with the link in their invite) and `invite_undeliverable` (a `failed`
- * reason: Dex's calendar invite could not be sent). Frozen.
+ * reason: Dex's calendar invite could not be sent), then 0159's `media_off` (a `failed` reason). Frozen.
  */
 export const R1_MEET_BOOKING_REASONS = Object.freeze([
   'dex_absent',
@@ -106,6 +106,9 @@ export const R1_MEET_BOOKING_REASONS = Object.freeze([
   'flag_off',
   'candidate_cancelled',
   'invite_undeliverable',
+  // 0159: a `failed` reason. The interviewer ended the call because the candidate's camera or
+  // microphone stayed off (R1_MEET_MEDIA_REQUIRED, the attempt settled `media_off`).
+  'media_off',
 ] as const);
 export type R1MeetBookingReason = (typeof R1_MEET_BOOKING_REASONS)[number];
 

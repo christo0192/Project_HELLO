@@ -76,6 +76,8 @@
  * are arguments, and the Recall and Ashby clients are built on first use.
  */
 
+import { createR1MeetMediaPorts } from './media-ports.js';
+import type { R1MeetMediaDeps } from './media.js';
 import { isAshbyWebhookActive, loadAshbyConfig, loadAshbyRuntimeConfig } from '../../../integrations/ashby/config.js';
 import { createAshbyClient } from '../../../integrations/ashby/client.js';
 import { getR1MeetGoogle } from '../../../integrations/google/client.js';
@@ -173,6 +175,8 @@ export interface R1MeetLaneDeps {
    * same client and the Ashby runtime config (`createR1MeetAshbyTagPorts`, see the header).
    */
   readonly ashbyTag?: R1MeetAshbyTagDeps;
+  /** Test seam for the media ports (media-ports.ts); production passes nothing. */
+  readonly media?: R1MeetMediaDeps;
 }
 
 export interface R1MeetLaneTick {
@@ -375,6 +379,8 @@ export function createR1MeetLane(deps: R1MeetLaneDeps): R1MeetLane | null {
       calendar: deps.calendar ?? createR1MeetCalendarPorts(deps.client, log),
       // M035 S11: the "Lexy R1: Booked" tag of public bookings (the `ashby_booked_tag` job).
       ashbyTag: deps.ashbyTag ?? createR1MeetAshbyTagPorts(deps.client, log),
+      // Microphone and camera required (media.ts): read and used only while R1_MEET_MEDIA_REQUIRED is on.
+      media: deps.media ?? createR1MeetMediaPorts(deps.client),
     }));
 
   const dispatcher = createR1MeetDispatcher({

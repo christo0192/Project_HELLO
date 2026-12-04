@@ -115,6 +115,8 @@ export const R1_MEET_CAP_REASONS = Object.freeze([
   'no_show',
   'admission_refused',
   'multiple_humans',
+  // 0159: a bot was sent and the interview took place.
+  'media_off',
 ] as const satisfies readonly R1MeetBookingReason[]);
 
 /** 0142's own default of `p_expiry_grace_sec`, sent explicitly so a change of it is a change here. */
@@ -206,6 +208,11 @@ export interface R1MeetParticipantEventRow {
   readonly participantId: number | null;
   readonly isBot: boolean | null;
   readonly occurredAt: string | null;
+  /**
+   * Recall's `is_host` of the event's participant (microphone and camera required: tells the
+   * candidate from HR when two people are in the call). Optional: rows built elsewhere may omit it.
+   */
+  readonly isHost?: boolean | null;
 }
 
 export type R1MeetReceiptFinal = 'processed' | 'ignored' | 'failed';
@@ -769,6 +776,10 @@ function parseParticipantRow(row: unknown): { receiptId: string | null; event: R
       participantId: person.orNull('id', (key) => person.int(key, 0, Number.MAX_SAFE_INTEGER)),
       isBot: person.orNull('is_bot', person.bool),
       occurredAt: read.orNull('occurred_at', read.instant),
+      // Absent in a payload is null (read leniently: this flag only picks the candidate of a media event).
+      isHost: isPlainObject(row) && isPlainObject(row.participant) && typeof row.participant.is_host === 'boolean'
+        ? row.participant.is_host
+        : null,
     }),
   };
 }
