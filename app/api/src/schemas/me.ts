@@ -15,4 +15,9 @@ export interface MeResponse {
    * enabled so an older API never hides the card.
    */
   legacyBrowserScreeningEnabled: boolean;
+  /**
+   * M039: `shared_viewer` for an organisation Google sign-in with no app role (always role
+   * `viewer`, limited to the shared candidate and R1 review pages); `staff` for everyone else.
+   */
+  principal: 'staff' | 'shared_viewer';
 }
