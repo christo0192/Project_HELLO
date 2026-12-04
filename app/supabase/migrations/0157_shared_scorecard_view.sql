@@ -35,7 +35,13 @@
 -- login whose ASCII email equals the login's normalised email, with
 -- email_verified 'true' and Google's hosted-domain claim (custom_claims.hd)
 -- in the accepted domains. A personal Google account using a company
--- address carries no hd.
+-- address carries no hd. On top of 0133: a login that ALSO has a Google
+-- identity without an accepted hd (a personal account linked to it) is
+-- denied.
+--
+-- STAFF. `ok` carries `has_role`: true when an active allowlist entry is
+-- linked to the login. Staff may use the candidate views (D5), but the API
+-- never tells a staff login that it is a shared viewer.
 --
 -- A DISABLED allowlist entry (linked to this login, or for the same
 -- address) blocks: an admin's disable means no access (owner decision D3).
@@ -80,8 +86,10 @@ grant all privileges on screening_v2.shared_view_settings to service_role;
 --   login email not an accepted company address         -> denied
 --   session not this login's, expired, or not an oauth sign-in -> denied
 --   no Google Workspace identity proving that address   -> denied
+--   any Google identity of the login without an accepted hd -> denied
 --   a disabled allowlist entry for this login or address -> denied
---   otherwise                                           -> ok
+--   otherwise                                           -> ok, with has_role
+--     (true when an ACTIVE allowlist entry is linked to this login)
 -- ═══════════════════════════════════════════════════════════════════════
 
 create or replace function screening_v2.resolve_shared_viewer_access(
@@ -165,6 +173,20 @@ begin
     return jsonb_build_object('status', 'denied');
   end if;
 
+  -- Any OTHER kind of Google account linked to this login blocks: a personal
+  -- one (no hd) or one from an outside Workspace. Every Google identity of the
+  -- login must carry an accepted hd (is_access_email_domain(NULL) is false).
+  if exists (
+    select 1
+      from auth.identities i
+     where i.user_id = p_user_id
+       and i.provider = 'google'
+       and not screening_v2.is_access_email_domain(
+             lower(btrim(i.identity_data->'custom_claims'->>'hd')))
+  ) then
+    return jsonb_build_object('status', 'denied');
+  end if;
+
   -- An admin's disable means no access (D3).
   if exists (
     select 1
@@ -175,7 +197,17 @@ begin
     return jsonb_build_object('status', 'denied');
   end if;
 
-  return jsonb_build_object('status', 'ok');
+  -- has_role: an ACTIVE allowlist entry is linked to this login (staff). The
+  -- API never tells such a login it is a shared viewer.
+  return jsonb_build_object(
+    'status', 'ok',
+    'has_role', exists (
+      select 1
+        from screening_v2.email_allowlist a
+       where a.linked_user_id = p_user_id
+         and a.active
+    )
+  );
 end;
 $$;
 
@@ -186,12 +218,14 @@ grant execute on function screening_v2.resolve_shared_viewer_access(uuid, uuid)
 
 comment on function screening_v2.resolve_shared_viewer_access is
   'Shared candidate scorecard view (0157; SECURITY DEFINER, STABLE, fixed '
-  'search_path, service-role-only). Answers {"status":"ok"} only when the '
-  'switch is on, the login is confirmed, not banned, deleted or anonymous, '
-  'its email is an accepted company address proven by a Google Workspace '
-  'identity (0133 predicate), the named session is this login''s, live and '
-  'an oauth sign-in, and no disabled allowlist entry covers the login or '
-  'address. {"status":"disabled"} when switched off, else {"status":"denied"}. '
+  'search_path, service-role-only). Answers {"status":"ok","has_role":bool} '
+  'only when the switch is on, the login is confirmed, not banned, deleted or '
+  'anonymous, its email is an accepted company address proven by a Google '
+  'Workspace identity (0133 predicate) and it has no Google identity without '
+  'an accepted hd, the named session is this login''s, live and an oauth '
+  'sign-in, and no disabled allowlist entry covers the login or address; '
+  'has_role is true when an active allowlist entry is linked to the login. '
+  '{"status":"disabled"} when switched off, else {"status":"denied"}. '
   'Writes nothing.';
 
 -- ═══════════════════════════════════════════════════════════════════════

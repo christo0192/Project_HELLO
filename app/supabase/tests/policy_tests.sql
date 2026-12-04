@@ -25698,6 +25698,8 @@ $$;
 --   V15 denied  deleted login
 --   V16 denied  anonymous login
 --   S17         V1's oauth session past its not_after (denied)
+--   V17 denied  a good Workspace identity AND a personal Google identity on the same login (S18)
+-- ok answers carry has_role: true only for V13 (an ACTIVE allowlist entry linked to it).
 insert into auth.users (
   instance_id, id, aud, role, email, encrypted_password,
   email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
@@ -25721,7 +25723,8 @@ select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authentic
     ('01570000-0000-4000-a000-000000000013'::uuid, 's0157.thirteen@dexity.com', true),
     ('01570000-0000-4000-a000-000000000014'::uuid, 's0157.fourteen@dexity.com', true),
     ('01570000-0000-4000-a000-000000000015'::uuid, 's0157.fifteen@dexity.com', true),
-    ('01570000-0000-4000-a000-000000000016'::uuid, 's0157.sixteen@dexity.com', true)
+    ('01570000-0000-4000-a000-000000000016'::uuid, 's0157.sixteen@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000017'::uuid, 's0157.seventeen@dexity.com', true)
   ) as u(id, email, confirmed)
 on conflict (id) do nothing;
 
@@ -25757,7 +25760,9 @@ select gen_random_uuid(), x.sub, x.uid,
     ('01570000-0000-4000-a000-000000000013'::uuid, '0157-google-sub-13', 's0157.thirteen@dexity.com', true, 'dexity.com'),
     ('01570000-0000-4000-a000-000000000014'::uuid, '0157-google-sub-14', 's0157.fourteen@dexity.com', true, 'dexity.com'),
     ('01570000-0000-4000-a000-000000000015'::uuid, '0157-google-sub-15', 's0157.fifteen@dexity.com', true, 'dexity.com'),
-    ('01570000-0000-4000-a000-000000000016'::uuid, '0157-google-sub-16', 's0157.sixteen@dexity.com', true, 'dexity.com')
+    ('01570000-0000-4000-a000-000000000016'::uuid, '0157-google-sub-16', 's0157.sixteen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000017'::uuid, '0157-google-sub-17a', 's0157.seventeen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000017'::uuid, '0157-google-sub-17b', 's0157.seventeen.personal@gmail.com', true, null)
   ) as x(uid, sub, email, verified, hd);
 
 -- One session per login (S<n> belongs to V<n>), plus S17: V1's oauth session
@@ -25779,7 +25784,8 @@ insert into auth.sessions (id, user_id, created_at, updated_at, not_after) value
   ('01570000-0000-4000-b000-000000000014', '01570000-0000-4000-a000-000000000014', now(), now(), null),
   ('01570000-0000-4000-b000-000000000015', '01570000-0000-4000-a000-000000000015', now(), now(), null),
   ('01570000-0000-4000-b000-000000000016', '01570000-0000-4000-a000-000000000016', now(), now(), null),
-  ('01570000-0000-4000-b000-000000000017', '01570000-0000-4000-a000-000000000001', now(), now(), now() - interval '1 minute');
+  ('01570000-0000-4000-b000-000000000017', '01570000-0000-4000-a000-000000000001', now(), now(), now() - interval '1 minute'),
+  ('01570000-0000-4000-b000-000000000018', '01570000-0000-4000-a000-000000000017', now(), now(), null);
 
 -- How each session signed in. S3 and S14 are password sign-ins; every other
 -- session is a Google (oauth) sign-in.
@@ -25800,7 +25806,8 @@ insert into auth.mfa_amr_claims (id, session_id, created_at, updated_at, authent
   (gen_random_uuid(), '01570000-0000-4000-b000-000000000014', now(), now(), 'password'),
   (gen_random_uuid(), '01570000-0000-4000-b000-000000000015', now(), now(), 'oauth'),
   (gen_random_uuid(), '01570000-0000-4000-b000-000000000016', now(), now(), 'oauth'),
-  (gen_random_uuid(), '01570000-0000-4000-b000-000000000017', now(), now(), 'oauth');
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000017', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000018', now(), now(), 'oauth');
 
 -- D3: two DISABLED entries (one linked to V11, one for V12's address, unlinked)
 -- and one ACTIVE staff entry linked to V13.
@@ -25882,9 +25889,9 @@ begin
   for r in
     select t.label, t.uid, t.sid, t.expected
       from (values
-        ('ok: an organisation Google sign-in (hd dexity.com) in its own oauth session',
+        ('ok with has_role false: an organisation Google sign-in (hd dexity.com, one good identity) in its own oauth session',
          c_v1, c_s1, 'ok'),
-        ('ok: hd interviewkickstart.com on a dexity.com address (the Workspace''s other domain)',
+        ('ok with has_role false: hd interviewkickstart.com on a dexity.com address (the Workspace''s other domain)',
          c_v2, c_s2, 'ok'),
         ('denied: no Google identity, password session',
          '01570000-0000-4000-a000-000000000003'::uuid, '01570000-0000-4000-b000-000000000003'::uuid, 'denied'),
@@ -25906,8 +25913,10 @@ begin
          '01570000-0000-4000-a000-000000000011'::uuid, '01570000-0000-4000-b000-000000000011'::uuid, 'denied'),
         ('denied: a disabled allowlist entry for this address, unlinked (D3)',
          '01570000-0000-4000-a000-000000000012'::uuid, '01570000-0000-4000-b000-000000000012'::uuid, 'denied'),
-        ('ok: an active staff allowlist entry does not block',
-         '01570000-0000-4000-a000-000000000013'::uuid, '01570000-0000-4000-b000-000000000013'::uuid, 'ok'),
+        ('ok with has_role true: an active staff allowlist entry linked to the login does not block, and says staff',
+         '01570000-0000-4000-a000-000000000013'::uuid, '01570000-0000-4000-b000-000000000013'::uuid, 'ok_role'),
+        ('denied: one good Workspace identity plus a personal Google identity on the same login (F4)',
+         '01570000-0000-4000-a000-000000000017'::uuid, '01570000-0000-4000-b000-000000000018'::uuid, 'denied'),
         ('denied: a Google-proven login whose THIS session is a password sign-in (M1)',
          '01570000-0000-4000-a000-000000000014'::uuid, '01570000-0000-4000-b000-000000000014'::uuid, 'denied'),
         ('denied: a deleted login',
@@ -25930,7 +25939,12 @@ begin
   loop
     v := screening_v2.resolve_shared_viewer_access(r.uid, r.sid);
     perform _policy_tests.assert('0157: resolve_shared_viewer_access ' || r.label,
-      v = jsonb_build_object('status', r.expected), coalesce(v::text, 'null'));
+      v = case r.expected
+            when 'ok' then '{"status": "ok", "has_role": false}'::jsonb
+            when 'ok_role' then '{"status": "ok", "has_role": true}'::jsonb
+            else jsonb_build_object('status', r.expected)
+          end,
+      coalesce(v::text, 'null'));
   end loop;
 
   -- ── It writes nothing ───────────────────────────────────────────────
@@ -25950,7 +25964,7 @@ begin
   update screening_v2.shared_view_settings set enabled = true, updated_at = now() where singleton;
   v := screening_v2.resolve_shared_viewer_access(c_v1, c_s1);
   perform _policy_tests.assert('0157: switching back on answers ok again',
-    v = '{"status": "ok"}'::jsonb, coalesce(v::text, 'null'));
+    v = '{"status": "ok", "has_role": false}'::jsonb, coalesce(v::text, 'null'));
   delete from screening_v2.shared_view_settings;
   v := screening_v2.resolve_shared_viewer_access(c_v1, c_s1);
   perform _policy_tests.assert('0157: a missing settings row answers disabled (fail closed)',

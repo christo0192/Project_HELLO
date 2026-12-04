@@ -52,7 +52,7 @@
 #
 # 0157 (shared candidate scorecard view) adds two functions no earlier migration
 # declares; a missing one fails the regprocedure cast, so the check fails closed.
-# The resolver is pinned on its session proof (`mfa_amr_claims`), the count on
+# The resolver is pinned on the staff flag of its final body (`has_role`), the count on
 # the audit target type it counts (`shared_scorecard`).
 #
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
@@ -91,7 +91,7 @@ CHECKS=(
   "screening_v2.r1_apply_due_pending_rejects(timestamptz,integer)|new_r1_status"
   "screening_v2.r1_cancel_pending_reject(uuid,uuid,timestamptz)|new_r1_status"
   "screening_v2.relabel_zero_answer_phone_engagement(uuid,uuid,timestamptz)|rs.interview_round_id is not null"
-  "screening_v2.resolve_shared_viewer_access(uuid,uuid)|mfa_amr_claims"
+  "screening_v2.resolve_shared_viewer_access(uuid,uuid)|has_role"
   "screening_v2.shared_view_distinct_candidates(uuid,timestamptz)|shared_scorecard"
 )
 
