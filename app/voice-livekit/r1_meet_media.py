@@ -30,6 +30,14 @@ anyone; the cost: a candidate whose camera is never on and whose microphone send
 never caught); an unknown microphone counts as ON.  Whether Google Meet delivers
 these events at all is UNPROVEN until the first real call: run ``observe`` first.
 
+THE TURN RULE (owner 2026-12-04).  A muted microphone counts only on the candidate's turn to speak:
+from the moment her line (or the learner's) has ended and nothing of hers is playing or being
+generated, never during the opening before her first question, and never at the start gate.  Its
+hold runs from the later of her line ending and the microphone going off, and is cleared when she
+speaks again or the microphone comes on.  The camera counts at any time.  A pause waits only for the
+kinds it NAMED; a microphone pause in which the camera also goes off says the camera line once (at
+most every ``ASK_INTERVAL_SECONDS``) and then waits for both.
+
 THE PAUSE (``on``).  A not-OK state must hold ``PAUSE_HOLD_SECONDS`` before she intervenes, and an
 OK state ``RESUME_HOLD_SECONDS`` before she resumes, so a quick toggle interrupts nothing.  She
 lets her current line finish (at most ``CLEAN_POINT_SECONDS``, then it is cut), steps out in the
@@ -98,6 +106,10 @@ MEDIA_END_OUTCOME = "media_off"
 
 _VALUE_RE = re.compile(r"^(on|off|unknown):(\d{1,16})$")
 _STATE_WORD = {True: "on", False: "off", None: "unknown"}
+# "Always the candidate's turn" for the pure tracker; the session passes its real turn instead.
+ALWAYS_TURN = float("-inf")
+# Clock sums are floats: a hold that is due by a hair is due.
+_EPS = 1e-6
 
 # ---- Spoken lines (interviewer voice; no "role-play" anywhere) -------------------------------------
 PAUSE_LINES = {
@@ -264,17 +276,24 @@ class MediaTracker:
             return None
         return self.started_at if raw is None else max(self.started_at, raw.observed_at)
 
-    def _bad_since(self, kind: str, now: float) -> float | None:
+    def _bad_since(self, kind: str, now: float, turn_since: float | None = ALWAYS_TURN) -> float | None:
+        """When ``kind`` became not OK, or None.  Owner 2026-12-04: a muted microphone counts only on
+        the candidate's turn (``turn_since``: when her line ended and the interview began waiting for
+        them; None while she speaks or thinks), so its hold starts at the later of the two."""
         raw = self._raw[kind]
         if raw is not None and raw.on is not None:
-            return None if raw.on else raw.observed_at
+            if raw.on:
+                return None
+            if kind == "mic":
+                return None if turn_since is None else max(raw.observed_at, turn_since)
+            return raw.observed_at
         if kind != "cam" or not self._evidence:
             return None  # an unknown microphone counts as on; no evidence, nothing inferred
         since = self._unknown_since(kind)
         if since is None:
             return None
         grace_end = since + CAM_UNKNOWN_GRACE_SECONDS
-        return grace_end if now >= grace_end else None
+        return grace_end if now >= grace_end - _EPS else None
 
     def _good_since(self, kind: str, now: float) -> float | None:
         raw = self._raw[kind]
@@ -285,47 +304,56 @@ class MediaTracker:
         since = self._unknown_since(kind)
         return float("-inf") if since is None else since
 
-    def off_kinds(self, now: float | None = None) -> tuple[str, ...]:
-        """The kinds not OK now (no hold applied)."""
+    def off_kinds(self, now: float | None = None, turn_since: float | None = ALWAYS_TURN) -> tuple[str, ...]:
+        """The kinds not OK now (no hold applied; the microphone only on the candidate's turn)."""
         now = self._clock() if now is None else now
-        return tuple(kind for kind in KINDS if self._bad_since(kind, now) is not None)
+        return tuple(kind for kind in KINDS if self._bad_since(kind, now, turn_since) is not None)
 
-    def pause_due(self, now: float | None = None) -> bool:
+    def kind_due(self, kind: str, now: float | None = None, turn_since: float | None = ALWAYS_TURN) -> bool:
+        """``kind`` has been not OK for ``PAUSE_HOLD_SECONDS``."""
+        now = self._clock() if now is None else now
+        since = self._bad_since(kind, now, turn_since)
+        return since is not None and now - since >= PAUSE_HOLD_SECONDS - _EPS
+
+    def pause_due(self, now: float | None = None, turn_since: float | None = ALWAYS_TURN) -> bool:
         """A kind has been not OK for ``PAUSE_HOLD_SECONDS``."""
         now = self._clock() if now is None else now
-        for kind in KINDS:
-            since = self._bad_since(kind, now)
-            if since is not None and now - since >= PAUSE_HOLD_SECONDS:
-                return True
-        return False
+        return any(self.kind_due(kind, now, turn_since) for kind in KINDS)
 
-    def resume_due(self, now: float | None = None) -> bool:
-        """Both kinds OK, the later of them for ``RESUME_HOLD_SECONDS``."""
+    def still_off(self, kinds: tuple[str, ...], now: float | None = None) -> tuple[str, ...]:
+        """Of ``kinds``, those not back on (a muted microphone counts whoever's turn it is)."""
+        now = self._clock() if now is None else now
+        return tuple(kind for kind in kinds if self._good_since(kind, now) is None)
+
+    def resume_due(self, now: float | None = None, kinds: tuple[str, ...] = KINDS) -> bool:
+        """Every kind of ``kinds`` (those the pause named) OK, the later for ``RESUME_HOLD_SECONDS``."""
         now = self._clock() if now is None else now
         latest = float("-inf")
-        for kind in KINDS:
+        for kind in kinds:
             since = self._good_since(kind, now)
             if since is None:
                 return False
             latest = max(latest, since)
-        return now - latest >= RESUME_HOLD_SECONDS
+        return now - latest >= RESUME_HOLD_SECONDS - _EPS
 
-    def wake_in(self, now: float | None = None) -> float | None:
+    def wake_in(
+        self, now: float | None = None, turn_since: float | None = ALWAYS_TURN, kinds: tuple[str, ...] = KINDS
+    ) -> float | None:
         """Seconds until ``pause_due`` or ``resume_due`` may change by time alone, or None."""
         now = self._clock() if now is None else now
         moments: list[float] = []
         for kind in KINDS:
-            bad = self._bad_since(kind, now)
+            bad = self._bad_since(kind, now, turn_since)
             if bad is not None:
                 moments.append(bad + PAUSE_HOLD_SECONDS)
             elif kind == "cam" and self._evidence:
                 since = self._unknown_since(kind)
                 if since is not None:
                     moments.append(since + CAM_UNKNOWN_GRACE_SECONDS + PAUSE_HOLD_SECONDS)
-        goods = [self._good_since(kind, now) for kind in KINDS]
-        if all(since is not None for since in goods):
+        goods = [self._good_since(kind, now) for kind in kinds]
+        if goods and all(since is not None for since in goods):
             moments.append(max(goods) + RESUME_HOLD_SECONDS)  # type: ignore[type-var]
-        future = [moment - now for moment in moments if moment > now]
+        future = [moment - now for moment in moments if moment > now + _EPS]
         return min(future) if future else None
 
 
@@ -343,6 +371,7 @@ class MeetMediaMixin:
         self._media_mode = MEDIA_OFF
         self._media_holding = False
         self._media_shadow: dict[str, Any] | None = None  # observe: what `on` would be doing
+        self._media_quiet_since: float | None = None  # when her last line ended (the candidate's turn)
         self._media_log = log
         if meet is None:
             return
@@ -392,6 +421,28 @@ class MeetMediaMixin:
             R1Phase.WRAPUP,
         )
 
+    def _media_note_agent_state(self) -> None:
+        """From ``_on_agent_state_changed``: her line (or the learner's) is over, or a new one begun.
+
+        The candidate's turn starts when she stops speaking and thinking (owner 2026-12-04: a muted
+        microphone counts only then)."""
+        if getattr(self, "_media", None) is None:
+            return
+        if self._agent_state in ("speaking", "thinking"):  # type: ignore[attr-defined]
+            self._media_quiet_since = None
+        elif getattr(self, "_media_quiet_since", None) is None:
+            self._media_quiet_since = self._clock()  # type: ignore[attr-defined]
+            self._wake()  # type: ignore[attr-defined]
+
+    def _media_turn_since(self) -> float | None:
+        """When the candidate's turn began (her line ended), or None while it is not their turn: she is
+        speaking or thinking, a reply is open, the opening has not asked its first question yet."""
+        if self.machine.phase in (R1Phase.OPENING, R1Phase.PRE_JOIN):  # type: ignore[attr-defined]
+            return None
+        if self._agent_state in ("speaking", "thinking") or self._open_replies:  # type: ignore[attr-defined]
+            return None
+        return getattr(self, "_media_quiet_since", None)
+
     def _media_pause_due(self) -> bool:
         """The pause must start now (used by ``_needs_attention``).  In ``observe`` it never is: the
         same timers only log what ``on`` would have done (``_media_observe_step``)."""
@@ -403,7 +454,7 @@ class MeetMediaMixin:
             return False
         if self._media_mode != MEDIA_ON or not self._media_in_live_phase():
             return False
-        return tracker.pause_due(self._clock())  # type: ignore[attr-defined]
+        return tracker.pause_due(self._clock(), self._media_turn_since())  # type: ignore[attr-defined]
 
     def _media_observe_step(self) -> None:
         """``observe``: one closed line when ``on`` would pause, resume or end (no speech, no pause)."""
@@ -413,23 +464,24 @@ class MeetMediaMixin:
         now = self._clock()  # type: ignore[attr-defined]
         shadow = getattr(self, "_media_shadow", None)
         if shadow is None:
-            if tracker.pause_due(now):
-                kinds = tracker.off_kinds(now) or ("cam",)
-                self._media_shadow = {"since": now, "label": kinds_label(kinds), "ended": False}
+            turn = self._media_turn_since()
+            if tracker.pause_due(now, turn):
+                kinds = tracker.off_kinds(now, turn) or ("cam",)
+                self._media_shadow = {"since": now, "label": kinds_label(kinds), "kinds": kinds, "ended": False}
                 self._media_log.info(
                     "unknown_event", error_type="r1_meet_media_would_pause",
                     error_category=kinds_label(kinds),
                 )
             return
-        if tracker.resume_due(now):
+        if tracker.resume_due(now, shadow["kinds"]):
             self._media_log.info(
                 "unknown_event", error_type="r1_meet_media_would_resume", error_category=shadow["label"]
             )
             self._media_shadow = None
             return
-        if not shadow["ended"] and now - shadow["since"] >= END_AT_SECONDS:
+        if not shadow["ended"] and now - shadow["since"] >= END_AT_SECONDS - _EPS:
             shadow["ended"] = True
-            current = tracker.off_kinds(now) or ("cam",)
+            current = tracker.still_off(shadow["kinds"], now) or shadow["kinds"]
             self._media_log.info(
                 "unknown_event", error_type="r1_meet_media_would_end",
                 error_category=kinds_label(current),
@@ -441,8 +493,8 @@ class MeetMediaMixin:
         if tracker is None or getattr(self, "_media_holding", False):
             return None
         now = self._clock()  # type: ignore[attr-defined]
-        wake = tracker.wake_in(now)
         shadow = getattr(self, "_media_shadow", None)
+        wake = tracker.wake_in(now, self._media_turn_since(), shadow["kinds"] if shadow else KINDS)
         if self._media_mode == MEDIA_OBSERVE and shadow is not None and not shadow["ended"]:
             left = max(0.01, shadow["since"] + END_AT_SECONDS - now)
             wake = left if wake is None else min(wake, left)
@@ -533,7 +585,12 @@ class MeetMediaMixin:
             stop = self._stop_outcome()  # type: ignore[attr-defined]
             if stop is not None:
                 return stop
-            kinds = tracker.off_kinds(self._clock()) or ("cam",)  # type: ignore[attr-defined]
+            # After the clean point her line is over, so a muted microphone counts too (her turn is the
+            # candidate's now): camera and microphone together are named "both".
+            kinds = tracker.off_kinds(self._clock(), None if at_start else self._media_turn_since())  # type: ignore[attr-defined]
+            if not kinds:
+                return None  # back on while her line finished: nothing to pause for
+            named = kinds  # the kinds this pause waits for
             label = kinds_label(kinds)
             in_transition = self.machine.phase is R1Phase.TRANSITION  # type: ignore[attr-defined]
             loop = asyncio.get_running_loop()
@@ -558,12 +615,22 @@ class MeetMediaMixin:
                 if self._candidate_departed:  # type: ignore[attr-defined]
                     break  # the attention loop handles the departure from the resumed phase
                 now = self._clock()  # type: ignore[attr-defined]
-                if tracker.resume_due(now):
+                if tracker.resume_due(now, named):
                     resumed = True
                     break
                 elapsed = now - started
-                current = tracker.off_kinds(now) or kinds
-                if elapsed >= END_AT_SECONDS:
+                current = tracker.still_off(named, now) or named
+                if "cam" not in named and tracker.kind_due("cam", now) and now - last_ask >= ASK_INTERVAL_SECONDS:
+                    # A microphone pause in which the camera goes off too: she says so once, and the
+                    # pause then waits for both (its 5:00 still runs from its start).
+                    named = (*named, "cam")
+                    last_ask = now
+                    self._media_log.info(
+                        "unknown_event", error_type="r1_meet_media_widen", error_category="cam"
+                    )
+                    await self._media_say(PAUSE_LINES["cam"], "L-MEDIA-PAUSE")
+                    continue
+                if elapsed >= END_AT_SECONDS - _EPS:
                     self._media_log.info(
                         "unknown_event",
                         error_type="r1_meet_media_end",
@@ -573,7 +640,7 @@ class MeetMediaMixin:
                     self._goodbye_spoken = True
                     await self._media_say(end_line(current), "L-MEDIA-END")
                     return self._stop_outcome() or self._media_end_outcome()  # type: ignore[attr-defined]
-                if not reminded and elapsed >= REMINDER_AT_SECONDS:
+                if not reminded and elapsed >= REMINDER_AT_SECONDS - _EPS:
                     reminded = True
                     last_ask = now
                     self._media_log.info(
@@ -586,17 +653,19 @@ class MeetMediaMixin:
                 waits = [END_AT_SECONDS - elapsed]
                 if not reminded:
                     waits.append(REMINDER_AT_SECONDS - elapsed)
-                wake = tracker.wake_in(now)
+                wake = tracker.wake_in(now, ALWAYS_TURN, named)
                 if wake is not None:
                     waits.append(wake)
+                if "cam" not in named and "cam" in tracker.off_kinds(now):
+                    waits.append(max(0.01, last_ask + ASK_INTERVAL_SECONDS - now))
                 kind, _text = await self._wait_for_turn_or_attention(max(0.01, min(waits)))  # type: ignore[attr-defined]
                 if kind == "turn":
                     now = self._clock()  # type: ignore[attr-defined]
-                    if now - last_ask >= ASK_INTERVAL_SECONDS and not tracker.resume_due(now):
+                    if now - last_ask >= ASK_INTERVAL_SECONDS and not tracker.resume_due(now, named):
                         await self._media_wait_speech_end()
-                        if self._stop_outcome() is None and not tracker.resume_due(self._clock()):  # type: ignore[attr-defined]
+                        if self._stop_outcome() is None and not tracker.resume_due(self._clock(), named):  # type: ignore[attr-defined]
                             last_ask = self._clock()  # type: ignore[attr-defined]
-                            current = tracker.off_kinds(last_ask) or kinds
+                            current = tracker.still_off(named, last_ask) or named
                             await self._media_say(ASK_LINES[kinds_label(current)], "L-MEDIA-ASK")
             # Leaving the pause: resumed, a departure (handled next), or a stop (the caller ends).
             if outcome is not None:
@@ -650,7 +719,8 @@ class MeetMediaMixin:
         """Before the opening: a camera or microphone known to be off is raised first."""
         if not self._media_active() or not self._candidate_present:  # type: ignore[attr-defined]
             return None
-        if not self._media.off_kinds(self._clock()):  # type: ignore[union-attr,attr-defined]
+        # The camera only: before the opening it is not the candidate's turn to speak.
+        if not self._media.off_kinds(self._clock(), None):  # type: ignore[union-attr,attr-defined]
             return None
         return await self._media_hold(at_start=True)
 

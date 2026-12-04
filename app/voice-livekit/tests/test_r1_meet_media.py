@@ -45,6 +45,7 @@ from r1_phases import R1Phase, R1PhaseMachine  # noqa: E402
 from r1_session import R1Interview  # noqa: E402
 from r1_tts import INTERVIEWER, LEARNER  # noqa: E402
 from tests.test_r1_core import (  # noqa: E402
+    FakeChatMessage,
     setUpModule,  # noqa: F401 - the structured logger stays quiet in this module too
     tearDownModule,  # noqa: F401
     Clock,
@@ -243,11 +244,47 @@ class TestTheMachinePause(unittest.TestCase):
 
 # ------------------------------------------------------------------------------- simulations
 
+class TimedSession(FakeSession):
+    """A session whose lines take time on the manual clock (2.5 words a second, at least 1 s), so
+    "while she speaks" is a span of the clock.  ``manual``: the next line plays until ``release()``."""
+
+    def __init__(self, clock: Clock, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.clock = clock
+        self.manual = False
+        self._release: asyncio.Event | None = None
+
+    def release(self) -> None:
+        if self._release is not None:
+            self._release.set()
+
+    async def _play(self, handle, text: str) -> None:
+        self.log.append(("play_start", text))
+        self.current_speech = handle
+        self.emit("agent_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        if self.manual:
+            self.manual = False
+            self._release = asyncio.Event()
+            await self._release.wait()
+            self._release = None
+        else:
+            self.clock.advance(max(1.0, len(text.split()) / 2.5))
+        await asyncio.sleep(0)
+        interrupted, self.next_interrupted = self.next_interrupted or handle.interrupted, False
+        message = FakeChatMessage(text, interrupted=interrupted)
+        handle.chat_items.append(message)
+        self.emit("conversation_item_added", SimpleNamespace(item=message))
+        self.current_speech = None
+        self.emit("agent_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+        self.log.append(("play_end", text))
+        handle.finish()
+
+
 class MediaSim(R1TestCase):
     """A Meet interview run by the real driver; the bridge carries the media attributes."""
 
     async def boot(self, mode: str | None = "on", *, mic: str | None = None, cam: str | None = None,
-                   meet: bool = True) -> SimpleNamespace:
+                   meet: bool = True, timed: bool = False) -> SimpleNamespace:
         env = {"R1_MEET_MEDIA_REQUIRED": mode} if mode is not None else {}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -259,8 +296,8 @@ class MediaSim(R1TestCase):
         bridge = FakeParticipant(identity)
         bridge.attributes = {}
         ctx.room.remote_participants[identity] = bridge
-        session = FakeSession(log=self.order)
         clock = Clock()
+        session = TimedSession(clock, log=self.order) if timed else FakeSession(log=self.order)
         context: dict[str, Any] = {"first_name": "Asha"}
         if not meet:
             context["candidate_identity"] = "candidate"
@@ -366,6 +403,125 @@ class MediaSim(R1TestCase):
                 self.assertNotIn(text, media_lines)
             self.assertNotEqual((who, text), previous)
             previous = (who, text)
+
+
+class TestTheMicrophoneCountsOnTheCandidatesTurn(MediaSim):
+    """Owner 2026-12-04: a muted microphone counts only on the candidate's turn (many candidates mute
+    while the interviewer talks).  The camera counts at any time.  Lines take clock time here."""
+
+    async def test_muted_through_her_opening_then_unmuted_2_s_after_her_question_is_never_told(self) -> None:
+        sim = await self.boot("on", mic="off", cam="on", timed=True)
+        await self.in_icebreaker(sim)
+        self.assertGreater(sim.clock.value, 10)  # her opening took clock time, all of it muted
+        await self.tick(sim, 2)
+        self.media(sim, mic="on")
+        await self.tick(sim, 30, step=1)
+        self.assertFalse([text for _at, _who, text in sim.transcript if text in r1_meet_media._MEDIA_LINES])
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+
+    async def test_muted_through_her_question_and_5_s_of_their_turn_is_told(self) -> None:
+        sim = await self.boot("on", mic="off", cam="on", timed=True)
+        await self.in_icebreaker(sim)
+        question_end = sim.clock.value
+        await self.tick(sim, 4)
+        self.assertNotIn(PAUSE_LINES["mic"], self.said(sim))
+        await self.tick(sim, 1)
+        self.assertEqual(self.said(sim)[-1], PAUSE_LINES["mic"])
+        self.assertEqual(sim.transcript[-1][0], round(question_end + 5, 1))
+        self.media(sim, mic="on")
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        self.assert_reads_like_a_person(sim)
+
+    async def test_muted_while_the_learner_speaks_and_unmuted_in_time_is_never_told(self) -> None:
+        sim = await self.boot("on", mic="on", cam="on", timed=True)
+        await self.in_icebreaker(sim)
+        await self.advance_to_roleplay(SimpleNamespace(clock=sim.clock, interview=sim.interview, session=sim.session))
+        await self.played_out(sim)
+        before = len(sim.transcript)
+        self.media(sim, mic="off")
+        line = "Yes, I did fill in that form, and to be honest I have a few questions about how the classes work."
+        await sim.interview._say_text(line, interruptible=True, marker="sim-learner", voice=LEARNER)
+        await self.played_out(sim)
+        await self.tick(sim, 3)
+        self.media(sim, mic="on")
+        await self.tick(sim, 20)
+        self.assertEqual([text for _at, _who, text in sim.transcript[before:]], [line])
+        self.assertIs(sim.interview.machine.phase, R1Phase.ROLEPLAY)
+
+    async def test_a_camera_pause_does_not_wait_for_the_mic_which_is_told_5_s_after_the_question(self) -> None:
+        sim = await self.boot("on", mic="on", cam="on", timed=True)
+        await self.in_icebreaker(sim)
+        self.media(sim, cam="off")
+        await self.tick(sim, 5)
+        self.assertEqual(self.said(sim)[-1], PAUSE_LINES["cam"])
+        self.media(sim, mic="off")  # muted for the rest of the pause
+        await self.tick(sim, 20)
+        self.media(sim, cam="on")
+        await self.tick(sim, 2)
+        await self.played_out(sim)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        self.assertEqual(self.said(sim)[-2], RESUME_LINE)
+        repeated_at = sim.transcript[-1][0]
+        await self.tick(sim, 4)
+        self.assertNotIn(PAUSE_LINES["mic"], self.said(sim))
+        await self.tick(sim, 1)
+        self.assertEqual(self.said(sim)[-1], PAUSE_LINES["mic"])
+        self.assertGreaterEqual(sim.transcript[-1][0], repeated_at + 5)
+        self.assert_reads_like_a_person(sim)
+
+    async def test_the_camera_going_off_while_she_speaks_is_raised_once_her_line_ends(self) -> None:
+        sim = await self.boot("on", mic="on", cam="on", timed=True)
+        await self.in_icebreaker(sim)
+        sim.session.manual = True
+        reply = "That sounds like a good background. Tell me more about the customers you worked with."
+        speaking = asyncio.create_task(
+            sim.interview._say_text(reply, interruptible=True, marker="sim-reply", voice=INTERVIEWER)
+        )
+        await self.settle()
+        self.media(sim, cam="off")
+        await self.tick(sim, 8)
+        self.assertNotIn(PAUSE_LINES["cam"], self.said(sim))  # her line is still playing
+        sim.session.release()
+        await speaking
+        await self.until(lambda: sim.interview.machine.phase is R1Phase.PAUSED_MEDIA)
+        await self.played_out(sim)
+        self.assertEqual(self.said(sim)[-2:], [reply, PAUSE_LINES["cam"]])
+        self.assert_reads_like_a_person(sim)
+
+    async def test_a_mic_pause_then_the_camera_goes_off_too_says_the_camera_line_once_and_waits_for_both(self) -> None:
+        sim = await self.boot("on", mic="on", cam="on", timed=True)
+        await self.in_icebreaker(sim)
+        await self.tick(sim, 2)
+        self.media(sim, mic="off")
+        await self.tick(sim, 5)
+        self.assertEqual(self.said(sim)[-1], PAUSE_LINES["mic"])
+        paused_at = sim.transcript[-1][0]
+        await self.tick(sim, 5)
+        self.media(sim, cam="off")
+        await self.tick(sim, 30, step=1)
+        self.assertEqual(self.said(sim).count(PAUSE_LINES["cam"]), 1)
+        self.media(sim, mic="on")
+        await self.tick(sim, 5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)  # still waiting for the camera
+        self.media(sim, cam="on")
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+        self.assertLess(sim.transcript[-1][0] - paused_at, 300)
+        self.assert_reads_like_a_person(sim)
+
+    async def test_observe_would_pause_follows_the_same_turn_rule(self) -> None:
+        with capture_r1_logs() as logs:
+            sim = await self.boot("observe", mic="off", cam="on", timed=True)
+            await self.in_icebreaker(sim)
+            await self.tick(sim, 2)
+            self.media(sim, mic="on")
+            await self.tick(sim, 10)
+            self.media(sim, mic="off")
+            await self.tick(sim, 5)
+        would = [(line["error_type"], line.get("error_category")) for line in logs
+                 if line.get("error_type", "").startswith("r1_meet_media_would")]
+        self.assertEqual(would, [("r1_meet_media_would_pause", "mic")])
 
 
 class TestMediaSimulations(MediaSim):

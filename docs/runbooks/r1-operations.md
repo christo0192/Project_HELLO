@@ -5214,7 +5214,15 @@ and how quickly, is unknown. Run `observe` on a real call first and read the log
   An unknown microphone counts as on. A candidate who rejoins Meet gets a new participant id: once
   the call has delivered any media event, the API writes `unknown:<their join time>` for each kind
   with no event of the new id, so their old state never carries over and the 30 s rule runs again.
-  A camera or microphone that is off for 5 s (a quick toggle is ignored): she lets her current line
+  A muted microphone counts only on the candidate's turn to speak (owner, 2026-12-04): not while
+  Lexy or the learner is speaking or thinking, not during the opening before her first question, and
+  its 5 s start when her line has ended, so a candidate who unmutes within 5 s of her question is
+  never interrupted. The camera counts at any time. A pause waits only for what it named: after a
+  camera pause she resumes, asks her question again, and a microphone still muted is raised 5 s into
+  the candidate's turn; a microphone pause in which the camera also goes off gets the camera line
+  once (at most every 20 s with the asks) and then waits for both, its 5:00 still counted from its
+  start.
+  A camera, or a microphone on the candidate's turn, that is off for 5 s (a quick toggle is ignored): she lets her current line
   finish (at most 10 s, then cuts it), steps out in her own voice (also in the mock call) and says
   what is off, and the interview pauses. The page tile says "Interview paused". The mock call's
   clock, the session clock (so the icebreaker, the mock call's cap, the wrap-up and the forced close

@@ -10657,6 +10657,7 @@ class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
 
     def _on_agent_state_changed(self, event: Any) -> None:
         self._agent_state = str(getattr(event, "new_state", "") or "")
+        self._media_note_agent_state()  # M-MEDIA hook (r1_meet_media)
         if self._agent_state == "listening":
             # Every other way back here waits for the playout, so a playback still open was paused,
             # and the event comes straight after the pause (``test_r1_sdk_contract`` pins both).
