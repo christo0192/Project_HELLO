@@ -22,13 +22,17 @@
  *      and the media is LEFT at Recall for its 48 h (the sweep never deletes it) so nothing is lost;
  *   5. stream it (no Authorization header) into a multipart upload, one 16 MiB part in memory at a
  *      time, hashing as it goes, scanning the MP4 facts; more than 2 GiB -> failed `too_large`; an
- *      expired link (403/410) is asked for again once per run;
+ *      expired link (403/410) is asked for again once per run. Every part but the last is EXACTLY
+ *      R1_MEET_VIDEO_PART_BYTES: R2 rejects a CompleteMultipartUpload whose non-trailing parts differ
+ *      in size (S3 does not), so a network chunk is split at the part boundary and the rest carried;
  *   6. before completing, the recording row is read again: erased or asked to be -> abort, failed;
  *   7. complete, HEAD (bytes), mark ready; one info line `r1_meet_video_stored` with closed buckets
  *      (size, duration, height) so the first real files teach us their shape without opening them;
  *   8. `delete_media` at Recall: done, or 409 (already deleting) -> recorded; anything else -> the sweep.
  *
- * LOGS. Closed categories and words only: never a URL, key, id, upload id or byte of the file.
+ * LOGS. Closed categories and words only: never a URL, key, id, upload id or byte of the file. A
+ * storage failure (create, part, complete, head) logs ONE warn `r1_meet_video_storage_failed` whose
+ * type is `<step>_<R1StoreError code>[_<http status>]` (`<step>_unknown` for anything else).
  */
 import { createHash } from 'node:crypto';
 import type { RecallBotMedia } from '../../../integrations/recall/types.js';
@@ -41,13 +45,16 @@ import {
   type R1MeetVideoHostClass,
 } from './meet-video-facts.js';
 import type { R1MeetVideoRow, R1MeetVideoStore } from './meet-video-store.js';
-import type { R1ObjectStore } from './store.js';
+import { isR1StoreError, type R1ObjectStore } from './store.js';
 
 export const R1_MEET_VIDEO_QUEUE = 'r1.recording.meet_video';
 export const R1_MEET_VIDEO_FILE = 'meet-video.mp4';
 /** The owner's cap: 2 GiB. */
 export const R1_MEET_VIDEO_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-/** One part held in memory at a time (R2 needs at least 5 MiB for every part but the last). */
+/**
+ * One part held in memory at a time. Every part but the last is EXACTLY this size: R2 needs at least
+ * 5 MiB for every part but the last, and all of those the SAME size.
+ */
 export const R1_MEET_VIDEO_PART_BYTES = 16 * 1024 * 1024;
 export const R1_MEET_VIDEO_MAX_ATTEMPTS = 12;
 export const R1_MEET_VIDEO_NO_VIDEO_AFTER_MS = 30 * 60 * 1000;
@@ -63,7 +70,24 @@ export const R1_MEET_VIDEO_LOGS = Object.freeze({
   recallDeleted: 'r1_meet_video_recall_deleted',
   recallDeleteFailed: 'r1_meet_video_recall_delete_failed',
   recallDeleteOverdue: 'r1_meet_video_recall_delete_overdue',
+  storageFailed: 'r1_meet_video_storage_failed',
 } as const);
+
+/** The storage steps of a copy, as the storage-failure line names them. */
+type R1MeetVideoStorageStep = 'create' | 'part' | 'complete' | 'head';
+
+/**
+ * ONE warn line for a storage failure: the step and the closed R1StoreError code (plus the HTTP status
+ * when the provider gave one). Never the provider text, URL, key, bucket or any id.
+ */
+function logStorageFailure(deps: R1MeetVideoDeps, step: R1MeetVideoStorageStep, error: unknown): void {
+  let code = 'unknown';
+  if (isR1StoreError(error)) {
+    const status = error.status;
+    code = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? `${error.code}_${status}` : error.code;
+  }
+  deps.log.warn({ error_category: R1_MEET_VIDEO_LOGS.storageFailed, error_type: `${step}_${code}` });
+}
 
 /** A recording Recall has finished with: its media list is final. */
 const R1_MEET_VIDEO_RECORDING_SETTLED = new Set(['done', 'failed', 'deleted']);
@@ -214,7 +238,10 @@ async function abortQuietly(store: R1ObjectStore, key: string, uploadId: string)
 
 /**
  * Stream the link into a multipart upload: ONE part (16 MiB) in memory at a time, hashed and scanned
- * as it passes. Answers the run's result, or `expired` when the link must be asked for again.
+ * as it passes. Every part but the last is exactly R1_MEET_VIDEO_PART_BYTES (R2's uniform-part rule):
+ * a chunk that crosses the boundary is split and its rest starts the next part, so memory stays at
+ * about one part plus one chunk. Answers the run's result, or `expired` when the link must be asked
+ * for again.
  */
 async function copyToStore(
   deps: R1MeetVideoDeps,
@@ -248,7 +275,8 @@ async function copyToStore(
   let uploadId: string;
   try {
     uploadId = await store.createMultipart(key, 'video/mp4');
-  } catch {
+  } catch (error) {
+    logStorageFailure(deps, 'create', error);
     controller.abort();
     return later(deps, row, 'storage_unavailable', R1_MEET_VIDEO_WAIT_SECONDS);
   }
@@ -257,16 +285,26 @@ async function copyToStore(
   const hash = createHash('sha256');
   const facts = createMp4FactsScanner();
   const parts: Array<{ n: number; etag: string }> = [];
+  // The bytes of the part being filled: views of the stream's chunks, never more than one part's worth.
   let pending: Buffer[] = [];
   let pendingBytes = 0;
   let total = 0;
   const flush = async (): Promise<void> => {
-    if (pendingBytes === 0) return;
+    if (pendingBytes === 0) return; // never a zero-length part (an exact multiple ends on a full part)
     const body = Buffer.concat(pending, pendingBytes);
     pending = [];
     pendingBytes = 0;
     const n = parts.length + 1;
-    parts.push({ n, etag: await store.uploadPart(key, uploadId, n, body) });
+    let etag: string;
+    try {
+      etag = await store.uploadPart(key, uploadId, n, body);
+    } catch (error) {
+      // Logged here so the line tells a storage failure from a download stream break (both defer
+      // `copy_interrupted` below).
+      logStorageFailure(deps, 'part', error);
+      throw error;
+    }
+    parts.push({ n, etag });
   };
   try {
     for await (const chunk of response.body) {
@@ -278,9 +316,15 @@ async function copyToStore(
       }
       hash.update(chunk);
       facts.push(chunk);
-      pending.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-      pendingBytes += chunk.byteLength;
-      if (pendingBytes >= R1_MEET_VIDEO_PART_BYTES) await flush();
+      let rest = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      while (rest.length > 0) {
+        // Take only what completes the current part; the rest of the chunk starts the next one.
+        const take = Math.min(rest.length, R1_MEET_VIDEO_PART_BYTES - pendingBytes);
+        pending.push(take === rest.length ? rest : rest.subarray(0, take));
+        pendingBytes += take;
+        rest = rest.subarray(take);
+        if (pendingBytes === R1_MEET_VIDEO_PART_BYTES) await flush();
+      }
     }
     await flush();
   } catch {
@@ -299,19 +343,27 @@ async function copyToStore(
     await abortQuietly(store, key, uploadId);
     return end(deps, row, 'none', 'recording_erased');
   }
-  let etag: string | null = null;
   try {
     await store.completeMultipart(key, uploadId, parts);
-    const head = await store.head(key);
-    if (head === null || head.bytes !== total) {
-      await store.remove([key]).catch(() => undefined);
-      return later(deps, row, 'verify_failed', R1_MEET_VIDEO_WAIT_SECONDS);
-    }
-    etag = head.etag;
-  } catch {
+  } catch (error) {
+    logStorageFailure(deps, 'complete', error);
     await abortQuietly(store, key, uploadId);
     return later(deps, row, 'storage_unavailable', R1_MEET_VIDEO_WAIT_SECONDS);
   }
+  let head: Awaited<ReturnType<R1ObjectStore['head']>>;
+  try {
+    head = await store.head(key);
+  } catch (error) {
+    logStorageFailure(deps, 'head', error);
+    // The upload is already complete (this abort finds nothing); the next run copies over the object.
+    await abortQuietly(store, key, uploadId);
+    return later(deps, row, 'storage_unavailable', R1_MEET_VIDEO_WAIT_SECONDS);
+  }
+  if (head === null || head.bytes !== total) {
+    await store.remove([key]).catch(() => undefined);
+    return later(deps, row, 'verify_failed', R1_MEET_VIDEO_WAIT_SECONDS);
+  }
+  const etag = head.etag;
   const nowIso = new Date(deps.now()).toISOString();
   const stored = await deps.rows.update(row.session_id, ['fetching'], {
     status: 'ready', bucket, key, upload_id: null, bytes: total, sha256: hash.digest('hex'), etag, content_type: 'video/mp4',

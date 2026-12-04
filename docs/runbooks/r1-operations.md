@@ -4986,6 +4986,10 @@ now has a video for HR, in the same place and under the same rules as a browser 
   reads Recall ONCE after the call and ends it `none` / `no_video` (no alert). HR then sees the usual
   audio-only note. Until that read (the call itself plus up to about 25 minutes), the page says the
   video is still being saved.
+- **Equal-size parts.** The copy is a multipart upload to R2, and R2 refuses to complete one whose
+  parts (all but the last) are not exactly the same size, so every part but the last is exactly 16 MiB
+  (`R1_MEET_VIDEO_PART_BYTES`). Before this was enforced (2026-12-04), any video over about 32 MiB was
+  refused at the complete step and logged nothing but the defer `storage_unavailable`.
 
 Log lines (all `r1_meet_video_*`, closed words only):
 
@@ -4997,6 +5001,7 @@ Log lines (all `r1_meet_video_*`, closed words only):
 | `r1_meet_video_recall_delete_overdue` | `rows_<n>` | Deletes owed for more than 24 h. Check the Recall key. |
 | `r1_meet_video_failed` | the reason | `too_large` (over 2 GiB), `recall_not_ready` (6 h), `recall_video_failed`, `not_mp4`, `fetch_exhausted`, ... |
 | `r1_meet_video_host_not_allowed` | `aws_other` / `other` / `redirect_<class>` | See above. The media is left at Recall. |
+| `r1_meet_video_storage_failed` | `<step>_<code>` or `<step>_<code>_<status>` | A step of the copy into R2 failed; the job waits and tries again. `<step>` is `create`, `part` (a part upload), `complete` or `head` (the check after complete); `<code>` is the store's closed code (`unavailable`, `access_denied`, `invalid_request`, `no_such_upload`, `bad_response`, ...) or `unknown`; `<status>` is the HTTP status when there was one. A broken download logs no such line (its defer is `copy_interrupted`). |
 | `r1_meet_video_create_rejected` | category, `http_status` | The video create was refused; the bot was created without video. |
 | `r1_meet_video_switch_invalid` | none | The switch holds a value that is neither on nor off: treated as off. |
 
