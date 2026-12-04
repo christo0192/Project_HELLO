@@ -176,6 +176,34 @@ describe('placing turns on the recording', () => {
     expect(row.row).toBe(0);
   });
 
+  it('marks nothing as an estimate when the recording has its start', () => {
+    const rows = placeTurns(attempt({ turns: [turn(0, 12.5, 'bot', 'opening'), turn(1, 40, 'candidate', 'opening')] }), 'Ava Example', null);
+    expect(rows.map((row) => [row.startSec, row.approximate])).toEqual([[12.5, false], [40, false]]);
+  });
+
+  it('places a playable recording with no stored start from the first timed turn, as an estimate', () => {
+    const rows = placeTurns(
+      attempt({
+        recording: recording({ started_at_ms: null }),
+        turns: [turn(0, 12.5, 'bot', 'opening'), { ...turn(1, 40, 'candidate', 'opening'), turn_ended_at_ms: START + 52_000 }, turn(2, null, 'bot', 'opening')],
+      }),
+      'Ava Example',
+      null,
+    );
+    expect(rows.map((row) => row.startSec)).toEqual([0, 27.5, null]);
+    expect(rows.map((row) => row.approximate)).toEqual([true, true, false]);
+    expect(rows[1].endSec).toBe(39.5);
+  });
+
+  it('estimates nothing for a recording that cannot play', () => {
+    const rows = placeTurns(
+      attempt({ recording: recording({ state: 'failed', started_at_ms: null }), turns: [turn(0, 12.5, 'bot', 'opening')] }),
+      'Ava Example',
+      null,
+    );
+    expect(rows[0]).toMatchObject({ startSec: null, approximate: false, callSec: 0 });
+  });
+
   it('leaves a turn without a time untimed, rather than giving it a wrong one', () => {
     const rows = placeTurns(attempt({ turns: [turn(0, 1, 'bot', 'opening'), turn(1, null, 'candidate', 'opening')] }), 'Ava Example', null);
     expect(rows[1].startSec).toBeNull();

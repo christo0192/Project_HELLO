@@ -18,6 +18,7 @@ import type {
   R1TurnPhase,
 } from '../lib/r1-types';
 import { R1ReviewPage } from './R1ReviewPage';
+import { installPointerEvent, pointerDown, pointerMove } from '../test/pointer';
 
 const mockApi = vi.hoisted(() => ({
   getR1Review: vi.fn(),
@@ -1438,12 +1439,86 @@ describe('Recording: seeking from the transcript', () => {
     expect(state.currentTime).toBe(199.75);
   });
 
+  it('a recording with no stored start is placed from its first turn: "≈" on every time, and each still plays', async () => {
+    const body = review();
+    body.attempts[0] = attempt({ recording: recording({ started_at_ms: null }) });
+    await opened(body, '?tab=recording');
+    expect(screen.getByText('Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.')).toBeInTheDocument();
+    // The first turn, at 5 s, is the file's start: the turn at 125 s plays at about 2:00.
+    const estimated = screen.getByRole('button', { name: 'Play from about 2:00, turn 3' });
+    expect(estimated).toHaveTextContent('≈2:00');
+    fireEvent.click(estimated);
+    const el = await waitFor(() => {
+      const found = document.querySelector('video');
+      expect(found).not.toBeNull();
+      return found as HTMLVideoElement;
+    });
+    const state = drive(el);
+    fireEvent.loadedMetadata(el);
+    expect(state.sets).toEqual([119.75]);
+    expect(state.paused).toBe(false);
+  });
+
+  it('says nothing is estimated when the recording has its start', async () => {
+    await opened(review(), '?tab=recording');
+    expect(screen.queryByText(/are estimated from its first turn/)).not.toBeInTheDocument();
+    expect(timecode('2:05')).not.toHaveTextContent('≈');
+  });
+
   it('marks a turn with no time plainly, and offers no button for it', async () => {
     const body = review();
     body.attempts[0].turns = [turn(0, null, 'bot', 'opening', 'A line with no time.')];
     await opened(body, '?tab=recording');
     expect(screen.queryByRole('button', { name: /^Play from/ })).not.toBeInTheDocument();
     expect(screen.getByText('No time')).toBeInTheDocument();
+  });
+});
+
+describe('Recording: dragging the strip', () => {
+  const rail = () => screen.getByRole('slider', { name: 'Position in the recording' });
+  const position = () => screen.getByTestId('position').textContent;
+  const sized = () => {
+    rail().getBoundingClientRect = () => ({ left: 0, width: 1500, top: 0, height: 100, right: 1500, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
+  };
+
+  beforeEach(installPointerEvent);
+
+  it('moves only the clock while dragging, holds off the media, and seeks once where it is let go', async () => {
+    await opened(review(), '?tab=recording');
+    const { el, state } = await pressPlay();
+    sized();
+    // 1 px is 1 s on a 1500 s scale.
+    pointerDown(rail(), 300);
+    expect(position()).toBe('5:00');
+    moveTo(el, state, 40);
+    expect(position()).toBe('5:00');
+    pointerMove(rail(), 600);
+    fireEvent.pointerUp(rail(), { pointerId: 1, pointerType: 'mouse', clientX: 600 });
+    expect(state.sets.at(-1)).toBe(600);
+    expect(position()).toBe('10:00');
+    expect(rail()).toHaveAttribute('aria-valuetext', '10 minutes of 25 minutes');
+  });
+
+  it('puts the position back when the drag is given up, and seeks nothing', async () => {
+    await opened(review(), '?tab=recording');
+    const { state } = await pressPlay();
+    sized();
+    const before = state.sets.length;
+    pointerDown(rail(), 300);
+    fireEvent.keyDown(rail(), { key: 'Escape' });
+    expect(position()).toBe('0:00');
+    expect(state.sets).toHaveLength(before);
+  });
+
+  it('mints nothing when nothing is loaded: the next Play starts where it was left', async () => {
+    await opened(review(), '?tab=recording');
+    sized();
+    pointerDown(rail(), 300);
+    fireEvent.pointerUp(rail(), { pointerId: 1, pointerType: 'mouse', clientX: 300 });
+    expect(position()).toBe('5:00');
+    expect(mockApi.getR1Recording).not.toHaveBeenCalled();
+    const { state } = await pressPlay();
+    expect(state.sets).toEqual([300]);
   });
 });
 

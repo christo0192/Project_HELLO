@@ -2,7 +2,9 @@
  * The right panel of Recording: the transcript as a log sheet.
  *
  * The timecode is the seek button and the words are plain text, so a reader can select and copy them.
- * Timecode and turn number sit in the margin; the turn number is the one the scorecard cites.
+ * Timecode and turn number sit in the margin; the turn number is the one the scorecard cites. A time
+ * placed by an estimate (a recording with no stored start, `placeTurns`) prints "≈", still plays, and a
+ * line above the turns says so.
  *
  * The active row is a shaded printed field, a ▶ glyph and a heavier timecode, so it never depends on
  * one step of fill alone. Highlighter wash means cited words and nothing else; a search match is not
@@ -21,6 +23,7 @@ import type { PointerEvent, ReactNode } from 'react';
 import { Button, SegmentedControl, TextField, cx } from '../design';
 import { clockText } from '../../lib/r1-recording';
 import { highlightRanges, phaseLabel } from '../../lib/r1-review';
+import { FIRST_TURN_ESTIMATE_NOTE } from '../talent/sessionLegs';
 import type { PlacedTurn } from '../../lib/r1-review';
 
 type Filter = 'all' | 'candidate';
@@ -70,13 +73,14 @@ const Row = memo(function Row({ turn, active, onSeek }: RowProps) {
           <button
             type="button"
             onClick={() => onSeek(turn.row)}
-            aria-label={`Play from ${clockText(turn.startSec)}, turn ${turn.turn_index}`}
+            aria-label={`Play from ${turn.approximate ? 'about ' : ''}${clockText(turn.startSec)}, turn ${turn.turn_index}`}
             className={cx(
               'block rounded-evidence hover:underline focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]',
               active ? 'font-semibold text-ink' : 'text-ink-secondary',
             )}
           >
             {active && <span aria-hidden="true">▶ </span>}
+            {turn.approximate && '≈'}
             {clockText(turn.startSec)}
           </button>
         ) : time !== null ? (
@@ -164,6 +168,7 @@ export function ReviewTranscript({ turns, activeRow, onSeek, visible, emptyText,
   );
 
   const narrowed = shown.length !== turns.length;
+  const estimated = useMemo(() => turns.some((turn) => turn.approximate), [turns]);
   const stopFollowing = () => setFollowing(false);
   const onScroll = () => {
     const scroller = scrollerRef.current;
@@ -188,6 +193,7 @@ export function ReviewTranscript({ turns, activeRow, onSeek, visible, emptyText,
         <p className="text-meta tabular-nums text-ink-tertiary">
           {narrowed ? `${shown.length} of ${turns.length} turns` : `${turns.length} turns`}
         </p>
+        {estimated && <p className="text-meta text-ink-secondary">{FIRST_TURN_ESTIMATE_NOTE}</p>}
         <div className="flex items-center gap-2">
           <TextField
             type="search"

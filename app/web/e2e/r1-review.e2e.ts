@@ -10,7 +10,7 @@
 import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { ARTIFACTS_DIR, auditA11y } from './fixtures/axe';
-import { ADMIN_USER_ID, R1_CANDIDATE_ID, R1_ROUND_ID, R1_REVIEW_CUT_TURN, R1_REVIEW_SEEK_SEC, R1_SESSION_ATTEMPT_1, R1_SESSION_ATTEMPT_2, r1ReviewTooShort, r1ReviewWithWarnings } from './fixtures/data';
+import { ADMIN_USER_ID, R1_CANDIDATE_ID, R1_REC_LENGTH_SEC, R1_ROUND_ID, R1_REVIEW_CUT_TURN, R1_REVIEW_SEEK_SEC, R1_SESSION_ATTEMPT_1, R1_SESSION_ATTEMPT_2, r1ReviewTooShort, r1ReviewWithWarnings } from './fixtures/data';
 import { expect, test, type AppHarness } from './fixtures/harness';
 import { horizontalOverflow } from './fixtures/layout';
 
@@ -292,6 +292,68 @@ test.describe('the strip and the transcript answer the reader', () => {
     await app.goto(`${ADDRESS}?tab=recording`);
     await page.locator('[data-phase]').last().click();
     await expect(page.getByTestId('position')).not.toHaveText('0:00');
+  });
+
+  test('the playhead is dragged, and a drag starts nothing and mints nothing', async ({ app, page }) => {
+    await app.goto(`${ADDRESS}?tab=recording`);
+    const rail = page.getByRole('slider', { name: 'Position in the recording' });
+    const box = (await rail.boundingBox())!;
+    const max = Number(await rail.getAttribute('aria-valuemax'));
+    // The scale is the review's length; the file the mint serves is shorter, so the drag stays inside it.
+    const to = (R1_REC_LENGTH_SEC * 0.6) / max;
+    const y = box.y + 12;
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * (to / 2), y, { steps: 4 });
+    await page.mouse.move(box.x + box.width * to, y, { steps: 4 });
+    await page.mouse.up();
+    const landed = Number(await rail.getAttribute('aria-valuenow'));
+    expect(landed).toBeGreaterThan(R1_REC_LENGTH_SEC * 0.5);
+    expect(landed).toBeLessThan(R1_REC_LENGTH_SEC * 0.7);
+    await expect(page.getByTestId('position')).not.toHaveText('0:00');
+    await expect(page.locator('video, audio')).toHaveCount(0);
+    expect(mints(app)).toHaveLength(0);
+
+    // Play starts where the drag left it.
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    const video = page.locator('video');
+    await expect(video).toHaveCount(1);
+    await expect.poll(() => position(video)).toBeGreaterThanOrEqual(landed - 1);
+  });
+
+  test('the keys step the rail and it says where it is as a sentence', async ({ app, page }) => {
+    await app.goto(`${ADDRESS}?tab=recording`);
+    const rail = page.getByRole('slider', { name: 'Position in the recording' });
+    await rail.focus();
+    await page.keyboard.press('PageUp');
+    await expect(rail).toHaveAttribute('aria-valuenow', '15');
+    await expect(rail).toHaveAttribute('aria-valuetext', /^15 seconds of \d+ minutes?( \d+ seconds?)?$/);
+    await page.keyboard.press('ArrowRight');
+    await expect(rail).toHaveAttribute('aria-valuenow', '20');
+    await page.keyboard.press('PageDown');
+    await expect(rail).toHaveAttribute('aria-valuenow', '5');
+    await page.keyboard.press('Home');
+    await expect(rail).toHaveAttribute('aria-valuetext', /^0 seconds of /);
+  });
+
+  test('a recording with no stored start reads "≈" on every time, and a time still plays', async ({ app, page }, testInfo) => {
+    const review = app.db.r1.review;
+    app.db.r1.review = {
+      ...review,
+      attempts: review.attempts.map((attempt) => ({ ...attempt, recording: { ...attempt.recording, started_at_ms: null } })),
+    };
+    await app.goto(`${ADDRESS}?tab=recording`);
+    await expect(page.getByText('Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.')).toBeVisible();
+    const estimated = page.locator('[data-turn-row="3"]').getByRole('button', { name: /^Play from about / });
+    const text = (await estimated.textContent())!;
+    const [, minutes, seconds] = /≈(\d+):(\d\d)/.exec(text)!;
+    const at = Number(minutes) * 60 + Number(seconds);
+    await estimated.click();
+    const video = page.locator('video');
+    await expect(video).toHaveCount(1);
+    await expect.poll(() => position(video)).toBeGreaterThanOrEqual(at - 1);
+    expect(await position(video)).toBeLessThan(at + 5);
+    await auditA11y(page, testInfo, 'r1-review-recording-estimated', { strict: true });
   });
 
   test('a move of the panel\'s own keeps following: its `scroll` is not the reader', async ({ app, page }) => {

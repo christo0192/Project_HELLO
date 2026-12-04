@@ -41,7 +41,7 @@ import type { R1RecordingPlayback, R1SettingsResponse, R1UsageResponse } from '.
 import type { AshbyStageMilestone } from '../../src/lib/ashby-stages';
 import { R1_MEET_BOOKING_STATUSES } from '../../src/lib/r1-meet-bookings-types';
 import type { R1MeetBooking, R1MeetBookingsBody } from '../../src/lib/r1-meet-bookings-types';
-import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIEW_LINK_ID, SEEK_ATTEMPT_IDS, STAR_CANDIDATE_ID, funnelSummary, phoneSlots, type Dataset } from './data';
+import { ADMIN_USER_ID, PHONE_WINDOW, R1_CANDIDATE_ID, R1_ROUND_ID, SCOPED_REVIEW_LINK_ID, SEEK_ATTEMPT_IDS, SEEK_LEGLESS_SESSION_ID, STAR_CANDIDATE_ID, funnelSummary, phoneSlots, type Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 import { impactCandidates, impactSummary } from './impact';
 
@@ -456,7 +456,8 @@ const ROUTES: Array<[string, string, Handler]> = [
     return assessment ? ok(assessment) : notFound('assessment');
   }],
   ['GET', '/api/recordings/attempts/:id/download', ({ params }) => ok({ url: SEEK_ATTEMPT_IDS.includes(params.id) ? LONG_SILENT_WAV : SILENT_WAV, content_type: 'audio/wav' })],
-  ['GET', '/api/recordings/:id/download', () => ok({ url: SILENT_WAV, content_type: 'audio/wav' })],
+  // The legless seek session plays the long clip, so a seek lands where it was asked to.
+  ['GET', '/api/recordings/:id/download', ({ params }) => ok({ url: params.id === SEEK_LEGLESS_SESSION_ID ? LONG_SILENT_WAV : SILENT_WAV, content_type: 'audio/wav' })],
 
   // ── LiveKit browser screening (candidate + recruiter "call now") ───
   ['POST', '/api/livekit/start', () => ok({ session_id: mintId(), room_name: 'e2e-room', url: 'ws://livekit.e2e.invalid' })],

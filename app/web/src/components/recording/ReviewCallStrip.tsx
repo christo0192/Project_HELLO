@@ -17,12 +17,22 @@
  *
  * The ticks are real buttons. The picture itself is one `role="img"` with the whole strip in words.
  * Moving the playhead is not animated: a cue is instant.
+ *
+ * The bar is also the position control, when the host takes `onSeek`: a transparent slider over the
+ * bar row only, beside the picture and never around it (a slider's children are presentational), and
+ * never over the ticks, which stay buttons in their own row. Press, drag and let go, with a mouse, a pen
+ * or a finger: the drag is a preview (`onScrub`, one per frame) and letting go is the one commit, as a
+ * press that does not move is. A vertical swipe still scrolls the page. Escape or a lost pointer puts the
+ * position back. Within 4 px of a turn's start it lands on the turn. The keys step it: arrows 5 s, Page
+ * Up and Page Down 15 s, Home and End to either end, each a commit. Scrubbing starts nothing: the host
+ * decides what a commit does to the audio.
  */
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, PointerEvent } from 'react';
 import { cx } from '../design/cx';
 import { evidenceNumberClass, type JudgementFamily } from '../design/tones';
-import { dropStartSec, layoutTickLabels, stripAxis, stripBreaks, timecode } from './callStripGeometry';
+import { dropStartSec, layoutTickLabels, positionWords, stripAxis, stripBreaks, timecode } from './callStripGeometry';
 import type { StripDrop, StripSegment } from './callStripGeometry';
 
 const STRIP_HEIGHT = 24;
@@ -31,6 +41,22 @@ const AI_HEIGHT = 8;
 const TICK_BOX = 22;
 const FALLBACK_WIDTH = 1000;
 const NO_GAPS: readonly StripDrop[] = [];
+/** A press this close to a turn's start lands on it. */
+const SNAP_PX = 4;
+/** A pointer that moves less than this between press and release is a click. */
+const CLICK_SLOP_PX = 3;
+const ARROW_STEP_SEC = 5;
+const PAGE_STEP_SEC = 15;
+
+/** A drag in progress: the pointer it follows, where it was pressed, and where it is now. */
+interface Drag {
+  pointerId: number;
+  startX: number;
+  sec: number;
+  /** It has gone further than a click would. */
+  moved: boolean;
+  frame: number | null;
+}
 
 export interface ReviewCallStripTick {
   number: number;
@@ -64,6 +90,12 @@ export interface ReviewCallStripProps {
   onTick?: (number: number) => void;
   /** The whole strip in words: length, share, consent time, drops and quote count. */
   alternative: string;
+  /** A position was chosen on the bar: a press, the end of a drag, or a key. Absent: the bar is a picture only. */
+  onSeek?: (sec: number) => void;
+  /** The position while a drag is under way; null when the drag was given up and the position goes back. */
+  onScrub?: (sec: number | null) => void;
+  /** The end is an estimate, so the slider says "of about". */
+  aboutEnd?: boolean;
   className?: string;
 }
 
@@ -78,6 +110,9 @@ export function ReviewCallStrip({
   activeTick = null,
   onTick,
   alternative,
+  onSeek,
+  onScrub,
+  aboutEnd = false,
   className,
 }: ReviewCallStripProps) {
   const hatchId = `hatch-${useId().replace(/:/g, '')}`;
@@ -110,6 +145,102 @@ export function ReviewCallStrip({
     [ordered, percent, width],
   );
   const stepsBack = (tick: ReviewCallStripTick) => tick.quiet === true && tick.number !== activeTick;
+
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const turnStarts = useMemo(() => segments.map((segment) => segment.startSec), [segments]);
+  const position = Math.min(endSec, Math.max(0, positionSec ?? 0));
+
+  /** The moment under a pointer, landing on a turn's start within a few pixels of it. */
+  const secAtPointer = (clientX: number): number => {
+    const box = barRef.current?.getBoundingClientRect();
+    if (!box || box.width <= 0 || endSec <= 0) return position;
+    const x = Math.min(box.width, Math.max(0, clientX - box.left));
+    const near = turnStarts.find((start) => Math.abs((percent(start) / 100) * box.width - x) <= SNAP_PX);
+    return near ?? axis.secAt((x / box.width) * 100);
+  };
+
+  const endDrag = (drag: Drag) => {
+    if (drag.frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(drag.frame);
+    dragRef.current = null;
+    setDragging(false);
+  };
+
+  /** One preview a frame, however fast the pointer reports. */
+  const preview = (drag: Drag) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      onScrub?.(drag.sec);
+      return;
+    }
+    if (drag.frame !== null) return;
+    drag.frame = requestAnimationFrame(() => {
+      drag.frame = null;
+      if (dragRef.current === drag) onScrub?.(drag.sec);
+    });
+  };
+
+  const giveUp = () => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    endDrag(drag);
+    onScrub?.(null);
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    // No text selection and no drag image: the bar is being moved.
+    event.preventDefault();
+    const bar = event.currentTarget;
+    bar.focus({ preventScroll: true });
+    bar.setPointerCapture?.(event.pointerId);
+    const sec = secAtPointer(event.clientX);
+    const drag: Drag = { pointerId: event.pointerId, startX: event.clientX, sec, moved: false, frame: null };
+    dragRef.current = drag;
+    setDragging(true);
+    onScrub?.(sec);
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.moved && Math.abs(event.clientX - drag.startX) < CLICK_SLOP_PX) return;
+    drag.moved = true;
+    drag.sec = secAtPointer(event.clientX);
+    preview(drag);
+  };
+
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const sec = drag.moved || Math.abs(event.clientX - drag.startX) >= CLICK_SLOP_PX ? secAtPointer(event.clientX) : drag.sec;
+    endDrag(drag);
+    onSeek?.(sec);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      if (!dragRef.current) return;
+      event.preventDefault();
+      giveUp();
+      return;
+    }
+    const steps: Record<string, number> = {
+      ArrowRight: position + ARROW_STEP_SEC,
+      ArrowUp: position + ARROW_STEP_SEC,
+      ArrowLeft: position - ARROW_STEP_SEC,
+      ArrowDown: position - ARROW_STEP_SEC,
+      PageUp: position + PAGE_STEP_SEC,
+      PageDown: position - PAGE_STEP_SEC,
+      Home: 0,
+      End: endSec,
+    };
+    const target = steps[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    if (dragRef.current) giveUp();
+    onSeek?.(Math.min(endSec, Math.max(0, target)));
+  };
 
   return (
     <div ref={rootRef} data-call-strip="" className={cx('relative', className)}>
@@ -148,7 +279,7 @@ export function ReviewCallStrip({
         })}
       </div>
 
-      <div className="chart-paper relative h-6">
+      <div ref={barRef} className="chart-paper relative h-6">
         <svg role="img" aria-label={alternative} className="block h-6 w-full overflow-visible">
           <defs>
             <pattern id={hatchId} width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -220,6 +351,33 @@ export function ReviewCallStrip({
             data-playhead=""
             className="pointer-events-none absolute -bottom-1 -top-1 w-0.5 -translate-x-px bg-ink"
             style={{ left: `${percent(positionSec)}%` }}
+          >
+            {/* The grip says the line can be taken. The slider over the bar is the control. */}
+            {onSeek && (
+              <span data-playhead-grip="" className="absolute -top-1 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-ink" />
+            )}
+          </span>
+        )}
+        {onSeek && (
+          <div
+            role="slider"
+            tabIndex={0}
+            aria-label="Position in the recording"
+            aria-valuemin={0}
+            aria-valuemax={Math.floor(endSec)}
+            aria-valuenow={Math.floor(position)}
+            aria-valuetext={positionWords(position, endSec, aboutEnd)}
+            data-strip-slider=""
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={giveUp}
+            onLostPointerCapture={giveUp}
+            onKeyDown={onKeyDown}
+            className={cx(
+              'absolute inset-0 touch-pan-y select-none rounded-evidence focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]',
+              dragging ? 'cursor-grabbing' : 'cursor-pointer',
+            )}
           />
         )}
       </div>
