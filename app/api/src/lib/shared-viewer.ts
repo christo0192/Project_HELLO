@@ -35,6 +35,7 @@ import {
   normalizeEmailForAccess,
   parseJwtPayload,
   verifyToken,
+  type SharedPrincipalCheck,
   type TokenVerifier,
 } from './auth.js';
 import { supabase } from './supabase.js';
@@ -143,6 +144,33 @@ export async function resolveSharedViewer(
   } catch {
     return { ok: false, status: 401 };
   }
+}
+
+/**
+ * M039 revision 2: the check the GLOBAL requireAuth runs when the allowlist denied a verified login
+ * (lib/auth.ts `resolveFullAuth`, opt-in `sharedCheck`). Steps 3-6 above on the already-verified
+ * user (no second token verification). True only for `ok` with `has_role` false: `has_role` true
+ * (an active allowlist entry, so the staff check failed for a passing reason) and every other answer
+ * stay today's 403. Never rejects. A shared principal is never written anywhere (no membership row,
+ * no allowlist entry): the RPC is read-only (0157).
+ */
+export function createSharedPrincipalCheck(resolveShared: SharedAccessResolver): SharedPrincipalCheck {
+  return async (token, user) => {
+    try {
+      const userId = CANONICAL_UUID.test(user.id) ? user.id : null;
+      if (!userId) return false;
+      if (user.emailVerified !== true) return false;
+      if (normalizeEmailForAccess(user.email ?? '') === null) return false;
+      const claims = parseJwtPayload(token);
+      const sessionId = claims?.session_id;
+      if (claims?.sub !== userId) return false;
+      if (typeof sessionId !== 'string' || !CANONICAL_UUID.test(sessionId)) return false;
+      const decision = await resolveShared(userId, sessionId);
+      return decision?.status === 'ok' && decision.hasRole === false;
+    } catch {
+      return false;
+    }
+  };
 }
 
 /**
