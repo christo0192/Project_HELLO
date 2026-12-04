@@ -4,7 +4,7 @@ import { R1ScenarioCard } from './R1ScenarioCard';
 
 function card(leadName: string | null = 'Meera Iyer') {
   const view = render(<R1ScenarioCard leadName={leadName} />);
-  return { ...view, region: screen.getByRole('region', { name: 'Your role-play' }) };
+  return { ...view, region: screen.getByRole('region', { name: 'Your mock call' }) };
 }
 
 describe('the scenario card', () => {
@@ -43,7 +43,7 @@ describe('the scenario card', () => {
       'Your goal: understand their needs, handle their concerns, and help them enrol or agree a next step.',
     );
     expect(region).toHaveTextContent(
-      'The interviewer stays in character until they say, “Let’s pause the role-play here.”',
+      'The interviewer stays in character until they say, “Let’s pause the mock call here.”',
     );
   });
 
@@ -57,7 +57,7 @@ describe('the scenario card', () => {
 
   it('is one labelled region with a heading, and nothing live', () => {
     const { region, container } = card();
-    expect(within(region).getByRole('heading', { level: 2, name: 'Your role-play' })).toBeVisible();
+    expect(within(region).getByRole('heading', { level: 2, name: 'Your mock call' })).toBeVisible();
     expect(container.querySelector('[aria-live], [role="status"], [role="alert"]')).toBeNull();
   });
 
@@ -70,7 +70,7 @@ describe('the scenario card', () => {
 describe('the scenario card as a facts strip', () => {
   function strip(leadName: string | null = 'Meera Iyer') {
     const view = render(<R1ScenarioCard leadName={leadName} compact />);
-    return { ...view, region: screen.getByRole('region', { name: 'Your role-play' }) };
+    return { ...view, region: screen.getByRole('region', { name: 'Your mock call' }) };
   }
 
   it('keeps the name and exactly the same three facts', () => {
@@ -92,7 +92,7 @@ describe('the scenario card as a facts strip', () => {
 
   it('is the same labelled region, so the way to it does not change', () => {
     const { region } = strip(null);
-    expect(within(region).getByRole('heading', { level: 2, name: 'Your role-play' })).toBeVisible();
+    expect(within(region).getByRole('heading', { level: 2, name: 'Your mock call' })).toBeVisible();
     expect(within(region).getByText('A prospective learner')).toBeVisible();
   });
 

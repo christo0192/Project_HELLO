@@ -76,12 +76,12 @@ describe('phase label', () => {
 describe('scenario card', () => {
   it('is absent until the role-play is on screen', () => {
     renderLive({ leadVisible: false });
-    expect(screen.queryByRole('heading', { name: 'Your role-play' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Your mock call' })).toBeNull();
   });
 
   it('shows, in the briefing, who the candidate is calling, why, and the three course facts', () => {
     renderLive({ leadVisible: true, phase: 'transition' });
-    const card = screen.getByRole('region', { name: 'Your role-play' });
+    const card = screen.getByRole('region', { name: 'Your mock call' });
     expect(within(card).getByText('Meera Iyer')).toBeVisible();
     expect(card).toHaveTextContent('Data Science course');
     expect(card).toHaveTextContent('Program Advisor');
@@ -95,12 +95,12 @@ describe('scenario card', () => {
     renderLive({ leadVisible: true, leadName: null, phase: 'transition' });
     expect(screen.getByText('A prospective learner')).toBeVisible();
     // The facts are static, so they do not wait for the name.
-    expect(screen.getByRole('region', { name: 'Your role-play' })).toHaveTextContent('$9,000');
+    expect(screen.getByRole('region', { name: 'Your mock call' })).toHaveTextContent('$9,000');
   });
 
   it('states the advisor goal and keeps the in-character line in the briefing', () => {
     renderLive({ leadVisible: true, phase: 'transition' });
-    const card = screen.getByRole('region', { name: 'Your role-play' });
+    const card = screen.getByRole('region', { name: 'Your mock call' });
     expect(card).toHaveTextContent('understand their needs');
     expect(card).toHaveTextContent('help them enrol or agree a next step');
     expect(card).toHaveTextContent('stays in character');
@@ -112,7 +112,7 @@ describe('scenario card', () => {
     'shrinks to a facts strip in the %s: the name and the three facts, nothing else',
     (phase) => {
       renderLive({ leadVisible: true, phase });
-      const card = screen.getByRole('region', { name: 'Your role-play' });
+      const card = screen.getByRole('region', { name: 'Your mock call' });
       expect(card).toHaveClass('r1-scenario--compact');
       expect(within(card).getByText('Meera Iyer')).toBeVisible();
       expect(card).toHaveTextContent('$9,000');
@@ -126,9 +126,9 @@ describe('scenario card', () => {
 
   it('grows back to the full card when the interviewer returns to the briefing', () => {
     const { rerender, props } = renderLive({ leadVisible: true, phase: 'roleplay' });
-    expect(screen.getByRole('region', { name: 'Your role-play' })).toHaveClass('r1-scenario--compact');
+    expect(screen.getByRole('region', { name: 'Your mock call' })).toHaveClass('r1-scenario--compact');
     rerender(<R1LiveView {...props} leadVisible phase="transition" />);
-    expect(screen.getByRole('region', { name: 'Your role-play' })).not.toHaveClass(
+    expect(screen.getByRole('region', { name: 'Your mock call' })).not.toHaveClass(
       'r1-scenario--compact',
     );
   });
@@ -140,7 +140,7 @@ describe('role-play clock', () => {
   it('shows the minutes left beside the scenario card, outside the phase status region', () => {
     renderLive({ phase: 'roleplay', leadVisible: true, roleplayClock: clock });
     const timer = screen.getByRole('timer');
-    expect(timer).toHaveTextContent('Role-play · 8 min left');
+    expect(timer).toHaveTextContent('Mock call · 8 min left');
     expect(screen.getByRole('status', { name: '' })).not.toContainElement(timer);
     expect(timer.closest('[aria-live]')).toBeNull();
   });
@@ -161,13 +161,13 @@ describe('role-play clock', () => {
     const stale = { seconds: 480, at: performance.now() - 120_000 };
     renderLive({ phase: 'aside', leadVisible: true, roleplayClock: stale });
     // Two minutes have passed since it arrived, but the role-play was paused: still 8 minutes.
-    expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 8 min left');
+    expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 8 min left');
   });
 
   it('counts down while the role-play is on', () => {
     const running = { seconds: 480, at: performance.now() - 120_000 };
     renderLive({ phase: 'roleplay', leadVisible: true, roleplayClock: running });
-    expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 6 min left');
+    expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 6 min left');
   });
 });
 
@@ -390,7 +390,7 @@ describe('captions', () => {
     expect(log).toHaveAttribute('tabindex', '0');
     expect(log.querySelectorAll('.candidate-caption')).toHaveLength(50);
     // The lead card sits above the captions card in the same column, not inside the log.
-    expect(screen.getByRole('region', { name: 'Your role-play' })).not.toContainElement(log);
+    expect(screen.getByRole('region', { name: 'Your mock call' })).not.toContainElement(log);
     expect(document.querySelectorAll('[role="log"]')).toHaveLength(1);
   });
 });

@@ -779,14 +779,14 @@ describe('live interview', () => {
   it('follows the phase label and shows the lead card only during the role-play', async () => {
     const live = await toLive();
     expect(screen.getByText('Connecting')).toBeVisible();
-    expect(screen.queryByRole('region', { name: 'Your role-play' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Your mock call' })).toBeNull();
 
     act(() => live.handlers.onPhase('icebreaker'));
     expect(screen.getByText('Getting to know you')).toBeVisible();
-    expect(screen.queryByRole('region', { name: 'Your role-play' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Your mock call' })).toBeNull();
 
     act(() => live.handlers.onPhase('transition'));
-    const card = screen.getByRole('region', { name: 'Your role-play' });
+    const card = screen.getByRole('region', { name: 'Your mock call' });
     // The server never names the learner; until the interviewer does, the card is generic.
     expect(within(card).getByText('A prospective learner')).toBeVisible();
     act(() => live.handlers.onLeadName('Meera Iyer'));
@@ -794,14 +794,14 @@ describe('live interview', () => {
     expect(within(card).queryByText('A prospective learner')).toBeNull();
 
     act(() => live.handlers.onPhase('roleplay'));
-    expect(screen.getByText('Role-play')).toBeVisible();
-    expect(screen.getByRole('region', { name: 'Your role-play' })).toBeVisible();
+    expect(screen.getByText('Mock call')).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Your mock call' })).toBeVisible();
 
     act(() => live.handlers.onPhase('paused_disconnected'));
-    expect(screen.getByRole('region', { name: 'Your role-play' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Your mock call' })).toBeVisible();
 
     act(() => live.handlers.onPhase('roleplay_exit'));
-    expect(screen.queryByRole('region', { name: 'Your role-play' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Your mock call' })).toBeNull();
   });
 
   it('fits the live interview to the window, and no other screen', async () => {
@@ -817,7 +817,7 @@ describe('live interview', () => {
     const live = await toLive();
     act(() => live.handlers.onPhase('icebreaker'));
     act(() => live.handlers.onPhase('paused_disconnected'));
-    expect(screen.queryByRole('region', { name: 'Your role-play' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Your mock call' })).toBeNull();
   });
 
   it('labels bot captions as the learner only while the role-play is on', async () => {
@@ -1186,29 +1186,29 @@ describe('the role-play briefing, clock and "I\'m ready"', () => {
       act(() => {
         vi.advanceTimersByTime(120_000);
       });
-      expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 8 min left');
+      expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 8 min left');
 
       act(() => live.handlers.onPhase('roleplay'));
       act(() => {
         vi.advanceTimersByTime(65_000);
       });
-      expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 7 min left');
+      expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 7 min left');
 
       // An aside pauses it at the value it had counted down to, however long the aside is.
       act(() => live.handlers.onPhase('aside'));
       act(() => {
         vi.advanceTimersByTime(300_000);
       });
-      expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 7 min left');
+      expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 7 min left');
 
       // A fresh number from the interviewer wins over the local count.
       act(() => live.handlers.onRoleplayLeft(200));
-      expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 4 min left');
+      expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 4 min left');
       act(() => live.handlers.onPhase('roleplay'));
       act(() => {
         vi.advanceTimersByTime(30_000);
       });
-      expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 3 min left');
+      expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 3 min left');
 
       // The interviewer clears it when the role-play is over.
       act(() => live.handlers.onRoleplayLeft(null));
@@ -1235,7 +1235,7 @@ describe('the role-play briefing, clock and "I\'m ready"', () => {
       act(() => {
         vi.advanceTimersByTime(600_000);
       });
-      expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 5 min left');
+      expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 5 min left');
     } finally {
       vi.useRealTimers();
     }
@@ -1406,7 +1406,7 @@ describe('rejoining within the grace window', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Pass device check' }));
     await screen.findByRole('region', { name: 'Live video interview' });
     expect(screen.getByText('Connecting')).toBeVisible();
-    expect(screen.queryByRole('region', { name: 'Your role-play' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Your mock call' })).toBeNull();
   });
 
   it('closes the link instead when the status check says the interview is over', async () => {

@@ -66,7 +66,7 @@ test.describe('R1 candidate screenshots @shots', () => {
     // The briefing: the interviewer has named the learner and is waiting for "ready".
     await r1.mock.setAgentAttributes({ phase: 'transition', leadname: LEARNER_NAME, awaiting: 'ready' });
     await expect(page.getByRole('button', { name: "I'm ready" })).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Your role-play' }).getByText(LEARNER_NAME)).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Your mock call' }).getByText(LEARNER_NAME)).toBeVisible();
     await shoot(page, project, 'live-briefing');
 
     await page.getByRole('button', { name: "I'm ready" }).click();
@@ -76,8 +76,8 @@ test.describe('R1 candidate screenshots @shots', () => {
     // The role-play: the clock is up, the button is gone.
     await r1.mock.setAgentAttributes({ phase: 'roleplay', awaiting: '', rpleft: '780' });
     await r1.mock.caption('c2', 'Hello? Yes, this is Meera speaking.', true);
-    await expect(page.getByRole('region', { name: 'Your role-play' })).toBeVisible();
-    await expect(page.getByRole('timer')).toHaveText('Role-play · 13 min left');
+    await expect(page.getByRole('region', { name: 'Your mock call' })).toBeVisible();
+    await expect(page.getByRole('timer')).toHaveText('Mock call · 13 min left');
     await expect(page.getByRole('button', { name: "I'm ready" })).toHaveCount(0);
     await shoot(page, project, 'live-roleplay');
 

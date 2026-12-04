@@ -66,20 +66,20 @@ describe('the clock across phase changes', () => {
 
 describe('what the timer says', () => {
   it.each([
-    [840, 'Role-play · 14 min left'],
-    [481, 'Role-play · 9 min left'],
-    [480, 'Role-play · 8 min left'],
-    [479.2, 'Role-play · 8 min left'],
-    [121, 'Role-play · 3 min left'],
-    [120, 'Role-play · 2 min left'],
-    [61, 'Role-play · 2 min left'],
-    [60, 'Role-play · 1 min left'],
-    [59.9, 'Role-play · under a minute left'],
-    [1, 'Role-play · under a minute left'],
-    [0.2, 'Role-play · under a minute left'],
-    [0, 'Role-play · wrapping up'],
-    [-5, 'Role-play · wrapping up'],
-    [Number.NaN, 'Role-play · wrapping up'],
+    [840, 'Mock call · 14 min left'],
+    [481, 'Mock call · 9 min left'],
+    [480, 'Mock call · 8 min left'],
+    [479.2, 'Mock call · 8 min left'],
+    [121, 'Mock call · 3 min left'],
+    [120, 'Mock call · 2 min left'],
+    [61, 'Mock call · 2 min left'],
+    [60, 'Mock call · 1 min left'],
+    [59.9, 'Mock call · under a minute left'],
+    [1, 'Mock call · under a minute left'],
+    [0.2, 'Mock call · under a minute left'],
+    [0, 'Mock call · wrapping up'],
+    [-5, 'Mock call · wrapping up'],
+    [Number.NaN, 'Mock call · wrapping up'],
   ])('%d seconds reads %s', (seconds, text) => {
     expect(roleplayClockText(seconds)).toBe(text);
   });
