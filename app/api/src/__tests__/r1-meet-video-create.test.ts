@@ -89,7 +89,7 @@ describe('the kill switch', () => {
 
 describe('the create body', () => {
   it('unset (the shipped default): the video body, byte for byte, under today\'s key', async () => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     await expect(ensureBot(h.deps, b.id, h.meta())).resolves.toMatchObject({ code: 'bot_scheduled' });
     expect(sent(h, 0)).toBe(JSON.stringify(body(b.id, b.row().start_at as string, true)));
@@ -97,14 +97,14 @@ describe('the create body', () => {
     expect(errors(h)).toEqual([]);
   });
   it.each(['0', 'false', 'off', 'no'])('%s: today\'s body, byte for byte', async (value) => {
-    const h = createR1MeetHarness({ env: { R1_MEET_VIDEO_ENABLED: value } });
+    const h = createR1MeetHarness({ env: { R1_MEET_VIDEO_ENABLED: value, R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     await ensureBot(h.deps, b.id, h.meta());
     expect(sent(h, 0)).toBe(JSON.stringify(body(b.id, b.row().start_at as string, false)));
     expect(errors(h)).toEqual([]);
   });
   it('a malformed value: OFF (the proven path) with one closed alert, no value logged', async () => {
-    const h = createR1MeetHarness({ env: { R1_MEET_VIDEO_ENABLED: 'maybe-later' } });
+    const h = createR1MeetHarness({ env: { R1_MEET_VIDEO_ENABLED: 'maybe-later', R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     await ensureBot(h.deps, b.id, h.meta());
     expect(sent(h, 0)).toBe(JSON.stringify(body(b.id, b.row().start_at as string, false)));
@@ -115,7 +115,7 @@ describe('the create body', () => {
 
 describe('the interview is never lost to the video', () => {
   it('refused with video (400), accepted without: one bot, under <key>-nv, one closed alert', async () => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     h.recall.failNext(400, { body: { recording_config: ['Invalid.'] } });
     await expect(ensureBot(h.deps, b.id, h.meta())).resolves.toMatchObject({ code: 'bot_scheduled' });
@@ -128,7 +128,7 @@ describe('the interview is never lost to the video', () => {
     expect(errors(h)).toEqual([{ error_category: 'r1_meet_video_create_rejected', error_type: 'bad_request', http_status: 400 }]);
   });
   it('a 422 is a body refusal too', async () => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     h.recall.failNext(422, { body: { detail: 'Unprocessable.' } });
     await expect(ensureBot(h.deps, b.id, h.meta())).resolves.toMatchObject({ code: 'bot_scheduled' });
@@ -136,7 +136,7 @@ describe('the interview is never lost to the video', () => {
     expect(errors(h)[0]).toMatchObject({ error_category: 'r1_meet_video_create_rejected', http_status: 422 });
   });
   it('refused both ways: today\'s failure handling (rotate, bot_create_failed), no bot', async () => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     h.recall.failNext(400, { body: { recording_config: ['Invalid.'] } });
     h.recall.failNext(400, { body: { meeting_url: ['Invalid.'] } });
@@ -150,7 +150,7 @@ describe('the interview is never lost to the video', () => {
     ]);
   });
   it.each([429, 500, 503, 507])('a transient %s is NOT a body refusal: deferred, retried WITH video, never downgraded', async (status) => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     h.recall.failNext(status, status === 429 ? { headers: { 'Retry-After': '7' } } : {});
     await expect(ensureBot(h.deps, b.id, h.meta())).resolves.toMatchObject({ outcome: 'defer' });
@@ -162,7 +162,7 @@ describe('the interview is never lost to the video', () => {
     expect(h.recall.bots.size).toBe(1);
   });
   it.each([401, 402, 403])('a %s is about the key, credit or WAF, not the body: no downgrade', async (status) => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     h.recall.failNext(status, { body: { detail: 'No.' } });
     await ensureBot(h.deps, b.id, h.meta());
@@ -170,7 +170,7 @@ describe('the interview is never lost to the video', () => {
     expect(errors(h).some((line) => line.error_category === 'r1_meet_video_create_rejected')).toBe(false);
   });
   it('a lost answer on the no-video retry: the next run meets the cached refusal and the SAME -nv bot', async () => {
-    const h = createR1MeetHarness({ env: {} });
+    const h = createR1MeetHarness({ env: { R1_MEET_MEDIA_REQUIRED: 'off' } });
     const b = await pendingBooking(h);
     h.recall.failNext(400, { body: { recording_config: ['Invalid.'] } });
     h.intercept((req, op) => op === 'create' && String(req.headers['idempotency-key']).endsWith('-nv'), 'lost');
