@@ -8305,6 +8305,103 @@ paths:
               schema:
                 $ref: '#/components/schemas/StatusResponse'
 
+  /api/shared/me:
+    get:
+      tags: [auth]
+      operationId: getSharedViewerMe
+      summary: Is the caller a shared viewer (M039)? An organisation Google sign-in, needing no app role.
+      description: 'Mounted before recruiter authentication with its own middleware, on this route only: a verified token with a confirmed company email and a canonical session_id claim, then resolve_shared_viewer_access (0157) must answer ok: the switch is on, the login is proven by a Google Workspace identity, THIS session is an oauth sign-in and no disabled allowlist entry covers it. Switched off and denied answer the same 403. Never sets a recruiter session; any other method under /api/shared falls through to recruiter authentication. 30 requests a minute per viewer (429). Cache-Control: no-store.'
+      responses:
+        '200':
+          description: The caller is a shared viewer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedViewerMeResponse'
+        '401':
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Not a shared viewer, or shared viewing is switched off. Uniform generic denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '429': { description: More than 30 requests a minute from this viewer (rate_limit_exceeded). }
+
+  /api/shared/candidates/{id}:
+    get:
+      tags: [candidates]
+      operationId: getSharedCandidate
+      summary: One candidate's phone and R1 scorecards for a shared viewer (M039)
+      description: 'The same shared viewer gate as GET /api/shared/me. Answers only the name, the role title, the newest phone scorecard that is not an R1 result, and per R1 round its sent time, status, channel, the verdict the staff review shows and its metric list (name, weight, score, evidence status, written reason). No id of any kind, no contact detail, resume, transcript, recording, evidence quote, scorer instruction, provenance, HR status or action. Staff dry runs are never listed. While an appeal blocks decision use, withheld is true and every score and verdict is null. At most shared_view_settings.daily_candidate_cap distinct candidates per viewer per rolling 24 hours (re-opening one already counted is allowed). Audited as resource.read (target shared_scorecard, the candidate) BEFORE the answer, fail-closed. Cache-Control: no-store.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The shared view.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedCandidateView'
+        '401':
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Not a shared viewer, or shared viewing is switched off. Uniform generic denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404': { description: 'Malformed or unknown candidate id; one body for both (not_found).' }
+        '429': { description: 'Over the daily cap of distinct candidates (shared_view_daily_limit), or more than 30 requests a minute (rate_limit_exceeded).' }
+        '503': { description: 'A required read, the cap read or the audit write failed (service_unavailable); never a partial answer.' }
+
+  /api/shared/interview-rounds/{roundId}:
+    get:
+      tags: [r1]
+      operationId: getSharedCandidateByRound
+      summary: The same shared view, reached from an R1 review link (M039, D2)
+      description: 'Resolves the round to its candidate and answers exactly what GET /api/shared/candidates/{id} answers for that candidate: the same gate, cap, audit (on the candidate) and bodies. A staff dry run, a malformed or an unknown round id answers the same 404.'
+      parameters:
+        - name: roundId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The shared view of the round's candidate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedCandidateView'
+        '401':
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Not a shared viewer, or shared viewing is switched off. Uniform generic denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404': { description: 'Malformed or unknown round id, or a staff dry run; one body (not_found).' }
+        '429': { description: 'Over the daily cap of distinct candidates (shared_view_daily_limit), or more than 30 requests a minute (rate_limit_exceeded).' }
+        '503': { description: 'A required read, the cap read or the audit write failed (service_unavailable); never a partial answer.' }
+
   /api/me:
     get:
       tags: [auth]
@@ -15706,6 +15803,206 @@ components:
         legacyBrowserScreeningEnabled:
           type: boolean
           description: Whether the legacy browser screening lane is still enabled (LEGACY_BROWSER_SCREENING_ENABLED). The web hides the legacy card when false; a client must treat an absent value as enabled.
+      additionalProperties: false
+
+    # ── M039: shared candidate scorecard view (routes/shared-view.ts) ──
+    SharedViewerMeResponse:
+      type: object
+      required: [principal]
+      properties:
+        principal:
+          type: string
+          enum: [shared_viewer]
+      additionalProperties: false
+
+    SharedCandidateView:
+      type: object
+      description: One candidate's phone and R1 scorecards as a shared viewer sees them. Carries no id of any kind, no contact detail, resume, transcript, recording, evidence quote, scorer instruction, rubric text, provenance, HR status or action.
+      required: [candidate, withheld, phone, r1]
+      properties:
+        candidate:
+          type: object
+          required: [display_name, role_title]
+          properties:
+            display_name:
+              type: string
+              nullable: true
+            role_title:
+              type: string
+              nullable: true
+          additionalProperties: false
+        withheld:
+          type: boolean
+          description: True while an appeal blocks decision use. Every score, verdict, rationale and metric list is then null (the phone scorecard and every round's result and scorecard).
+        phone:
+          type: object
+          required: [scorecard]
+          properties:
+            scorecard:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/SharedPhoneScorecard'
+          additionalProperties: false
+        r1:
+          type: object
+          required: [rounds]
+          properties:
+            rounds:
+              type: array
+              description: Newest first. Staff dry runs are never listed.
+              items:
+                $ref: '#/components/schemas/SharedR1Round'
+          additionalProperties: false
+      additionalProperties: false
+
+    SharedPhoneScorecard:
+      type: object
+      description: The newest phone assessment that is not an R1 result (source r1, an R1 session, or an R1 stamp are all excluded).
+      required: [scored_at, kind, recommendation, overall_score, score_scale_max, weighted_score, status, held, held_reason, partial, metrics, dimensions]
+      properties:
+        scored_at:
+          type: string
+          nullable: true
+        kind:
+          type: string
+          enum: [v1, v2]
+        recommendation:
+          type: string
+          nullable: true
+          enum: [advance, hold, reject, human_review]
+        overall_score:
+          type: number
+          nullable: true
+        score_scale_max:
+          type: number
+          nullable: true
+        weighted_score:
+          type: number
+          nullable: true
+        status:
+          type: string
+          nullable: true
+          enum: [complete, incomplete_evidence]
+        held:
+          type: boolean
+          description: The evidence grade is insufficient, so the score is held from decisions.
+        held_reason:
+          type: string
+          nullable: true
+          enum: [complete_call, partial_sufficient, no_candidate_speech, infra_interrupted, partial_thin, no_plan, evidence_read_failed]
+        partial:
+          type: boolean
+        metrics:
+          type: array
+          description: v2 rows only (empty for v1).
+          items:
+            $ref: '#/components/schemas/SharedScorecardMetric'
+        dimensions:
+          nullable: true
+          description: v1 rows only (null for v2).
+          allOf:
+            - $ref: '#/components/schemas/SharedPhoneDimensions'
+      additionalProperties: false
+
+    SharedPhoneDimensions:
+      type: object
+      description: A legacy (v1) assessment's dimension scores, the score only; null where a dimension has none.
+      required: [english, tone, communication, motivation, role_fit]
+      properties:
+        english:
+          type: number
+          nullable: true
+        tone:
+          type: number
+          nullable: true
+        communication:
+          type: number
+          nullable: true
+        motivation:
+          type: number
+          nullable: true
+        role_fit:
+          type: number
+          nullable: true
+      additionalProperties: false
+
+    SharedScorecardMetric:
+      type: object
+      description: One metric. Never its scorer instruction, rubric text or evidence quotes.
+      required: [name, weight_bps, score, evidence_status, rationale]
+      properties:
+        name:
+          type: string
+          nullable: true
+        weight_bps:
+          type: number
+          nullable: true
+        score:
+          type: number
+          nullable: true
+        evidence_status:
+          type: string
+          nullable: true
+        rationale:
+          type: string
+          nullable: true
+          description: The written reason. Null after an R1 consent withdrawal.
+      additionalProperties: false
+
+    SharedR1Round:
+      type: object
+      required: [sent_at, status, channel, result, scorecard]
+      properties:
+        sent_at:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+          enum: [invited, in_progress, completed, expired, cancelled]
+        channel:
+          type: string
+          enum: [browser, meet]
+        result:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SharedR1Result'
+        scorecard:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SharedR1Scorecard'
+      additionalProperties: false
+
+    SharedR1Result:
+      type: object
+      description: The verdict the staff R1 review shows (the review read model's shown verdict), never re-derived. No HR status.
+      required: [state, recommendation, overall, has_warnings]
+      properties:
+        state:
+          type: string
+          enum: [verdict, not_enough_roleplay, not_scored]
+        recommendation:
+          type: string
+          nullable: true
+          enum: [advance, hold, reject]
+        overall:
+          type: number
+          nullable: true
+        has_warnings:
+          type: boolean
+      additionalProperties: false
+
+    SharedR1Scorecard:
+      type: object
+      required: [scored_at, metrics]
+      properties:
+        scored_at:
+          type: string
+          nullable: true
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/SharedScorecardMetric'
       additionalProperties: false
 
     AdminMember:
