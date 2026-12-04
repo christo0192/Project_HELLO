@@ -28,6 +28,8 @@ type MockAuth = {
   needsMfa: boolean;
   factors: Array<{ id: string; type: 'totp' }>;
   role: 'admin' | 'interviewer' | 'viewer' | null;
+  /** M039: absent on the staff fixtures, as on an older provider. */
+  principal?: 'staff' | 'shared_viewer' | null;
 };
 
 let mockAuth: MockAuth;
@@ -84,6 +86,11 @@ vi.mock('./pages/R1MeetBookingsPage', () => ({
 vi.mock('./pages/R1ReviewPage', () => ({
   R1ReviewPage: () => <div data-testid="page-r1-review">R1 review</div>,
 }));
+vi.mock('./pages/SharedCandidatePage', () => ({
+  SharedCandidatePage: ({ target }: { target: { kind: string; id: string } }) => (
+    <div data-testid="page-shared">{`${target.kind}:${target.id}`}</div>
+  ),
+}));
 
 function renderApp(initialEntry = '/dashboard') {
   // App owns its <BrowserRouter>; drive the URL through the history API.
@@ -118,6 +125,17 @@ function authedViewer() {
     needsMfa: false,
     factors: [],
     role: 'viewer',
+  };
+}
+
+function sharedViewer() {
+  mockAuth = {
+    isLoading: false,
+    isAuthenticated: true,
+    needsMfa: false,
+    factors: [],
+    role: null,
+    principal: 'shared_viewer',
   };
 }
 
@@ -323,5 +341,69 @@ describe('App route wiring', () => {
     const { container } = renderApp('/dashboard');
     await screen.findByTestId('page-dashboard');
     await expect(container).toHaveNoViolations();
+  });
+});
+
+/**
+ * M039: a shared viewer through the real route table. Only the two shared links
+ * render the shared page, never inside the app shell; every other address,
+ * the catch-all and the sign-in page's own redirect included, ends on
+ * /shared-only.
+ */
+describe('App route wiring: the shared viewer (M039)', () => {
+  const UUID = '11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    sharedViewer();
+  });
+
+  function expectNoShell() {
+    expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
+    expect(document.querySelector('aside#app-sidebar')).toBeNull();
+    expect(screen.queryByTestId('page-candidate-detail')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('page-r1-review')).not.toBeInTheDocument();
+  }
+
+  it.each([
+    [`/candidates/${UUID}`, `candidate:${UUID}`],
+    [`/interviews/${UUID}`, `interview_round:${UUID}`],
+  ])('renders the shared page at %s, outside the app shell', async (path, shown) => {
+    renderApp(path);
+    expect(await screen.findByTestId('page-shared', {}, { timeout: 5000 })).toHaveTextContent(shown);
+    expectNoShell();
+  });
+
+  it.each([
+    '/',
+    '/dashboard',
+    '/candidates',
+    '/impact',
+    '/roles',
+    '/phone-calendar',
+    '/interviews',
+    '/interviews/meet-bookings',
+    `/ashby/review/${UUID}`,
+    '/mission-control',
+    '/admin',
+    '/admin/r1',
+    '/does-not-exist',
+    '/login',
+    '/candidates/c-123',
+  ])('sends a shared viewer at %s to the shared-only page', async (path) => {
+    renderApp(path);
+    expect(
+      await screen.findByText('You only have access to shared candidate links. Open the link you were sent.'),
+    ).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/shared-only');
+    expectNoShell();
+    expect(screen.queryByTestId('page-shared')).not.toBeInTheDocument();
+  });
+
+  it('keeps staff on their pages at the same links (unchanged)', async () => {
+    authedViewer();
+    renderApp(`/candidates/${UUID}`);
+    expect(await screen.findByTestId('page-candidate-detail')).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument();
+    expect(screen.queryByTestId('page-shared')).not.toBeInTheDocument();
   });
 });
