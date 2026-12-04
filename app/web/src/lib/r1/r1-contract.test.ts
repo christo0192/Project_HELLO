@@ -117,6 +117,8 @@ const FULL_RESPONSES: Record<R1RouteName, unknown> = {
     retry_after_sec: 3,
     resume_token: RESUME,
   },
+  // 204 with no body: nothing is read.
+  meetTileReport: null,
 };
 
 interface Invocation {
@@ -150,6 +152,31 @@ const INVOCATIONS: Record<R1RouteName, Invocation[]> = {
   meetExchange: [
     { label: 'first call', run: () => r1Api.meetExchange(TICKET, null) },
     { label: 'retry after a 202', run: () => r1Api.meetExchange(TICKET, RESUME) },
+  ],
+  meetTileReport: [
+    {
+      label: 'a report',
+      run: () =>
+        r1Api.meetTileReport(TICKET, {
+          tile: 'glow',
+          fallback: null,
+          quality: 0,
+          frame_ms: 8,
+          interval_ms: 77,
+          raf_ms: 16,
+          fx_ms: 7,
+          orb_ms: 0,
+          levels: 'meter',
+          meeting_levels: 'meter',
+          viewport_w: 1280,
+          viewport_h: 720,
+          dpr_x100: 100,
+          cores: 4,
+          stage: 'live',
+          uptime_s: 30,
+          seq: 1,
+        }),
+    },
   ],
 };
 

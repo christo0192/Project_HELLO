@@ -81,6 +81,7 @@ describe('R1 route table', () => {
       exchange: '/api/r1/exchange',
       ready: '/api/r1/ready',
       meetExchange: '/api/r1/meet/exchange',
+      meetTileReport: '/api/r1/meet/tile-report',
     });
   });
 });
@@ -804,5 +805,63 @@ describe('isFinalRefusal', () => {
 
   it('names the extra final codes it relies on exactly', () => {
     expect([...R1_FINAL_REFUSAL_CODES]).toEqual(['round_not_admissible']);
+  });
+});
+
+describe('r1Api.meetTileReport (the Meet tile health report)', () => {
+  const TICKET = 'meet-ticket-not-a-secret_0123456789ABCDEFxy';
+  const REPORT = {
+    tile: 'glow' as const,
+    fallback: null,
+    quality: 3,
+    frame_ms: 12,
+    interval_ms: 80,
+    raf_ms: 16,
+    fx_ms: 9,
+    orb_ms: 1,
+    levels: 'meter' as const,
+    meeting_levels: 'reported' as const,
+    viewport_w: 1280,
+    viewport_h: 720,
+    dpr_x100: 100,
+    cores: 4,
+    stage: 'live' as const,
+    uptime_s: 61,
+    seq: 2,
+  };
+
+  it('posts the ticket and the report to its own path, keepalive, credential-free, no referrer', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await expect(r1Api.meetTileReport(TICKET, REPORT)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url.endsWith(R1_ROUTES.meetTileReport)).toBe(true);
+    expect(url).not.toContain(TICKET);
+    expect(init).toMatchObject({ method: 'POST', keepalive: true, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(JSON.parse(String(init.body))).toEqual({ ticket: TICKET, ...REPORT });
+  });
+
+  it('never rejects and never logs: a throwing fetch, a refused one, an error status', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (const impl of [
+      () => {
+        throw new TypeError('sync');
+      },
+      async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      async () => new Response('{"error":"ticket_unknown"}', { status: 404 }),
+      async () => new Response('', { status: 500 }),
+    ]) {
+      globalThis.fetch = vi.fn(impl) as unknown as typeof fetch;
+      await expect(r1Api.meetTileReport(TICKET, REPORT)).resolves.toBeUndefined();
+    }
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    warn.mockRestore();
+    error.mockRestore();
   });
 });
