@@ -40,6 +40,7 @@ import {
   sessionStatusLabel,
   sessionStatusTone,
 } from './status';
+import { useIsSharedViewer } from '../../lib/auth';
 import { formatDateTime } from '../../lib/datetime';
 import { formatPhone } from '../../lib/humanize';
 import { r1SessionHref } from '../../lib/r1-review';
@@ -160,6 +161,7 @@ export function PhoneAttemptHistory({
 }) {
   const headingId = useId();
   const playerBaseId = useId();
+  const shared = useIsSharedViewer();
   const own = usePhoneAttemptHistory(candidateId, !source);
   const { attempts, nextCursor, error, reload, loadOlder } = source ?? own;
 
@@ -361,7 +363,8 @@ export function PhoneAttemptHistory({
                         {legNoAudioLabel(attempt.recording.reason)}
                       </span>
                     )}
-                    {attempt.transcript && (
+                    {/* M039: the session page is outside what a shared viewer may open. */}
+                    {attempt.transcript && !shared && (
                       <Link
                         to={attempt.transcript.href}
                         className={ROW_ACTION}

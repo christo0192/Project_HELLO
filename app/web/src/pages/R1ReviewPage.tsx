@@ -40,6 +40,8 @@ import { attemptLabels, r1RecordingStateCopy } from '../lib/r1-recording';
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
 import { clearReturnTo, sharedLinkTarget } from '../lib/return-to';
+import { useIsSharedViewer } from '../lib/auth';
+import { apiErrorCopy } from '../lib/api-error-copy';
 import { SharedScorecardFallback } from '../components/shared-view/SharedScorecardFallback';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import type { MeResponse } from '../types';
@@ -88,6 +90,8 @@ export function R1ReviewPage() {
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [readKey, setReadKey] = useState(0);
   const [me, setMe] = useState<MeResponse | null>(null);
+  // M039: a shared viewer reads this page with every tab, and changes nothing.
+  const shared = useIsSharedViewer();
 
   // M039: an R1 review link is a sign-in return-to now; arriving here is its consume point.
   useEffect(clearReturnTo, []);
@@ -105,12 +109,13 @@ export function R1ReviewPage() {
         // 400 is an address that can never work, so a Try again would only fail the same way.
         if (status === 400 || status === 403 || status === 404) setLoad({ status: 'unavailable', code: status });
         // A re-read that fails leaves the page as it was, and says so.
-        else setLoad((current) => (current.status === 'ready' ? { ...current, stale: true } : { status: 'error', message: messageOf(error) }));
+        // A shared viewer gets words, never a machine code.
+        else setLoad((current) => (current.status === 'ready' ? { ...current, stale: true } : { status: 'error', message: shared ? apiErrorCopy(error) : messageOf(error) }));
       });
     return () => {
       live = false;
     };
-  }, [roundId, readKey]);
+  }, [roundId, readKey, shared]);
 
   useEffect(() => {
     let live = true;
@@ -227,15 +232,18 @@ export function R1ReviewPage() {
         title="This interview is not available."
         hint="It may have been removed, or your role may not include it."
         action={
-          <Link to="/candidates" className="text-sm text-ink underline underline-offset-2">
-            Back to candidates
-          </Link>
+          shared ? undefined : (
+            <Link to="/candidates" className="text-sm text-ink underline underline-offset-2">
+              Back to candidates
+            </Link>
+          )
         }
       />
     );
     // M039 D5: not found / forbidden (an interviewer who does not own the candidate) tries the shared
     // view once; on anything but a 200 it is today's state, unchanged.
-    const sharedTarget = load.code === 403 || load.code === 404 ? sharedLinkTarget(`/interviews/${roundId}`) : null;
+    // A shared viewer is never sent to the shared view: they are the shared view.
+    const sharedTarget = !shared && (load.code === 403 || load.code === 404) ? sharedLinkTarget(`/interviews/${roundId}`) : null;
     return (
       <CandidateShell variant="inset">
         {sharedTarget ? <SharedScorecardFallback target={sharedTarget}>{unavailable}</SharedScorecardFallback> : unavailable}
@@ -260,9 +268,9 @@ export function R1ReviewPage() {
   const { review: body } = load;
   const candidateName = candidateDisplayName(body.candidate.name);
   const labels = attemptLabels(body.attempts);
-  const mayCancelRejection = me !== null && canActOnRound(body.round, me.role, me.userId);
+  const mayCancelRejection = !shared && me !== null && canActOnRound(body.round, me.role, me.userId);
   // The API's own rule for a note. An interviewer who reached this page owns the candidate: nobody else gets it.
-  const mayAddNotes = me !== null && me.role !== 'viewer';
+  const mayAddNotes = !shared && me !== null && me.role !== 'viewer';
 
   return (
     <CandidateShell variant="inset">

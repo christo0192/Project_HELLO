@@ -109,8 +109,13 @@ function SharedViewerPage({ target }: { target: SharedLinkTarget }) {
  * two exact shared links render a page, and they render it HERE, in place of
  * `<Outlet/>`, so `Layout` and every other staff page are never mounted.
  */
-function SharedViewerRoute({ pathname }: { pathname: string }) {
+function SharedViewerRoute({ pathname, search }: { pathname: string; search: string }) {
   const target = sharedLinkTarget(sharedLinkPath(pathname));
+  // The API matches a shared viewer's ids in lower case only: the same link, its query kept.
+  if (target && target.id !== target.id.toLowerCase()) {
+    const base = target.kind === 'candidate' ? '/candidates/' : '/interviews/';
+    return <Navigate to={`${base}${target.id.toLowerCase()}${search}`} replace />;
+  }
   if (target) return <SharedViewerPage target={target} />;
   if (pathname === '/') return <SharedLanding />;
   return <Navigate to={SHARED_ONLY_PATH} replace />;
@@ -171,7 +176,7 @@ export function ProtectedRoute({ requireRole }: ProtectedRouteProps = {}) {
   // show the shared page in place, `/` follows a parked shared link, and
   // everything else is the shared-only page. Never the staff pages.
   if (principal === 'shared_viewer') {
-    return <SharedViewerRoute pathname={location.pathname} />;
+    return <SharedViewerRoute pathname={location.pathname} search={location.search} />;
   }
 
   // The check itself failed: a blip, not an answer. Still fail closed, with no
