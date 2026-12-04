@@ -175,6 +175,11 @@ export function stripBreaks(drops: readonly StripDrop[], segments: readonly Stri
 export interface StripAxis {
   /** A moment as a percentage of the strip, always on it. */
   percent: (sec: number) => number;
+  /**
+   * The moment at a percentage of the strip, the inverse of `percent`: where a press or a drag lands.
+   * Inside a break it is the break's end, the moment the next call began, since nothing was said in it.
+   */
+  secAt: (percent: number) => number;
   marks: number[];
   /** The middle of each break, in per cent. */
   breakCentres: number[];
@@ -188,7 +193,12 @@ export function stripAxis(endSec: number, breaks: readonly StripBreak[]): StripA
   const brokenSec = breaks.reduce((total, gap) => total + (gap.toSec - gap.fromSec), 0);
   const drawnSec = endSec - brokenSec;
   if (breaks.length === 0 || drawnSec <= 0) {
-    return { percent: (sec) => stripPercent(sec, endSec), marks: stripScale(endSec), breakCentres: [] };
+    return {
+      percent: (sec) => stripPercent(sec, endSec),
+      secAt: (at) => (endSec <= 0 ? 0 : (Math.min(100, Math.max(0, at)) / 100) * endSec),
+      marks: stripScale(endSec),
+      breakCentres: [],
+    };
   }
 
   const breakShare = Math.min(STRIP_BREAK_PERCENT, STRIP_BREAKS_MAX_PERCENT / breaks.length);
@@ -208,6 +218,20 @@ export function stripAxis(endSec: number, breaks: readonly StripBreak[]): StripA
     return at + (moment - cursor) * perSec;
   };
 
+  const secAt = (value: number): number => {
+    const target = Math.min(100, Math.max(0, value));
+    let at = 0;
+    let cursor = 0;
+    for (const gap of breaks) {
+      const drawnTo = at + (gap.fromSec - cursor) * perSec;
+      if (target <= drawnTo) return cursor + (target - at) / perSec;
+      if (target < drawnTo + breakShare) return gap.toSec;
+      at = drawnTo + breakShare;
+      cursor = gap.toSec;
+    }
+    return Math.min(endSec, cursor + (target - at) / perSec);
+  };
+
   const step = scaleStep(drawnSec);
   const marks: number[] = [];
   let spanStart = 0;
@@ -219,7 +243,7 @@ export function stripAxis(endSec: number, breaks: readonly StripBreak[]): StripA
     spanStart = span.toSec;
   }
 
-  return { percent, marks, breakCentres: breaks.map((gap) => percent((gap.fromSec + gap.toSec) / 2)) };
+  return { percent, secAt, marks, breakCentres: breaks.map((gap) => percent((gap.fromSec + gap.toSec) / 2)) };
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
@@ -253,6 +277,31 @@ export function layoutTickLabels(centres: readonly number[], width: number, labe
   return placed;
 }
 
+const counted = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'}`;
+
+/** A length said in full, in whole seconds: "3 minutes 13 seconds", "1 hour 2 minutes", "0 seconds". */
+function lengthInWords(totalSec: number): string {
+  const whole = Math.max(0, Math.floor(totalSec));
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const seconds = whole % 60;
+  const parts = [
+    hours > 0 ? counted(hours, 'hour') : null,
+    minutes > 0 ? counted(minutes, 'minute') : null,
+    seconds > 0 ? counted(seconds, 'second') : null,
+  ].filter((part): part is string => part !== null);
+  return parts.length > 0 ? parts.join(' ') : '0 seconds';
+}
+
+/**
+ * A position slider's value as a sentence: "3 minutes 13 seconds of 7 minutes 26 seconds", and "of about
+ * 7 minutes 27 seconds" when the end is an estimate. Whole seconds, so a playing recording changes it
+ * once a second at most.
+ */
+export function positionWords(sec: number, endSec: number, aboutEnd = false): string {
+  return `${lengthInWords(sec)} of ${aboutEnd ? 'about ' : ''}${lengthInWords(endSec)}`;
+}
+
 function spokenLength(totalSec: number): string {
   const whole = Math.max(0, Math.round(totalSec));
   const hours = Math.floor(whole / 3600);
@@ -273,10 +322,12 @@ export interface StripAlternativeInput {
   /** Gaps before a later call that no drop explains. */
   gaps?: readonly StripDrop[];
   quotes: number;
+  /** Some turns are placed by an estimate, not on their file's own clock. */
+  estimated?: boolean;
 }
 
 /** The strip in words: its length, the candidate's share, consent, the drops, the gaps and the quotes. */
-export function stripAlternative({ endSec, calls, candidateName, talk, consentAt, drops, gaps = [], quotes }: StripAlternativeInput): string {
+export function stripAlternative({ endSec, calls, candidateName, talk, consentAt, drops, gaps = [], quotes, estimated = false }: StripAlternativeInput): string {
   const parts = [`Call strip: ${spokenLength(endSec)}${calls > 1 ? ` across ${calls} calls` : ''}.`];
   if (talk.candidateShare !== null) {
     parts.push(`${candidateName} spoke about ${spokenLength(talk.candidateSec)}, about ${talk.candidateShare}% of the talk.`);
@@ -291,5 +342,6 @@ export function stripAlternative({ endSec, calls, candidateName, talk, consentAt
   }
   for (const gap of gaps) parts.push(`Next call at ${timecode(gap.toSec)}.`);
   parts.push(quotes === 0 ? 'No evidence quotes.' : `${quotes} evidence ${quotes === 1 ? 'quote' : 'quotes'}.`);
+  if (estimated) parts.push('Turn positions are estimated.');
   return parts.join(' ');
 }

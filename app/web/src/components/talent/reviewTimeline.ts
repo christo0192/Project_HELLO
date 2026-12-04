@@ -13,8 +13,15 @@
  *   - a later call runs on from there, so the gap of a dropped line is drawn to scale;
  *   - with one recording for the session (no legs, or none playable) its offsets are the clock;
  *   - with no calls and no offsets (the scoped Ashby page reads no calls, and a worker phone turn has
- *     no session offset) the turns' own stamps give it, from the first turn. That clock is for reading
- *     only: it marks each turn as an estimate and plays nothing, since it is on no file.
+ *     no session offset) the turns' own stamps give it, from the first turn, and every turn on it is an
+ *     estimate. It plays nothing, since it is on no file, unless the host vouches for the session's own
+ *     recording (`sessionFileEstimate`): calls were read and there were none, and the session row keeps
+ *     its file. Then the first turn is the file's t = 0, so a turn's estimated offset is its place on
+ *     this clock. Measured on calls that kept their rows, the first turn lands within about a second of
+ *     the recording's start, so the seek can be a moment early or late, and the times keep their "≈".
+ *     A turn with an offset of its own always plays from it.
+ *
+ * Play follows the bar: a position on the strip plays from the file under it (`seekTargetAt`).
  *
  * Pure: no clock of its own, no I/O.
  */
@@ -92,19 +99,37 @@ export interface BuildReviewRowsInput {
   groups: readonly LegGroup[];
   seekMode: LegSeekMode;
   baseMs: number | null;
+  /**
+   * With no calls: the session's own recording is kept and its turns have no offsets of their own, so a
+   * stamped turn plays from its place on the clock, as an estimate (see the file header). Default false.
+   */
+  sessionFileEstimate?: boolean;
 }
 
 /** Every turn in session order, each with its place on the clock and where it plays. */
-export function buildReviewRows({ transcript, legs, groups, seekMode, baseMs }: BuildReviewRowsInput): ReviewRow[] {
+export function buildReviewRows({
+  transcript,
+  legs,
+  groups,
+  seekMode,
+  baseMs,
+  sessionFileEstimate = false,
+}: BuildReviewRowsInput): ReviewRow[] {
   if (groups.length === 0) {
     return transcript.map((turn, row) => {
       const offset = turn.start_offset_sec ?? null;
       const stamp = offset === null && baseMs !== null ? turnStartMs(turn, null) : null;
+      const atSec = offset ?? (stamp === null ? null : sinceBase(stamp, baseMs!));
       return {
         row,
         turn,
-        atSec: offset ?? (stamp === null ? null : sinceBase(stamp, baseMs!)),
-        target: offset === null ? null : { legId: null, offsetSec: offset },
+        atSec,
+        target:
+          offset !== null
+            ? { legId: null, offsetSec: offset }
+            : sessionFileEstimate && atSec !== null
+              ? { legId: null, offsetSec: atSec }
+              : null,
         approximate: stamp !== null,
         legIndex: null,
       };
@@ -138,6 +163,49 @@ export function buildReviewRows({ transcript, legs, groups, seekMode, baseMs }: 
     }
   }
   return rows;
+}
+
+export interface SeekTargetInput {
+  legs: readonly CandidatePhoneAttempt[];
+  seekMode: LegSeekMode;
+  sessionAnchorMs: number | null | undefined;
+  baseMs: number | null;
+  /** The clock is the session recording's own (an anchored offset, or the estimate), and it can play. */
+  sessionFileOnClock: boolean;
+}
+
+/** How much of a call's file the strip holds: its recorded length, else up to the next call that plays. */
+function legSpanSec(leg: CandidatePhoneAttempt, startSec: number, nextStartSec: number | null): number {
+  if (typeof leg.recorded_sec === 'number' && Number.isFinite(leg.recorded_sec)) return leg.recorded_sec;
+  return nextStartSec === null ? Number.POSITIVE_INFINITY : Math.max(0, nextStartSec - startSec);
+}
+
+/**
+ * Where a position on the strip plays: the file under it, at the moment under it. Between two calls it is
+ * the start of the next call that plays, and past the last it is that call's last half second. On the
+ * session recording the position is the offset. null when nothing at or after it can play.
+ */
+export function seekTargetAt(
+  sec: number,
+  { legs, seekMode, sessionAnchorMs, baseMs, sessionFileOnClock }: SeekTargetInput,
+): SeekTarget | null {
+  const at = Math.max(0, sec);
+  if (seekMode === 'session') return sessionFileOnClock ? { legId: null, offsetSec: at } : null;
+
+  const clockLeg = clockLegIndex(legs);
+  const playable = legs.slice(clockLeg).filter(legPlayable);
+  const starts = playable.map((leg) => legAxisStartSec(leg, sessionAnchorMs, baseMs));
+  for (let index = 0; index < playable.length; index++) {
+    const leg = playable[index];
+    const start = starts[index];
+    if (at < start) return { legId: leg.id, offsetSec: 0 };
+    const span = legSpanSec(leg, start, starts[index + 1] ?? null);
+    if (at < start + span) return { legId: leg.id, offsetSec: at - start };
+  }
+  const last = playable[playable.length - 1];
+  if (!last) return null;
+  const span = legSpanSec(last, starts[starts.length - 1], null);
+  return { legId: last.id, offsetSec: Math.max(0, span - 0.5) };
 }
 
 /** The gap before a later answered call. */

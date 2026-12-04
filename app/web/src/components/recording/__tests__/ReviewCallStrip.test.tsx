@@ -2,8 +2,9 @@
  * The strip as a picture and a set of controls: heights, marks, ticks and the words for it. The
  * arithmetic behind it is in callStripGeometry.test.ts.
  */
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { dragAcross, installPointerEvent, nextFrame, pointerDown, pointerMove, pressAt } from '../../../test/pointer';
 import { ReviewCallStrip } from '../ReviewCallStrip';
 import type { ReviewCallStripProps } from '../ReviewCallStrip';
 
@@ -164,5 +165,108 @@ describe('ReviewCallStrip', () => {
     expect(width).toBeGreaterThan(70);
     expect(marks().length).toBeLessThanOrEqual(12);
     expect(marks().map((mark) => mark.textContent)).toContain('24:00:00');
+  });
+});
+
+describe('the bar as a position control', () => {
+  beforeAll(installPointerEvent);
+  const slider = () => screen.getByRole('slider', { name: 'Position in the recording' });
+  const sized = () => {
+    const bar = slider().parentElement!;
+    bar.getBoundingClientRect = () => ({ left: 100, width: 500, top: 0, height: 24, right: 600, bottom: 24, x: 100, y: 0, toJSON: () => ({}) });
+  };
+
+  it('is a picture only when the host takes no seek', () => {
+    render(<ReviewCallStrip {...PROPS} positionSec={10} />);
+    expect(screen.queryByRole('slider')).toBeNull();
+  });
+
+  it('is a named slider with its range and its value said as a sentence', () => {
+    render(<ReviewCallStrip {...PROPS} positionSec={73.6} onSeek={vi.fn()} />);
+    expect(slider()).toHaveAttribute('aria-valuemin', '0');
+    expect(slider()).toHaveAttribute('aria-valuemax', '100');
+    expect(slider()).toHaveAttribute('aria-valuenow', '73');
+    expect(slider()).toHaveAttribute('aria-valuetext', '1 minute 13 seconds of 1 minute 40 seconds');
+    expect(slider()).toHaveAttribute('tabindex', '0');
+    expect(slider()).toHaveClass('focus-visible:outline-2');
+  });
+
+  it('says "about" when the end is an estimate', () => {
+    render(<ReviewCallStrip {...PROPS} positionSec={0} onSeek={vi.fn()} aboutEnd />);
+    expect(slider()).toHaveAttribute('aria-valuetext', '0 seconds of about 1 minute 40 seconds');
+  });
+
+  it('keeps the ticks as buttons outside it, and the picture its own name', () => {
+    render(<ReviewCallStrip {...PROPS} positionSec={0} onSeek={vi.fn()} />);
+    expect(within(slider()).queryAllByRole('button')).toHaveLength(0);
+    expect(slider().contains(screen.getByRole('img'))).toBe(false);
+    expect(screen.getByRole('img')).toHaveAccessibleName('Call strip: 1 min 40 s. 1 evidence quote.');
+    expect(screen.getByRole('button', { name: 'Evidence 1: turn 3 at 00:40, Rapport' })).toBeInTheDocument();
+  });
+
+  it('commits each key: arrows 5 s, Page keys 15 s, Home and End to either end, never past them', () => {
+    const onSeek = vi.fn();
+    render(<ReviewCallStrip {...PROPS} positionSec={50} onSeek={onSeek} />);
+    const keys: Array<[string, number]> = [
+      ['ArrowRight', 55],
+      ['ArrowLeft', 45],
+      ['PageUp', 65],
+      ['PageDown', 35],
+      ['Home', 0],
+      ['End', 100],
+    ];
+    for (const [key, sec] of keys) {
+      fireEvent.keyDown(slider(), { key });
+      expect(onSeek).toHaveBeenLastCalledWith(sec);
+    }
+    expect(onSeek).toHaveBeenCalledTimes(keys.length);
+  });
+
+  it('a press is one commit where it lands, and takes the focus', () => {
+    const onSeek = vi.fn();
+    const onScrub = vi.fn();
+    render(<ReviewCallStrip {...PROPS} positionSec={0} onSeek={onSeek} onScrub={onScrub} />);
+    sized();
+    pressAt(slider(), 450);
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onSeek).toHaveBeenCalledWith(70);
+    expect(slider()).toHaveFocus();
+  });
+
+  it('lands on a turn pressed within a few pixels of its start', () => {
+    const onSeek = vi.fn();
+    render(<ReviewCallStrip {...PROPS} positionSec={0} onSeek={onSeek} />);
+    sized();
+    // A turn starts at 40 s, 200 px in: 3 px off still lands on it.
+    pressAt(slider(), 303);
+    expect(onSeek).toHaveBeenCalledWith(40);
+  });
+
+  it('previews a drag and commits once, where it is let go', async () => {
+    const onSeek = vi.fn();
+    const onScrub = vi.fn();
+    render(<ReviewCallStrip {...PROPS} positionSec={0} onSeek={onSeek} onScrub={onScrub} />);
+    sized();
+    await dragAcross(slider(), [150, 250, 400]);
+    expect(onScrub).toHaveBeenCalledWith(10);
+    expect(onScrub).toHaveBeenLastCalledWith(60);
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onSeek).toHaveBeenCalledWith(60);
+  });
+
+  it('gives a drag up on Escape or a cancelled pointer, and commits nothing', async () => {
+    const onSeek = vi.fn();
+    const onScrub = vi.fn();
+    render(<ReviewCallStrip {...PROPS} positionSec={0} onSeek={onSeek} onScrub={onScrub} />);
+    sized();
+    pointerDown(slider(), 150);
+    pointerMove(slider(), 400);
+    await nextFrame();
+    fireEvent.keyDown(slider(), { key: 'Escape' });
+    expect(onScrub).toHaveBeenLastCalledWith(null);
+    pointerDown(slider(), 150);
+    fireEvent.pointerCancel(slider(), { pointerId: 1 });
+    expect(onScrub).toHaveBeenLastCalledWith(null);
+    expect(onSeek).not.toHaveBeenCalled();
   });
 });

@@ -19,19 +19,25 @@
  * that reports every frame costs no render. Cueing a moment is instant.
  *
  * The rail lies under the rows. Whatever carries a tooltip (a phase, a marker) answers the pointer
- * itself, or the tooltip could never show, and passes its click on to the same seek.
+ * itself, or the tooltip could never show. A press anywhere on the track that is not a moment's button,
+ * those spans included, takes the playhead: press, drag and let go, with a mouse, a pen or a finger. The
+ * drag is a preview (`onScrub`, once a frame) and letting go is the one seek, as a press that does not
+ * move is. A vertical swipe still scrolls the page; Escape or a lost pointer puts the position back.
  *
- * Keyboard and screen readers. The rail is a slider: arrows step 5 s, Home and End go to either end.
+ * Keyboard and screen readers. The rail is a slider: arrows step 5 s, Page Up and Page Down 15 s (as J
+ * and L do), Home and End go to either end. Its value is said as a sentence, "3 minutes 13 seconds of
+ * 7 minutes 26 seconds".
  * The turn ticks are decoration a transcript repeats in full, so they are hidden from assistive
  * technology and take no tab stop (an interview has a hundred of them); a moment is a real button
  * with a name; `textAlternative` says what the picture says. The marks are fills, which forced colours
  * would drop, so each carries `data-mark` and index.css draws it in `CanvasText`.
  */
 import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, MouseEvent } from 'react';
+import type { KeyboardEvent, PointerEvent } from 'react';
 import { cx } from '../design/cx';
 import { clockText } from '../../lib/r1-recording';
 import { along, assignLanes, axisSteps, snapToTick } from './call-strip-scale';
+import { positionWords } from './callStripGeometry';
 
 export interface CallStripTurn {
   startSec: number;
@@ -98,6 +104,8 @@ export interface CallStripProps {
   /** Where the playhead starts. It moves by `movePlayhead` after that. */
   initialSec?: number;
   onSeek: (sec: number) => void;
+  /** The position while a drag is under way; null when it was given up and the position goes back. */
+  onScrub?: (sec: number | null) => void;
   onMoment?: (key: string) => void;
   className?: string;
 }
@@ -109,6 +117,18 @@ export interface CallStripHandle {
 const LABEL_COLUMN = 'w-[8.5rem] shrink-0';
 const SNAP_PX = 4;
 const STEP_SEC = 5;
+const PAGE_STEP_SEC = 15;
+/** A pointer that moves less than this between press and release is a press, not a drag. */
+const CLICK_SLOP_PX = 3;
+
+/** A drag in progress: the pointer it follows, where it was pressed, and where it is now. */
+interface Drag {
+  pointerId: number;
+  startX: number;
+  sec: number;
+  moved: boolean;
+  frame: number | null;
+}
 /** Two moment boxes closer than this share no lane: a box is 16 px wide. */
 const MOMENT_GAP_PX = 20;
 const LANE_PX = 20;
@@ -144,6 +164,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
     textAlternative,
     initialSec = 0,
     onSeek,
+    onScrub,
     onMoment,
     className,
   },
@@ -162,7 +183,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
       const rail = railRef.current;
       if (rail && rail.getAttribute('aria-valuenow') !== String(whole)) {
         rail.setAttribute('aria-valuenow', String(whole));
-        rail.setAttribute('aria-valuetext', clockText(whole));
+        rail.setAttribute('aria-valuetext', positionWords(whole, durationSec));
       }
     },
     [durationSec],
@@ -175,18 +196,90 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
 
   const ticks = useMemo(() => speakers.flatMap((speaker) => speaker.turns.map((turn) => turn.startSec)), [speakers]);
 
-  const seekAt = (event: MouseEvent<HTMLElement>) => {
+  /** The moment under a pointer, landing on a turn's tick within a few pixels of it. Null: no scale. */
+  const secAt = (clientX: number): number | null => {
     const box = railRef.current?.getBoundingClientRect();
-    if (!box || box.width <= 0 || durationSec <= 0) return;
-    const sec = ((event.clientX - box.left) / box.width) * durationSec;
+    if (!box || box.width <= 0 || durationSec <= 0) return null;
+    const sec = ((clientX - box.left) / box.width) * durationSec;
     const snapped = snapToTick(sec, ticks, (SNAP_PX / box.width) * durationSec);
-    onSeek(Math.min(durationSec, Math.max(0, snapped)));
+    return Math.min(durationSec, Math.max(0, snapped));
+  };
+
+  const dragRef = useRef<Drag | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const endDrag = (drag: Drag) => {
+    if (drag.frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(drag.frame);
+    dragRef.current = null;
+    setDragging(false);
+  };
+
+  /** One preview a frame, however fast the pointer reports. */
+  const preview = (drag: Drag) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      onScrub?.(drag.sec);
+      return;
+    }
+    if (drag.frame !== null) return;
+    drag.frame = requestAnimationFrame(() => {
+      drag.frame = null;
+      if (dragRef.current === drag) onScrub?.(drag.sec);
+    });
+  };
+
+  const giveUp = () => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    endDrag(drag);
+    onScrub?.(null);
+  };
+
+  const onTrackPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    // A moment is its own button, and the toggle is not on the track.
+    if ((event.target as HTMLElement).closest('button')) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const sec = secAt(event.clientX);
+    if (sec === null) return;
+    event.preventDefault();
+    railRef.current?.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    const drag: Drag = { pointerId: event.pointerId, startX: event.clientX, sec, moved: false, frame: null };
+    dragRef.current = drag;
+    setDragging(true);
+    onScrub?.(sec);
+  };
+
+  const onTrackPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.moved && Math.abs(event.clientX - drag.startX) < CLICK_SLOP_PX) return;
+    drag.moved = true;
+    drag.sec = secAt(event.clientX) ?? drag.sec;
+    preview(drag);
+  };
+
+  const onTrackPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const sec =
+      drag.moved || Math.abs(event.clientX - drag.startX) >= CLICK_SLOP_PX ? (secAt(event.clientX) ?? drag.sec) : drag.sec;
+    endDrag(drag);
+    onSeek(sec);
   };
 
   const onRailKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      if (!dragRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      giveUp();
+      return;
+    }
     const steps: Record<string, number> = {
       ArrowRight: positionRef.current + STEP_SEC,
       ArrowLeft: positionRef.current - STEP_SEC,
+      PageUp: positionRef.current + PAGE_STEP_SEC,
+      PageDown: positionRef.current - PAGE_STEP_SEC,
       Home: 0,
       End: durationSec,
     };
@@ -195,6 +288,7 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
     event.preventDefault();
     // The host's own keys step too: one press is one step.
     event.stopPropagation();
+    if (dragRef.current) giveUp();
     onSeek(Math.min(durationSec, Math.max(0, target)));
   };
 
@@ -246,7 +340,15 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
           </div>
         </div>
 
-        <div className="relative min-w-0 flex-1">
+        <div
+          data-strip-track=""
+          onPointerDown={onTrackPointerDown}
+          onPointerMove={onTrackPointerMove}
+          onPointerUp={onTrackPointerUp}
+          onPointerCancel={giveUp}
+          onLostPointerCapture={giveUp}
+          className={cx('relative min-w-0 flex-1 touch-pan-y select-none', dragging && 'cursor-grabbing')}
+        >
           <div
             ref={railRef}
             role="slider"
@@ -255,10 +357,12 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
             aria-valuemin={0}
             aria-valuemax={Math.floor(durationSec)}
             aria-valuenow={Math.floor(initialSec)}
-            aria-valuetext={clockText(initialSec)}
-            onClick={seekAt}
+            aria-valuetext={positionWords(Math.floor(initialSec), durationSec)}
             onKeyDown={onRailKey}
-            className="absolute inset-0 cursor-pointer rounded-evidence focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]"
+            className={cx(
+              'absolute inset-0 rounded-evidence focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ink)]',
+              dragging ? 'cursor-grabbing' : 'cursor-pointer',
+            )}
           />
 
           <div className="pointer-events-none relative h-6">
@@ -267,7 +371,6 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
                 key={`${phase.label}-${phase.startSec}`}
                 data-phase=""
                 title={phase.label}
-                onClick={seekAt}
                 style={{
                   left: percent(along(phase.startSec, durationSec)),
                   width: percent(along(phase.endSec, durationSec) - along(phase.startSec, durationSec)),
@@ -287,7 +390,6 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
                   key={`${stage.label}-${stage.startSec}`}
                   data-stage=""
                   title={stage.label}
-                  onClick={seekAt}
                   style={{
                     left: percent(along(stage.startSec, durationSec)),
                     width: percent(along(stage.endSec, durationSec) - along(stage.startSec, durationSec)),
@@ -393,7 +495,6 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
                   key={marker.label}
                   data-marker=""
                   title={marker.detail}
-                  onClick={seekAt}
                   style={{ left: percent(along(marker.sec, durationSec)) }}
                   className="pointer-events-auto absolute top-0.5 -translate-x-1/2 cursor-pointer bg-surface px-0.5 font-mono text-meta text-ink"
                 >

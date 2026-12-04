@@ -11,6 +11,7 @@ import {
   legAxisStartSec,
   legGaps,
   legTalkLimits,
+  seekTargetAt,
   timelineBaseMs,
   timelineEnds,
 } from '../reviewTimeline';
@@ -159,6 +160,44 @@ describe('buildReviewRows', () => {
     const rows = buildReviewRows({ transcript: TRANSCRIPT, legs: [], groups: [], seekMode: 'session', baseMs: ANSWER_A + 11_000 });
     expect(rows.map((r) => r.atSec)).toEqual([0, 30, 233]);
     expect(rows.every((r) => r.target === null && r.approximate)).toBe(true);
+  });
+
+  it('on a session that keeps its own recording, a stamped turn plays from its place, still as an estimate', () => {
+    const rows = buildReviewRows({
+      transcript: TRANSCRIPT,
+      legs: [],
+      groups: [],
+      seekMode: 'session',
+      baseMs: ANSWER_A + 11_000,
+      sessionFileEstimate: true,
+    });
+    expect(rows.map((r) => r.target)).toEqual([
+      { legId: null, offsetSec: 0 },
+      { legId: null, offsetSec: 30 },
+      { legId: null, offsetSec: 233 },
+    ]);
+    expect(rows.every((r) => r.approximate)).toBe(true);
+  });
+
+  it('the estimate never overrides an offset of its own, nor places a turn with no time', () => {
+    const rows = buildReviewRows({
+      transcript: [{ ...TRANSCRIPT[0], start_offset_sec: 12 }, { speaker: 'bot', text: 'No stamp', start_offset_sec: null }],
+      legs: [],
+      groups: [],
+      seekMode: 'session',
+      baseMs: ANSWER_A,
+      sessionFileEstimate: true,
+    });
+    expect(rows[0]).toMatchObject({ atSec: 12, target: { legId: null, offsetSec: 12 }, approximate: false });
+    expect(rows[1]).toMatchObject({ atSec: null, target: null });
+  });
+
+  it('the estimate has no say once calls are listed', () => {
+    const legs = [LEG_A, LEG_B];
+    const groups = groupTurnsByLeg(TRANSCRIPT, legs, null, 'leg');
+    const without = buildReviewRows({ transcript: TRANSCRIPT, legs, groups, seekMode: 'leg', baseMs: ANSWER_A + 1000 });
+    const withIt = buildReviewRows({ transcript: TRANSCRIPT, legs, groups, seekMode: 'leg', baseMs: ANSWER_A + 1000, sessionFileEstimate: true });
+    expect(withIt).toEqual(without);
   });
 
   it('an offset stays the clock and the seek target when the turn has a stamp too', () => {
@@ -419,5 +458,37 @@ describe('consentSummary', () => {
       ...GATE.map((r) => ({ ...r, row: r.row + 1, legIndex: 1 })),
     ];
     expect(consentSummary(rows, [VOICEMAIL, LEG_A])).toEqual({ firstRow: 1, lastRow: 4, count: 4, atSec: 15, approximate: false });
+  });
+});
+
+describe('seekTargetAt', () => {
+  const base = ANSWER_A + 1000;
+  const input = { legs: [LEG_A, LEG_B], seekMode: 'leg' as const, sessionAnchorMs: null, baseMs: base, sessionFileOnClock: false };
+
+  it('plays the call under the position, at the moment under it', () => {
+    expect(seekTargetAt(65, input)).toEqual({ legId: 'a', offsetSec: 65 });
+    // Call B's file starts 240 s after A's.
+    expect(seekTargetAt(250, input)).toEqual({ legId: 'b', offsetSec: 10 });
+  });
+
+  it('between two calls, plays the next one from its start', () => {
+    expect(seekTargetAt(220, input)).toEqual({ legId: 'b', offsetSec: 0 });
+  });
+
+  it('past the last recording, plays the last half second of it', () => {
+    expect(seekTargetAt(400, input)).toEqual({ legId: 'b', offsetSec: 29.5 });
+  });
+
+  it('never plays a call whose recording cannot be played', () => {
+    const failed = { ...LEG_A, recording: { state: 'unavailable' as const, reason: 'recording_failed' as const } };
+    expect(seekTargetAt(65, { ...input, legs: [failed, LEG_B] })).toEqual({ legId: 'b', offsetSec: 0 });
+    expect(seekTargetAt(65, { ...input, legs: [failed] })).toBeNull();
+  });
+
+  it('on the session recording the position is the offset, and with no file on the clock nothing plays', () => {
+    const session = { legs: [], seekMode: 'session' as const, sessionAnchorMs: null, baseMs: base, sessionFileOnClock: true };
+    expect(seekTargetAt(193, session)).toEqual({ legId: null, offsetSec: 193 });
+    expect(seekTargetAt(-3, session)).toEqual({ legId: null, offsetSec: 0 });
+    expect(seekTargetAt(193, { ...session, sessionFileOnClock: false })).toBeNull();
   });
 });

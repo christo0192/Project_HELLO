@@ -69,6 +69,18 @@
  * THAT leg's file (`recording_started_at_ms`; a legacy leg falls back to its
  * answer time + 1 s and its times read "≈"). If no leg can be played, the
  * session recording player is kept and turns seek it as before.
+ *
+ * Every recording seeks alike, the latest or an earlier one (owner, 2026-12-04). A session whose calls
+ * were read and are gone, but whose own row still keeps its recording, plays its turns from that file,
+ * placed from the first turn (`sessionFileEstimate`, reviewTimeline.ts): each time keeps its "≈" and a
+ * note above the turns says so. The scoped Ashby page reads no calls and keeps its read-only times.
+ *
+ * Play follows the bar. "Play" plays the cued moment; with none it plays from wherever the playhead
+ * stands, on the file under it (`seekTargetAt`); only a tape that has not moved starts where playing
+ * starts. The bar is dragged, clicked or stepped from the keyboard (ReviewCallStrip). That never starts
+ * audio and never mints a link: while something plays, letting go moves it there, and otherwise only the
+ * position moves, for the next Play. While a drag is under way the audio's own reports are ignored, so
+ * it cannot pull the playhead from under the pointer.
  */
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -118,12 +130,14 @@ import {
   legAxisStartSec,
   legGaps,
   legTalkLimits,
+  seekTargetAt,
   timelineBaseMs,
   timelineEnds,
 } from './reviewTimeline';
 import type { SeekTarget } from './reviewTimeline';
 import { stripAlternative, stripEndSec, stripSegments, stripTalk, timecode } from '../recording/callStripGeometry';
 import {
+  FIRST_TURN_ESTIMATE_NOTE,
   PHONE_HIGHLIGHT_TOLERANCE_SEC,
   activeTurnAt,
   activeTurnIn,
@@ -137,6 +151,8 @@ import {
   legUnseekableReason,
   reconnectedLegs,
   sessionLengthLabel,
+  sessionRecordingKept,
+  sessionUnseekableReason,
   sortLegs,
 } from './sessionLegs';
 import type { LegGroup, LegSeekMode } from './sessionLegs';
@@ -338,7 +354,15 @@ export function TranscriptionSyncWorkspace({
   const playerRef = useRef<RecordingPlayerHandle>(null);
   const tapeRef = useRef<ReviewTapeHandle>(null);
   // Where "Play from" starts: the cued moment, or the playhead once it has moved. `named`: it can say so.
-  const playFromRef = useRef<{ sec: number; target: SeekTarget | null; named: boolean }>({ sec: 0, target: null, named: false });
+  // `approximate`: the moment was placed by an estimate, and says "≈".
+  const playFromRef = useRef<{ sec: number; target: SeekTarget | null; named: boolean; approximate: boolean }>({
+    sec: 0,
+    target: null,
+    named: false,
+    approximate: false,
+  });
+  // True while the strip is being dragged: the audio's reports must not move the playhead under the pointer.
+  const scrubbingRef = useRef(false);
   // The file a cue is waiting to hear from: a leg id, null for the session recording, false for none
   // (the cued moment has no audio). See the file header.
   const cueWaitRef = useRef<{ file: string | null | false } | null>(null);
@@ -379,7 +403,8 @@ export function TranscriptionSyncWorkspace({
     setTapeFile(null);
     playingLegRef.current = null;
     openedOnRef.current = null;
-    playFromRef.current = { sec: 0, target: null, named: false };
+    playFromRef.current = { sec: 0, target: null, named: false, approximate: false };
+    scrubbingRef.current = false;
     cueWaitRef.current = null;
 
     api
@@ -434,11 +459,6 @@ export function TranscriptionSyncWorkspace({
     }
     return loadTranscript(selectedSessionId);
   }, [selectedSessionId, refreshKey, loadTranscript]);
-
-  const turnStarts = useMemo(
-    () => transcript.map((turn) => turn.start_offset_sec),
-    [transcript],
-  );
 
   /* ── Phone legs (M013 S02) ─────────────────────────────────── */
 
@@ -514,6 +534,49 @@ export function TranscriptionSyncWorkspace({
     [legs, loadedSession, transcript],
   );
 
+  // The calls were read and there are none, on a live call: the session's own row is what is left. When
+  // it keeps its recording, the turns play from it, placed from the first turn; when it does not, they
+  // say why in the words a call's would. A host that reads no calls (the scoped Ashby page) gets neither.
+  const legsReadEmpty =
+    legsEnabled && currentLegs?.status === 'ready' && currentLegs.legs.length === 0 && selectedSession?.mode === 'live';
+  const sessionFileEstimate = legsReadEmpty && sessionRecordingKept(loadedSession);
+
+  /* ── The one clock, the evidence and the cue ────────────────────── */
+
+  const rows = useMemo(
+    () => buildReviewRows({ transcript, legs, groups: legGroups, seekMode, baseMs, sessionFileEstimate }),
+    [transcript, legs, legGroups, seekMode, baseMs, sessionFileEstimate],
+  );
+
+  // With no calls, the session recording's offsets: a turn's own, or the estimate.
+  const turnStarts = useMemo(
+    () => rows.map((row) => (row.target && row.target.legId === null ? row.target.offsetSec : null)),
+    [rows],
+  );
+  // Turns with only their stamps, on a session whose recording is gone or withheld: they say why.
+  const sessionFileWithheld =
+    legsReadEmpty
+    && loadedSession !== null
+    && !sessionRecordingKept(loadedSession)
+    && rows.some((row) => row.approximate && row.atSec !== null);
+  // The flat transcript seeks by offset, so an estimated turn carries its estimate as one.
+  const flatTranscript = useMemo(
+    () =>
+      sessionFileEstimate
+        ? transcript.map((turn, index) => {
+            const target = rows[index]?.target;
+            return turn.start_offset_sec != null || !target ? turn : { ...turn, start_offset_sec: target.offsetSec };
+          })
+        : transcript,
+    [sessionFileEstimate, transcript, rows],
+  );
+  // The words over the flat transcript: the estimate, or why the turns cannot play.
+  const flatNote = sessionFileEstimate && rows.some((row) => row.approximate && row.target !== null)
+    ? FIRST_TURN_ESTIMATE_NOTE
+    : sessionFileWithheld
+      ? sessionUnseekableReason(loadedSession)
+      : null;
+
   /** The tag of the call a target plays, in the words the call's own row uses. */
   const consentTagOn = useCallback(
     (target: SeekTarget | null) => {
@@ -529,13 +592,14 @@ export function TranscriptionSyncWorkspace({
    * reading that call's file onto the strip would light a time in the interview that nothing was said at.
    */
   const moveTape = useCallback(
-    (sec: number | null, target: SeekTarget | null) => {
+    (sec: number | null, target: SeekTarget | null, approximate = false) => {
       const beforeClock = legs.slice(0, clockLeg).some((leg) => leg.id === target?.legId);
       const placed = sec !== null && !beforeClock;
       const at = placed ? sec : target ? 0 : playFromRef.current.sec;
       const named = placed && target !== null;
-      playFromRef.current = { sec: at, target, named };
-      tapeRef.current?.setPosition(at, named, consentTagOn(target));
+      const estimated = named && approximate;
+      playFromRef.current = { sec: at, target, named, approximate: estimated };
+      tapeRef.current?.setPosition(at, named, consentTagOn(target), estimated);
     },
     [legs, clockLeg, consentTagOn],
   );
@@ -584,7 +648,7 @@ export function TranscriptionSyncWorkspace({
 
   const handleTimeUpdate = useCallback(
     (currentTime: number) => {
-      if (reportIsStale(null)) return;
+      if (scrubbingRef.current || reportIsStale(null)) return;
       setQuietCue(false);
       if (legsMode) {
         // Session seek mode: every group carries session offsets, so the
@@ -608,6 +672,7 @@ export function TranscriptionSyncWorkspace({
   const handleLegTimeUpdate = useCallback(
     (legIndex: number, currentTime: number) => {
       const leg = legs[legIndex];
+      if (scrubbingRef.current) return;
       if (leg && reportIsStale(leg.id)) return;
       setQuietCue(false);
       const group = legGroups.find((g) => g.legIndex === legIndex);
@@ -666,13 +731,6 @@ export function TranscriptionSyncWorkspace({
   const handleSessionChange = useCallback((id: string) => {
     setSelectedSessionId(id || null);
   }, []);
-
-  /* ── The one clock, the evidence and the cue ────────────────────── */
-
-  const rows = useMemo(
-    () => buildReviewRows({ transcript, legs, groups: legGroups, seekMode, baseMs }),
-    [transcript, legs, legGroups, seekMode, baseMs],
-  );
 
   // The scorecard shown is the selected session's own assessment when
   // available; for non-admins it falls back to the candidate's latest SCREENING
@@ -793,7 +851,7 @@ export function TranscriptionSyncWorkspace({
       setQuietCue(false);
       setActiveEvidence(evidenceNumber);
       setActiveTurnIndex(rowIndex);
-      moveTape(row.atSec, row.target);
+      moveTape(row.atSec, row.target, row.approximate);
       bringRowIntoView(true);
       cueWaitRef.current = { file: row.target ? row.target.legId : false };
       if (row.target) playTarget(row.target);
@@ -938,7 +996,7 @@ export function TranscriptionSyncWorkspace({
     setQuietCue(true);
     setActiveEvidence(first.number);
     setActiveTurnIndex(first.row);
-    moveTape(row.atSec, row.target);
+    moveTape(row.atSec, row.target, row.approximate);
     bringRowIntoView(false);
   }, [detailReady, openKey, reviewCard, evidence, rows, moveTape, bringRowIntoView]);
 
@@ -971,14 +1029,13 @@ export function TranscriptionSyncWorkspace({
   const gaps = useMemo(() => legGaps(legs, baseMs), [legs, baseMs]);
   const drops = useMemo(() => gaps.filter((gap) => gap.dropped), [gaps]);
   const plainGaps = useMemo(() => gaps.filter((gap) => !gap.dropped), [gaps]);
-  const endSec = useMemo(
-    () =>
-      stripEndSec(
-        segments,
-        legsMode ? timelineEnds(legs, loadedSession?.recording_egress_started_at_ms, baseMs) : [],
-      ),
-    [segments, legsMode, legs, loadedSession, baseMs],
+  const knownEnds = useMemo(
+    () => (legsMode ? timelineEnds(legs, loadedSession?.recording_egress_started_at_ms, baseMs) : []),
+    [legsMode, legs, loadedSession, baseMs],
   );
+  const endSec = useMemo(() => stripEndSec(segments, knownEnds), [segments, knownEnds]);
+  // The strip ends on talk whose length is estimated, not on an end the call is known to have had.
+  const endEstimated = knownEnds.length === 0 || endSec > Math.max(...knownEnds);
   const consent = useMemo(() => consentSummary(rows, legs), [rows, legs]);
   const consentAt = consent ? `${consent.approximate ? '≈' : ''}${timecode(consent.atSec)}` : null;
   // The strip leads with what is being read: the weakest metric's ticks and an open metric's. With no
@@ -992,7 +1049,7 @@ export function TranscriptionSyncWorkspace({
         return [{
           number: quote.number,
           sec: at,
-          label: `Evidence ${quote.number}: turn ${quote.row + 1} at ${timecode(at)}, ${quote.metricName}`,
+          label: `Evidence ${quote.number}: turn ${quote.row + 1} at ${rows[quote.row]?.approximate ? 'about ' : ''}${timecode(at)}, ${quote.metricName}`,
           family: familyOfMetric.get(quote.metricId) ?? null,
           quiet: weakestId !== null && quote.metricId !== weakestId && !openMetrics.has(quote.metricId),
         }];
@@ -1066,12 +1123,66 @@ export function TranscriptionSyncWorkspace({
     && (!legsMode || loadedSession?.recording_egress_started_at_ms != null);
   const canPlay = seekMode === 'leg' || hasSessionFile;
 
+  // The clock is the session recording's own, and it can play: an offset of the file, or the estimate.
+  const sessionFileOnClock =
+    seekMode === 'session' && hasSessionFile && rows.some((row) => row.target !== null && row.target.legId === null);
+  /** The file and moment under a position on the strip, or null when nothing there can play. */
+  const targetAt = useCallback(
+    (sec: number) =>
+      seekTargetAt(sec, {
+        legs,
+        seekMode,
+        sessionAnchorMs: loadedSession?.recording_egress_started_at_ms,
+        baseMs,
+        sessionFileOnClock,
+      }),
+    [legs, seekMode, loadedSession, baseMs, sessionFileOnClock],
+  );
+
+  /**
+   * Play follows the bar: the cued moment, else wherever the playhead stands. Only a tape that has not
+   * moved from its start plays from where playing starts, which keeps a clip from before consent last.
+   */
   const handlePlay = useCallback(() => {
     setQuietCue(false);
-    const from = playFromRef.current.target;
-    if (!from) moveTape(playStart.sec, playStart.target);
-    playTarget(from ?? playStart.target);
-  }, [playStart, moveTape, playTarget]);
+    const { sec, target } = playFromRef.current;
+    const from = target ?? (sec > 0 ? targetAt(sec) : null);
+    if (from) {
+      playTarget(from);
+      return;
+    }
+    moveTape(playStart.sec, playStart.target);
+    playTarget(playStart.target);
+  }, [playStart, moveTape, playTarget, targetAt]);
+
+  const handleScrubbing = useCallback((active: boolean) => {
+    scrubbingRef.current = active;
+  }, []);
+
+  /**
+   * A position chosen on the strip: a press, the end of a drag, or a key. It is a place in the file, so
+   * "Play from" names it with no "≈". It lights the turn there and brings it into its pane, never the
+   * window. While something plays, the audio moves there; otherwise nothing is minted or played.
+   */
+  const handleStripSeek = useCallback(
+    (sec: number) => {
+      scrubbingRef.current = false;
+      const target = targetAt(sec);
+      moveTape(sec, target);
+      setActiveEvidence(null);
+      setActiveTurnIndex(activeTurnAt(rows.map((row) => row.atSec), sec, PHONE_HIGHLIGHT_TOLERANCE_SEC));
+      bringRowIntoView(false);
+      if (!playing) {
+        setQuietCue(true);
+        return;
+      }
+      setQuietCue(false);
+      cueWaitRef.current = { file: target ? target.legId : false };
+      if (target) playTarget(target);
+      else handlePause();
+    },
+    [targetAt, moveTape, rows, bringRowIntoView, playing, playTarget, handlePause],
+  );
 
   const fileNamed = useCallback(
     (file: string | null) => (file === SESSION_FILE ? playerRef.current : file ? legPlayers.current.get(file) : null),
@@ -1263,6 +1374,7 @@ export function TranscriptionSyncWorkspace({
         ref={tapeRef}
         startSec={playFromRef.current.sec}
         startPlayable={playFromRef.current.named}
+        startApproximate={playFromRef.current.approximate}
         startConsentTag={consentTagOn(playFromRef.current.target)}
         canPlay={canPlay}
         playing={playing}
@@ -1279,6 +1391,9 @@ export function TranscriptionSyncWorkspace({
         notes={drops.map((drop) => ({ sec: drop.fromSec ?? drop.toSec, text: 'Line dropped' }))}
         activeTick={pressedEvidence}
         onTick={cueEvidence}
+        onSeek={handleStripSeek}
+        onScrubbing={handleScrubbing}
+        aboutEnd={endEstimated}
         alternative={stripAlternative({
           endSec,
           calls: Math.max(1, legs.slice(clockLeg).filter((leg) => leg.connected_from ?? leg.answered_at).length),
@@ -1288,6 +1403,7 @@ export function TranscriptionSyncWorkspace({
           drops,
           gaps: plainGaps,
           quotes: ticks.length,
+          estimated: rows.some((row) => row.approximate),
         })}
         candidateName={speakers.candidate}
         candidateTalk={talk.candidateShare === null ? null : `≈${timecode(talk.candidateSec)} · ≈${talk.candidateShare}% of talk`}
@@ -1298,7 +1414,9 @@ export function TranscriptionSyncWorkspace({
             ? legNoAudioLabel(legs[0]?.recording.reason)
             : silentLeg
               ? legUnseekableReason(silentLeg)
-              : RECORDING_NOTE
+              : sessionFileWithheld
+                ? sessionUnseekableReason(loadedSession)
+                : RECORDING_NOTE
         }
       />
     ) : (
@@ -1432,23 +1550,31 @@ export function TranscriptionSyncWorkspace({
         );
       })
     ) : (
-      <SeekableTranscript
-        transcript={transcript}
-        activeTurnIndex={activeTurnIndex}
-        onSeek={(_offset, index) => cue(index, null)}
-        recordingReady={true}
-        isLoading={transcriptLoading || legsLoading}
-        onRetry={handleTranscriptRetry}
-        speakers={speakers}
-        clock={rows.map((row) => row.atSec)}
-        approximateTiming={rows.some((row) => row.approximate)}
-        evidence={flatEvidence}
-        activeEvidence={pressedEvidence}
-        onEvidence={cueEvidence}
-        consent={foldIn((row) => row)}
-        announce={!quietCue}
-        reveal={reveal}
-      />
+      <>
+        {flatNote && !transcriptLoading && !legsLoading && (
+          <div data-transcript-note="" className="border-b border-rule bg-field px-6 py-1.5">
+            <p className="text-meta text-ink-secondary">{flatNote}</p>
+          </div>
+        )}
+        <SeekableTranscript
+          transcript={flatTranscript}
+          activeTurnIndex={activeTurnIndex}
+          onSeek={(_offset, index) => cue(index, null)}
+          recordingReady={true}
+          isLoading={transcriptLoading || legsLoading}
+          onRetry={handleTranscriptRetry}
+          speakers={speakers}
+          clock={rows.map((row) => row.atSec)}
+          approximateTiming={rows.some((row) => row.approximate)}
+          unseekableReason={sessionFileWithheld ? sessionUnseekableReason(loadedSession) : null}
+          evidence={flatEvidence}
+          activeEvidence={pressedEvidence}
+          onEvidence={cueEvidence}
+          consent={foldIn((row) => row)}
+          announce={!quietCue}
+          reveal={reveal}
+        />
+      </>
     );
 
   const transcriptPane = transcriptError ? (

@@ -18,6 +18,13 @@
  * The hold ends in a layout effect, in the commit: a passive effect waits for the paint, and a click
  * on the row that commit shows could arrive first and lose its hold.
  *
+ * A TURN PLACED BY AN ESTIMATE (a recording with no stored start, `placeTurns`) plays from its own
+ * position less the lead-in. A turn with a stored anchor plays exactly as it always did.
+ *
+ * THE STRIP IS DRAGGED, pressed or stepped (`CallStrip`). A drag writes only the clock and the playhead,
+ * and while it lasts the media's reports do not count; letting go is `moveTo`, which seeks a link that
+ * exists and starts nothing. A drag given up puts the position back.
+ *
  * A MOMENT CAN BE CUED BEFORE ANYTHING PLAYS. A quote from Overview, a `?t=` address or a skip moves the
  * position and lights the row, and mints nothing: the link is made by the first play, from that position.
  *
@@ -47,6 +54,7 @@ import type { R1RecordingPlayerHandle } from '../r1/R1RecordingPlayer';
 import { activeTurnAt } from '../talent/sessionLegs';
 import { Tabs } from '../talent/Tabs';
 import {
+  R1_SEEK_LEAD_SEC,
   clockText,
   inSeekLead,
   isPlayableState,
@@ -212,6 +220,8 @@ export function RecordingPanel({
   const noteClockRef = useRef<HTMLSpanElement>(null);
   const playButtonRef = useRef<HTMLButtonElement>(null);
   const positionRef = useRef(0);
+  // Where the position stood when a drag began, while one lasts.
+  const scrubFromRef = useRef<number | null>(null);
   const activeRowRef = useRef<number | null>(null);
   const heldStartRef = useRef<number | null>(null);
 
@@ -250,7 +260,8 @@ export function RecordingPanel({
   const onPosition = useCallback(
     (sec: number) => {
       // A queued seek has not moved the media yet, so this position says nothing about where it will be.
-      if (playerRef.current?.seekQueued) return;
+      // Nor does the media move the playhead from under a drag.
+      if (playerRef.current?.seekQueued || scrubFromRef.current !== null) return;
       showPosition(sec);
       const held = heldStartRef.current;
       if (held !== null) {
@@ -278,7 +289,11 @@ export function RecordingPanel({
       const turn = turns[row];
       const startedAt = turn?.turn_started_at_ms;
       if (typeof startedAt !== 'number' || turn.startSec === null) return;
-      if (!playerRef.current?.playFromTurn(startedAt)) return;
+      const player = playerRef.current;
+      const started = turn.approximate
+        ? player?.playFrom(Math.max(0, turn.startSec - R1_SEEK_LEAD_SEC))
+        : player?.playFromTurn(startedAt);
+      if (!started) return;
       heldStartRef.current = turn.startSec;
       showPosition(turn.startSec);
       showRow(row);
@@ -305,7 +320,11 @@ export function RecordingPanel({
     (sec: number | null, row: number | null) => {
       const startedAt = row === null ? null : turns[row]?.turn_started_at_ms;
       if (sec !== null && row !== null && playerRef.current?.hasUrl && typeof startedAt === 'number') {
-        const offset = turnOffsetSec(startedAt, summary);
+        const placed = turns[row];
+        const offset =
+          placed.approximate && placed.startSec !== null
+            ? Math.max(0, placed.startSec - R1_SEEK_LEAD_SEC)
+            : turnOffsetSec(startedAt, summary);
         if (offset !== null) playerRef.current.seek(offset);
         heldStartRef.current = sec;
       }
@@ -368,6 +387,29 @@ export function RecordingPanel({
   };
 
   const skip = useCallback((deltaSec: number) => moveTo(positionRef.current + deltaSec), [moveTo]);
+
+  /** A drag on the strip: the clock and the playhead follow it; null puts them back where they stood. */
+  const scrub = useCallback(
+    (sec: number | null) => {
+      if (sec === null) {
+        const from = scrubFromRef.current;
+        scrubFromRef.current = null;
+        if (from !== null) showPosition(from);
+        return;
+      }
+      scrubFromRef.current ??= positionRef.current;
+      showPosition(sec);
+    },
+    [showPosition],
+  );
+
+  const seekStrip = useCallback(
+    (sec: number) => {
+      scrubFromRef.current = null;
+      moveTo(sec);
+    },
+    [moveTo],
+  );
 
   const changeRate = useCallback((next: number) => {
     setRate(next);
@@ -575,7 +617,8 @@ export function RecordingPanel({
                   noteMoments.length,
                   stages,
                 )}
-                onSeek={moveTo}
+                onSeek={seekStrip}
+                onScrub={scrub}
                 onMoment={onMoment}
                 className="border-t border-line pt-3"
               />

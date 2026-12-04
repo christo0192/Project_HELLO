@@ -72,6 +72,17 @@ test.describe('the R1 tab', () => {
     app.expectHealthy();
   });
 
+  test('a chip opens its own attempt on the review\'s Recording tab', async ({ app, page }) => {
+    await app.goto(R1_TAB);
+    const rounds = page.getByRole('tabpanel', { name: 'R1 interview' }).getByRole('list', { name: 'R1 rounds' });
+    await rounds.getByRole('link', { name: /Attempt 2 \(retake\): Ready/ }).click();
+    await expect(page).toHaveURL(new RegExp(`/interviews/${R1_ROUND_ID}\\?attempt=2&tab=recording$`));
+    await expect(page.getByRole('tabpanel', { name: 'Recording' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+    expect(mints(app)).toHaveLength(0);
+    app.expectHealthy();
+  });
+
   const STATES = [
     ['processing', { state: 'processing' as const }, 'Processing'],
     ['recording', { state: 'recording' as const }, 'Recording'],

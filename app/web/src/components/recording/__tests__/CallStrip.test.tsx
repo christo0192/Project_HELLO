@@ -5,7 +5,8 @@
  */
 import { createRef } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { dragAcross, installPointerEvent, nextFrame, pointerDown, pointerMove, pressAt } from '../../../test/pointer';
 import { CallStrip } from '../CallStrip';
 import type { CallStripHandle, CallStripProps } from '../CallStrip';
 import { assignLanes, axisSteps, snapToTick } from '../call-strip-scale';
@@ -211,6 +212,7 @@ describe('hiding the speakers', () => {
 });
 
 describe('moving through the call', () => {
+  beforeAll(installPointerEvent);
   const rail = () => screen.getByRole('slider', { name: 'Position in the recording' });
   const sized = (el: HTMLElement) => {
     el.getBoundingClientRect = () => ({ left: 100, width: 600, top: 0, height: 10, right: 700, bottom: 10, x: 100, y: 0, toJSON: () => ({}) });
@@ -219,15 +221,52 @@ describe('moving through the call', () => {
   it('seeks where the rail is pressed', () => {
     const { props } = strip({ speakers: [] });
     sized(rail());
-    fireEvent.click(rail(), { clientX: 400 });
+    pressAt(rail(), 400);
+    expect(props.onSeek).toHaveBeenCalledTimes(1);
     expect(props.onSeek).toHaveBeenCalledWith(300);
+    expect(rail()).toHaveFocus();
   });
 
   it('lands on a turn pressed within a few pixels: a tick is one pixel wide', () => {
     const { props } = strip();
     sized(rail());
-    fireEvent.click(rail(), { clientX: 162 });
+    pressAt(rail(), 162);
     expect(props.onSeek).toHaveBeenCalledWith(60);
+  });
+
+  it('follows a drag with previews and seeks once, where it is let go', async () => {
+    const onScrub = vi.fn();
+    const { props } = strip({ speakers: [], onScrub });
+    sized(rail());
+    await dragAcross(rail(), [160, 250, 400]);
+    expect(onScrub).toHaveBeenCalledWith(60);
+    expect(onScrub).toHaveBeenLastCalledWith(300);
+    expect(props.onSeek).toHaveBeenCalledTimes(1);
+    expect(props.onSeek).toHaveBeenCalledWith(300);
+  });
+
+  it('gives a drag up on Escape or a lost pointer, and seeks nothing', async () => {
+    const onScrub = vi.fn();
+    const { props } = strip({ speakers: [], onScrub });
+    sized(rail());
+    pointerDown(rail(), 160);
+    pointerMove(rail(), 400);
+    await nextFrame();
+    fireEvent.keyDown(rail(), { key: 'Escape' });
+    expect(onScrub).toHaveBeenLastCalledWith(null);
+    pointerDown(rail(), 160);
+    fireEvent.pointerCancel(rail(), { pointerId: 1 });
+    expect(onScrub).toHaveBeenLastCalledWith(null);
+    expect(props.onSeek).not.toHaveBeenCalled();
+  });
+
+  it('leaves a press on a moment to the moment', () => {
+    const onScrub = vi.fn();
+    const { props } = strip({ onScrub });
+    sized(rail());
+    pressAt(screen.getByRole('button', { name: 'Need 1 revealed, 5:00' }), 400);
+    expect(onScrub).not.toHaveBeenCalled();
+    expect(props.onSeek).not.toHaveBeenCalled();
   });
 
   it('steps with the arrow keys, and goes to either end with Home and End', () => {
@@ -243,6 +282,15 @@ describe('moving through the call', () => {
     expect(props.onSeek).toHaveBeenLastCalledWith(600);
   });
 
+  it('steps 15 s with Page Up and Page Down, as J and L do', () => {
+    const { props, ref } = strip();
+    ref.current!.movePlayhead(100);
+    fireEvent.keyDown(rail(), { key: 'PageUp' });
+    expect(props.onSeek).toHaveBeenLastCalledWith(115);
+    fireEvent.keyDown(rail(), { key: 'PageDown' });
+    expect(props.onSeek).toHaveBeenLastCalledWith(85);
+  });
+
   it('never steps past either end', () => {
     const { props, ref } = strip();
     ref.current!.movePlayhead(598);
@@ -250,16 +298,18 @@ describe('moving through the call', () => {
     expect(props.onSeek).toHaveBeenLastCalledWith(600);
   });
 
-  it('lets a phase and a marker answer the pointer, so their tooltips can show, and seeks from them', () => {
+  it('lets a phase and a marker answer the pointer, so their tooltips can show, and a press or drag on them seeks', async () => {
     const { container, props } = strip();
     sized(rail());
     const phase = container.querySelector('[data-phase]') as HTMLElement;
     const marker = container.querySelector('[data-marker]') as HTMLElement;
     for (const mark of [phase, marker]) expect(mark).toHaveClass('pointer-events-auto');
-    fireEvent.click(phase, { clientX: 400 });
+    pressAt(phase, 400);
     expect(props.onSeek).toHaveBeenLastCalledWith(300);
-    fireEvent.click(marker, { clientX: 500 });
+    pressAt(marker, 500);
     expect(props.onSeek).toHaveBeenLastCalledWith(400);
+    await dragAcross(phase, [400, 450, 550]);
+    expect(props.onSeek).toHaveBeenLastCalledWith(450);
   });
 
   it('opens a moment from its own button, by name', () => {
@@ -274,7 +324,7 @@ describe('moving through the call', () => {
     ref.current!.movePlayhead(150);
     expect((container.querySelector('[data-playhead]') as HTMLElement).style.left).toBe('25%');
     expect(rail()).toHaveAttribute('aria-valuenow', '150');
-    expect(rail()).toHaveAttribute('aria-valuetext', '2:30');
+    expect(rail()).toHaveAttribute('aria-valuetext', '2 minutes 30 seconds of 10 minutes');
   });
 
   it('starts at the position it is given', () => {

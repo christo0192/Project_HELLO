@@ -40,7 +40,9 @@
  * Recordings: one chip per attempt that has anything to say (a recording in any
  * state, or, once the round has completed, the fact that none was made), for
  * EVERY role. Nothing plays here: "Open R1 review" is where the recording is, so
- * a page has only one player.
+ * a page has only one player. Each chip is a link to its own attempt there, on
+ * the Recording tab (`attempt=n` is the attempt's place in the round, from 1, the
+ * order the review lists them in), where every attempt seeks alike.
  *
  * Renders inside `.candidate-scope` (`--c-*` tokens only, no motion import).
  */
@@ -290,7 +292,12 @@ export function R1RoundsPanel({
         const labels = attemptLabels(attempts);
         const recordings = attempts.flatMap((attempt, index) =>
           showsRecordingRow(attempt?.recording, round.status === 'completed')
-            ? [{ id: attempt.session_id, label: labels[index], copy: r1RecordingStateCopy(attempt.recording) }]
+            ? [{
+                id: attempt.session_id,
+                label: labels[index],
+                copy: r1RecordingStateCopy(attempt.recording),
+                href: `/interviews/${encodeURIComponent(round.id)}?attempt=${index + 1}&tab=recording`,
+              }]
             : [],
         );
         return (
@@ -344,11 +351,16 @@ export function R1RoundsPanel({
 
             {recordings.length > 0 && (
               <ul aria-label="Recordings" className="mt-2 flex flex-wrap gap-2">
-                {recordings.map(({ id, label, copy }) => (
+                {recordings.map(({ id, label, copy, href }) => (
                   <li key={id}>
-                    <Tag tone={copy.tone} srPrefix="Recording:">
-                      {label}: {copy.tag}
-                    </Tag>
+                    <Link
+                      to={href}
+                      className="inline-flex rounded-control underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
+                    >
+                      <Tag tone={copy.tone} srPrefix="Recording:">
+                        {label}: {copy.tag}
+                      </Tag>
+                    </Link>
                   </li>
                 ))}
               </ul>
