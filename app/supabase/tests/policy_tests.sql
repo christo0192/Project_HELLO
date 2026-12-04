@@ -25674,6 +25674,400 @@ begin
 end;
 $$;
 
+-- ==== 0157 BEGIN - shared candidate scorecard view (M039) ====
+-- Executes the real 0157 objects against the fully migrated schema. Synthetic
+-- ids use the 01570000- prefix (logins -a000-, sessions -b000-, fixture
+-- candidate and audit targets -c000-). Everything except the append-only audit
+-- rows is deleted at the end (identities and sessions cascade with auth.users,
+-- amr claims with their session).
+--
+--   V1  ok      s0157.one@dexity.com, Google identity, hd dexity.com, oauth session S1
+--   V2  ok      s0157.two@dexity.com, hd interviewkickstart.com (the Workspace's other domain)
+--   V3  denied  no Google identity at all, password session
+--   V4  denied  Google identity with email_verified false
+--   V5  denied  Google identity for ANOTHER address
+--   V6  denied  personal Google account (no hd claim)
+--   V7  denied  hd outside the accepted domains
+--   V8  denied  login email outside the accepted domains (identity matches it)
+--   V9  denied  email not confirmed
+--   V10 denied  banned (banned_until in the future)
+--   V11 denied  a DISABLED allowlist entry linked to this login (D3)
+--   V12 denied  a DISABLED allowlist entry for this address, unlinked (D3)
+--   V13 ok      an ACTIVE staff allowlist entry does not block
+--   V14 denied  Google-proven login, but THIS session is a password sign-in (M1)
+--   V15 denied  deleted login
+--   V16 denied  anonymous login
+--   S17         V1's oauth session past its not_after (denied)
+--   V17 denied  a good Workspace identity AND a personal Google identity on the same login (S18)
+-- ok answers carry has_role: true only for V13 (an ACTIVE allowlist entry linked to it).
+insert into auth.users (
+  instance_id, id, aud, role, email, encrypted_password,
+  email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+  created_at, updated_at
+)
+select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authenticated',
+       u.email, '', case when u.confirmed then now() else null end, '{}', '{}', now(), now()
+  from (values
+    ('01570000-0000-4000-a000-000000000001'::uuid, 's0157.one@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000002'::uuid, 's0157.two@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000003'::uuid, 's0157.three@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000004'::uuid, 's0157.four@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000005'::uuid, 's0157.five@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000006'::uuid, 's0157.six@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000007'::uuid, 's0157.seven@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000008'::uuid, 's0157.eight@example.com', true),
+    ('01570000-0000-4000-a000-000000000009'::uuid, 's0157.nine@dexity.com', false),
+    ('01570000-0000-4000-a000-000000000010'::uuid, 's0157.ten@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000011'::uuid, 's0157.eleven@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000012'::uuid, 's0157.twelve@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000013'::uuid, 's0157.thirteen@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000014'::uuid, 's0157.fourteen@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000015'::uuid, 's0157.fifteen@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000016'::uuid, 's0157.sixteen@dexity.com', true),
+    ('01570000-0000-4000-a000-000000000017'::uuid, 's0157.seventeen@dexity.com', true)
+  ) as u(id, email, confirmed)
+on conflict (id) do nothing;
+
+update auth.users set banned_until = now() + interval '1 day'
+ where id = '01570000-0000-4000-a000-000000000010';
+update auth.users set deleted_at = now()
+ where id = '01570000-0000-4000-a000-000000000015';
+update auth.users set is_anonymous = true
+ where id = '01570000-0000-4000-a000-000000000016';
+
+-- Google identities, as Supabase writes them from Google's sign-in (the 0133
+-- fixture shape). V3 has none.
+insert into auth.identities (
+  id, provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at
+)
+select gen_random_uuid(), x.sub, x.uid,
+       jsonb_build_object('sub', x.sub, 'email', x.email, 'email_verified', x.verified)
+         || case when x.hd is null then '{}'::jsonb
+                 else jsonb_build_object('custom_claims', jsonb_build_object('hd', x.hd)) end,
+       'google', now(), now(), now()
+  from (values
+    ('01570000-0000-4000-a000-000000000001'::uuid, '0157-google-sub-1', 's0157.one@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000002'::uuid, '0157-google-sub-2', 's0157.two@dexity.com', true, 'interviewkickstart.com'),
+    ('01570000-0000-4000-a000-000000000004'::uuid, '0157-google-sub-4', 's0157.four@dexity.com', false, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000005'::uuid, '0157-google-sub-5', 'someone.else0157@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000006'::uuid, '0157-google-sub-6', 's0157.six@dexity.com', true, null),
+    ('01570000-0000-4000-a000-000000000007'::uuid, '0157-google-sub-7', 's0157.seven@dexity.com', true, 'gmail.com'),
+    ('01570000-0000-4000-a000-000000000008'::uuid, '0157-google-sub-8', 's0157.eight@example.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000009'::uuid, '0157-google-sub-9', 's0157.nine@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000010'::uuid, '0157-google-sub-10', 's0157.ten@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000011'::uuid, '0157-google-sub-11', 's0157.eleven@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000012'::uuid, '0157-google-sub-12', 's0157.twelve@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000013'::uuid, '0157-google-sub-13', 's0157.thirteen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000014'::uuid, '0157-google-sub-14', 's0157.fourteen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000015'::uuid, '0157-google-sub-15', 's0157.fifteen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000016'::uuid, '0157-google-sub-16', 's0157.sixteen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000017'::uuid, '0157-google-sub-17a', 's0157.seventeen@dexity.com', true, 'dexity.com'),
+    ('01570000-0000-4000-a000-000000000017'::uuid, '0157-google-sub-17b', 's0157.seventeen.personal@gmail.com', true, null)
+  ) as x(uid, sub, email, verified, hd);
+
+-- One session per login (S<n> belongs to V<n>), plus S17: V1's oauth session
+-- past its not_after. Plain VALUES so every literal takes its column's type.
+insert into auth.sessions (id, user_id, created_at, updated_at, not_after) values
+  ('01570000-0000-4000-b000-000000000001', '01570000-0000-4000-a000-000000000001', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000002', '01570000-0000-4000-a000-000000000002', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000003', '01570000-0000-4000-a000-000000000003', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000004', '01570000-0000-4000-a000-000000000004', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000005', '01570000-0000-4000-a000-000000000005', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000006', '01570000-0000-4000-a000-000000000006', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000007', '01570000-0000-4000-a000-000000000007', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000008', '01570000-0000-4000-a000-000000000008', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000009', '01570000-0000-4000-a000-000000000009', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000010', '01570000-0000-4000-a000-000000000010', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000011', '01570000-0000-4000-a000-000000000011', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000012', '01570000-0000-4000-a000-000000000012', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000013', '01570000-0000-4000-a000-000000000013', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000014', '01570000-0000-4000-a000-000000000014', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000015', '01570000-0000-4000-a000-000000000015', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000016', '01570000-0000-4000-a000-000000000016', now(), now(), null),
+  ('01570000-0000-4000-b000-000000000017', '01570000-0000-4000-a000-000000000001', now(), now(), now() - interval '1 minute'),
+  ('01570000-0000-4000-b000-000000000018', '01570000-0000-4000-a000-000000000017', now(), now(), null);
+
+-- How each session signed in. S3 and S14 are password sign-ins; every other
+-- session is a Google (oauth) sign-in.
+insert into auth.mfa_amr_claims (id, session_id, created_at, updated_at, authentication_method) values
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000001', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000002', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000003', now(), now(), 'password'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000004', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000005', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000006', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000007', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000008', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000009', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000010', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000011', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000012', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000013', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000014', now(), now(), 'password'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000015', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000016', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000017', now(), now(), 'oauth'),
+  (gen_random_uuid(), '01570000-0000-4000-b000-000000000018', now(), now(), 'oauth');
+
+-- D3: two DISABLED entries (one linked to V11, one for V12's address, unlinked)
+-- and one ACTIVE staff entry linked to V13.
+insert into screening_v2.email_allowlist (email, email_normalized, role, active, linked_user_id, linked_at) values
+  ('s0157.eleven@dexity.com', 's0157.eleven@dexity.com', 'viewer', false, '01570000-0000-4000-a000-000000000011', now()),
+  ('s0157.twelve@dexity.com', 's0157.twelve@dexity.com', 'viewer', false, null, null),
+  ('s0157.thirteen@dexity.com', 's0157.thirteen@dexity.com', 'interviewer', true, '01570000-0000-4000-a000-000000000013', now());
+
+-- A candidate the row-security probe below must NOT see.
+insert into screening_v2.roles (id, title, created_at, updated_at)
+values ('01570000-0000-4000-c000-000000000001', 'pol157 Shared View Role', now(), now());
+insert into screening_v2.candidates (id, role_id, name, email, skills, status, created_at, updated_at)
+values ('01570000-0000-4000-c000-000000000002', '01570000-0000-4000-c000-000000000001',
+        'pol157 Shared View Candidate', 'pol157.candidate@example.invalid', '["testing"]'::jsonb, 'new', now(), now());
+
+-- ── Static posture ────────────────────────────────────────────────────
+select _policy_tests.assert(
+  '0157: shared_view_settings is one row, switched ON, daily cap 200',
+  (select count(*) from screening_v2.shared_view_settings) = 1
+  and (select enabled and daily_candidate_cap = 200 from screening_v2.shared_view_settings where singleton),
+  'expected exactly the seeded singleton (enabled, cap 200)');
+
+select _policy_tests.assert(
+  '0157: shared_view_settings has RLS on, no policy, and no browser grant',
+  (select c.relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'screening_v2' and c.relname = 'shared_view_settings')
+  and not exists (select 1 from pg_policies where schemaname = 'screening_v2' and tablename = 'shared_view_settings')
+  and not has_table_privilege('anon', 'screening_v2.shared_view_settings', 'select,insert,update,delete')
+  and not has_table_privilege('authenticated', 'screening_v2.shared_view_settings', 'select,insert,update,delete')
+  and has_table_privilege('service_role', 'screening_v2.shared_view_settings', 'select'),
+  'the switch must be service-role only');
+
+select _policy_tests.assert(
+  '0157: the singleton CHECK and the daily-cap bounds hold',
+  (select count(*) from pg_constraint
+    where conrelid = 'screening_v2.shared_view_settings'::regclass
+      and conname in ('chk_shared_view_settings_singleton', 'chk_shared_view_settings_daily_cap')
+      and convalidated) = 2,
+  'chk_shared_view_settings_singleton and chk_shared_view_settings_daily_cap must exist');
+
+select _policy_tests.assert(
+  '0157: both functions are SECURITY DEFINER, STABLE (cannot write) and pin search_path',
+  (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'screening_v2'
+      and p.proname in ('resolve_shared_viewer_access', 'shared_view_distinct_candidates')
+      and p.prosecdef
+      and p.provolatile = 's'
+      and p.proconfig @> array['search_path=pg_catalog, screening_v2']) = 2,
+  'expected both 0157 functions security definer, stable, search_path=pg_catalog, screening_v2');
+
+select _policy_tests.assert(
+  '0157: anon and authenticated cannot execute the 0157 functions; service_role can',
+  not has_function_privilege('anon', 'screening_v2.resolve_shared_viewer_access(uuid, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'screening_v2.resolve_shared_viewer_access(uuid, uuid)', 'execute')
+  and has_function_privilege('service_role', 'screening_v2.resolve_shared_viewer_access(uuid, uuid)', 'execute')
+  and not has_function_privilege('anon', 'screening_v2.shared_view_distinct_candidates(uuid, timestamptz)', 'execute')
+  and not has_function_privilege('authenticated', 'screening_v2.shared_view_distinct_candidates(uuid, timestamptz)', 'execute')
+  and has_function_privilege('service_role', 'screening_v2.shared_view_distinct_candidates(uuid, timestamptz)', 'execute'),
+  'no browser role may execute the 0157 functions');
+
+do $$
+declare
+  c_v1 constant uuid := '01570000-0000-4000-a000-000000000001';
+  c_v2 constant uuid := '01570000-0000-4000-a000-000000000002';
+  c_s1 constant uuid := '01570000-0000-4000-b000-000000000001';
+  c_s2 constant uuid := '01570000-0000-4000-b000-000000000002';
+  r record;
+  v jsonb;
+  v_members bigint;
+  v_allow bigint;
+  v_audit bigint;
+  v_n integer;
+begin
+  v_members := (select count(*) from screening_v2.recruiter_memberships);
+  v_allow := (select count(*) from screening_v2.email_allowlist);
+  v_audit := (select count(*) from screening_v2.audit_events);
+
+  -- ── Every case of the decision table ────────────────────────────────
+  for r in
+    select t.label, t.uid, t.sid, t.expected
+      from (values
+        ('ok with has_role false: an organisation Google sign-in (hd dexity.com, one good identity) in its own oauth session',
+         c_v1, c_s1, 'ok'),
+        ('ok with has_role false: hd interviewkickstart.com on a dexity.com address (the Workspace''s other domain)',
+         c_v2, c_s2, 'ok'),
+        ('denied: no Google identity, password session',
+         '01570000-0000-4000-a000-000000000003'::uuid, '01570000-0000-4000-b000-000000000003'::uuid, 'denied'),
+        ('denied: Google identity with email_verified false',
+         '01570000-0000-4000-a000-000000000004'::uuid, '01570000-0000-4000-b000-000000000004'::uuid, 'denied'),
+        ('denied: the Google identity carries another address',
+         '01570000-0000-4000-a000-000000000005'::uuid, '01570000-0000-4000-b000-000000000005'::uuid, 'denied'),
+        ('denied: a personal Google account (no hd claim)',
+         '01570000-0000-4000-a000-000000000006'::uuid, '01570000-0000-4000-b000-000000000006'::uuid, 'denied'),
+        ('denied: hd outside the accepted domains',
+         '01570000-0000-4000-a000-000000000007'::uuid, '01570000-0000-4000-b000-000000000007'::uuid, 'denied'),
+        ('denied: login email outside the accepted domains',
+         '01570000-0000-4000-a000-000000000008'::uuid, '01570000-0000-4000-b000-000000000008'::uuid, 'denied'),
+        ('denied: email not confirmed',
+         '01570000-0000-4000-a000-000000000009'::uuid, '01570000-0000-4000-b000-000000000009'::uuid, 'denied'),
+        ('denied: a banned login',
+         '01570000-0000-4000-a000-000000000010'::uuid, '01570000-0000-4000-b000-000000000010'::uuid, 'denied'),
+        ('denied: a disabled allowlist entry linked to this login (D3)',
+         '01570000-0000-4000-a000-000000000011'::uuid, '01570000-0000-4000-b000-000000000011'::uuid, 'denied'),
+        ('denied: a disabled allowlist entry for this address, unlinked (D3)',
+         '01570000-0000-4000-a000-000000000012'::uuid, '01570000-0000-4000-b000-000000000012'::uuid, 'denied'),
+        ('ok with has_role true: an active staff allowlist entry linked to the login does not block, and says staff',
+         '01570000-0000-4000-a000-000000000013'::uuid, '01570000-0000-4000-b000-000000000013'::uuid, 'ok_role'),
+        ('denied: one good Workspace identity plus a personal Google identity on the same login (F4)',
+         '01570000-0000-4000-a000-000000000017'::uuid, '01570000-0000-4000-b000-000000000018'::uuid, 'denied'),
+        ('denied: a Google-proven login whose THIS session is a password sign-in (M1)',
+         '01570000-0000-4000-a000-000000000014'::uuid, '01570000-0000-4000-b000-000000000014'::uuid, 'denied'),
+        ('denied: a deleted login',
+         '01570000-0000-4000-a000-000000000015'::uuid, '01570000-0000-4000-b000-000000000015'::uuid, 'denied'),
+        ('denied: an anonymous login',
+         '01570000-0000-4000-a000-000000000016'::uuid, '01570000-0000-4000-b000-000000000016'::uuid, 'denied'),
+        ('denied: a session id that belongs to ANOTHER login',
+         c_v1, c_s2, 'denied'),
+        ('denied: the login''s own oauth session past its not_after',
+         c_v1, '01570000-0000-4000-b000-000000000017'::uuid, 'denied'),
+        ('denied: a session id that does not exist',
+         c_v1, '01570000-0000-4000-b000-0000000000ff'::uuid, 'denied'),
+        ('denied: a NULL session id',
+         c_v1, null::uuid, 'denied'),
+        ('denied: a NULL login id',
+         null::uuid, c_s1, 'denied'),
+        ('denied: a login id that does not exist',
+         '01570000-0000-4000-a000-0000000000ff'::uuid, c_s1, 'denied')
+      ) as t(label, uid, sid, expected)
+  loop
+    v := screening_v2.resolve_shared_viewer_access(r.uid, r.sid);
+    perform _policy_tests.assert('0157: resolve_shared_viewer_access ' || r.label,
+      v = case r.expected
+            when 'ok' then '{"status": "ok", "has_role": false}'::jsonb
+            when 'ok_role' then '{"status": "ok", "has_role": true}'::jsonb
+            else jsonb_build_object('status', r.expected)
+          end,
+      coalesce(v::text, 'null'));
+  end loop;
+
+  -- ── It writes nothing ───────────────────────────────────────────────
+  perform _policy_tests.assert('0157: resolve_shared_viewer_access wrote nothing (memberships, allowlist, audit unchanged)',
+    (select count(*) from screening_v2.recruiter_memberships) = v_members
+    and (select count(*) from screening_v2.email_allowlist) = v_allow
+    and (select count(*) from screening_v2.audit_events) = v_audit
+    and not exists (select 1 from screening_v2.recruiter_memberships
+                     where user_id::text like '01570000-0000-4000-a000-%'),
+    'a shared viewer must never gain a membership row (row security keys on it)');
+
+  -- ── The off switch: disabled on the next call, both ways ────────────
+  update screening_v2.shared_view_settings set enabled = false, updated_at = now() where singleton;
+  v := screening_v2.resolve_shared_viewer_access(c_v1, c_s1);
+  perform _policy_tests.assert('0157: enabled = false answers disabled for an otherwise ok viewer',
+    v = '{"status": "disabled"}'::jsonb, coalesce(v::text, 'null'));
+  update screening_v2.shared_view_settings set enabled = true, updated_at = now() where singleton;
+  v := screening_v2.resolve_shared_viewer_access(c_v1, c_s1);
+  perform _policy_tests.assert('0157: switching back on answers ok again',
+    v = '{"status": "ok", "has_role": false}'::jsonb, coalesce(v::text, 'null'));
+  delete from screening_v2.shared_view_settings;
+  v := screening_v2.resolve_shared_viewer_access(c_v1, c_s1);
+  perform _policy_tests.assert('0157: a missing settings row answers disabled (fail closed)',
+    v = '{"status": "disabled"}'::jsonb, coalesce(v::text, 'null'));
+  insert into screening_v2.shared_view_settings (singleton) values (true);
+  perform _policy_tests.assert('0157: the settings row is restored with its defaults',
+    (select enabled and daily_candidate_cap = 200 from screening_v2.shared_view_settings where singleton),
+    'restore failed');
+
+  -- ── shared_view_distinct_candidates counts DISTINCT shared views ────
+  insert into screening_v2.audit_events
+    (actor_id, actor_type, action, target_type, target_id, result, metadata, created_at)
+  values
+    (c_v1, 'recruiter', 'resource_read', 'shared_scorecard', '01570000-0000-4000-c000-00000000000a', 'success', '{}'::jsonb, now() - interval '1 hour'),
+    (c_v1, 'recruiter', 'resource_read', 'shared_scorecard', '01570000-0000-4000-c000-00000000000a', 'success', '{}'::jsonb, now() - interval '2 hours'),
+    (c_v1, 'recruiter', 'resource_read', 'shared_scorecard', '01570000-0000-4000-c000-00000000000b', 'success', '{}'::jsonb, now() - interval '3 hours'),
+    (c_v1, 'recruiter', 'resource_read', 'shared_scorecard', '01570000-0000-4000-c000-00000000000c', 'success', '{}'::jsonb, now() - interval '2 days'),
+    (c_v1, 'recruiter', 'resource_read', 'r1_review', '01570000-0000-4000-c000-00000000000d', 'success', '{}'::jsonb, now()),
+    (c_v1, 'recruiter', 'resource_list', 'shared_scorecard', '01570000-0000-4000-c000-00000000000e', 'success', '{}'::jsonb, now()),
+    (c_v2, 'recruiter', 'resource_read', 'shared_scorecard', '01570000-0000-4000-c000-00000000000f', 'success', '{}'::jsonb, now());
+
+  v_n := screening_v2.shared_view_distinct_candidates(c_v1, now() - interval '24 hours');
+  perform _policy_tests.assert('0157: distinct count = 2 (a repeat view counts once; old rows, other actions, other types and other viewers do not)',
+    v_n = 2, coalesce(v_n::text, 'null'));
+  v_n := screening_v2.shared_view_distinct_candidates(c_v1, null);
+  perform _policy_tests.assert('0157: a NULL since counts every shared view of the viewer (the stricter reading)',
+    v_n = 3, coalesce(v_n::text, 'null'));
+  v_n := screening_v2.shared_view_distinct_candidates(c_v2, now() - interval '24 hours');
+  perform _policy_tests.assert('0157: the count is per viewer',
+    v_n = 1, coalesce(v_n::text, 'null'));
+  v_n := screening_v2.shared_view_distinct_candidates('01570000-0000-4000-a000-0000000000ff', now() - interval '24 hours');
+  perform _policy_tests.assert('0157: a viewer with no shared views counts 0',
+    v_n = 0, coalesce(v_n::text, 'null'));
+end;
+$$;
+
+-- ── Row security: an ok shared viewer (V1) reads ZERO rows ────────────
+-- -1 = the browser role has no grant on the table (insufficient_privilege).
+create or replace function _policy_tests.p157_rows_as_caller(p_table text)
+returns bigint
+language plpgsql
+as $$
+declare
+  n bigint;
+begin
+  execute format('select count(*) from screening_v2.%I', p_table) into n;
+  return n;
+exception when insufficient_privilege then
+  return -1;
+end;
+$$;
+
+begin;
+set local role authenticated;
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"01570000-0000-4000-a000-000000000001","role":"authenticated"}',
+  true
+);
+select bool_and(x.n <= 0) as p157_none_seen,
+       string_agg(x.t || '=' || x.n::text, ',' order by x.t) as p157_rows_seen
+  from (select t, _policy_tests.p157_rows_as_caller(t) as n
+          from unnest(array[
+            'assessments', 'audit_events', 'call_sessions', 'candidates', 'consent_records',
+            'email_allowlist', 'interview_rounds', 'recruiter_memberships', 'resumes', 'roles',
+            'shared_view_settings', 'transcript_turns'
+          ]::text[]) as t) x \gset
+rollback;
+
+select _policy_tests.assert(
+  '0157: an ok shared viewer reads zero rows through row security (and the switch and allowlist are not readable at all)',
+  :'p157_none_seen'::boolean
+  and (',' || :'p157_rows_seen' || ',') like '%,candidates=0,%'
+  and (',' || :'p157_rows_seen' || ',') like '%,shared_view_settings=-1,%'
+  and (',' || :'p157_rows_seen' || ',') like '%,email_allowlist=-1,%',
+  :'p157_rows_seen');
+
+select _policy_tests.assert(
+  '0157: the row-security probe is not vacuous (the hidden candidate exists)',
+  exists (select 1 from screening_v2.candidates where id = '01570000-0000-4000-c000-000000000002'),
+  'the fixture candidate is missing');
+
+drop function _policy_tests.p157_rows_as_caller(text);
+
+-- ── Teardown (audit rows are append-only and stay) ────────────────────
+delete from screening_v2.candidates where id = '01570000-0000-4000-c000-000000000002';
+delete from screening_v2.roles where id = '01570000-0000-4000-c000-000000000001';
+delete from screening_v2.email_allowlist
+ where email_normalized in ('s0157.eleven@dexity.com', 's0157.twelve@dexity.com', 's0157.thirteen@dexity.com');
+delete from auth.mfa_amr_claims where session_id::text like '01570000-0000-4000-b000-%';
+delete from auth.sessions where id::text like '01570000-0000-4000-b000-%';
+delete from auth.users where id::text like '01570000-0000-4000-a000-%';
+
+select _policy_tests.assert(
+  '0157 fixtures leave nothing behind (and the switch is on)',
+  not exists (select 1 from auth.users where id::text like '01570000-0000-4000-a000-%')
+  and not exists (select 1 from auth.sessions where id::text like '01570000-0000-4000-b000-%')
+  and not exists (select 1 from screening_v2.email_allowlist where email_normalized like 's0157.%')
+  and not exists (select 1 from screening_v2.candidates where id = '01570000-0000-4000-c000-000000000002')
+  and (select enabled from screening_v2.shared_view_settings where singleton),
+  'a 0157 fixture leaked');
+-- ==== 0157 END ====
+
 -- C0, suite end for the phone lane: the 0042 invariant re-asserted AFTER every
 -- 0114 block (§8 exercises set_phone_halt / clear_phone_halt), so it stays
 -- the last phone assertion before the verdict.

@@ -30,6 +30,7 @@ import { useAuth } from './lib/auth';
 import { consumeReturnTo } from './lib/return-to';
 import { LoginPage } from './pages/LoginPage';
 import { UnauthorizedPage } from './pages/UnauthorizedPage';
+import { SharedOnlyPage } from './pages/SharedOnlyPage';
 import { PrivacyNoticePage } from './pages/PrivacyNoticePage';
 import { RolesPage } from './pages/RolesPage';
 import { CandidatesPage } from './pages/CandidatesPage';
@@ -141,6 +142,8 @@ export default function App() {
         */}
         <Route path="/mfa/*" element={<Navigate to="/" replace />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
+        {/* M039: where a shared viewer lands on anything but a shared candidate link. */}
+        <Route path="/shared-only" element={<SharedOnlyPage />} />
         <Route path="/privacy-notice" element={<PrivacyNoticePage />} />
         <Route
           path="/candidate/join"

@@ -83,9 +83,11 @@ vi.mock('../supabase', () => ({
 // Phase 9 L4: AuthProvider loads the authoritative role from /api/me after
 // an AAL2 session. The api module must be mocked so no real fetch happens.
 // Path is relative to this test file (src/lib/__tests__) → src/api.ts.
-const { getMe } = vi.hoisted(() => ({ getMe: vi.fn() }));
+// M039: /api/shared/me is asked only after /api/me says 403. By default it
+// says no (403), so every case written before the shared viewer reads as before.
+const { getMe, getSharedMe } = vi.hoisted(() => ({ getMe: vi.fn(), getSharedMe: vi.fn() }));
 vi.mock('../../api', () => ({
-  api: { getMe },
+  api: { getMe, getSharedMe },
   ApiError: class ApiError extends Error {
     status: number;
     constructor(message: string, status: number) {
@@ -200,6 +202,7 @@ describe('AuthProvider', () => {
     setupMockSupabase();
     vi.clearAllMocks();
     getMe.mockResolvedValue({ userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true });
+    getSharedMe.mockRejectedValue(Object.assign(new Error('forbidden'), { status: 403 }));
   });
 
   it('shows loading state initially, then transitions to no session', async () => {
@@ -698,6 +701,266 @@ describe('AuthProvider', () => {
     expect(call.options.redirectTo).not.toContain('evil.example');
 
     delete import.meta.env.VITE_SSO_PROVIDERS;
+  });
+});
+
+/**
+ * M039: the shared viewer principal. Asked only after a definitive 403 from
+ * /api/me; a 401 keeps today's sign-out; a transport failure on either call is
+ * the Retry state and never flips staff into a shared viewer or the reverse.
+ */
+describe('AuthProvider principal (M039)', () => {
+  const err = (status: number | undefined) => Object.assign(new Error(`status ${status}`), { status });
+  const admin = { userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true };
+
+  function Probe() {
+    const { principal, role, roleCheckFailed, isLoading, isRoleLoading, signOut } = useAuth();
+    return (
+      <>
+        <div data-testid="principal">
+          {isLoading || isRoleLoading ? 'loading' : `${principal ?? 'null'}:${role ?? 'null'}:${roleCheckFailed}`}
+        </div>
+        <button onClick={() => void signOut()}>Sign out</button>
+      </>
+    );
+  }
+
+  let handler: ((event: string, session: unknown) => void) | null = null;
+
+  beforeEach(() => {
+    setupMockSupabase();
+    vi.clearAllMocks();
+    handler = null;
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: mockSession }, error: null });
+    mockSupabase.auth.onAuthStateChange = vi.fn((cb: (event: string, session: unknown) => void) => {
+      handler = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+    getMe.mockResolvedValue(admin);
+    getSharedMe.mockRejectedValue(err(403));
+  });
+
+  async function boot(expected: string) {
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent(expected));
+  }
+
+  const announce = (event: string, session: unknown = mockSession) => act(async () => handler!(event, session));
+
+  it('a staff answer is staff, and the shared route is never asked', async () => {
+    await boot('staff:admin:false');
+    expect(getSharedMe).not.toHaveBeenCalled();
+  });
+
+  it('a 403 from /api/me, then a 200 from /api/shared/me, is a shared viewer with no role', async () => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+    await boot('shared_viewer:null:false');
+    expect(getMe).toHaveBeenCalledTimes(1);
+    expect(getSharedMe).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 200 from /api/shared/me that does not say shared_viewer is not one', async () => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'admin' });
+    await boot('null:null:false');
+  });
+
+  it.each([401, 403, 404, 400])('a 403 from /api/me and a %s from the shared route is a plain denial', async (status) => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockRejectedValue(err(status));
+    await boot('null:null:false');
+  });
+
+  it.each([500, 503, 0, undefined, 429, 408])(
+    'a 403 from /api/me and a %s from the shared route is the Retry state, never a shared viewer',
+    async (status) => {
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockRejectedValue(err(status));
+      await boot('null:null:true');
+    },
+  );
+
+  it('a staff login whose /api/me failed as 403 gets the shared route\'s 503: the Retry state, never a shared viewer', async () => {
+    // The server's staff check can answer 403 on a database error; /api/shared/me then refuses to call
+    // a login with an active staff role a shared viewer and answers 503 service_unavailable.
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockRejectedValue(Object.assign(err(503), { code: 'service_unavailable' }));
+    await boot('null:null:true');
+    expect(getSharedMe).toHaveBeenCalledTimes(1);
+    // The Retry asks again, and a recovered staff check is staff.
+    getMe.mockResolvedValue(admin);
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('staff:admin:false'));
+  });
+
+  it('a 401 from /api/me keeps today\'s sign-out and never asks the shared route', async () => {
+    getMe.mockImplementation(async () => {
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+      throw err(401);
+    });
+    await boot('null:null:false');
+    expect(getSharedMe).not.toHaveBeenCalled();
+    expect(mockSupabase.auth.signOut).toHaveBeenCalled();
+  });
+
+  it.each([500, 503, 0, undefined, 429, 404])(
+    'a %s from /api/me is the Retry state and never asks the shared route',
+    async (status) => {
+      getMe.mockRejectedValue(err(status));
+      await boot('null:null:true');
+      expect(getSharedMe).not.toHaveBeenCalled();
+    },
+  );
+
+  it('signing out resets the principal', async () => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+    await boot('shared_viewer:null:false');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:false'));
+  });
+
+  it('a SIGNED_OUT event resets the principal', async () => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+    await boot('shared_viewer:null:false');
+    await announce('SIGNED_OUT', null);
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:false'));
+  });
+
+  it('a different user is re-decided behind the gate: a shared viewer then a staff user', async () => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+    await boot('shared_viewer:null:false');
+    getMe.mockResolvedValue({ ...admin, userId: 'user-2' });
+    await announce('SIGNED_IN', { ...mockSession, user: { ...mockSession.user, id: 'user-2' } });
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('staff:admin:false'));
+  });
+
+  it('a different user whose check fails is not left a shared viewer', async () => {
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+    await boot('shared_viewer:null:false');
+    getMe.mockRejectedValue(err(503));
+    await announce('SIGNED_IN', { ...mockSession, user: { ...mockSession.user, id: 'user-2' } });
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:true'));
+  });
+
+  it('a staff user who signs in as a different, shared-only user becomes a shared viewer', async () => {
+    await boot('staff:admin:false');
+    getMe.mockRejectedValue(err(403));
+    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+    await announce('SIGNED_IN', { ...mockSession, user: { ...mockSession.user, id: 'user-2' } });
+    await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('shared_viewer:null:false'));
+  });
+
+  describe('the quiet refresh when the tab regains focus', () => {
+    it('keeps a shared viewer in place without the loading gate', async () => {
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+      const seen: string[] = [];
+      function Gate() {
+        const { isRoleLoading, principal } = useAuth();
+        seen.push(isRoleLoading ? 'gating' : String(principal));
+        return null;
+      }
+      render(
+        <AuthProvider>
+          <Probe />
+          <Gate />
+        </AuthProvider>,
+      );
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('shared_viewer:null:false'));
+      seen.length = 0;
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(getSharedMe).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId('principal')).toHaveTextContent('shared_viewer:null:false');
+      expect(seen.every((value) => value === 'shared_viewer')).toBe(true);
+    });
+
+    it('keeps a shared viewer across a transport failure', async () => {
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+      await boot('shared_viewer:null:false');
+      getMe.mockRejectedValue(err(0));
+      await announce('SIGNED_IN');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByTestId('principal')).toHaveTextContent('shared_viewer:null:false');
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockRejectedValue(err(503));
+      await announce('SIGNED_IN');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByTestId('principal')).toHaveTextContent('shared_viewer:null:false');
+    });
+
+    it('drops a shared viewer the shared route now refuses', async () => {
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+      await boot('shared_viewer:null:false');
+      getSharedMe.mockRejectedValue(err(403));
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:false'));
+    });
+
+    it('keeps a staff user across a transport failure, and never asks the shared route', async () => {
+      await boot('staff:admin:false');
+      getMe.mockRejectedValue(err(0));
+      await announce('SIGNED_IN');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByTestId('principal')).toHaveTextContent('staff:admin:false');
+      expect(getSharedMe).not.toHaveBeenCalled();
+    });
+
+    it('a staff user refused by /api/me whose shared check fails is closed with a Retry, never a shared viewer', async () => {
+      await boot('staff:admin:false');
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockRejectedValue(err(503));
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:true'));
+    });
+
+    it('a signed-in staff user whose quiet /api/me fails as 403 and gets the shared 503 is in the Retry state, never shared', async () => {
+      const seen = new Set<string>();
+      function Watch() {
+        const { principal } = useAuth();
+        seen.add(String(principal));
+        return null;
+      }
+      render(
+        <AuthProvider>
+          <Probe />
+          <Watch />
+        </AuthProvider>,
+      );
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('staff:admin:false'));
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockRejectedValue(Object.assign(err(503), { code: 'service_unavailable' }));
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:true'));
+      expect(getSharedMe).toHaveBeenCalledTimes(1);
+      // Never a shared viewer on the way.
+      expect(seen.has('shared_viewer')).toBe(false);
+    });
+
+    it('a staff user refused by /api/me and refused by the shared route is denied', async () => {
+      await boot('staff:admin:false');
+      getMe.mockRejectedValue(err(403));
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('null:null:false'));
+    });
+
+    it('a staff user whose role was removed, and who the shared route accepts, becomes a shared viewer', async () => {
+      await boot('staff:admin:false');
+      getMe.mockRejectedValue(err(403));
+      getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
+      await announce('SIGNED_IN');
+      await waitFor(() => expect(screen.getByTestId('principal')).toHaveTextContent('shared_viewer:null:false'));
+    });
   });
 });
 

@@ -6,7 +6,8 @@
  *     no `?next=` query parameter, so nothing an attacker can craft into a link
  *     to /login is ever honoured.
  *   - The allowlist matches EXACT paths, not prefixes: only the candidate-scoped
- *     Ashby review route, addressed by a well-formed UUID. Absolute URLs,
+ *     Ashby review route, the candidate page and the R1 review (M039, the two
+ *     shared scorecard links), each addressed by a well-formed UUID. Absolute URLs,
  *     protocol-relative `//host` values, paths with a query string or fragment,
  *     backslashes and anything else fail closed to null and the caller falls
  *     back to its normal landing route.
@@ -17,9 +18,36 @@ export const ASHBY_REVIEW_ROUTE = '/ashby/review/:applicationLinkId';
 
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 
+/**
+ * M039: the two links a candidate's scorecards are shared by, exactly: the
+ * candidate page and the R1 review of one of their rounds. A shared viewer
+ * (lib/auth `principal`) is shown the shared scorecard page on these two and
+ * nowhere else (components/ProtectedRoute.tsx), and both survive the sign-in
+ * round trip. Capture group 1 is the id.
+ */
+export const SHARED_CANDIDATE_LINK = new RegExp(`^/candidates/(${UUID})$`);
+export const SHARED_INTERVIEW_LINK = new RegExp(`^/interviews/(${UUID})$`);
+
+/** Which shared scorecard link a path is, exactly, or null for anything else. */
+export interface SharedLinkTarget {
+  kind: 'candidate' | 'interview_round';
+  id: string;
+}
+
+export function sharedLinkTarget(path: unknown): SharedLinkTarget | null {
+  if (typeof path !== 'string') return null;
+  const candidate = SHARED_CANDIDATE_LINK.exec(path);
+  if (candidate) return { kind: 'candidate', id: candidate[1] };
+  const round = SHARED_INTERVIEW_LINK.exec(path);
+  if (round) return { kind: 'interview_round', id: round[1] };
+  return null;
+}
+
 /** Exact allowlist — extend this array (never loosen it to a prefix test). */
 const ALLOWED_RETURN_TO: readonly RegExp[] = [
   new RegExp(`^/ashby/review/${UUID}$`),
+  SHARED_CANDIDATE_LINK,
+  SHARED_INTERVIEW_LINK,
 ];
 
 /** Build the scoped review path for an opaque application link id. */
