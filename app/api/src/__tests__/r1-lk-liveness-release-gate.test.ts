@@ -439,9 +439,10 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // raised fleet daily cap (phone-0132-daily-cap.test.ts), then 0134 (M027)
     // appends five for the Ashby outbox functions it declares
     // (ashby-recommendation-tag-migration.test.ts), then 0156 (R1 own status) appends six for the
-    // R1 status functions and the 0125 relabel it re-declares (r1-0156-migration.test.ts), and
-    // nothing else follows them.
-    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6);
+    // R1 status functions and the 0125 relabel it re-declares (r1-0156-migration.test.ts),
+    // then 0157 (shared scorecard view) appends two for the functions it declares
+    // (shared-view-migration.test.ts), and nothing else follows them.
+    expect(checks).toHaveLength(3 + 6 + 1 + 5 + 6 + 2);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -468,6 +469,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'r1_apply_due_pending_rejects',
       'r1_cancel_pending_reject',
       'relabel_zero_answer_phone_engagement',
+      'resolve_shared_viewer_access',
+      'shared_view_distinct_candidates',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');
