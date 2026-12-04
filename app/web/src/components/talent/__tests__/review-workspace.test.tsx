@@ -1339,12 +1339,12 @@ describe('an earlier screening whose calls are gone (owner, 2026-12-04)', () => 
   const NOTE = 'Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.';
   const legless = (session: Session = KEPT) => renderWorkspace({ session, legs: [] });
   const slider = () => screen.getByRole('slider', { name: 'Position in the recording' });
-  let setCurrentTime: ReturnType<typeof vi.fn>;
+  let setCurrentTime: ReturnType<typeof vi.fn<(value: number) => void>>;
 
   beforeEach(() => {
     installPointerEvent();
-    setCurrentTime = vi.fn();
-    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: () => 0, set: setCurrentTime });
+    setCurrentTime = vi.fn<(value: number) => void>();
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: () => 0, set: (value: number) => setCurrentTime(value) });
   });
 
   it('every stamped turn is a timecode that plays its estimate from the session recording', async () => {
@@ -1425,7 +1425,7 @@ describe('an earlier screening whose calls are gone (owner, 2026-12-04)', () => 
     await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
     const audio = document.querySelector('audio')!;
     let playhead = 45;
-    Object.defineProperty(audio, 'currentTime', { configurable: true, get: () => playhead, set: setCurrentTime });
+    Object.defineProperty(audio, 'currentTime', { configurable: true, get: () => playhead, set: (value: number) => setCurrentTime(value) });
     fireEvent.play(audio);
     const bar = slider().parentElement!;
     bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 24, right: 1000, bottom: 24, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
