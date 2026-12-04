@@ -66,6 +66,8 @@ describe('GET /api/me', () => {
       active: true,
       // PR-L: the legacy browser lane is enabled unless explicitly retired.
       legacyBrowserScreeningEnabled: true,
+      // M039: additive; every staff answer says staff.
+      principal: 'staff',
     });
   });
 
