@@ -8,9 +8,10 @@
  * - Session, role resolved null (denied / stale session / API failure)
  *   → redirect to /unauthorized (fail closed)
  * - Session + resolved role → render children
- * - Session, shared viewer (M039, no app role) → the shared candidate page on
- *   `/candidates/<uuid>` and `/interviews/<uuid>` only, rendered here instead of
- *   the children; `/` follows a parked shared link; anything else → /shared-only
+ * - Session, shared viewer (M039, no app role) → the REAL candidate page on
+ *   `/candidates/<uuid>` and the REAL R1 review on `/interviews/<uuid>` only,
+ *   rendered here in a bare shell (no Layout, no sidebar) instead of the
+ *   children; `/` follows a parked shared link; anything else → /shared-only
  *
  * ADR-0011: single factor — no MFA/AAL2 requirement. The API is always
  * authoritative: it enforces an ACTIVE server-held allowlist entry plus the
@@ -22,14 +23,20 @@
  */
 
 import { lazy, Suspense, useMemo } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import type { ReactNode } from 'react';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, type MembershipRole } from '../lib/auth';
 import { consumeReturnTo, sanitizeReturnTo, sharedLinkTarget } from '../lib/return-to';
-import { ErrorPanel, LoadingPanel } from './design';
+import type { SharedLinkTarget } from '../lib/return-to';
+import { Button, ErrorPanel, LoadingPanel } from './design';
+import { ErrorBoundary } from './ErrorBoundary';
 
-// Lazy: staff never load the shared page's code.
-const SharedCandidatePage = lazy(async () => ({
-  default: (await import('../pages/SharedCandidatePage')).SharedCandidatePage,
+// The same lazy chunks App.tsx routes to: a shared viewer gets the real pages.
+const CandidateDetailPage = lazy(async () => ({
+  default: (await import('../pages/CandidateDetailPage')).CandidateDetailPage,
+}));
+const R1ReviewPage = lazy(async () => ({
+  default: (await import('../pages/R1ReviewPage')).R1ReviewPage,
 }));
 
 /** Where a shared viewer goes on anything that is not a shared candidate link. */
@@ -52,29 +59,59 @@ function sharedLinkPath(pathname: string): string {
  */
 function SharedLanding() {
   const target = useMemo(() => consumeReturnTo(), []);
-  return <Navigate to={sharedLinkTarget(target) ? target! : SHARED_ONLY_PATH} replace />;
+  // A parked link may carry its allowlisted `?tab=` (lib/return-to.ts); the path decides.
+  const path = target === null ? null : target.split('?')[0];
+  return <Navigate to={target !== null && sharedLinkTarget(path) ? target : SHARED_ONLY_PATH} replace />;
+}
+
+/**
+ * M039: the bare shell a shared viewer's page sits in: who is signed in and
+ * Sign out, nothing else. No Layout, no sidebar, no link of its own.
+ */
+function SharedViewerShell({ resetKey, children }: { resetKey: string; children: ReactNode }) {
+  const { user, signOut } = useAuth();
+  const navigate = useNavigate();
+  const signOutAndLeave = async () => {
+    await signOut();
+    navigate('/login', { replace: true });
+  };
+  return (
+    <div data-shared-viewer-shell="" className="app-ground flex min-h-screen flex-col text-ink">
+      <header className="flex flex-wrap items-center justify-end gap-3 border-b border-line-strong bg-surface-tertiary px-4 py-2 sm:px-6">
+        {user?.email && <span className="min-w-0 truncate text-label text-ink-secondary">Signed in as {user.email}</span>}
+        <Button variant="secondary" size="sm" onClick={() => void signOutAndLeave()}>
+          Sign out
+        </Button>
+      </header>
+      <main id="main-content" tabIndex={-1} className="sheet m-2 min-w-0 flex-1 outline-none">
+        <div className="mx-auto max-w-page px-4 py-6 sm:p-6">
+          <ErrorBoundary resetKey={resetKey}>
+            <Suspense fallback={<LoadingPanel label="Loading…" />}>{children}</Suspense>
+          </ErrorBoundary>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/** The real page for a shared link. Its route params and query come from the router, as for staff. */
+function SharedViewerPage({ target }: { target: SharedLinkTarget }) {
+  const key = `${target.kind}:${target.id}`;
+  return (
+    <SharedViewerShell resetKey={key}>
+      {target.kind === 'candidate' ? <CandidateDetailPage key={key} /> : <R1ReviewPage key={key} />}
+    </SharedViewerShell>
+  );
 }
 
 /**
  * M039: everything a shared viewer can be shown by a protected route. Only the
- * two exact shared links render the shared page, and they render it HERE, in
- * place of `<Outlet/>`, so `Layout` and every staff page are never mounted.
+ * two exact shared links render a page, and they render it HERE, in place of
+ * `<Outlet/>`, so `Layout` and every other staff page are never mounted.
  */
 function SharedViewerRoute({ pathname }: { pathname: string }) {
   const target = sharedLinkTarget(sharedLinkPath(pathname));
-  if (target) {
-    return (
-      <Suspense
-        fallback={
-          <div className="app-ground flex min-h-screen items-center justify-center">
-            <LoadingPanel label="Loading…" />
-          </div>
-        }
-      >
-        <SharedCandidatePage key={`${target.kind}:${target.id}`} target={target} />
-      </Suspense>
-    );
-  }
+  if (target) return <SharedViewerPage target={target} />;
   if (pathname === '/') return <SharedLanding />;
   return <Navigate to={SHARED_ONLY_PATH} replace />;
 }

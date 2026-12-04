@@ -166,8 +166,14 @@ describe('the guard decides for a shared viewer before any shell', () => {
     expect(shared).toBeGreaterThan(guard.indexOf('if (!isAuthenticated) {'));
   });
 
-  it('lazy-loads the shared page, so staff never load it, and the app never routes it directly', () => {
-    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/SharedCandidatePage'\)\)\.SharedCandidatePage,/);
+  it('gives a shared viewer the REAL candidate page and R1 review, lazily, never the scorecard-only page', () => {
+    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/CandidateDetailPage'\)\)\.CandidateDetailPage,/);
+    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/R1ReviewPage'\)\)\.R1ReviewPage,/);
+    expect(guard).not.toMatch(/SharedCandidatePage/);
+    // The bare shell has no way out but Sign out: no router link, no anchor, no Layout.
+    expect(guard).not.toMatch(/\b(Link|NavLink)\b/);
+    expect(guard).not.toMatch(/<a[\s>]/);
+    expect(guard).not.toMatch(/\bLayout\b/);
     const app = codeOf('src/App.tsx');
     expect(app).not.toMatch(/SharedCandidatePage/);
     // The shared-only page is public: it sits before the protected recruiter routes.

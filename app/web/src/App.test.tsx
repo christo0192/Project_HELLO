@@ -86,11 +86,6 @@ vi.mock('./pages/R1MeetBookingsPage', () => ({
 vi.mock('./pages/R1ReviewPage', () => ({
   R1ReviewPage: () => <div data-testid="page-r1-review">R1 review</div>,
 }));
-vi.mock('./pages/SharedCandidatePage', () => ({
-  SharedCandidatePage: ({ target }: { target: { kind: string; id: string } }) => (
-    <div data-testid="page-shared">{`${target.kind}:${target.id}`}</div>
-  ),
-}));
 
 function renderApp(initialEntry = '/dashboard') {
   // App owns its <BrowserRouter>; drive the URL through the history API.
@@ -346,9 +341,9 @@ describe('App route wiring', () => {
 
 /**
  * M039: a shared viewer through the real route table. Only the two shared links
- * render the shared page, never inside the app shell; every other address,
- * the catch-all and the sign-in page's own redirect included, ends on
- * /shared-only.
+ * render a page, the REAL candidate page and R1 review, never inside the app
+ * shell; every other address, the catch-all and the sign-in page's own redirect
+ * included, ends on /shared-only.
  */
 describe('App route wiring: the shared viewer (M039)', () => {
   const UUID = '11111111-1111-4111-8111-111111111111';
@@ -360,18 +355,18 @@ describe('App route wiring: the shared viewer (M039)', () => {
   function expectNoShell() {
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument();
     expect(document.querySelector('aside#app-sidebar')).toBeNull();
-    expect(screen.queryByTestId('page-candidate-detail')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('page-r1-review')).not.toBeInTheDocument();
   }
 
   it.each([
-    [`/candidates/${UUID}`, `candidate:${UUID}`],
-    [`/interviews/${UUID}`, `interview_round:${UUID}`],
-    [`/candidates/${UUID}/`, `candidate:${UUID}`],
-    [`/interviews/${UUID}/`, `interview_round:${UUID}`],
-  ])('renders the shared page at %s, outside the app shell', async (path, shown) => {
+    [`/candidates/${UUID}`, 'page-candidate-detail'],
+    [`/interviews/${UUID}`, 'page-r1-review'],
+    [`/candidates/${UUID}/`, 'page-candidate-detail'],
+    [`/interviews/${UUID}/`, 'page-r1-review'],
+    [`/candidates/${UUID}?tab=phone`, 'page-candidate-detail'],
+  ])('renders the real page at %s, outside the app shell', async (path, testId) => {
     renderApp(path);
-    expect(await screen.findByTestId('page-shared', {}, { timeout: 5000 })).toHaveTextContent(shown);
+    expect(await screen.findByTestId(testId, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(document.querySelector('[data-shared-viewer-shell]')).not.toBeNull();
     expectNoShell();
   });
 
@@ -394,6 +389,8 @@ describe('App route wiring: the shared viewer (M039)', () => {
     `/candidates/${UUID}//`,
     `/candidates/${UUID}/extra`,
     `/interviews/${UUID}/x/`,
+    `/sessions/${UUID}`,
+    `/screening/${UUID}`,
   ])('sends a shared viewer at %s to the shared-only page', async (path) => {
     renderApp(path);
     expect(
@@ -401,7 +398,8 @@ describe('App route wiring: the shared viewer (M039)', () => {
     ).toBeInTheDocument();
     expect(window.location.pathname).toBe('/shared-only');
     expectNoShell();
-    expect(screen.queryByTestId('page-shared')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('page-candidate-detail')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('page-r1-review')).not.toBeInTheDocument();
   });
 
   it.each([`/candidates/${UUID}`, `/candidates/${UUID}/`])('keeps staff on their pages at %s (unchanged)', async (path) => {
@@ -409,6 +407,6 @@ describe('App route wiring: the shared viewer (M039)', () => {
     renderApp(path);
     expect(await screen.findByTestId('page-candidate-detail')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument();
-    expect(screen.queryByTestId('page-shared')).not.toBeInTheDocument();
+    expect(document.querySelector('[data-shared-viewer-shell]')).toBeNull();
   });
 });

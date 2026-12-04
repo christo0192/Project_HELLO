@@ -47,12 +47,28 @@ vi.mock('../lib/auth', () => ({
   useAuth: () => mockAuth,
 }));
 
-// M039: the shared page is the page's own suite; here it only says what it was given.
-vi.mock('../pages/SharedCandidatePage', () => ({
-  SharedCandidatePage: ({ target }: { target: { kind: string; id: string } }) => (
-    <div data-testid="shared-page">{`${target.kind}:${target.id}`}</div>
-  ),
-}));
+// M039: a shared viewer gets the REAL pages (their own suites test them); here each
+// stands in by saying the route param and the `tab` query it was given by the router.
+vi.mock('../pages/CandidateDetailPage', async () => {
+  const { useParams, useSearchParams } = await import('react-router-dom');
+  return {
+    CandidateDetailPage: () => {
+      const { id } = useParams();
+      const [params] = useSearchParams();
+      return <div data-testid="shared-page" data-tab={params.get('tab') ?? ''}>{`candidate:${id}`}</div>;
+    },
+  };
+});
+vi.mock('../pages/R1ReviewPage', async () => {
+  const { useParams, useSearchParams } = await import('react-router-dom');
+  return {
+    R1ReviewPage: () => {
+      const { roundId } = useParams();
+      const [params] = useSearchParams();
+      return <div data-testid="shared-page" data-tab={params.get('tab') ?? ''}>{`interview_round:${roundId}`}</div>;
+    },
+  };
+});
 
 // ── Test harness ───────────────────────────────────────────────────────
 
@@ -342,6 +358,7 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
     mockAuth.isLoading = false;
     mockAuth.isAuthenticated = true;
     mockAuth.session = { access_token: 'tok' } as any;
+    (mockAuth as any).user = { id: 'user-1', email: 'person@interviewkickstart.com' };
     mockAuth.isRoleLoading = false;
     mockAuth.role = null;
     (mockAuth as any).principal = 'shared_viewer';
@@ -363,18 +380,41 @@ describe('ProtectedRoute: the shared viewer (M039)', () => {
     window.sessionStorage.clear();
   });
 
-  it('renders the shared page at /candidates/<uuid>, in place of the shell and the staff page', async () => {
+  it('renders the real candidate page at /candidates/<uuid>, in the bare shell, never Layout or the staff route', async () => {
     sharedViewer();
     renderApp(`/candidates/${UUID}`);
     expect(await screen.findByTestId('shared-page')).toHaveTextContent(`candidate:${UUID}`);
     expectNoShell();
+    // The bare shell: who is signed in, and Sign out. Nothing else, no link.
+    const shell = document.querySelector('[data-shared-viewer-shell]');
+    expect(shell).not.toBeNull();
+    expect(screen.getByText('Signed in as person@interviewkickstart.com')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+    expect(shell!.querySelectorAll('a')).toHaveLength(0);
   });
 
-  it('renders the same shared page at /interviews/<uuid>, for the round', async () => {
+  it('renders the real R1 review at /interviews/<uuid>, for the round', async () => {
     sharedViewer();
     renderApp(`/interviews/${UUID}`);
     expect(await screen.findByTestId('shared-page')).toHaveTextContent(`interview_round:${UUID}`);
     expectNoShell();
+  });
+
+  it.each([
+    [`/candidates/${UUID}?tab=phone`, 'phone'],
+    [`/interviews/${UUID}?tab=recording`, 'recording'],
+  ])('hands the page its query at %s', async (path, tab) => {
+    sharedViewer();
+    renderApp(path);
+    expect(await screen.findByTestId('shared-page')).toHaveAttribute('data-tab', tab);
+  });
+
+  it('Sign out signs out and goes to /login', async () => {
+    sharedViewer();
+    renderApp(`/candidates/${UUID}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(mockAuth.signOut).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId('login-page')).toBeInTheDocument();
   });
 
   it('decides in an admin-gated instance too: /shared-only, never /unauthorized', async () => {
