@@ -5069,8 +5069,11 @@ thinking, everything pops up only when the bot is actually doing that".
   script cost per frame stays over 25 ms for 2 s, or the average interval between completed frames
   stays over 150 ms (a clearly starved loop; raster and compositing it cannot time) for 3 s, quality
   steps down one level
-  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb at half resolution and
-  the caption fades without blur, 4 a static orb (the word and the caption still follow her). The tile
+  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb advanced and redrawn on
+  every second frame (7.5 a second, still at full resolution; the points and the word keep every
+  frame) and the caption fades without blur, 4 a static orb (the word and the caption still follow
+  her). No level ever draws anything at reduced resolution (owner, 2026-12-04: the tile only ever
+  drops effects, never sharpness; until then level 3 drew the orb at half resolution). The tile
   carries `data-quality` (0-4) and, once a second, `data-frame-ms`, `data-frame-interval-ms`,
   `data-raf-ms` (the browser's raw animation-frame cadence: a slow rAF, not a slow machine, shows
   here), `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.

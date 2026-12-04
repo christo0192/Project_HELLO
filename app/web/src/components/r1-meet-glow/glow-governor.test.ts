@@ -65,14 +65,22 @@ describe('the frame-cost governor', () => {
     expect(stepR1GlowGovernor(R1_GLOW_GOVERNOR_START, -5, 0)).toEqual(R1_GLOW_GOVERNOR_START);
   });
 
-  it('steps quality down in the order: fewer points, no bloom, half-resolution orb, static orb', () => {
-    expect(r1GlowQuality(0)).toEqual({ points: 900, bloom: true, orbScale: 1, animate: true });
-    expect(r1GlowQuality(1)).toEqual({ points: 450, bloom: true, orbScale: 1, animate: true });
-    expect(r1GlowQuality(2)).toEqual({ points: 450, bloom: false, orbScale: 1, animate: true });
-    expect(r1GlowQuality(3)).toEqual({ points: 450, bloom: false, orbScale: 0.5, animate: true });
-    expect(r1GlowQuality(4)).toEqual({ points: 450, bloom: false, orbScale: 0.5, animate: false });
+  it('steps quality down in the order: fewer points, no bloom, the orb redrawn every second frame, static orb', () => {
+    expect(r1GlowQuality(0)).toEqual({ points: 900, bloom: true, orbEvery: 1, animate: true });
+    expect(r1GlowQuality(1)).toEqual({ points: 450, bloom: true, orbEvery: 1, animate: true });
+    expect(r1GlowQuality(2)).toEqual({ points: 450, bloom: false, orbEvery: 1, animate: true });
+    expect(r1GlowQuality(3)).toEqual({ points: 450, bloom: false, orbEvery: 2, animate: true });
+    expect(r1GlowQuality(4)).toEqual({ points: 450, bloom: false, orbEvery: 2, animate: false });
     expect(r1GlowQuality(99)).toEqual(r1GlowQuality(4));
     expect(r1GlowQuality(-1)).toEqual(r1GlowQuality(0));
+  });
+
+  it('no level ever draws anything at reduced resolution: it only drops effects or frames', () => {
+    for (let level = 0; level <= R1_GLOW_MAX_LEVEL; level += 1) {
+      const quality = r1GlowQuality(level) as unknown as Record<string, unknown>;
+      expect(Object.keys(quality).sort(), String(level)).toEqual(['animate', 'bloom', 'orbEvery', 'points']);
+      expect(quality).not.toHaveProperty('orbScale');
+    }
   });
 });
 
