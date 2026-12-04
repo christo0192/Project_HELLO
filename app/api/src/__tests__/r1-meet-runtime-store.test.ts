@@ -752,7 +752,7 @@ describe('the IST day of the bot cap', () => {
       ['gte', 'start_at', '2030-01-01T18:30:00.000Z'],
       ['lt', 'start_at', '2030-01-02T18:30:00.000Z'],
       ['in', 'status', ['bot_scheduled', 'bot_joining', 'human_present', 'in_call', 'completed', 'failed']],
-      ['in', 'reason', ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans']],
+      ['in', 'reason', ['eligible', 'attempt_settled', 'bot_fatal', 'no_show', 'admission_refused', 'multiple_humans', 'media_off']],
       ['neq', 'id', BOOKING],
     ]);
     expect(await fakeDb({ data: null, error: null, count: 0 }).store.countBotsInDay({ ...window, excludeId: BOOKING })).toBe(0);
