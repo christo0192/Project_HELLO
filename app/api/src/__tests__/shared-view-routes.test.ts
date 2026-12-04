@@ -233,13 +233,15 @@ function seedRich(): void {
 /** The 0157 RPCs as the double answers them: the access decision and the distinct-candidate count. */
 let rpcCalls: Array<{ name: string; args: unknown }> = [];
 let distinctCount: number | (() => { data: unknown; error: unknown }) = 0;
+/** What the resolver RPC says about staff (`has_role`). */
+let rpcHasRole = false;
 function installRpc(): void {
   db.rpc = (name, args) => {
     rpcCalls.push({ name, args });
     if (name === 'shared_view_distinct_candidates') {
       return typeof distinctCount === 'function' ? distinctCount() : { data: distinctCount, error: null };
     }
-    if (name === 'resolve_shared_viewer_access') return { data: { status: 'ok' }, error: null };
+    if (name === 'resolve_shared_viewer_access') return { data: { status: 'ok', has_role: rpcHasRole }, error: null };
     return { data: null, error: { message: `unexpected rpc ${name}` } };
   };
 }
@@ -254,7 +256,7 @@ let auditFails = false;
 function appWith(options: { resolveShared?: SharedAccessResolver; useDefaultResolver?: boolean } = {}) {
   const resolveShared: SharedAccessResolver | undefined = options.useDefaultResolver
     ? undefined
-    : options.resolveShared ?? (async () => 'ok');
+    : options.resolveShared ?? (async () => OK);
   return createApp({
     nodeEnv: 'test',
     webOrigin: 'http://localhost:5173',
@@ -272,6 +274,11 @@ function appWith(options: { resolveShared?: SharedAccessResolver; useDefaultReso
     },
   });
 }
+
+const OK = { status: 'ok', hasRole: false } as const;
+const OK_STAFF = { status: 'ok', hasRole: true } as const;
+const DENIED = { status: 'denied' } as const;
+const DISABLED = { status: 'disabled' } as const;
 
 const asViewer = (path: string, app = appWith()) => request(app).get(path).set('Authorization', `Bearer ${VIEWER_TOKEN}`);
 
@@ -314,6 +321,7 @@ beforeEach(() => {
   selects.length = 0;
   globalClientCalls.length = 0;
   rpcCalls = [];
+  rpcHasRole = false;
   distinctCount = 0;
   audit = [];
   auditFails = false;
@@ -349,7 +357,7 @@ describe('the shared viewer gate', () => {
   });
 
   it('403 for an unconfirmed email, an outside domain or a non-company address, the resolver never asked', async () => {
-    const resolver = vi.fn<SharedAccessResolver>(async () => 'ok');
+    const resolver = vi.fn<SharedAccessResolver>(async () => OK);
     const app = appWith({ resolveShared: resolver });
     const cases: FakeUser[] = [
       { id: VIEWER_ID, email: VIEWER_EMAIL, confirmed: false },
@@ -368,7 +376,7 @@ describe('the shared viewer gate', () => {
   });
 
   it('403 when the verified token carries no canonical session_id, or a sub that is not the user (resolver never asked)', async () => {
-    const resolver = vi.fn<SharedAccessResolver>(async () => 'ok');
+    const resolver = vi.fn<SharedAccessResolver>(async () => OK);
     const app = appWith({ resolveShared: resolver });
     const tokens = [
       jwt({ sub: VIEWER_ID, aal: 'aal1' }),
@@ -402,6 +410,9 @@ describe('the shared viewer gate', () => {
       () => { throw new Error('boom'); },
       () => ({ data: 'ok', error: null }),
       () => ({ data: { status: 'OK' }, error: null }),
+      // ok without a boolean has_role is malformed: never guess whether the login is staff.
+      () => ({ data: { status: 'ok' }, error: null }),
+      () => ({ data: { status: 'ok', has_role: 'false' }, error: null }),
     ];
     for (const answer of answers) {
       db.rpc = (name) => (name === 'resolve_shared_viewer_access' ? answer() : { data: 0, error: null });
@@ -410,7 +421,7 @@ describe('the shared viewer gate', () => {
       expect(res.headers['cache-control']).toBe('no-store');
       bodies.push(JSON.stringify(res.body));
     }
-    for (const resolver of [async () => 'denied' as const, async () => 'disabled' as const, async () => { throw new Error('x'); }]) {
+    for (const resolver of [async () => DENIED, async () => DISABLED, async () => { throw new Error('x'); }]) {
       const res = await asViewer('/api/shared/me', appWith({ resolveShared: resolver as SharedAccessResolver }));
       expect(res.status).toBe(403);
       bodies.push(JSON.stringify(res.body));
@@ -418,29 +429,48 @@ describe('the shared viewer gate', () => {
     expect(new Set(bodies).size).toBe(1);
   });
 
-  it('a denial is audited fail-open (rbac.access_denied, shared_view_denied), and a failing sink still answers 403', async () => {
-    const app = appWith({ resolveShared: async () => 'denied' });
-    const res = await asViewer('/api/shared/me', app);
-    expect(res.status).toBe(403);
-    expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({
-      event: 'rbac.access_denied', userId: VIEWER_ID, userRole: 'shared_viewer', statusCode: 403,
-      metadata: { resource: 'shared_view', reason: 'shared_view_denied' },
-    });
-    auditFails = true;
-    const again = await asViewer('/api/shared/me', app);
-    expect(again.status).toBe(403);
+  it('a denial writes nothing (no audit row, no database write), on /me and on the candidate routes', async () => {
+    const app = appWith({ resolveShared: async () => DENIED });
+    for (const path of ['/api/shared/me', `/api/shared/candidates/${CAND}`, `/api/shared/interview-rounds/${ROUND}`]) {
+      const res = await asViewer(path, app);
+      expect(res.status, path).toBe(403);
+    }
+    const unverified = await request(app).get('/api/shared/me').set('Authorization', 'Bearer not-a-real.token.value-xyz');
+    expect(unverified.status).toBe(401);
+    expect(audit).toEqual([]);
+    expect(db.queries).toEqual([]);
+    expect(globalClientCalls).toEqual([]);
+  });
+
+  it('F3: a staff login (has_role) is never told it is a shared viewer: /me answers 503, the candidate routes still serve it', async () => {
+    rpcHasRole = true;
+    const app = appWith({ useDefaultResolver: true });
+    const me = await asViewer('/api/shared/me', app);
+    expect(me.status).toBe(503);
+    expect(me.body).toEqual({ error: 'service_unavailable' });
+    expect(me.headers['cache-control']).toBe('no-store');
+    expect((await asViewer(`/api/shared/candidates/${CAND}`, app)).status).toBe(200);
+    expect((await asViewer(`/api/shared/interview-rounds/${ROUND}`, app)).status).toBe(200);
+
+    const injected = appWith({ resolveShared: async () => OK_STAFF });
+    expect((await asViewer('/api/shared/me', injected)).status).toBe(503);
+    expect((await asViewer(`/api/shared/candidates/${CAND}`, injected)).status).toBe(200);
+
+    rpcHasRole = false;
+    const viewer = await asViewer('/api/shared/me', app);
+    expect(viewer.status).toBe(200);
+    expect(viewer.body).toEqual({ principal: 'shared_viewer' });
   });
 
   it('the middleware sets req.sharedViewer and NEVER req.authUser', async () => {
-    const middleware = createRequireSharedViewer({ getUser, resolveShared: async () => 'ok', auditSink: async () => {} });
+    const middleware = createRequireSharedViewer({ getUser, resolveShared: async () => OK });
     const req = { headers: { authorization: `Bearer ${VIEWER_TOKEN}` }, method: 'GET', path: '/me', baseUrl: '/api/shared', ip: '127.0.0.1' } as unknown as Request;
     const next = vi.fn();
     await new Promise<void>((done) => {
       middleware(req, { status: () => { throw new Error('no response expected'); } } as unknown as Response, () => { next(); done(); });
     });
     expect(next).toHaveBeenCalledOnce();
-    expect(req.sharedViewer).toEqual({ id: VIEWER_ID });
+    expect(req.sharedViewer).toEqual({ id: VIEWER_ID, hasRole: false });
     expect(req.authUser).toBeUndefined();
   });
 
@@ -536,6 +566,48 @@ describe('GET /api/shared/candidates/:id', () => {
     expect(globalClientCalls).toEqual([]);
     // The candidate read names exactly the four columns the answer needs.
     expect(selects.find((s) => s.table === 'candidates')?.columns).toBe('id,name,role_id,decision_use_blocked_at');
+  });
+
+  it('F1: reads no transcript, log, recording, Meet video or R1 session, and never an assessment\'s whole raw', async () => {
+    const res = await asViewer(`/api/shared/candidates/${CAND}`);
+    expect(res.status).toBe(200);
+    expect(res.body.r1.rounds[0].result).toMatchObject({ state: 'verdict', recommendation: 'advance' });
+    const tables = new Set(db.queries.map((q) => q.table));
+    for (const table of ['transcript_turns', 'r1_admin_log', 'interview_round_recordings', 'interview_round_meet_videos']) {
+      expect(tables.has(table), table).toBe(false);
+    }
+    // call_sessions is read once, by candidate (the phone/R1 split), never by round.
+    const sessionReads = db.queries.filter((q) => q.table === 'call_sessions');
+    expect(sessionReads.map((q) => q.eqs)).toEqual([[['candidate_id', CAND]]]);
+    // Exactly the reads the shared view needs, and per round only its attempts, its consents and its one assessment.
+    expect([...tables].sort()).toEqual([
+      'assessments', 'call_sessions', 'candidates', 'interview_round_attempts', 'interview_round_consents',
+      'interview_rounds', 'roles', 'shared_view_settings',
+    ]);
+    const assessmentSelects = selects.filter((s) => s.table === 'assessments').map((s) => s.columns);
+    expect(assessmentSelects).toHaveLength(2);
+    for (const columns of assessmentSelects) {
+      expect(columns.split(','), columns).not.toContain('raw');
+      expect(columns).toContain('raw_r1:raw->r1');
+      expect(columns).toContain('raw_recommendation:raw->>recommendation');
+    }
+    expect(selects.find((s) => s.table === 'interview_round_attempts')?.columns).toBe('session_id,created_at');
+  });
+
+  it('F1: rows shaped as the narrow read returns them (raw parts by JSON path, no raw) give the same answer', async () => {
+    const full = await asViewer(`/api/shared/candidates/${CAND}`);
+    for (const row of db.tables.assessments) {
+      const raw = (row.raw ?? {}) as Row;
+      row.raw_r1 = raw.r1 ?? null;
+      row.raw_recommendation = typeof raw.recommendation === 'string' ? raw.recommendation : null;
+      delete row.raw;
+    }
+    const narrow = await asViewer(`/api/shared/candidates/${CAND}`);
+    expect(narrow.status).toBe(200);
+    expect(narrow.body).toEqual(full.body);
+    // The phone row's raw.metricResults fallback is not read, but its metric_results column is.
+    expect(narrow.body.phone.scorecard.recommendation).toBe('human_review');
+    expect(narrow.body.r1.rounds[0].result).toEqual({ state: 'verdict', recommendation: 'advance', overall: 72, has_warnings: false });
   });
 
   it('M5: an R1 result is never the phone scorecard, by source, by session or by stamp', async () => {
@@ -655,7 +727,7 @@ describe('GET /api/shared/candidates/:id', () => {
   });
 
   it('503 with no scorecard data when a required read fails; the role title alone may degrade to null', async () => {
-    for (const table of ['candidates', 'call_sessions', 'assessments', 'interview_rounds', 'interview_round_attempts', 'transcript_turns']) {
+    for (const table of ['candidates', 'call_sessions', 'assessments', 'interview_rounds', 'interview_round_attempts', 'interview_round_consents']) {
       db.failWhen = (q) => q.table === table;
       audit = [];
       const res = await asViewer(`/api/shared/candidates/${CAND}`);

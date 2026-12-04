@@ -138,12 +138,27 @@ describe('0157 — resolve_shared_viewer_access', () => {
     expect(RESOLVER).toMatch(/from screening_v2\.email_allowlist a\s+where not a\.active\s+and \(a\.linked_user_id = p_user_id or a\.email_normalized = v_email\)/);
   });
 
-  it('every check before ok returns denied, and ok is the last answer', () => {
-    const answers = [...RESOLVER.matchAll(/return jsonb_build_object\('status', '([a-z]+)'\);/g)].map((m) => m[1]);
+  it('every check before ok returns denied, and ok (with has_role) is the last answer', () => {
+    const answers = [...RESOLVER.matchAll(/return jsonb_build_object\(\s*'status', '([a-z]+)'/g)].map((m) => m[1]);
     expect(answers[0]).toBe('denied');
     expect(answers[answers.length - 1]).toBe('ok');
     expect(answers.filter((a) => a === 'ok')).toHaveLength(1);
     expect(new Set(answers)).toEqual(new Set(['denied', 'disabled', 'ok']));
+  });
+
+  it('F3: ok carries has_role, true only for an ACTIVE allowlist entry linked to the login', () => {
+    expect(RESOLVER).toMatch(
+      /return jsonb_build_object\(\s*'status', 'ok',\s*'has_role', exists \(\s*select 1\s+from screening_v2\.email_allowlist a\s+where a\.linked_user_id = p_user_id\s+and a\.active\s*\)\s*\);\s*end;/,
+    );
+  });
+
+  it('F4: any Google identity of the login without an accepted hd denies, after the proof', () => {
+    const proof = RESOLVER.indexOf('from auth.identities i');
+    const other = RESOLVER.indexOf('from auth.identities i', proof + 1);
+    expect(other).toBeGreaterThan(proof);
+    expect(RESOLVER.slice(other)).toMatch(
+      /^from auth\.identities i\s+where i\.user_id = p_user_id\s+and i\.provider = 'google'\s+and not screening_v2\.is_access_email_domain\(\s+lower\(btrim\(i\.identity_data->'custom_claims'->>'hd'\)\)\)\s+\) then\s+return jsonb_build_object\('status', 'denied'\);/,
+    );
   });
 });
 
@@ -176,7 +191,7 @@ describe('0157 — production drift check', () => {
       .map((m) => ({ signature: m[1]!, token: m[2]! }));
     const resolver = checks.find((c) => c.signature === 'screening_v2.resolve_shared_viewer_access(uuid,uuid)');
     const count = checks.find((c) => c.signature === 'screening_v2.shared_view_distinct_candidates(uuid,timestamptz)');
-    expect(resolver?.token).toBe('mfa_amr_claims');
+    expect(resolver?.token).toBe('has_role');
     expect(count?.token).toBe('shared_scorecard');
     expect(RESOLVER).toContain(resolver!.token);
     expect(COUNT).toContain(count!.token);

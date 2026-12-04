@@ -146,7 +146,7 @@ beforeEach(() => {
 
 describe('default deny over the real route table (M12)', () => {
   it('a shared viewer gets nothing from any route outside /api/shared that an outside account does not get', async () => {
-    const resolveShared = vi.fn<SharedAccessResolver>(async () => 'ok');
+    const resolveShared = vi.fn<SharedAccessResolver>(async () => ({ status: 'ok' as const, hasRole: false }));
     const app = appFor(resolveShared);
     const routes = collectExpressRoutes(app);
     const outside = routes.filter((route) => !route.split(' ')[1]!.startsWith('/api/shared/'));
@@ -208,7 +208,7 @@ describe('default deny over the real route table (M12)', () => {
       webOrigin: 'http://localhost:5173',
       authDeps: { getUser, resolveAccess: async () => ({ ok: true, role: 'viewer', active: true }) },
       auditSinkOverride: async () => {},
-      sharedViewDeps: { getUser, resolveShared: async () => 'ok', auditSink: async () => {} },
+      sharedViewDeps: { getUser, resolveShared: async () => ({ status: 'ok' as const, hasRole: false }), auditSink: async () => {} },
     });
     const anonymous = await send(leaky, 'GET', '/api/me');
     const shared = await send(leaky, 'GET', '/api/me', VIEWER_TOKEN);
@@ -217,7 +217,7 @@ describe('default deny over the real route table (M12)', () => {
   });
 
   it('every other method on the three shared paths, and unknown paths under /api/shared, meet recruiter authentication', async () => {
-    const resolveShared = vi.fn<SharedAccessResolver>(async () => 'ok');
+    const resolveShared = vi.fn<SharedAccessResolver>(async () => ({ status: 'ok' as const, hasRole: false }));
     const app = appFor(resolveShared);
     const paths = ['/api/shared/me', `/api/shared/candidates/${UUID}`, `/api/shared/interview-rounds/${UUID}`];
     for (const path of paths) {
@@ -237,7 +237,7 @@ describe('default deny over the real route table (M12)', () => {
   });
 
   it('a staff token works on a sample of staff routes with the shared router mounted, never consulting the shared gate', async () => {
-    const resolveShared = vi.fn<SharedAccessResolver>(async () => 'denied');
+    const resolveShared = vi.fn<SharedAccessResolver>(async () => ({ status: 'denied' as const }));
     const app = appFor(resolveShared);
     const me = await send(app, 'GET', '/api/me', STAFF_TOKEN);
     expect(me.status).toBe(200);
