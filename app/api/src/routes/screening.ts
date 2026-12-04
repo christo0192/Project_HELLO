@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { runClaudeJSON } from '../lib/claude.js';
 import { env } from '../lib/env.js';
@@ -20,7 +20,7 @@ import {
 } from '../schemas/screening.js';
 import { createSession, transitionSession, ERR_INSERT_FAILED, ERR_DB_FAILED } from '../lib/session-lifecycle.js';
 import { screeningProvenance } from '../lib/model-provenance.js';
-import { requireRole } from '../lib/rbac.js';
+import { requireRole, requireRoleOrSharedViewer } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { createMaintenanceMiddleware } from '../lib/maintenance.js';
 import {
@@ -36,6 +36,21 @@ export const screeningRouter = Router();
 // sessions are candidate-centric, not interviewer-owned. Interviewer access
 // is currently denied pending future scoping via candidate owner_id.
 // Only admin may initiate and manage screening sessions.
+//
+// M039 exception, this ONE read only: the phone transcript on the candidate page is also read by a
+// SHARED VIEWER (lib/shared-viewer-routes.ts). Registered before the router-wide admin gate so that
+// gate never sees it; `requireRoleOrSharedViewer('admin')` is the same admin gate for every staff
+// role (a staff viewer or interviewer is refused exactly as before) and lets the shared principal
+// through on GET only. Every other screening route stays behind the admin gate below.
+screeningRouter.get(
+  '/:id',
+  requireRoleOrSharedViewer('admin'),
+  validateParams(screeningSessionIdParamSchema),
+  (req, res, next) => {
+    void readScreeningSession(req, res, next);
+  },
+);
+
 screeningRouter.use(requireRole('admin'));
 
 interface BotReply {
@@ -448,8 +463,9 @@ screeningRouter.post(
   },
 );
 
-// GET /api/screening/:id  -> session + transcript + assessment
-screeningRouter.get('/:id', validateParams(screeningSessionIdParamSchema), async (req, res, next) => {
+// GET /api/screening/:id  -> session + transcript + assessment. Registered at the top of this file
+// (before the router-wide admin gate), see the M039 note there.
+async function readScreeningSession(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const sessionId = req.params.id;
     const { data: session, error } = await supabase
@@ -457,7 +473,10 @@ screeningRouter.get('/:id', validateParams(screeningSessionIdParamSchema), async
       .select('*')
       .eq('id', sessionId)
       .single();
-    if (error) return res.status(404).json({ error: 'Screening session not found' });
+    if (error) {
+      res.status(404).json({ error: 'Screening session not found' });
+      return;
+    }
     const transcript = await getTranscript(sessionId, { withTurnStart: true });
     const { data: assessment } = await supabase
       .from('assessments')
@@ -470,4 +489,4 @@ screeningRouter.get('/:id', validateParams(screeningSessionIdParamSchema), async
   } catch (error) {
     next(error);
   }
-});
+}

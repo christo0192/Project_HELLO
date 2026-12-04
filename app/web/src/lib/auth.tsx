@@ -93,10 +93,10 @@ export interface AuthState {
    */
   role: MembershipRole | null;
   /**
-   * M039: `staff` when GET /api/me answered 200; `shared_viewer` when it
-   * answered 403 and GET /api/shared/me then answered 200; null otherwise
-   * (unresolved, denied, or the check failed). Reset on sign-out and on a
-   * change of user. A shared viewer's `role` is always null.
+   * M039: from GET /api/me's `principal` (`shared_viewer`, or `staff` when it
+   * says so or says nothing); null otherwise (unresolved, denied, or the check
+   * failed). Reset on sign-out and on a change of user. A shared viewer's
+   * `role` is always null here, whatever the server's `role` field says.
    */
   principal: Principal | null;
   /**
@@ -221,48 +221,27 @@ function statusOf(error: unknown): number | undefined {
 }
 
 /**
- * M039: who the session is, as the server answers it.
+ * M039: who the session is, as the server answers it, from ONE call: GET /api/me.
  *
- *   - `staff`: GET /api/me said 200 (an app role). The shared route is never asked.
- *   - `shared_viewer`: /api/me said 403, THEN GET /api/shared/me said 200.
- *   - `denied`: /api/me said 401 (the client has already fired the sign-out
- *     event, today's behaviour, and the shared route is never asked), or 403
- *     and the shared route said no (any 4xx but 408/429).
- *   - `failed`: no answer either way (a network error, a 5xx, a 408/429, or
- *     anything /api/me said that was not 200/401/403): today's "role check
- *     failed, retry" state. `staffDenied` records that /api/me itself had said
- *     403, so the staff role it once gave is not kept on the screen.
- *
- * Why a staff user cannot become a shared viewer: the web alone could not tell.
- * The server's staff check answers 403 for a real "no", but ALSO when its own
- * database read fails, so a 403 from /api/me does not prove "no app role". The
- * SERVER decides it: GET /api/shared/me answers 503 `service_unavailable` (never
- * 200) for a login that has an active staff role, which lands here as `failed`,
- * the Retry. A network error or a 5xx on either call is `failed` too. Only a 403
- * from /api/me followed by a 200 from /api/shared/me makes a shared viewer.
+ *   - `staff`: 200 with `principal: 'staff'`, or no `principal` (an older API).
+ *   - `shared_viewer`: 200 with `principal: 'shared_viewer'`. The server decides
+ *     it (organisation Google account, no app role); the web never guesses.
+ *   - `denied`: 401 or 403, the server's own answer of no (today's blocked state).
+ *   - `failed`: no answer (a network error, a 5xx, anything else): the Retry.
  */
 type AccessAnswer =
   | { kind: 'staff'; me: MeResponse }
-  | { kind: 'shared_viewer' }
+  | { kind: 'shared_viewer'; me: MeResponse }
   | { kind: 'denied' }
-  | { kind: 'failed'; staffDenied: boolean };
+  | { kind: 'failed' };
 
 async function resolveAccess(): Promise<AccessAnswer> {
-  let meStatus: number | undefined;
   try {
-    return { kind: 'staff', me: await api.getMe() };
-  } catch (error) {
-    meStatus = statusOf(error);
-  }
-  if (meStatus === 401) return { kind: 'denied' };
-  if (meStatus !== 403) return { kind: 'failed', staffDenied: false };
-  try {
-    const shared = await api.getSharedMe();
-    return shared?.principal === 'shared_viewer' ? { kind: 'shared_viewer' } : { kind: 'denied' };
+    const me = await api.getMe();
+    return me?.principal === 'shared_viewer' ? { kind: 'shared_viewer', me } : { kind: 'staff', me };
   } catch (error) {
     const status = statusOf(error);
-    const definitive = status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
-    return definitive ? { kind: 'denied' } : { kind: 'failed', staffDenied: true };
+    return status === 401 || status === 403 ? { kind: 'denied' } : { kind: 'failed' };
   }
 }
 
@@ -285,8 +264,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPrincipalState(next);
   }, []);
   /**
-   * The signed-in user's id as the session says it. /api/shared/me carries no
-   * id, so a shared viewer's answer is recorded against this one.
+   * The signed-in user's id as the session says it: a shared viewer's answer is
+   * recorded against it when /api/me carries no id.
    */
   const sessionUserIdRef = useRef<string | null>(null);
 
@@ -318,9 +297,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           roleUserIdRef.current = answer.me.userId;
           return;
         case 'shared_viewer':
+          // Never an app role on the client, whatever `role` the server sends with it.
           setRole(null);
           setPrincipal('shared_viewer');
-          roleUserIdRef.current = sessionUserId;
+          roleUserIdRef.current = answer.me.userId || sessionUserId;
           return;
         case 'denied':
           setRole(null);
@@ -372,28 +352,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       case 'shared_viewer':
         setRole(null);
         setPrincipal('shared_viewer');
-        roleUserIdRef.current = sessionUserId;
+        roleUserIdRef.current = answer.me.userId || sessionUserId;
         return;
       case 'denied':
-        // An explicit denial (allowlist entry revoked or deactivated → 403,
-        // and no shared access either) fails closed exactly as the gated path
-        // does.
+        // An explicit denial (allowlist entry revoked or deactivated, or shared
+        // access switched off → 403) fails closed exactly as the gated path does.
         setRole(null);
         setPrincipal(null);
         roleUserIdRef.current = null;
         return;
       case 'failed':
         // Only a transport failure keeps what was resolved; the server
-        // enforces every call. When /api/me itself said 403 and the shared check
-        // gave no answer (a staff login gets 503 there, M039), the staff role is
-        // not kept on screen: fail closed in place with the Retry, never the
-        // shared-only page. A shared viewer keeps their place (403 is what
-        // /api/me says to them).
-        if (!answer.staffDenied || principalRef.current === 'shared_viewer') return;
-        setRole(null);
-        setPrincipal(null);
-        roleUserIdRef.current = null;
-        setRoleCheckFailed(true);
+        // enforces every call.
         return;
     }
   }, [setPrincipal]);
@@ -703,6 +673,15 @@ export function useAuth(): AuthState {
     throw new Error('useAuth must be used within an AuthProvider');
   }
   return ctx;
+}
+
+/**
+ * M039: true when the session is a shared viewer (no app role, read-only, the
+ * candidate page and the R1 review only). Safe outside an AuthProvider (a
+ * component rendered on its own in a test): there it is false, staff behaviour.
+ */
+export function useIsSharedViewer(): boolean {
+  return useContext(AuthContext)?.principal === 'shared_viewer';
 }
 
 /* ── SSO provider allowlist (exported for tests) ──────────────────── */

@@ -83,7 +83,20 @@ export interface AuthUser {
    * (fail closed).
    */
   emailVerified?: boolean;
+  /**
+   * M039: a SHARED VIEWER (an organisation Google sign-in with no app role), set only by the global
+   * `requireAuth` when it was built with a `sharedCheck` (app.ts). Such a principal always carries
+   * `appRole: 'viewer'` and may call only the exact GET routes of lib/shared-viewer-routes.ts (the
+   * choke point mounted right after the global auth). Never set by any other caller.
+   */
+  shared?: boolean;
 }
+
+/**
+ * M039: decides whether a verified login the allowlist DENIED is a shared viewer. Built by
+ * lib/shared-viewer.ts (`createSharedPrincipalCheck`). Must never reject: false on any doubt.
+ */
+export type SharedPrincipalCheck = (token: string, user: AuthUser) => Promise<boolean>;
 
 /**
  * Result of token verification.
@@ -483,10 +496,20 @@ export async function resolveFullAuth(
     resolveMembership?: MembershipResolver;
     resolveAccess?: AccessResolver;
   } = {},
+  options: {
+    /**
+     * M039, opt-in: ONLY the global requireAuth passes this (app.ts). When the allowlist DENIES a
+     * verified login, this decides whether it is a shared viewer. Other callers (the LiveKit in-route
+     * recruiter auth) never pass it, so they never yield a shared principal. Ignored on the legacy
+     * test seam (only `getUser` injected).
+     */
+    sharedCheck?: SharedPrincipalCheck;
+  } = {},
 ): Promise<FullAuthResult> {
   const result = await verifyToken(token, deps);
   if (!result.ok) return result;
 
+  const legacySeam = !deps.resolveAccess && !!deps.getUser;
   let access: AccessResolution;
   try {
     access = deps.resolveAccess
@@ -509,6 +532,22 @@ export async function resolveFullAuth(
     return { ok: false, status: 403, message: 'Insufficient permissions' };
   }
   if (!access.ok) {
+    // M039: the allowlist denied. Only the global requireAuth asks whether this is a shared viewer
+    // (verified organisation Google sign-in, no app role); anything else is today's 403.
+    if (options.sharedCheck && !legacySeam) {
+      let shared = false;
+      try {
+        shared = (await options.sharedCheck(token, result.user)) === true;
+      } catch {
+        shared = false;
+      }
+      if (shared) {
+        return {
+          ok: true,
+          user: { ...result.user, appRole: 'viewer', active: true, orgId: null, shared: true },
+        };
+      }
+    }
     // Uniform generic 403 — never distinguishes wrong-domain from
     // not-allowlisted/disabled/missing.
     return { ok: false, status: 403, message: 'Insufficient permissions' };
@@ -552,11 +591,17 @@ export async function resolveFullAuth(
  * full-authorization seam) — same token → verified email → allowlist
  * resolver → role/AAL path as every other authenticated surface.
  */
-export function createRequireAuth(authDeps?: {
-  getUser?: TokenVerifier;
-  resolveMembership?: MembershipResolver;
-  resolveAccess?: AccessResolver;
-}) {
+export function createRequireAuth(
+  authDeps?: {
+    getUser?: TokenVerifier;
+    resolveMembership?: MembershipResolver;
+    resolveAccess?: AccessResolver;
+  },
+  options: { sharedCheck?: SharedPrincipalCheck } = {},
+) {
+  const deps = authDeps
+    ? { getUser: authDeps.getUser, resolveMembership: authDeps.resolveMembership, resolveAccess: authDeps.resolveAccess }
+    : {};
   return (req: Request, res: Response, next: NextFunction): void => {
     const raw = req.headers.authorization;
     const token = extractBearerToken(raw);
@@ -566,7 +611,7 @@ export function createRequireAuth(authDeps?: {
       return;
     }
 
-    resolveFullAuth(token, authDeps ?? {})
+    resolveFullAuth(token, deps, { sharedCheck: options.sharedCheck })
       .then((result) => {
         if (!result.ok) {
           res.status(result.status).json(authErrorBody(result.status));

@@ -70,6 +70,25 @@ export function requireRole(minRole: AppRole) {
 }
 
 /**
+ * M039: `requireRole(minRole)` for staff, plus a SHARED VIEWER on a GET (lib/shared-viewer-routes.ts
+ * already limited that principal to its exact reads). Used ONLY on a read the shared pages need that
+ * staff gate above viewer (the phone transcript, routes/screening.ts). It never raises the shared
+ * principal's role and never lowers the gate for staff: a staff viewer or interviewer gets exactly
+ * what `requireRole(minRole)` gives them.
+ */
+export function requireRoleOrSharedViewer(minRole: AppRole) {
+  const staffGate = requireRole(minRole);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const user = req.authUser;
+    if (user?.shared === true && user.active === true && user.appRole === 'viewer' && req.method === 'GET') {
+      next();
+      return;
+    }
+    staffGate(req, res, next);
+  };
+}
+
+/**
  * Require viewer role (read-only) — only GET/HEAD allowed.
  */
 export function requireViewer(req: Request, res: Response, next: NextFunction): void {

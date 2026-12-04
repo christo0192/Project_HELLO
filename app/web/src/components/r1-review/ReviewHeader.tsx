@@ -21,6 +21,7 @@ import { Button, Dialog, SegmentedControl } from '../design';
 import { Tag } from '../design/candidate';
 import type { TagTone } from '../design/candidate';
 import { api } from '../../api';
+import { useIsSharedViewer } from '../../lib/auth';
 import { plainErrorText } from '../../lib/api-error-copy';
 import { formatRelative } from '../../lib/datetime';
 import { r1RecordingStateCopy, attemptLabels } from '../../lib/r1-recording';
@@ -69,6 +70,7 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
 
   // The queue hands over the address it was on. Only a query string is taken from router state.
   const location = useLocation();
+  const shared = useIsSharedViewer();
   const listSearch = (location.state as { listSearch?: unknown } | null)?.listSearch;
   const backToQueue = typeof listSearch === 'string' && listSearch.startsWith('?') ? `/interviews${listSearch}` : '/interviews';
 
@@ -104,7 +106,9 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
   return (
     <header>
       <nav aria-label="Breadcrumb" className="text-label text-ink-tertiary">
-        <Link to={backToQueue} className={nameLink}>R1 interviews</Link> <span aria-hidden="true">/</span> {candidateName}
+        {/* M039: the queue is outside what a shared viewer may open, so the crumb is plain text for them. */}
+        {shared ? 'R1 interviews' : <Link to={backToQueue} className={nameLink}>R1 interviews</Link>}{' '}
+        <span aria-hidden="true">/</span> {candidateName}
       </nav>
       <h1 className="mt-1 text-title text-ink">
         Sales Program Advisor role-play,{' '}
@@ -149,7 +153,7 @@ export function ReviewHeader({ review, candidateName, attempt, mayCancelRejectio
         {pending && ownStatus && (
           <li className="flex items-center gap-2">
             <Tag>{R1_OWN_STATUS_PREFIX} {ownStatus.text}</Tag>
-            {mayCancelRejection && (
+            {mayCancelRejection && !shared && (
               <Button
                 ref={cancelRef}
                 variant="secondary"

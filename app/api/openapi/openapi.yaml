@@ -15918,6 +15918,10 @@ components:
         legacyBrowserScreeningEnabled:
           type: boolean
           description: Whether the legacy browser screening lane is still enabled (LEGACY_BROWSER_SCREENING_ENABLED). The web hides the legacy card when false; a client must treat an absent value as enabled.
+        principal:
+          type: string
+          enum: [staff, shared_viewer]
+          description: "M039: shared_viewer is an organisation Google sign-in with no app role (role is then always viewer, and only the candidate page and R1 review reads are allowed); staff is everyone else."
       additionalProperties: false
 
     # ── M039: shared candidate scorecard view (routes/shared-view.ts) ──

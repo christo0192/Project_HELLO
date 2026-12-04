@@ -166,8 +166,14 @@ describe('the guard decides for a shared viewer before any shell', () => {
     expect(shared).toBeGreaterThan(guard.indexOf('if (!isAuthenticated) {'));
   });
 
-  it('lazy-loads the shared page, so staff never load it, and the app never routes it directly', () => {
-    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/SharedCandidatePage'\)\)\.SharedCandidatePage,/);
+  it('gives a shared viewer the REAL candidate page and R1 review, lazily, never the scorecard-only page', () => {
+    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/CandidateDetailPage'\)\)\.CandidateDetailPage,/);
+    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/R1ReviewPage'\)\)\.R1ReviewPage,/);
+    expect(guard).not.toMatch(/SharedCandidatePage/);
+    // The bare shell has no way out but Sign out: no router link, no anchor, no Layout.
+    expect(guard).not.toMatch(/\b(Link|NavLink)\b/);
+    expect(guard).not.toMatch(/<a[\s>]/);
+    expect(guard).not.toMatch(/\bLayout\b/);
     const app = codeOf('src/App.tsx');
     expect(app).not.toMatch(/SharedCandidatePage/);
     // The shared-only page is public: it sits before the protected recruiter routes.
@@ -175,7 +181,7 @@ describe('the guard decides for a shared viewer before any shell', () => {
     expect(app.indexOf('path="/shared-only"')).toBeLessThan(app.indexOf('<ProtectedRoute />'));
   });
 
-  it('adds exactly the two shared links to the return-to allowlist', () => {
+  it('adds exactly the two shared links (and their one tab key) to the return-to allowlist', () => {
     const returnTo = codeOf('src/lib/return-to.ts');
     expect(returnTo).toContain('export const SHARED_CANDIDATE_LINK = new RegExp(`^/candidates/(${UUID})$`);');
     expect(returnTo).toContain('export const SHARED_INTERVIEW_LINK = new RegExp(`^/interviews/(${UUID})$`);');
@@ -185,6 +191,11 @@ describe('the guard decides for a shared viewer before any shell', () => {
       'new RegExp(`^/ashby/review/${UUID}$`)',
       'SHARED_CANDIDATE_LINK',
       'SHARED_INTERVIEW_LINK',
+      // M039: the same two links with one `tab` key from the page's own closed list.
+      'new RegExp(`^/candidates/${UUID}[?]tab=${CANDIDATE_TABS}$`)',
+      'new RegExp(`^/interviews/${UUID}[?]tab=${REVIEW_TABS}$`)',
     ]);
+    expect(returnTo).toContain("const CANDIDATE_TABS = '(?:phone|r1|profile)';");
+    expect(returnTo).toContain("const REVIEW_TABS = '(?:overview|briefing|resume|recording)';");
   });
 });
