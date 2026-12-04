@@ -291,6 +291,7 @@ from r1_linecache import (
     build_line_cache,
 )
 from r1_meet import MeetChannel, cap_recording_context, meet_voice_enabled, resolve_channel
+from r1_meet_media import MeetMediaMixin  # M-MEDIA hook (r1_meet_media)
 from r1_persistence import R1TurnWriter
 from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
 from r1_replies import (
@@ -4165,7 +4166,7 @@ def _epoch_ms(seconds: Any) -> int | None:
     return millis if 0 < millis < _EPOCH_MS_LIMIT else None
 
 
-class R1Interview:
+class R1Interview(MeetMediaMixin):  # M-MEDIA hook (r1_meet_media)
     """Drive one interview with prompt stop handling and one ordered exit invariant.
 
     Candidate identity is the Meet bridge identity (a Google Meet round, ``meet``: the one
@@ -4222,6 +4223,7 @@ class R1Interview:
         # exactly the bridge identity the dispatch named, so "the first standard participant"
         # never applies to it.  None (every browser round) keeps today's behaviour exactly.
         self._meet = meet
+        self._media_init(meet, _log)  # M-MEDIA hook (r1_meet_media)
         self._candidate_identity = (
             meet.candidate_identity if meet is not None else self._context_candidate_identity()
         )
@@ -4833,7 +4835,7 @@ class R1Interview:
     def _roleplay_signals_active(self) -> bool:
         """True while the role-play is running or paused (an aside, or a reconnect pause in it)."""
         phase = self.machine.phase
-        if phase is R1Phase.PAUSED_DISCONNECTED:
+        if phase in (R1Phase.PAUSED_DISCONNECTED, R1Phase.PAUSED_MEDIA):  # M-MEDIA hook (r1_meet_media)
             phase = self.machine.resume_phase
         return phase in (R1Phase.ROLEPLAY, R1Phase.ASIDE)
 
@@ -4862,7 +4864,7 @@ class R1Interview:
             self._awaiting_published = False
         resume = self.machine.resume_phase
         in_roleplay = value in (R1Phase.ROLEPLAY.value, R1Phase.ASIDE.value) or (
-            value == R1Phase.PAUSED_DISCONNECTED.value
+            value in (R1Phase.PAUSED_DISCONNECTED.value, R1Phase.PAUSED_MEDIA.value)  # M-MEDIA hook (r1_meet_media)
             and resume in (R1Phase.ROLEPLAY, R1Phase.ASIDE)
         )
         if in_roleplay:
@@ -6963,7 +6965,10 @@ class R1Interview:
         generation is off for this agent).  This synchronous form decides on the lexical
         readings alone; the SDK hook calls ``prepare_turn_async``.
         """
-        self._finish_turn(self._open_turn(text), message_id)
+        turn = self._open_turn(text)
+        if self._media_turn_held(turn):  # M-MEDIA hook (r1_meet_media)
+            raise StopResponse()
+        self._finish_turn(turn, message_id)
 
     async def prepare_turn_async(self, text: str, message_id: str | None = None) -> None:
         """``prepare_turn`` for the SDK hook: the end-intent verdict and the bare-yes settle first.
@@ -6977,6 +6982,8 @@ class R1Interview:
         this one (``AgentActivity._user_turn_completed_task``), so turns are decided in order.
         """
         turn = self._open_turn(text)
+        if self._media_turn_held(turn):  # M-MEDIA hook (r1_meet_media)
+            raise StopResponse()
         try:
             verdict = await self._await_end_intent(turn)
             confirmed = await self._settle_bare_yes(turn)
@@ -9899,6 +9906,8 @@ class R1Interview:
             room_on("disconnected", self._on_room_disconnected)
             # The API relays the page's "I'm ready" button as server-sent data (R1-Q).
             room_on("data_received", self._on_data_received)
+            if self._media is not None:  # M-MEDIA hook (r1_meet_media)
+                room_on("participant_attributes_changed", self._on_media_attributes_changed)
 
     def _reserve_turn_index(self) -> int:
         self._turn_index += 1
@@ -10870,6 +10879,7 @@ class R1Interview:
         self._candidate_departed = False
         # A rejoin brings a NEW microphone publication: forget a stale muted state.
         self._sync_mute_from_participant(participant)
+        self._media_note_participant(participant)  # M-MEDIA hook (r1_meet_media)
         self._wake()
 
     def _on_participant_disconnected(self, participant: Any) -> None:
@@ -11204,6 +11214,7 @@ class R1Interview:
             or self._candidate_departed
             or self._mute_due()
             or self._aside_needs_restore()
+            or self._media_pause_due()  # M-MEDIA hook (r1_meet_media)
         )
 
     async def _await_turn(
@@ -11257,6 +11268,9 @@ class R1Interview:
             mute_wake = self._mute_wake_in()  # M032 S7C (SWEEP-36): wake when the aside is due
             if mute_wake is not None:
                 wait = mute_wake if wait is None else min(wait, mute_wake)
+            media_wake = self._media_wake_in()  # M-MEDIA hook (r1_meet_media)
+            if media_wake is not None:
+                wait = media_wake if wait is None else min(wait, media_wake)
             kind, text = await self._wait_for_turn_or_attention(wait)
             if kind == "turn" and text:
                 return (TURN, text)
@@ -11327,6 +11341,9 @@ class R1Interview:
             self._restart_silence_window()
         if self._mute_due():
             await self._handle_mute()
+        media_stop = await self._media_handle_attention()  # M-MEDIA hook (r1_meet_media)
+        if media_stop is not None:
+            return media_stop
         return None
 
     async def _handle_disconnect(self) -> str | None:
@@ -12754,6 +12771,10 @@ class R1Interview:
             # Capture begins before the opening line, so the first thing the candidate hears is
             # in the recording.  Never blocks and never raises (bounded, logged, skipped).
             await self._start_recorder()
+            stop = await self._media_start_gate()  # M-MEDIA hook (r1_meet_media)
+            if stop is not None:
+                outcome = await self._finish_stop(stop)
+                return outcome
             # The driver, not on_enter, speaks the opening so the icebreaker clock and
             # its silence window begin only once the candidate has heard the question.
             stop = await self._run_opening()
