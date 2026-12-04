@@ -12,10 +12,11 @@
  *   - requireRole gate still enforced
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Outlet, Routes, Route, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi } from 'vitest';
 import { ProtectedRoute } from './ProtectedRoute';
+import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 
 // ── Mock useAuth ───────────────────────────────────────────────────────
 
@@ -44,6 +45,13 @@ let mockAuth: ReturnType<typeof createMockAuth>;
 
 vi.mock('../lib/auth', () => ({
   useAuth: () => mockAuth,
+}));
+
+// M039: the shared page is the page's own suite; here it only says what it was given.
+vi.mock('../pages/SharedCandidatePage', () => ({
+  SharedCandidatePage: ({ target }: { target: { kind: string; id: string } }) => (
+    <div data-testid="shared-page">{`${target.kind}:${target.id}`}</div>
+  ),
 }));
 
 // ── Test harness ───────────────────────────────────────────────────────
@@ -259,5 +267,234 @@ describe('ProtectedRoute', () => {
         expect(screen.getByTestId('unauthorized-page')).toBeInTheDocument();
       });
     });
+  });
+});
+
+/**
+ * M039: a shared viewer is decided by ProtectedRoute BEFORE any <Outlet/> or
+ * Layout renders, in every instance (plain, admin-gated): only the two exact
+ * shared links render the shared page, `/` follows a parked shared link, and
+ * everything else is /shared-only.
+ */
+describe('ProtectedRoute: the shared viewer (M039)', () => {
+  const UUID = '11111111-1111-4111-8111-111111111111';
+  const STAFF_PATHS = ['/dashboard', '/impact', '/candidates', '/interviews', '/roles', '/phone-calendar'];
+
+  /** The app's shape: the guard, then the shell (with the sidebar's links), then the pages. */
+  function FakeLayout() {
+    return (
+      <div data-testid="layout">
+        <nav aria-label="Main navigation">
+          {STAFF_PATHS.map((path) => (
+            <a key={path} href={path}>
+              {path}
+            </a>
+          ))}
+        </nav>
+        <Outlet />
+      </div>
+    );
+  }
+
+  function LoginProbe() {
+    const location = useLocation();
+    const returnTo = (location.state as { returnTo?: string } | null)?.returnTo;
+    return <div data-testid="login-page">{returnTo ?? 'none'}</div>;
+  }
+
+  function renderApp(initialEntry: string) {
+    const page = (name: string) => <div data-testid="staff-page">{name}</div>;
+    return render(
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <Routes>
+          <Route element={<ProtectedRoute />}>
+            <Route element={<FakeLayout />}>
+              <Route index element={page('landing')} />
+              <Route path="/dashboard" element={page('dashboard')} />
+              <Route path="/impact" element={page('impact')} />
+              <Route path="/candidates" element={page('candidates')} />
+              <Route path="/candidates/:id" element={page('candidate')} />
+              <Route path="/interviews" element={page('interviews')} />
+              <Route path="/interviews/meet-bookings" element={page('meet-bookings')} />
+              <Route path="/interviews/:roundId" element={page('review')} />
+            </Route>
+          </Route>
+          <Route element={<ProtectedRoute />}>
+            <Route path="/ashby/review/:applicationLinkId" element={page('ashby-review')} />
+          </Route>
+          <Route element={<ProtectedRoute requireRole="admin" />}>
+            <Route element={<FakeLayout />}>
+              <Route path="/mission-control" element={page('mission-control')} />
+              <Route path="/admin/shared-probe/:id" element={page('admin-probe')} />
+            </Route>
+          </Route>
+          <Route path="/shared-only" element={<div data-testid="shared-only">Shared links only</div>} />
+          <Route path="/login" element={<LoginProbe />} />
+          <Route path="/unauthorized" element={<div data-testid="unauthorized-page">Unauthorized</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  function sharedViewer() {
+    mockAuth.isLoading = false;
+    mockAuth.isAuthenticated = true;
+    mockAuth.session = { access_token: 'tok' } as any;
+    mockAuth.isRoleLoading = false;
+    mockAuth.role = null;
+    (mockAuth as any).principal = 'shared_viewer';
+    (mockAuth as any).roleCheckFailed = false;
+  }
+
+  function expectNoShell() {
+    expect(screen.queryByTestId('layout')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('staff-page')).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    for (const path of STAFF_PATHS) {
+      expect(document.querySelector(`a[href="${path}"]`)).toBeNull();
+    }
+  }
+
+  beforeEach(() => {
+    mockAuth = createMockAuth();
+    resetReturnToReplay();
+    window.sessionStorage.clear();
+  });
+
+  it('renders the shared page at /candidates/<uuid>, in place of the shell and the staff page', async () => {
+    sharedViewer();
+    renderApp(`/candidates/${UUID}`);
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`candidate:${UUID}`);
+    expectNoShell();
+  });
+
+  it('renders the same shared page at /interviews/<uuid>, for the round', async () => {
+    sharedViewer();
+    renderApp(`/interviews/${UUID}`);
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`interview_round:${UUID}`);
+    expectNoShell();
+  });
+
+  it('decides in an admin-gated instance too: /shared-only, never /unauthorized', async () => {
+    sharedViewer();
+    renderApp('/mission-control');
+    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+    expect(screen.queryByTestId('unauthorized-page')).not.toBeInTheDocument();
+    expectNoShell();
+  });
+
+  it('decides in an admin-gated instance before its role gate: a shared link under it is the shared page', async () => {
+    sharedViewer();
+    render(
+      <MemoryRouter initialEntries={[`/candidates/${UUID}`]}>
+        <Routes>
+          <Route element={<ProtectedRoute requireRole="admin" />}>
+            <Route element={<FakeLayout />}>
+              <Route path="/candidates/:id" element={<div data-testid="staff-page">candidate</div>} />
+            </Route>
+          </Route>
+          <Route path="/unauthorized" element={<div data-testid="unauthorized-page">Unauthorized</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`candidate:${UUID}`);
+    expect(screen.queryByTestId('unauthorized-page')).not.toBeInTheDocument();
+    expectNoShell();
+  });
+
+  it.each([
+    '/dashboard',
+    '/impact',
+    '/candidates',
+    '/interviews',
+    '/interviews/meet-bookings',
+    `/ashby/review/${UUID}`,
+    '/mission-control',
+    `/admin/shared-probe/${UUID}`,
+    '/candidates/not-a-uuid',
+    `/candidates/${UUID}x`,
+  ])('sends a shared viewer at %s to /shared-only, with no shell', async (path) => {
+    sharedViewer();
+    renderApp(path);
+    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+    expectNoShell();
+    expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+  });
+
+  it('follows a parked shared candidate link from / (the sign-in fallback landing)', async () => {
+    sharedViewer();
+    rememberReturnTo(`/candidates/${UUID}`);
+    renderApp('/');
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`candidate:${UUID}`);
+    expectNoShell();
+    expect(window.sessionStorage.getItem('ashby.returnTo')).toBeNull();
+  });
+
+  it('follows a parked R1 review link from /', async () => {
+    sharedViewer();
+    rememberReturnTo(`/interviews/${UUID}`);
+    renderApp('/');
+    expect(await screen.findByTestId('shared-page')).toHaveTextContent(`interview_round:${UUID}`);
+  });
+
+  it('sends / with no parked link, or a parked scoped review, to /shared-only', async () => {
+    sharedViewer();
+    renderApp('/');
+    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+    cleanup();
+    resetReturnToReplay();
+    rememberReturnTo(`/ashby/review/${UUID}`);
+    renderApp('/');
+    expect(await screen.findByTestId('shared-only')).toBeInTheDocument();
+    expectNoShell();
+  });
+
+  it('shows nothing while the access check is still out, even for a shared link', () => {
+    sharedViewer();
+    mockAuth.isRoleLoading = true;
+    (mockAuth as any).principal = null;
+    renderApp(`/candidates/${UUID}`);
+    expect(screen.getByText('Checking access…')).toBeInTheDocument();
+    expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+    expectNoShell();
+  });
+
+  it('a check that failed is the Retry, not the shared page', async () => {
+    sharedViewer();
+    (mockAuth as any).principal = null;
+    (mockAuth as any).roleCheckFailed = true;
+    (mockAuth as any).retryRoleCheck = vi.fn();
+    renderApp(`/candidates/${UUID}`);
+    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't check your access.");
+    expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+  });
+
+  it.each([`/candidates/${UUID}`, `/interviews/${UUID}`])(
+    'sends a signed-out visitor at %s to /login, carrying the link',
+    async (path) => {
+      renderApp(path);
+      expect(await screen.findByTestId('login-page')).toHaveTextContent(path);
+    },
+  );
+
+  it('a signed-in account with no access (neither staff nor shared) is still /unauthorized', async () => {
+    sharedViewer();
+    (mockAuth as any).principal = null;
+    renderApp(`/candidates/${UUID}`);
+    expect(await screen.findByTestId('unauthorized-page')).toBeInTheDocument();
+    expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [`/candidates/${UUID}`, 'candidate'],
+    [`/interviews/${UUID}`, 'review'],
+    ['/dashboard', 'dashboard'],
+  ])('leaves staff exactly as before at %s: the shell and the staff page', async (path, name) => {
+    authedWithRole('viewer');
+    (mockAuth as any).principal = 'staff';
+    renderApp(path);
+    expect(await screen.findByTestId('staff-page')).toHaveTextContent(name);
+    expect(screen.getByTestId('layout')).toBeInTheDocument();
+    expect(screen.queryByTestId('shared-page')).not.toBeInTheDocument();
   });
 });
