@@ -15,6 +15,7 @@ import {
   R1_LINK_TOKEN,
   R1_MEET_RESUME_TOKEN,
   R1_MEET_TICKET,
+  R1_MEET_TILE_REPORT_KEYS,
 } from './r1-candidate-api';
 
 export const TOKEN_HASH = `#${R1_LINK_TOKEN}`;
@@ -130,10 +131,12 @@ export async function expectBridgeHygiene(r1: R1Harness): Promise<void> {
     r1.calls.filter((call) => call.url.includes(R1_MEET_TICKET) || call.url.includes(R1_MEET_RESUME_TOKEN)),
     'the ticket and the resume token must never appear in a URL',
   ).toEqual([]);
+  const allowed = ['POST /api/r1/meet/exchange', 'POST /api/r1/meet/tile-report'];
   expect(
-    r1.calls.filter((call) => `${call.method} ${new URL(call.url).pathname}` !== 'POST /api/r1/meet/exchange'),
-    'the bridge calls nothing but its ticket exchange',
+    r1.calls.filter((call) => !allowed.includes(`${call.method} ${new URL(call.url).pathname}`)),
+    'the bridge calls nothing but its ticket exchange and its tile health report',
   ).toEqual([]);
+  expectTileReportsClosed(r1);
   const markup = await r1.page.evaluate(() => document.body.innerHTML);
   for (const secret of [R1_MEET_TICKET, R1_MEET_RESUME_TOKEN, 'e2e-meet-room-token']) {
     expect(markup.includes(secret), `${secret} must not be in the page`).toBe(false);
@@ -143,6 +146,30 @@ export async function expectBridgeHygiene(r1: R1Harness): Promise<void> {
     { path: address.pathname, query: address.search, fragment: address.hash },
     'the address is the bare bridge path, the ticket stripped',
   ).toEqual({ path: MEET_BRIDGE_PATH, query: '', fragment: '' });
+}
+
+/**
+ * Every tile health report the bridge sent carries the ticket and the closed report keys only, each
+ * value a closed word, a bounded integer or null: nothing the interviewer said, no id, no URL.
+ */
+export function expectTileReportsClosed(r1: R1Harness): void {
+  const words = new Set([
+    'glow', 'classic', 'meter', 'reported', 'idle', 'connecting', 'live', 'ended', 'unavailable',
+    'chunk_load', 'canvas_unsupported', 'wasm_load', 'riv_load', 'riv_shape', 'load_timeout',
+    'frame_error', 'frame_stall', 'render_error',
+  ]);
+  for (const body of bodiesOf(r1, '/api/r1/meet/tile-report')) {
+    expect(Object.keys(body ?? {}).sort(), 'tile report keys').toEqual(['ticket', ...R1_MEET_TILE_REPORT_KEYS].sort());
+    for (const [key, value] of Object.entries(body ?? {})) {
+      if (key === 'ticket') {
+        expect(value).toBe(R1_MEET_TICKET);
+      } else if (typeof value === 'string') {
+        expect(words.has(value), `${key}=${value}`).toBe(true);
+      } else if (value !== null) {
+        expect(Number.isInteger(value), `${key} is an integer`).toBe(true);
+      }
+    }
+  }
 }
 
 export function bodiesOf(r1: R1Harness, path: string): Array<Record<string, unknown> | null> {

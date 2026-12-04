@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
     createAttempt: vi.fn(),
     exchange: vi.fn(),
     ready: vi.fn(),
+    meetTileReport: vi.fn(),
   },
   captureMeetAudio: vi.fn(),
   /** Where the address bar was each time the exchange was called. */
@@ -657,5 +658,98 @@ describe('the camera tile (glow by default, classic by the switch or on any fail
     await findH1(R1_MEET_TILE_COPY.live.title);
     view.unmount();
     expect(glow.stops).toBe(1);
+  });
+});
+
+describe('the tile health report (fire and forget, never touches the call)', () => {
+  /** Fake only the interval timer and the clock: the page's own chain keeps real timeouts. */
+  function fakeClock(): void {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setInterval', 'clearInterval', 'performance'] });
+  }
+
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  function sentReports(): Array<Record<string, unknown>> {
+    return h.otherApi.meetTileReport.mock.calls.map((call) => {
+      expect(call[0]).toBe(TICKET);
+      return call[1] as Record<string, unknown>;
+    });
+  }
+
+  it('sends one closed report about 15 s after live, with the ticket, and calls nothing else', async () => {
+    fakeClock();
+    h.otherApi.meetTileReport.mockResolvedValue(undefined);
+    await toLive();
+    await advance(5_000);
+    expect(h.otherApi.meetTileReport).not.toHaveBeenCalled();
+    await advance(12_000);
+    const reports = sentReports();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ tile: 'glow', fallback: null, stage: 'live', seq: 1 });
+    for (const value of Object.values(reports[0]!)) {
+      expect(['string', 'number', 'object'].includes(typeof value)).toBe(true);
+      if (typeof value === 'object') expect(value).toBeNull();
+    }
+    for (const [name, spy] of Object.entries(h.otherApi)) {
+      if (name !== 'meetTileReport') expect(spy, name).not.toHaveBeenCalled();
+    }
+    expect(h.meetExchange).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the end report at once when the interview ends', async () => {
+    fakeClock();
+    h.otherApi.meetTileReport.mockResolvedValue(undefined);
+    const room = await toLive();
+    await advance(16_000);
+    act(() => room.handlers.onEnded('agent_ended'));
+    await findH1(R1_MEET_TILE_COPY.ended.agent_ended.title);
+    const reports = sentReports();
+    expect(reports.map((report) => report.stage)).toEqual(['live', 'ended']);
+    await advance(600_000);
+    expect(h.otherApi.meetTileReport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['throws', () => {
+      throw new Error('boom');
+    }],
+    ['never resolves', () => new Promise<void>(() => undefined)],
+    ['rejects', () => Promise.reject(new Error('offline'))],
+  ])('a report that %s leaves the tile, the voice and the room untouched', async (_what, impl) => {
+    fakeClock();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    h.otherApi.meetTileReport.mockImplementation(impl);
+    const room = await toLive();
+    const audio = room.getAudioElement();
+    const section = tile();
+    await advance(16_000);
+    expect(h.otherApi.meetTileReport).toHaveBeenCalledTimes(1);
+    act(() => room.handlers.onPhase('icebreaker'));
+    expect(tile()).toBe(section);
+    expect(tile()).toHaveAttribute('data-tile', 'glow');
+    expect(tile()).toHaveAttribute('data-state', 'live');
+    expect(screen.getByRole('status')).toHaveTextContent(R1_PHASE_LABELS.icebreaker.label);
+    expect(room.getAudioElement()).toBe(audio);
+    expect(audio!.isConnected).toBe(true);
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(room.controller.dispose).not.toHaveBeenCalled();
+    expect(glow.stops).toBe(0);
+    // The reporter keeps its own schedule: the next report still goes, two minutes on.
+    await advance(121_000);
+    expect(h.otherApi.meetTileReport).toHaveBeenCalledTimes(2);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('with no ticket, never reports', async () => {
+    fakeClock();
+    openPage('');
+    await findH1(R1_MEET_TILE_COPY.idle.title);
+    await advance(300_000);
+    expect(h.otherApi.meetTileReport).not.toHaveBeenCalled();
   });
 });

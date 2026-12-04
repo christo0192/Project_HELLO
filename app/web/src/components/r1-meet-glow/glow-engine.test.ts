@@ -465,12 +465,39 @@ describe('the governor', () => {
     expect(root.dataset.quality).toBe('2');
     run(32);
     expect(root.dataset.quality).toBe('3');
-    expect(orbCanvas.width).toBe(320);
+    // Level 3 never lowers the orb's resolution.
+    expect(orbCanvas.width).toBe(640);
+    expect(orbCanvas.height).toBe(640);
     run(32);
     expect(root.dataset.quality).toBe('4');
     frameCost = 1;
     run(15 * 10);
     expect(root.dataset.quality).toBe('4');
+  });
+
+  it('level 3 keeps the orb sharp (full resolution) and redraws it on every second frame only', async () => {
+    const { root, orbCanvas } = start();
+    await settle();
+    run(5);
+    frameCost = 40;
+    while (root.dataset.quality !== '3') run(1);
+    frameCost = 1;
+    const draws = () => rive.state.calls.filter((call) => call === 'artboard.draw').length;
+    const before = draws();
+    run(20);
+    expect(root.dataset.quality).toBe('3');
+    expect(draws() - before).toBe(10);
+    expect(orbCanvas.width).toBe(640);
+    expect(orbCanvas.height).toBe(640);
+    expect(rive.state.calls).not.toContain('renderer.delete');
+  });
+
+  it('levels 0 to 2 redraw the orb on every frame', async () => {
+    start();
+    await settle();
+    const before = rive.state.calls.filter((call) => call === 'artboard.draw').length;
+    run(12);
+    expect(rive.state.calls.filter((call) => call === 'artboard.draw').length - before).toBe(12);
   });
 
   it('a single slow frame never steps it down', async () => {

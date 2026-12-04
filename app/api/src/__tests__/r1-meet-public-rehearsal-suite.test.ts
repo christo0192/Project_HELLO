@@ -116,4 +116,25 @@ describe('the public booking rehearsal suite', () => {
       expect(statements).toContain(`insert into screening_v2.${table} (application_link_id) values (%L)`);
     }
   });
+
+  it('G: drives the 0158 tile report write as the API calls it, and checks its cascade and privileges', () => {
+    expect(suite.indexOf('-- G. 0158')).toBeGreaterThan(-1);
+    const g = suite.slice(suite.indexOf('do $$', suite.indexOf('-- G. 0158')));
+    // The route's argument order (lib/r1/meet/tile-report.ts): booking, now, tile, fallback, quality,
+    // frame, interval, raf, fx, orb, levels, meeting levels, viewport w/h, dpr, cores, stage, uptime.
+    expect(g).toContain("ok := screening_v2.record_r1_meet_tile_report(b, '2031-01-01T10:00:00Z', 'glow', null, 0, 8, 77, 16, 7, 1,\n"
+      + "    'meter', 'meter', 1280, 720, 100, 4, 'live', 15);");
+    // Before the final count, so its assertions are counted, and inside the rolled-back transaction.
+    expect(suite.indexOf('-- G. 0158')).toBeLessThan(suite.indexOf("raise notice 'R1 REHEARSAL: % assertions passed'"));
+    expect(g).toContain('set local role service_role;');
+    for (const label of [
+      "'G later reports: last values replaced, maxima kept, the FIRST fallback kept'",
+      "'G past 40 reports nothing changes and the write answers false'",
+      "'G an unknown booking records nothing and answers false'",
+      "'G the row cascades with its booking (every booking erase covers it)'",
+      "'G the write: invoker rights, pinned, executable by service_role only'",
+    ]) {
+      expect(suite, label).toContain(label);
+    }
+  });
 });

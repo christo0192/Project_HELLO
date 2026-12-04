@@ -97,7 +97,6 @@ const CY = 256;
 /** The orb's radius in the Rive canvas's own drawing, and how far the shell of points sits outside it. */
 const ORB_R = 104;
 const SHELL = 1.4;
-const ORB_CANVAS = 640;
 const CAM = 3.4;
 const TILT_C = Math.cos(0.38);
 const TILT_S = Math.sin(0.38);
@@ -121,8 +120,6 @@ const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
 interface Orb {
   /** Advance by `dt` seconds and draw; `glow` is the state machine's "glow on" input. */
   draw: (dt: number, glow: boolean) => void;
-  /** The backing store as a share of the CSS size (1 or 0.5). */
-  setResolution: (scale: number) => void;
   cleanup: () => void;
 }
 
@@ -170,7 +167,7 @@ async function loadOrb(canvas: HTMLCanvasElement): Promise<Orb> {
     if (input.name === GLOW_INPUT) glowInput = input.asBool();
   }
   if (!glowInput) throw new GlowLoadError('riv_shape');
-  let renderer = rive.makeRenderer(canvas);
+  const renderer = rive.makeRenderer(canvas);
   let lastGlow: boolean | null = null;
   let freed = false;
   const input = glowInput;
@@ -195,15 +192,6 @@ async function loadOrb(canvas: HTMLCanvasElement): Promise<Orb> {
       renderer.restore();
       renderer.flush();
       rive.resolveAnimationFrame();
-    },
-    setResolution(scale) {
-      if (freed) return;
-      const size = Math.round(ORB_CANVAS * scale);
-      if (canvas.width === size) return;
-      canvas.width = size;
-      canvas.height = size;
-      renderer.delete();
-      renderer = rive.makeRenderer(canvas);
     },
     cleanup() {
       if (freed) return;
@@ -535,6 +523,10 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   const shownSources: [string, string] = ['', ''];
   let captionState: R1MeetCaptionState = R1_MEET_CAPTION_START;
   let governor: R1GlowGovernor = R1_GLOW_GOVERNOR_START;
+  /** Frames drawn since the level last changed, for the orb's every-n-th-frame redraw. */
+  let orbFrame = 0;
+  /** Time the orb has not been advanced by yet (s): a skipped frame's dt goes to the next orb draw. */
+  let orbDt = 0;
   let shownWord = '';
   let shownMode = '';
   let shownLevel = -1;
@@ -552,7 +544,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   let drawnLook: R1GlowLook | null = null;
   /** The average frame cost, published once a second as `data-frame-ms` (no content, a number). */
   let costAverage: number | null = null;
-  /** The orb's (Rive's) share of it, published beside it as `data-orb-ms`. */
+  /** What one orb (Rive) draw costs, published beside it as `data-orb-ms` (at level 3 the orb draws on every second frame only). */
   let orbAverage: number | null = null;
   /** The points' (fx canvas's) share, as `data-fx-ms`. */
   let fxAverage: number | null = null;
@@ -651,14 +643,16 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
       const quality = r1GlowQuality(governor.level);
       if (governor.level !== shownLevel) {
         root.dataset.quality = String(governor.level);
-        orb?.setResolution(quality.orbScale);
         shownLevel = governor.level;
         staticDrawn = false;
+        orbFrame = 0;
       }
       const glow = view.look === 'live' || view.look === 'ended';
       if (view.look !== drawnLook) {
         drawnLook = view.look;
         staticDrawn = false;
+        // A new look shows on the orb at once, whatever its cadence.
+        orbFrame = 0;
       }
       if (quality.animate || !staticDrawn) {
         const fxBegin = performance.now();
@@ -667,11 +661,19 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
           : 1;
         const fxCost = performance.now() - fxBegin;
         fxAverage = fxAverage === null ? fxCost : fxAverage + (fxCost - fxAverage) * 0.1;
-        orbCanvas.style.transform = `scale(${breathe.toFixed(4)})`;
-        const orbBegin = performance.now();
-        orb?.draw(quality.animate ? dt : 0, glow);
-        const orbCost = performance.now() - orbBegin;
-        orbAverage = orbAverage === null ? orbCost : orbAverage + (orbCost - orbAverage) * 0.1;
+        // The orb, on every frame or (level 3) every second one: always at full resolution. A
+        // skipped frame's time is added to the next draw, so her animation keeps real time.
+        orbDt += dt;
+        const drawOrb = !quality.animate || orbFrame % quality.orbEvery === 0;
+        orbFrame += 1;
+        if (drawOrb) {
+          orbCanvas.style.transform = `scale(${breathe.toFixed(4)})`;
+          const orbBegin = performance.now();
+          orb?.draw(quality.animate ? Math.min(0.4, orbDt) : 0, glow);
+          const orbCost = performance.now() - orbBegin;
+          orbAverage = orbAverage === null ? orbCost : orbAverage + (orbCost - orbAverage) * 0.1;
+          orbDt = 0;
+        }
         staticDrawn = !quality.animate;
       }
     } catch {

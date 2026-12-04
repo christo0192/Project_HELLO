@@ -210,6 +210,7 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     'app/api/src/lib/r1/meet/profiles.js',
     'app/api/src/lib/r1/meet/resume-token.js',
     'app/api/src/lib/r1/meet/ticket.js',
+    'app/api/src/lib/r1/meet/tile-report.js',
   ],
   'app/api/src/routes/r1-meet-bookings.ts': [
     'app/api/src/lib/r1/meet/bookings-read.js',
@@ -268,10 +269,12 @@ const APP_FILE = path.join(SRC, 'app.ts');
 const RECALL_MOUNT_LITERAL = "'/api/integrations/recall'";
 /** The bridge exchange's public route (lib/auth.ts, and app.ts for its per-ticket limiter). */
 const BRIDGE_ROUTE_LITERAL = "'/api/r1/meet/exchange'";
+/** The tile health report's public route (lib/auth.ts, and app.ts for its per-ticket limiter). */
+const TILE_REPORT_ROUTE_LITERAL = "'/api/r1/meet/tile-report'";
 /** Files that may write a Meet path as text but import no Meet module, with exactly what they may write. */
 const ROUTE_TEXT_ONLY: ReadonlyArray<{ file: string; literals: readonly string[] }> = [
-  { file: AUTH_FILE, literals: [BRIDGE_ROUTE_LITERAL] },
-  { file: APP_FILE, literals: [RECALL_MOUNT_LITERAL, BRIDGE_ROUTE_LITERAL] },
+  { file: AUTH_FILE, literals: [BRIDGE_ROUTE_LITERAL, TILE_REPORT_ROUTE_LITERAL] },
+  { file: APP_FILE, literals: [RECALL_MOUNT_LITERAL, BRIDGE_ROUTE_LITERAL, TILE_REPORT_ROUTE_LITERAL] },
 ];
 /** Files allowed to write a Meet module path as text: the wired importers, plus the text-only ones. */
 const PATH_TEXT_ALLOWED: ReadonlySet<string> = new Set([

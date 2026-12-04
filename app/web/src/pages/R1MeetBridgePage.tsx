@@ -17,6 +17,14 @@ import {
   type R1MeetRoomController,
   type R1MeetRoomHandlers,
 } from '../lib/r1/r1-meet-room';
+import {
+  readR1MeetTileSnapshot,
+  R1_MEET_TILE_REPORT_MAX,
+  R1_MEET_TILE_REPORT_TICK_MS,
+  R1_MEET_TILE_REPORTER_START,
+  stepR1MeetTileReporter,
+  type R1MeetTileReporter,
+} from '../lib/r1/r1-meet-tile-report';
 import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1-phase';
 
 /**
@@ -35,7 +43,7 @@ import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1
  *     idles.
  *   - Capture before exchange (D-S07-7): the browser check and the meeting-audio capture come
  *     first, so a browser or audio failure spends no ticket and boots no worker.
- *   - The only API call is `r1Api.meetExchange`, sent through the bounded runner of r1-meet.ts
+ *   - The exchange is `r1Api.meetExchange`, sent through the bounded runner of r1-meet.ts
  *     (at most ten calls, never less than 3 s apart; a short-lived refusal answered before the
  *     ticket is claimed is asked again inside that bound, every other one is terminal and quiet). Under
  *     StrictMode's double effect it still starts exactly once: a second exchange would be
@@ -44,8 +52,15 @@ import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1
  *     shows the one "cannot join" tile. Each stops the meeting audio.
  *   - Audio only: the one published track is the meeting audio (r1-meet-room.ts); nothing is
  *     published on the data channel and no camera is ever asked for.
- *   - After a room token the ticket is never presented again: a lost room is a terminal tile
- *     (livekit-client's own reconnect handles blips; recovery is a new ticket from the server).
+ *   - After a room token the ticket is never presented to the exchange again: a lost room is a
+ *     terminal tile (livekit-client's own reconnect handles blips; recovery is a new ticket from the
+ *     server).
+ *   - The one other call is the tile health report (owner 2026-12-04; r1-meet-tile-report.ts):
+ *     `r1Api.meetTileReport`, the same ticket in the body, closed words and bounded numbers about
+ *     the camera tile only, about 15 s after the interview is live, on a change, every 120 s and
+ *     at the end, at most 30 per page. Fire and forget from a timer: never awaited, never retried,
+ *     nothing thrown into React, no ticket no report. It reads the tile's own `data-*` numbers and
+ *     never touches the audio, the room or the tile.
  *   - The tile never shows the candidate's name (there is no source for it) and the page loads
  *     no third-party script, font, image or stylesheet. Every request already carries no
  *     referrer; the page also declares a no-referrer policy while it is mounted.
@@ -82,6 +97,11 @@ export function R1MeetBridgePage() {
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
   /** The phase last reported, so the role-play clock can tell when the role-play starts or stops. */
   const phaseRef = useRef<R1Phase | null>(null);
+  /** What the tile health report reads on each tick (refs: the timer never re-renders anything). */
+  const reportViewRef = useRef({ stage: stage.name as string, tile: tileChoice, fallback: glowFailure });
+  reportViewRef.current = { stage: stage.name, tile: tileChoice, fallback: glowFailure };
+  const reporterRef = useRef<R1MeetTileReporter>(R1_MEET_TILE_REPORTER_START);
+  const reportTickRef = useRef<(() => void) | null>(null);
 
   // Ticket capture. The fragment is stripped at once, whatever it held. Safe under StrictMode's
   // double effect: the second capture finds the fragment already stripped and must not
@@ -227,6 +247,52 @@ export function R1MeetBridgePage() {
 
     void start();
   }, []);
+
+  // The tile health report (r1-meet-tile-report.ts). A timer looks at the tile once a second and the
+  // pure step decides; a send is fire and forget. Everything is inside try/catch: a report can never
+  // throw into React, and it never touches the audio, the room or the tile.
+  useEffect(() => {
+    const tick = (): void => {
+      try {
+        const ticket = ticketRef.current;
+        if (!ticket) return;
+        const reporter = reporterRef.current;
+        if (reporter.done || reporter.sent >= R1_MEET_TILE_REPORT_MAX) return;
+        const view = reportViewRef.current;
+        const now = performance.now();
+        const glowRoot = view.tile === 'glow' && view.fallback === null
+          ? document.querySelector<HTMLElement>('section[data-tile="glow"]')
+          : null;
+        const snapshot = readR1MeetTileSnapshot({
+          tile: view.tile === 'glow' && view.fallback === null ? 'glow' : 'classic',
+          fallback: view.fallback,
+          stage: view.stage,
+          glow: glowRoot ? { ...glowRoot.dataset } : null,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio,
+          hardwareConcurrency: navigator.hardwareConcurrency,
+          nowMs: now,
+        });
+        const step = stepR1MeetTileReporter(reporter, snapshot, now);
+        reporterRef.current = step.state;
+        if (step.send) void r1Api.meetTileReport(ticket, step.send).catch(() => undefined);
+      } catch {
+        // A report is never worth anything that could reach the call.
+      }
+    };
+    reportTickRef.current = tick;
+    const timer = window.setInterval(tick, R1_MEET_TILE_REPORT_TICK_MS);
+    return () => {
+      window.clearInterval(timer);
+      reportTickRef.current = null;
+    };
+  }, []);
+
+  // The end report goes at once, not on the next tick.
+  useEffect(() => {
+    if (stage.name === 'ended') reportTickRef.current?.();
+  }, [stage.name]);
 
   const onGlowFallback = useCallback((reason: R1GlowFailure): void => {
     logR1GlowFallback(reason);

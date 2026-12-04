@@ -42,6 +42,9 @@
 --      pinned inside the recording prefix, the ready and deleted CHECKs, a recording erase making it
 --      `deleted` (still owing the Recall delete), a cascade delete leaving a Recall-purge outbox row,
 --      and the privileges.
+--   G  0158 the Meet tile health report: the write the API calls (first report, later reports keep
+--      the maxima and the first fallback, the CHECKs, the 40-report cap, an unknown booking), the
+--      cascade with the booking, and the privileges.
 --   E  0154 r1_meet_public_person_state against the later steps: every person-wide case answers
 --      the same refusal as the step that refuses it today (or eligible where a later step decides
 --      on the candidate), HR's re-linkable retake round and a lapsed own round stay bookable, its
@@ -952,6 +955,79 @@ begin
     format('update screening_v2.interview_round_recordings set status = %L, deleted_at = now(), delete_reason = %L, updated_at = now() where session_id = %L',
            'deleted', 'consent_withdrawn', s), '23514');
   alter table screening_v2.interview_round_meet_videos drop constraint zz_f1_no_erase;
+end;
+$$;
+
+-- =============================================================================================
+-- G. 0158 r1_meet_tile_reports (the Meet bridge page's tile health report), through the one write
+--    the API calls (record_r1_meet_tile_report, as service_role, with the arguments the route sends).
+-- =============================================================================================
+do $$
+declare
+  b constant uuid := _r1_rehearsal.id(40, 101);
+  nobody constant uuid := _r1_rehearsal.id(40, 999);
+  ok boolean;
+  r screening_v2.r1_meet_tile_reports%rowtype;
+begin
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report(b, '2031-01-01T10:00:00Z', 'glow', null, 0, 8, 77, 16, 7, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 15);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G the first report is recorded on the booking, as sent',
+    ok and r.reports = 1 and r.tile = 'glow' and r.fallback is null and r.quality_last = 0 and r.quality_max = 0
+    and r.frame_ms_last = 8 and r.frame_ms_max = 8 and r.levels = 'meter' and r.stage_last = 'live'
+    and r.first_at = '2031-01-01T10:00:00Z' and r.last_at = r.first_at and r.cores = 4, row_to_json(r)::text);
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report(b, '2031-01-01T10:02:00Z', 'glow', 'frame_stall', 3, 30, 160, 16, 20, 2,
+    'reported', 'meter', 1280, 720, 100, 4, 'live', 135);
+  ok := ok and screening_v2.record_r1_meet_tile_report(b, '2031-01-01T10:03:00Z', 'classic', 'render_error', null, 12, 90,
+    null, null, null, null, null, 1280, 720, 100, 4, 'ended', 200);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G later reports: last values replaced, maxima kept, the FIRST fallback kept',
+    ok and r.reports = 3 and r.tile = 'classic' and r.fallback = 'frame_stall' and r.quality_last is null
+    and r.quality_max = 3 and r.frame_ms_last = 12 and r.frame_ms_max = 30 and r.interval_ms_max = 160
+    and r.levels is null and r.stage_last = 'ended' and r.uptime_s_last = 200
+    and r.first_at = '2031-01-01T10:00:00Z' and r.last_at = '2031-01-01T10:03:00Z', row_to_json(r)::text);
+  perform _r1_rehearsal.raises('G an unknown word is refused by its CHECK',
+    format('select screening_v2.record_r1_meet_tile_report(%L, now(), %L, null, 0, 1, 1, 1, 1, 1, null, null, 1, 1, 100, 4, %L, 1)',
+           b, 'fancy', 'live'), '23514');
+  perform _r1_rehearsal.raises('G an out-of-range number is refused by its CHECK',
+    format('select screening_v2.record_r1_meet_tile_report(%L, now(), %L, null, 5, 1, 1, 1, 1, 1, null, null, 1, 1, 100, 4, %L, 1)',
+           b, 'glow', 'live'), '23514');
+  -- The cap: a booking at 40 reports is left as it is.
+  update screening_v2.r1_meet_tile_reports set reports = 40 where booking_id = b;
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report(b, '2031-01-01T10:09:00Z', 'glow', null, 4, 99, 99, 16, 9, 9,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 600);
+  reset role;
+  perform _r1_rehearsal.assert('G past 40 reports nothing changes and the write answers false',
+    ok is false and (select x.reports = 40 and x.quality_max = 3 and x.last_at = '2031-01-01T10:03:00Z'
+                       from screening_v2.r1_meet_tile_reports x where x.booking_id = b));
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report(nobody, now(), 'glow', null, 0, 1, 1, 1, 1, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 1);
+  reset role;
+  perform _r1_rehearsal.assert('G an unknown booking records nothing and answers false',
+    ok is false and not exists (select 1 from screening_v2.r1_meet_tile_reports x where x.booking_id = nobody));
+  perform _r1_rehearsal.assert('G the row cascades with its booking (every booking erase covers it)',
+    (select c.confdeltype = 'c' and c.confrelid = 'screening_v2.r1_meet_bookings'::regclass
+       from pg_constraint c
+      where c.conrelid = 'screening_v2.r1_meet_tile_reports'::regclass and c.contype = 'f'));
+  perform _r1_rehearsal.assert('G the table: RLS on with no policy, closed to anon and authenticated, service_role may read and write',
+    (select c.relrowsecurity
+            and not exists (select 1 from pg_policy p where p.polrelid = c.oid)
+            and not has_table_privilege('anon', c.oid, 'select') and not has_table_privilege('authenticated', c.oid, 'select')
+            and has_table_privilege('service_role', c.oid, 'select') and has_table_privilege('service_role', c.oid, 'update')
+            and not has_table_privilege('service_role', c.oid, 'truncate')
+       from pg_class c where c.oid = 'screening_v2.r1_meet_tile_reports'::regclass));
+  perform _r1_rehearsal.assert('G the write: invoker rights, pinned, executable by service_role only',
+    (select not p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+            and has_function_privilege('service_role', p.oid, 'execute')
+            and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+       from pg_proc p
+      where p.oid = 'screening_v2.record_r1_meet_tile_report(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer)'::regprocedure));
 end;
 $$;
 
