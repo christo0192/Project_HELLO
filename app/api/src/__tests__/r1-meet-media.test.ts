@@ -20,6 +20,9 @@
  *
  * Fake data only.
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -32,6 +35,7 @@ import { R1_MEET_MEDIA_SWITCH_INVALID, r1MeetMediaActive, r1MeetMediaSwitch } fr
 import { createR1MeetMediaPorts, type R1MeetMediaRoomClient } from '../lib/r1/meet/media-ports.js';
 import {
   R1_MEET_MEDIA_ATTRIBUTES,
+  R1_MEET_MEDIA_END_LINES,
   r1MeetMediaAttributes,
   r1MeetMediaCandidate,
   r1MeetNewestMediaState,
@@ -58,20 +62,24 @@ const MEDIA_EVENTS = [
 ];
 const ON = { R1_MEET_VIDEO_ENABLED: 'off', R1_MEET_MEDIA_REQUIRED: 'on' };
 const OBSERVE = { R1_MEET_VIDEO_ENABLED: 'off', R1_MEET_MEDIA_REQUIRED: 'observe' };
-const OFF = { R1_MEET_VIDEO_ENABLED: 'off' };
+const OFF = { R1_MEET_VIDEO_ENABLED: 'off', R1_MEET_MEDIA_REQUIRED: 'off' };
+const UNSET = { R1_MEET_VIDEO_ENABLED: 'off' };
 
 // ── The switch ──────────────────────────────────────────────────────────────
 
 describe('R1_MEET_MEDIA_REQUIRED', () => {
   it('reads the three closed values; anything else is off and invalid', () => {
     const read = (value: string | undefined) => r1MeetMediaSwitch(value === undefined ? {} : { R1_MEET_MEDIA_REQUIRED: value });
-    expect(read(undefined)).toEqual({ mode: 'off', invalid: false });
-    for (const value of ['', '  ', 'off', 'OFF', ' Off ']) expect(read(value)).toEqual({ mode: 'off', invalid: false });
+    // ON by default (owner 2026-12-05); `off` is the kill switch.
+    expect(read(undefined)).toEqual({ mode: 'on', invalid: false });
+    for (const value of ['', '  ', 'on', 'On', ' on ']) expect(read(value)).toEqual({ mode: 'on', invalid: false });
+    for (const value of ['off', 'OFF', ' Off ']) expect(read(value)).toEqual({ mode: 'off', invalid: false });
     for (const value of ['observe', ' OBSERVE ']) expect(read(value)).toEqual({ mode: 'observe', invalid: false });
-    for (const value of ['on', 'On', ' on ']) expect(read(value)).toEqual({ mode: 'on', invalid: false });
     for (const value of ['1', 'true', 'yes', 'enabled', 'onn', 'observ']) expect(read(value)).toEqual({ mode: 'off', invalid: true });
     expect(r1MeetMediaActive({ R1_MEET_MEDIA_REQUIRED: 'observe' })).toBe(true);
-    expect(r1MeetMediaActive({})).toBe(false);
+    expect(r1MeetMediaActive({})).toBe(true);
+    expect(r1MeetMediaActive({ R1_MEET_MEDIA_REQUIRED: 'off' })).toBe(false);
+    expect(r1MeetMediaActive({ R1_MEET_MEDIA_REQUIRED: 'yes' })).toBe(false);
     expect(Object.isFrozen(read('on'))).toBe(true);
   });
 });
@@ -126,7 +134,7 @@ describe('the Recall create body', () => {
   it('ensureBot sends the old body with the switch off or invalid, the events with observe or on', async () => {
     for (const [env, events, alert] of [
       [OFF, 2, false],
-      [{ ...OFF, R1_MEET_MEDIA_REQUIRED: 'off' }, 2, false],
+      [UNSET, 6, false],
       [{ ...OFF, R1_MEET_MEDIA_REQUIRED: 'bogus-value' }, 2, true],
       [OBSERVE, 6, false],
       [ON, 6, false],
@@ -240,10 +248,10 @@ describe('the real-time route', () => {
   }
 
   it('ignores a media event with the switch off, records it with observe or on', async () => {
-    const off = await post({}, 'participant_events.webcam_off');
+    const off = await post({ R1_MEET_MEDIA_REQUIRED: 'off' }, 'participant_events.webcam_off');
     expect(off.res.status).toBe(200);
     expect(off.res.body).toEqual({ ok: true, status: 'ignored' });
-    for (const env of [{ R1_MEET_MEDIA_REQUIRED: 'observe' }, { R1_MEET_MEDIA_REQUIRED: 'on' }]) {
+    for (const env of [{}, { R1_MEET_MEDIA_REQUIRED: 'observe' }, { R1_MEET_MEDIA_REQUIRED: 'on' }]) {
       const on = await post(env, 'participant_events.webcam_off');
       expect(on.res.status).toBe(200);
       expect(on.res.body).toEqual({ ok: true, status: 'accepted' });
@@ -576,5 +584,44 @@ describe('media_sync', () => {
     const late = r1MeetJobMeta({ attempts: 1, maxAttempts: 10, deferCount: 30, deferredAt: iso(w.h.now()), createdAt: iso(w.h.now()) });
     expect(await runSync(w, bound, late)).toMatchObject({ receipt: 'ignored', code: 'media_sync_gave_up' });
     expectClosedLogs(w);
+  });
+});
+
+// ── D2: the durable goodbye line (the lost-outcome-post fallback) ───────────
+
+describe('the media goodbye lines in the transcript', () => {
+  it('are the worker END_LINES, word for word', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const py = readFileSync(path.resolve(here, '../../../voice-livekit/r1_meet_media.py'), 'utf8').replace(/\r\n/g, '\n');
+    const block = py.slice(py.indexOf('END_LINES = {'), py.indexOf('}', py.indexOf('END_LINES = {')));
+    const entries = [...block.matchAll(/"(cam|mic)": \(([\s\S]*?)\),/g)].map((m) => [
+      m[1],
+      [...m[2]!.matchAll(/"([^"]*)"/g)].map((x) => x[1]).join(''),
+    ]);
+    expect(Object.fromEntries(entries)).toEqual({ cam: R1_MEET_MEDIA_END_LINES[0], mic: R1_MEET_MEDIA_END_LINES[1] });
+  });
+
+  it('are looked up on the bot rows of that session only, and any failure is a closed db error', async () => {
+    const calls: unknown[][] = [];
+    let rows: unknown = [];
+    const builder: Record<string, unknown> = {};
+    for (const op of ['select', 'eq', 'in']) builder[op] = (...args: unknown[]) => { calls.push([op, ...args]); return builder; };
+    builder.limit = async (n: number) => { calls.push(['limit', n]); return { data: rows, error: null }; };
+    const client = { from: (table: string) => { calls.push(['from', table]); return builder; } };
+    const ports = createR1MeetMediaPorts(client as never);
+    const session = fixtureId();
+    expect(await ports.mediaEndSpoken(session)).toBe(false);
+    expect(calls).toEqual([
+      ['from', 'transcript_turns'],
+      ['select', 'turn_index'],
+      ['eq', 'session_id', session],
+      ['eq', 'speaker', 'bot'],
+      ['in', 'text', [...R1_MEET_MEDIA_END_LINES]],
+      ['limit', 1],
+    ]);
+    rows = [{ turn_index: 7 }];
+    expect(await ports.mediaEndSpoken(session)).toBe(true);
+    rows = null;
+    await expect(ports.mediaEndSpoken(session)).rejects.toMatchObject({ code: 'r1_meet_db_error' });
   });
 });

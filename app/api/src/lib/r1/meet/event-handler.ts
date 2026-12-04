@@ -1134,6 +1134,12 @@ export const r1MeetAttemptEndedDefinition: R1MeetJobDefinition<R1MeetAttemptEnde
       // Still running: its own outcome will queue this job again.
       if (session !== null && !ENDED_SESSIONS.has(session)) return r1MeetIgnored('session_live');
     }
+    // Microphone and camera required: the worker's outcome post is best effort. If it was lost (or the
+    // attempt was settled by another path) after Lexy said her media goodbye, the durable transcript
+    // still says so: the call ends for good instead of being re-armed. R1/Meet data only.
+    if (deps.media !== undefined && await deps.media.mediaEndSpoken(job.sessionId)) {
+      return endCall(deps, booking, MEDIA_OFF, meta, 'failed_media_off');
+    }
     return recoverOrEnd(deps, booking, meta);
   },
 });

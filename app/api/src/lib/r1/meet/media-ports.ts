@@ -16,7 +16,7 @@ import {
 } from '../../livekit-endpoints.js';
 import { MEET_BRIDGE_IDENTITY_PATTERN, roomNameForSession } from '../../room-provisioning.js';
 import { R1MeetJobError, R1_MEET_DB_ERROR, R1_MEET_QUEUE, R1_MEET_RECALL_MEDIA_EVENTS } from './jobs.js';
-import { r1MeetMediaEventOf, type R1MeetMediaDeps, type R1MeetMediaEventRow, type R1MeetMediaPushAnswer } from './media.js';
+import { R1_MEET_MEDIA_END_LINES, r1MeetMediaEventOf, type R1MeetMediaDeps, type R1MeetMediaEventRow, type R1MeetMediaPushAnswer } from './media.js';
 import { parseR1MeetInstant } from './ticket.js';
 
 type Db = typeof supabase;
@@ -110,6 +110,25 @@ export function createR1MeetMediaPorts(client: Db, options: R1MeetMediaPortOptio
         rows.push(parsed.event);
       }
       return Object.freeze(rows);
+    },
+
+    async mediaEndSpoken(sessionId: string): Promise<boolean> {
+      let answer: { data: unknown; error: unknown };
+      try {
+        answer = await client
+          .from('transcript_turns')
+          .select('turn_index')
+          .eq('session_id', sessionId)
+          .eq('speaker', 'bot')
+          .in('text', [...R1_MEET_MEDIA_END_LINES])
+          .limit(1);
+      } catch {
+        throw new R1MeetJobError(R1_MEET_DB_ERROR);
+      }
+      if (answer === null || typeof answer !== 'object' || answer.error || !Array.isArray(answer.data)) {
+        throw new R1MeetJobError(R1_MEET_DB_ERROR);
+      }
+      return answer.data.length > 0;
     },
 
     async push(sessionId: string, attributes: Readonly<Record<string, string>>): Promise<R1MeetMediaPushAnswer> {

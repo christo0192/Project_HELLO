@@ -2165,7 +2165,7 @@ describe('attempt_ended (D-S06-29)', () => {
       settle(h, b, 'media_off', false);
       candidateIn(h, b);
       h.advance(10 * MIN);
-      const offDeps = { ...h.deps, env: {} };
+      const offDeps = { ...h.deps, env: { R1_MEET_MEDIA_REQUIRED: 'off' } };
       expect(await runJob(h, r1MeetAttemptEndedDefinition, payloadOf(b), h.meta({ attempts: 3 }), offDeps))
         .toEqual(done('processed', 'failed_media_off'));
       expectEnded(h, b);
@@ -2173,6 +2173,51 @@ describe('attempt_ended (D-S06-29)', () => {
       // A second delivery of the same job: the booking is terminal and released, nothing is armed.
       expect(await ended(h, b)).toEqual(done('ignored', 'booking_terminal'));
       expect(h.requests).toEqual([]);
+    });
+
+    /**
+     * The worker's outcome post is best effort. Lost (or refused) after Lexy's goodbye: the durable
+     * transcript row of that line still ends the call for good. Here the media ports are a stub that
+     * holds the sessions whose transcript has one of the two goodbye lines.
+     */
+    const withMediaEnd = (h: R1MeetHarness, sessions: ReadonlySet<string>): R1MeetFlowDeps => ({
+      ...h.deps,
+      media: {
+        events: async () => [],
+        push: async () => 'ok' as const,
+        mediaEndSpoken: async (sessionId: string) => sessions.has(sessionId),
+      },
+    });
+    const afterWaits = (h: R1MeetHarness) => h.meta({ deferCount: 4, deferredAt: iso(h.now()) });
+
+    it('outcome post lost after the goodbye (attempt unsettled, session failed): leave, failed/media_off, no re-arm', async () => {
+      const h = world();
+      const b = await booked(h, 'in_call_session', { sessionStatus: 'failed' });
+      settle(h, b, null, false);
+      candidateIn(h, b);
+      expect(await runJob(h, r1MeetAttemptEndedDefinition, payloadOf(b), afterWaits(h), withMediaEnd(h, new Set([b.sessionId!]))))
+        .toEqual(done('processed', 'failed_media_off'));
+      expectEnded(h, b);
+    });
+
+    it('settled by another path after the goodbye (the reaper, shutdown_forced): the same end', async () => {
+      const h = world();
+      const b = await booked(h, 'in_call_session', { sessionStatus: 'failed' });
+      settle(h, b, 'shutdown_forced', false);
+      candidateIn(h, b);
+      expect(await runJob(h, r1MeetAttemptEndedDefinition, payloadOf(b), h.meta(), withMediaEnd(h, new Set([b.sessionId!]))))
+        .toEqual(done('processed', 'failed_media_off'));
+      expectEnded(h, b);
+    });
+
+    it('a lost outcome post with NO goodbye line is recovered exactly as today (re-armed)', async () => {
+      const h = world();
+      const b = await booked(h, 'in_call_session', { sessionStatus: 'failed' });
+      settle(h, b, null, false);
+      candidateIn(h, b);
+      expect(await runJob(h, r1MeetAttemptEndedDefinition, payloadOf(b), afterWaits(h), withMediaEnd(h, new Set())))
+        .toEqual(done('processed', 'rearmed'));
+      expect(recallOps(h)).not.toContain('leave');
     });
 
     it('a candidate_left attempt that is NOT a media end is re-armed exactly as before', async () => {

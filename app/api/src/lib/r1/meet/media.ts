@@ -71,6 +71,19 @@ import { R1_MEET_DISPATCHED_STATUSES, type R1MeetBooking, type R1MeetParticipant
  */
 export const R1_MEET_MEDIA_OFF_OUTCOME = 'media_off';
 
+/**
+ * Lexy's two goodbye lines when the camera or microphone stayed off for five minutes, word for word
+ * as the voice worker says them (`r1_meet_media.py` END_LINES; a parity test pins them). The worker
+ * writes each spoken line to `transcript_turns` (speaker `bot`) during the call, before and apart from
+ * its one best-effort outcome post. So when that post is lost, `attempt_ended` still knows from the
+ * durable transcript that she ended the interview for this reason (R1/Meet data only; nothing the
+ * phone flow reads or writes). Frozen.
+ */
+export const R1_MEET_MEDIA_END_LINES: readonly string[] = Object.freeze([
+  'Since your camera has not been turned on, we cannot take this interview forward, so I am ending the call here. Good luck.',
+  'Since your microphone has not been turned on, we cannot take this interview forward, so I am ending the call here. Good luck.',
+]);
+
 /** The closed log line of one media event of the candidate (`error_type` = `<kind>_<on|off>`). */
 export const R1_MEET_MEDIA_EVENT_LOG = 'r1_meet_media_event';
 
@@ -108,6 +121,11 @@ export interface R1MeetMediaDeps {
    * participant does not exist; any other failure throws a closed `R1MeetJobError`.
    */
   push(sessionId: string, attributes: Readonly<Record<string, string>>): Promise<R1MeetMediaPushAnswer>;
+  /**
+   * Whether the session's transcript holds one of `R1_MEET_MEDIA_END_LINES` said by the bot: the
+   * interviewer ended it for a camera or microphone left off. Throws `r1_meet_db_error`.
+   */
+  mediaEndSpoken(sessionId: string): Promise<boolean>;
 }
 
 // ── Pure ────────────────────────────────────────────────────────────────────

@@ -5165,7 +5165,7 @@ and what the browser looked like.
   `viewport_w`/`viewport_h` other than 1280x720 or `dpr_x100` other than 100 = Recall rendered the page
   at another size; `cores` = what Recall's machine told the page.
 
-### Meet: microphone and camera required (R1_MEET_MEDIA_REQUIRED, off by default)
+### Meet: microphone and camera required (R1_MEET_MEDIA_REQUIRED, ON by default)
 
 Owner request (2026-12-04): when the candidate mutes the microphone or turns the camera off, Lexy
 says so, explains that both must be on to take the interview forward, and pauses the interview; if
@@ -5175,19 +5175,23 @@ the browser interview and the phone bot never have this.
 **UNPROVEN until the first real call.** Recall documents the four participant media events
 (`participant_events.microphone_on`, `microphone_off`, `webcam_on`, `webcam_off`) but not which
 platforms send them, and gives no way to read the current state. Whether Google Meet delivers them,
-and how quickly, is unknown. Run `observe` on a real call first and read the logs before `on`.
+and how quickly, is unknown. The owner chose to ship it ON (2026-12-05); `observe` keeps the logs
+without the behaviour if the first real calls show a problem.
 
-- **The switch.** `R1_MEET_MEDIA_REQUIRED`, set on BOTH apps (the same value):
-  - unset, blank or `off`: nothing changes anywhere. The Recall create body is byte for byte what it
-    was before the switch, the real-time endpoint answers the four media events `ignored` (no
+- **The switch.** `R1_MEET_MEDIA_REQUIRED`, read by BOTH apps (set both to the same value):
+  - unset, blank or `on`: ON (the default since 2026-12-05).
+  - `off` (the kill switch): nothing changes anywhere. The Recall create body is byte for byte what
+    it was before this feature, the real-time endpoint answers the four media events `ignored` (no
     receipt), no media job runs, and the worker reads nothing.
   - `observe`: a NEW bot subscribes to the four events; the API logs each event of the candidate and
     pushes the state into the call's LiveKit room; the worker logs each state change. Nothing is
     said, nothing pauses.
-  - `on`: as `observe`, and the worker pauses the interview (below).
-  - anything else: off, plus one alert `r1_meet_media_switch_invalid` (the value is never logged).
+  - anything else: OFF (fail safe), plus one alert `r1_meet_media_switch_invalid` (the value is never
+    logged).
   Only bots created after the API change subscribe; a bot created while off sends no media events
   for its whole call.
+
+  Keep the logs without the behaviour:
 
   ```powershell
   fly secrets set R1_MEET_MEDIA_REQUIRED=observe -a project-hello-api
@@ -5252,10 +5256,20 @@ and how quickly, is unknown. Run `observe` on a real call first and read the log
   A counted mid-interview case reads, on the scorecard and the Ashby card, like a scored interview
   with warnings; the third check line is what says why it ended.
 
-  **Deploy order:** migration 0159, then the API (which accepts the outcome), then the worker. A worker
-  that sends `media_off` to an API without 0159 is refused (`invalid_outcome`), the attempt stays
-  unsettled, and the call falls back to today's rule (re-armed if it did not count). The same happens
-  if the worker's one outcome post is lost (it is best effort).
+  **The lost outcome post.** The worker's one outcome post is best effort. If it is lost or refused,
+  the transcript still holds her goodbye line (written during the call, before that post), and
+  `attempt_ended` reads it: the call ends `failed/media_off` all the same, never re-armed. Only an
+  attempt that did not count and has no goodbye row is recovered as before.
+
+  **Deploy order (the pipeline: migrations first, then the API and both voice apps in parallel).**
+
+  | State | What happens |
+  |---|---|
+  | 0159 applied, API new, worker old | New bots subscribe to the events and the API pushes the state; the old worker never reads it. Nothing changes for the candidate. |
+  | 0159 applied, API old, worker new | No attribute arrives, so nothing is inferred and nobody is paused. |
+  | Both new | The feature runs. |
+  | Worker new, 0159 not applied (only if the migration job failed; the pipeline then stops every deploy) | A 5:00 end settles `media_off`, which the old function refuses; the goodbye row still ends the call, but the booking move to `failed/media_off` is refused by the old CHECK, so that job retries and dead-letters and the booking stays `in_call` until the bot leaves on its own timers. |
+
 - **Logs (closed words only, never an id, a name, a time or speech).**
 
 | Where | `error_category` / `error_type` | Meaning |
@@ -5280,8 +5294,8 @@ and how quickly, is unknown. Run `observe` on a real call first and read the log
   toggle, and that the worker's `r1_meet_media_state` lines follow, then the `r1_meet_media_would_*`
   lines show what `on` would have done (when it would have paused, resumed or ended). No lines at all
   means Meet does not deliver the events: leave the switch off.
-- **Rollback.** Set the worker first (`off` there stops every pause at once, in new sessions), then
-  the API:
+- **Rollback (the owner runs these).** Set the worker first (`off` there stops every pause at once,
+  in new sessions), then the API:
 
   ```powershell
   fly secrets set R1_MEET_MEDIA_REQUIRED=off -a project-hello-voice
