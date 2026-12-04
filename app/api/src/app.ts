@@ -56,6 +56,12 @@ import {
 } from './lib/validation.js';
 import { createRequireAuth, isPublicRoute, setAuthSupabaseClient, type AccessResolver, type MembershipResolver, type TokenVerifier } from './lib/auth.js';
 import { createSharedViewRouter, type SharedViewDeps } from './routes/shared-view.js';
+import {
+  createDefaultSharedAccessResolver,
+  createSharedPrincipalCheck,
+  type SharedAccessResolver,
+} from './lib/shared-viewer.js';
+import { sharedViewerGate } from './lib/shared-viewer-routes.js';
 import { createRateLimitMiddleware, type RateLimitConfig } from './lib/rate-limit.js';
 import {
   createR1MeetExchangeRateLimit,
@@ -77,7 +83,17 @@ export interface CreateAppOptions {
    * When provided, the middleware uses this instead of the live Supabase Auth
    * client — enabling DI test seams without a live provider.
    */
-  authDeps?: { getUser?: TokenVerifier; resolveMembership?: MembershipResolver; resolveAccess?: AccessResolver };
+  authDeps?: {
+    getUser?: TokenVerifier;
+    resolveMembership?: MembershipResolver;
+    resolveAccess?: AccessResolver;
+    /**
+     * M039: the shared viewer decision the global requireAuth asks when the allowlist denies. Live
+     * (no authDeps) uses the 0157 RPC; with injected deps there is no shared viewer unless this is
+     * given; with only `getUser` (the legacy seam) there never is one.
+     */
+    resolveShared?: SharedAccessResolver;
+  };
   /**
    * Injected ports for the shared candidate scorecard view (testing only): token
    * verifier, access decision, database, clock and audit sink of routes/shared-view.ts.
@@ -362,7 +378,18 @@ export function createApp(opts: CreateAppOptions = {}) {
   // ── Auth middleware: runs after CORS so preflight succeeds ─────
   // Uses DI seam when authDeps is provided (tests).
   setAuthSupabaseClient(supabase as any);
-  const requireAuth = createRequireAuth(opts.authDeps);
+  // M039 revision 2: ONLY this global middleware may turn an allowlist denial into a read-only shared
+  // viewer (lib/shared-viewer.ts); the gate right below then allows it the exact reads of the two
+  // shared pages and nothing else.
+  const injected = opts.authDeps;
+  const legacySeam = !!injected?.getUser && !injected?.resolveAccess;
+  const resolveShared: SharedAccessResolver | undefined = injected?.resolveShared
+    ?? (injected?.getUser || injected?.resolveAccess || injected?.resolveMembership
+      ? undefined
+      : createDefaultSharedAccessResolver());
+  const requireAuth = createRequireAuth(opts.authDeps, {
+    sharedCheck: !legacySeam && resolveShared ? createSharedPrincipalCheck(resolveShared) : undefined,
+  });
 
   app.use((req, res, next) => {
     if (isPublicRoute(req.method, req.path)) {
@@ -371,6 +398,11 @@ export function createApp(opts: CreateAppOptions = {}) {
     }
     requireAuth(req, res, next);
   });
+
+  // ── Shared viewer choke point (M039): default deny, right after auth ─
+  // A shared principal may make only the exact GET reads in SHARED_VIEWER_ROUTES; everything else is
+  // the uniform 403 before any router runs. Staff requests pass untouched.
+  app.use(sharedViewerGate);
 
   // ── Viewer read-only guard: applies to all non-public routes ───
   app.use((req, res, next) => {

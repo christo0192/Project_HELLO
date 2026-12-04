@@ -288,6 +288,8 @@ describe('/api/me (invariant 5)', () => {
       active: true,
       // PR-L: additive; the legacy browser lane is enabled unless retired.
       legacyBrowserScreeningEnabled: true,
+      // M039: additive; every staff answer says staff.
+      principal: 'staff',
     });
   });
 

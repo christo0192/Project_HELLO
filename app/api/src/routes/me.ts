@@ -29,6 +29,9 @@ meRouter.get('/', (req, res) => {
     role: user.appRole,
     active: user.active,
     legacyBrowserScreeningEnabled: legacyBrowserScreeningEnabled(),
+    // M039: a shared viewer (organisation Google sign-in, no app role) is role `viewer` with this
+    // principal; the web renders only the two shared pages for it. Every staff answer says `staff`.
+    principal: user.shared === true ? 'shared_viewer' : 'staff',
   };
   res.json(body);
 });

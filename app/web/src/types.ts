@@ -1109,6 +1109,12 @@ export interface MeResponse {
    * explicit `false` hides the legacy card.
    */
   legacyBrowserScreeningEnabled?: boolean;
+  /**
+   * M039: who the session is. `shared_viewer` is an organisation Google account
+   * with no app role (the API answers it `role: 'viewer'`, read-only, two page
+   * shapes only); `staff` has an app role. Missing (an older API) means staff.
+   */
+  principal?: 'staff' | 'shared_viewer';
 }
 
 // ── M039: the shared candidate scorecard view ───────────────────────

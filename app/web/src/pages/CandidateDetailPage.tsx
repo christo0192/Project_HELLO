@@ -70,6 +70,8 @@ import {
 } from "../lib/duplicate-hold";
 import { formatDateTime } from "../lib/datetime";
 import { clearReturnTo, sharedLinkTarget } from "../lib/return-to";
+import { useIsSharedViewer } from "../lib/auth";
+import { apiErrorCopy } from "../lib/api-error-copy";
 import { SharedScorecardFallback } from "../components/shared-view/SharedScorecardFallback";
 import {
   PhoneSlotDialog,
@@ -159,11 +161,17 @@ export function CandidateDetailPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
+  // M039: a shared viewer (organisation account, no app role) reads this page: the Phone screening and R1
+  // interview tabs only, no write control, no link out of the candidate page and the R1 review.
+  const shared = useIsSharedViewer();
   // The tab a bare link lands on, decided ONCE per load. Re-deciding on a
   // silent refresh would yank the reader from Profile to Phone screening the
   // moment a live call finishes under them.
   const [defaultTab, setDefaultTab] = useState<CandidateTab>("phone");
-  const tab: CandidateTab = candidateTabFrom(searchParams.get("tab")) ?? defaultTab;
+  const requestedTab: CandidateTab = candidateTabFrom(searchParams.get("tab")) ?? defaultTab;
+  // A shared viewer has no Profile tab: `?tab=profile` (or a default of Profile) opens the page's other default.
+  const tab: CandidateTab =
+    shared && requestedTab === "profile" ? (defaultTab === "profile" ? "phone" : defaultTab) : requestedTab;
   const selectTab = useCallback(
     (next: string) => {
       setSearchParams(
@@ -248,9 +256,10 @@ export function CandidateDetailPage() {
       })
       .catch((e: ApiError) => {
         setErrorStatus(typeof e?.status === "number" ? e.status : null);
-        setError(e.message);
+        // A shared viewer gets words, never a machine code (a 403 or 429 from the shared access rules).
+        setError(shared ? apiErrorCopy(e) : e.message);
       });
-  }, [id]);
+  }, [id, shared]);
 
   useEffect(load, [load]);
 
@@ -268,7 +277,8 @@ export function CandidateDetailPage() {
   const [roleTitle, setRoleTitle] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    if (!roleId) {
+    // M039: the roles list is not a read a shared viewer may make, so the title is left out for them.
+    if (!roleId || shared) {
       setRoleTitle(null);
       return;
     }
@@ -298,7 +308,7 @@ export function CandidateDetailPage() {
     return () => {
       live = false;
     };
-  }, [roleId]);
+  }, [roleId, shared]);
 
   // The candidate's Ashby workflow, for the Phone screening tab's log header and
   // its one action. `null` only when the read says there is no Ashby link.
@@ -345,8 +355,9 @@ export function CandidateDetailPage() {
   if (error) {
     // M039 D5: not found / forbidden (an interviewer who does not own the candidate) tries the shared
     // view once; on anything but a 200 it is today's state, unchanged.
+    // A shared viewer is never sent to the shared view: they are the shared view.
     const sharedTarget =
-      errorStatus === 404 || errorStatus === 403 ? sharedLinkTarget(`/candidates/${id ?? ""}`) : null;
+      !shared && (errorStatus === 404 || errorStatus === 403) ? sharedLinkTarget(`/candidates/${id ?? ""}`) : null;
     const unavailable = <CandidateErrorState message={error} onRetry={load} />;
     return (
       <CandidateShell variant="inset">
@@ -411,8 +422,9 @@ export function CandidateDetailPage() {
   let primaryAction: ReactNode = null;
   if (reviewable) {
     if (tab === "phone") {
-      // While an appeal blocks decision use, the page invites no decision.
-      if (ashbyUrl && !decisionBlocked) {
+      // While an appeal blocks decision use, the page invites no decision. A shared viewer decides
+      // nothing and leaves for nowhere, so no Ashby link either.
+      if (ashbyUrl && !decisionBlocked && !shared) {
         primaryAction = (
           <>
             <p className="text-right text-label leading-[1.125rem] text-ink-secondary">
@@ -445,7 +457,7 @@ export function CandidateDetailPage() {
         </CandidateButton>
       );
     }
-  } else if (callAvailable) {
+  } else if (callAvailable && !shared) {
     primaryAction = (
       <CandidateButton
         ref={headerCallRef}
@@ -488,15 +500,17 @@ export function CandidateDetailPage() {
 
   return (
     <CandidateShell variant="inset" className={cx(reviewing && "min-[1180px]:pt-3")}>
-      <Link
-        to={backToList}
-        className={cx(
-          "inline-flex items-center gap-1 text-[var(--c-ink-secondary)] hover:text-[var(--c-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]",
-          reviewing ? "min-h-6 text-meta" : "mb-3 min-h-11 text-sm",
-        )}
-      >
-        ← Back to candidates
-      </Link>
+      {!shared && (
+        <Link
+          to={backToList}
+          className={cx(
+            "inline-flex items-center gap-1 text-[var(--c-ink-secondary)] hover:text-[var(--c-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]",
+            reviewing ? "min-h-6 text-meta" : "mb-3 min-h-11 text-sm",
+          )}
+        >
+          ← Back to candidates
+        </Link>
+      )}
 
       <CandidateHeader
         compact={reviewing}
@@ -543,7 +557,7 @@ export function CandidateDetailPage() {
         }
         actions={
           <>
-            <ExportReportButton detail={detail} roleTitle={roleTitle} role={me.role} />
+            {!shared && <ExportReportButton detail={detail} roleTitle={roleTitle} role={me.role} />}
             {primaryAction}
           </>
         }
@@ -582,7 +596,8 @@ export function CandidateDetailPage() {
                   // above changes height with the tab.
                   active={tab === "phone"}
                   candidateName={candidate.name}
-                  roleTitle={roleTitle}
+                  // A shared viewer cannot look the title up, so the log header drops the cell.
+                  roleTitle={shared ? undefined : roleTitle}
                   ashbyWorkflow={ashbyWorkflow}
                   resumeFacts={candidate.parsed}
                   // Between a change of address and its read this page still holds the last
@@ -625,7 +640,8 @@ export function CandidateDetailPage() {
                 />
               ),
             },
-            {
+            // M039: no Profile for a shared viewer (contact details, notes, every HR action).
+            ...(shared ? [] : [{
               id: "profile",
               label: "Profile",
               panel: (
@@ -644,7 +660,7 @@ export function CandidateDetailPage() {
                   rescreenRecommendation={rescreenRecommended ? evidenceHoldReason(latestAssessment!) : null}
                 />
               ),
-            },
+            }]),
           ]}
         />
       </div>

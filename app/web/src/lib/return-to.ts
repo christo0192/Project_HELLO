@@ -7,10 +7,12 @@
  *     to /login is ever honoured.
  *   - The allowlist matches EXACT paths, not prefixes: only the candidate-scoped
  *     Ashby review route, the candidate page and the R1 review (M039, the two
- *     shared scorecard links), each addressed by a well-formed UUID. Absolute URLs,
- *     protocol-relative `//host` values, paths with a query string or fragment,
- *     backslashes and anything else fail closed to null and the caller falls
- *     back to its normal landing route.
+ *     shared links), each addressed by a well-formed UUID. The two shared links
+ *     may carry exactly ONE query value, `tab`, and only one of that page's own
+ *     tab keys (`?tab=phone`); nothing else from a query string survives.
+ *     Absolute URLs, protocol-relative `//host` values, any other query string,
+ *     a fragment, backslashes and anything else fail closed to null and the
+ *     caller falls back to its normal landing route.
  */
 
 /** Canonical route pattern for the candidate-scoped Ashby review page. */
@@ -43,12 +45,38 @@ export function sharedLinkTarget(path: unknown): SharedLinkTarget | null {
   return null;
 }
 
+/**
+ * M039: the tab keys a shared link keeps across sign-in, a closed vocabulary per
+ * page: the candidate page's tabs (lib/candidate-tabs.ts) and the R1 review's
+ * (lib/r1-review.ts `R1_REVIEW_TABS`). The review's `attempt` and `t` are not
+ * kept: they are open-ended numbers.
+ */
+const CANDIDATE_TABS = '(?:phone|r1|profile)';
+const REVIEW_TABS = '(?:overview|briefing|resume|recording)';
+
 /** Exact allowlist — extend this array (never loosen it to a prefix test). */
 const ALLOWED_RETURN_TO: readonly RegExp[] = [
   new RegExp(`^/ashby/review/${UUID}$`),
   SHARED_CANDIDATE_LINK,
   SHARED_INTERVIEW_LINK,
+  new RegExp(`^/candidates/${UUID}[?]tab=${CANDIDATE_TABS}$`),
+  new RegExp(`^/interviews/${UUID}[?]tab=${REVIEW_TABS}$`),
 ];
+
+/**
+ * The return-to for the address a signed-out visitor asked for, or null. One
+ * trailing slash on a shared link is dropped (`/candidates/<uuid>/` is the same
+ * link); a shared link keeps its `tab` query value when it is one of that page's
+ * tab keys, and nothing else from the query. Everything else is `sanitizeReturnTo`
+ * of the path alone, as before. The result always passes `sanitizeReturnTo`.
+ */
+export function returnToFor(pathname: string, search: string = ''): string | null {
+  const trimmed = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  if (!sharedLinkTarget(trimmed)) return sanitizeReturnTo(pathname);
+  const tab = new URLSearchParams(search).get('tab');
+  // Rebuilt from the one value, then held to the same exact allowlist: nothing else rides along.
+  return (tab === null ? null : sanitizeReturnTo(`${trimmed}?tab=${tab}`)) ?? sanitizeReturnTo(trimmed);
+}
 
 /** Build the scoped review path for an opaque application link id. */
 export function ashbyReviewPath(applicationLinkId: string): string {
