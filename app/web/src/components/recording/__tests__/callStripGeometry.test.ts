@@ -10,6 +10,7 @@ import {
   STRIP_BREAK_PERCENT,
   STRIP_MAX_MARKS,
   layoutTickLabels,
+  positionWords,
   stripAlternative,
   stripAxis,
   stripBreaks,
@@ -370,9 +371,54 @@ describe('stripAlternative', () => {
     expect(words).not.toContain('reconnected');
   });
 
+  it('says when the turns are placed by an estimate, and only then', () => {
+    expect(stripAlternative({ ...base, estimated: true })).toMatch(/7 evidence quotes\. Turn positions are estimated\.$/);
+    expect(stripAlternative(base)).not.toContain('estimated');
+  });
+
   it('says a next-day reconnect in hours, because the picture no longer shows the gap to scale', () => {
     const words = stripAlternative({ ...base, endSec: 86_520, drops: [{ fromSec: 480, toSec: 86_400 }] });
     expect(words).toContain('Call strip: 24 h 2 min 0 s across 2 calls.');
     expect(words).toContain('Line dropped at 08:00 and reconnected at 24:00:00.');
+  });
+});
+
+describe('where a press lands: the axis read backwards', () => {
+  it('gives back the moment at a percentage, on a strip drawn to scale', () => {
+    const axis = stripAxis(446, []);
+    for (const sec of [0, 1, 193, 445.5, 446]) expect(axis.secAt(axis.percent(sec))).toBeCloseTo(sec, 6);
+    expect(axis.secAt(-5)).toBe(0);
+    expect(axis.secAt(140)).toBe(446);
+    expect(stripAxis(0, []).secAt(50)).toBe(0);
+  });
+
+  it('gives back the moment on either side of a break, and the next call inside it', () => {
+    const NEXT_DAY = 86_400;
+    const END = NEXT_DAY + 120;
+    const segments: StripSegment[] = [
+      { kind: 'candidate', startSec: 0, endSec: 480 },
+      { kind: 'ai', startSec: NEXT_DAY, endSec: END },
+    ];
+    const axis = stripAxis(END, stripBreaks([{ fromSec: 480, toSec: NEXT_DAY }], segments));
+    for (const sec of [0, 200, 480, NEXT_DAY, NEXT_DAY + 60, END]) expect(axis.secAt(axis.percent(sec))).toBeCloseTo(sec, 6);
+    // Nothing was said in the cut: a press on it lands where the next call began.
+    const middle = axis.breakCentres[0];
+    expect(axis.secAt(middle)).toBe(NEXT_DAY);
+  });
+});
+
+describe('positionWords', () => {
+  it('says a position and the length as a sentence', () => {
+    expect(positionWords(193, 446)).toBe('3 minutes 13 seconds of 7 minutes 26 seconds');
+    expect(positionWords(193.9, 446.2)).toBe('3 minutes 13 seconds of 7 minutes 26 seconds');
+  });
+
+  it('says "about" when the end is an estimate', () => {
+    expect(positionWords(193, 447, true)).toBe('3 minutes 13 seconds of about 7 minutes 27 seconds');
+  });
+
+  it('says the start, a single unit, a whole minute and an hour plainly', () => {
+    expect(positionWords(0, 61)).toBe('0 seconds of 1 minute 1 second');
+    expect(positionWords(120, 3725)).toBe('2 minutes of 1 hour 2 minutes 5 seconds');
   });
 });
