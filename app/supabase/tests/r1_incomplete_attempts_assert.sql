@@ -264,4 +264,39 @@ begin
 end;
 $$;
 
+-- 0159 (Meet, microphone and camera required): `media_off` is accepted and counted EXACTLY as
+-- candidate_left; a counted one on a failed session is queued for scoring once.
+do $$
+declare
+  sid uuid;
+  rid uuid;
+  res jsonb;
+begin
+  sid := _r1_pr4_tests.fixture(41, 'roleplay', 'live');
+  rid := _r1_pr4_tests.round_of(sid);
+  perform _r1_pr4_tests.end_session(sid, 'failed', 'worker_crash');
+  res := screening_v2.r1_settle_attempt(sid, 'media_off');
+  perform _r1_pr4_tests.assert('0159 a media_off after the role-play began is settled and counted, and scored once',
+    res->>'status' = 'ok' and (res->>'counted')::boolean and _r1_pr4_tests.jobs(sid) = 1
+    and (select a.outcome = 'media_off' from screening_v2.interview_round_attempts a where a.session_id = sid)
+    and (select r.status = 'completed' and r.attempts_counted = 1
+           from screening_v2.interview_rounds r where r.id = rid), res::text);
+  res := screening_v2.r1_settle_attempt(sid, 'media_off');
+  perform _r1_pr4_tests.assert('0159 a media_off replay is a duplicate',
+    res->>'status' = 'duplicate' and _r1_pr4_tests.jobs(sid) = 1, res::text);
+  res := screening_v2.r1_settle_attempt(sid, 'candidate_left');
+  perform _r1_pr4_tests.assert('0159 candidate_left after media_off conflicts',
+    res->>'status' = 'outcome_conflict', res::text);
+
+  sid := _r1_pr4_tests.fixture(42, 'icebreaker', 'live');
+  rid := _r1_pr4_tests.round_of(sid);
+  perform _r1_pr4_tests.end_session(sid, 'failed', 'worker_crash');
+  res := screening_v2.r1_settle_attempt(sid, 'media_off');
+  perform _r1_pr4_tests.assert('0159 a media_off before TRANSITION is uncounted and queues nothing, as candidate_left',
+    res->>'status' = 'ok' and not (res->>'counted')::boolean and _r1_pr4_tests.jobs(sid) = 0
+    and (select r.status = 'in_progress' and r.attempts_counted = 0
+           from screening_v2.interview_rounds r where r.id = rid), res::text);
+end;
+$$;
+
 drop schema _r1_pr4_tests cascade;

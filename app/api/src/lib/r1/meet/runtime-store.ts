@@ -115,6 +115,8 @@ export const R1_MEET_CAP_REASONS = Object.freeze([
   'no_show',
   'admission_refused',
   'multiple_humans',
+  // 0159: a bot was sent and the interview took place.
+  'media_off',
 ] as const satisfies readonly R1MeetBookingReason[]);
 
 /** 0142's own default of `p_expiry_grace_sec`, sent explicitly so a change of it is a change here. */

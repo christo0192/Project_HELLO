@@ -21,7 +21,9 @@
  * THE PUSH. Two participant attributes on the Meet bridge participant (`meet-<first 8 hex of the
  * session id>`, the identity the voice worker links), one per kind: `r1_meet_mic` and `r1_meet_cam`,
  * each `on:<ms>` or `off:<ms>`, where `<ms>` is Recall's event time (`data.data.timestamp.absolute`)
- * in epoch milliseconds. The values are computed from ALL the durable media events of this bot (the
+ * in epoch milliseconds, or `unknown:<the candidate's join ms>` for a kind with no event of the current
+ * candidate once the call has delivered any media event at all (a rejoin is a new participant id, so
+ * the old id's state must not carry over). The values are computed from ALL the durable media events of this bot (the
  * `recall_event` job rows) for the current candidate, newest event time per kind, so a stale or
  * out-of-order delivery can never win: whichever job writes, it writes the newest state the database
  * holds. LiveKit's UpdateParticipant sets only the keys it is given (no read-modify-write), and after
@@ -61,6 +63,13 @@ import type { R1MeetFlowDeps, R1MeetJobDefinition } from './recall-actions.js';
 import { R1_MEET_DISPATCHED_STATUSES, type R1MeetBooking, type R1MeetParticipantEventRow } from './runtime-store.js';
 
 // ── Contract ────────────────────────────────────────────────────────────────
+
+/**
+ * The attempt outcome the voice worker settles when the interviewer ended the interview because the
+ * candidate's camera or microphone stayed off for five minutes (r1_settle_attempt, 0159: counted
+ * exactly as `candidate_left`). The `attempt_ended` job reads it and ends the call for good.
+ */
+export const R1_MEET_MEDIA_OFF_OUTCOME = 'media_off';
 
 /** The closed log line of one media event of the candidate (`error_type` = `<kind>_<on|off>`). */
 export const R1_MEET_MEDIA_EVENT_LOG = 'r1_meet_media_event';
@@ -179,14 +188,47 @@ export function r1MeetNewestMediaState(rows: readonly R1MeetMediaEventRow[], par
   return Object.freeze(state);
 }
 
-/** The attribute values of a state: `{ r1_meet_mic: 'on:<ms>', ... }`, only for the kinds known. */
-export function r1MeetMediaAttributes(state: R1MeetMediaState): Readonly<Record<string, string>> {
+/**
+ * The attribute values of a state: `{ r1_meet_mic: 'on:<ms>', ... }` for the kinds known. A kind with
+ * no event of THIS candidate is `unknown:<the candidate's join ms>` (S1: a candidate who rejoins Meet
+ * gets a new participant id, and the worker must not keep the old id's "on"), but only when
+ * `unknownAtMs` is given: the caller gives it only once the call has delivered at least one media event
+ * of anyone, so a Meet that sends none never tells the worker anything.
+ */
+export function r1MeetMediaAttributes(
+  state: R1MeetMediaState,
+  unknownAtMs: number | null = null,
+): Readonly<Record<string, string>> {
   const attributes: Record<string, string> = {};
   for (const kind of ['mic', 'cam'] as const) {
     const value = state[kind];
     if (value !== undefined) attributes[R1_MEET_MEDIA_ATTRIBUTES[kind]] = `${value.on ? 'on' : 'off'}:${value.atMs}`;
+    else if (unknownAtMs !== null) attributes[R1_MEET_MEDIA_ATTRIBUTES[kind]] = `unknown:${unknownAtMs}`;
   }
   return Object.freeze(attributes);
+}
+
+/** The latest join time of one participant (epoch ms), or null when none is readable. */
+export function r1MeetCandidateJoinMs(
+  events: readonly Pick<R1MeetParticipantEventRow, 'type' | 'participantId' | 'occurredAt'>[],
+  participantId: number,
+): number | null {
+  let latest: number | null = null;
+  for (const event of events) {
+    if (event.type !== 'join' || event.participantId !== participantId || event.occurredAt === null) continue;
+    const ms = Date.parse(event.occurredAt);
+    if (Number.isSafeInteger(ms) && ms >= 0 && (latest === null || ms > latest)) latest = ms;
+  }
+  return latest;
+}
+
+/** The attributes of the candidate from the bot's media rows (see `r1MeetMediaAttributes`). */
+function attributesOf(
+  rows: readonly R1MeetMediaEventRow[],
+  candidateId: number,
+  joinMs: number | null,
+): Readonly<Record<string, string>> {
+  return r1MeetMediaAttributes(r1MeetNewestMediaState(rows, candidateId), rows.length > 0 ? joinMs : null);
 }
 
 function sameAttributes(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
@@ -247,13 +289,14 @@ export async function pushR1MeetMediaState(
   sessionId: string,
   recallBotId: string,
   candidateId: number,
+  joinMs: number | null = null,
 ): Promise<R1MeetMediaPushAnswer | 'nothing_known'> {
-  let attributes = r1MeetMediaAttributes(r1MeetNewestMediaState(await media.events(recallBotId), candidateId));
+  let attributes = attributesOf(await media.events(recallBotId), candidateId, joinMs);
   if (Object.keys(attributes).length === 0) return 'nothing_known';
   for (let pass = 0; pass < R1_MEET_MEDIA_PUSH_PASSES; pass += 1) {
     const answer = await media.push(sessionId, attributes);
     if (answer === 'no_bridge') return 'no_bridge';
-    const again = r1MeetMediaAttributes(r1MeetNewestMediaState(await media.events(recallBotId), candidateId));
+    const again = attributesOf(await media.events(recallBotId), candidateId, joinMs);
     if (sameAttributes(again, attributes)) return 'ok';
     attributes = again;
   }
@@ -318,7 +361,9 @@ export async function runR1MeetMediaEvent(
     deps.log.info({ error_category: R1_MEET_MEDIA_EVENT_LOG, error_type: `${media.kind}_${media.on ? 'on' : 'off'}` });
   }
   if (booking.status !== 'in_call' || booking.sessionId === null) return r1MeetProcessed('media_noted');
-  const pushed = await pushR1MeetMediaState(ports, booking.sessionId, job.recallBotId, candidateId);
+  const pushed = await pushR1MeetMediaState(
+    ports, booking.sessionId, job.recallBotId, candidateId, r1MeetCandidateJoinMs(call.events, candidateId),
+  );
   return r1MeetProcessed(pushed === 'ok' ? 'media_pushed' : pushed === 'no_bridge' ? 'media_no_bridge' : 'media_noted');
 }
 
@@ -353,7 +398,9 @@ export function createR1MeetMediaSyncDefinition(own: R1MeetOwnParticipant): R1Me
     if ('result' in call) return call.result;
     const candidateId = r1MeetMediaCandidate(call.events, call.botParticipantId);
     if (candidateId === null) return r1MeetProcessed('media_no_candidate');
-    const pushed = await pushR1MeetMediaState(ports, booking.sessionId, booking.recallBotId, candidateId);
+    const pushed = await pushR1MeetMediaState(
+      ports, booking.sessionId, booking.recallBotId, candidateId, r1MeetCandidateJoinMs(call.events, candidateId),
+    );
     if (pushed === 'no_bridge') return waitForBridge(deps, meta);
     return r1MeetProcessed(pushed === 'ok' ? 'media_synced' : 'media_nothing_known');
   },

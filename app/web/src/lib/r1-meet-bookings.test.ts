@@ -116,6 +116,7 @@ const REASON_WORDS: Record<R1MeetBookingReason, string | null> = {
   flag_off: 'Google Meet interviews were turned off.',
   candidate_cancelled: 'The candidate cancelled it with the link in their calendar invite.',
   invite_undeliverable: 'Lexy’s calendar invite could not be sent to the candidate.',
+  media_off: 'Lexy ended the interview because the candidate’s camera or microphone stayed off.',
 };
 
 /** A public booking was never in Ashby: the one reason whose words differ by source (M035 S08). */
@@ -748,11 +749,11 @@ describe('the vocabularies agree with the API document', () => {
     const api = apiVocabulary(openapi);
     expect(api.statusFilter).toHaveLength(12);
     expect(api.status).toHaveLength(12);
-    expect(api.reason).toHaveLength(34);
+    expect(api.reason).toHaveLength(35);
     expect(api.source).toEqual(['ashby', 'public_page']);
     expect(api.fields).toHaveLength(11);
     expect(new Set(api.status).size).toBe(12);
-    expect(new Set(api.reason).size).toBe(34);
+    expect(new Set(api.reason).size).toBe(35);
     expect(new Set(api.fields).size).toBe(11);
     const block = pathBlock(openapi).join('\n');
     expect(block).toContain('operationId: listR1MeetBookings');
@@ -788,7 +789,7 @@ describe('the vocabularies agree with the API document', () => {
     ['gains a status', 'status', (block: string) => lastReplace(block, 'failed, drained]', 'failed, drained, parked]')],
     ['drops a status', 'status', (block: string) => lastReplace(block, 'failed, drained]', 'failed]')],
     ['filters on a status less', 'statusFilter', (block: string) => block.replace('failed, drained]', 'failed]')],
-    ['gains a reason', 'reason', (block: string) => block.replace('candidate_cancelled, invite_undeliverable]', 'candidate_cancelled, invite_undeliverable, parked]')],
+    ['gains a reason', 'reason', (block: string) => block.replace('invite_undeliverable, media_off]', 'invite_undeliverable, media_off, parked]')],
     ['renames a reason', 'reason', (block: string) => block.replace('no_show, admission_refused', 'nobody_came, admission_refused')],
     ['gains a source', 'source', (block: string) => block.replace('[ashby, public_page]', '[ashby, public_page, csv]')],
     ['drops a source', 'source', (block: string) => block.replace('[ashby, public_page]', '[ashby]')],

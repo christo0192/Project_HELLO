@@ -354,7 +354,7 @@ paths:
                           enum: [pending, unmatched_application, unmapped_scheduler, blocked, bot_scheduled, bot_joining, human_present, in_call, completed, cancelled, failed, drained]
                         reason:
                           type: string
-                          enum: [dex_absent, cancelled, in_past, not_scheduled, no_attester, no_meet_link, eligible, application_unknown, application_terminal, scheduler_unmapped, created_by_unknown, disabled, paused, candidate_ineligible, role_not_configured, round_active, phone_engagement_active, phone_assessment_pending, capacity_exhausted, consent_template_unavailable, slot_too_far, bot_cap_reached, bot_create_failed, bot_fatal, event_removed, round_cancelled, round_expired, no_show, admission_refused, multiple_humans, attempt_settled, flag_off, candidate_cancelled, invite_undeliverable]
+                          enum: [dex_absent, cancelled, in_past, not_scheduled, no_attester, no_meet_link, eligible, application_unknown, application_terminal, scheduler_unmapped, created_by_unknown, disabled, paused, candidate_ineligible, role_not_configured, round_active, phone_engagement_active, phone_assessment_pending, capacity_exhausted, consent_template_unavailable, slot_too_far, bot_cap_reached, bot_create_failed, bot_fatal, event_removed, round_cancelled, round_expired, no_show, admission_refused, multiple_humans, attempt_settled, flag_off, candidate_cancelled, invite_undeliverable, media_off]
                         start_at:
                           type: string
                           format: date-time
@@ -421,7 +421,7 @@ paths:
                     enum: [pending, unmatched_application, unmapped_scheduler, blocked, bot_scheduled, bot_joining, human_present, in_call, completed, cancelled, failed, drained]
                   reason:
                     type: string
-                    enum: [dex_absent, cancelled, in_past, not_scheduled, no_attester, no_meet_link, eligible, application_unknown, application_terminal, scheduler_unmapped, created_by_unknown, disabled, paused, candidate_ineligible, role_not_configured, round_active, phone_engagement_active, phone_assessment_pending, capacity_exhausted, consent_template_unavailable, slot_too_far, bot_cap_reached, bot_create_failed, bot_fatal, event_removed, round_cancelled, round_expired, no_show, admission_refused, multiple_humans, attempt_settled, flag_off, candidate_cancelled, invite_undeliverable]
+                    enum: [dex_absent, cancelled, in_past, not_scheduled, no_attester, no_meet_link, eligible, application_unknown, application_terminal, scheduler_unmapped, created_by_unknown, disabled, paused, candidate_ineligible, role_not_configured, round_active, phone_engagement_active, phone_assessment_pending, capacity_exhausted, consent_template_unavailable, slot_too_far, bot_cap_reached, bot_create_failed, bot_fatal, event_removed, round_cancelled, round_expired, no_show, admission_refused, multiple_humans, attempt_settled, flag_off, candidate_cancelled, invite_undeliverable, media_off]
                   start_at:
                     type: string
                     format: date-time
@@ -557,7 +557,7 @@ paths:
                   format: uuid
                 outcome:
                   type: string
-                  enum: [complete, candidate_left, no_show, provider_error, residency_timeout, shutdown_forced, configuration_failed, context_failed]
+                  enum: [complete, candidate_left, no_show, provider_error, residency_timeout, shutdown_forced, configuration_failed, context_failed, media_off]
       responses:
         '201':
           description: First settlement of this attempt.

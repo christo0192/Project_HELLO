@@ -819,7 +819,8 @@ declare
   v_def text;
 begin
   -- Every pair of the 0143 pairing: the 0142 families plus cancelled/candidate_cancelled and
-  -- failed/invite_undeliverable. Each pair is one Ashby booking with the bindings its status needs.
+  -- failed/invite_undeliverable, and (0159) failed/media_off. Each pair is one Ashby booking with the
+  -- bindings its status needs.
   for pair in
     select s.status, r.reason
       from (values
@@ -834,7 +835,7 @@ begin
         (array['cancelled'], array['cancelled', 'dex_absent', 'event_removed', 'round_cancelled',
                                    'candidate_cancelled']),
         (array['failed'], array['in_past', 'bot_create_failed', 'bot_fatal', 'no_show', 'admission_refused',
-                                'multiple_humans', 'round_expired', 'invite_undeliverable']),
+                                'multiple_humans', 'round_expired', 'invite_undeliverable', 'media_off']),
         (array['drained'], array['flag_off'])
       ) as f(statuses, reasons)
       cross join lateral unnest(f.statuses) as s(status)
@@ -857,16 +858,16 @@ begin
       v_reasons := v_reasons || pair.reason;
     end if;
   end loop;
-  perform _r1_meet_public_tests.assert('T1-F all 38 (status, reason) pairs are accepted', v_accepted = 38,
-    v_accepted::text);
-  perform _r1_meet_public_tests.assert('T1-F the pairs cover exactly 34 distinct reasons',
-    cardinality(v_reasons) = 34, cardinality(v_reasons)::text);
+  perform _r1_meet_public_tests.assert('T1-F all 38 (status, reason) pairs are accepted, plus 0159''s failed/media_off: 39',
+    v_accepted = 39, v_accepted::text);
+  perform _r1_meet_public_tests.assert('T1-F the pairs cover exactly 35 distinct reasons',
+    cardinality(v_reasons) = 35, cardinality(v_reasons)::text);
   select pg_get_constraintdef(x.oid) into v_def
     from pg_constraint x
    where x.conrelid = 'screening_v2.r1_meet_bookings'::regclass
      and x.conname = 'chk_r1_meet_bookings_reason';
-  perform _r1_meet_public_tests.assert('T1-F the swapped reason CHECK names exactly those 34 reasons',
-    (length(v_def) - length(replace(v_def, '''::text', ''))) / length('''::text') = 34
+  perform _r1_meet_public_tests.assert('T1-F the swapped reason CHECK names exactly those 35 reasons',
+    (length(v_def) - length(replace(v_def, '''::text', ''))) / length('''::text') = 35
     and (select bool_and(strpos(v_def, '''' || r.reason || '''::text') > 0) from unnest(v_reasons) r(reason)),
     v_def);
 
@@ -885,6 +886,8 @@ begin
     'select _r1_meet_public_tests.ashby_booking(160, ''{"status": "cancelled", "reason": "invite_undeliverable"}''::jsonb)', '23514');
   perform _r1_meet_public_tests.raises('T1-F blocked/invite_undeliverable',
     'select _r1_meet_public_tests.ashby_booking(160, ''{"status": "blocked", "reason": "invite_undeliverable"}''::jsonb)', '23514');
+  perform _r1_meet_public_tests.raises('T1-F completed/media_off (0159: media_off is a failed reason only)',
+    'select _r1_meet_public_tests.ashby_booking(160, ''{"status": "completed", "reason": "media_off"}''::jsonb)', '23514');
   perform _r1_meet_public_tests.raises('T1-F cancelled/bogus',
     'select _r1_meet_public_tests.ashby_booking(160, ''{"status": "cancelled", "reason": "bogus"}''::jsonb)', '23514');
   perform _r1_meet_public_tests.candidate(161, false);
@@ -1369,6 +1372,14 @@ begin
   res := screening_v2.r1_meet_public_day_count('2026-12-11', null);
   perform _r1_meet_public_tests.assert('T2-A day count of an empty day is zero',
     res = '{"total": 0, "public": 0}'::jsonb, res::text);
+  -- 0159: a public booking the interviewer ended for a camera or microphone left off used a bot, so
+  -- it holds its place in the day like a no-show.
+  perform _r1_meet_public_tests.public_booking(397, _r1_meet_public_tests.unbound()
+    || '{"status": "failed", "reason": "media_off"}'::jsonb
+    || _r1_meet_public_tests.slot('2026-12-27 05:00:00+00'));
+  res := screening_v2.r1_meet_public_day_count('2026-12-27', null);
+  perform _r1_meet_public_tests.assert('T2-A day count: failed/media_off counts (0159)',
+    res = '{"total": 1, "public": 1}'::jsonb, res::text);
 
   -- §13: the full answer for IST 2026-12-09 .. 2026-12-10.
   res := screening_v2.r1_meet_public_capacity(c_from, c_to, p_now);

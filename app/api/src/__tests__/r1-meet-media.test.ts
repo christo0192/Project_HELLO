@@ -405,6 +405,27 @@ describe('a media event of the candidate', () => {
     expectClosedLogs(w);
   });
 
+  it('S1: a candidate who rejoins (a new participant id) gets unknown with the new join time, never the old state', async () => {
+    const w = await world();
+    await run(w, deliverRow(w, 'participant_events.join', { participantId: 101 }));
+    await run(w, deliverRow(w, 'participant_events.webcam_on', { participantId: 101 }));
+    await run(w, deliverRow(w, 'participant_events.microphone_on', { participantId: 101 }));
+    w.h.advance(60 * SEC);
+    await run(w, deliverRow(w, 'participant_events.leave', { participantId: 101 }));
+    w.h.advance(5 * SEC);
+    const rejoinAt = w.h.now();
+    await run(w, deliverRow(w, 'participant_events.join', { participantId: 102 }));
+    // The rejoined candidate toggles nothing: the arm's sync (or any later event) writes unknown.
+    const spec = r1MeetJobs.mediaSync(w.id, 0, w.h.db.booking(w.id)!.ticket_arms as number);
+    expect(await r1MeetMediaSyncDefinition.run(w.h.deps, r1MeetMediaSyncDefinition.parse(spec.payload)!, w.h.meta()))
+      .toMatchObject({ code: 'media_synced' });
+    expect(w.pushes.at(-1)!.attributes).toEqual({ r1_meet_mic: `unknown:${rejoinAt}`, r1_meet_cam: `unknown:${rejoinAt}` });
+    // Its own event later replaces the unknown of that kind only.
+    w.h.advance(SEC);
+    await run(w, deliverRow(w, 'participant_events.webcam_off', { participantId: 102 }));
+    expect(w.pushes.at(-1)!.attributes).toEqual({ r1_meet_mic: `unknown:${rejoinAt}`, r1_meet_cam: `off:${w.h.now()}` });
+  });
+
   it('a stale event delivered late never overwrites a newer one', async () => {
     const w = await world();
     await run(w, deliverRow(w, 'participant_events.join'));

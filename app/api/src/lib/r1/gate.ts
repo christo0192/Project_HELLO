@@ -210,6 +210,10 @@ export function evaluateR1Gate(input: R1GateInput): R1GateResult {
       && input.terminalReason !== 'assessment_done') {
     failures.push('session_not_clean');
   }
+  // Microphone and camera required (Meet, R1_MEET_MEDIA_REQUIRED): the interviewer ended the interview
+  // because the candidate's camera or microphone stayed off. Said plainly beside the two checks above,
+  // so HR and the Ashby card are never left to read it as a failure on our side or a hang-up.
+  if (input.attemptOutcome === 'media_off') failures.push('media_off_outcome');
 
   return { passed: failures.length === 0, failures };
 }

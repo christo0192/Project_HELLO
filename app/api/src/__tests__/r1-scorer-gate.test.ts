@@ -295,6 +295,11 @@ describe('R1 coverage and fidelity gate', () => {
       expect(evaluateR1Gate(baseline({
         sessionStatus: 'failed', terminalReason: 'residency_timeout', attemptOutcome: 'residency_timeout',
       })).failures).toEqual(['system_failure_outcome', 'session_not_completed', 'session_not_clean']);
+      // Meet, microphone and camera required: the interviewer ended it, the camera or microphone stayed
+      // off. Never a system failure; said in its own words beside the two checks.
+      expect(evaluateR1Gate(baseline({
+        sessionStatus: 'failed', terminalReason: 'worker_crash', attemptOutcome: 'media_off',
+      })).failures).toEqual(['session_not_completed', 'session_not_clean', 'media_off_outcome']);
       // Unknown terminal reason does not smuggle a non-completed session through.
       expect(evaluateR1Gate(baseline({ sessionStatus: 'failed', terminalReason: null })).failures)
         .toEqual(['session_not_completed']);

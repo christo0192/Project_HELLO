@@ -746,7 +746,13 @@ describe('the columns exist in the migrations', () => {
     const check = /add constraint chk_r1_meet_bookings_reason check \(reason in \(([^)]*)\)\)/.exec(sql);
     expect(check).not.toBeNull();
     const listed = check![1]!.split(',').map((value) => value.trim().replace(/^'|'$/g, ''));
-    expect([...R1_MEET_BOOKED_TAG_REASONS]).toEqual(listed);
+    // 0159 (Meet, microphone and camera required) swaps the CHECK once more: 0143's 34, then media_off.
+    const check0159 = /add constraint chk_r1_meet_bookings_reason check \(reason in \(([^)]*)\)\)/
+      .exec(sqlOf('0159_r1_meet_media_off.sql'));
+    expect(check0159).not.toBeNull();
+    const listed0159 = check0159![1]!.split(',').map((value) => value.trim().replace(/^'|'$/g, ''));
+    expect(listed0159).toEqual([...listed, 'media_off']);
+    expect([...R1_MEET_BOOKED_TAG_REASONS]).toEqual(listed0159);
     expect(listed).toHaveLength(34);
     expect(listed.slice(0, 32)).toEqual([...R1_MEET_BOOKING_REASONS].slice(0, 32));
     expect(Object.isFrozen(R1_MEET_BOOKED_TAG_REASONS)).toBe(true);

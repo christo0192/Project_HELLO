@@ -186,6 +186,7 @@ import {
   type R1MeetSessionStatus,
 } from './runtime-store.js';
 import {
+  R1_MEET_MEDIA_OFF_OUTCOME,
   createR1MeetMediaSyncDefinition,
   isR1MeetMediaEvent,
   queueR1MeetMediaSync,
@@ -1027,6 +1028,12 @@ export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJ
 // ── attempt_ended ───────────────────────────────────────────────────────────
 
 const COMPLETE: EndTarget = (status) => (status === 'in_call' ? { to: 'completed', reason: 'attempt_settled' } : null);
+/**
+ * Microphone and camera required (R1_MEET_MEDIA_REQUIRED): the interviewer ended the call because the
+ * candidate's camera or microphone stayed off (the attempt settled `media_off`) and it did not count.
+ * The call is over: the bot leaves and nothing starts again in it.
+ */
+const MEDIA_OFF: EndTarget = (status) => (status === 'in_call' ? { to: 'failed', reason: 'media_off' } : null);
 /** An attempt that did not count and cannot be retried in this call: a failure HR can act on. */
 const UNCOUNTED = (reason: 'no_show' | 'bot_fatal'): EndTarget => (status) =>
   status === 'in_call' ? { to: 'failed', reason } : null;
@@ -1082,7 +1089,9 @@ async function recoverOrEnd(
 
 /**
  * `attempt_ended` (the attempt-outcome route, the bridge check, maintenance): the attempt of the
- * booking's bound session is over (D-S06-29). A COUNTED attempt ends the call: leave, then
+ * booking's bound session is over (D-S06-29). An attempt settled `media_off` (the interviewer ended
+ * it for a camera or microphone left off) that did not count ends the call as `failed/media_off`,
+ * never re-armed. A COUNTED attempt (`media_off` included) ends the call: leave, then
  * `completed/attempt_settled`, then the release. One that did NOT count is recovered when the call can
  * take another attempt (`recoverOrEnd`), else the call ends as `failed/no_show` (nobody left) or
  * `failed/bot_fatal`. An attempt not settled yet waits for the worker's outcome (30 s, at most 4
@@ -1105,6 +1114,14 @@ export const r1MeetAttemptEndedDefinition: R1MeetJobDefinition<R1MeetAttemptEnde
 
     const settlement = await deps.store.attemptSettlement(job.sessionId);
     if (settlement !== null && settlement.counted) return endCall(deps, booking, COMPLETE, meta, 'completed');
+    // Microphone and camera required: an attempt the interviewer ended for a camera or microphone left
+    // off that did NOT count is never recovered (no re-arm: the candidate is still sitting in the call
+    // with it off). The settlement is durable (r1_settle_attempt), so every run reads it: the route's
+    // job, a retry and maintenance's re-drive alike, whatever R1_MEET_MEDIA_REQUIRED says now. A
+    // COUNTED one ends as every counted attempt does, just above (completed, so the scorecard posts).
+    if (settlement !== null && settlement.outcome === R1_MEET_MEDIA_OFF_OUTCOME) {
+      return endCall(deps, booking, MEDIA_OFF, meta, 'failed_media_off');
+    }
     if (settlement === null || settlement.outcome === null) {
       // Not settled: the worker's outcome is on its way (its route queues this same job, which the
       // dedup key collapses into this one). Wait for it, bounded.

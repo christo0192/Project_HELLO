@@ -200,6 +200,7 @@ const REASON_TEXT: Readonly<Record<R1MeetBookingReason, string | null>> = {
   flag_off: 'Google Meet interviews were turned off.',
   candidate_cancelled: 'The candidate cancelled it with the link in their calendar invite.',
   invite_undeliverable: 'Lexy’s calendar invite could not be sent to the candidate.',
+  media_off: 'Lexy ended the interview because the candidate’s camera or microphone stayed off.',
 };
 
 // A public booking was never in Ashby, so "Cancelled in Ashby." would be false for it. S05's pre-slot
