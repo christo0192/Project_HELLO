@@ -318,7 +318,7 @@ test.describe('the full interview', () => {
     await expect(page.getByText(/Waiting for your interviewer/)).toHaveCount(0);
     await r1.mock.setPhase('icebreaker');
     await expect(page.getByText('Getting to know you')).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Your role-play' })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Your mock call' })).toHaveCount(0);
 
     // The agent speaks: the aura reacts and captions are labelled.
     await r1.mock.speak(0.6);
@@ -329,7 +329,7 @@ test.describe('the full interview', () => {
 
     // The role-play: lead card and label, learner-labelled captions.
     await r1.mock.setPhase('transition');
-    const lead = page.getByRole('region', { name: 'Your role-play' });
+    const lead = page.getByRole('region', { name: 'Your mock call' });
     // The server never returns the persona and this interviewer has not named the learner yet,
     // so the card keeps its generic wording; the course facts do not wait for a name.
     await expect(lead.getByText('A prospective learner')).toBeVisible();
@@ -350,7 +350,7 @@ test.describe('the full interview', () => {
     await expect(lead).toBeVisible();
 
     await r1.mock.setPhase('roleplay_exit');
-    await expect(page.getByRole('region', { name: 'Your role-play' })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Your mock call' })).toHaveCount(0);
     await r1.mock.setPhase('wrapup');
     await expect(page.getByText('Ask anything about the role or the next steps.')).toBeVisible();
 
@@ -718,7 +718,7 @@ test.describe('live layout with a long interview', () => {
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     expect(box!.y + box!.height).toBeLessThanOrEqual(844);
     expect(box!.height).toBeGreaterThanOrEqual(44);
-    const card = await page.getByRole('region', { name: 'Your role-play' }).boundingBox();
+    const card = await page.getByRole('region', { name: 'Your mock call' }).boundingBox();
     expect(card!.y, 'the card follows the stage').toBeGreaterThan(box!.y);
     await expectMobileFits(page, testInfo);
     await auditA11y(page, testInfo, 'r1-live-briefing-390x844', { strict: true });
@@ -866,7 +866,7 @@ test.describe('live layout with a long interview', () => {
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     expect(await log.evaluate((element) => Math.round(element.scrollTop))).toBe(600);
     await r1.mock.setAgentAttributes({ phase: 'roleplay', rpleft: '600', awaiting: '' });
-    await expect(page.getByRole('timer')).toHaveText(/Role-play/);
+    await expect(page.getByRole('timer')).toHaveText(/Mock call/);
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     expect(await log.evaluate((element) => Math.round(element.scrollTop))).toBe(600);
     await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible();
@@ -1171,7 +1171,7 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
   test('the briefing shows the learner, the three course facts, the goal and the ready button', async ({ r1 }, testInfo) => {
     await reachBriefing(r1);
     const { page } = r1;
-    const card = page.getByRole('region', { name: 'Your role-play' });
+    const card = page.getByRole('region', { name: 'Your mock call' });
     await expect(card.getByText(LEARNER_NAME)).toBeVisible();
     await expect(card.getByText('$9,000')).toBeVisible();
     await expect(card.getByText('6 months')).toBeVisible();
@@ -1215,7 +1215,7 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     // The interviewer picks up: the button is gone and the clock starts.
     await r1.mock.setAgentAttributes({ phase: 'roleplay', awaiting: '', rpleft: '840' });
     await expect(page.getByRole('button', { name: "I'm ready" })).toHaveCount(0);
-    await expect(page.getByRole('timer')).toHaveText('Role-play · 14 min left');
+    await expect(page.getByRole('timer')).toHaveText('Mock call · 14 min left');
     expectCandidateHygiene(r1);
     r1.expectHealthy();
   });
@@ -1370,7 +1370,7 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     await expect(page.getByText('Getting to know you')).toBeVisible();
     await expect(ready).toHaveCount(0);
     await r1.mock.setAgentAttributes({ phase: 'transition', awaiting: '' });
-    await expect(page.getByText('Role-play briefing')).toBeVisible();
+    await expect(page.getByText('Mock call briefing')).toBeVisible();
     await expect(ready).toHaveCount(0);
     await r1.mock.setAgentAttributes({ awaiting: 'ready' });
     await expect(ready).toBeVisible();
@@ -1385,9 +1385,9 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     await r1.mock.joinAgent();
     await r1.mock.setAgentAttributes({ phase: 'roleplay', leadname: LEARNER_NAME, rpleft: '63' });
     const timer = page.getByRole('timer');
-    await expect(timer).toHaveText('Role-play · 2 min left');
+    await expect(timer).toHaveText('Mock call · 2 min left');
     // About three seconds on it is under a minute: it counts down by itself.
-    await expect(timer).toHaveText('Role-play · under a minute left', { timeout: 10_000 });
+    await expect(timer).toHaveText('Mock call · under a minute left', { timeout: 10_000 });
     // It is not live itself, and it is outside the phase label's polite region.
     expect(await timer.evaluate((element) => element.closest('[aria-live]'))).toBeNull();
     const phaseRegion = page.getByRole('status').filter({ hasText: 'You are the Program Advisor' });
@@ -1397,17 +1397,17 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
 
     // An aside pauses it where the interviewer says: still "3 min" after more than a second.
     await r1.mock.setAgentAttributes({ phase: 'aside', rpleft: '121' });
-    await expect(timer).toHaveText('Role-play · 3 min left');
+    await expect(timer).toHaveText('Mock call · 3 min left');
     await page.waitForTimeout(2_500);
-    await expect(timer).toHaveText('Role-play · 3 min left');
+    await expect(timer).toHaveText('Mock call · 3 min left');
     // Back in the role-play it runs again from there: 121 s is "3 min" until 120 s.
     await r1.mock.setPhase('roleplay');
-    await expect(timer).toHaveText('Role-play · 2 min left', { timeout: 6_000 });
+    await expect(timer).toHaveText('Mock call · 2 min left', { timeout: 6_000 });
 
     // The interviewer clears the clock when the role-play is over.
     await r1.mock.setAgentAttributes({ phase: 'roleplay_exit', rpleft: '' });
     await expect(timer).toHaveCount(0);
-    await expect(page.getByRole('region', { name: 'Your role-play' })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Your mock call' })).toHaveCount(0);
     r1.expectHealthy();
   });
 
@@ -1415,8 +1415,8 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     await reachLive(r1);
     const { page } = r1;
     await r1.mock.joinAgent({ phase: 'roleplay', leadname: LEARNER_NAME, rpleft: '300' });
-    await expect(page.getByRole('timer')).toHaveText('Role-play · 5 min left');
-    await expect(page.getByRole('region', { name: 'Your role-play' }).getByText(LEARNER_NAME)).toBeVisible();
+    await expect(page.getByRole('timer')).toHaveText('Mock call · 5 min left');
+    await expect(page.getByRole('region', { name: 'Your mock call' }).getByText(LEARNER_NAME)).toBeVisible();
     r1.expectHealthy();
   });
 
@@ -1425,7 +1425,7 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     const { page } = r1;
     await r1.mock.joinAgent();
     await r1.mock.setPhase('transition');
-    const card = page.getByRole('region', { name: 'Your role-play' });
+    const card = page.getByRole('region', { name: 'Your mock call' });
     await expect(card.getByText('A prospective learner')).toBeVisible();
     await expect(card).toContainText('$9,000');
     await expect(page.getByRole('button', { name: "I'm ready" })).toHaveCount(0);
@@ -1445,7 +1445,7 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
       rpleft: 'soon',
       awaiting: 'yes',
     });
-    const card = page.getByRole('region', { name: 'Your role-play' });
+    const card = page.getByRole('region', { name: 'Your mock call' });
     await expect(card.getByText('A prospective learner')).toBeVisible();
     await expect(page.getByRole('button', { name: "I'm ready" })).toHaveCount(0);
     await r1.mock.setPhase('roleplay');
@@ -1460,12 +1460,12 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     await r1.mock.joinAgent();
     await r1.mock.setPhase('transition');
     await r1.mock.intrude({ awaiting: 'ready', leadname: 'Mallory', rpleft: '5', phase: 'roleplay' });
-    const card = page.getByRole('region', { name: 'Your role-play' });
+    const card = page.getByRole('region', { name: 'Your mock call' });
     await expect(card.getByText('A prospective learner')).toBeVisible();
     await expect(card.getByText('Mallory')).toHaveCount(0);
     await expect(page.getByRole('button', { name: "I'm ready" })).toHaveCount(0);
     await expect(page.getByRole('timer')).toHaveCount(0);
-    await expect(page.getByText('Role-play briefing')).toBeVisible();
+    await expect(page.getByText('Mock call briefing')).toBeVisible();
     r1.expectHealthy();
   });
 
@@ -1480,10 +1480,10 @@ test.describe('scenario card, role-play clock and "I\'m ready"', () => {
     await expect(page.getByRole('region', { name: 'Live video interview' })).toBeVisible();
     // The new room has no interviewer yet: nothing of the old briefing is left on screen.
     await expect(page.getByRole('button', { name: "I'm ready" })).toHaveCount(0);
-    await expect(page.getByRole('region', { name: 'Your role-play' })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Your mock call' })).toHaveCount(0);
     // The interviewer comes back still waiting, and everything is read from what it published.
     await r1.mock.joinAgent({ phase: 'transition', leadname: LEARNER_NAME, awaiting: 'ready' });
-    await expect(page.getByRole('region', { name: 'Your role-play' }).getByText(LEARNER_NAME)).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Your mock call' }).getByText(LEARNER_NAME)).toBeVisible();
     await expect(page.getByRole('button', { name: "I'm ready" })).toBeVisible();
     await page.getByRole('button', { name: "I'm ready" }).click();
     await expect(page.getByText('Sent — starting the role-play')).toBeVisible();
@@ -1607,20 +1607,20 @@ test.describe('the Meet bridge page (/candidate/r1/meet)', () => {
     await r1.mock.joinAgent();
     await expect(phase).toHaveText('Interview in progress');
     await r1.mock.setAgentAttributes({ phase: 'transition', leadname: LEARNER_NAME, rpleft: '480' });
-    await expect(phase).toHaveText('Role-play briefing');
-    const card = page.getByRole('region', { name: 'Your role-play' });
+    await expect(phase).toHaveText('Mock call briefing');
+    const card = page.getByRole('region', { name: 'Your mock call' });
     await expect(card.getByText(LEARNER_NAME)).toBeVisible();
     await expect(card.getByText('$9,000')).toBeVisible();
     const timer = page.getByRole('timer');
-    await expect(timer).toHaveText('Role-play · 8 min left');
+    await expect(timer).toHaveText('Mock call · 8 min left');
 
     // Someone who is not the interviewer can neither end the tile nor change what it shows. The
     // interviewer's next write lands, so the intruder's writes have been processed by then.
     await r1.mock.intrude({ phase: 'ended', leadname: 'Mallory', rpleft: '5' });
     await r1.mock.setAgentAttributes({ rpleft: '420' });
-    await expect(timer).toHaveText('Role-play · 7 min left');
+    await expect(timer).toHaveText('Mock call · 7 min left');
     await expect(tile).toHaveAttribute('data-state', 'live');
-    await expect(phase).toHaveText('Role-play briefing');
+    await expect(phase).toHaveText('Mock call briefing');
     await expect(card.getByText('Mallory')).toHaveCount(0);
     await expect(card.getByText(LEARNER_NAME)).toBeVisible();
     expect((await r1.mock.snapshot()).disconnects).toEqual([]);

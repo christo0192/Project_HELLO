@@ -117,7 +117,7 @@ describe('the same words as the classic tile', () => {
   it.each(STAGES)('%s: shows only allowed text (never a candidate name)', (_name, stage) => {
     renderTile({ stage, leadVisible: true, phase: 'transition', roleplayClock: anchorClock(480, performance.now()) });
     for (const text of textNodes(root())) {
-      const allowed = ALLOWED.has(text) || /^Role-play · /.test(text);
+      const allowed = ALLOWED.has(text) || /^Mock call · /.test(text);
       expect(allowed, `unexpected text "${text}"`).toBe(true);
     }
   });
@@ -145,7 +145,7 @@ describe('the same words as the classic tile', () => {
     expect(card).toHaveTextContent(LEAD);
     expect(card).toHaveTextContent(R1_SCENARIO_COPY.intro);
     expect(card).toHaveTextContent(R1_SCENARIO_COPY.price);
-    expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 8 min left');
+    expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 8 min left');
     expect(root()).toHaveAttribute('data-card', 'full');
     rerender(<R1MeetGlowTile {...props} phase="roleplay" leadVisible roleplayClock={anchorClock(480, performance.now())} />);
     expect(screen.getByRole('region', { name: R1_SCENARIO_COPY.heading })).toHaveClass('r1-scenario--compact');
