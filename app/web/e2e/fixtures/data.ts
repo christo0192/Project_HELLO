@@ -824,6 +824,52 @@ addSeekSession(SEEK_NORMAL_SESSION_ID, 802, 120, [
   { speaker: 'bot', text: 'Welcome back after the drop.', start_offset_sec: null, started_at_ms: SEEK_BASE_MS + 131_000 + 3_000 },
 ]);
 
+/*
+ * An earlier screening whose call rows are gone (the production shape of 2026-12-04): the session row
+ * still names its recording, its turns carry only their own stamps, and no attempt points at it. Review
+ * must seek it like the latest call, from its first turn, with every time marked as an estimate. Its
+ * file is the long silent clip, so a seek lands where it was asked to.
+ */
+export const SEEK_LEGLESS_SESSION_ID = uid('3', 803);
+const LEGLESS_BASE_MS = SEEK_BASE_MS - DAY;
+/** Seconds after the first turn: the later turn the e2e presses, and the quoted turn the weakest tick cues. */
+export const SEEK_LEGLESS_LATER_TURN_SEC = 52;
+export const SEEK_LEGLESS_QUOTE_TURN_SEC = 88;
+{
+  const candidate = CANDIDATES.find((c) => c.id === SEEK_CANDIDATE_ID)!;
+  const session = addSession(candidate, 803, { duration_sec: 125 });
+  Object.assign(session, {
+    mode: 'live',
+    status: 'completed',
+    recorded_total_sec: null,
+    recorded_legs: null,
+    connected_complete: null,
+    connected_total_sec: null,
+    recording_egress_started_at_ms: null,
+    recording_object_key: 'fixture/legless-session.ogg',
+    recording_egress_status: 'complete',
+    recording_deleted_at: null,
+    recording_revoked_at: null,
+    recording_quarantined: false,
+    created_at: iso(LEGLESS_BASE_MS - 30_000),
+    started_at: iso(LEGLESS_BASE_MS),
+  } satisfies Partial<Session>);
+  const at = (sec: number) => LEGLESS_BASE_MS + 4_000 + sec * 1000;
+  const transcript: TranscriptLine[] = [
+    { speaker: 'bot', text: 'Hello, this is the screening assistant. Is now a good time to talk?', start_offset_sec: null, started_at_ms: at(0) },
+    { speaker: 'candidate', text: 'Yes, now works for me.', start_offset_sec: null, started_at_ms: at(9) },
+    { speaker: 'bot', text: 'Tell me about the last data pipeline you rebuilt.', start_offset_sec: null, started_at_ms: at(20) },
+    { speaker: 'candidate', text: 'The nightly load. I usually start with EXPLAIN ANALYZE before I change anything.', start_offset_sec: null, started_at_ms: at(SEEK_LEGLESS_LATER_TURN_SEC) },
+    { speaker: 'bot', text: 'What happened when the volume doubled?', start_offset_sec: null, started_at_ms: at(75) },
+    { speaker: 'candidate', text: 'We moved the hot path behind a queue, and the backlog cleared within the hour.', start_offset_sec: null, started_at_ms: at(SEEK_LEGLESS_QUOTE_TURN_SEC) },
+    { speaker: 'bot', text: 'Thank you, that is everything from me today.', start_offset_sec: null, started_at_ms: at(110) },
+  ];
+  // The weakest metric quotes the hot-path answer, so Review opens cued on it.
+  const assessment = { ...v2Assessment(uid('4', 803), ROLE_SCORECARDS[ROLE_IDS.data], [2, 3, 4, 3], 'hold', 64), session_id: session.id };
+  sessionDetails[session.id] = { session, transcript, assessment };
+  if (session.id !== SEEK_LEGLESS_SESSION_ID) throw new Error('legless seek fixture id drifted');
+}
+
 function seekLeg(
   idIndex: number, seq: number, sessionId: string, admittedOffset: number, answeredOffset: number,
   over: Partial<CandidatePhoneAttempt>,

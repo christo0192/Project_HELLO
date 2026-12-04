@@ -466,6 +466,16 @@ export interface Session {
    * (`select *`). null for a worker in-band phone session.
    */
   recording_egress_started_at_ms?: number | null;
+  /**
+   * The session's recording, as `GET /api/screening/:id` sends the bare row (`select *`). Read only to
+   * know whether a session whose call rows are gone still has a file to play (Review). Absent on the
+   * candidate read.
+   */
+  recording_object_key?: string | null;
+  recording_egress_status?: string | null;
+  recording_deleted_at?: string | null;
+  recording_revoked_at?: string | null;
+  recording_quarantined?: boolean | null;
 }
 
 export type Speaker = "bot" | "candidate";

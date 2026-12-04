@@ -24,6 +24,8 @@ import {
   legTitle,
   reconnectedLegs,
   sessionLengthLabel,
+  sessionRecordingKept,
+  sessionUnseekableReason,
   sortLegs,
   turnStartMs,
   unknownLengthWords,
@@ -511,5 +513,45 @@ describe('activeTurnAt', () => {
     for (let t = 0; t <= 14; t += 0.05) {
       expect(activeTurnAt(starts, t, 0.25), `t=${t}`).toBe(oldRule(starts, t, 0.25));
     }
+  });
+});
+
+describe("a session's own recording, when its calls are gone", () => {
+  const row = (over: Partial<Session> = {}): Session => ({
+    id: 's1',
+    candidate_id: 'c1',
+    role_id: null,
+    status: 'completed',
+    mode: 'live',
+    created_at: null,
+    recording_object_key: 'sessions/s1.ogg',
+    ...over,
+  });
+
+  it('is kept only while the row names a file that nothing has taken away', () => {
+    expect(sessionRecordingKept(row())).toBe(true);
+    expect(sessionRecordingKept(row({ recording_object_key: null }))).toBe(false);
+    expect(sessionRecordingKept(row({ recording_deleted_at: '2026-12-01T00:00:00Z' }))).toBe(false);
+    expect(sessionRecordingKept(row({ recording_revoked_at: '2026-12-01T00:00:00Z' }))).toBe(false);
+    expect(sessionRecordingKept(row({ recording_quarantined: true }))).toBe(false);
+    expect(sessionRecordingKept(null)).toBe(false);
+  });
+
+  it('says why its turns cannot play in the words a call would use', () => {
+    expect(sessionUnseekableReason(row({ recording_deleted_at: '2026-12-01T00:00:00Z' }))).toBe(
+      'Recording deleted for this call, so its turns cannot start playback.',
+    );
+    expect(sessionUnseekableReason(row({ recording_quarantined: true }))).toBe(
+      'Recording withheld for this call (failed integrity check), so its turns cannot start playback.',
+    );
+    expect(sessionUnseekableReason(row({ recording_revoked_at: '2026-12-01T00:00:00Z' }))).toBe(
+      'Recording withdrawn for this call, so its turns cannot start playback.',
+    );
+    expect(sessionUnseekableReason(row({ recording_object_key: null, recording_egress_status: 'failed' }))).toBe(
+      'Recording failed for this call, so its turns cannot start playback.',
+    );
+    expect(sessionUnseekableReason(row({ recording_object_key: null }))).toBe(
+      'No recording for this call, so its turns cannot start playback.',
+    );
   });
 });

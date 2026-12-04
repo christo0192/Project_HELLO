@@ -8,10 +8,21 @@
  *
  * A seek leaves keyboard focus where it was, and a file that runs out hands Play to the next call. Both
  * are real-browser facts: jsdom cannot focus an <audio>, and only a browser orders the events of an end.
+ *
+ * An earlier screening whose call rows are gone seeks like the latest one (owner, 2026-12-04): its turns
+ * are placed from the first turn, every time says "≈", and Play starts where the bar stands. The bar can
+ * be dragged, clicked and stepped from the keyboard.
  */
 import { expect, test } from './fixtures/harness';
 import { pickSession } from './fixtures/flows';
-import { SEEK_CANDIDATE_ID, SEEK_LEG1_LATER_TURN_SEC, SEEK_LEG1_TURN_SEC } from './fixtures/data';
+import { auditA11y } from './fixtures/axe';
+import {
+  SEEK_CANDIDATE_ID,
+  SEEK_LEG1_LATER_TURN_SEC,
+  SEEK_LEG1_TURN_SEC,
+  SEEK_LEGLESS_LATER_TURN_SEC,
+  SEEK_LEGLESS_QUOTE_TURN_SEC,
+} from './fixtures/data';
 
 /** The two seek sessions share a start, so the picker tells them apart by what was recorded. */
 const NORMAL_SESSION = /Recorded 2m 0s/;
@@ -91,6 +102,85 @@ test.describe('transcript click-to-seek', () => {
     await expect(page.getByText(/no timing data/i)).toHaveCount(0);
     // Nothing was minted: a failed call has no file, and leg 2's file is not used.
     expect(app.calls.filter((c) => /\/api\/recordings\//.test(c.url))).toEqual([]);
+    app.expectHealthy();
+  });
+
+  test('an earlier screening with no call rows seeks like the latest', async ({ app, page }, testInfo) => {
+    await app.goto(`/candidates/${SEEK_CANDIDATE_ID}`);
+    await page.getByRole('tab', { name: 'Phone screening' }).click();
+    const panel = page.getByRole('tabpanel', { name: 'Phone screening' });
+    // The one session with no recorded roll-up: its call rows are gone.
+    await panel.getByRole('button', { name: /^Screening/ }).click();
+    await panel.getByRole('option').filter({ hasNotText: /Recorded/ }).click();
+    const tape = panel.getByRole('region', { name: 'Call recording and strip' });
+    const mints = () => app.calls.filter((c) => /\/api\/recordings\//.test(c.url)).length;
+
+    // Review opens cued on the weakest quote, nothing minted, and Play names that moment as an estimate.
+    const play = tape.getByRole('button', { name: /^Play/ });
+    await expect(play).toHaveText('Play from ≈01:28');
+    await expect(panel.getByText('Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.')).toBeVisible();
+    expect(mints()).toBe(0);
+
+    // Every timed turn is a button with its estimate, underlined under the pointer.
+    const later = panel.getByRole('button', { name: /^Turn 4:/ });
+    await expect(later).toContainText('≈00:52');
+    await later.hover();
+    await expect.poll(() => later.evaluate((el) => getComputedStyle(el).textDecorationLine)).toContain('underline');
+
+    // Play starts at the cued moment, never at the start of the file.
+    await play.click();
+    const audio = page.locator('#sync-workspace-audio');
+    await expect(audio).toHaveCount(1);
+    await expect
+      .poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime), { timeout: 10_000 })
+      .toBeGreaterThanOrEqual(SEEK_LEGLESS_QUOTE_TURN_SEC - 1);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeLessThan(SEEK_LEGLESS_QUOTE_TURN_SEC + 15);
+    await tape.getByRole('button', { name: 'Pause' }).click();
+
+    // A timecode plays its turn.
+    await later.click();
+    await expect
+      .poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime), { timeout: 10_000 })
+      .toBeLessThan(SEEK_LEGLESS_LATER_TURN_SEC + 15);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThanOrEqual(SEEK_LEGLESS_LATER_TURN_SEC - 1);
+    await tape.getByRole('button', { name: 'Pause' }).click();
+    await expect(tape.getByRole('button', { name: /^Play/ })).toBeVisible();
+
+    // Dragging the bar moves the position and plays nothing: a strip position is the file's own, no "≈".
+    const slider = tape.getByRole('slider', { name: 'Position in the recording' });
+    const box = (await slider.boundingBox())!;
+    const mintsBefore = mints();
+    await page.mouse.move(box.x + box.width * 0.1, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.35, box.y + box.height / 2, { steps: 4 });
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect(tape.getByRole('button', { name: /^Play from \d\d:\d\d$/ })).toBeVisible();
+    const landed = Number(await slider.getAttribute('aria-valuenow'));
+    expect(landed).toBeGreaterThan(50);
+    expect(landed).toBeLessThan(85);
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
+    expect(mints()).toBe(mintsBefore);
+
+    // Play starts where the bar was left.
+    await tape.getByRole('button', { name: /^Play from/ }).click();
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.paused), { timeout: 10_000 }).toBe(false);
+    const heard = await audio.evaluate((el: HTMLAudioElement) => el.currentTime);
+    expect(heard).toBeGreaterThanOrEqual(landed - 1);
+    expect(heard).toBeLessThan(landed + 15);
+    await tape.getByRole('button', { name: 'Pause' }).click();
+
+    // The keyboard: Home, End and a step, each said as a sentence.
+    await slider.focus();
+    await page.keyboard.press('Home');
+    await expect(slider).toHaveAttribute('aria-valuenow', '0');
+    await expect(slider).toHaveAttribute('aria-valuetext', /^0 seconds of about 1 minute 5\d seconds$/);
+    await page.keyboard.press('ArrowRight');
+    await expect(slider).toHaveAttribute('aria-valuenow', '5');
+    await page.keyboard.press('End');
+    await expect(slider).toHaveAttribute('aria-valuetext', /^1 minute 5\d seconds of about 1 minute 5\d seconds$/);
+
+    await auditA11y(page, testInfo, 'review-legless-seek', { strict: true });
     app.expectHealthy();
   });
 });

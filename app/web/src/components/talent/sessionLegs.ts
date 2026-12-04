@@ -305,7 +305,12 @@ export function groupTurnsByLeg(
  * time is known and only the audio is missing.
  */
 export function legUnseekableReason(leg: CandidatePhoneAttempt): string {
-  switch (leg.recording.reason) {
+  return unseekableWords(leg.recording.reason);
+}
+
+/** Why a call's turns cannot start playback, by the reason its recording gives. */
+export function unseekableWords(reason: CandidatePhoneAttempt['recording']['reason']): string {
+  switch (reason) {
     case 'recording_failed':
       return 'Recording failed for this call, so its turns cannot start playback.';
     case 'quarantined':
@@ -319,6 +324,38 @@ export function legUnseekableReason(leg: CandidatePhoneAttempt): string {
     default:
       return 'No recording for this call, so its turns cannot start playback.';
   }
+}
+
+/**
+ * Over the turns of a recording placed from its first turn, because the moment the file began was not
+ * kept: a phone session whose call rows are gone, or an R1 recording with no stored start.
+ */
+export const FIRST_TURN_ESTIMATE_NOTE =
+  'Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.';
+
+/**
+ * Whether a session's own recording is kept and may be played: the row names a file, and nothing has
+ * deleted, withdrawn or quarantined it. Read from the bare session row (`GET /api/screening/:id`).
+ */
+export function sessionRecordingKept(session: Session | null | undefined): boolean {
+  return (
+    !!session?.recording_object_key
+    && !session.recording_deleted_at
+    && !session.recording_revoked_at
+    && session.recording_quarantined !== true
+  );
+}
+
+/**
+ * Why a session's own recording cannot start playback, word for word as a call's would read. For a
+ * session whose call rows are gone, so the turns stand on its recording alone.
+ */
+export function sessionUnseekableReason(session: Session | null | undefined): string {
+  if (session?.recording_deleted_at) return unseekableWords('deleted');
+  if (session?.recording_quarantined === true) return unseekableWords('quarantined');
+  if (session?.recording_revoked_at) return unseekableWords('revoked');
+  if (session?.recording_egress_status === 'failed') return unseekableWords('recording_failed');
+  return unseekableWords(undefined);
 }
 
 /**

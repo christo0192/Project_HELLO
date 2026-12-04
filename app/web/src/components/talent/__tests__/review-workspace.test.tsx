@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 configure({ asyncUtilTimeout: 3000 });
 import { TranscriptionSyncWorkspace } from '../TranscriptionSyncWorkspace';
+import { installPointerEvent, pointerDown, pointerMove } from '../../../test/pointer';
 import { RoleScorecardView } from '../../session/RoleScorecardView';
 import type {
   AshbyCandidateWorkflow,
@@ -1329,6 +1330,115 @@ describe('a session read with no calls and no offsets (a worker session on the s
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /^Play from/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Turn 6:/ })).toBeNull();
+  });
+});
+
+describe('an earlier screening whose calls are gone (owner, 2026-12-04)', () => {
+  // The session row still keeps its recording; no call row names the session any more.
+  const KEPT: Session = { ...SESSION, recording_object_key: 'sessions/session-1.ogg', recording_egress_status: 'complete' };
+  const NOTE = 'Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.';
+  const legless = (session: Session = KEPT) => renderWorkspace({ session, legs: [] });
+  const slider = () => screen.getByRole('slider', { name: 'Position in the recording' });
+  let setCurrentTime: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    installPointerEvent();
+    setCurrentTime = vi.fn();
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: () => 0, set: setCurrentTime });
+  });
+
+  it('every stamped turn is a timecode that plays its estimate from the session recording', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    expect(turnButton(6)).toHaveTextContent('≈00:29');
+    expect(turnButton(6)).toHaveAccessibleName(/At about 00:29\. Click to play from here\.$/);
+    expect(mockRecordingApi.getRecordingDownloadUrl).not.toHaveBeenCalled();
+    fireEvent.click(turnButton(6));
+    await waitFor(() => expect(mockRecordingApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1'));
+    await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(29));
+    expect(mockRecordingApi.getAttemptRecordingDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('the owner\'s case: the cued moment says "Play from ≈", and Play starts there, not at the start', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    // Opened on the weakest metric's first quote: turn 8, 45 s after the first turn.
+    const play = screen.getByRole('button', { name: /^Play/ });
+    expect(play).toHaveTextContent('Play from ≈00:45');
+    expect(clock()).toBe('00:45 / 03:37');
+    fireEvent.click(play);
+    await waitFor(() => expect(mockRecordingApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1'));
+    await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(45));
+    expect(setCurrentTime).not.toHaveBeenCalledWith(0);
+  });
+
+  it('a tick plays its quote, and its chip offers to', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    expect(tick(1)).toHaveAccessibleName(/at about 00:29/);
+    expect(chip(1)).toHaveAccessibleName(/Play from here\.$/);
+    fireEvent.click(tick(1));
+    await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(29));
+  });
+
+  it('a recording that was deleted leaves the times for reading, with the reason in the call\'s own words', async () => {
+    legless({ ...KEPT, recording_deleted_at: '2026-12-01T00:00:00.000Z' });
+    await screen.findByText('What is your monthly target?');
+    expect(screen.queryByRole('button', { name: /^Turn 6:/ })).toBeNull();
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(screen.getAllByText('Recording deleted for this call, so its turns cannot start playback.').length).toBeGreaterThan(0);
+  });
+
+  it('a session with no file named keeps its times for reading too', async () => {
+    legless(SESSION);
+    await screen.findByText('What is your monthly target?');
+    expect(screen.queryByRole('button', { name: /^Turn 6:/ })).toBeNull();
+    expect(screen.getAllByText('No recording for this call, so its turns cannot start playback.').length).toBeGreaterThan(0);
+  });
+
+  it('a simulation is never estimated', async () => {
+    const simulation: Session = { ...KEPT, mode: 'simulation' };
+    legless(simulation);
+    await screen.findByText('What is your monthly target?');
+    expect(screen.queryByRole('button', { name: /^Turn 6:/ })).toBeNull();
+    expect(mockApi.getCandidatePhoneAttempts).not.toHaveBeenCalled();
+  });
+
+  it('a key on the bar moves only the position, as a place in the file, and Play then starts there', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    fireEvent.keyDown(slider(), { key: 'ArrowRight' });
+    expect(clock()).toBe('00:50 / 03:37');
+    expect(screen.getByRole('button', { name: /^Play/ })).toHaveTextContent(/^Play from 00:50$/);
+    expect(slider()).toHaveAttribute('aria-valuetext', '50 seconds of about 3 minutes 37 seconds');
+    expect(mockRecordingApi.getRecordingDownloadUrl).not.toHaveBeenCalled();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Play from/ }));
+    await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(50));
+  });
+
+  it('the audio cannot pull the playhead from under a drag, and letting go moves what plays', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    fireEvent.click(screen.getByRole('button', { name: /^Play/ }));
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+    const audio = document.querySelector('audio')!;
+    let playhead = 45;
+    Object.defineProperty(audio, 'currentTime', { configurable: true, get: () => playhead, set: setCurrentTime });
+    fireEvent.play(audio);
+    const bar = slider().parentElement!;
+    bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 24, right: 1000, bottom: 24, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    // Press at 600 px of a 217.4 s strip: about 130 s.
+    pointerDown(slider(), 600);
+    expect(clock()).toMatch(/^02:10 /);
+    playhead = 46;
+    fireEvent.timeUpdate(audio);
+    expect(clock()).toMatch(/^02:10 /);
+    pointerMove(slider(), 700);
+    fireEvent.pointerUp(slider(), { pointerId: 1, pointerType: 'mouse', clientX: 700 });
+    await waitFor(() => expect(setCurrentTime).toHaveBeenLastCalledWith(expect.closeTo(152.2, 0)));
+    expect(clock()).toMatch(/^02:32 /);
   });
 });
 
