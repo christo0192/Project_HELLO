@@ -517,12 +517,12 @@ describe('the room', () => {
       room.handlers.onLeadName('Meera Iyer');
       room.handlers.onRoleplayLeft(480);
     });
-    expect(screen.getByRole('status')).toHaveTextContent('Role-play briefing');
+    expect(screen.getByRole('status')).toHaveTextContent('Mock call briefing');
     const card = screen.getByRole('region', { name: R1_SCENARIO_COPY.heading });
     expect(card).toHaveTextContent('Meera Iyer');
     expect(card).toHaveTextContent(R1_SCENARIO_COPY.price);
     expect(card).toHaveTextContent(R1_SCENARIO_COPY.intro);
-    expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 8 min left');
+    expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 8 min left');
 
     act(() => room.handlers.onPhase('roleplay'));
     expect(screen.getByRole('status')).toHaveTextContent(R1_PHASE_LABELS.roleplay.label);

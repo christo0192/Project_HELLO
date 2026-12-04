@@ -98,6 +98,7 @@ describe('0138 shape', () => {
     // 0154_r1_meet_public_person_first.sql (M035 person first) adds the public R1 person-wide gate and lifts the pooled import with one hunk; it touches none of these tables.
     // 0155_r1_meet_videos.sql (Meet interview video) adds two R1 Meet video tables and three triggers; it touches none of these tables.
     // 0156_r1_own_status.sql (R1 own status) re-declares five R1 status functions and the 0125 relabel, widens chk_assessments_source and tags R1 rows; it touches none of these tables.
+    // 0157_shared_scorecard_view.sql (shared candidate scorecard view) adds the shared_view_settings row and two read-only functions; it touches none of these tables.
     // 0158_r1_meet_tile_reports.sql (Meet tile health report) adds one R1 Meet table and one function; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
@@ -116,6 +117,7 @@ describe('0138 shape', () => {
       '0154_r1_meet_public_person_first.sql',
       '0155_r1_meet_videos.sql',
       '0156_r1_own_status.sql',
+      '0157_shared_scorecard_view.sql',
       '0158_r1_meet_tile_reports.sql',
     ]);
   });

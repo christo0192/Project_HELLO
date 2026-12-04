@@ -789,9 +789,12 @@ describe('OpenAPI document integrity', () => {
     // bodies, no new schema. 191 + 7 = 198.
     // 0152 adds POST /api/integrations/ashby/mission-control/mappings/interview (AI Interview
     // mappings; inline bodies, no new schema). 198 + 1 = 199.
+    // M039 adds THREE shared-viewer reads, mounted before recruiter auth with their own gate: GET
+    // /api/shared/me, GET /api/shared/candidates/{id} and GET /api/shared/interview-rounds/{roundId}.
+    // 199 + 3 = 202.
     // The Meet tile health report adds ONE public candidate path: POST /api/r1/meet/tile-report
-    // (inline bodies, no new schema). 199 + 1 = 200.
-    expect(Object.keys(paths).length).toBe(200);
+    // (inline bodies, no new schema). 202 + 1 = 203.
+    expect(Object.keys(paths).length).toBe(203);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -924,7 +927,10 @@ describe('OpenAPI document integrity', () => {
     //   step, the summary, one candidate row, the list, the switch list, and the switch request and
     //   response. Every one is additionalProperties:false, and a candidate row carries the contract's
     //   eleven fields and no email, phone or Ashby id. 287 + 9 = 296.
-    expect(Object.keys(schemas).length).toBe(296);
+    // M039 adds EIGHT for the shared view: the /me answer, the view, the phone scorecard, its v1
+    //   dimensions, one metric, one R1 round, its result and its scorecard. Every one is
+    //   additionalProperties:false, and none can carry an id. 296 + 8 = 304.
+    expect(Object.keys(schemas).length).toBe(304);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

@@ -63,19 +63,19 @@ export const R1_PHASE_LABELS: Readonly<Record<R1Phase, R1PhaseLabel>> = Object.f
   opening: { label: 'Welcome', detail: 'Your interviewer is introducing the interview.' },
   icebreaker: { label: 'Getting to know you', detail: 'Talk through your background.' },
   transition: {
-    label: 'Role-play briefing',
-    detail: 'Your interviewer is setting up the role-play.',
+    label: 'Mock call briefing',
+    detail: 'Your interviewer is setting up the mock call.',
   },
   roleplay: {
-    label: 'Role-play',
+    label: 'Mock call',
     detail: 'You are the Program Advisor. The interviewer plays a prospective learner.',
   },
   aside: {
     label: 'Note from your interviewer',
-    detail: 'The role-play is paused for a moment.',
+    detail: 'The mock call is paused for a moment.',
   },
   roleplay_exit: {
-    label: 'Role-play finished',
+    label: 'Mock call finished',
     detail: 'The interviewer is speaking as themselves again.',
   },
   wrapup: { label: 'Your questions', detail: 'Ask anything about the role or the next steps.' },

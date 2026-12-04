@@ -3,7 +3,7 @@
  * migration text; the behaviour is proven on real Postgres by section G of
  * app/supabase/tests/r1_meet_public_rehearsal_assert.sql. These pin the contract:
  *
- *   1. one number (0157 belongs to another change), short lock timeout, nothing destructive;
+ *   1. one number (0157 is the shared scorecard view's), short lock timeout, nothing destructive;
  *   2. one row per booking, cascading with the booking, closed words and bounded numbers only (no
  *      jsonb, no free text), every vocabulary equal to the API's;
  *   3. the write keeps the last values, the maxima, the FIRST fallback, and stops at 40 reports;
@@ -47,10 +47,9 @@ function functionBody(): string {
 const list = (words: readonly string[]) => words.map((word) => `'${word}'`).join(', ');
 
 describe('0158 shape', () => {
-  it('is the only 0158 migration, and there is no 0157 on this branch', () => {
+  it('is the only 0158 migration', () => {
     const files = readdirSync(migrations);
     expect(files.filter((f) => f.startsWith('0158_'))).toEqual([FILE]);
-    expect(files.filter((f) => f.startsWith('0157_'))).toEqual([]);
     const lock = CODE.indexOf("set local lock_timeout = '10s';");
     expect(lock).toBeGreaterThan(-1);
     expect(lock).toBeLessThan(CODE.indexOf('create table'));

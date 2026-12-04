@@ -44,7 +44,7 @@ export function r1ScenarioGoal(flag: string | undefined): string {
 }
 
 export const R1_SCENARIO_COPY = Object.freeze({
-  heading: 'Your role-play',
+  heading: 'Your mock call',
   /** Shown until the interviewer has published the learner's name. */
   unnamedLearner: 'A prospective learner',
   intro:
@@ -58,5 +58,5 @@ export const R1_SCENARIO_COPY = Object.freeze({
   discounts: `${discountLadderText()}, depending on the payment plan`,
   goal: r1ScenarioGoal(import.meta.env.VITE_R1_ENROL_GOAL),
   inCharacter:
-    'The interviewer stays in character until they say, “Let’s pause the role-play here.”',
+    'The interviewer stays in character until they say, “Let’s pause the mock call here.”',
 });

@@ -39,6 +39,8 @@ import { canActOnRound } from '../lib/r1';
 import { attemptLabels, r1RecordingStateCopy } from '../lib/r1-recording';
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
+import { clearReturnTo, sharedLinkTarget } from '../lib/return-to';
+import { SharedScorecardFallback } from '../components/shared-view/SharedScorecardFallback';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import type { MeResponse } from '../types';
 
@@ -47,7 +49,8 @@ type Load =
   /** `stale`: the last re-read failed, so this may no longer be how the round stands. */
   | { status: 'ready'; review: R1ReviewResponse; stale: boolean }
   | { status: 'error'; message: string }
-  | { status: 'unavailable' };
+  /** `code`: the HTTP status that said so (400, 403 or 404); M039 D5 tries the shared view on 403/404. */
+  | { status: 'unavailable'; code: number };
 
 function statusOf(error: unknown): number {
   const status = (error as { status?: unknown } | null)?.status;
@@ -86,6 +89,9 @@ export function R1ReviewPage() {
   const [readKey, setReadKey] = useState(0);
   const [me, setMe] = useState<MeResponse | null>(null);
 
+  // M039: an R1 review link is a sign-in return-to now; arriving here is its consume point.
+  useEffect(clearReturnTo, []);
+
   useEffect(() => {
     let live = true;
     Promise.resolve()
@@ -97,7 +103,7 @@ export function R1ReviewPage() {
         if (!live) return;
         const status = statusOf(error);
         // 400 is an address that can never work, so a Try again would only fail the same way.
-        if (status === 400 || status === 403 || status === 404) setLoad({ status: 'unavailable' });
+        if (status === 400 || status === 403 || status === 404) setLoad({ status: 'unavailable', code: status });
         // A re-read that fails leaves the page as it was, and says so.
         else setLoad((current) => (current.status === 'ready' ? { ...current, stale: true } : { status: 'error', message: messageOf(error) }));
       });
@@ -216,17 +222,23 @@ export function R1ReviewPage() {
   }
 
   if (load.status === 'unavailable') {
+    const unavailable = (
+      <EmptyPanel
+        title="This interview is not available."
+        hint="It may have been removed, or your role may not include it."
+        action={
+          <Link to="/candidates" className="text-sm text-ink underline underline-offset-2">
+            Back to candidates
+          </Link>
+        }
+      />
+    );
+    // M039 D5: not found / forbidden (an interviewer who does not own the candidate) tries the shared
+    // view once; on anything but a 200 it is today's state, unchanged.
+    const sharedTarget = load.code === 403 || load.code === 404 ? sharedLinkTarget(`/interviews/${roundId}`) : null;
     return (
       <CandidateShell variant="inset">
-        <EmptyPanel
-          title="This interview is not available."
-          hint="It may have been removed, or your role may not include it."
-          action={
-            <Link to="/candidates" className="text-sm text-ink underline underline-offset-2">
-              Back to candidates
-            </Link>
-          }
-        />
+        {sharedTarget ? <SharedScorecardFallback target={sharedTarget}>{unavailable}</SharedScorecardFallback> : unavailable}
       </CandidateShell>
     );
   }

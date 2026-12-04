@@ -63,7 +63,7 @@ export function retimeClock(
  */
 export function roleplayClockText(secondsLeft: number): string {
   const seconds = Number.isFinite(secondsLeft) ? Math.max(0, secondsLeft) : 0;
-  if (seconds <= 0) return 'Role-play · wrapping up';
-  if (seconds < 60) return 'Role-play · under a minute left';
-  return `Role-play · ${Math.ceil(seconds / 60)} min left`;
+  if (seconds <= 0) return 'Mock call · wrapping up';
+  if (seconds < 60) return 'Mock call · under a minute left';
+  return `Mock call · ${Math.ceil(seconds / 60)} min left`;
 }

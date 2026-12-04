@@ -251,8 +251,8 @@ export async function reachLiveWithConversation(r1: R1Harness, count = 40): Prom
     await r1.mock.caption(`c${index}`, `Line ${index}. ${LONG_CAPTION}`, true);
   }
   await expect(r1.page.locator('.candidate-caption', { hasText: `Line ${count}.` })).toBeAttached();
-  await expect(r1.page.getByRole('region', { name: 'Your role-play' })).toBeVisible();
-  await expect(r1.page.getByRole('timer')).toHaveText('Role-play · 10 min left');
+  await expect(r1.page.getByRole('region', { name: 'Your mock call' })).toBeVisible();
+  await expect(r1.page.getByRole('timer')).toHaveText('Mock call · 10 min left');
 }
 
 /**
@@ -277,6 +277,6 @@ export async function reachBriefing(r1: R1Harness): Promise<void> {
   await r1.mock.setPhase('icebreaker');
   await r1.mock.caption('b1', 'Thank you. We will now move to the role-play.', true);
   await r1.mock.setAgentAttributes({ phase: 'transition', leadname: LEARNER_NAME, awaiting: 'ready' });
-  await expect(r1.page.getByRole('region', { name: 'Your role-play' })).toBeVisible();
+  await expect(r1.page.getByRole('region', { name: 'Your mock call' })).toBeVisible();
   await expect(r1.page.getByRole('button', { name: "I'm ready" })).toBeVisible();
 }

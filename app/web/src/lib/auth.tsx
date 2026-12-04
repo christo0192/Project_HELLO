@@ -46,11 +46,18 @@ import { supabase } from './supabase';
 import { api } from '../api';
 import { AUTH_UNAUTHORIZED_EVENT } from './api-client';
 import { sanitizeReturnTo } from './return-to';
+import type { MeResponse } from '../types';
 
 /* ── Types ─────────────────────────────────────────────────────────── */
 
 export type AAL = 'aal1' | 'aal2' | null;
 export type MembershipRole = 'admin' | 'interviewer' | 'viewer';
+/**
+ * M039: what kind of person the session is. `staff` has an app role (`role`);
+ * `shared_viewer` is an organisation Google account with no app role, who may
+ * open shared candidate links and nothing else. Never an app role.
+ */
+export type Principal = 'staff' | 'shared_viewer';
 
 export interface MfaFactor {
   id: string;
@@ -85,6 +92,13 @@ export interface AuthState {
    * /api/me failed/denied (fail closed).
    */
   role: MembershipRole | null;
+  /**
+   * M039: `staff` when GET /api/me answered 200; `shared_viewer` when it
+   * answered 403 and GET /api/shared/me then answered 200; null otherwise
+   * (unresolved, denied, or the check failed). Reset on sign-out and on a
+   * change of user. A shared viewer's `role` is always null.
+   */
+  principal: Principal | null;
   /**
    * True while GET /api/me is in flight. Guards against rendering any
    * recruiter/candidate data before the role resolves.
@@ -201,10 +215,55 @@ async function getVerifiedTotpFactors(): Promise<MfaFactor[]> {
   }
 }
 
-/** The server's own answer of no, as against a check that never got one. */
-function isDenial(error: unknown): boolean {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 401 || status === 403;
+function statusOf(error: unknown): number | undefined {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+/**
+ * M039: who the session is, as the server answers it.
+ *
+ *   - `staff`: GET /api/me said 200 (an app role). The shared route is never asked.
+ *   - `shared_viewer`: /api/me said 403, THEN GET /api/shared/me said 200.
+ *   - `denied`: /api/me said 401 (the client has already fired the sign-out
+ *     event, today's behaviour, and the shared route is never asked), or 403
+ *     and the shared route said no (any 4xx but 408/429).
+ *   - `failed`: no answer either way (a network error, a 5xx, a 408/429, or
+ *     anything /api/me said that was not 200/401/403): today's "role check
+ *     failed, retry" state. `staffDenied` records that /api/me itself had said
+ *     403, so the staff role it once gave is not kept on the screen.
+ *
+ * Why a staff user cannot become a shared viewer: the web alone could not tell.
+ * The server's staff check answers 403 for a real "no", but ALSO when its own
+ * database read fails, so a 403 from /api/me does not prove "no app role". The
+ * SERVER decides it: GET /api/shared/me answers 503 `service_unavailable` (never
+ * 200) for a login that has an active staff role, which lands here as `failed`,
+ * the Retry. A network error or a 5xx on either call is `failed` too. Only a 403
+ * from /api/me followed by a 200 from /api/shared/me makes a shared viewer.
+ */
+type AccessAnswer =
+  | { kind: 'staff'; me: MeResponse }
+  | { kind: 'shared_viewer' }
+  | { kind: 'denied' }
+  | { kind: 'failed'; staffDenied: boolean };
+
+async function resolveAccess(): Promise<AccessAnswer> {
+  let meStatus: number | undefined;
+  try {
+    return { kind: 'staff', me: await api.getMe() };
+  } catch (error) {
+    meStatus = statusOf(error);
+  }
+  if (meStatus === 401) return { kind: 'denied' };
+  if (meStatus !== 403) return { kind: 'failed', staffDenied: false };
+  try {
+    const shared = await api.getSharedMe();
+    return shared?.principal === 'shared_viewer' ? { kind: 'shared_viewer' } : { kind: 'denied' };
+  } catch (error) {
+    const status = statusOf(error);
+    const definitive = status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+    return definitive ? { kind: 'denied' } : { kind: 'failed', staffDenied: true };
+  }
 }
 
 /* ── Provider ──────────────────────────────────────────────────────── */
@@ -215,9 +274,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [aal, setAal] = useState<AAL>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [role, setRole] = useState<MembershipRole | null>(null);
+  const [principal, setPrincipalState] = useState<Principal | null>(null);
   const [isRoleLoading, setIsRoleLoading] = useState(false);
   const [roleCheckFailed, setRoleCheckFailed] = useState(false);
   const subscriptionRef = useRef<{ unsubscribe: () => void } | null>(null);
+  /** The principal as last set, for the quiet refresh to read without a stale closure. */
+  const principalRef = useRef<Principal | null>(null);
+  const setPrincipal = useCallback((next: Principal | null) => {
+    principalRef.current = next;
+    setPrincipalState(next);
+  }, []);
+  /**
+   * The signed-in user's id as the session says it. /api/shared/me carries no
+   * id, so a shared viewer's answer is recorded against this one.
+   */
+  const sessionUserIdRef = useRef<string | null>(null);
 
   // ADR-0011: single factor. A valid session authenticates; the API enforces
   // the active allowlist entry and role on every request.
@@ -233,22 +304,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   /** User id the current `role` was resolved for (null until resolved). */
   const roleUserIdRef = useRef<string | null>(null);
 
+  /**
+   * Apply an answer behind the loading gate (sign-in, a new user, Retry, the
+   * initial restore). Fail closed either way; only a real answer of no is
+   * "denied", anything else keeps the Retry.
+   */
+  const applyGatedAnswer = useCallback(
+    (answer: AccessAnswer, sessionUserId: string | null): void => {
+      switch (answer.kind) {
+        case 'staff':
+          setRole(answer.me.role);
+          setPrincipal('staff');
+          roleUserIdRef.current = answer.me.userId;
+          return;
+        case 'shared_viewer':
+          setRole(null);
+          setPrincipal('shared_viewer');
+          roleUserIdRef.current = sessionUserId;
+          return;
+        case 'denied':
+          setRole(null);
+          setPrincipal(null);
+          roleUserIdRef.current = null;
+          return;
+        case 'failed':
+          setRole(null);
+          setPrincipal(null);
+          roleUserIdRef.current = null;
+          setRoleCheckFailed(true);
+          return;
+      }
+    },
+    [setPrincipal],
+  );
+
   const refreshRole = useCallback(async (): Promise<void> => {
     setIsRoleLoading(true);
     setRoleCheckFailed(false);
+    // Whoever this was resolved for before, it is re-decided now.
+    setPrincipal(null);
+    const sessionUserId = sessionUserIdRef.current;
     try {
-      const me = await api.getMe();
-      setRole(me.role);
-      roleUserIdRef.current = me.userId;
-    } catch (error) {
-      setRole(null);
-      roleUserIdRef.current = null;
-      // Fail closed either way. Only a real answer of no is "denied".
-      setRoleCheckFailed(!isDenial(error));
+      applyGatedAnswer(await resolveAccess(), sessionUserId);
     } finally {
       setIsRoleLoading(false);
     }
-  }, []);
+  }, [applyGatedAnswer, setPrincipal]);
 
   /**
    * Re-read the role WITHOUT raising `isRoleLoading`. Used when the session
@@ -260,20 +361,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    * authoritative on every request and a 401 still signs the user out.
    */
   const refreshRoleInBackground = useCallback(async (): Promise<void> => {
-    try {
-      const me = await api.getMe();
-      setRole(me.role);
-      roleUserIdRef.current = me.userId;
-    } catch (error) {
-      // An explicit denial (allowlist entry revoked or deactivated → 403)
-      // fails closed exactly as the gated path does. Only a transport
-      // failure keeps the resolved role; the server enforces every call.
-      if (isDenial(error)) {
+    const sessionUserId = sessionUserIdRef.current;
+    const answer = await resolveAccess();
+    switch (answer.kind) {
+      case 'staff':
+        setRole(answer.me.role);
+        setPrincipal('staff');
+        roleUserIdRef.current = answer.me.userId;
+        return;
+      case 'shared_viewer':
         setRole(null);
+        setPrincipal('shared_viewer');
+        roleUserIdRef.current = sessionUserId;
+        return;
+      case 'denied':
+        // An explicit denial (allowlist entry revoked or deactivated → 403,
+        // and no shared access either) fails closed exactly as the gated path
+        // does.
+        setRole(null);
+        setPrincipal(null);
         roleUserIdRef.current = null;
-      }
+        return;
+      case 'failed':
+        // Only a transport failure keeps what was resolved; the server
+        // enforces every call. When /api/me itself said 403 and the shared check
+        // gave no answer (a staff login gets 503 there, M039), the staff role is
+        // not kept on screen: fail closed in place with the Retry, never the
+        // shared-only page. A shared viewer keeps their place (403 is what
+        // /api/me says to them).
+        if (!answer.staffDenied || principalRef.current === 'shared_viewer') return;
+        setRole(null);
+        setPrincipal(null);
+        roleUserIdRef.current = null;
+        setRoleCheckFailed(true);
+        return;
     }
-  }, []);
+  }, [setPrincipal]);
 
   /* ── Refresh session, AAL, and authoritative role ──────────────── */
   const refreshSession = useCallback(async () => {
@@ -282,6 +405,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } = await supabase.auth.getSession();
     setSession(currentSession);
     setUser(currentSession?.user ?? null);
+    sessionUserIdRef.current = currentSession?.user?.id ?? null;
 
     const level = await getAalLevel();
     setAal(level);
@@ -291,8 +415,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await refreshRole();
     } else {
       setRole(null);
+      setPrincipal(null);
     }
-  }, [refreshRole]);
+  }, [refreshRole, setPrincipal]);
 
   /* ── Sign in ──────────────────────────────────────────────────── */
   const signIn = useCallback(
@@ -345,10 +470,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setAal(null);
     setRole(null);
+    setPrincipal(null);
+    sessionUserIdRef.current = null;
     setIsLoading(false);
 
     await supabase.auth.signOut();
-  }, []);
+  }, [setPrincipal]);
 
   /* ── TOTP enrollment ──────────────────────────────────────────── */
   const enrollMfa = useCallback(async () => {
@@ -440,6 +567,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (cancelled) return;
       setSession(initialSession);
       setUser(initialSession?.user ?? null);
+      const sessionUserId = initialSession?.user?.id ?? null;
+      sessionUserIdRef.current = sessionUserId;
 
       if (initialSession) {
         const level = await getAalLevel();
@@ -448,17 +577,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // ADR-0011: role resolves for any valid session, not only aal2.
         if (!cancelled) setIsRoleLoading(true);
         try {
-          const me = await api.getMe();
-          if (!cancelled) {
-            setRole(me.role);
-            roleUserIdRef.current = me.userId;
-          }
-        } catch (error) {
-          if (!cancelled) {
-            setRole(null);
-            roleUserIdRef.current = null;
-            setRoleCheckFailed(!isDenial(error));
-          }
+          const answer = await resolveAccess();
+          if (!cancelled) applyGatedAnswer(answer, sessionUserId);
         } finally {
           if (!cancelled) setIsRoleLoading(false);
         }
@@ -470,7 +590,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyGatedAnswer]);
 
   /* ── Listen for auth state changes ────────────────────────────── */
   useEffect(() => {
@@ -479,6 +599,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } = supabase.auth.onAuthStateChange((_event, currentSession) => {
       setSession(currentSession);
       setUser(currentSession?.user ?? null);
+      sessionUserIdRef.current = currentSession?.user?.id ?? null;
 
       // A refreshed token or the initial replay carries no new authorization
       // facts: the role lives on the server allowlist, not in the JWT, and
@@ -491,6 +612,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (_event === 'SIGNED_OUT') {
         setAal(null);
         setRole(null);
+        setPrincipal(null);
         roleUserIdRef.current = null;
         setIsRoleLoading(false);
         if (subscriptionRef.current) {
@@ -508,7 +630,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         // Same user, role already resolved (tab focus re-announces the
         // session as SIGNED_IN): refresh quietly. New or different user:
-        // resolve with the loading gate so nothing renders before the role.
+        // resolve with the loading gate so nothing renders before the role
+        // (refreshRole resets the principal first).
         if (roleUserIdRef.current != null && roleUserIdRef.current === currentSession.user.id) {
           refreshRoleInBackground();
         } else {
@@ -516,6 +639,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       } else {
         setRole(null);
+        setPrincipal(null);
         setIsRoleLoading(false);
       }
     });
@@ -523,7 +647,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       subscription.unsubscribe();
     };
-  }, [refreshRole, refreshRoleInBackground]);
+  }, [refreshRole, refreshRoleInBackground, setPrincipal]);
 
   /* ── Memoised context value ───────────────────────────────────── */
   const value = useMemo<AuthState>(
@@ -536,6 +660,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isAuthenticated,
       factors: NO_FACTORS,
       role,
+      principal,
       isRoleLoading,
       roleCheckFailed,
       retryRoleCheck: refreshRole,
@@ -554,6 +679,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       needsMfa,
       isAuthenticated,
       role,
+      principal,
       isRoleLoading,
       roleCheckFailed,
       refreshRole,

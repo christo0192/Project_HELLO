@@ -383,6 +383,90 @@ async function phoneScreening(db: R1DbClient, candidateId: string): Promise<R1Re
   }
 }
 
+/**
+ * Is an attempt made at `createdAt` covered by the round's latest withdrawal or decline (`cutoff`, epoch
+ * ms, from `withdrawalCutoffs`)? The erase rule's own test. A time that cannot be read is treated as
+ * covered: hiding is the safe direction.
+ */
+export function r1AttemptWithdrawn(cutoff: number | undefined, createdAt: unknown): boolean {
+  if (cutoff === undefined) return false;
+  const at = Date.parse(String(createdAt));
+  return !Number.isFinite(at) || at <= cutoff;
+}
+
+/**
+ * The narrow assessment read for a reader that keeps only the deciding `assessment` (the shared
+ * scorecard view): `raw` itself holds the model's runs, so only its two closed parts are read, by JSON
+ * path. `readR1DecidingAssessment` puts them back where `assessmentOf` reads them.
+ */
+export const R1_DECIDING_ASSESSMENT_COLUMNS_NARROW =
+  'id,session_id,revision,recommendation,overall_score,scoring_status,score_scale_max,metric_results,created_at,'
+  + 'raw_r1:raw->r1,raw_recommendation:raw->>recommendation';
+
+/**
+ * The assessment that decided a round, as the review shows it: nothing while an appeal withholds scores
+ * or the round has no assessment; the stored row through `assessmentOf` (the shown verdict with the
+ * always-acts switch), its rationales and quotes dropped when `wordsHiddenFor` its session says the
+ * candidate withdrew consent. `ok: false` when the read fails. Used by `readR1Review` and by
+ * `readR1RoundAssessment`, so both answer with the same rules.
+ */
+export async function readR1DecidingAssessment(
+  db: R1DbClient,
+  input: {
+    assessmentId: unknown;
+    scoresWithheld: boolean;
+    alwaysActs: boolean;
+    columns: string;
+    wordsHiddenFor: (sessionId: string) => boolean;
+  },
+): Promise<{ ok: true; assessment: R1ReviewAssessment | null } | { ok: false }> {
+  if (input.scoresWithheld || typeof input.assessmentId !== 'string') return { ok: true, assessment: null };
+  const { data, error } = await db.from('assessments').select(input.columns).eq('id', input.assessmentId).maybeSingle();
+  if (error) return { ok: false };
+  if (!data) return { ok: true, assessment: null };
+  let row = data as Row;
+  // The narrow read carries `raw`'s two closed parts under their own names.
+  if (!('raw' in row) && ('raw_r1' in row || 'raw_recommendation' in row)) {
+    row = { ...row, raw: { r1: row.raw_r1, recommendation: row.raw_recommendation } };
+  }
+  return { ok: true, assessment: assessmentOf(row, input.wordsHiddenFor(String(row.session_id)), input.alwaysActs) };
+}
+
+/**
+ * Only the deciding assessment of one round, with the review's rules (`readR1DecidingAssessment`) and
+ * the review's withdrawal test (`r1AttemptWithdrawn` over the round's attempts), and none of its other
+ * reads: no transcript, log, recording or Meet video. A live attempt changes only the transcript the
+ * review reads, never `assessment`. `round.id` must be the stored spelling. Never rejects.
+ */
+export async function readR1RoundAssessment(
+  db: R1DbClient,
+  round: { id: string; assessment_id: unknown },
+  scoresWithheld: boolean,
+): Promise<{ ok: true; assessment: R1ReviewAssessment | null } | { ok: false }> {
+  if (scoresWithheld || typeof round.assessment_id !== 'string') return { ok: true, assessment: null };
+  try {
+    const [attemptsRead, cutoffs] = await Promise.all([
+      db.from('interview_round_attempts').select('session_id,created_at').eq('round_id', round.id),
+      withdrawalCutoffs(db, [round.id]),
+    ]);
+    if (attemptsRead.error) return { ok: false };
+    const attemptRows = (Array.isArray(attemptsRead.data) ? attemptsRead.data : []) as Row[];
+    const cutoff = cutoffs.get(round.id);
+    return await readR1DecidingAssessment(db, {
+      assessmentId: round.assessment_id,
+      scoresWithheld,
+      alwaysActs: r1VerdictAlwaysActsEnabled(),
+      columns: R1_DECIDING_ASSESSMENT_COLUMNS_NARROW,
+      wordsHiddenFor: (sessionId) => {
+        const attempt = attemptRows.find((row) => String(row.session_id) === sessionId);
+        return attempt !== undefined && r1AttemptWithdrawn(cutoff, attempt.created_at);
+      },
+    });
+  } catch {
+    return { ok: false };
+  }
+}
+
 /** Never rejects: Express 4 does not catch a rejection from an async route handler. */
 export async function readR1Review(
   db: R1DbClient,
@@ -431,12 +515,7 @@ export async function readR1Review(
     } catch { /* the audio summary as before */ }
 
     const cutoff = cutoffs.get(storedRoundId);
-    const withdrawnFor = (createdAt: unknown): boolean => {
-      if (cutoff === undefined) return false;
-      const at = Date.parse(String(createdAt));
-      // A time that cannot be read is treated as covered: hiding is the safe direction.
-      return !Number.isFinite(at) || at <= cutoff;
-    };
+    const withdrawnFor = (createdAt: unknown): boolean => r1AttemptWithdrawn(cutoff, createdAt);
 
     const sessions = new Map<string, Row>();
     for (const row of (Array.isArray(sessionsRead.data) ? sessionsRead.data : []) as Row[]) sessions.set(String(row.id), row);
@@ -522,16 +601,15 @@ export async function readR1Review(
       });
       if (projected) callMaps.push(projected);
     });
-    let assessment: R1ReviewAssessment | null = null;
-    if (!scoresWithheld && typeof round.assessment_id === 'string') {
-      const { data, error } = await db.from('assessments').select(ASSESSMENT_COLUMNS).eq('id', round.assessment_id).maybeSingle();
-      if (error) return UNAVAILABLE;
-      if (data) {
-        const row = data as Row;
-        const scored = attempts.find((attempt) => attempt.session_id === String(row.session_id));
-        assessment = assessmentOf(row, scored?.transcript_hidden === true, alwaysActs);
-      }
-    }
+    const decided = await readR1DecidingAssessment(db, {
+      assessmentId: round.assessment_id,
+      scoresWithheld,
+      alwaysActs,
+      columns: ASSESSMENT_COLUMNS,
+      wordsHiddenFor: (sessionId) => attempts.find((attempt) => attempt.session_id === sessionId)?.transcript_hidden === true,
+    });
+    if (!decided.ok) return UNAVAILABLE;
+    const assessment: R1ReviewAssessment | null = decided.assessment;
 
     const replacedAssessments: R1ReviewAssessment[] = [];
     const otherSessions = sessionIds.filter((sessionId) => sessionId !== assessment?.session_id);

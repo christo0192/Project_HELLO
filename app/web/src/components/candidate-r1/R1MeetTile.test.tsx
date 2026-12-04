@@ -88,7 +88,7 @@ describe('every stage', () => {
         roleplayClock: anchorClock(480, 0),
       });
       for (const text of textNodes(container)) {
-        if (/^Role-play · /.test(text)) continue;
+        if (/^Mock call · /.test(text)) continue;
         expect(ALLOWED.has(text), `unexpected text "${text}" (${stage.name}, ${phase})`).toBe(true);
       }
       unmount();
@@ -195,7 +195,7 @@ describe('the live tile', () => {
     expect(within(card).getByText(R1_SCENARIO_COPY.price)).toBeVisible();
     // The briefing shows the whole card.
     expect(within(card).getByText(R1_SCENARIO_COPY.intro)).toBeVisible();
-    expect(screen.getByRole('timer')).toHaveTextContent('Role-play · 8 min left');
+    expect(screen.getByRole('timer')).toHaveTextContent('Mock call · 8 min left');
     // The clock sits outside the phase region, so it never re-announces the panel.
     expect(screen.getByRole('timer').closest('[aria-live]')).toBeNull();
   });
