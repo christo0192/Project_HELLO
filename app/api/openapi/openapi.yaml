@@ -8310,7 +8310,7 @@ paths:
       tags: [auth]
       operationId: getSharedViewerMe
       summary: Is the caller a shared viewer (M039)? An organisation Google sign-in, needing no app role.
-      description: 'Mounted before recruiter authentication with its own middleware, on this route only: a verified token with a confirmed company email and a canonical session_id claim, then resolve_shared_viewer_access (0157) must answer ok: the switch is on, the login is proven by a Google Workspace identity, THIS session is an oauth sign-in and no disabled allowlist entry covers it. Switched off and denied answer the same 403. Never sets a recruiter session; any other method under /api/shared falls through to recruiter authentication. 30 requests a minute per viewer (429). Cache-Control: no-store.'
+      description: 'Mounted before recruiter authentication with its own middleware, on this route only: a verified token with a confirmed company email and a canonical session_id claim, then resolve_shared_viewer_access (0157) must answer ok: the switch is on, the login is proven by a Google Workspace identity, THIS session is an oauth sign-in, no other Google account without an accepted hosted domain is linked to the login, and no disabled allowlist entry covers it. Switched off and denied answer the same 403, and a denial writes nothing. A login with an active app role passes the gate but is answered 503 here (the candidate routes serve it, decision D5). Never sets a recruiter session; any other method under /api/shared falls through to recruiter authentication. 30 requests a minute per viewer (429). Cache-Control: no-store.'
       responses:
         '200':
           description: The caller is a shared viewer.
@@ -8331,6 +8331,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '429': { description: More than 30 requests a minute from this viewer (rate_limit_exceeded). }
+        '503': { description: 'The login holds an active app role (an allowlist entry linked to it), so it is never called a shared viewer: the staff role check that led here must be retried (service_unavailable).' }
 
   /api/shared/candidates/{id}:
     get:

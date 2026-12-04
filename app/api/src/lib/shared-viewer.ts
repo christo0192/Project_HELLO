@@ -15,13 +15,17 @@
  *   4. an accepted company address (the ONE domain list, `normalizeEmailForAccess`) else 403
  *   5. the token's `sub` is this user and its `session_id` a canonical UUID else 403
  *      (read from the token only AFTER step 2 verified it)
- *   6. `resolve_shared_viewer_access(user, session)` answers ok else 403
- *      (0157: the switch, the login, the Google Workspace proof, THIS session
- *      an oauth sign-in, no disabled allowlist entry). "Switched off" and
- *      "denied" give the same 403.
- *   7. `req.sharedViewer = { id }` — nothing else is kept on the request.
+ *   6. `resolve_shared_viewer_access(user, session)` answers ok with a boolean
+ *      `has_role` else 403 (0157: the switch, the login, the Google Workspace
+ *      proof, THIS session an oauth sign-in, no disabled allowlist entry).
+ *      "Switched off" and "denied" give the same 403.
+ *   7. `req.sharedViewer = { id, hasRole }` — nothing else is kept on the request.
+ *      `hasRole`: an ACTIVE allowlist entry is linked to this login (staff). The
+ *      candidate routes ignore it (staff may use them, D5); GET /me does not
+ *      call a staff login a shared viewer.
  *
- * A 403 is audited fail-open (`rbac.access_denied`, reason `shared_view_denied`).
+ * A denial writes nothing (as the staff sign-in check): any Google account
+ * could otherwise make the API write one audit row per call.
  */
 
 import type { NextFunction, Request, Response } from 'express';
@@ -33,12 +37,13 @@ import {
   verifyToken,
   type TokenVerifier,
 } from './auth.js';
-import { getAuditSink, minimizeIp, type AuditSink } from './audit.js';
 import { supabase } from './supabase.js';
 
 export interface SharedViewer {
-  /** The Supabase Auth user id. Nothing else about the person is kept on the request. */
+  /** The Supabase Auth user id. */
   readonly id: string;
+  /** An ACTIVE allowlist entry is linked to this login: a staff member, never told they are a shared viewer. */
+  readonly hasRole: boolean;
 }
 
 declare global {
@@ -51,7 +56,10 @@ declare global {
 }
 
 /** The database's answer (0157). Anything but `ok` is a 403. */
-export type SharedAccessDecision = 'ok' | 'denied' | 'disabled';
+export type SharedAccessDecision =
+  | { readonly status: 'ok'; readonly hasRole: boolean }
+  | { readonly status: 'denied' }
+  | { readonly status: 'disabled' };
 
 export type SharedAccessResolver = (userId: string, sessionId: string) => Promise<SharedAccessDecision>;
 
@@ -67,18 +75,21 @@ export interface SharedViewerDeps {
   resolveShared?: SharedAccessResolver;
   /** Service-role client for the default resolver. */
   db?: SharedRpcClient;
-  /** Audit sink for denials. Defaults to the app's sink. */
-  auditSink?: AuditSink;
 }
 
 export type SharedViewerResult =
   | { ok: true; viewer: SharedViewer }
-  | { ok: false; status: 401 | 403; userId: string | null };
+  | { ok: false; status: 401 | 403 };
 
 /** Lower-case canonical UUID only: what Supabase issues for user and session ids. */
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The default resolver: the 0157 RPC. An error, a throw or any other answer is `denied`. */
+const DENIED: SharedAccessDecision = Object.freeze({ status: 'denied' });
+
+/**
+ * The default resolver: the 0157 RPC. An error, a throw, any other answer, or an `ok` without a
+ * boolean `has_role` (a malformed answer: never guess whether this is staff) is `denied`.
+ */
 export function createDefaultSharedAccessResolver(db: SharedRpcClient = supabase as unknown as SharedRpcClient): SharedAccessResolver {
   return async (userId, sessionId) => {
     try {
@@ -86,13 +97,13 @@ export function createDefaultSharedAccessResolver(db: SharedRpcClient = supabase
         p_user_id: userId,
         p_session_id: sessionId,
       });
-      if (error || !data || typeof data !== 'object') return 'denied';
-      const status = (data as { status?: unknown }).status;
-      if (status === 'ok') return 'ok';
-      if (status === 'disabled') return 'disabled';
-      return 'denied';
+      if (error || !data || typeof data !== 'object') return DENIED;
+      const answer = data as { status?: unknown; has_role?: unknown };
+      if (answer.status === 'ok' && typeof answer.has_role === 'boolean') return { status: 'ok', hasRole: answer.has_role };
+      if (answer.status === 'disabled') return { status: 'disabled' };
+      return DENIED;
     } catch {
-      return 'denied';
+      return DENIED;
     }
   };
 }
@@ -104,67 +115,47 @@ export async function resolveSharedViewer(
 ): Promise<SharedViewerResult> {
   try {
     const token = extractBearerToken(rawAuthorization);
-    if (!token) return { ok: false, status: 401, userId: null };
+    if (!token) return { ok: false, status: 401 };
 
     const verified = await verifyToken(token, deps.getUser ? { getUser: deps.getUser } : {});
-    if (!verified.ok) return { ok: false, status: verified.status, userId: null };
+    if (!verified.ok) return { ok: false, status: verified.status };
     const user = verified.user;
     const userId = CANONICAL_UUID.test(user.id) ? user.id : null;
-    if (!userId) return { ok: false, status: 403, userId: null };
+    if (!userId) return { ok: false, status: 403 };
 
-    if (user.emailVerified !== true) return { ok: false, status: 403, userId };
-    if (normalizeEmailForAccess(user.email ?? '') === null) return { ok: false, status: 403, userId };
+    if (user.emailVerified !== true) return { ok: false, status: 403 };
+    if (normalizeEmailForAccess(user.email ?? '') === null) return { ok: false, status: 403 };
 
     // The token was verified above, so its claims are Supabase's own.
     const claims = parseJwtPayload(token);
     const sessionId = claims?.session_id;
-    if (claims?.sub !== userId) return { ok: false, status: 403, userId };
-    if (typeof sessionId !== 'string' || !CANONICAL_UUID.test(sessionId)) return { ok: false, status: 403, userId };
+    if (claims?.sub !== userId) return { ok: false, status: 403 };
+    if (typeof sessionId !== 'string' || !CANONICAL_UUID.test(sessionId)) return { ok: false, status: 403 };
 
     let decision: SharedAccessDecision;
     try {
       decision = await deps.resolveShared(userId, sessionId);
     } catch {
-      return { ok: false, status: 403, userId };
+      return { ok: false, status: 403 };
     }
-    if (decision !== 'ok') return { ok: false, status: 403, userId };
-    return { ok: true, viewer: { id: userId } };
+    if (decision?.status !== 'ok') return { ok: false, status: 403 };
+    return { ok: true, viewer: { id: userId, hasRole: decision.hasRole === true } };
   } catch {
-    return { ok: false, status: 401, userId: null };
-  }
-}
-
-/** A 403 on a shared route, recorded fail-open. Never throws. */
-async function auditSharedDenial(req: Request, userId: string | null, sink: AuditSink): Promise<void> {
-  try {
-    await sink({
-      event: 'rbac.access_denied',
-      correlationId: (req as unknown as { correlationId?: string }).correlationId ?? null,
-      userId,
-      userRole: 'shared_viewer',
-      method: req.method,
-      path: `${req.baseUrl ?? ''}${req.path ?? ''}`,
-      statusCode: 403,
-      metadata: { resource: 'shared_view', reason: 'shared_view_denied' },
-      timestamp: new Date().toISOString(),
-      sourceIp: minimizeIp(req.ip ?? req.socket?.remoteAddress),
-    });
-  } catch {
-    // Fail-open: a denial must never become a 500.
+    return { ok: false, status: 401 };
   }
 }
 
 /**
  * The shared viewer middleware. Attach it to the shared routes ONLY (never to a
- * prefix): it sets `req.sharedViewer` and never `req.authUser`.
+ * prefix): it sets `req.sharedViewer` and never `req.authUser`. A denial
+ * answers 401/403 and writes nothing.
  */
 export function createRequireSharedViewer(deps: SharedViewerDeps = {}) {
   const resolveShared = deps.resolveShared ?? createDefaultSharedAccessResolver(deps.db);
   return (req: Request, res: Response, next: NextFunction): void => {
     resolveSharedViewer(req.headers.authorization, { getUser: deps.getUser, resolveShared })
-      .then(async (result) => {
+      .then((result) => {
         if (!result.ok) {
-          if (result.status === 403) await auditSharedDenial(req, result.userId, deps.auditSink ?? getAuditSink());
           res.status(result.status).json(authErrorBody(result.status));
           return;
         }
