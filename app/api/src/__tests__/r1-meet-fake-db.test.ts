@@ -1017,8 +1017,8 @@ describe('the tables answer the store, and the test aids work', () => {
     h.db.enqueue({ payload: { kind: 'recall_event', event_type: 'bot.done', recall_bot_id: bot, booking_id: a.id, occurred_at: NOW, sub_code: null, participant: null }, dedupKey: 'r1-meet:receipt:x4' });
     const events = await h.db.store.participantEvents(bot);
     expect(events).toEqual([
-      { type: 'leave', participantId: 11, isBot: null, occurredAt: NOW },
-      { type: 'join', participantId: 11, isBot: null, occurredAt: NOW },
+      { type: 'leave', participantId: 11, isBot: null, occurredAt: NOW, isHost: null },
+      { type: 'join', participantId: 11, isBot: null, occurredAt: NOW, isHost: null },
     ]);
   });
 
