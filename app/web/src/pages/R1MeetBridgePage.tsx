@@ -17,7 +17,7 @@ import {
   type R1MeetRoomController,
   type R1MeetRoomHandlers,
 } from '../lib/r1/r1-meet-room';
-import { isLeadCardVisible, type R1Phase } from '../lib/r1/r1-phase';
+import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1-phase';
 
 /**
  * The Meet bridge page, `/candidate/r1/meet#t=<ticket>` (M034 S07; contract sections 4 and 9,
@@ -139,7 +139,7 @@ export function R1MeetBridgePage() {
         const now = performance.now();
         setRoleplayClock((clock) => retimeClock(clock, previous, next, now));
         setPhase(next);
-        if (next !== 'paused_disconnected' && next !== 'ended') setLastActive(next);
+        if (!isR1ResumingPause(next) && next !== 'ended') setLastActive(next);
       },
       onLeadName: setLeadName,
       onRoleplayLeft: (seconds) => {

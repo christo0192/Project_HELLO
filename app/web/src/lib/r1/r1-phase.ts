@@ -40,6 +40,9 @@ export const R1_PHASES = [
   'finishing',
   'paused_disconnected',
   'aborted',
+  // Meet only, R1_MEET_MEDIA_REQUIRED=on: paused until the candidate's camera and microphone are on.
+  // An older page ignores it (parseR1Phase answers null, the previous label stays).
+  'paused_media',
   'ended',
 ] as const;
 
@@ -89,6 +92,10 @@ export const R1_PHASE_LABELS: Readonly<Record<R1Phase, R1PhaseLabel>> = Object.f
     label: 'Stopping early',
     detail: 'A technical problem on our side ended the interview.',
   },
+  paused_media: {
+    label: 'Interview paused',
+    detail: 'Please turn on your camera and microphone to continue.',
+  },
   ended: { label: 'Interview complete', detail: 'Thank you for your time.' },
 });
 
@@ -119,11 +126,20 @@ const LEAD_CARD_PHASES: ReadonlySet<R1Phase> = new Set<R1Phase>([
 ]);
 
 /**
- * Whether the lead card should be on screen. While the interview is paused for
- * a disconnect the card follows the phase the interview will resume in.
+ * The two pauses that resume the phase they interrupted: a disconnect, and (Meet only) a camera or
+ * microphone that is off. Neither is an "active" phase the page should remember.
+ */
+export function isR1ResumingPause(phase: R1Phase | null): boolean {
+  return phase === 'paused_disconnected' || phase === 'paused_media';
+}
+
+/**
+ * Whether the lead card should be on screen. While the interview is paused (a
+ * disconnect, or a camera or microphone that is off) the card follows the phase
+ * the interview will resume in.
  */
 export function isLeadCardVisible(phase: R1Phase | null, lastActive: R1Phase | null): boolean {
-  const effective = phase === 'paused_disconnected' ? lastActive : phase;
+  const effective = isR1ResumingPause(phase) ? lastActive : phase;
   return effective !== null && LEAD_CARD_PHASES.has(effective);
 }
 
