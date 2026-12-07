@@ -60,6 +60,7 @@ import phone_stt_shadow
 import phone_warm_facts
 import phone_casual_acks  # M036 S25 (pure; imports no phone module)
 import phone_early_answers  # M036 S23 (pure; imports no phone module)
+import phone_part_gates  # M036 S27 (pure, stdlib only; imports no phone module)
 from observability import StructuredLogger, get_correlation_id
 from provider_resilience import (
     BusinessError,
@@ -3908,7 +3909,7 @@ def phone_spoken_question(text: Any) -> str | None:
 class PhonePlanQuestion:
     """One question in the immutable plan, with topic and speech separated."""
 
-    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint", "objective_text")
+    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint", "objective_text", "auto_parts")
 
     def __init__(self, key: str, text: str, mandatory: bool, hint: str | None) -> None:
         spoken_text = phone_spoken_question(text)
@@ -3930,6 +3931,10 @@ class PhonePlanQuestion:
         # The objective that answer/coverage matching judges: the stored text,
         # or the rewritten question when S09 reworded it (same object when OFF).
         self.objective_text = spoken_text if rewritten else text
+        # M036 S27: the question's auto parts (the API's stored parts of this
+        # text, re-validated by `phone_part_gates`), or None. Read only by the
+        # S27 doubt path when its switch is on; None is today's behaviour.
+        self.auto_parts = None
 
 
 def phone_resume_evidence(facts: Any) -> dict[str, Any]:
@@ -4073,6 +4078,11 @@ class PhoneAssessmentState:
                         )
                     except ValueError:
                         continue
+                    # M036 S27: tolerant, never refuses a plan (a bad or absent
+                    # `parts` field is simply no parts for this question).
+                    question.auto_parts = phone_part_gates.plan_parts(
+                        question.text, entry.get("parts"),
+                    )
                     state.questions.append(question)
 
         if not state.questions or declared != len(state.questions):
