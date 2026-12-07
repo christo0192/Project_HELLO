@@ -284,19 +284,24 @@ test.describe('key states', () => {
 
   test('role filters list only Ashby-mapped roles, by title, with no mappings read', async ({ app, page }) => {
     // The seed maps three roles (live, paused, drift) and leaves three
-    // unmapped; the roles route flags each (fixtures/api-router.ts).
+    // unmapped; the roles route flags each (fixtures/api-router.ts). The
+    // Candidates dropdown lists the Ashby JOBS instead (one per mapping, each
+    // named like its role in this seed), read from /api/candidates/ashby-jobs.
     const MAPPED = ['Data Analyst', 'Frontend Engineer', 'Senior Backend Engineer'];
     const UNMAPPED = ['Site Reliability Engineer', 'Customer Success Associate', 'QA Automation Engineer'];
     const mappingsReads = () =>
       app.calls.filter((c) => c.method === 'GET' && new URL(c.url).pathname.endsWith('/mission-control/mappings'));
 
-    for (const path of ['/dashboard', '/candidates']) {
+    for (const [path, name, all] of [
+      ['/dashboard', /^Filter by role/, 'All roles'],
+      ['/candidates', /^Filter by Ashby job/, 'All jobs'],
+    ] as const) {
       await app.goto(path);
-      const filter = page.getByRole('button', { name: /^Filter by role/ }).first();
+      const filter = page.getByRole('button', { name }).first();
       await expect(filter).toBeVisible();
       await filter.click();
       const options = page.getByRole('listbox').first().getByRole('option');
-      await expect(options).toHaveText(['All roles', ...MAPPED]);
+      await expect(options).toHaveText([all, ...MAPPED]);
       for (const title of UNMAPPED) {
         await expect(options.filter({ hasText: title })).toHaveCount(0);
       }
@@ -312,44 +317,45 @@ test.describe('key states', () => {
     await app.goto('/candidates');
     const scope = page.getByRole('group', { name: 'Filter by Ashby job status' });
     await expect(scope).toBeVisible();
-    const roleFilter = page.getByRole('button', { name: /^Filter by role/ }).first();
-    const expectRoles = async (names: string[]) => {
-      await roleFilter.click();
+    const jobFilter = page.getByRole('button', { name: /^Filter by Ashby job/ }).first();
+    const expectJobs = async (names: string[]) => {
+      await jobFilter.click();
       await expect(page.getByRole('listbox').first().getByRole('option')).toHaveText(names);
       await page.keyboard.press('Escape');
     };
 
     await scope.getByRole('button', { name: /^Active/ }).click();
     await expect(page).toHaveURL(/ashby=active/);
-    // The role control keeps listing every mapped role: the scope and the
-    // role intersect, the scope never narrows the dropdown.
-    const allMapped = ['All roles', 'Data Analyst', 'Frontend Engineer', 'Senior Backend Engineer'];
-    await expectRoles(allMapped);
+    // The job control keeps listing every job, live and paused: the scope and
+    // the job intersect, the scope never narrows the dropdown.
+    const allJobs = ['All jobs', 'Data Analyst', 'Frontend Engineer', 'Senior Backend Engineer'];
+    await expectJobs(allJobs);
     await expect(page.getByText('Ashby jobs: Active').first()).toBeVisible();
 
     await scope.getByRole('button', { name: /^Paused/ }).click();
     await expect(page).toHaveURL(/ashby=paused/);
-    await expectRoles(allMapped);
+    await expectJobs(allJobs);
     // The router commits the URL a beat before React re-renders; act on the
     // settled UI, as a person would.
     await expect(scope.getByRole('button', { name: /^Paused/ })).toHaveAttribute('aria-pressed', 'true');
 
-    // A role is kept when a segment is chosen, and the URL carries both.
-    await roleFilter.click();
+    // A job is kept when a segment is chosen, and the URL carries both.
+    await jobFilter.click();
     await page.getByRole('listbox').first().getByRole('option', { name: 'Data Analyst' }).click();
-    await expect(page).toHaveURL(/role=/);
+    await expect(page).toHaveURL(/job=/);
     await expect(page).toHaveURL(/ashby=paused/);
+    await expect(page.getByText('Job: Data Analyst').first()).toBeVisible();
     await scope.getByRole('button', { name: /^Active/ }).click();
-    await expect(page).toHaveURL(/role=/);
+    await expect(page).toHaveURL(/job=/);
     await expect(page).toHaveURL(/ashby=active/);
     await expect(page.getByText('No candidates match these filters')).toBeVisible();
     await page.getByRole('button', { name: 'Clear filters' }).click();
-    await expect(page).not.toHaveURL(/role=|ashby=/);
+    await expect(page).not.toHaveURL(/job=|ashby=/);
     await scope.getByRole('button', { name: /^Paused/ }).click();
 
     await scope.getByRole('button', { name: /^All/ }).click();
     await expect(page).not.toHaveURL(/ashby=/);
-    await expectRoles(['All roles', 'Data Analyst', 'Frontend Engineer', 'Senior Backend Engineer']);
+    await expectJobs(['All jobs', 'Data Analyst', 'Frontend Engineer', 'Senior Backend Engineer']);
     app.expectHealthy();
   });
 
