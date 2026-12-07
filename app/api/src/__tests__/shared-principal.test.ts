@@ -104,7 +104,6 @@ function appFor(resolveShared: SharedAccessResolver | null = okShared) {
     webOrigin: 'http://localhost:5173',
     authDeps: { getUser, resolveAccess, ...(resolveShared ? { resolveShared } : {}) },
     auditSinkOverride: async () => {},
-    sharedViewDeps: { getUser, resolveShared: async () => ({ status: 'denied' }), auditSink: async () => {} },
   });
 }
 
@@ -211,8 +210,6 @@ describe('route-table walk with a shared principal (S7 bullet 1)', () => {
     let allowed = 0;
     for (const route of routes) {
       const [method, template] = route.split(' ') as [string, string];
-      // The old scorecard-only routes have their own pre-auth middleware (removal deferred; their own suites).
-      if (template.startsWith('/api/shared/')) continue;
       if (allowedShapes.has(`${method} ${shapeOf(template)}`)) { allowed += 1; continue; }
       const path = template.replace(/\{[^}]+\}/g, UUID);
 
@@ -264,6 +261,19 @@ describe('route-table walk with a shared principal (S7 bullet 1)', () => {
       const res = await send(app, 'GET', path, SHARED.token);
       expect(isUniform403(res), path).toBe(true);
       expect(dbCalls, path).toEqual([]);
+    }
+  });
+
+  it('/api/shared is no route: any method or path under it meets the staff sign-in check like any unknown path', async () => {
+    const app = appFor();
+    expect(collectExpressRoutes(app).filter((route) => route.split(' ')[1]!.startsWith('/api/shared'))).toEqual([]);
+    for (const path of ['/api/shared', '/api/shared/me', `/api/shared/candidates/${UUID}`, `/api/shared/interview-rounds/${UUID}`]) {
+      for (const method of ['GET', 'POST']) {
+        expect(isMiddleware401(await send(app, method, path)), `anonymous ${method} ${path}`).toBe(true);
+        dbCalls.length = 0;
+        expect(isUniform403(await send(app, method, path, SHARED.token)), `shared ${method} ${path}`).toBe(true);
+        expect(dbCalls, `shared ${method} ${path}`).toEqual([]);
+      }
     }
   });
 
