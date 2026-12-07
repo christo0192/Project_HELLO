@@ -28,9 +28,14 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { SCREENING_CATEGORY_LABELS, SCREENING_CATEGORY_TAGS } from '../types';
+import {
+  SCREENING_CATEGORY_LABELS,
+  SCREENING_CATEGORY_TAGS,
+  VARIABLE_SCREENING_CATEGORIES,
+} from '../types';
 
 const API_SCHEMA = resolve(process.cwd(), '../api/src/schemas/roles.ts');
+const API_GENERATOR = resolve(process.cwd(), '../api/src/lib/candidate-questions.ts');
 
 /** The API's `SCREENING_CATEGORIES` array, in declaration order. */
 function apiCategories(): string[] {
@@ -72,6 +77,18 @@ describe('the compartment vocabulary does not drift across packages', () => {
       // fine — the rule is about the SHAPE, not about differing from the key.)
       expect(tag, category).not.toContain('_');
     }
+  });
+
+  it('names the SAME per-candidate compartments as the generator that rewrites them', () => {
+    // The editor tells a recruiter which compartments are reworded for each
+    // candidate. If the API's `VARIABLE_CATEGORIES` gains or loses one, that
+    // sentence would be wrong about which questions a candidate hears verbatim.
+    const source = readFileSync(API_GENERATOR, 'utf8');
+    const block = /export const VARIABLE_CATEGORIES = \[([\s\S]*?)\] as const;/.exec(source);
+    if (!block) throw new Error('VARIABLE_CATEGORIES not found in the API generator');
+    const api = [...block[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    expect(api.length).toBeGreaterThan(0);
+    expect([...VARIABLE_SCREENING_CATEGORIES]).toEqual(api);
   });
 
   it('gives every compartment a non-empty human label', () => {

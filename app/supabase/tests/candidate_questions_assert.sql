@@ -606,4 +606,158 @@ begin
   raise notice 'cqs104: PASS';
 end $$;
 
+-- ── Part 6: the saved ORDER is the call's order, and a live call keeps its own ──
+-- The agent editor now lets a recruiter drag, insert and re-bucket questions.
+-- Nothing stores a position: the array is the order. So, by execution:
+--   * the plan keeps array order when keys are NOT in numeric order;
+--   * a progress commit is accepted only for the key at the cursor's PLAN
+--     position — `q1` is refused while `q4` is first, whatever the numbers;
+--   * a recruiter's save DURING a call does not touch that call's snapshot,
+--     and a later leg of the same session resumes on it;
+--   * the next new call on the role uses the new order, with nothing between
+--     the save and the call but the role row itself.
+do $$
+declare
+  v_res        jsonb;
+  v_keys       text;
+  v_first_att  uuid;
+  v_first_sess uuid;
+  v_second_att  uuid;
+  v_second_sess uuid;
+  v_role       uuid;
+  v_snapshot   jsonb;
+  v_turns      constant jsonb := jsonb_build_array(
+    jsonb_build_object('speaker','bot','text','How do you feel about working nights regularly?'),
+    jsonb_build_object('speaker','candidate','text','Nights are fine for me.'));
+  v_turns_q1   constant jsonb := jsonb_build_array(
+    jsonb_build_object('speaker','bot','text','Could you tell me about yourself?'),
+    jsonb_build_object('speaker','candidate','text','I have sold software for five years.'));
+begin
+  -- ── The projection, on its own ────────────────────────────────────────
+  v_res := screening_v2.phone_normalize_question_plan(jsonb_build_array(
+             jsonb_build_object('id','q4','question','Four?','category','shift_fit'),
+             jsonb_build_object('id','q1','question','One?','category','introduction'),
+             jsonb_build_object('id','custom-id','question','Custom?','category','profile_relevance'),
+             jsonb_build_object('id','q7','question','Seven?','category','compensation')));
+  select string_agg(t.q ->> 'key', ',' order by t.o) into v_keys
+    from jsonb_array_elements(v_res) with ordinality as t(q, o);
+  if v_keys is distinct from 'q4,q1,custom-id,q7' then
+    raise exception 'cqsord/norm: array order was not kept for non-numeric keys: %', v_keys;
+  end if;
+  -- Each text travelled with its own key, not with a position.
+  if v_res -> 2 ->> 'text' is distinct from 'Custom?'
+     or v_res -> 0 ->> 'text' is distinct from 'Four?' then
+    raise exception 'cqsord/norm: a text was separated from its key: %', v_res;
+  end if;
+
+  select a.id, s.id, e.role_id into v_first_att, v_first_sess, v_role
+    from screening_v2.phone_engagements e
+    join screening_v2.ashby_application_links l on l.id = e.application_link_id
+    join screening_v2.phone_call_attempts a on a.engagement_id = e.id
+    join screening_v2.call_sessions s on s.candidate_id = e.candidate_id
+                                     and s.external_call_id like 'phone-%'
+   where l.external_application_id = 'cqsord-first-app';
+  select a.id, s.id into v_second_att, v_second_sess
+    from screening_v2.phone_engagements e
+    join screening_v2.ashby_application_links l on l.id = e.application_link_id
+    join screening_v2.phone_call_attempts a on a.engagement_id = e.id
+    join screening_v2.call_sessions s on s.candidate_id = e.candidate_id
+                                     and s.external_call_id like 'phone-%'
+   where l.external_application_id = 'cqsord-second-app';
+  if v_first_sess is null or v_second_sess is null or v_role is null then
+    raise exception 'cqsord: the order fixture is missing — a scenario that never runs cannot fail';
+  end if;
+
+  -- ── The first call snapshots the saved order ──────────────────────────
+  v_res := screening_v2.start_phone_assessment(v_first_att, v_first_sess, now());
+  if v_res ->> 'status' <> 'ok' then
+    raise exception 'cqsord/first: expected ok, got %', v_res;
+  end if;
+  select string_agg(t.q ->> 'key', ',' order by t.o) into v_keys
+    from jsonb_array_elements(v_res -> 'questions') with ordinality as t(q, o);
+  if v_keys is distinct from 'q4,q1,custom-id,q7,q2' then
+    raise exception 'cqsord/first: the plan is not the saved order: %', v_keys;
+  end if;
+  if v_res ->> 'next_key' is distinct from 'q4' or (v_res ->> 'cursor')::int <> 0 then
+    raise exception 'cqsord/first: the first question is not plan[0]: next_key=% cursor=%',
+      v_res ->> 'next_key', v_res ->> 'cursor';
+  end if;
+  if v_res ->> 'plan_source' is distinct from 'role_template' then
+    raise exception 'cqsord/first: expected the role template, got %', v_res ->> 'plan_source';
+  end if;
+  select questions into v_snapshot from screening_v2.phone_session_plans
+   where session_id = v_first_sess;
+
+  -- ── Progress follows PLAN position, not key number ────────────────────
+  v_res := screening_v2.commit_phone_question_boundary(
+             v_first_sess, 'q1', 0, 'q:q1', v_turns_q1, 'asked_answered');
+  if v_res ->> 'status' <> 'key_not_current' or v_res ->> 'expected_key' <> 'q4' then
+    raise exception 'cqsord/commit: q1 was accepted at cursor 0 while q4 is first: %', v_res;
+  end if;
+  v_res := screening_v2.commit_phone_question_boundary(
+             v_first_sess, 'q4', 0, 'q:q4', v_turns, 'asked_answered');
+  if v_res ->> 'status' <> 'applied' or (v_res ->> 'cursor')::int <> 1 then
+    raise exception 'cqsord/commit: q4 at cursor 0 was not applied: %', v_res;
+  end if;
+
+  -- ── The recruiter reorders and re-buckets DURING the call ─────────────
+  -- Exactly what `PUT /api/roles/:id` writes: the whole array, new order.
+  update screening_v2.roles
+     set screening_template = jsonb_build_array(
+       jsonb_build_object('id','q2','question','How do you handle an unhappy customer?','weight',1,'category','profile_relevance'),
+       jsonb_build_object('id','q7','question','What is your current annual CTC?','weight',1,'mandatory',true,'category','compensation'),
+       jsonb_build_object('id','custom-id','question','What does your current role involve day to day?','weight',1,'category','stability'),
+       jsonb_build_object('id','q1','question','To start, could you tell me about yourself?','weight',1,'mandatory',true,'category','introduction'),
+       jsonb_build_object('id','q4','question','How do you feel about working nights regularly?','weight',1,'mandatory',true,'category','shift_fit'))
+   where id = v_role;
+
+  -- ── A later leg of the SAME session resumes on its snapshot ───────────
+  -- The snapshot check is keyed on the session, which every leg of this call
+  -- shares, so this is the path a reconnect leg takes.
+  v_res := screening_v2.start_phone_assessment(v_first_att, v_first_sess, now());
+  if v_res ->> 'status' <> 'ok' then
+    raise exception 'cqsord/resume: expected ok, got %', v_res;
+  end if;
+  if (v_res -> 'questions') is distinct from v_snapshot then
+    raise exception 'cqsord/resume: A SAVE DURING THE CALL CHANGED ITS PLAN: %', v_res -> 'questions';
+  end if;
+  if (select questions from screening_v2.phone_session_plans where session_id = v_first_sess)
+       is distinct from v_snapshot then
+    raise exception 'cqsord/resume: the stored snapshot was rewritten';
+  end if;
+  if v_res ->> 'next_key' is distinct from 'q1' or (v_res ->> 'cursor')::int <> 1
+     or (v_res -> 'completed_keys') is distinct from '["q4"]'::jsonb then
+    raise exception 'cqsord/resume: the leg did not resume at plan position 1: next=% cursor=% done=%',
+      v_res ->> 'next_key', v_res ->> 'cursor', v_res -> 'completed_keys';
+  end if;
+  -- And it keeps committing against the snapshot, not the new template
+  -- (where q1 is now fourth).
+  v_res := screening_v2.commit_phone_question_boundary(
+             v_first_sess, 'q1', 1, 'q:q1', v_turns_q1, 'asked_answered');
+  if v_res ->> 'status' <> 'applied' or (v_res ->> 'cursor')::int <> 2 then
+    raise exception 'cqsord/resume: q1 at plan position 1 was not applied: %', v_res;
+  end if;
+
+  -- ── The NEXT new call runs the new order ──────────────────────────────
+  v_res := screening_v2.start_phone_assessment(v_second_att, v_second_sess, now());
+  if v_res ->> 'status' <> 'ok' then
+    raise exception 'cqsord/second: expected ok, got %', v_res;
+  end if;
+  select string_agg(t.q ->> 'key', ',' order by t.o) into v_keys
+    from jsonb_array_elements(v_res -> 'questions') with ordinality as t(q, o);
+  if v_keys is distinct from 'q2,q7,custom-id,q1,q4' then
+    raise exception 'cqsord/second: the next call did not get the new order: %', v_keys;
+  end if;
+  if v_res ->> 'next_key' is distinct from 'q2' then
+    raise exception 'cqsord/second: the next call does not open on the new plan[0]: %', v_res ->> 'next_key';
+  end if;
+  -- The mandatory flags moved with their questions.
+  if (v_res -> 'questions' -> 1 -> 'mandatory') is distinct from 'true'::jsonb
+     or (v_res -> 'questions' -> 0 -> 'mandatory') is distinct from 'false'::jsonb then
+    raise exception 'cqsord/second: [MUST ASK] did not travel with its question: %', v_res -> 'questions';
+  end if;
+
+  raise notice 'cqsord: PASS';
+end $$;
+
 select 'cqs103 ALL ASSERTIONS PASSED' as result;
