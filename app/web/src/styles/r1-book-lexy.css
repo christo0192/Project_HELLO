@@ -483,6 +483,17 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 .r1-lexy .r1-notice__body li { margin: 3px 0; }
 .r1-lexy .r1-book__section .r1-notice__body + .r1-book__field { margin-top: 24px; }
 
+/* The one consent checkbox: the points it agrees to, listed above it (owner 2026-12-07) */
+.r1-lexy .r1-book__points {
+  margin: 12px 0 14px;
+  padding-left: 20px;
+  list-style: disc;
+  color: var(--lx-text-2);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.r1-lexy .r1-book__points li + li { margin-top: 6px; }
+
 .r1-lexy .candidate-consent__items { display: grid; gap: 8px; margin: 0; }
 .r1-lexy .r1-book__field > .candidate-consent__items { margin-top: 0; }
 .r1-lexy .candidate-consent__item {

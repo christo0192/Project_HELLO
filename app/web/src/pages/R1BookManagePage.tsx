@@ -25,6 +25,7 @@ import {
   formatBookSlot,
   gridDecision,
   r1BookClock,
+  validateAgreementOnly,
   validateConsentOnly,
   type BookConsentErrors,
   type R1BookStamp,
@@ -117,6 +118,7 @@ const CANCEL_OPEN_ID = 'r1-manage-cancel-open';
 const CANCEL_TITLE_ID = 'r1-manage-cancel-title';
 const WITHDRAW_ID = 'r1-manage-withdraw';
 const IN_INDIA_ID = 'r1-manage-in-india';
+const AGREEMENT_ID = 'r1-manage-agreement';
 
 const isTicked = (consents: Readonly<Record<string, boolean>>, type: string): boolean =>
   Object.prototype.hasOwnProperty.call(consents, type) && consents[type] === true;
@@ -140,6 +142,10 @@ export function R1BookManagePage() {
   const [template, setTemplate] = useState<ManageTemplate | null>(null);
   const [consents, setConsents] = useState<Readonly<Record<string, boolean>>>({});
   const [inIndia, setInIndia] = useState(false);
+  /** The one consent checkbox (single mode, when the server offers an agreement). */
+  const [agreed, setAgreed] = useState(false);
+  /** The notice last read (state lags a render behind inside one handler). */
+  const latestTemplateRef = useRef<ManageTemplate | null>(null);
   const [consentErrors, setConsentErrors] = useState<BookConsentErrors>({});
   const [consentNotice, setConsentNotice] = useState<string | null>(null);
   const [consentDone, setConsentDone] = useState(false);
@@ -244,9 +250,11 @@ export function R1BookManagePage() {
     }
     if (!mountedRef.current) return false;
     // A notice read again starts from unticked boxes: an agreement never carries over.
+    latestTemplateRef.current = fresh;
     setTemplate(fresh);
     setConsents({});
     setInIndia(false);
+    setAgreed(false);
     setConsentErrors({});
     return true;
   };
@@ -512,16 +520,27 @@ export function R1BookManagePage() {
     } catch (error) {
       if (!mountedRef.current) return;
       const failure = classifyBookFailure('consent', error);
+      if (failure === 'invalid' && typeof consent.agreement_id === 'string') {
+        // The one instant a server from before the one checkbox can answer (an API restart: its
+        // strict body schema refuses agreement_id with 400). Nothing was recorded. "Try again"
+        // reads the notice again and asks again in whatever mode it now offers; this consent is
+        // never sent again under wording the person may no longer be shown.
+        showFailure('unavailable', { kind: 'notice' });
+        return;
+      }
       if (failure !== 'consent_stale') {
         showFailure(failure, { kind: 'consent', consent });
         return;
       }
       // The notice changed again: read it again, clear every box and ask again (D-S07-M19).
-      setConsentNotice(R1_BOOK_COPY.inline.noticeChanged);
       if (!(await loadNotice())) return;
       if (!mountedRef.current) return;
+      const changed = latestTemplateRef.current?.agreement
+        ? R1_BOOK_COPY.inline.noticeChangedSingle
+        : R1_BOOK_COPY.inline.noticeChanged;
+      setConsentNotice(changed);
       show({ name: 'view' });
-      setLive(R1_BOOK_COPY.inline.noticeChanged);
+      setLive(changed);
       requestFocus(NOTICE_CHANGED_ID, RECONSENT_TITLE_ID);
       return;
     }
@@ -534,7 +553,10 @@ export function R1BookManagePage() {
   const onConsentSubmit = (): void => {
     const shownTemplate = template;
     if (!shownTemplate) return;
-    const errors = validateConsentOnly(consents, inIndia, shownTemplate.required_consents);
+    const single = shownTemplate.agreement !== null;
+    const errors = single
+      ? validateAgreementOnly(agreed)
+      : validateConsentOnly(consents, inIndia, shownTemplate.required_consents);
     setConsentErrors(errors);
     if (Object.keys(errors).length > 0) {
       requestFocus(SUMMARY);
@@ -544,6 +566,8 @@ export function R1BookManagePage() {
       template_version: shownTemplate.version,
       consents: [...shownTemplate.required_consents],
       in_india: true,
+      // One box: the id of the agreement whose sentence the person ticked.
+      ...(shownTemplate.agreement ? { agreement_id: shownTemplate.agreement.id } : {}),
     };
     void guard(() => doConsent(consent));
   };
@@ -559,6 +583,9 @@ export function R1BookManagePage() {
     }
     if (consentErrors.in_india) {
       items.push({ focusId: IN_INDIA_ID, message: R1_BOOK_COPY.errors[consentErrors.in_india] });
+    }
+    if (consentErrors.agreement) {
+      items.push({ focusId: AGREEMENT_ID, message: R1_BOOK_COPY.errors[consentErrors.agreement] });
     }
     return items;
   };
@@ -613,10 +640,13 @@ export function R1BookManagePage() {
         inIndia={inIndia}
         onToggle={(type, ticked) => setConsents((current) => ({ ...current, [type]: ticked }))}
         onInIndia={setInIndia}
+        agreed={agreed}
+        onAgreed={setAgreed}
         disabled={busy}
         errors={{
           consents: consentErrors.consents ? R1_BOOK_COPY.errors[consentErrors.consents] : undefined,
           in_india: consentErrors.in_india ? R1_BOOK_COPY.errors[consentErrors.in_india] : undefined,
+          agreement: consentErrors.agreement ? R1_BOOK_COPY.errors[consentErrors.agreement] : undefined,
         }}
         idPrefix="r1-manage"
         headingLevel={3}

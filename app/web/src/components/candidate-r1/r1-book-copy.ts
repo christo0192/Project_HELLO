@@ -40,6 +40,8 @@ const FIELD_ERRORS: Readonly<Record<BookFieldError, string>> = Object.freeze({
   slot_required: 'Pick a time for your interview.',
   consents_required: 'Tick each box to agree to every purpose in the notice.',
   in_india_required: 'Confirm that you are located in India.',
+  // The one consent checkbox (owner-approved wording, 2026-12-07).
+  agreement_required: 'Tick the box to agree and to confirm that you are located in India.',
 });
 
 /** `/book`: register and book a slot. */
@@ -71,6 +73,12 @@ export const R1_BOOK_COPY = Object.freeze({
     noticeRegionLabel: 'Full notice',
     purposesLegend: 'Please agree to each purpose separately',
     indiaLabel: 'I confirm I am located in India.',
+    /**
+     * The legend of the one consent checkbox (owner-approved, 2026-12-07). The box's own sentence
+     * and the points listed above it come from the server, word for word, so the stored consent
+     * names exactly what the person saw.
+     */
+    agreementLegend: 'Your consent',
     submit: 'Book my interview',
     privacyLead: 'Questions?',
     privacyLink: 'Review the privacy notice',
@@ -86,6 +94,10 @@ export const R1_BOOK_COPY = Object.freeze({
     noticeChanged:
       'The interview notice was updated while this page was open. Please read it again and '
       + 'tick each box.',
+    /** The same message for the one consent checkbox. */
+    noticeChangedSingle:
+      'The interview notice was updated while this page was open. Please read it again and '
+      + 'tick the box.',
   }),
   live: Object.freeze({
     loading: 'Loading interview times…',
