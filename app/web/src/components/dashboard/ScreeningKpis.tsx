@@ -103,10 +103,12 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
    *  - the jobs read fails (an API older than the route answers 404), or it
    *    lists no job (an interviewer sees only the mappings they own): the ROLE
    *    dropdown is shown exactly as before;
-   *  - a summary asked for a job fails, or comes back without SAYING it applied
-   *    that job (`filters.job_id`; an API older than 0162 refuses `job_id` with
-   *    a 400): its figures are not shown, the selection is cleared and the
-   *    control falls back to the ROLE dropdown for the rest of this visit.
+   *  - a summary asked for a job is REFUSED (an API older than 0162 answers
+   *    `job_id` with a 400), or comes back without SAYING it applied that job
+   *    (`filters.job_id`): its figures are not shown, the selection is cleared
+   *    and the control falls back to the ROLE dropdown for the rest of this
+   *    visit. Any other failure (a 5xx, the network) is a passing fault, not
+   *    an old API: the usual error with Try again, the job still selected.
    * Neither control shows until the jobs read settles, so it never flips.
    */
   const [jobs, setJobs] = useState<CandidateAshbyJob[]>([]);
@@ -179,6 +181,9 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
       // fall back to the role dropdown, which reloads unfiltered.
       setJobFilterRefused(true);
       setJobId('');
+      // Another job's figures may be on screen: not one frame of them under
+      // "All roles" while the unfiltered read is on its way.
+      setData(null);
     };
     try {
       const res = await api.getScreeningFunnel({
@@ -202,9 +207,11 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
         setData(null);
         return;
       }
-      // A job the server could not answer for (an API older than 0162 refuses
-      // `job_id`): the role dropdown, not an error panel.
-      if (askedJob) {
+      // A job the server REFUSED (an API older than 0162 answers `job_id` with
+      // a 400): the role dropdown, not an error panel. Only a 400: a 5xx or a
+      // dropped connection says nothing about the API's age, and taking the
+      // job filter away on one would lose it until the page is reloaded.
+      if (askedJob && err instanceof ApiError && err.status === 400) {
         refuseJobFilter();
         return;
       }

@@ -773,6 +773,52 @@ describe('ScreeningKpis', () => {
       expect(await cardText('Candidates')).toContain('900');
     });
 
+    it('keeps the job selected and shows the usual error when a job summary fails for a PASSING reason (a 5xx is not an old API)', async () => {
+      let failing = true;
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
+        if (params.job_id && failing) throw new FakeApiError('Service unavailable', 503);
+        return forJob(params.job_id ?? null, { candidates_total: params.job_id ? 41 : 900 });
+      });
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await screen.findByText(/Screening metrics unavailable/);
+      // The job filter is still there, still on the job: nothing was taken away.
+      expect(screen.getByRole('button', { name: /^Filter by Ashby job/ })).toHaveAccessibleName(/Advisor - US/);
+      expect(screen.queryByRole('button', { name: /^Filter by role/ })).not.toBeInTheDocument();
+      // No silent unfiltered reload behind the error.
+      expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_US);
+      // And Try again asks for the same job, which now answers.
+      failing = false;
+      await userEvent.setup().click(screen.getByRole('button', { name: /try again/i }));
+      await waitFor(async () => expect(await cardText('Candidates')).toContain('41'));
+      expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_US);
+    });
+
+    it('a slow answer for one job never paints under the job chosen after it', async () => {
+      let releaseIndia!: () => void;
+      const indiaHeld = new Promise<void>((resolve) => { releaseIndia = resolve; });
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
+        if (params.job_id === JOB_INDIA) {
+          await indiaHeld;
+          return forJob(JOB_INDIA, { candidates_total: 555 });
+        }
+        return forJob(params.job_id ?? null, { candidates_total: params.job_id === JOB_US ? 41 : 900 });
+      });
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - India');
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_INDIA));
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await waitFor(async () => expect(await cardText('Candidates')).toContain('41'));
+      // India's answer lands late: it is discarded, and it is not a refusal.
+      releaseIndia();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(await cardText('Candidates')).toContain('41');
+      expect(screen.queryByText('555')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Filter by Ashby job/ })).toHaveAccessibleName(/Advisor - US/);
+    });
+
     it('still renders nothing for a 403 on a job summary (a viewer), as on any other', async () => {
       getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
         if (params.job_id) throw new FakeApiError('Insufficient permissions', 403);

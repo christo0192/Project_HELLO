@@ -27,8 +27,9 @@
 --        * a 'recruiter_upload' intake failure to NULL (it has no link);
 --        * a v_funnel_candidate / v_funnel_hr_state row to its candidate's job (§2).
 --      Every event lands in exactly one job bucket of the day it lands on in the role table, so for
---      every day each counter summed over the job table equals the same counter summed over the
---      role table (the percentiles excepted). Callable by its owner only: it takes no lock itself,
+--      every day ONE REFRESH rebuilds, each counter summed over the job table equals the same
+--      counter summed over the role table (the percentiles excepted; §5 says what holds for the
+--      days only the history fill wrote). Callable by its owner only: it takes no lock itself,
 --      so it runs inside refresh_funnel_rollup (under its lock) and once in this migration.
 --   §4 screening_v2.refresh_funnel_rollup(p_now, p_window_days): lifted in full from 0098 §3 (its
 --      newest declaration) by script, byte-identical except three marked hunks (0162-a/b/c): it
@@ -112,9 +113,11 @@ comment on table screening_v2.funnel_stage_daily_job is
   'funnel_stage_daily by Ashby job mapping instead of by role (0162). job_mapping_id NULL is the '
   'bucket with no Ashby job. A candidate counts under the mapping of its NEWEST application link '
   '(v_funnel_candidate_job). Recomputed by screening_v2.refresh_funnel_rollup over the same '
-  'trailing window as funnel_stage_daily, in the same transaction, so for every day each counter '
-  'summed over this table equals the same counter summed over funnel_stage_daily (percentiles '
-  'excepted). No foreign key: a mapping that goes never deletes history. Counts + timings only; '
+  'trailing window as funnel_stage_daily, in the same transaction, so for every day a refresh '
+  'rebuilt, each counter summed over this table equals the same counter summed over '
+  'funnel_stage_daily (percentiles excepted). Days older than the first refresh after 0162 were '
+  'filled once from the live views and can be ahead of the role table, whose rows froze when '
+  'each day left the window. No foreign key: a mapping that goes never deletes history. Counts + timings only; '
   'no PII. Read via the funnel summary API with job_id.';
 
 alter table screening_v2.funnel_stage_daily_job enable row level security;
@@ -431,9 +434,16 @@ comment on function screening_v2.refresh_funnel_rollup(timestamptz, integer) is
 -- ---------------------------------------------------------------------------------------------
 -- §5. History: every day, once
 -- ---------------------------------------------------------------------------------------------
--- From the live views, which production still matches exactly (2026-12-07: candidates 628 = 628,
--- parse events 726 = 726 between the role rollup and the views), so the job table's history agrees
--- with the role table's. Only the NEW table is written. A plain select rather than a DO block or a
+-- From the live views. No source row has been lost to retention (production, 2026-12-07:
+-- candidates 628 = 628 and parse events 726 = 726 between the role rollup and the views), so every
+-- day can be counted per job. It is NOT guaranteed to equal the role table on days older than the
+-- 30-day refresh window: a role row freezes when its day leaves the window, and anything that
+-- happened to that cohort afterwards (a later redial, a re-score) is in the live views and so in
+-- this fill, but not in the frozen role row. Production, same day: 3 of 14 such days differ, on
+-- call attempts / connects / seconds and one verdict; candidates, dialed, connected and scored
+-- agree on every day. Per-job history is therefore the more current of the two, and a 90-day
+-- "all jobs" total (the role table) can sit slightly under the sum of its jobs.
+-- Only the NEW table is written. A plain select rather than a DO block or a
 -- `with` statement: scripts/migrate-rollback.test.mjs classifies a statement by its first keyword
 -- (0098 §4 explains the trap), and this one reads as the data statement it is. The WHERE is a
 -- one-time filter: on a re-run of this file, with rows present, the function is not called.
