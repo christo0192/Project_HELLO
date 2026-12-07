@@ -585,6 +585,30 @@ describe('what the tile publishes about the governor (the health report reads it
     }
   });
 
+  it('the governor attributes change in the same frame as data-quality: a reader never sees a new level with old counts', async () => {
+    // CI run 47779488616: data-quality read 0 after a climb while data-gov-climbs still read 0,
+    // because the governor attributes were only written on the once-a-second publish. The health
+    // report reads the tile once a second and sends on a change of quality, so it could send that.
+    const { root } = start();
+    await settle();
+    settleLive();
+    const seen: Array<[string | undefined, string | undefined, string | undefined]> = [];
+    const step = () => {
+      run(1);
+      seen.push([root.dataset.quality, root.dataset.govDrops, root.dataset.govClimbs]);
+    };
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '2') step();
+    frameCost = 1;
+    while (String(root.dataset.quality) !== '0') step();
+    // At every frame boundary (where the report's timer can read the tile): level = drops - climbs.
+    expect(seen.length).toBeGreaterThan(15 * 60);
+    for (const [quality, drops, climbs] of seen) {
+      expect(Number(quality), `quality ${quality} with ${drops} drops and ${climbs} climbs`).toBe(Number(drops) - Number(climbs));
+    }
+    expect(seen[seen.length - 1]).toEqual(['0', '2', '2']);
+  });
+
   it('nothing stale at level 4: no frame, orb or points cost, while the interval and rAF cadence stay', async () => {
     const { root } = start();
     await settle();

@@ -349,7 +349,7 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
 
   test('the governor ignores a starved start, steps down when starved after settling, and climbs back', async ({ r1 }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'one 1280x720 run is the check');
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const { page } = r1;
     const requests: string[] = [];
     page.on('request', (request) => requests.push(request.url()));
@@ -359,6 +359,25 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
       const value = await attr(name);
       return value === null ? null : Number(value);
     };
+    /** Everything the governor publishes, read in one go. */
+    const read = () =>
+      tile(page).evaluate((el: HTMLElement) => {
+        const d = el.dataset;
+        const n = (value: string | undefined) => (value === undefined ? null : Number(value));
+        return {
+          quality: d.quality ?? null,
+          drops: d.govDrops ?? null,
+          climbs: d.govClimbs ?? null,
+          lastDrop: d.govLastDrop ?? null,
+          ceiling: d.govCeiling ?? null,
+          firstDropLiveS: n(d.govFirstDropLiveS),
+          frameMs: n(d.frameMs),
+          intervalMs: n(d.frameIntervalMs),
+          costs: [n(d.govL0Ms), n(d.govL1Ms), n(d.govL2Ms), n(d.govL3Ms)],
+          l4Ms: n(d.govL4Ms),
+          seconds: [n(d.govL0S), n(d.govL1S), n(d.govL2S), n(d.govL3S), n(d.govL4S)],
+        };
+      });
     const cdp = await page.context().newCDPSession(page);
     const throttle = (rate: number) => cdp.send('Emulation.setCPUThrottlingRate', { rate });
     /** Throttled hard enough that a full-quality frame is well over the 25 ms budget on any box. */
@@ -391,9 +410,11 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     await throttle(1);
     console.log(`[glow] governor: starved start ${JSON.stringify(starved)}`);
     test.info().annotations.push({ type: 'starved_start', description: JSON.stringify(starved) });
-    // Before settling (under 20 s live): over budget, and still full quality with no drop.
+    // Before settling: over budget, and still full quality with no drop. Settling is the page's own
+    // judgement (20 s live AND 30 frames), so it is read from the tile, not from the test's clock: a
+    // throttled page answers the test late (20.4 s after live on a busy laptop) and a starved loop
+    // needs longer than 20 s for its 30 frames.
     expect(starved.settled).toBeNull();
-    expect(starved.sinceLiveMs).toBeLessThan(20_000);
     expect((starved.frameMs ?? 0) > 25 || (starved.intervalMs ?? 0) > 150).toBe(true);
     expect(starved.quality).toBe('0');
     expect(starved.drops).toBe('0');
@@ -415,69 +436,45 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     );
     const droppedAt = Date.now();
     await throttle(1);
-    const dropped = {
-      level: await attr('data-quality'),
-      afterThrottleMs: droppedAt - throttledAt,
-      afterSettleMs: droppedAt - settledAt,
-      drops: await attr('data-gov-drops'),
-      reason: await attr('data-gov-last-drop'),
-      firstDropLiveS: await num('data-gov-first-drop-live-s'),
-      l0Ms: await num('data-gov-l0-ms'),
-    };
+    const dropped = { ...(await read()), afterThrottleMs: droppedAt - throttledAt, afterSettleMs: droppedAt - settledAt };
     console.log(`[glow] governor: dropped ${JSON.stringify(dropped)}`);
     test.info().annotations.push({ type: 'governor_drop', description: JSON.stringify(dropped) });
-    expect(Number(dropped.level)).toBeGreaterThanOrEqual(1);
-    expect(dropped.reason === 'cost' || dropped.reason === 'interval').toBe(true);
-    expect(dropped.firstDropLiveS).toBeGreaterThanOrEqual(20);
+    expect(Number(dropped.quality)).toBeGreaterThanOrEqual(1);
+    expect(dropped.lastDrop === 'cost' || dropped.lastDrop === 'interval').toBe(true);
+    expect(Number(dropped.firstDropLiveS)).toBeGreaterThanOrEqual(20);
     expect(dropped.afterThrottleMs).toBeGreaterThanOrEqual(1_500);
+    expect(Number(dropped.quality), 'level = drops - climbs').toBe(Number(dropped.drops) - Number(dropped.climbs));
 
-    // Healthy again: 30 s with headroom at a level climbs one level, so level 1 is back to full in
-    // about 30 s (a deeper drop takes 30 s a level).
-    const level = Number(dropped.level);
+    // Healthy again: 30 s with headroom at a level climbs one level. The test does not assume how
+    // deep the drop went: on a busy box the page may still step down once more after the throttle
+    // comes off (a 2026-12-07 local run went to level 2), so it waits long enough for four climbs.
     let climbed = true;
     try {
       await page.waitForFunction(
         () => document.querySelector('section[data-tile="glow"]')?.getAttribute('data-quality') === '0',
         null,
-        { timeout: level * 30_000 + 20_000, polling: 250 },
+        { timeout: 4 * 30_000 + 30_000, polling: 250 },
       );
     } catch {
       climbed = false;
     }
     const climbedAt = Date.now();
-    const after = {
-      climbed,
-      level: await attr('data-quality'),
-      climbAfterMs: climbedAt - droppedAt,
-      climbs: await attr('data-gov-climbs'),
-      frameMs: await num('data-frame-ms'),
-      intervalMs: await num('data-frame-interval-ms'),
-      healthyL0,
-      costs: {
-        l0: await num('data-gov-l0-ms'),
-        l1: await num('data-gov-l1-ms'),
-        l2: await num('data-gov-l2-ms'),
-        l3: await num('data-gov-l3-ms'),
-        l4: await num('data-gov-l4-ms'),
-      },
-      seconds: {
-        l0: await num('data-gov-l0-s'),
-        l1: await num('data-gov-l1-s'),
-        l2: await num('data-gov-l2-s'),
-        l3: await num('data-gov-l3-s'),
-        l4: await num('data-gov-l4-s'),
-      },
-    };
+    // One read of everything (the tile changes between separate reads).
+    const after = { ...(await read()), climbed, climbAfterMs: climbedAt - droppedAt, healthyL0 };
     console.log(`[glow] governor: after ${JSON.stringify(after)}`);
     test.info().annotations.push({ type: 'governor_climb', description: JSON.stringify(after) });
+    // The level and the counts are written in the same frame (CI run 47779488616 read a climbed level
+    // with a stale climb count): at any moment, level = drops - climbs.
+    expect(Number(after.quality), 'level = drops - climbs').toBe(Number(after.drops) - Number(after.climbs));
     if (climbed) {
-      expect(after.climbAfterMs).toBeGreaterThanOrEqual(level * 30_000 - 1_000);
-      expect(Number(after.climbs)).toBe(level);
+      expect(Number(after.climbs)).toBe(Number(after.drops));
+      // Each climb needs 30 s at its level; later drops only make it longer.
+      expect(after.climbAfterMs).toBeGreaterThanOrEqual(Number(after.climbs) * 30_000 - 1_000);
     } else {
-      // A box with no headroom at the lower level must not climb: that is the rule, not a failure.
+      // A box with no headroom at its level must not climb: that is the rule, not a failure.
       expect((after.frameMs ?? 0) >= 15 || (after.intervalMs ?? 0) >= 100, 'no climb only without headroom').toBe(true);
     }
-    expect(after.costs.l4).toBeNull();
+    expect(after.l4Ms).toBeNull();
     await setVoice(page, false);
 
     // The end report carries what the governor did.
@@ -485,17 +482,21 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     await expect(tile(page)).toHaveAttribute('data-state', 'ended');
     await page.waitForTimeout(1_500);
     await cdp.detach();
+    const final = await read();
     const reports = bodiesOf(r1, '/api/r1/meet/tile-report');
     console.log(`[glow] governor reports ${JSON.stringify(reports.map((report) => ({ ...report, ticket: undefined })))}`);
     expect(reports.length).toBeGreaterThanOrEqual(2);
-    for (const report of reports) expect(report, 'every glow report carries the governor section').toHaveProperty('governor');
+    for (const report of reports) {
+      expect(report, 'every glow report carries the governor section').toHaveProperty('governor');
+      const section = (report as { quality: number; governor: { drops: number; climbs: number } });
+      expect(section.quality, 'every report: level = drops - climbs').toBe(section.governor.drops - section.governor.climbs);
+    }
     const last = reports[reports.length - 1] as { stage: string; governor: Record<string, unknown> };
     expect(last.stage).toBe('ended');
-    expect(last.governor).toMatchObject({ drops: Number(dropped.drops), last_drop: dropped.reason });
+    expect(last.governor).toMatchObject({ drops: Number(final.drops), climbs: Number(final.climbs), last_drop: final.lastDrop });
     expect(last.governor).not.toHaveProperty('l4_ms');
     expect(Number(last.governor.first_drop_live_s)).toBeGreaterThanOrEqual(20);
     expect(Number(last.governor.first_drop_s)).toBeGreaterThanOrEqual(Number(last.governor.first_drop_live_s));
-    if (climbed) expect(last.governor.climbs).toBe(level);
     expectTileReportsClosed(r1);
     // Everything came from our own origin (the fake API origin is the server, not a third party).
     const origin = new URL(page.url()).origin;

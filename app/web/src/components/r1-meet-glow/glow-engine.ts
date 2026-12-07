@@ -703,6 +703,10 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
         delete root.dataset.frameMs;
         delete root.dataset.orbMs;
         delete root.dataset.fxMs;
+        // What the governor did is written in the SAME frame as the new level, not on the next
+        // once-a-second publish: the health report reads the tile between frames and sends on a
+        // change of quality, so it must never see a new level with the old drop or climb count.
+        publishR1GlowGovernor(root, governor);
       }
       // The caption's blur rule changes only while no caption is on screen (no line, no leaving
       // line), so a word that is condensing in never jumps when the level changes.
