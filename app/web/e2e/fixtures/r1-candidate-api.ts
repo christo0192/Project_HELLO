@@ -76,6 +76,12 @@ export const R1_MEET_TILE_GOVERNOR_KEYS = [
   'drops', 'climbs', 'last_drop', 'ceiling', 'first_drop_s', 'first_drop_live_s', 'l0_s', 'l1_s', 'l2_s',
   'l3_s', 'l4_s', 'l0_ms', 'l1_ms', 'l2_ms', 'l3_ms',
 ] as const;
+/** The keys of the report's optional `audio` section (2026-12-07, 0161; openapi.yaml, the same path). */
+export const R1_MEET_TILE_AUDIO_KEYS = [
+  'samples', 'packets_received', 'packets_lost', 'loss_x100', 'jitter_ms', 'jitter_ms_max', 'conceal_x100',
+  'conceal_events', 'worst_x100', 'worst_at_live_s', 'jb_ms', 'playout_synth_x100', 'playout_synth_events',
+  'long_tasks', 'long_task_ms',
+] as const;
 
 export interface R1RecordedRequest {
   method: string;
@@ -451,7 +457,7 @@ export function r1Router(state: R1MockState): ApiRouter {
         // The bridge page's tile health report (owner 2026-12-04): the switch first, then the strict
         // body, then the ticket (only one the bridge exchanged); 204 with no body.
         if (state.meetDisabled) return json(503, { error: 'meet_disabled' });
-        if (!onlyKeys(body, ['ticket', ...R1_MEET_TILE_REPORT_KEYS, 'governor']) || typeof body?.ticket !== 'string'
+        if (!onlyKeys(body, ['ticket', ...R1_MEET_TILE_REPORT_KEYS, 'governor', 'audio']) || typeof body?.ticket !== 'string'
           || R1_MEET_TILE_REPORT_KEYS.some((key) => !(key in (body ?? {})))) {
           return validationError();
         }
@@ -460,6 +466,15 @@ export function r1Router(state: R1MockState): ApiRouter {
           const governor = body.governor as Record<string, unknown> | null;
           const keys = governor && typeof governor === 'object' ? Object.keys(governor).sort() : null;
           if (!keys || keys.join() !== [...R1_MEET_TILE_GOVERNOR_KEYS].sort().join()) return validationError();
+        }
+        // The optional audio section (2026-12-07, 0161): exactly its keys, integers or null.
+        if (body && 'audio' in body) {
+          const audio = body.audio as Record<string, unknown> | null;
+          const keys = audio && typeof audio === 'object' ? Object.keys(audio).sort() : null;
+          if (!keys || keys.join() !== [...R1_MEET_TILE_AUDIO_KEYS].sort().join()) return validationError();
+          if (Object.values(audio!).some((value) => value !== null && !(Number.isInteger(value) && (value as number) >= 0))) {
+            return validationError();
+          }
         }
         if (body.ticket !== R1_MEET_TICKET || !state.meetClaimed) return json(404, { error: 'ticket_unknown' });
         return { status: 204 };

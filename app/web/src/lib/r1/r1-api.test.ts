@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }));
 vi.mock('../supabase', () => ({ supabase: { auth: { getSession } } }));
 
+import { R1_MEET_TILE_AUDIO_KEYS } from './r1-meet-audio-health';
 import { ApiError } from '../api-client';
 import {
   classifyR1Error,
@@ -829,6 +830,12 @@ describe('r1Api.meetTileReport (the Meet tile health report)', () => {
     uptime_s: 61,
     seq: 2,
     governor: null,
+    audio: null,
+  };
+  const AUDIO = {
+    samples: 30, packets_received: 2_950, packets_lost: 3, loss_x100: 10, jitter_ms: 3, jitter_ms_max: 12,
+    conceal_x100: 21, conceal_events: 4, worst_x100: 160, worst_at_live_s: 2, jb_ms: 58,
+    playout_synth_x100: null, playout_synth_events: null, long_tasks: 5, long_task_ms: 410,
   };
   const GOVERNOR = {
     drops: 2, climbs: 1, last_drop: 'interval' as const, ceiling: 2, first_drop_s: 44, first_drop_live_s: 23,
@@ -845,21 +852,41 @@ describe('r1Api.meetTileReport (the Meet tile health report)', () => {
     expect(url).not.toContain(TICKET);
     expect(init).toMatchObject({ method: 'POST', keepalive: true, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
-    const { governor: _none, ...flat } = REPORT;
-    // No governor section (the classic tile): the key is not sent at all.
+    const { governor: _none, audio: _noAudio, ...flat } = REPORT;
+    // No governor section (the classic tile) and no audio (not live yet): the keys are not sent at all.
     expect(JSON.parse(String(init.body))).toEqual({ ticket: TICKET, ...flat });
   });
 
   it('the glow tile governor section goes as `governor`, and is left out when told to', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
-    const { governor: _none, ...flat } = REPORT;
+    const { governor: _none, audio: _noAudio, ...flat } = REPORT;
     await r1Api.meetTileReport(TICKET, { ...REPORT, governor: GOVERNOR });
     expect(JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ ticket: TICKET, ...flat, governor: GOVERNOR });
     await r1Api.meetTileReport(TICKET, { ...REPORT, governor: GOVERNOR }, false);
     expect(JSON.parse(String((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ ticket: TICKET, ...flat });
     const url = (fetchMock.mock.calls[0] as unknown as [string])[0];
     expect(url).not.toContain('?');
+  });
+
+  it('the audio section goes as `audio` (its keys in order), and each section is left out when told to', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const { governor: _none, audio: _noAudio, ...flat } = REPORT;
+    const both = { ...REPORT, governor: GOVERNOR, audio: AUDIO };
+    const body = (n: number) => JSON.parse(String((fetchMock.mock.calls[n] as unknown as [string, RequestInit])[1].body));
+    await r1Api.meetTileReport(TICKET, both);
+    expect(body(0)).toEqual({ ticket: TICKET, ...flat, governor: GOVERNOR, audio: AUDIO });
+    expect(Object.keys(body(0).audio)).toEqual([...R1_MEET_TILE_AUDIO_KEYS]);
+    await r1Api.meetTileReport(TICKET, both, true, false);
+    expect(body(1)).toEqual({ ticket: TICKET, ...flat, governor: GOVERNOR });
+    await r1Api.meetTileReport(TICKET, both, false, false);
+    expect(body(2)).toEqual({ ticket: TICKET, ...flat });
+    await r1Api.meetTileReport(TICKET, { ...REPORT, audio: AUDIO }, false, true);
+    expect(body(3)).toEqual({ ticket: TICKET, ...flat, audio: AUDIO });
+    // Only the documented keys travel, whatever the object holds.
+    await r1Api.meetTileReport(TICKET, { ...REPORT, audio: { ...AUDIO, caption: 'hello' } as typeof AUDIO });
+    expect(body(4).audio).toEqual(AUDIO);
   });
 
   it('never rejects and never logs: a throwing fetch, a refused one, an error status', async () => {

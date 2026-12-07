@@ -15,6 +15,11 @@
  * settled; throttling after it steps quality down; healthy again, it climbs back; and the health
  * reports carry what it did (`governor`).
  *
+ * The audio numbers (owner 2026-12-07): every report from live on carries `audio`, read from the
+ * interviewer's receiver statistics (synthetic in the mock, with known answers: about 1 % lost,
+ * 0.5 % concealed, 4 ms jitter, a 60 ms jitter buffer, 0.1 % of playout synthesized), and the
+ * reading adds no request to anywhere.
+ *
  *   npx playwright test --config e2e/playwright.config.ts e2e/r1-meet-glow.e2e.ts --project desktop
  */
 import { mkdirSync } from 'node:fs';
@@ -343,6 +348,28 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     expect(reports.length).toBeGreaterThanOrEqual(2);
     expect(reports[0]).toMatchObject({ tile: 'glow', fallback: null, stage: 'live', seq: 1, viewport_w: 1280, viewport_h: 720 });
     expect(reports[reports.length - 1]).toMatchObject({ tile: 'glow', stage: 'ended' });
+    // The audio numbers: every report from live on carries them, read from her receiver.
+    for (const report of reports) expect(report, 'every live report carries the audio section').toHaveProperty('audio');
+    const audio = (reports[reports.length - 1] as { audio: Record<string, number | null> }).audio;
+    console.log(`[glow] audio ${JSON.stringify(audio)}`);
+    test.info().annotations.push({ type: 'audio', description: JSON.stringify(audio) });
+    expect(await page.evaluate(() => window.__r1Mock!.audioStatsReads)).toBeGreaterThan(5);
+    expect(audio.samples).toBeGreaterThan(5);
+    expect(audio.packets_received).toBeGreaterThan(100);
+    expect(audio.packets_lost).toBeGreaterThan(0);
+    expect(audio.loss_x100).toBeGreaterThanOrEqual(90);
+    expect(audio.loss_x100).toBeLessThanOrEqual(100);
+    expect(audio.conceal_x100).toBeGreaterThanOrEqual(45);
+    expect(audio.conceal_x100).toBeLessThanOrEqual(55);
+    expect(audio.conceal_events).toBeGreaterThan(0);
+    expect(audio).toMatchObject({ jitter_ms: 4, jitter_ms_max: 4, jb_ms: 60, playout_synth_x100: 10 });
+    expect(audio.worst_x100).toBeGreaterThanOrEqual(40);
+    expect(audio.worst_x100).toBeLessThanOrEqual(60);
+    expect(audio.worst_at_live_s).not.toBeNull();
+    expect(audio.playout_synth_events).not.toBeNull();
+    // Chromium reports long tasks (the 4x CPU throttle above makes some).
+    expect(audio.long_tasks).not.toBeNull();
+    expect(audio.long_task_ms).not.toBeNull();
     expectTileReportsClosed(r1);
     r1.expectHealthy();
   });
@@ -497,6 +524,8 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     expect(last.governor).not.toHaveProperty('l4_ms');
     expect(Number(last.governor.first_drop_live_s)).toBeGreaterThanOrEqual(20);
     expect(Number(last.governor.first_drop_s)).toBeGreaterThanOrEqual(Number(last.governor.first_drop_live_s));
+    // The audio numbers ride along, read from her receiver even on a starved page.
+    expect((last as unknown as { audio: { samples: number } }).audio.samples).toBeGreaterThan(0);
     expectTileReportsClosed(r1);
     // Everything came from our own origin (the fake API origin is the server, not a third party).
     const origin = new URL(page.url()).origin;

@@ -17,10 +17,15 @@
  *   7 the governor section (2026-12-07) and the rollout orders: an old page's body (no `governor`)
  *     on this API, a new page's body on this API, and a new page's body on an API from before 0160
  *     (its strict schema, which is this one without `governor`): refused 400, and the same report
- *     without the section accepted (the page's sender re-sends it so, r1-meet-tile-report.ts).
+ *     without the section accepted (the page's sender re-sends it so, r1-meet-tile-report.ts);
+ *   8 the audio section (0161) and the rollout orders: an old page's body on this API, a new page's
+ *     body on this API, on the API live before 0161 (strict, `governor` but no `audio`) and on one
+ *     from before 0160; the closed word's audio suffix; the largest body still fits 2 KB.
  *
- * The write is 0160's `record_r1_meet_tile_report_v2` (0158's rules plus the governor columns: a
- * report with the section replaces the stored section, one without it leaves it).
+ * The write is 0161's `record_r1_meet_tile_report_v3(p_booking_id, p_now, p_report)`: the parsed
+ * report as one JSON object. It records through 0160's v2 (0158's rules plus the governor section)
+ * and then stores the audio section; a report without a section leaves the stored one. The double
+ * below follows those rules.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,6 +54,8 @@ import {
   R1_MEET_TILE_REPORT_RPC,
   R1_MEET_TILE_REPORTS_PER_BOOKING,
   R1_MEET_TILE_GOVERNOR_COUNT_MAX,
+  R1_MEET_TILE_AUDIO_BOUNDS,
+  r1MeetTileAudioBucket,
   r1MeetTileReportSchema,
   r1MeetTileReportWord,
 } from '../lib/r1/meet/tile-report.js';
@@ -126,38 +133,49 @@ afterEach(() => {
   }
 });
 
-/** The 0160 function, doubled with its rules (0158's, plus the governor section). */
+/** The 0161 function, doubled with its rules (0158's and 0160's through v2, then the audio section). */
 function recordDouble(args: Record<string, any>): boolean {
   const booking = h.tables.r1_meet_bookings?.find((row) => row.id === args.p_booking_id);
   if (!booking) return false;
+  const report = args.p_report as Record<string, any>;
+  const governor = report.governor ?? null;
+  const audio = report.audio ?? null;
   const row = stored.get(args.p_booking_id);
   if (!row) {
     stored.set(args.p_booking_id, {
       reports: 1,
-      tile: args.p_tile,
-      fallback: args.p_fallback,
-      quality_last: args.p_quality,
-      quality_max: args.p_quality,
-      frame_ms_max: args.p_frame_ms,
-      stage_last: args.p_stage,
-      gov_drops: args.p_gov_drops,
-      gov_last_drop: args.p_gov_last_drop,
-      gov_ceiling: args.p_gov_ceiling,
+      tile: report.tile,
+      fallback: report.fallback,
+      quality_last: report.quality,
+      quality_max: report.quality,
+      frame_ms_max: report.frame_ms,
+      stage_last: report.stage,
+      gov_drops: governor?.drops ?? null,
+      gov_last_drop: governor?.last_drop ?? null,
+      gov_ceiling: governor?.ceiling ?? null,
+      audio_samples: audio?.samples ?? null,
+      audio_loss_x100: audio?.loss_x100 ?? null,
+      audio_worst_x100: audio?.worst_x100 ?? null,
     });
     return true;
   }
   if (row.reports >= R1_MEET_TILE_REPORTS_PER_BOOKING) return false;
   row.reports += 1;
-  row.tile = args.p_tile;
-  row.fallback = row.fallback ?? args.p_fallback;
-  row.quality_last = args.p_quality;
-  row.quality_max = Math.max(row.quality_max ?? -1, args.p_quality ?? -1);
-  row.frame_ms_max = Math.max(row.frame_ms_max ?? -1, args.p_frame_ms ?? -1);
-  row.stage_last = args.p_stage;
-  if (args.p_gov_drops !== null) {
-    row.gov_drops = args.p_gov_drops;
-    row.gov_last_drop = args.p_gov_last_drop;
-    row.gov_ceiling = args.p_gov_ceiling;
+  row.tile = report.tile;
+  row.fallback = row.fallback ?? report.fallback;
+  row.quality_last = report.quality;
+  row.quality_max = Math.max(row.quality_max ?? -1, report.quality ?? -1);
+  row.frame_ms_max = Math.max(row.frame_ms_max ?? -1, report.frame_ms ?? -1);
+  row.stage_last = report.stage;
+  if (governor) {
+    row.gov_drops = governor.drops;
+    row.gov_last_drop = governor.last_drop;
+    row.gov_ceiling = governor.ceiling;
+  }
+  if (audio) {
+    row.audio_samples = audio.samples;
+    row.audio_loss_x100 = audio.loss_x100;
+    row.audio_worst_x100 = audio.worst_x100;
   }
   return true;
 }
@@ -181,11 +199,23 @@ const GOVERNOR = Object.freeze({
   l3_ms: null,
 });
 
-/** The rpc arguments of a report with no governor section. */
-const NO_GOVERNOR_ARGS = Object.freeze({
-  p_gov_drops: null, p_gov_climbs: null, p_gov_last_drop: null, p_gov_ceiling: null, p_gov_first_drop_s: null,
-  p_gov_first_drop_live_s: null, p_gov_l0_s: null, p_gov_l1_s: null, p_gov_l2_s: null, p_gov_l3_s: null,
-  p_gov_l4_s: null, p_gov_l0_ms: null, p_gov_l1_ms: null, p_gov_l2_ms: null, p_gov_l3_ms: null,
+/** An audio section as a live page sends it: about 1 % lost, under 1 % concealed, crackle early. */
+const AUDIO = Object.freeze({
+  samples: 38,
+  packets_received: 3_700,
+  packets_lost: 37,
+  loss_x100: 99,
+  jitter_ms: 4,
+  jitter_ms_max: 19,
+  conceal_x100: 87,
+  conceal_events: 9,
+  worst_x100: 412,
+  worst_at_live_s: 2,
+  jb_ms: 61,
+  playout_synth_x100: null,
+  playout_synth_events: null,
+  long_tasks: 3,
+  long_task_ms: 240,
 });
 
 function use(tables: Tables, overrides: Partial<R1CandidateDeps> = {}): Harness {
@@ -373,27 +403,13 @@ describe('4. a recorded report', () => {
     expect(response.headers['cache-control']).toBe('no-store');
     const calls = h.db.rpcCalls.filter((call) => call.fn === R1_MEET_TILE_REPORT_RPC);
     expect(calls).toHaveLength(1);
+    // The report exactly as parsed, without the ticket and with no section it did not carry.
     expect(calls[0]!.args).toEqual({
       p_booking_id: MEET_BOOKING,
       p_now: new Date(NOW).toISOString(),
-      p_tile: 'glow',
-      p_fallback: null,
-      p_quality: 0,
-      p_frame_ms: 8,
-      p_interval_ms: 77,
-      p_raf_ms: 16,
-      p_fx_ms: 7,
-      p_orb_ms: 1,
-      p_levels: 'meter',
-      p_meeting_levels: 'meter',
-      p_viewport_w: 1280,
-      p_viewport_h: 720,
-      p_dpr_x100: 100,
-      p_cores: 4,
-      p_stage: 'live',
-      p_uptime_s: 42,
-      ...NO_GOVERNOR_ARGS,
+      p_report: { ...REPORT },
     });
+    expect(JSON.stringify(calls[0]!.args)).not.toContain(MEET_TICKET);
     // Nothing else is written: no claim, no bind, no admission.
     expect(h.db.rpcCalls.map((call) => call.fn)).toEqual([R1_MEET_TILE_REPORT_RPC]);
     const lines = tileLines(infoLines());
@@ -495,15 +511,16 @@ describe('6. through createApp', () => {
 });
 
 describe('7. the governor section (2026-12-07) and the rollout orders', () => {
-  it('names the 0160 write', () => {
-    expect(R1_MEET_TILE_REPORT_RPC).toBe('record_r1_meet_tile_report_v2');
+  it('names the 0161 write (which records through 0160)', () => {
+    expect(R1_MEET_TILE_REPORT_RPC).toBe('record_r1_meet_tile_report_v3');
   });
 
   it('old page, new API: a body without `governor` is accepted, stored with no section, logged with the old word', async () => {
     const response = await report();
     expect(response.status).toBe(204);
     const call = h.db.rpcCalls.find((entry) => entry.fn === R1_MEET_TILE_REPORT_RPC)!;
-    expect(call.args).toMatchObject(NO_GOVERNOR_ARGS);
+    expect(call.args.p_report).not.toHaveProperty('governor');
+    expect(call.args.p_report).not.toHaveProperty('audio');
     expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q0_meter_meter']);
   });
 
@@ -511,24 +528,7 @@ describe('7. the governor section (2026-12-07) and the rollout orders', () => {
     const response = await report({ quality: 2, seq: 3, governor: GOVERNOR });
     expect(response.status, response.text).toBe(204);
     const call = h.db.rpcCalls.find((entry) => entry.fn === R1_MEET_TILE_REPORT_RPC)!;
-    expect(call.args).toMatchObject({
-      p_quality: 2,
-      p_gov_drops: 3,
-      p_gov_climbs: 1,
-      p_gov_last_drop: 'cost',
-      p_gov_ceiling: 2,
-      p_gov_first_drop_s: 64,
-      p_gov_first_drop_live_s: 23,
-      p_gov_l0_s: 64,
-      p_gov_l1_s: 40,
-      p_gov_l2_s: 300,
-      p_gov_l3_s: 0,
-      p_gov_l4_s: 0,
-      p_gov_l0_ms: 27,
-      p_gov_l1_ms: 26,
-      p_gov_l2_ms: 11,
-      p_gov_l3_ms: null,
-    });
+    expect(call.args.p_report).toEqual({ ...REPORT, quality: 2, seq: 3, governor: GOVERNOR });
     expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q2_meter_meter_d3_cost']);
     // A later report from an old cached page leaves the stored section as it was.
     await report({ seq: 4 });
@@ -595,5 +595,124 @@ describe('7. the governor section (2026-12-07) and the rollout orders', () => {
     };
     expect(r1MeetTileReportSchema.safeParse(largest).success).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(largest))).toBeLessThan(2048);
+  });
+});
+
+describe('8. the audio section (0161, 2026-12-07) and the rollout orders', () => {
+  /** The schema of the API live before 0161: this one without `audio` (same keys, same strictness). */
+  const beforeAudio = r1MeetTileReportSchema.omit({ audio: true }).strict();
+  /** The schema of an API from before 0160: without both sections. */
+  const beforeGovernor = r1MeetTileReportSchema.omit({ audio: true, governor: true }).strict();
+  const full = { ticket: MEET_TICKET, ...REPORT, governor: GOVERNOR, audio: AUDIO };
+  const { audio: _a, ...governorOnly } = full;
+  const { audio: _b, governor: _g, ...plain } = full;
+
+  it('new page, new API: the section is stored whole and the word carries its loss and concealment buckets', async () => {
+    const response = await report({ quality: 2, seq: 3, governor: GOVERNOR, audio: AUDIO });
+    expect(response.status, response.text).toBe(204);
+    const call = h.db.rpcCalls.find((entry) => entry.fn === R1_MEET_TILE_REPORT_RPC)!;
+    expect(call.args.p_report.audio).toEqual(AUDIO);
+    expect(stored.get(MEET_BOOKING)).toMatchObject({ audio_samples: 38, audio_loss_x100: 99, audio_worst_x100: 412 });
+    expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q2_meter_meter_d3_cost_a11']);
+    // A later report without it (an old cached page, or one re-sent after a 400) keeps the stored section.
+    await report({ seq: 4 });
+    expect(stored.get(MEET_BOOKING)).toMatchObject({ reports: 2, audio_samples: 38, gov_drops: 3 });
+    expectNoSecretsLogged();
+  });
+
+  it('old page, new API: a body without `audio` (with or without `governor`) is accepted as before', () => {
+    expect(r1MeetTileReportSchema.safeParse(governorOnly).success).toBe(true);
+    expect(r1MeetTileReportSchema.safeParse(plain).success).toBe(true);
+    // The classic tile sends audio without governor.
+    expect(r1MeetTileReportSchema.safeParse({ ...plain, audio: AUDIO }).success).toBe(true);
+  });
+
+  it('new page, the API live before 0161: 400 to the body with `audio`, and the governor report it understands is accepted', () => {
+    expect(beforeAudio.safeParse(full).success).toBe(false);
+    expect(beforeAudio.safeParse(governorOnly).success).toBe(true);
+    expect(beforeAudio.safeParse({ ...plain, audio: AUDIO }).success).toBe(false);
+    expect(beforeAudio.safeParse(plain).success).toBe(true);
+  });
+
+  it('new page, an API from before 0160: 400 to `audio`, 400 to `governor`, and the plain report is accepted', () => {
+    expect(beforeGovernor.safeParse(full).success).toBe(false);
+    expect(beforeGovernor.safeParse(governorOnly).success).toBe(false);
+    expect(beforeGovernor.safeParse(plain).success).toBe(true);
+  });
+
+  const bad: Array<[string, unknown]> = [
+    ['an unknown key in the section', { ...AUDIO, device: 'Speakers (Realtek)' }],
+    ['a missing key in the section', (() => { const { jb_ms: _j, ...rest } = AUDIO; return rest; })()],
+    ['a loss above 100 %', { ...AUDIO, loss_x100: 10_001 }],
+    ['a negative count', { ...AUDIO, packets_lost: -1 }],
+    ['a fractional jitter', { ...AUDIO, jitter_ms: 4.5 }],
+    ['a string number', { ...AUDIO, samples: '38' }],
+    ['more samples than the bound', { ...AUDIO, samples: R1_MEET_TILE_AUDIO_BOUNDS.samples + 1 }],
+    ['a worst window with no time', { ...AUDIO, worst_at_live_s: null }],
+    ['a worst time with no window', { ...AUDIO, worst_x100: null }],
+    ['playout glitches with no count', { ...AUDIO, playout_synth_x100: 5 }],
+    ['long tasks with no total', { ...AUDIO, long_task_ms: null }],
+    ['a null section', null],
+    ['a section that is a word', 'crackly'],
+  ];
+  it.each(bad)('%s: 400 invalid_request, nothing read', async (_name, audio) => {
+    const response = await report({ audio });
+    expect(response.status, response.text).toBe(400);
+    expect(response.body).toEqual({ error: 'invalid_request' });
+    expect(h.db.rpcCalls).toEqual([]);
+  });
+
+  it('a live page that never read her audio: zero samples, and the word says _axx', async () => {
+    const none = {
+      ...AUDIO, samples: 0, packets_received: 0, packets_lost: 0, loss_x100: 0, jitter_ms: 0, jitter_ms_max: 0,
+      conceal_x100: 0, conceal_events: 0, worst_x100: null, worst_at_live_s: null, jb_ms: null,
+    };
+    expect((await report({ audio: none })).status).toBe(204);
+    expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q0_meter_meter_axx']);
+  });
+
+  it('the buckets: under 0.5 %, under 2 %, under 5 %, and 5 % or more', () => {
+    expect([0, 49, 50, 199, 200, 499, 500, 10_000].map(r1MeetTileAudioBucket)).toEqual([0, 0, 1, 1, 2, 2, 3, 3]);
+    const word = (audio: Record<string, unknown>) => r1MeetTileReportWord({ ...REPORT, audio } as never);
+    expect(word({ ...AUDIO, loss_x100: 0, conceal_x100: 600 })).toBe('glow_q0_meter_meter_a03');
+    expect(word({ ...AUDIO, loss_x100: 250, conceal_x100: 20 })).toBe('glow_q0_meter_meter_a20');
+  });
+
+  it('every word it can log is still a safe identifier of at most 64 characters, and the largest body fits the 2 KB cap', () => {
+    const widest = { ...GOVERNOR, drops: R1_MEET_TILE_GOVERNOR_COUNT_MAX, last_drop: 'interval' };
+    for (const fallback of [...R1_MEET_TILE_FALLBACKS, null]) {
+      for (const governor of [widest, undefined]) {
+        for (const audio of [AUDIO, { ...AUDIO, samples: 0 }, { ...AUDIO, loss_x100: 10_000, conceal_x100: 10_000 }, undefined]) {
+          const word = r1MeetTileReportWord({ ...REPORT, tile: 'classic', fallback, governor, audio } as never);
+          expect(word, word).toMatch(/^[a-z0-9_]{1,64}$/);
+        }
+      }
+    }
+    expect(r1MeetTileReportWord({ ...REPORT, tile: 'classic', fallback: 'canvas_unsupported', governor: widest, audio: AUDIO } as never))
+      .toBe('classic_fallback_canvas_unsupported_d100_interval_a11');
+    const b = R1_MEET_TILE_AUDIO_BOUNDS;
+    const largest = {
+      ticket: 'x'.repeat(128), ...REPORT, tile: 'classic', fallback: 'canvas_unsupported', quality: 4, frame_ms: 10_000,
+      interval_ms: 10_000, raf_ms: 10_000, fx_ms: 10_000, orb_ms: 10_000, levels: 'reported', meeting_levels: 'reported',
+      viewport_w: 10_000, viewport_h: 10_000, dpr_x100: 1_000, cores: 256, stage: 'unavailable', uptime_s: 86_400, seq: 30,
+      governor: { ...widest, climbs: 100, ceiling: 4, first_drop_s: 86_400, first_drop_live_s: 86_400, l0_s: 86_400,
+        l1_s: 86_400, l2_s: 86_400, l3_s: 86_400, l4_s: 86_400, l0_ms: 10_000, l1_ms: 10_000, l2_ms: 10_000, l3_ms: 10_000 },
+      audio: {
+        samples: b.samples, packets_received: b.packets, packets_lost: b.packets, loss_x100: b.x100, jitter_ms: b.ms,
+        jitter_ms_max: b.ms, conceal_x100: b.x100, conceal_events: b.events, worst_x100: b.x100, worst_at_live_s: b.seconds,
+        jb_ms: b.ms, playout_synth_x100: b.x100, playout_synth_events: b.events, long_tasks: b.events, long_task_ms: b.longTaskMs,
+      },
+    };
+    expect(r1MeetTileReportSchema.safeParse(largest).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(largest))).toBeLessThan(2048);
+  });
+
+  it('through createApp: the largest body with both sections is not refused by the 2 KB cap', async () => {
+    process.env.R1_MEET_ENABLED = 'true';
+    setRateLimitStore(new MemoryRateLimitStore());
+    const app = createApp({ nodeEnv: 'test', webOrigin: 'http://localhost:5173', auditSinkOverride: async () => undefined });
+    const body = { ticket: 'x'.repeat(128), ...REPORT, governor: GOVERNOR, audio: { ...AUDIO, long_task_ms: R1_MEET_TILE_AUDIO_BOUNDS.longTaskMs } };
+    const response = await request(app).post(ROUTE).send(body);
+    expect(response.status).not.toBe(413);
   });
 });

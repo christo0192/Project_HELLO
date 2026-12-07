@@ -57,6 +57,7 @@ describe('parseCandidateFilters', () => {
       assessed: true,
       roleId: 'r1',
       jobState: null,
+      jobId: null,
       query: '',
     });
   });
@@ -93,6 +94,7 @@ describe('buildCandidateSearch / candidatesHref', () => {
       assessed: true,
       roleId: 'r9',
       jobState: null,
+      jobId: null,
       query: '',
     });
   });
@@ -103,6 +105,23 @@ describe('buildCandidateSearch / candidatesHref', () => {
     expect(parseCandidateFilters(new URLSearchParams('ashby=paused')).jobState).toBe('paused');
     expect(parseCandidateFilters(new URLSearchParams('ashby=drift')).jobState).toBeNull();
     expect(buildCandidateSearch(f({ jobState: null })).has('ashby')).toBe(false);
+  });
+
+  it('round-trips the Ashby job (job=<mapping id>) after ashby and before q; only a canonical lower-case uuid', () => {
+    const job = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const href = candidatesHref({ roleId: 'r1', jobState: 'paused', jobId: job, query: 'sam' });
+    expect(href).toBe(`/candidates?role=r1&ashby=paused&job=${job}&q=sam`);
+    expect(parseCandidateFilters(new URLSearchParams(href.split('?')[1])).jobId).toBe(job);
+    for (const bad of [job.toUpperCase(), `{${job}}`, `${job} `, 'job-1', '', '1']) {
+      expect(parseCandidateFilters(new URLSearchParams({ job: bad })).jobId).toBeNull();
+    }
+    expect(buildCandidateSearch(f({ jobId: null })).has('job')).toBe(false);
+    // An href without a job is byte-identical to before the param existed.
+    expect(candidatesHref({ roleId: 'r1', jobState: 'active', query: 'sam' })).toBe('/candidates?role=r1&ashby=active&q=sam');
+  });
+
+  it('a job alone is an active filter', () => {
+    expect(hasActiveFilters(f({ jobId: 'aaaaaaaa-0000-4000-8000-000000000001' }))).toBe(true);
   });
 
   it('produces a bare path with no filters', () => {
@@ -289,6 +308,7 @@ describe('resume-review facet', () => {
       assessed: true,
       roleId: 'r9',
       jobState: null,
+      jobId: null,
       query: '',
     });
   });

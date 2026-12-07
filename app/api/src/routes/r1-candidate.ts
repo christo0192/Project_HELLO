@@ -108,7 +108,8 @@
  *     exchanged (claimed), up to 15 minutes past its window. Any other ticket is answered exactly as
  *     the exchange answers an unknown one (404 ticket_unknown). The body is closed words and bounded
  *     numbers only (lib/r1/meet/tile-report.ts; since 2026-12-07 an optional `governor` section
- *     says what the glow tile's governor did); a recorded report is one closed log line and 204,
+ *     says what the glow tile's governor did, and an optional `audio` section how the
+ *     interviewer's voice arrived at the page); a recorded report is one closed log line and 204,
  *     a storage error still 204. It never claims, binds, admits or reads anything else.
  */
 
@@ -2171,8 +2172,10 @@ export function createR1CandidateRouter(deps: R1CandidateDeps = {}): Router {
   /**
    * The bridge page's tile health report (owner 2026-12-04): which camera tile runs, any fallback,
    * the quality level, what a frame costs, and (optional, 2026-12-07) what the glow tile's
-   * governor did: drops, climbs, why, when, the ceiling, the time and the cost at each level.
-   * Behind the same switch as the exchange. Authenticated
+   * governor did: drops, climbs, why, when, the ceiling, the time and the cost at each level, and
+   * (optional, 2026-12-07, migration 0161) how her voice arrived at the page: lost packets, jitter,
+   * concealment and its worst 10-second window, the jitter buffer delay, playout glitches and long
+   * tasks. Behind the same switch as the exchange. Authenticated
    * by the bridge ticket the page holds: only a known ticket that the bridge already EXCHANGED
    * (claimed), and not more than 15 minutes past its window, is accepted; every other ticket is
    * answered exactly as the exchange answers an unknown one (404 ticket_unknown), so this route

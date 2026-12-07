@@ -49,6 +49,11 @@
 --      before 0160), the v2 write the API calls records the section with the 0158 values, a report
 --      without the section keeps the stored one, a later section replaces it whole, the CHECKs, the
 --      cap, an unknown booking, and the privileges.
+--   G3 0161 the audio section of the tile report: 0160's write still records (an API from before
+--      0161), the v3 write the API calls (the report as one JSON object) records the 0158 values, the
+--      governor and the audio section, a report without a section keeps the stored one, a later
+--      section replaces it whole, the CHECKs and the type checks (a refused report changes nothing),
+--      the cap, an unknown booking, and the privileges.
 --   E  0154 r1_meet_public_person_state against the later steps: every person-wide case answers
 --      the same refusal as the step that refuses it today (or eligible where a later step decides
 --      on the candidate), HR's re-linkable retake round and a lapsed own round stay bookable, its
@@ -1137,6 +1142,141 @@ begin
             and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
        from pg_proc p
       where p.oid = 'screening_v2.record_r1_meet_tile_report_v2(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer, integer, integer, text, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer)'::regprocedure)
+    and has_function_privilege('service_role',
+      'screening_v2.record_r1_meet_tile_report(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer)'::regprocedure,
+      'execute'));
+end;
+$$;
+
+-- =============================================================================================
+-- G3. 0161 the audio section of the Meet tile health report, through the write the API calls from
+--     0161 on (record_r1_meet_tile_report_v3, as service_role, with the report as the JSON object
+--     the route parsed), and 0160's write still working for an API from before 0161. On B1's
+--     booking (G2 left it with no tile report).
+-- =============================================================================================
+do $$
+declare
+  b constant uuid := _r1_rehearsal.id(40, 201);
+  nobody constant uuid := _r1_rehearsal.id(40, 999);
+  ok boolean;
+  r screening_v2.r1_meet_tile_reports%rowtype;
+  -- The 0158 keys, as the page sends them.
+  base constant jsonb := jsonb_build_object(
+    'tile', 'glow', 'fallback', null, 'quality', 0, 'frame_ms', 8, 'interval_ms', 77, 'raf_ms', 16,
+    'fx_ms', 7, 'orb_ms', 1, 'levels', 'meter', 'meeting_levels', 'meter', 'viewport_w', 1280,
+    'viewport_h', 720, 'dpr_x100', 100, 'cores', 4, 'stage', 'live', 'uptime_s', 15, 'seq', 1);
+  gov constant jsonb := '{"drops": 3, "climbs": 1, "last_drop": "cost", "ceiling": 2, "first_drop_s": 64,
+    "first_drop_live_s": 23, "l0_s": 64, "l1_s": 40, "l2_s": 300, "l3_s": 0, "l4_s": 0, "l0_ms": 27,
+    "l1_ms": 26, "l2_ms": 11, "l3_ms": null}'::jsonb;
+  audio constant jsonb := '{"samples": 38, "packets_received": 3700, "packets_lost": 37, "loss_x100": 99,
+    "jitter_ms": 4, "jitter_ms_max": 19, "conceal_x100": 87, "conceal_events": 9, "worst_x100": 412,
+    "worst_at_live_s": 2, "jb_ms": 61, "playout_synth_x100": null, "playout_synth_events": null,
+    "long_tasks": 3, "long_task_ms": 240}'::jsonb;
+  v3 constant text := 'select screening_v2.record_r1_meet_tile_report_v3(%L, now(), %L::jsonb)';
+  reports_before integer;
+begin
+  perform _r1_rehearsal.assert('G3 B1''s booking has no tile report yet',
+    not exists (select 1 from screening_v2.r1_meet_tile_reports x where x.booking_id = b));
+  -- An API from before 0161 calls 0160's write: it records, with no audio section.
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-03T10:00:00Z', 'glow', null, 0, 8, 77, 16, 7, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 15,
+    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G3 0160''s write still records (an API from before 0161), with no audio section',
+    ok and r.reports = 1 and r.quality_last = 0 and r.gov_drops is null and r.audio_samples is null
+    and r.audio_loss_x100 is null and r.audio_long_tasks is null, row_to_json(r)::text);
+  -- The API from 0161 on: a new page's report as one JSON object, with both sections.
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v3(b, '2031-01-03T10:01:00Z',
+    base || jsonb_build_object('quality', 2, 'frame_ms', 11, 'uptime_s', 75, 'seq', 2, 'governor', gov, 'audio', audio));
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G3 the v3 write records the 0158 values, the governor and the audio section',
+    ok and r.reports = 2 and r.last_at = '2031-01-03T10:01:00Z' and r.tile = 'glow' and r.fallback is null
+    and r.quality_last = 2 and r.quality_max = 2 and r.frame_ms_max = 11 and r.levels = 'meter'
+    and r.viewport_w = 1280 and r.dpr_x100 = 100 and r.stage_last = 'live' and r.uptime_s_last = 75
+    and r.gov_drops = 3 and r.gov_last_drop = 'cost' and r.gov_ceiling = 2 and r.gov_l2_s = 300 and r.gov_l3_ms is null
+    and r.audio_samples = 38 and r.audio_packets_received = 3700 and r.audio_packets_lost = 37
+    and r.audio_loss_x100 = 99 and r.audio_jitter_ms = 4 and r.audio_jitter_ms_max = 19
+    and r.audio_conceal_x100 = 87 and r.audio_conceal_events = 9 and r.audio_worst_x100 = 412
+    and r.audio_worst_at_live_s = 2 and r.audio_jb_ms = 61 and r.audio_playout_synth_x100 is null
+    and r.audio_playout_synth_events is null and r.audio_long_tasks = 3 and r.audio_long_task_ms = 240,
+    row_to_json(r)::text);
+  -- A report without the sections (an old cached page, or one refused 400 and re-sent): both stay.
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v3(b, '2031-01-03T10:02:00Z',
+    base || jsonb_build_object('quality', 1, 'stage', 'ended', 'uptime_s', 135, 'seq', 3));
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G3 a report without the sections keeps the stored ones',
+    ok and r.reports = 3 and r.stage_last = 'ended' and r.quality_last = 1 and r.quality_max = 2
+    and r.gov_drops = 3 and r.audio_samples = 38 and r.audio_worst_x100 = 412 and r.audio_long_task_ms = 240,
+    row_to_json(r)::text);
+  -- A later page load's audio section replaces the stored one whole (no window yet, no long tasks).
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v3(b, '2031-01-03T10:03:00Z',
+    base || jsonb_build_object('seq', 1, 'audio', audio || '{"samples": 0, "packets_received": 0, "packets_lost": 0,
+      "loss_x100": 0, "conceal_x100": 0, "worst_x100": null, "worst_at_live_s": null, "jb_ms": null,
+      "playout_synth_x100": 120, "playout_synth_events": 4, "long_tasks": null, "long_task_ms": null}'::jsonb));
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G3 a later audio section replaces the stored one whole',
+    ok and r.reports = 4 and r.audio_samples = 0 and r.audio_packets_received = 0 and r.audio_worst_x100 is null
+    and r.audio_worst_at_live_s is null and r.audio_jb_ms is null and r.audio_playout_synth_x100 = 120
+    and r.audio_playout_synth_events = 4 and r.audio_long_tasks is null and r.audio_long_task_ms is null
+    and r.audio_conceal_events = 9 and r.gov_drops = 3, row_to_json(r)::text);
+  reports_before := r.reports;
+  -- The CHECKs: every value bounded, and the section whole and consistent.
+  perform _r1_rehearsal.raises('G3 a loss above 100 % is refused by its CHECK',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"loss_x100": 10001}'::jsonb)), '23514');
+  perform _r1_rehearsal.raises('G3 a negative packet count is refused by its CHECK',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"packets_lost": -1}'::jsonb)), '23514');
+  perform _r1_rehearsal.raises('G3 long tasks over a day are refused by their CHECK',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"long_task_ms": 86400001}'::jsonb)), '23514');
+  perform _r1_rehearsal.raises('G3 a worst window with no time is refused by the section CHECK',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"worst_at_live_s": null}'::jsonb)), '23514');
+  perform _r1_rehearsal.raises('G3 long tasks with no total are refused by the section CHECK',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"long_task_ms": null}'::jsonb)), '23514');
+  perform _r1_rehearsal.raises('G3 a half section (no sample count) is refused by the section CHECK',
+    format(v3, b, base || jsonb_build_object('audio', audio - 'samples')), '23514');
+  -- The types: the report and each section must be JSON objects, each number an integer.
+  perform _r1_rehearsal.raises('G3 a report that is not a JSON object is refused',
+    format(v3, b, '[1, 2]'::jsonb), '22023');
+  perform _r1_rehearsal.raises('G3 an audio section that is not a JSON object is refused',
+    format(v3, b, base || '{"audio": "fine"}'::jsonb), '22023');
+  perform _r1_rehearsal.raises('G3 a word where a number belongs is refused',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"jb_ms": "sixty"}'::jsonb)), '22P02');
+  perform _r1_rehearsal.raises('G3 a fraction where an integer belongs is refused',
+    format(v3, b, base || jsonb_build_object('audio', audio || '{"jitter_ms": 4.5}'::jsonb)), '22P02');
+  perform _r1_rehearsal.assert('G3 a refused report changes nothing (not even the report count)',
+    (select x.reports = reports_before and x.audio_samples = 0 and x.audio_playout_synth_x100 = 120
+       from screening_v2.r1_meet_tile_reports x where x.booking_id = b));
+  -- The cap: a booking at 40 reports is left as it is, audio section included.
+  update screening_v2.r1_meet_tile_reports set reports = 40 where booking_id = b;
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v3(b, '2031-01-03T10:09:00Z',
+    base || jsonb_build_object('quality', 4, 'audio', audio));
+  reset role;
+  perform _r1_rehearsal.assert('G3 past 40 reports nothing changes, audio section included, and the write answers false',
+    ok is false and (select x.reports = 40 and x.quality_max = 2 and x.audio_samples = 0 and x.audio_long_tasks is null
+                       and x.last_at = '2031-01-03T10:03:00Z'
+                       from screening_v2.r1_meet_tile_reports x where x.booking_id = b));
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v3(nobody, now(), base || jsonb_build_object('audio', audio));
+  reset role;
+  perform _r1_rehearsal.assert('G3 an unknown booking records nothing and answers false',
+    ok is false and not exists (select 1 from screening_v2.r1_meet_tile_reports x where x.booking_id = nobody));
+  perform _r1_rehearsal.assert('G3 the v3 write: invoker rights, pinned, executable by service_role only; 0160''s and 0158''s writes still are',
+    (select not p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+            and has_function_privilege('service_role', p.oid, 'execute')
+            and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+       from pg_proc p
+      where p.oid = 'screening_v2.record_r1_meet_tile_report_v3(uuid, timestamptz, jsonb)'::regprocedure)
+    and has_function_privilege('service_role',
+      'screening_v2.record_r1_meet_tile_report_v2(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer, integer, integer, text, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer)'::regprocedure,
+      'execute')
     and has_function_privilege('service_role',
       'screening_v2.record_r1_meet_tile_report(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer)'::regprocedure,
       'execute'));

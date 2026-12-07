@@ -25,7 +25,13 @@
  *   because they span two others: a resume shell is `resume=processing`, a phone
  *   shell has a null resume review, and the filters here narrow, so no mix of
  *   `resume` and `intake` can select both. Client-side and additive.
- * - `role` is a role id, applied server-side via `listCandidates(roleId)`.
+ * - `role` is a role id, applied server-side via `listCandidates(roleId)`. No
+ *   longer offered by the Candidates dropdown (which lists Ashby jobs), but
+ *   every link that carries it (Dashboard, Agents, role pages) still works.
+ * - `job` is an Ashby job mapping id (`ashby_job_mappings.id`), a canonical
+ *   lower-case uuid only (anything else is dropped). Applied client-side over
+ *   the loaded rows on their `ashby_job_id`, never sent to the candidates API,
+ *   so choosing a job never refetches the list.
  * - `ashby` is `active` | `paused`: scope to roles whose Ashby job mapping is
  *   Live (enabled) or Paused in Ashby Live Jobs. Applied client-side from the
  *   roles list (`ashby_mapping_statuses`), never sent to the candidates API.
@@ -123,6 +129,8 @@ export interface CandidateFilters {
   roleId: string | null;
   /** Ashby job state scope (`active` | `paused`), or null for all. */
   jobState: AshbyJobState | null;
+  /** Selected Ashby job (mapping id), or null for all jobs. Client-side. */
+  jobId: string | null;
   /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
@@ -154,8 +162,12 @@ export const EMPTY_CANDIDATE_FILTERS: CandidateFilters = {
   assessed: false,
   roleId: null,
   jobState: null,
+  jobId: null,
   query: '',
 };
+
+/** The only form a `job` param is accepted in: a canonical lower-case uuid. */
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Normalize a candidate's status to a known key ('new' when missing). */
 export function normalizeStatus(status: string | null | undefined): string {
@@ -191,6 +203,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     : [];
   const roleId = params.get('role');
   const rawAshby = params.get('ashby');
+  const rawJob = params.get('job');
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -200,6 +213,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     assessed: params.get('assessed') === '1',
     roleId: roleId && roleId.trim() ? roleId.trim() : null,
     jobState: rawAshby === 'active' || rawAshby === 'paused' ? rawAshby : null,
+    jobId: rawJob && CANONICAL_UUID.test(rawJob) ? rawJob : null,
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -232,6 +246,8 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   if (filters.assessed) params.set('assessed', '1');
   if (filters.roleId) params.set('role', filters.roleId);
   if (filters.jobState) params.set('ashby', filters.jobState);
+  // After every older key, so each pre-existing canonical href is unchanged.
+  if (filters.jobId) params.set('job', filters.jobId);
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -411,6 +427,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     filters.assessed ||
     filters.roleId !== null ||
     filters.jobState !== null ||
+    filters.jobId !== null ||
     filters.query !== ''
   );
 }

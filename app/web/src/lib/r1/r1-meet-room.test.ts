@@ -897,6 +897,39 @@ describe('the glow tile feed (agent only, never throws into the room)', () => {
     expect(feed.onAgentAudioTrack).toHaveBeenLastCalledWith(null);
   });
 
+  it("hands the health report a READ of the agent audio's receiver statistics only, a fresh one per track, and null when it goes", async () => {
+    const { controller, audio, handlers } = feedSetup();
+    const onAgentAudioStats = vi.fn();
+    Object.assign(handlers, { onAgentAudioStats });
+    await controller.connect('wss://x.invalid', 't', audio);
+    const room = currentRoom();
+    const report = new Map([['IT', { type: 'inbound-rtp', kind: 'audio', packetsReceived: 1 }]]);
+    const getRTCStatsReport = vi.fn(async () => report);
+    const remote = { kind: 'audio', attach: vi.fn(), mediaStreamTrack: { id: 'played' }, getRTCStatsReport, stop: vi.fn() };
+    room.emit('trackSubscribed', remote, {}, { kind: 0 });
+    expect(onAgentAudioStats).not.toHaveBeenCalled();
+    room.emit('trackSubscribed', remote, {}, { kind: 4 });
+    const source = onAgentAudioStats.mock.calls[0]![0] as { read: () => Promise<unknown> };
+    // Only a read is handed over, never the track.
+    expect(Object.keys(source)).toEqual(['read']);
+    expect(getRTCStatsReport).not.toHaveBeenCalled();
+    await expect(source.read()).resolves.toBe(report);
+    expect(getRTCStatsReport.mock.contexts[0]).toBe(remote);
+    expect(remote.stop).not.toHaveBeenCalled();
+    // A new subscription is a new source (the sampler tells receivers apart by it).
+    room.emit('trackSubscribed', remote, {}, { kind: 4 });
+    expect(onAgentAudioStats.mock.calls[1]![0]).not.toBe(source);
+    // A track with no statistics read: null.
+    room.emit('trackSubscribed', { kind: 'audio', attach: vi.fn(), mediaStreamTrack: {} }, {}, { kind: 4 });
+    expect(onAgentAudioStats).toHaveBeenLastCalledWith(null);
+    room.emit('trackSubscribed', remote, {}, { kind: 4 });
+    const calls = onAgentAudioStats.mock.calls.length;
+    room.emit('trackUnsubscribed', { kind: 'audio' }, {}, { kind: 0 });
+    expect(onAgentAudioStats).toHaveBeenCalledTimes(calls);
+    room.emit('trackUnsubscribed', { kind: 'audio' }, {}, { kind: 4 });
+    expect(onAgentAudioStats).toHaveBeenLastCalledWith(null);
+  });
+
   it("captions the interviewer's own transcription, never anyone else's", async () => {
     const { controller, audio, feed } = feedSetup();
     await controller.connect('wss://x.invalid', 't', audio);

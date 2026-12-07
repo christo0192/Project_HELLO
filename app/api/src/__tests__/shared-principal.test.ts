@@ -199,6 +199,8 @@ describe('route-table walk with a shared principal (S7 bullet 1)', () => {
     const app = appFor(resolveShared);
     const routes = collectExpressRoutes(app);
     const allowedShapes = new Set(SHARED_VIEWER_ROUTES.map((r) => `${r.method} ${shapeOf(r.path)}`));
+    // The Candidates page job filter's read is a staff route the walk below must refuse.
+    expect(routes).toContain('GET /api/candidates/ashby-jobs');
 
     // Every allowlist entry is a real mounted route (a stale entry fails here).
     const mountedShapes = new Set(routes.map((route) => { const [m, p] = route.split(' '); return `${m} ${shapeOf(p!)}`; }));

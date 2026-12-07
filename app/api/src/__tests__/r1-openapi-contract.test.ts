@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PUBLIC_ROUTES, isPublicRoute } from '../lib/auth.js';
 import { r1CandidateRouter } from '../routes/r1-candidate.js';
 import { r1BookRouter } from '../routes/r1-book.js';
-import { r1MeetTileGovernorSchema } from '../lib/r1/meet/tile-report.js';
+import { R1_MEET_TILE_AUDIO_BOUNDS, r1MeetTileAudioSchema, r1MeetTileGovernorSchema } from '../lib/r1/meet/tile-report.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const spec = readFileSync(path.resolve(here, '../../openapi/openapi.yaml'), 'utf8');
@@ -175,6 +175,34 @@ describe('R1 candidate surface contract', () => {
     const required = tile.match(/required: \[ticket[^\]]*\]/)![0];
     expect(required).not.toContain('governor');
     expect(tile).toMatch(/\bglow_q2_meter_meter_d3_cost\b/);
+    // 2026-12-07 (0161): the optional audio section, closed, with exactly the API schema's keys in
+    // its order and bounds, NOT required, and the word's audio suffix.
+    const audioKeys = Object.keys(r1MeetTileAudioSchema.shape);
+    const audioBlock = tile.slice(tile.indexOf('                audio:'), tile.indexOf('      responses:'));
+    expect(audioBlock).toMatch(/^ {16}audio:\n {18}type: object\n {18}additionalProperties: false/);
+    expect(audioBlock).toContain(`required: [${audioKeys.join(', ')}]`);
+    const documented = [...audioBlock.matchAll(/\n {20}(\w+):\n/g)].map((m) => m[1]);
+    expect(documented).toEqual(audioKeys);
+    const b = R1_MEET_TILE_AUDIO_BOUNDS;
+    const maxima: Record<string, number> = {
+      samples: b.samples, packets_received: b.packets, packets_lost: b.packets, loss_x100: b.x100, jitter_ms: b.ms,
+      jitter_ms_max: b.ms, conceal_x100: b.x100, conceal_events: b.events, worst_x100: b.x100, worst_at_live_s: b.seconds,
+      jb_ms: b.ms, playout_synth_x100: b.x100, playout_synth_events: b.events, long_tasks: b.events, long_task_ms: b.longTaskMs,
+    };
+    const NULLABLE = new Set(['worst_x100', 'worst_at_live_s', 'jb_ms', 'playout_synth_x100', 'playout_synth_events', 'long_tasks', 'long_task_ms']);
+    for (const key of audioKeys) {
+      const from = audioBlock.indexOf(`\n                    ${key}:\n`);
+      expect(from, key).toBeGreaterThan(-1);
+      const next = audioBlock.slice(from + 1).search(/\n {20}\w+:\n/);
+      const entry = `${next === -1 ? audioBlock.slice(from) : audioBlock.slice(from, from + 1 + next)}\n`;
+      expect(entry, key).toContain('type: integer');
+      expect(entry, key).toContain('minimum: 0');
+      expect(entry, key).toContain(`maximum: ${maxima[key]}\n`);
+      expect(entry.includes('nullable: true'), key).toBe(NULLABLE.has(key));
+    }
+    expect(required).not.toContain('audio');
+    expect(tile).toMatch(/\bglow_q2_meter_meter_d3_cost_a01\b/);
+    expect(tile).toMatch(/\b_axx\b/);
     // M035 S06: each booking route documents its statuses and names every section-6 word it can
     // answer INSIDE its own path block (the web contract test reads them per route).
     const book: Array<[string, string, string[], string[]]> = [

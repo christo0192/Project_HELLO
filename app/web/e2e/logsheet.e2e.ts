@@ -237,7 +237,7 @@ test.describe('the sheet at both desk sizes', () => {
     await openRoute(app, routeNamed('candidates'));
     const table = page.getByRole('table');
     const before = (await table.boundingBox())!;
-    await page.getByRole('button', { name: /^Filter by role/ }).click();
+    await page.getByRole('button', { name: /^Filter by Ashby job/ }).click();
     await expect(page.getByRole('listbox').first()).toBeVisible();
     expect((await table.boundingBox())!.y).toBe(before.y);
   });

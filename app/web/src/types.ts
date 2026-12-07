@@ -148,6 +148,20 @@ export function sectionHeading(
   return SCREENING_CATEGORY_LABELS[category] ?? null;
 }
 
+/**
+ * One Ashby job the Candidates page filters by (`GET /api/candidates/ashby-jobs`):
+ * a non-archived job mapping, live or paused, of any kind.
+ */
+export interface CandidateAshbyJob {
+  /** `ashby_job_mappings.id`: what a candidate row's `ashby_job_id` carries. */
+  id: string;
+  /** The job's saved name, trimmed; null when the mapping has none. */
+  name: string | null;
+  status: 'enabled' | 'paused' | 'drift';
+  /** The HELLO role the job screens for; null for an AI Interview mapping. */
+  role_id: string | null;
+}
+
 export interface Role {
   id: string;
   title: string;
@@ -371,6 +385,13 @@ export interface Candidate {
    * falls back to the role-level rule.
    */
   ashby_job_status?: 'enabled' | 'paused' | 'drift' | null;
+  /**
+   * The id of that same Ashby job mapping (`ashby_job_mappings.id`, matching
+   * `CandidateAshbyJob.id`), null exactly when `ashby_job_status` is null.
+   * ABSENT on an API older than the field, or when the server could not work
+   * it out; the Candidates page then keeps its role dropdown.
+   */
+  ashby_job_id?: string | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.

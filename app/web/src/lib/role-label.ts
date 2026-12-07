@@ -107,7 +107,7 @@ export function uniqueRoleLabels<T extends NamedRole & { id: string }>(
  * handing out a number some other entry already reads as, so the result is
  * unique whatever the inputs are.
  */
-function numberDuplicates(named: ReadonlyArray<{ id: string; label: string }>): Map<string, string> {
+export function numberDuplicates(named: ReadonlyArray<{ id: string; label: string }>): Map<string, string> {
   const taken = new Set(named.map((entry) => entry.label));
   const seen = new Map<string, number>();
   const labels = new Map<string, string>();

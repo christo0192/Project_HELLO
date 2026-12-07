@@ -21,9 +21,11 @@ vi.mock('../lib/supabase.js', () => ({ supabase: { from: vi.fn(), rpc: vi.fn() }
 import {
   R1_MEET_TILE_DROP_REASONS,
   R1_MEET_TILE_GOVERNOR_COUNT_MAX,
-  R1_MEET_TILE_REPORT_RPC,
   r1MeetTileGovernorSchema,
 } from '../lib/r1/meet/tile-report.js';
+
+/** 0160's write (the API called it from 0160 to 0161; 0161's v3 records through it). */
+const R1_MEET_TILE_REPORT_RPC = 'record_r1_meet_tile_report_v2';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const migrations = path.resolve(here, '../../../supabase/migrations');
@@ -64,7 +66,6 @@ describe('0160 shape', () => {
     ]);
     expect(CODE).not.toMatch(/create table/i);
     expect([...CODE.matchAll(/create or replace function screening_v2\.(\w+)\(/g)].map((m) => m[1])).toEqual([R1_MEET_TILE_REPORT_RPC]);
-    expect(R1_MEET_TILE_REPORT_RPC).toBe('record_r1_meet_tile_report_v2');
     // 0158's function is never named for replacement here: an API from before 0160 keeps it.
     expect(CODE).not.toMatch(/function screening_v2\.record_r1_meet_tile_report\(/);
   });

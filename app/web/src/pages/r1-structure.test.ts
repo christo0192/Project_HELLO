@@ -363,6 +363,8 @@ describe('the Meet bridge is audio-only and narrow', () => {
     'src/lib/r1/r1-meet-feed.ts',
     // The tile health report's pure rules (2026-12-04); the page sends, this module never does.
     'src/lib/r1/r1-meet-tile-report.ts',
+    // Its audio numbers (2026-12-07): read-only receiver statistics, pure rules and a thin sampler.
+    'src/lib/r1/r1-meet-audio-health.ts',
     'src/pages/R1MeetBridgePage.tsx',
     'src/components/candidate-r1/R1MeetTile.tsx',
     'src/components/candidate-r1/r1-meet-copy.ts',
@@ -410,8 +412,8 @@ describe('the Meet bridge is audio-only and narrow', () => {
     // It goes through the one sender of the page load (2026-12-07: the governor section, dropped
     // after an API that predates it answers 400).
     expect(page).toContain('void sendReportRef.current(ticket, step.send).catch(() => undefined);');
-    expect(page).toContain('createR1MeetTileReportSender((ticket, report, withGovernor) =>');
-    expect(page).toContain('r1Api.meetTileReport(ticket, report, withGovernor))');
+    expect(page).toContain('createR1MeetTileReportSender((ticket, report, sections) =>');
+    expect(page).toContain('r1Api.meetTileReport(ticket, report, sections.governor, sections.audio))');
     expect(page).not.toMatch(/await (r1Api\.meetTileReport|sendReportRef)/);
     expect(page).not.toMatch(
       /r1Api\.status\(|consentTemplate\(|submitConsent\(|withdrawConsent\(|preflight\(|createAttempt\(|r1Api\.exchange\(|r1Api\.ready\(/,
