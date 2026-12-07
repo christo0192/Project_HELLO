@@ -285,15 +285,16 @@ test.describe('key states', () => {
   test('role filters list only Ashby-mapped roles, by title, with no mappings read', async ({ app, page }) => {
     // The seed maps three roles (live, paused, drift) and leaves three
     // unmapped; the roles route flags each (fixtures/api-router.ts). The
-    // Candidates dropdown lists the Ashby JOBS instead (one per mapping, each
-    // named like its role in this seed), read from /api/candidates/ashby-jobs.
+    // Candidates dropdown and the Dashboard's Screening scoreboard list the
+    // Ashby JOBS instead (one per mapping, each named like its role in this
+    // seed), read from /api/candidates/ashby-jobs.
     const MAPPED = ['Data Analyst', 'Frontend Engineer', 'Senior Backend Engineer'];
     const UNMAPPED = ['Site Reliability Engineer', 'Customer Success Associate', 'QA Automation Engineer'];
     const mappingsReads = () =>
       app.calls.filter((c) => c.method === 'GET' && new URL(c.url).pathname.endsWith('/mission-control/mappings'));
 
     for (const [path, name, all] of [
-      ['/dashboard', /^Filter by role/, 'All roles'],
+      ['/dashboard', /^Filter by Ashby job/, 'All jobs'],
       ['/candidates', /^Filter by Ashby job/, 'All jobs'],
     ] as const) {
       await app.goto(path);
@@ -308,6 +309,23 @@ test.describe('key states', () => {
       await page.keyboard.press('Escape');
     }
     expect(mappingsReads(), 'the role filters read the flag off /api/roles, not the mappings list').toEqual([]);
+    app.expectHealthy();
+  });
+
+  test('the Dashboard Screening scoreboard asks the summary for the chosen Ashby job', async ({ app, page }) => {
+    await app.goto('/dashboard');
+    const filter = page.getByRole('button', { name: /^Filter by Ashby job/ }).first();
+    await expect(filter).toBeVisible();
+    await filter.click();
+    await page.getByRole('listbox').first().getByRole('option', { name: /^Data Analyst/ }).click();
+    await expect(filter).toHaveAccessibleName(/Data Analyst/);
+    const summaryReads = () =>
+      app.calls
+        .filter((c) => c.method === 'GET' && new URL(c.url).pathname.endsWith('/api/funnel/summary'))
+        .map((c) => new URL(c.url).searchParams);
+    // A job, never a role alongside it.
+    await expect.poll(() => summaryReads().some((q) => q.has('job_id') && !q.has('role_id'))).toBe(true);
+    expect(summaryReads().some((q) => q.has('job_id') && q.has('role_id'))).toBe(false);
     app.expectHealthy();
   });
 

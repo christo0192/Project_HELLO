@@ -26068,6 +26068,349 @@ select _policy_tests.assert(
   'a 0157 fixture leaked');
 -- ==== 0157 END ====
 
+-- ==== 0162 BEGIN - the funnel rollup by Ashby job ====
+-- Executes the real 0162 objects against the fully migrated schema: funnel_stage_daily_job, the
+-- candidate-to-job view v_funnel_candidate_job, the owner-only rebuild function and the
+-- refresh_funnel_rollup that now rebuilds both tables. Fixtures live on days in 2003 and 2004
+-- (nothing else does), on roles and mappings of their own ('pol162' names, 01620000- ids), and are
+-- removed at the end; the two rollups are then rebuilt from the live views.
+--
+--   J1, J2   two Ashby jobs on ONE role (the India / US case), J3 a job on a second role
+--   C1  day 1  links J1 (older) and J2 (newer)           -> J2 (the newest link decides)
+--   C2  day 1  link J1                                    -> J1
+--   C3  day 1  links J1 (older) and NO mapping (newer)    -> NULL (no fall-through to the older)
+--   C4  day 1  no link                                    -> NULL (and no row in the view)
+--   C5  day 2  links J1 and J3, same updated_at           -> J3 (the higher link id breaks the tie)
+--   C6  2003   link J2, outside every refresh window      -> only the every-day rebuild reaches it
+--   I1  day 1  an Ashby ingestion in failed_review on a link to J1 with no candidate -> J1
+--   F1  day 1  a recruiter upload failure on the role     -> NULL
+
+select _policy_tests.assert(
+  '0162: funnel_stage_daily_job has RLS on, no policy, and only service_role may read it',
+  (select c.relrowsecurity from pg_class c where c.oid = 'screening_v2.funnel_stage_daily_job'::regclass)
+  and not exists (select 1 from pg_policies where schemaname = 'screening_v2' and tablename = 'funnel_stage_daily_job')
+  and has_table_privilege('service_role', 'screening_v2.funnel_stage_daily_job', 'SELECT')
+  and not has_table_privilege('anon', 'screening_v2.funnel_stage_daily_job', 'SELECT')
+  and not has_table_privilege('authenticated', 'screening_v2.funnel_stage_daily_job', 'SELECT')
+  and not has_table_privilege('anon', 'screening_v2.funnel_stage_daily_job', 'INSERT')
+  and not has_table_privilege('authenticated', 'screening_v2.funnel_stage_daily_job', 'INSERT'),
+  'the job rollup must be service-role only, like funnel_stage_daily'
+);
+
+select _policy_tests.assert(
+  '0162: funnel_stage_daily_job carries every column of funnel_stage_daily, same type, default and nullability, with job_mapping_id for role_id',
+  (select array_agg(format('%s:%s:%s:%s', column_name, data_type, is_nullable, coalesce(column_default, '')) order by column_name)
+     from information_schema.columns
+    where table_schema = 'screening_v2' and table_name = 'funnel_stage_daily' and column_name <> 'role_id')
+  = (select array_agg(format('%s:%s:%s:%s', column_name, data_type, is_nullable, coalesce(column_default, '')) order by column_name)
+       from information_schema.columns
+      where table_schema = 'screening_v2' and table_name = 'funnel_stage_daily_job' and column_name <> 'job_mapping_id')
+  and (select data_type || ':' || is_nullable from information_schema.columns
+        where table_schema = 'screening_v2' and table_name = 'funnel_stage_daily_job' and column_name = 'job_mapping_id') = 'uuid:YES',
+  'the job rollup must hold exactly the role rollup''s counters'
+);
+
+select _policy_tests.assert(
+  '0162: the job rollup has no foreign key (a mapping that goes never deletes history) and a unique NULLS NOT DISTINCT grain',
+  not exists (select 1 from pg_constraint
+               where conrelid = 'screening_v2.funnel_stage_daily_job'::regclass and contype = 'f')
+  and exists (select 1 from pg_indexes
+               where schemaname = 'screening_v2' and tablename = 'funnel_stage_daily_job'
+                 and indexname = 'uq_funnel_stage_daily_job_grain'
+                 and indexdef ilike '%unique%(cohort_day, job_mapping_id) nulls not distinct%')
+  and (select count(*) from pg_constraint
+        where conrelid = 'screening_v2.funnel_stage_daily_job'::regclass and contype = 'c'
+          and conname in ('chk_funnel_stage_daily_job_nonneg', 'chk_funnel_stage_daily_job_hr_nonneg')) = 2,
+  'the job rollup must mirror the role rollup''s keys and checks'
+);
+
+select _policy_tests.assert(
+  '0162: v_funnel_candidate_job runs as its caller and only service_role may read it',
+  exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+           where n.nspname = 'screening_v2' and c.relname = 'v_funnel_candidate_job' and c.relkind = 'v'
+             and c.reloptions @> array['security_invoker=true'])
+  and has_table_privilege('service_role', 'screening_v2.v_funnel_candidate_job', 'SELECT')
+  and not has_table_privilege('anon', 'screening_v2.v_funnel_candidate_job', 'SELECT')
+  and not has_table_privilege('authenticated', 'screening_v2.v_funnel_candidate_job', 'SELECT'),
+  'the candidate-to-job view must be security_invoker and service-role only'
+);
+
+select _policy_tests.assert(
+  '0162: rebuild_funnel_stage_daily_job is invoker rights, pins search_path, and NO role may run it (owner only, under the refresh lock)',
+  exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'screening_v2' and p.proname = 'rebuild_funnel_stage_daily_job'
+             and not p.prosecdef
+             and p.proconfig @> array['search_path=pg_catalog, screening_v2'])
+  and not has_function_privilege('public', 'screening_v2.rebuild_funnel_stage_daily_job(date)', 'EXECUTE')
+  and not has_function_privilege('anon', 'screening_v2.rebuild_funnel_stage_daily_job(date)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'screening_v2.rebuild_funnel_stage_daily_job(date)', 'EXECUTE')
+  and not has_function_privilege('service_role', 'screening_v2.rebuild_funnel_stage_daily_job(date)', 'EXECUTE'),
+  'only the owner (refresh_funnel_rollup, security definer) may rebuild the job rollup'
+);
+
+select _policy_tests.assert(
+  '0162: refresh_funnel_rollup keeps its signature and grants: security definer, service_role only',
+  exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'screening_v2' and p.proname = 'refresh_funnel_rollup'
+             and p.prosecdef
+             and pg_get_function_identity_arguments(p.oid) = 'p_now timestamp with time zone, p_window_days integer')
+  and (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'screening_v2' and p.proname = 'refresh_funnel_rollup') = 1
+  and has_function_privilege('service_role', 'screening_v2.refresh_funnel_rollup(timestamptz, integer)', 'EXECUTE')
+  and not has_function_privilege('public', 'screening_v2.refresh_funnel_rollup(timestamptz, integer)', 'EXECUTE')
+  and not has_function_privilege('anon', 'screening_v2.refresh_funnel_rollup(timestamptz, integer)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'screening_v2.refresh_funnel_rollup(timestamptz, integer)', 'EXECUTE'),
+  'the refresh must keep the 0090/0098 signature and grants'
+);
+
+do $$
+declare
+  k_t1    constant timestamptz := timestamptz '2004-01-10 12:00:00+00';
+  k_t2    constant timestamptz := timestamptz '2004-01-11 12:00:00+00';
+  k_told  constant timestamptz := timestamptz '2003-06-01 12:00:00+00';
+  k_now   constant timestamptz := timestamptz '2004-01-31 12:00:00+00';
+  k_owner constant uuid := '01620000-0000-4000-a000-000000000001';
+  k_l5a   constant uuid := '01620000-0000-4000-b000-000000000051';
+  k_l5b   constant uuid := '01620000-0000-4000-b000-000000000052';
+  v_d1    date := (k_t1)::date;
+  v_d2    date := (k_t2)::date;
+  v_dold  date := (k_told)::date;
+  v_window date;
+  v_role  uuid;
+  v_role2 uuid;
+  v_j1    uuid;
+  v_j2    uuid;
+  v_j3    uuid;
+  v_c1    uuid;
+  v_c2    uuid;
+  v_c3    uuid;
+  v_c4    uuid;
+  v_c5    uuid;
+  v_c6    uuid;
+  v_l6    uuid;
+  v_f1    uuid;
+  v_json  jsonb;
+  v_json2 jsonb;
+  v_rows  integer;
+  v_bad   integer;
+  v_snap  text;
+  v_snap2 text;
+  v_rsnap text;
+  v_ids   text;
+  v_ids2  text;
+begin
+  insert into screening_v2.roles (title) values ('pol162 role') returning id into v_role;
+  insert into screening_v2.roles (title) values ('pol162 role two') returning id into v_role2;
+  insert into screening_v2.ashby_job_mappings (external_job_id, role_id, owner_id, label)
+  values ('pol162-job-1', v_role, k_owner, 'pol162 India') returning id into v_j1;
+  insert into screening_v2.ashby_job_mappings (external_job_id, role_id, owner_id, label)
+  values ('pol162-job-2', v_role, k_owner, 'pol162 US') returning id into v_j2;
+  insert into screening_v2.ashby_job_mappings (external_job_id, role_id, owner_id, label)
+  values ('pol162-job-3', v_role2, k_owner, 'pol162 other') returning id into v_j3;
+
+  insert into screening_v2.candidates (role_id, name, owner_id, status, created_at)
+  values (v_role, 'pol162 c1', null, 'screened', k_t1) returning id into v_c1;
+  insert into screening_v2.candidates (role_id, name, owner_id, status, created_at)
+  values (v_role, 'pol162 c2', null, 'screened', k_t1) returning id into v_c2;
+  insert into screening_v2.candidates (role_id, name, owner_id, status, created_at)
+  values (v_role, 'pol162 c3', null, 'screened', k_t1) returning id into v_c3;
+  insert into screening_v2.candidates (role_id, name, owner_id, status, created_at)
+  values (v_role, 'pol162 c4', null, 'screened', k_t1) returning id into v_c4;
+  insert into screening_v2.candidates (role_id, name, owner_id, status, created_at)
+  values (v_role2, 'pol162 c5', null, 'screened', k_t2) returning id into v_c5;
+  insert into screening_v2.candidates (role_id, name, owner_id, status, created_at)
+  values (v_role, 'pol162 c6', null, 'screened', k_told) returning id into v_c6;
+
+  insert into screening_v2.ashby_application_links
+    (id, external_application_id, external_job_id, job_mapping_id, candidate_id, created_at, updated_at)
+  values
+    (gen_random_uuid(), 'pol162-app-1a', 'pol162-job-1', v_j1, v_c1, k_t1, k_t1 + interval '1 hour'),
+    (gen_random_uuid(), 'pol162-app-1b', 'pol162-job-2', v_j2, v_c1, k_t1, k_t1 + interval '2 hours'),
+    (gen_random_uuid(), 'pol162-app-2',  'pol162-job-1', v_j1, v_c2, k_t1, k_t1 + interval '1 hour'),
+    (gen_random_uuid(), 'pol162-app-3a', 'pol162-job-1', v_j1, v_c3, k_t1, k_t1 + interval '1 hour'),
+    (gen_random_uuid(), 'pol162-app-3b', null,           null, v_c3, k_t1, k_t1 + interval '2 hours'),
+    (k_l5a,             'pol162-app-5a', 'pol162-job-1', v_j1, v_c5, k_t2, k_t2 + interval '1 hour'),
+    (k_l5b,             'pol162-app-5b', 'pol162-job-3', v_j3, v_c5, k_t2, k_t2 + interval '1 hour'),
+    (gen_random_uuid(), 'pol162-app-6',  'pol162-job-2', v_j2, v_c6, k_told, k_told + interval '1 hour');
+  insert into screening_v2.ashby_application_links
+    (external_application_id, external_job_id, job_mapping_id, candidate_id, created_at, updated_at)
+  values ('pol162-app-ing', 'pol162-job-1', v_j1, null, k_t1, k_t1)
+  returning id into v_l6;
+  insert into screening_v2.ashby_resume_ingestions (application_link_id, state, failed_reason, created_at, updated_at)
+  values (v_l6, 'failed_review', 'pol162_unreadable', k_t1, k_t1);
+  insert into screening_v2.resume_intake_failures (role_id, failed_reason, occurred_at)
+  values (v_role, 'pol162_parse_failed', k_t1) returning id into v_f1;
+
+  -- ── The candidate-to-job rule ──────────────────────────────────────────
+  perform _policy_tests.assert('0162: the newest link decides the job (C1: J1 older, J2 newer -> J2)',
+    (select job_mapping_id from screening_v2.v_funnel_candidate_job where candidate_id = v_c1) = v_j2,
+    'C1 must count under its newest link''s job');
+  perform _policy_tests.assert('0162: a candidate with one link counts under its mapping (C2 -> J1)',
+    (select job_mapping_id from screening_v2.v_funnel_candidate_job where candidate_id = v_c2) = v_j1,
+    'C2 must count under J1');
+  perform _policy_tests.assert('0162: a newest link with NO mapping gives NULL, never an older link''s job (C3)',
+    exists (select 1 from screening_v2.v_funnel_candidate_job where candidate_id = v_c3 and job_mapping_id is null)
+    and (select count(*) from screening_v2.v_funnel_candidate_job where candidate_id = v_c3) = 1,
+    'C3 must have one row with a NULL job');
+  perform _policy_tests.assert('0162: a candidate with no link has no row (C4, counted under NULL)',
+    not exists (select 1 from screening_v2.v_funnel_candidate_job where candidate_id = v_c4),
+    'C4 must have no row');
+  perform _policy_tests.assert('0162: a tie on updated_at is broken by the higher link id (C5 -> J3)',
+    (select job_mapping_id from screening_v2.v_funnel_candidate_job where candidate_id = v_c5) = v_j3,
+    'C5 must take its higher-id link');
+  perform _policy_tests.assert('0162: a link with no candidate (the ingestion''s) is not in the view',
+    (select count(*) from screening_v2.v_funnel_candidate_job
+      where candidate_id in (v_c1, v_c2, v_c3, v_c4, v_c5, v_c6)) = 5,
+    'one row per linked candidate');
+
+  -- ── One refresh rebuilds both tables for its window ───────────────────
+  v_json := screening_v2.refresh_funnel_rollup(k_now, 30);
+  v_window := (v_json ->> 'window_start')::date;
+  perform _policy_tests.assert('0162: the refresh answers status, rows and window_start as before, plus job_rows',
+    v_json ->> 'status' = 'ok'
+    and v_window = (k_now - make_interval(days => 30))::date
+    and (v_json ->> 'rows')::integer = (select count(*) from screening_v2.funnel_stage_daily where cohort_day >= v_window)
+    and (v_json ->> 'job_rows')::integer = (select count(*) from screening_v2.funnel_stage_daily_job where cohort_day >= v_window)
+    and (v_json ->> 'job_rows')::integer > 0
+    and (select array_agg(k order by k) from jsonb_object_keys(v_json) k) = array['job_rows', 'rows', 'status', 'window_start'],
+    v_json::text);
+  perform _policy_tests.assert('0162: the heartbeat still records the ROLE table''s rows',
+    (select rows_written from screening_v2.funnel_rollup_runs where id = 1) = (v_json ->> 'rows')::integer
+    and (select window_start from screening_v2.funnel_rollup_runs where id = 1) = v_window,
+    v_json::text);
+
+  -- Day 1, by job. J2 = C1; J1 = C2 plus the ingestion awaiting review; NULL = C3, C4 plus the
+  -- recruiter upload failure.
+  perform _policy_tests.assert('0162: day 1 under J2 is C1 alone',
+    (select format('%s/%s/%s/%s/%s', candidates_total, entered_parse, parsed_ok, needs_review, parse_failed)
+       from screening_v2.funnel_stage_daily_job where cohort_day = v_d1 and job_mapping_id = v_j2) = '1/1/1/0/0',
+    'J2 must hold C1 only');
+  perform _policy_tests.assert('0162: day 1 under J1 is C2 and the ingestion awaiting review (an ingestion counts under its own link''s job)',
+    (select format('%s/%s/%s/%s/%s', candidates_total, entered_parse, parsed_ok, needs_review, parse_failed)
+       from screening_v2.funnel_stage_daily_job where cohort_day = v_d1 and job_mapping_id = v_j1) = '1/2/1/1/0',
+    'J1 must hold C2 and I1');
+  perform _policy_tests.assert('0162: day 1 under NULL is C3, C4 and the recruiter upload failure',
+    (select format('%s/%s/%s/%s/%s', candidates_total, entered_parse, parsed_ok, needs_review, parse_failed)
+       from screening_v2.funnel_stage_daily_job where cohort_day = v_d1 and job_mapping_id is null) = '2/3/2/0/1',
+    'the NULL bucket must hold C3, C4 and F1');
+  perform _policy_tests.assert('0162: day 1 has no J3 row, day 2 has C5 under J3 and nothing under J1',
+    not exists (select 1 from screening_v2.funnel_stage_daily_job where cohort_day = v_d1 and job_mapping_id = v_j3)
+    and (select candidates_total from screening_v2.funnel_stage_daily_job where cohort_day = v_d2 and job_mapping_id = v_j3) = 1
+    and not exists (select 1 from screening_v2.funnel_stage_daily_job where cohort_day = v_d2 and job_mapping_id = v_j1),
+    'C5 must count under J3 on day 2 only');
+  perform _policy_tests.assert('0162: the role table is the same events by role (day 1: 4 candidates, 6 intake events on the role)',
+    (select format('%s/%s/%s/%s/%s', candidates_total, entered_parse, parsed_ok, needs_review, parse_failed)
+       from screening_v2.funnel_stage_daily where cohort_day = v_d1 and role_id = v_role) = '4/6/4/1/1',
+    'the role rollup must be unchanged in meaning');
+
+  -- ── THE INVARIANT: every day, every counter, job sums = role sums ─────
+  -- Every column of either table except its key, id, refresh stamp and the two percentiles, summed
+  -- per day with a sign per table; any day and counter whose sums differ is a failure.
+  select count(*) into v_bad from (
+    select d.cohort_day, e.key
+      from (select f.cohort_day, 1 as s,
+                   to_jsonb(f) - 'id' - 'role_id' - 'cohort_day' - 'refreshed_at' - 'median_ttfc_sec' - 'p95_ttfc_sec' as j
+              from screening_v2.funnel_stage_daily f where f.cohort_day >= v_window
+            union all
+            select g.cohort_day, -1,
+                   to_jsonb(g) - 'id' - 'job_mapping_id' - 'cohort_day' - 'refreshed_at' - 'median_ttfc_sec' - 'p95_ttfc_sec'
+              from screening_v2.funnel_stage_daily_job g where g.cohort_day >= v_window) d
+      cross join lateral jsonb_each_text(d.j) e
+     group by d.cohort_day, e.key
+    having sum(d.s * e.value::numeric) <> 0
+  ) mismatch;
+  perform _policy_tests.assert('0162: INVARIANT for every day of the window each counter summed over the job table equals the role table''s',
+    v_bad = 0, v_bad || ' (day, counter) pairs differ');
+  perform _policy_tests.assert('0162: the invariant compares all 23 counters',
+    (select count(distinct e.key)
+       from screening_v2.funnel_stage_daily_job g
+       cross join lateral jsonb_each_text(to_jsonb(g) - 'id' - 'job_mapping_id' - 'cohort_day' - 'refreshed_at' - 'median_ttfc_sec' - 'p95_ttfc_sec') e
+      where g.cohort_day = v_d1) = 23,
+    'a counter missing from the comparison would hide a mismatch');
+  perform _policy_tests.assert('0162: candidates in the job table total the candidates of v_funnel_candidate',
+    (select coalesce(sum(candidates_total), 0) from screening_v2.funnel_stage_daily_job where cohort_day >= v_window)
+    = (select count(*) from screening_v2.v_funnel_candidate where cohort_day >= v_window),
+    'every candidate must count under exactly one job bucket');
+  perform _policy_tests.assert('0162: at most one row per (day, job), the NULL bucket included',
+    not exists (select 1 from screening_v2.funnel_stage_daily_job
+                 group by cohort_day, job_mapping_id having count(*) > 1),
+    'the grain must hold');
+
+  -- ── Idempotent: a second refresh writes the same rows ─────────────────
+  select coalesce(string_agg((to_jsonb(g) - 'id' - 'refreshed_at')::text, ';' order by g.cohort_day, g.job_mapping_id nulls first), '')
+    into v_snap from screening_v2.funnel_stage_daily_job g where g.cohort_day >= v_window;
+  select coalesce(string_agg((to_jsonb(f) - 'id' - 'refreshed_at')::text, ';' order by f.cohort_day, f.role_id nulls first), '')
+    into v_rsnap from screening_v2.funnel_stage_daily f;
+  v_json2 := screening_v2.refresh_funnel_rollup(k_now, 30);
+  select coalesce(string_agg((to_jsonb(g) - 'id' - 'refreshed_at')::text, ';' order by g.cohort_day, g.job_mapping_id nulls first), '')
+    into v_snap2 from screening_v2.funnel_stage_daily_job g where g.cohort_day >= v_window;
+  perform _policy_tests.assert('0162: a second refresh is idempotent on both tables (same rows, same answer)',
+    v_snap = v_snap2
+    and v_rsnap = (select coalesce(string_agg((to_jsonb(f) - 'id' - 'refreshed_at')::text, ';' order by f.cohort_day, f.role_id nulls first), '')
+                     from screening_v2.funnel_stage_daily f)
+    and v_json2 = v_json,
+    v_json2::text);
+
+  -- ── History: the every-day rebuild reaches what no window does ────────
+  perform _policy_tests.assert('0162: a windowed refresh does not reach C6''s day (2003)',
+    not exists (select 1 from screening_v2.funnel_stage_daily_job where cohort_day = v_dold),
+    'C6 is older than the window');
+  v_rows := screening_v2.rebuild_funnel_stage_daily_job(null);
+  perform _policy_tests.assert('0162: the every-day rebuild (the migration''s history fill) writes every day, C6 under J2 on its day',
+    (select candidates_total from screening_v2.funnel_stage_daily_job where cohort_day = v_dold and job_mapping_id = v_j2) = 1
+    and v_rows = (select count(*) from screening_v2.funnel_stage_daily_job),
+    v_rows::text);
+  perform _policy_tests.assert('0162: the every-day rebuild leaves funnel_stage_daily untouched and the window''s job rows as the refresh wrote them',
+    v_rsnap = (select coalesce(string_agg((to_jsonb(f) - 'id' - 'refreshed_at')::text, ';' order by f.cohort_day, f.role_id nulls first), '')
+                 from screening_v2.funnel_stage_daily f)
+    and v_snap = (select coalesce(string_agg((to_jsonb(g) - 'id' - 'refreshed_at')::text, ';' order by g.cohort_day, g.job_mapping_id nulls first), '')
+                    from screening_v2.funnel_stage_daily_job g where g.cohort_day >= v_window),
+    'the history fill must only ever write the new table');
+  -- The migration's guarded statement, verbatim: with rows present it must not run (the ids would
+  -- all change if it did).
+  select string_agg(id::text, ',' order by id) into v_ids from screening_v2.funnel_stage_daily_job;
+  perform screening_v2.rebuild_funnel_stage_daily_job(null)
+    where not exists (select 1 from screening_v2.funnel_stage_daily_job);
+  select string_agg(id::text, ',' order by id) into v_ids2 from screening_v2.funnel_stage_daily_job;
+  perform _policy_tests.assert('0162: the history fill is guarded: with rows present a re-run rewrites nothing',
+    v_ids = v_ids2, 'the guarded fill ran over a non-empty table');
+
+  -- ── A mapping that goes never deletes recorded history ────────────────
+  delete from screening_v2.ashby_job_mappings where id = v_j3;
+  perform _policy_tests.assert('0162: deleting a mapping keeps its recorded job rows (no foreign key)',
+    (select candidates_total from screening_v2.funnel_stage_daily_job where cohort_day = v_d2 and job_mapping_id = v_j3) = 1,
+    'history must outlive the mapping');
+  v_json := screening_v2.refresh_funnel_rollup(k_now, 30);
+  perform _policy_tests.assert('0162: the next refresh moves C5 to NULL (its newest link lost its mapping, ON DELETE SET NULL)',
+    not exists (select 1 from screening_v2.funnel_stage_daily_job where cohort_day = v_d2 and job_mapping_id = v_j3)
+    and (select candidates_total from screening_v2.funnel_stage_daily_job where cohort_day = v_d2 and job_mapping_id is null) >= 1,
+    v_json::text);
+
+  -- ── Cleanup, then rebuild both rollups from the live views ────────────
+  delete from screening_v2.ashby_application_links where external_application_id like 'pol162-%';
+  delete from screening_v2.resume_intake_failures where id = v_f1;
+  delete from screening_v2.candidates where id in (v_c1, v_c2, v_c3, v_c4, v_c5, v_c6);
+  delete from screening_v2.ashby_job_mappings where id in (v_j1, v_j2);
+  delete from screening_v2.roles where id in (v_role, v_role2);
+  perform screening_v2.refresh_funnel_rollup(k_now, 30);
+  perform screening_v2.rebuild_funnel_stage_daily_job(null);
+end;
+$$;
+
+select _policy_tests.assert(
+  '0162 fixtures leave nothing behind, in the operational tables or either rollup',
+  not exists (select 1 from screening_v2.ashby_application_links where external_application_id like 'pol162-%')
+  and not exists (select 1 from screening_v2.ashby_job_mappings where external_job_id like 'pol162-%')
+  and not exists (select 1 from screening_v2.candidates where name like 'pol162 %')
+  and not exists (select 1 from screening_v2.roles where title like 'pol162 %')
+  and not exists (select 1 from screening_v2.resume_intake_failures where failed_reason like 'pol162_%')
+  and not exists (select 1 from screening_v2.funnel_stage_daily_job
+                   where cohort_day in (date '2003-06-01', date '2004-01-10', date '2004-01-11'))
+  and not exists (select 1 from screening_v2.funnel_stage_daily
+                   where cohort_day in (date '2003-06-01', date '2004-01-10', date '2004-01-11')),
+  'a 0162 fixture leaked');
+-- ==== 0162 END ====
+
 -- C0, suite end for the phone lane: the 0042 invariant re-asserted AFTER every
 -- 0114 block (§8 exercises set_phone_halt / clear_phone_halt), so it stays
 -- the last phone assertion before the verdict.

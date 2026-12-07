@@ -36,14 +36,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { apiErrorCopy } from '../../lib/api-error-copy';
-import type { FunnelDailyRow, FunnelSummaryResponse, Role } from '../../types';
+import type { CandidateAshbyJob, FunnelDailyRow, FunnelSummaryResponse, Role } from '../../types';
 import { Combobox, ErrorPanel, GlassPanel, InlineNotice, SectionHeader, countTone, cx } from '../design';
 import { MetricStrip } from '../design/MetricStrip';
 import type { MetricItem } from '../design/MetricStrip';
 import { LineChart } from '../charts';
 import { formatDayLabel, formatDayTime } from '../charts/dates';
 import { buildRateSeries, pct, pctLabel } from './rates';
-import { roleFilterOptions, shouldResetRoleFilter } from '../../lib/mapped-roles';
+import { jobFilterOptions, roleFilterOptions, shouldResetRoleFilter } from '../../lib/mapped-roles';
 
 /** Selectable trailing windows. 30 is the default the endpoint already uses. */
 const RANGE_OPTIONS = [
@@ -61,7 +61,12 @@ function dayOffset(days: number): string {
 
 export interface ScreeningKpisProps {
   className?: string;
-  /** Roles for the filter. Omitted or empty hides the control entirely. */
+  /**
+   * Roles: they name an Ashby job that has no saved name, and they are the
+   * fallback ROLE filter when the job filter cannot answer (see below).
+   * Omitted: loaded here. With no job and no mapped role to offer, the control
+   * is hidden entirely.
+   */
   roles?: Role[];
 }
 
@@ -75,16 +80,77 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
   const [rolesLoadedFromApi, setRolesLoadedFromApi] = useState(false);
   const rolesLoaded = rolesProp !== undefined || rolesLoadedFromApi;
   const [roleId, setRoleId] = useState<string>('');
-  // The filter is ROLE-wise (owner decision, M008): it lists only the roles
-  // the server flags `has_ashby_mapping` (a live, paused or drift Ashby job
-  // mapping), each named by its role title, with same-titled roles told
-  // apart (see `uniqueRoleLabels`). An API older than the flag lists every
-  // role instead. The option VALUE stays the role id, so the filter itself
-  // never changes. No listed roles hides the control: a lone "All roles"
-  // select filters nothing.
+  // The ROLE filter (owner decision, M008) is now the FALLBACK control: it
+  // lists only the roles the server flags `has_ashby_mapping` (a live, paused
+  // or drift Ashby job mapping), each named by its role title, with
+  // same-titled roles told apart (see `uniqueRoleLabels`). An API older than
+  // the flag lists every role instead. The option VALUE stays the role id. No
+  // listed roles hides the control: a lone "All roles" select filters nothing.
   const roleOptions = useMemo(() => roleFilterOptions(roles), [roles]);
-  // A selection that is not (or no longer) offered falls back to "All roles"
-  // rather than filtering on a role the control cannot show.
+
+  /**
+   * THE ASHBY JOB DROPDOWN (owner request 2026-12-07: "change it this dropdown
+   * from agents wise to the ashby job wise in all the dropdowns"). One role
+   * can be mapped to several Ashby jobs (an India job and a US job on one
+   * role), so the scoreboard filters by JOB: the same jobs read and the same
+   * labels as the Candidates page (`GET /api/candidates/ashby-jobs`,
+   * `jobFilterOptions`), live and paused alike, and the summary is asked for
+   * with `job_id` (the 0162 job rollup, where a candidate counts under the job
+   * of their newest application, as on the Candidates page).
+   *
+   * FALLBACK, never a broken panel and never one job's name over all jobs'
+   * numbers. The web deploys about half an hour before the API, so:
+   *  - the jobs read fails (an API older than the route answers 404), or it
+   *    lists no job (an interviewer sees only the mappings they own): the ROLE
+   *    dropdown is shown exactly as before;
+   *  - a summary asked for a job is REFUSED (an API older than 0162 answers
+   *    `job_id` with a 400), or comes back without SAYING it applied that job
+   *    (`filters.job_id`): its figures are not shown, the selection is cleared
+   *    and the control falls back to the ROLE dropdown for the rest of this
+   *    visit. Any other failure (a 5xx, the network) is a passing fault, not
+   *    an old API: the usual error with Try again, the job still selected.
+   * Neither control shows until the jobs read settles, so it never flips.
+   */
+  const [jobs, setJobs] = useState<CandidateAshbyJob[]>([]);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
+  const [jobsFailed, setJobsFailed] = useState(false);
+  const [jobFilterRefused, setJobFilterRefused] = useState(false);
+  const [jobId, setJobId] = useState<string>('');
+  useEffect(() => {
+    let live = true;
+    // Inside the chain, so even a synchronous throw lands in the fallback.
+    Promise.resolve()
+      .then(() => api.listCandidateAshbyJobs())
+      .then((body) => {
+        if (!live) return;
+        if (!body || !Array.isArray(body.jobs)) throw new Error('malformed jobs payload');
+        setJobs(body.jobs);
+        setJobsLoaded(true);
+      })
+      .catch(() => {
+        if (live) setJobsFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const jobsSettled = jobsLoaded || jobsFailed;
+  const jobOptions = useMemo(() => jobFilterOptions(jobs, roles), [jobs, roles]);
+  /** The job dropdown can answer: jobs read, at least one job, and no refusal yet. */
+  const jobMode = jobsLoaded && jobOptions.length > 0 && !jobFilterRefused;
+  /** Today's role dropdown instead. */
+  const roleMode = jobsSettled && !jobMode;
+  // What the request filters on: never both, and only what the shown control
+  // offers. Before the jobs read settles neither control shows and both are ''.
+  const activeJobId = jobMode ? jobId : '';
+  const activeRoleId = roleMode ? roleId : '';
+
+  // A selection that is not (or no longer) offered falls back to "All jobs" /
+  // "All roles" rather than filtering on something the control cannot show.
+  const resetJob = jobMode && shouldResetRoleFilter(jobId, jobsLoaded, jobOptions);
+  useEffect(() => {
+    if (resetJob) setJobId('');
+  }, [resetJob]);
   const resetRole = shouldResetRoleFilter(roleId, rolesLoaded, roleOptions);
   useEffect(() => {
     if (resetRole) setRoleId('');
@@ -108,13 +174,28 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
     // so a sticky one would take a working dashboard away on the strength of a
     // response the guard below has already decided to discard.
     setForbidden(false);
+    // The job asked for, if any. Its answer must SAY it applied that job.
+    const askedJob = activeJobId;
+    const refuseJobFilter = () => {
+      // Never show these figures under the job's name: drop the selection and
+      // fall back to the role dropdown, which reloads unfiltered.
+      setJobFilterRefused(true);
+      setJobId('');
+      // Another job's figures may be on screen: not one frame of them under
+      // "All roles" while the unfiltered read is on its way.
+      setData(null);
+    };
     try {
       const res = await api.getScreeningFunnel({
         from: dayOffset(rangeDays - 1),
         to: dayOffset(0),
-        ...(roleId ? { role_id: roleId } : {}),
+        ...(askedJob ? { job_id: askedJob } : activeRoleId ? { role_id: activeRoleId } : {}),
       });
       if (seq !== requestSeq.current) return;
+      if (askedJob && res?.filters?.job_id !== askedJob) {
+        refuseJobFilter();
+        return;
+      }
       setData(res);
     } catch (err) {
       if (seq !== requestSeq.current) return;
@@ -126,12 +207,20 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
         setData(null);
         return;
       }
+      // A job the server REFUSED (an API older than 0162 answers `job_id` with
+      // a 400): the role dropdown, not an error panel. Only a 400: a 5xx or a
+      // dropped connection says nothing about the API's age, and taking the
+      // job filter away on one would lose it until the page is reloaded.
+      if (askedJob && err instanceof ApiError && err.status === 400) {
+        refuseJobFilter();
+        return;
+      }
       setError(apiErrorCopy(err));
       setData(null);
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [rangeDays, roleId]);
+  }, [rangeDays, activeRoleId, activeJobId]);
 
   useEffect(() => {
     void load();
@@ -364,7 +453,23 @@ export function ScreeningKpis({ className, roles: rolesProp }: ScreeningKpisProp
           description="Who we reached, what screening concluded and what the team did next."
         />
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          {roleOptions.length > 0 && (
+          {jobMode && (
+            <Combobox
+              id="screening-kpis-job"
+              aria-label="Filter by Ashby job"
+              size="md"
+              floating
+              value={jobId}
+              onChange={setJobId}
+              options={[{ value: '', label: 'All jobs' }, ...jobOptions.map((option) => ({ value: option.id, label: option.label }))]}
+              placeholder="All jobs"
+              searchLabel="Search jobs"
+              listLabel="Ashby jobs"
+              noun={['job', 'jobs']}
+              className="w-full sm:w-56"
+            />
+          )}
+          {roleMode && roleOptions.length > 0 && (
             <Combobox
               id="screening-kpis-role"
               aria-label="Filter by role"

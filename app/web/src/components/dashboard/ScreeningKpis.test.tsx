@@ -26,10 +26,11 @@ import {
 // The class must be hoisted WITH the spies: `vi.mock` is lifted above every
 // top-level declaration, so a plain `class` here is still in its temporal dead
 // zone when the factory runs.
-const { getScreeningFunnel, listRoles, listAshbyMappings, FakeApiError } = vi.hoisted(() => ({
+const { getScreeningFunnel, listRoles, listAshbyMappings, listCandidateAshbyJobs, FakeApiError } = vi.hoisted(() => ({
   getScreeningFunnel: vi.fn(),
   listRoles: vi.fn(),
   listAshbyMappings: vi.fn(),
+  listCandidateAshbyJobs: vi.fn(),
   FakeApiError: class extends Error {
     status: number;
     constructor(m: string, s: number) {
@@ -46,6 +47,8 @@ vi.mock('../../api', () => ({
     // Not used by the panel any more (the role filter reads
     // `has_ashby_mapping` off the roles); a spy so tests can prove it.
     listAshbyMappings: (...args: any[]) => listAshbyMappings(...args),
+    // The Ashby jobs the dropdown lists (the Candidates page's read).
+    listCandidateAshbyJobs: (...args: any[]) => listCandidateAshbyJobs(...args),
   },
   ApiError: FakeApiError,
 }));
@@ -128,6 +131,10 @@ describe('ScreeningKpis', () => {
     vi.clearAllMocks();
     listRoles.mockResolvedValue([]);
     getScreeningFunnel.mockResolvedValue(funnel());
+    // Default: an API older than the jobs route (404), so the suites below
+    // that predate the job filter run against the ROLE dropdown, the fallback
+    // they pin. The job filter has its own describe block.
+    listCandidateAshbyJobs.mockRejectedValue(new FakeApiError('Not found', 404));
   });
 
   // ── Colour that carries meaning ────────────────────────────────────────
@@ -634,6 +641,204 @@ describe('ScreeningKpis', () => {
     await screen.findByRole('button', { name: 'Filter by role All roles' });
     await waitFor(() => expect(getScreeningFunnel.mock.calls.length).toBeGreaterThan(before));
     expect(getScreeningFunnel.mock.calls.at(-1)![0].role_id).toBeUndefined();
+  });
+
+  // ── The Ashby job filter (owner request 2026-12-07) ────────────────────
+  //
+  // One role mapped to two Ashby jobs (the India / US case) cannot be told
+  // apart by role, so the dropdown lists JOBS, by the Candidates page's read
+  // and labels, and asks the summary for `job_id`. Every id and name here is
+  // made up.
+  describe('the Ashby job filter', () => {
+    const ROLE_ADVISOR = 'role-advisor';
+    const JOB_INDIA = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const JOB_US = 'aaaaaaaa-0000-4000-8000-000000000002';
+    const JOB_UNNAMED = 'aaaaaaaa-0000-4000-8000-000000000003';
+    const ROLES = [{ id: ROLE_ADVISOR, title: 'Advisor Example', has_ashby_mapping: true }];
+    const JOBS = [
+      { id: JOB_INDIA, name: 'Advisor - India', status: 'enabled', role_id: ROLE_ADVISOR },
+      { id: JOB_US, name: 'Advisor - US', status: 'paused', role_id: ROLE_ADVISOR },
+      { id: JOB_UNNAMED, name: null, status: 'drift', role_id: ROLE_ADVISOR },
+    ];
+    /** A summary that SAYS which job it was computed for. */
+    const forJob = (job: string | null, overrides: Record<string, number> = {}) => ({
+      ...funnel(overrides),
+      filters: { role_id: null, job_id: job },
+    });
+
+    beforeEach(() => {
+      listRoles.mockResolvedValue(ROLES);
+      listCandidateAshbyJobs.mockResolvedValue({ jobs: JOBS });
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) =>
+        forJob(params.job_id ?? null, { candidates_total: params.job_id === JOB_US ? 41 : 900 }),
+      );
+    });
+
+    it('lists every Ashby job, live and paused, by the Candidates page labels, under "All jobs"; no role control', async () => {
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      expect(await optionsOf(userEvent.setup(), /^Filter by Ashby job/)).toEqual([
+        'All jobs',
+        'Advisor - India',
+        'Advisor - US',
+        // No saved name: the role title, as on the Candidates page.
+        'Advisor Example',
+      ]);
+      expect(screen.queryByRole('button', { name: /^Filter by role/ })).not.toBeInTheDocument();
+      expect(listCandidateAshbyJobs).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends job_id (and no role_id) for the chosen job and shows that job’s figures', async () => {
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      expect(await cardText('Candidates')).toContain('900');
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_US));
+      expect(getScreeningFunnel.mock.lastCall?.[0]).not.toHaveProperty('role_id');
+      await waitFor(async () => expect(await cardText('Candidates')).toContain('41'));
+      expect(screen.getByRole('button', { name: /^Filter by Ashby job/ })).toHaveAccessibleName(/Advisor - US/);
+    });
+
+    it('falls back to the ROLE dropdown when the jobs read fails', async () => {
+      listCandidateAshbyJobs.mockRejectedValue(new FakeApiError('Not found', 404));
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by role/ });
+      expect(screen.queryByRole('button', { name: /^Filter by Ashby job/ })).not.toBeInTheDocument();
+      await pickOption(userEvent.setup(), /^Filter by role/, 'Advisor Example');
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0].role_id).toBe(ROLE_ADVISOR));
+      expect(getScreeningFunnel.mock.calls.every((c) => c[0].job_id === undefined)).toBe(true);
+    });
+
+    it('keeps the ROLE dropdown when the jobs read lists no job (an interviewer who owns no mapping)', async () => {
+      listCandidateAshbyJobs.mockResolvedValue({ jobs: [] });
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by role/ });
+      expect(screen.queryByRole('button', { name: /^Filter by Ashby job/ })).not.toBeInTheDocument();
+    });
+
+    it('shows neither control until the jobs read settles', async () => {
+      let release: (v: unknown) => void = () => {};
+      listCandidateAshbyJobs.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+      renderKpis();
+      await screen.findByRole('button', { name: '7 days' });
+      await waitFor(() => expect(listRoles).toHaveBeenCalled());
+      expect(screen.queryByRole('button', { name: /^Filter by role/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Filter by Ashby job/ })).not.toBeInTheDocument();
+      release({ jobs: JOBS });
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+    });
+
+    it('never shows figures under a job’s name when the answer does not SAY it applied that job: back to the role dropdown, unfiltered', async () => {
+      // An API older than the job filter (or one that ignored it) answers with
+      // org-wide figures and no `filters`. Those must not appear as the job's.
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) =>
+        params.job_id ? funnel({ candidates_total: 777 }) : forJob(null, { candidates_total: 900 }),
+      );
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      expect(await cardText('Candidates')).toContain('900');
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - India');
+
+      await screen.findByRole('button', { name: 'Filter by role All roles' });
+      expect(screen.queryByRole('button', { name: /^Filter by Ashby job/ })).not.toBeInTheDocument();
+      // Reloaded with no filter at all, and the job's answer was never painted.
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0]).not.toHaveProperty('job_id'));
+      expect(getScreeningFunnel.mock.lastCall?.[0]).not.toHaveProperty('role_id');
+      expect(await cardText('Candidates')).toContain('900');
+      expect(screen.queryByText('777')).not.toBeInTheDocument();
+    });
+
+    it('also falls back when the answer names ANOTHER job', async () => {
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) =>
+        params.job_id ? forJob(JOB_US, { candidates_total: 777 }) : forJob(null, { candidates_total: 900 }),
+      );
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - India');
+      await screen.findByRole('button', { name: 'Filter by role All roles' });
+      expect(screen.queryByText('777')).not.toBeInTheDocument();
+    });
+
+    it('falls back to the role dropdown, not an error panel, when a job summary is refused (an API older than 0162 answers 400)', async () => {
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
+        if (params.job_id) throw new FakeApiError('Query parameter validation failed', 400);
+        return forJob(null, { candidates_total: 900 });
+      });
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await screen.findByRole('button', { name: 'Filter by role All roles' });
+      expect(screen.queryByText(/Screening metrics unavailable/)).not.toBeInTheDocument();
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0]).not.toHaveProperty('job_id'));
+      expect(await cardText('Candidates')).toContain('900');
+    });
+
+    it('keeps the job selected and shows the usual error when a job summary fails for a PASSING reason (a 5xx is not an old API)', async () => {
+      let failing = true;
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
+        if (params.job_id && failing) throw new FakeApiError('Service unavailable', 503);
+        return forJob(params.job_id ?? null, { candidates_total: params.job_id ? 41 : 900 });
+      });
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await screen.findByText(/Screening metrics unavailable/);
+      // The job filter is still there, still on the job: nothing was taken away.
+      expect(screen.getByRole('button', { name: /^Filter by Ashby job/ })).toHaveAccessibleName(/Advisor - US/);
+      expect(screen.queryByRole('button', { name: /^Filter by role/ })).not.toBeInTheDocument();
+      // No silent unfiltered reload behind the error.
+      expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_US);
+      // And Try again asks for the same job, which now answers.
+      failing = false;
+      await userEvent.setup().click(screen.getByRole('button', { name: /try again/i }));
+      await waitFor(async () => expect(await cardText('Candidates')).toContain('41'));
+      expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_US);
+    });
+
+    it('a slow answer for one job never paints under the job chosen after it', async () => {
+      let releaseIndia!: () => void;
+      const indiaHeld = new Promise<void>((resolve) => { releaseIndia = resolve; });
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
+        if (params.job_id === JOB_INDIA) {
+          await indiaHeld;
+          return forJob(JOB_INDIA, { candidates_total: 555 });
+        }
+        return forJob(params.job_id ?? null, { candidates_total: params.job_id === JOB_US ? 41 : 900 });
+      });
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - India');
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_INDIA));
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await waitFor(async () => expect(await cardText('Candidates')).toContain('41'));
+      // India's answer lands late: it is discarded, and it is not a refusal.
+      releaseIndia();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(await cardText('Candidates')).toContain('41');
+      expect(screen.queryByText('555')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Filter by Ashby job/ })).toHaveAccessibleName(/Advisor - US/);
+    });
+
+    it('still renders nothing for a 403 on a job summary (a viewer), as on any other', async () => {
+      getScreeningFunnel.mockImplementation(async (params: { job_id?: string }) => {
+        if (params.job_id) throw new FakeApiError('Insufficient permissions', 403);
+        return forJob(null, { candidates_total: 900 });
+      });
+      const view = renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await waitFor(() => expect(view.container.querySelector('section')).toBeNull());
+    });
+
+    it('goes back to every job with "All jobs"', async () => {
+      renderKpis();
+      await screen.findByRole('button', { name: /^Filter by Ashby job/ });
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'Advisor - US');
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0].job_id).toBe(JOB_US));
+      await pickOption(userEvent.setup(), /^Filter by Ashby job/, 'All jobs');
+      await waitFor(() => expect(getScreeningFunnel.mock.lastCall?.[0]).not.toHaveProperty('job_id'));
+      expect(getScreeningFunnel.mock.lastCall?.[0]).not.toHaveProperty('role_id');
+    });
   });
 
   it('groups each band for assistive tech, not just visually', async () => {

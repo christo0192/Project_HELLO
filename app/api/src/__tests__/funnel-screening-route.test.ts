@@ -156,6 +156,49 @@ describe('GET /api/funnel/summary', () => {
     expect(res.status).toBe(400);
   });
 
+  it('reads the job rollup for a job_id and says it applied that job (both routes)', async () => {
+    const JOB = '0b9a2f4e-6c1d-4e8a-9f3b-2a7c5d8e1f60';
+    const { role_id: _r, ...counters } = ROW;
+    mockSupabase.from.mockReturnValue(chainable({ data: [{ ...counters, job_mapping_id: JOB }], error: null }));
+    const mine = await auth(request(app(interviewer())).get(`/api/funnel/summary?job_id=${JOB}`));
+    expect(mine.status).toBe(200);
+    expect(mine.body.filters).toEqual({ role_id: null, job_id: JOB });
+    expect(mine.body.totals.dialed).toBe(3);
+    expect(mockSupabase.from.mock.calls.map((c: unknown[]) => c[0])).toContain('funnel_stage_daily_job');
+    expect(mockSupabase.from.mock.calls.map((c: unknown[]) => c[0])).not.toContain('funnel_stage_daily');
+    const theirs = await auth(request(app(admin())).get(`/api/admin/funnel/summary?job_id=${JOB}`));
+    expect(theirs.status).toBe(200);
+    expect(theirs.body.filters).toEqual({ role_id: null, job_id: JOB });
+  });
+
+  it('says no filter was applied when none was asked for, and the role when one was', async () => {
+    const none = await auth(request(app(interviewer())).get('/api/funnel/summary'));
+    expect(none.body.filters).toEqual({ role_id: null, job_id: null });
+    const ROLE = '7d1e5c3a-2b4f-4a6e-8c9d-0e1f2a3b4c5d';
+    const role = await auth(request(app(interviewer())).get(`/api/funnel/summary?role_id=${ROLE}`));
+    expect(role.body.filters).toEqual({ role_id: ROLE, job_id: null });
+    expect(mockSupabase.from.mock.calls.map((c: unknown[]) => c[0])).not.toContain('funnel_stage_daily_job');
+  });
+
+  it('refuses role_id together with job_id (400, the validation shape) on both routes, reading nothing', async () => {
+    const q = 'role_id=7d1e5c3a-2b4f-4a6e-8c9d-0e1f2a3b4c5d&job_id=0b9a2f4e-6c1d-4e8a-9f3b-2a7c5d8e1f60';
+    const mine = await auth(request(app(interviewer())).get(`/api/funnel/summary?${q}`));
+    expect(mine.status).toBe(400);
+    expect(mine.body.error.type).toBe('validation_error');
+    expect(mine.body.error.details).toContainEqual(expect.objectContaining({ field: 'job_id' }));
+    const theirs = await auth(request(app(admin())).get(`/api/admin/funnel/summary?${q}`));
+    expect(theirs.status).toBe(400);
+    expect(theirs.body.error.type).toBe('validation_error');
+    const tables = mockSupabase.from.mock.calls.map((c: unknown[]) => c[0]);
+    expect(tables).not.toContain('funnel_stage_daily');
+    expect(tables).not.toContain('funnel_stage_daily_job');
+  });
+
+  it('rejects a non-uuid job filter (400)', async () => {
+    const res = await auth(request(app(interviewer())).get('/api/funnel/summary?job_id=not-a-uuid'));
+    expect(res.status).toBe(400);
+  });
+
   it('rejects a malformed date (400)', async () => {
     const res = await auth(request(app(interviewer())).get('/api/funnel/summary?from=16-09-2026'));
     expect(res.status).toBe(400);
