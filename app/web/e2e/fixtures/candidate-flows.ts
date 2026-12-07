@@ -17,6 +17,7 @@ import {
   R1_MEET_TICKET,
   R1_MEET_TILE_REPORT_KEYS,
   R1_MEET_TILE_GOVERNOR_KEYS,
+  R1_MEET_TILE_AUDIO_KEYS,
 } from './r1-candidate-api';
 
 export const TOKEN_HASH = `#${R1_LINK_TOKEN}`;
@@ -160,7 +161,7 @@ export function expectTileReportsClosed(r1: R1Harness): void {
     'frame_error', 'frame_stall', 'render_error',
   ]);
   for (const body of bodiesOf(r1, '/api/r1/meet/tile-report')) {
-    const { governor, ...rest } = body ?? {};
+    const { governor, audio, ...rest } = body ?? {};
     expect(Object.keys(rest).sort(), 'tile report keys').toEqual(['ticket', ...R1_MEET_TILE_REPORT_KEYS].sort());
     for (const [key, value] of Object.entries(rest)) {
       if (key === 'ticket') {
@@ -179,6 +180,15 @@ export function expectTileReportsClosed(r1: R1Harness): void {
       for (const [key, value] of Object.entries(section)) {
         if (typeof value === 'string') expect(['cost', 'interval'], `governor.${key}=${value}`).toContain(value);
         else if (value !== null) expect(Number.isInteger(value), `governor.${key} is an integer`).toBe(true);
+      }
+    }
+    // The optional audio section (2026-12-07, 0161): its exact keys, bounded integers or null only.
+    if (body && 'audio' in body) {
+      expect(audio && typeof audio === 'object', 'audio is an object').toBe(true);
+      const section = audio as Record<string, unknown>;
+      expect(Object.keys(section).sort(), 'audio keys').toEqual([...R1_MEET_TILE_AUDIO_KEYS].sort());
+      for (const [key, value] of Object.entries(section)) {
+        if (value !== null) expect(Number.isInteger(value) && (value as number) >= 0, `audio.${key} is an integer`).toBe(true);
       }
     }
   }

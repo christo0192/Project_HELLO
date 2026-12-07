@@ -16,8 +16,9 @@
  *
  * WHAT IS SYNTHETIC. Sender statistics (a real peer connection never exists)
  * are derived from the time a track has been published, at the frame rate the
- * capture settings report, and the level analyser reads a level the test sets.
- * Both are documented at their definitions below.
+ * capture settings report, the interviewer's receiver statistics from the time
+ * her track has been subscribed, and the level analyser reads a level the test
+ * sets. Each is documented at its definition below.
  *
  * Nothing here may import the app or any dependency: it is bundled into the
  * page by Vite and must be self-contained.
@@ -111,6 +112,8 @@ export interface R1MockControls {
   disconnects: DisconnectRecord[];
   /** How many times the page called `room.startAudio()` (the Meet bridge does, once per room). */
   audioStarts: number;
+  /** How many times the page read the interviewer's receiver statistics (the Meet bridge's audio numbers). */
+  audioStatsReads: number;
   /** The level `createAudioAnalyser` reports, 0..1. Set 0 to simulate a silent microphone. */
   micVolume: number;
   /** When set, the next `room.connect` rejects with this message. */
@@ -230,6 +233,56 @@ export class LocalAudioTrack extends MockLocalTrack {
   }
 }
 
+/**
+ * The interviewer's voice as the page receives it: a remote track wrapping a real MediaStreamTrack.
+ *
+ * SYNTHETIC receiver statistics (`getRTCStatsReport`, as livekit-client's RemoteTrack exposes the
+ * receiver's own getStats): from the time the track was subscribed, 50 packets a second with 1 in
+ * 100 lost, 48 000 samples a second of which 0.5 % concealed (not counting 0.2 % concealed silence),
+ * a concealment event every 4 s, 4 ms jitter, a 60 ms jitter buffer, and a media-playout entry with
+ * 0.1 % of the played time synthesized. So the page's numbers have known answers: loss about 0.99 %,
+ * concealment 0.5 %, jitter 4 ms, jitter buffer 60 ms, playout glitches 0.1 %.
+ */
+export class MockRemoteAudioTrack extends MockLocalTrack {
+  private subscribedAt = performance.now();
+
+  constructor(mediaStreamTrack: MediaStreamTrack) {
+    super('audio', mediaStreamTrack);
+  }
+
+  async getRTCStatsReport(): Promise<Map<string, Record<string, unknown>>> {
+    ensureControls().audioStatsReads += 1;
+    const seconds = (performance.now() - this.subscribedAt) / 1000;
+    const packetsReceived = Math.floor(seconds * 50);
+    const samples = Math.floor(seconds * 48_000);
+    const silent = Math.floor(samples * 0.002);
+    return new Map<string, Record<string, unknown>>([
+      ['IT-mock-audio', {
+        type: 'inbound-rtp',
+        kind: 'audio',
+        id: 'IT-mock-audio',
+        playoutId: 'AP-mock',
+        packetsReceived,
+        packetsLost: Math.floor(packetsReceived / 100),
+        jitter: 0.004,
+        concealedSamples: Math.floor(samples * 0.005) + silent,
+        silentConcealedSamples: silent,
+        concealmentEvents: Math.floor(seconds / 4),
+        totalSamplesReceived: samples,
+        jitterBufferDelay: samples * 0.06,
+        jitterBufferEmittedCount: samples,
+      }],
+      ['AP-mock', {
+        type: 'media-playout',
+        id: 'AP-mock',
+        synthesizedSamplesDuration: seconds * 0.001,
+        synthesizedSamplesEvents: Math.floor(seconds / 10),
+        totalSamplesDuration: seconds,
+      }],
+    ]);
+  }
+}
+
 export class LocalVideoTrack extends MockLocalTrack {
   constructor(mediaStreamTrack: MediaStreamTrack) {
     super('video', mediaStreamTrack);
@@ -311,6 +364,7 @@ function ensureControls(): R1MockControls {
     connects: [],
     disconnects: [],
     audioStarts: 0,
+    audioStatsReads: 0,
     micVolume: 0.25,
     failNextConnect: null,
     current: () => controls.rooms[controls.rooms.length - 1] ?? null,
@@ -366,7 +420,7 @@ function ensureControls(): R1MockControls {
         room.emit(RoomEvent.TrackUnsubscribed, { kind: 'audio' }, {}, agent);
         return;
       }
-      const remote = new MockLocalTrack('audio', mediaStreamTrack);
+      const remote = new MockRemoteAudioTrack(mediaStreamTrack);
       room.emit(RoomEvent.TrackSubscribed, remote, {}, agent);
     },
     intrude(attributes) {
