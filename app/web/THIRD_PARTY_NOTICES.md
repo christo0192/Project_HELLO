@@ -87,7 +87,8 @@ only.
 
 ## "AI Glow" Rive file — Creative Commons Attribution 4.0
 
-The orb in the Meet glow tile is the Rive community file "AI Glow" by alexrengised
+The orb in the Meet glow tile, and Lexy's orb on the public booking pages (`/book`,
+`/book/manage`), is the Rive community file "AI Glow" by alexrengised
 (https://rive.app/marketplace/16263-30639-ai-glow), licensed under CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/), used unmodified. The file and its notice (size,
 SHA-256) are `src/components/r1-meet-glow/assets/ai-glow.riv` and `ai-glow.riv.NOTICE.txt`.

@@ -42,6 +42,7 @@ import {
 import { BOOK_REQUEST_ID_RE, formatBookSlot, r1BookClock } from '../lib/r1/r1-book';
 import { R1_BOOK_COPY } from '../components/candidate-r1/r1-book-copy';
 import { R1BookPage } from './R1BookPage';
+import { r1BookOrbRuntime } from '../components/candidate-r1/r1-book-orb-runtime';
 
 // ── Fixtures (parsed like server answers; tokens built at run time, never token-shaped literals) ──
 
@@ -1173,5 +1174,59 @@ describe('R1BookPage accessibility', () => {
     const { container } = renderPage();
     await findH1(R1_BOOK_COPY.states.fullyBooked.title);
     await expect(container).toHaveNoViolations();
+  });
+});
+
+// ── Lexy's orb is decoration: the page never waits for it ──────────────────────────────────
+
+describe('R1BookPage without the orb', () => {
+  const stubMedia = () =>
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+    );
+
+  it.each([
+    ['never arrives', () => new Promise<never>(() => undefined)],
+    ['fails to load', () => Promise.reject(new Error('chunk'))],
+  ] as const)('books a time when the orb chunk %s', async (_, load) => {
+    stubMedia();
+    vi.spyOn(r1BookOrbRuntime, 'supported').mockReturnValue(true);
+    const loader = vi.spyOn(r1BookOrbRuntime, 'load').mockImplementation(load);
+    const user = setupUser();
+    renderPage();
+    await findForm();
+    await fillForm(user);
+    await user.click(submitButton());
+    await expectFocus(findH1(R1_BOOK_COPY.states.booked.title));
+    expect(h.book).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(1));
+    const orb = document.querySelector('.r1-lexy__orb') as HTMLElement;
+    expect(orb).toHaveAttribute('aria-hidden', 'true');
+    expect(orb).toHaveAttribute('data-look', 'core');
+    expect(orb).toHaveAttribute('data-mode', 'confirmed');
+    vi.unstubAllGlobals();
+  });
+
+  it('follows the page: loading, steady, grey while an error shows, back once fixed by a new check', async () => {
+    const user = setupUser();
+    const template = deferred<typeof TEMPLATE>();
+    h.consentTemplate.mockReturnValue(template.promise);
+    renderPage();
+    const orb = () => document.querySelector('.r1-lexy__orb') as HTMLElement;
+    expect(orb()).toHaveAttribute('data-mode', 'loading');
+    await act(async () => {
+      template.resolve(TEMPLATE);
+    });
+    await findForm();
+    expect(orb()).toHaveAttribute('data-mode', 'idle');
+    await user.click(submitButton());
+    expect(orb()).toHaveAttribute('data-mode', 'dim');
+    await fillForm(user);
+    // The errors stay until the next check (the page's rule), and so does the grey.
+    expect(orb()).toHaveAttribute('data-mode', 'dim');
+    await user.click(submitButton());
+    await findH1(R1_BOOK_COPY.states.booked.title);
+    expect(orb()).toHaveAttribute('data-mode', 'confirmed');
   });
 });

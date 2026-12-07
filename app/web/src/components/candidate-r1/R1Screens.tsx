@@ -25,6 +25,19 @@ interface R1ShellProps {
   fill?: boolean;
 }
 
+/** The brand header every candidate page opens with (also the booking pages' R1BookShell). */
+export function R1Brand() {
+  return (
+    <header className="candidate-brand" aria-label="Interview Kickstart">
+      <img src="/ik-logo.png" alt="Interview Kickstart" />
+      <div>
+        <b>Interview Kickstart</b>
+        <span>Private candidate interview</span>
+      </div>
+    </header>
+  );
+}
+
 /** The candidate page chrome: brand header and the shared candidate palette scope. */
 export function R1Shell({ children, fill = false }: R1ShellProps) {
   return (
@@ -34,13 +47,7 @@ export function R1Shell({ children, fill = false }: R1ShellProps) {
       }`}
     >
       <div className="candidate-shell__inner">
-        <header className="candidate-brand" aria-label="Interview Kickstart">
-          <img src="/ik-logo.png" alt="Interview Kickstart" />
-          <div>
-            <b>Interview Kickstart</b>
-            <span>Private candidate interview</span>
-          </div>
-        </header>
+        <R1Brand />
         {children}
       </div>
     </main>

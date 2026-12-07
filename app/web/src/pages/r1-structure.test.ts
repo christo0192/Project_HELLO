@@ -124,11 +124,19 @@ describe('R1 never touches the legacy or recording paths', () => {
     // r1-api.ts (the candidate routes and the one transport) and r1-book-api.ts (the public
     // booking routes, M035 S07, which reuses that transport) are the only client modules.
     const CLIENT_MODULES = ['src/lib/r1/r1-api.ts', 'src/lib/r1/r1-book-api.ts'];
+    // The booking pages' orb engine fetches two files of our own bundle (Vite asset URLs: the Rive
+    // WASM, asked with a HEAD, and the .riv), never an API route. Exactly those two calls.
+    const ORB_ENGINE = 'src/components/candidate-r1/r1-book-orb-engine.ts';
+    const ORB_FETCHES = ['fetch(riveWasmUrl,', 'fetch(glowRivUrl,'];
     for (const file of R1_FILES) {
-      const code = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
+      let code = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
       if (file === 'src/lib/r1/r1-api.ts') continue;
       if (!CLIENT_MODULES.includes(file)) {
         expect(code, `${file} hard-codes an API path`).not.toMatch(/['"`]\/api\//);
+      }
+      if (file === ORB_ENGINE) {
+        expect([...code.matchAll(/\bfetch\([^,)]*,/g)].map((match) => match[0])).toEqual(ORB_FETCHES);
+        for (const call of ORB_FETCHES) code = code.replace(call, '');
       }
       expect(code, `${file} calls fetch directly`).not.toMatch(/\bfetch\(/);
     }
@@ -290,7 +298,13 @@ describe('R1 publishes the plan camera budget and nothing else', () => {
     expect(media).toMatch(/simulcast: false/);
     for (const file of R1_FILES) {
       if (file === 'src/lib/r1/r1-media.ts') continue;
-      expect(read(file), `${file} restates a budget number`).not.toMatch(/\b(640|360|500_000)\b/);
+      // The booking orb's 640 is the Rive file's drawing size (as in the Meet tile), not a camera
+      // number: exactly that one constant and its comment are left out.
+      const source = read(file).replace(
+        /^\/\*\* In the Rive file's 640 px drawing[^\n]*\nconst RIV_SIZE = 640;$/m,
+        '',
+      );
+      expect(source, `${file} restates a budget number`).not.toMatch(/\b(640|360|500_000)\b/);
     }
   });
 
@@ -444,6 +458,12 @@ describe('the public booking pages', () => {
     'src/components/candidate-r1/R1BookNotice.tsx',
     'src/components/candidate-r1/R1BookSlotPicker.tsx',
     'src/components/candidate-r1/R1BookErrorSummary.tsx',
+    // The "Same Lexy" look (2026-12-07): the shell, Lexy's orb, its lazy engine and its rules.
+    'src/components/candidate-r1/R1BookShell.tsx',
+    'src/components/candidate-r1/R1BookOrb.tsx',
+    'src/components/candidate-r1/r1-book-orb-runtime.ts',
+    'src/components/candidate-r1/r1-book-orb-engine.ts',
+    'src/lib/r1/r1-book-orb.ts',
     'src/pages/R1BookPage.tsx',
     'src/pages/R1BookManagePage.tsx',
   ];
