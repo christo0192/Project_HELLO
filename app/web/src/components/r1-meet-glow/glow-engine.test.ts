@@ -669,10 +669,9 @@ describe('a change of level never flashes', () => {
     const alphas: number[] = [];
     vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function (this: HTMLCanvasElement) {
       const context = fake2d();
-      const canvas = this;
       context.drawImage = ((source: { width?: number }) => {
         // The bloom is the small (175 x 130) copy drawn back onto the points canvas.
-        if (source?.width === 175 && canvas.width !== 175) alphas.push(context.globalAlpha);
+        if (source?.width === 175 && this.width !== 175) alphas.push(context.globalAlpha);
       }) as typeof context.drawImage;
       return context as unknown as CanvasRenderingContext2D;
     } as unknown as typeof HTMLCanvasElement.prototype.getContext);
