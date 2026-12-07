@@ -844,6 +844,41 @@ trigger functions, three internal helpers and eleven service-role RPCs. Data cla
   switch for new bookings; S05 and S06 own the notes for the bookings already made. Never restore
   the three NOT NULLs while a public row exists.
 
+### The booking pages' look: "Same Lexy" (owner-approved 2026-12-07)
+
+`/book` and `/book/manage` have their own look, chosen by the owner from four samples (option 1,
+"Same Lexy"): dark, the Figtree typeface, and the orb's own cyan-blue as the one accent. On a laptop
+Lexy's panel (her orb, the heading and the introduction) stays on the left beside the form; on a
+phone it is a compact header with a small orb beside the heading. The orb reacts to the page: it
+grows in while the times load, glows while the form is ready, draws in while the person types,
+blooms when a time is picked, turns grey while an error shows, sorts into bands while the booking
+is sent, and settles when it is booked.
+
+- **Only these two pages.** Every rule is in `app/web/src/styles/r1-book-lexy.css`, scoped to
+  `.r1-lexy` (the `R1BookShell` component). The join page, the browser interview and every staff
+  page look as before. No wording, API, route or behaviour changed.
+- **The orb is decoration.** It is hidden from screen readers and never focusable. The form
+  renders and books without it. A plain glowing core (CSS) shows at once; the orb's own chunk
+  (`r1-book-orb-engine.ts`, the Rive runtime and its WASM, the `.riv`) loads after the page has
+  rendered. If the browser lacks what it needs, or the chunk, the WASM or the file fails to load,
+  or nothing draws within 12 s, the plain core simply stays: no message and no log. The engine
+  asks for the WASM with a HEAD first, so a missing file never reaches the Rive runtime (which
+  would log several console errors).
+- **Nothing from a third party.** The WASM, the `.riv` and the Figtree font are files of our own
+  build (the same ones the Meet camera tile uses). The orb pauses off screen, in a hidden tab and
+  after a minute without activity, draws at most 30 frames a second, draws fewer points on a
+  phone, and is drawn still when the person prefers reduced motion.
+- **Credit.** The orb is "AI Glow" by alexrengised, CC BY 4.0, the file the Meet tile already
+  bundles: credited in `app/web/THIRD_PARTY_NOTICES.md` and in
+  `app/web/src/components/r1-meet-glow/assets/ai-glow.riv.NOTICE.txt`.
+- **Headers.** No change: the site serves no Content-Security-Policy header in production
+  (`app/web/vercel.json` sets none), exactly as for the Meet bridge page, so WASM compiles and the
+  same-origin `.wasm` and `.riv` fetches are allowed. If a CSP is ever enforced, it needs
+  `'wasm-unsafe-eval'` in `script-src` for the orb and the tile; without it the orb falls back to
+  the plain core on its own.
+- **Rollback.** There is no switch. Revert the squash commit of this change; the pages go back to
+  the previous look with no data or API effect.
+
 ### Meet webhook receivers (M034 S03, dark)
 
 S03 adds the inbound half of R1 over Google Meet: two Recall.ai receivers
