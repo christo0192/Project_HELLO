@@ -123,6 +123,12 @@ function toQuestionRow(q: ScreeningQuestion): QuestionRow {
 const PERSONALISED_HINT =
   "Questions in this section may be reworded for each candidate from their résumé.";
 
+/**
+ * The drag payload's type. PRIVATE on purpose: never `text/plain` or
+ * `text/uri-list`, which every text field on the page would accept as a drop.
+ */
+const QUESTION_ROW_DRAG_TYPE = "application/x-hello-question-row";
+
 /** The bucket select's value for "no compartment". */
 const NO_SECTION = "";
 
@@ -969,6 +975,7 @@ function RoleForm({
   /** The same row, as state, so it can be drawn as lifted. */
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const dropTargetRef = useRef<DropTarget | null>(null);
 
   function rowIndex(rowKey: string): number {
     return questionsRef.current.findIndex((q) => q.rowKey === rowKey);
@@ -1098,8 +1105,12 @@ function RoleForm({
     setDraggingKey(rowKey);
     if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = "move";
-      // Firefox will not start a drag with no data on it.
-      e.dataTransfer.setData("text/plain", rowKey);
+      // Firefox will not start a drag with no data on it — but the data is
+      // under a PRIVATE type only. A `text/plain` (or `text/uri-list`) payload
+      // is accepted by every input and textarea on the page, so releasing the
+      // grip over Job role or a scorecard field would type the row key into
+      // it and the recruiter could save that.
+      e.dataTransfer.setData(QUESTION_ROW_DRAG_TYPE, rowKey);
       // Drag the whole card, not just the grip.
       const card = e.currentTarget.closest("[data-question-card]");
       if (card instanceof HTMLElement && typeof e.dataTransfer.setDragImage === "function") {
@@ -1110,8 +1121,31 @@ function RoleForm({
 
   function endDrag() {
     dragKey.current = null;
+    dropTargetRef.current = null;
     setDraggingKey(null);
     setDropTarget(null);
+  }
+
+  /** The shown target, as state (to draw it) and as a ref (to drop on it). */
+  function showTarget(next: DropTarget | null) {
+    dropTargetRef.current = next;
+    setDropTarget((prev) =>
+      prev?.gap === next?.gap && prev?.category === next?.category ? prev : next,
+    );
+  }
+
+  /** Apply a drop on `target` (or do nothing, and say nothing, for none). */
+  function applyDrop(target: DropTarget | null) {
+    const rows = questionsRef.current;
+    const from = dragKey.current === null ? -1 : rowIndex(dragKey.current);
+    endDrag();
+    if (!target || from === -1) return;
+    const result = moveQuestionTo(rows, from, target.gap, target.category);
+    if (!result) return;
+    setQuestions(result.rows);
+    setListStatus(
+      `Question ${from + 1} moved. It is now question ${result.index + 1} of ${rows.length}, in ${bucketLabel(target.category)}.`,
+    );
   }
 
   /**
@@ -1140,29 +1174,51 @@ function RoleForm({
 
   function dragOver(e: DragEvent<HTMLElement>, idx: number, over: "card" | "heading") {
     if (dragKey.current === null) return;
-    // Without this the browser refuses the drop.
+    // Without this the browser refuses the drop. Handled HERE, so the list
+    // container (which bubbles last) does not also handle it.
     e.preventDefault();
+    e.stopPropagation();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    const next = targetFor(e, idx, over);
-    setDropTarget((prev) =>
-      prev?.gap === next?.gap && prev?.category === next?.category ? prev : next,
-    );
+    showTarget(targetFor(e, idx, over));
   }
 
   function drop(e: DragEvent<HTMLElement>, idx: number, over: "card" | "heading") {
     if (dragKey.current === null) return;
     e.preventDefault();
-    const target = targetFor(e, idx, over);
-    const rows = questionsRef.current;
-    const from = rowIndex(dragKey.current);
-    endDrag();
-    if (!target) return;
-    const result = moveQuestionTo(rows, from, target.gap, target.category);
-    if (!result) return;
-    setQuestions(result.rows);
-    setListStatus(
-      `Question ${from + 1} moved. It is now question ${result.index + 1} of ${rows.length}, in ${bucketLabel(target.category)}.`,
-    );
+    // Applied once: the container must not see this drop as well.
+    e.stopPropagation();
+    applyDrop(targetFor(e, idx, over));
+  }
+
+  /**
+   * THE GAPS BETWEEN CARDS ARE DROP ZONES TOO. The insertion line is drawn in
+   * the gap, which belongs to the list rather than to any card, so this is
+   * where a person releases. Over a gap the target already shown is kept (and
+   * the drop allowed); a drop there lands on that shown target.
+   */
+  function listDragOver(e: DragEvent<HTMLElement>) {
+    if (dragKey.current === null) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = dropTargetRef.current ? "move" : "none";
+  }
+
+  function listDrop(e: DragEvent<HTMLElement>) {
+    if (dragKey.current === null) return;
+    e.preventDefault();
+    applyDrop(dropTargetRef.current);
+  }
+
+  /**
+   * Leaving the list clears the line, so it never claims a landing place
+   * where a release does nothing. `dragleave` also fires on every crossing
+   * between the list's own children, so only a move to somewhere OUTSIDE the
+   * list counts.
+   */
+  function listDragLeave(e: DragEvent<HTMLElement>) {
+    if (dragKey.current === null) return;
+    const to = e.relatedTarget;
+    if (to instanceof Node && e.currentTarget.contains(to)) return;
+    showTarget(null);
   }
 
   /** What the insertion line says for a target, in the recruiter's words. */
@@ -1456,7 +1512,13 @@ function RoleForm({
           <p role="status" aria-live="polite" className="sr-only">
             {listStatus}
           </p>
-          <div className="mt-3 space-y-3">
+          <div
+            className="mt-3 space-y-3"
+            data-question-list=""
+            onDragOver={listDragOver}
+            onDrop={listDrop}
+            onDragLeave={listDragLeave}
+          >
             {questions.map((q, idx) => {
               const issue = spokenQuestionIssue(q.question, questions, idx);
               // A HEADING WHEN THE COMPARTMENT CHANGES, not a nested list.

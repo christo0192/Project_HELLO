@@ -2307,6 +2307,15 @@ describe('Reordering questions — the array is the call, so moving a row moves 
       Object.defineProperty(event, 'clientY', { value: clientY });
       fireEvent(el, event);
     }
+    function list(): HTMLElement {
+      return document.querySelector('[data-question-list]') as HTMLElement;
+    }
+    /** A drag leaving `from` for `to` (null = off the page). */
+    function leave(from: HTMLElement, to: Element | null) {
+      const event = createEvent.dragLeave(from, { dataTransfer: dataTransfer() });
+      Object.defineProperty(event, 'relatedTarget', { value: to });
+      fireEvent(from, event);
+    }
     const UPPER = 105;
     const LOWER = 135;
 
@@ -2319,7 +2328,7 @@ describe('Reordering questions — the array is the call, so moving a row moves 
       await open();
       const data = dataTransfer();
       fireEvent.dragStart(handle(5), { dataTransfer: data });
-      expect(data.setData).toHaveBeenCalledWith('text/plain', expect.any(String));
+      expect(data.setData).toHaveBeenCalledTimes(1);
       const target = card(3);
       box(target);
       fireAt('dragOver', target, UPPER, data);
@@ -2385,6 +2394,91 @@ describe('Reordering questions — the array is the call, so moving a row moves 
       expect(indicator()).toBeNull();
       fireAt('drop', self, UPPER, data);
       expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+      expect(sections()).toEqual(ROLE.screening_template.map((q) => q.category));
+      // Nothing happened, so nothing is announced.
+      expect(screen.queryByText(/moved/)).not.toBeInTheDocument();
+    });
+
+    it('carries the row under a PRIVATE type only, so no text field can take the drop', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(2), { dataTransfer: data });
+      expect(data.setData).toHaveBeenCalledTimes(1);
+      const [type] = data.setData.mock.calls[0];
+      expect(type).toBe('application/x-hello-question-row');
+      expect(type).not.toMatch(/^text\//);
+      fireEvent.dragEnd(handle(2));
+    });
+
+    it('accepts a release IN THE GAP (on the line), landing on the target the line shows, once', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(5), { dataTransfer: data });
+      const target = card(3);
+      box(target);
+      fireAt('dragOver', target, UPPER, data);
+      expect(indicator()).toBe('Move here, in Profile relevance');
+      // The pointer moves into the gap above the card: the list keeps the line
+      // and allows the drop there.
+      const over = createEvent.dragOver(list(), { dataTransfer: data });
+      fireEvent(list(), over);
+      expect(over.defaultPrevented).toBe(true);
+      expect(indicator()).toBe('Move here, in Profile relevance');
+      fireAt('drop', list(), 0, data);
+      fireEvent.dragEnd(handle(3));
+      expect(texts()).toEqual([TEXT.q1, TEXT.q2, TEXT.q5, TEXT.q3, TEXT.q4]);
+      expect(sections()[2]).toBe('profile_relevance');
+      announced('Question 5 moved. It is now question 3 of 5, in Profile relevance.');
+    });
+
+    it('applies a card drop ONCE although the drop bubbles to the list', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(1), { dataTransfer: data });
+      const target = card(3);
+      box(target);
+      fireAt('dragOver', target, LOWER, data);
+      const dropEvent = createEvent.drop(target, { dataTransfer: data });
+      Object.defineProperty(dropEvent, 'clientY', { value: LOWER });
+      fireEvent(target, dropEvent);
+      // One move: q1 after q3, in relevance. A second application would have
+      // moved it again (or announced twice).
+      expect(texts()).toEqual([TEXT.q2, TEXT.q3, TEXT.q1, TEXT.q4, TEXT.q5]);
+      expect(screen.getAllByText('Question 1 moved. It is now question 3 of 5, in Profile relevance.')).toHaveLength(1);
+    });
+
+    it('clears the line when the drag LEAVES the list, and a release then changes and says nothing', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(5), { dataTransfer: data });
+      const target = card(2);
+      box(target);
+      fireAt('dragOver', target, UPPER, data);
+      expect(indicator()).not.toBeNull();
+      // Crossing between the list's own children keeps the line…
+      leave(list(), card(3));
+      expect(indicator()).not.toBeNull();
+      // …leaving the list removes it.
+      leave(list(), document.body);
+      expect(indicator()).toBeNull();
+      // A release anywhere now (in a gap, or off the list) does nothing.
+      fireAt('drop', list(), 0, data);
+      expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+      expect(screen.queryByText(/moved/)).not.toBeInTheDocument();
+    });
+
+    it('a drag released outside the list (cancelled) changes and says nothing', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(5), { dataTransfer: data });
+      const target = card(2);
+      box(target);
+      fireAt('dragOver', target, UPPER, data);
+      leave(list(), null);
+      fireEvent.dragEnd(handle(5));
+      expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+      expect(indicator()).toBeNull();
+      expect(screen.queryByText(/moved/)).not.toBeInTheDocument();
     });
 
     it('ignores a drag that did not start on a question grip', async () => {
