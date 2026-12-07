@@ -179,12 +179,11 @@ describe('one bounded log line, text only, nothing stored', () => {
 });
 
 describe('a starved box drops the costly CSS', () => {
-  it('at governor levels 3 and 4 the caption words fade without blur', () => {
+  it('with data-caption="plain" (governor levels 3 and 4) the caption words fade without blur', () => {
     const css = read('src/styles/r1-meet-glow.css');
-    for (const level of ['3', '4']) {
-      expect(css).toContain(`.r1-glow[data-quality="${level}"] .r1-glow__w`);
-      expect(css).toContain(`.r1-glow[data-quality="${level}"] .r1-glow__line.is-out`);
-    }
-    expect(css).toMatch(/\[data-quality="4"\] \.r1-glow__w \{ filter: none;/);
+    expect(css).toContain('.r1-glow[data-caption="plain"] .r1-glow__w { filter: none;');
+    expect(css).toContain('.r1-glow[data-caption="plain"] .r1-glow__line.is-out { filter: none;');
+    // Never keyed on the level itself: a change of level must not change a word mid-transition.
+    expect(css).not.toMatch(/\[data-quality=/);
   });
 });

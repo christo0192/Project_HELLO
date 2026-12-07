@@ -12,7 +12,9 @@
  *   3. draws the Rive orb (canvas-lite, low-level API, Canvas2D: no WebGL anywhere) and, behind it,
  *      the shell of points, the thinking bands, the listening ripple and the bloom (the approved
  *      "V1 reworked" routine);
- *   4. measures its own cost and lets the governor step quality down (glow-governor.ts).
+ *   4. measures its own cost and lets the governor step quality down, or back up once the machine
+ *      has been clearly healthy (glow-governor.ts), and publishes what the governor did as
+ *      `data-gov-*` attributes for the health report (r1-meet-tile-report.ts).
  *
  * Isolation rules:
  *   - Everything Rive needs is served from our bundle: the WASM (and its fallback build) and the
@@ -58,7 +60,13 @@ import {
   type R1MeetVoiceTracker,
 } from '../../lib/r1/r1-meet-voice';
 import type { R1GlowFailure } from './glow-fallback';
-import { r1GlowQuality, R1_GLOW_GOVERNOR_START, stepR1GlowGovernor, type R1GlowGovernor } from './glow-governor';
+import {
+  r1GlowQuality,
+  R1_GLOW_GOVERNOR_START,
+  R1_GLOW_MAX_LEVEL,
+  stepR1GlowGovernor,
+  type R1GlowGovernor,
+} from './glow-governor';
 
 /** How the tile looks around the orb; decided by the React side from the bridge stage. */
 export type R1GlowLook = 'idle' | 'connecting' | 'live' | 'ended' | 'problem';
@@ -108,6 +116,10 @@ export const R1_GLOW_STALL_MS = 3000;
 const R1_GLOW_STALL_CHECK_MS = 500;
 /** How long a caption line takes to leave before it is removed. */
 const LINE_OUT_MS = 700;
+/** How quickly the bloom fades in or out when the level changes (s): a change of level never flashes. */
+const BLOOM_TAU = 0.3;
+/** The governor level from which the caption words fade without blur (`data-caption="plain"`). */
+const PLAIN_CAPTION_LEVEL = 3;
 
 type RiveCanvas = Awaited<ReturnType<typeof RuntimeLoader.awaitInstance>>;
 
@@ -292,6 +304,8 @@ function createFx(canvas: HTMLCanvasElement) {
   let voice = 0;
   let ripple = 0;
   let grow = 0.3;
+  /** The bloom's weight: 1 at full quality, eased to 0 (and back) when the level drops (or climbs). */
+  let bloomMix = 1;
 
   return {
     /** Returns the orb's breathing scale for this frame. */
@@ -362,11 +376,13 @@ function createFx(canvas: HTMLCanvasElement) {
         g.drawImage(hot ? hotDot : dot, sx[i] - size / 2, sy[i] - size / 2, size, size);
       }
 
-      if (input.bloom) {
+      bloomMix = input.bloom ? (bloomMix > 0.98 ? 1 : ease(bloomMix, 1, dt, BLOOM_TAU)) : ease(bloomMix, 0, dt, BLOOM_TAU);
+      if (bloomMix < 0.02) bloomMix = 0;
+      if (bloomMix > 0) {
         // A soft, enlarged copy of everything above, so the points glow like the orb does.
         b.clearRect(0, 0, 175, 130);
         b.drawImage(canvas, 0, 0, 175, 130);
-        g.globalAlpha = 0.75;
+        g.globalAlpha = 0.75 * bloomMix;
         g.drawImage(small, 0, 0, W, H);
       }
       g.globalCompositeOperation = 'source-over';
@@ -509,6 +525,37 @@ function bind(
   return meters[slot]?.meter ?? null;
 }
 
+/** Whole seconds from ms, for the `data-gov-*` attributes. */
+const seconds = (ms: number): string => String(Math.floor(ms / 1000));
+
+/**
+ * What the governor did, as `data-gov-*` attributes on the tile (read by the health report):
+ * settled or not, drops and climbs, why the last drop happened, the first drop in page time and in
+ * live time, the ceiling (absent while there is none), the whole seconds spent at each level, and
+ * the cost of one frame at each level when it was last drawn there (absent where it never was).
+ * Closed words and integers only.
+ */
+export function publishR1GlowGovernor(root: HTMLElement, governor: Readonly<R1GlowGovernor>): void {
+  const set = (key: string, value: string | null): void => {
+    if (value === null) delete root.dataset[key];
+    else if (root.dataset[key] !== value) root.dataset[key] = value;
+  };
+  set('govSettled', governor.settledAt === null ? null : '1');
+  set('govDrops', String(governor.drops));
+  set('govClimbs', String(governor.climbs));
+  set('govLastDrop', governor.lastDrop);
+  set('govCeiling', governor.ceiling > 0 ? String(governor.ceiling) : null);
+  set('govFirstDropS', governor.firstDropAt === null ? null : seconds(governor.firstDropAt));
+  set('govFirstDropLiveS', governor.firstDropLiveMs === null ? null : seconds(governor.firstDropLiveMs));
+  for (let level = 0; level <= R1_GLOW_MAX_LEVEL; level += 1) {
+    set(`govL${level}S`, seconds(governor.levelMs[level] ?? 0));
+    if (level < R1_GLOW_MAX_LEVEL) {
+      const cost = governor.levelCost[level];
+      set(`govL${level}Ms`, cost === null || cost === undefined ? null : String(Math.round(cost)));
+    }
+  }
+}
+
 export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   const { root, orbCanvas, fxCanvas, caption, word, feed } = deps;
   let stopped = false;
@@ -549,6 +596,8 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
   /** The points' (fx canvas's) share, as `data-fx-ms`. */
   let fxAverage: number | null = null;
   let costReportedAt = 0;
+  /** Whether the caption words currently fade without blur (`data-caption="plain"`). */
+  let captionPlain = false;
 
   const fail = (reason: R1GlowFailure): void => {
     if (stopped) return;
@@ -646,6 +695,22 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
         shownLevel = governor.level;
         staticDrawn = false;
         orbFrame = 0;
+        // The published costs were measured at the previous level: they say nothing until this
+        // level has its own (and level 4, which draws nothing per frame, never has any).
+        costAverage = null;
+        orbAverage = null;
+        fxAverage = null;
+        delete root.dataset.frameMs;
+        delete root.dataset.orbMs;
+        delete root.dataset.fxMs;
+      }
+      // The caption's blur rule changes only while no caption is on screen (no line, no leaving
+      // line), so a word that is condensing in never jumps when the level changes.
+      const plain = governor.level >= PLAIN_CAPTION_LEVEL;
+      if (plain !== captionPlain && caption.childElementCount === 0) {
+        if (plain) root.dataset.caption = 'plain';
+        else delete root.dataset.caption;
+        captionPlain = plain;
       }
       const glow = view.look === 'live' || view.look === 'ended';
       if (view.look !== drawnLook) {
@@ -660,7 +725,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
           ? fx.draw({ t, dt, look: view.look, frame: voice, points: quality.points, bloom: quality.bloom })
           : 1;
         const fxCost = performance.now() - fxBegin;
-        fxAverage = fxAverage === null ? fxCost : fxAverage + (fxCost - fxAverage) * 0.1;
+        if (quality.animate) fxAverage = fxAverage === null ? fxCost : fxAverage + (fxCost - fxAverage) * 0.1;
         // The orb, on every frame or (level 3) every second one: always at full resolution. A
         // skipped frame's time is added to the next draw, so her animation keeps real time.
         orbDt += dt;
@@ -671,7 +736,7 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
           const orbBegin = performance.now();
           orb?.draw(quality.animate ? Math.min(0.4, orbDt) : 0, glow);
           const orbCost = performance.now() - orbBegin;
-          orbAverage = orbAverage === null ? orbCost : orbAverage + (orbCost - orbAverage) * 0.1;
+          if (quality.animate) orbAverage = orbAverage === null ? orbCost : orbAverage + (orbCost - orbAverage) * 0.1;
           orbDt = 0;
         }
         staticDrawn = !quality.animate;
@@ -684,18 +749,27 @@ export function startR1MeetGlowEngine(deps: R1GlowEngineDeps): R1GlowEngine {
     const end = performance.now();
     const cost = end - begin;
     const levelBefore = governor.level;
-    governor = stepR1GlowGovernor(governor, cost, now, lastDoneAt === null ? null : end - lastDoneAt);
-    // After a step the interval starts again from the next frame.
+    governor = stepR1GlowGovernor(governor, {
+      cost,
+      now,
+      interval: lastDoneAt === null ? null : end - lastDoneAt,
+      live: drawnLook === 'live',
+    });
+    // After a step (down or up) the interval starts again from the next frame.
     lastDoneAt = governor.level === levelBefore ? end : null;
     frameDoneAt = end;
     intervalAverage = governor.interval ?? intervalAverage;
-    costAverage = costAverage === null ? cost : costAverage + (cost - costAverage) * 0.1;
+    // Level 4 draws nothing per frame: its loop cost is not a frame cost, and is not published.
+    if (levelBefore < R1_GLOW_MAX_LEVEL && governor.level === levelBefore) {
+      costAverage = costAverage === null ? cost : costAverage + (cost - costAverage) * 0.1;
+    }
     if (now - costReportedAt >= 1000) {
-      root.dataset.frameMs = costAverage.toFixed(1);
+      if (costAverage !== null) root.dataset.frameMs = costAverage.toFixed(1);
       if (intervalAverage !== null) root.dataset.frameIntervalMs = intervalAverage.toFixed(1);
       if (rafAverage !== null) root.dataset.rafMs = rafAverage.toFixed(1);
       if (orbAverage !== null) root.dataset.orbMs = orbAverage.toFixed(1);
       if (fxAverage !== null) root.dataset.fxMs = fxAverage.toFixed(1);
+      publishR1GlowGovernor(root, governor);
       costReportedAt = now;
     }
   }
