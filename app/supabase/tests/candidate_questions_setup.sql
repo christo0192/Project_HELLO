@@ -295,6 +295,94 @@ begin
   update screening_v2.phone_engagements set state = 'eligible' where id = v_eng;
 end $$;
 
+-- ── THE ORDER FIXTURE: a saved order that is NOT the key order ─────────
+-- The agent editor now lets a recruiter drag, insert and re-bucket questions,
+-- and the array it saves IS the call order. So this role's template has keys
+-- deliberately out of numeric order (q4, q1, custom-id, q7, q2) and its
+-- `profile_relevance` compartment split in two. Two calls are ready on it:
+-- `first` is started, edited under, and resumed; `second` is the next new
+-- call after the edit. Both walked to `in_call` exactly like the 0103 family,
+-- under their own `cqsord-` namespace so Part 2's seven-call count is
+-- untouched.
+do $$
+declare
+  v_role   uuid;
+  v_owner  constant uuid := '00000000-0000-4000-8000-0000000000ad';
+  v_states constant text[] := array['queued','fetching','scanning','extracting','structuring','ready'];
+  v_cand   uuid;
+  v_map    uuid;
+  v_link   uuid;
+  v_eng    uuid;
+  v_sess   uuid;
+  v_s      text;
+  v_n      integer := 0;
+begin
+  insert into screening_v2.roles (title, jd, required_skills, screening_template, owner_id)
+  values ('cqsord order role', 'Sell to enterprise buyers on US hours.', '["Outbound calling"]'::jsonb,
+          jsonb_build_array(
+            jsonb_build_object('id','q4','question','How do you feel about working nights regularly?','weight',1,'mandatory',true,'category','shift_fit'),
+            jsonb_build_object('id','q1','question','To start, could you tell me about yourself?','weight',1,'mandatory',true,'category','introduction'),
+            jsonb_build_object('id','custom-id','question','What does your current role involve day to day?','weight',1,'category','profile_relevance'),
+            jsonb_build_object('id','q7','question','What is your current annual CTC?','weight',1,'mandatory',true,'category','compensation'),
+            jsonb_build_object('id','q2','question','How do you handle an unhappy customer?','weight',1,'category','profile_relevance')),
+          v_owner)
+  returning id into v_role;
+
+  for v_s in select unnest(array['first','second']) loop
+    v_n := v_n + 1;
+    insert into screening_v2.candidates (role_id, name, email, phone_e164, phone_valid)
+    values (v_role, 'cqsord ' || v_s, 'cqsord-' || v_s || '@example.test',
+            '+91998670020' || v_n::text, true)
+    returning id into v_cand;
+
+    insert into screening_v2.consent_records (candidate_id, status, consents, version)
+    values (v_cand, 'granted',
+            '{ai_interview,recording,purpose,data_processing,retention,rights}'
+              ::screening_v2.consent_type[], '2026-08-04.1');
+
+    insert into screening_v2.ashby_job_mappings
+      (external_job_id, role_id, owner_id, ai_screening_stage_id, ta_screening_stage_id,
+       status, delivery_mode)
+    values ('cqsord-' || v_s || '-job', v_role, v_owner,
+            'cqsord-' || v_s || '-ai', 'cqsord-' || v_s || '-ta', 'enabled', 'manual')
+    returning id into v_map;
+
+    insert into screening_v2.ashby_application_links
+      (external_application_id, external_job_id, job_mapping_id,
+       external_resume_file_handle, candidate_id)
+    values ('cqsord-' || v_s || '-app', 'cqsord-' || v_s || '-job', v_map,
+            repeat('h', 64), v_cand)
+    returning id into v_link;
+
+    perform screening_v2.advance_ashby_ingestion(v_link, unnest, null, null, null, null)
+      from unnest(v_states);
+
+    insert into screening_v2.phone_engagements
+      (application_link_id, candidate_id, role_id, cycle_number, state)
+    values (v_link, v_cand, v_role, 1, 'pending_prereqs')
+    returning id into v_eng;
+
+    insert into screening_v2.call_sessions
+      (candidate_id, role_id, mode, provider, external_call_id, status,
+       current_question_index)
+    values (v_cand, v_role, 'live', 'livekit', 'phone-placeholder-ord-' || v_s, 'created', 0)
+    returning id into v_sess;
+    update screening_v2.call_sessions
+       set external_call_id = 'phone-' || v_sess::text,
+           status           = 'waiting'
+     where id = v_sess;
+
+    update screening_v2.phone_engagements set state = 'eligible' where id = v_eng;
+    update screening_v2.phone_engagements set state = 'dialing'  where id = v_eng;
+    update screening_v2.phone_engagements set state = 'in_call'  where id = v_eng;
+
+    insert into screening_v2.phone_call_attempts
+      (engagement_id, attempt_seq, epoch, kind, state, ist_date,
+       prior_engagement_state, admitted_at, answered_at)
+    values (v_eng, 1, 0, 'initial', 'human', current_date, 'eligible', now(), now());
+  end loop;
+end $$;
+
 -- A visible tally, so a silent seeding failure is not mistaken for a pass.
 select 'cqs103 seeded' as fixture,
        count(*) filter (where e.state = 'in_call') as calls_ready,

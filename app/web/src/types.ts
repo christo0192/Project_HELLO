@@ -41,6 +41,29 @@ export const SCREENING_CATEGORY_LABELS: Record<ScreeningCategory, string> = {
 };
 
 /**
+ * The compartments whose questions are REWORDED FOR EACH CANDIDATE from their
+ * résumé before a phone call.
+ *
+ * MIRRORS `VARIABLE_CATEGORIES` in `app/api/src/lib/candidate-questions.ts`,
+ * which is what `variableSlots` and the per-candidate generator actually use.
+ * The web build cannot import it, so `screening-categories-drift.test.ts` reads
+ * that file and fails if the two lists differ.
+ *
+ * Why the form needs it: moving a question into or out of one of these
+ * compartments changes whether a candidate hears the recruiter's own words or
+ * a version written from their résumé, so the bucket is not only a label.
+ */
+export const VARIABLE_SCREENING_CATEGORIES: readonly ScreeningCategory[] = [
+  'profile_relevance',
+  'stability',
+];
+
+/** True when questions in this compartment are reworded per candidate. */
+export function isPersonalisedCategory(category: ScreeningCategory | undefined): boolean {
+  return category != null && VARIABLE_SCREENING_CATEGORIES.includes(category);
+}
+
+/**
  * The short tag shown above each question row, in the slot that used to carry
  * the raw id.
  *

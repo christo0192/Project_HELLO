@@ -1,9 +1,25 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { DragEvent, MouseEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
-import { questionTag, sectionHeading } from "../types";
+import {
+  SCREENING_CATEGORY_LABELS,
+  UNCATEGORISED_SECTION_LABEL,
+  isPersonalisedCategory,
+  questionTag,
+  sectionHeading,
+} from "../types";
 import type { Role, RoleInput, ScreeningCategory, ScreeningQuestion } from "../types";
+import {
+  UNKNOWN_SECTION_LABEL,
+  bucketLabel,
+  insertAfter,
+  moveQuestionTo,
+  nextQuestionId,
+  normaliseQuestionIds,
+  stepQuestion,
+  withCategory,
+} from "../lib/question-order";
 import {
   Button,
   EmptyPanel,
@@ -16,6 +32,7 @@ import {
   PageHeader,
   Pagination,
   SectionHeader,
+  Combobox,
   SegmentedControl,
   SlideOver,
   TextArea,
@@ -54,10 +71,122 @@ interface QuestionRow {
   mandatory?: boolean;
   /** Which compartment this question belongs to; absent on older roles. */
   category?: ScreeningCategory;
+  /**
+   * CLIENT-ONLY identity of the row, never sent to the API.
+   *
+   * Rows move, are inserted in the middle and are removed, so neither the
+   * index nor the question `id` can be the row's identity: the index changes
+   * on every move, and an older role can hold a blank or duplicate `id`. The
+   * React key, the input's DOM id, focus after a move and an in-flight
+   * Rephrase all follow this instead, so they stay with the question they
+   * belong to wherever it goes.
+   */
+  rowKey: string;
 }
 
-function emptyQuestion(index: number): QuestionRow {
-  return { id: `q${index}`, question: "", weight: 1 };
+let rowKeySeq = 0;
+function newRowKey(): string {
+  rowKeySeq += 1;
+  return `qrow-${rowKeySeq}`;
+}
+
+function emptyQuestion(id: string): QuestionRow {
+  return { id, question: "", weight: 1, rowKey: newRowKey() };
+}
+
+/** A stored or drafted question, as a row of this form. */
+function toQuestionRow(q: ScreeningQuestion): QuestionRow {
+  return {
+    // NOT `q.id || q${index + 1}`: that invents an id another row may
+    // already hold (a blank id on row 2 beside a real `q2`). A blank stays
+    // blank here; the save gives it the lowest free `qN` and leaves every
+    // valid, unique id exactly as it was.
+    id: typeof q.id === "string" ? q.id : "",
+    question: q.question,
+    weight: q.weight ?? 1,
+    category: q.category,
+    // CARRIED THROUGH THE EDIT ROUND TRIP. `PUT /api/roles/:id` replaces
+    // `screening_template` wholesale, and this map is what it is rebuilt
+    // from — so dropping the flag here meant opening a role to fix a typo
+    // in the JD and silently removing every `[MUST ASK]` from it on Save.
+    // The flag appears nowhere in the UI, so it was invisible and
+    // unrecoverable short of re-running a ten-minute draft.
+    mandatory: q.mandatory,
+    rowKey: newRowKey(),
+  };
+}
+
+/**
+ * The plain line shown under a compartment whose questions are rewritten for
+ * each candidate (`VARIABLE_CATEGORIES` in the API's generator).
+ */
+const PERSONALISED_HINT =
+  "Questions in this section may be reworded for each candidate from their résumé.";
+
+/**
+ * The drag payload's type. PRIVATE on purpose: never `text/plain` or
+ * `text/uri-list`, which every text field on the page would accept as a drop.
+ */
+const QUESTION_ROW_DRAG_TYPE = "application/x-hello-question-row";
+
+/** The section picker's value for "no compartment". */
+const NO_SECTION = "";
+
+/**
+ * The section picker's options: every compartment, then "no compartment", and
+ * — only for a row that already carries one — a compartment this build does
+ * not know, so the picker can show it as chosen without inventing a name.
+ */
+function sectionOptions(current: ScreeningCategory | undefined, known: boolean) {
+  const options = (Object.keys(SCREENING_CATEGORY_LABELS) as ScreeningCategory[]).map((category) => ({
+    value: category as string,
+    label: SCREENING_CATEGORY_LABELS[category],
+  }));
+  options.push({ value: NO_SECTION, label: UNCATEGORISED_SECTION_LABEL });
+  if (!known && current != null) options.push({ value: current, label: UNKNOWN_SECTION_LABEL });
+  return options;
+}
+
+/** Where a dragged question would land: a gap in the list, and a bucket. */
+interface DropTarget {
+  gap: number;
+  category: ScreeningCategory | undefined;
+}
+
+/** The control focused after a move or an insert, by row. */
+type RowControl = "up" | "down" | "input";
+
+function rowControlId(rowKey: string, control: RowControl): string {
+  return control === "input" ? `role-question-${rowKey}` : `${rowKey}-${control}`;
+}
+
+/** True when the pointer is in the upper half of the element it is over. */
+function inUpperHalf(e: DragEvent<HTMLElement>): boolean {
+  const rect = e.currentTarget.getBoundingClientRect();
+  return e.clientY < rect.top + rect.height / 2;
+}
+
+/**
+ * The insertion line shown while a question is dragged. Absolutely placed in
+ * the gap, so drawing it never shifts the rows under the pointer (a line that
+ * pushed content down would flip which half the pointer is over and flicker).
+ * Decorative: the move is announced in words when it lands.
+ */
+function DropLine({ text, edge }: { text: string; edge: "top" | "bottom" }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-drop-indicator={text}
+      className={cx(
+        "pointer-events-none absolute inset-x-0 z-10 flex items-center gap-2",
+        edge === "top" ? "-top-[9px]" : "-bottom-[9px]",
+      )}
+    >
+      <span className="h-0.5 flex-1 rounded-full bg-info" />
+      <span className="rounded-control bg-info px-1.5 text-meta font-medium text-surface">{text}</span>
+      <span className="h-0.5 flex-1 rounded-full bg-info" />
+    </div>
+  );
 }
 
 function spokenQuestionIssue(question: string, allQuestions: QuestionRow[], index: number): string | null {
@@ -97,6 +226,13 @@ const SKILLS_SHOWN = 3;
  * tablet in landscape does not.
  */
 const ROW_CONTROL = "max-sm:h-11 [@media(pointer:coarse)]:h-11";
+
+/**
+ * Move up / Move down at the end of the list: inert to the eye as well as to
+ * the handler, without the `disabled` attribute (see the buttons).
+ */
+const MOVE_INERT =
+  "aria-disabled:cursor-not-allowed aria-disabled:text-ink-tertiary aria-disabled:hover:bg-transparent";
 
 /**
  * The list's one-line summary: "6 roles, 5 active". Counts EVERY role, not
@@ -760,19 +896,7 @@ function RoleForm({
     role?.required_skills.join(", ") ?? "",
   );
   const [questions, setQuestions] = useState<QuestionRow[]>(
-    role?.screening_template.map((q) => ({
-      id: q.id,
-      question: q.question,
-      weight: q.weight,
-      category: q.category,
-      // CARRIED THROUGH THE EDIT ROUND TRIP. `PUT /api/roles/:id` replaces
-      // `screening_template` wholesale, and this map is what it is rebuilt
-      // from — so dropping the flag here meant opening a role to fix a typo
-      // in the JD and silently removing every `[MUST ASK]` from it on Save.
-      // The flag appears nowhere in the UI, so it was invisible and
-      // unrecoverable short of re-running a ten-minute draft.
-      mandatory: q.mandatory,
-    })) ?? [emptyQuestion(1)],
+    () => role?.screening_template.map(toQuestionRow) ?? [emptyQuestion("q1")],
   );
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -815,20 +939,27 @@ function RoleForm({
   /**
    * The question currently being rewritten, and what went wrong last time.
    *
-   * The index, not a boolean, because the UI has to say WHICH row is busy —
-   * one shared flag would spin all eight buttons. It is not a concurrency
+   * The ROW, not a boolean, because the UI has to say WHICH row is busy — one
+   * shared flag would spin all eight buttons. It is not a concurrency
    * mechanism: `rephrase()` returns early while another is in flight and
    * every button is `aria-disabled` meanwhile, so exactly one request is ever
    * out. (An earlier version of this comment claimed the opposite, and a
    * maintainer reading it would go looking for a per-row queue that does not
    * exist.)
+   *
+   * KEYED ON THE ROW'S `rowKey`, NOT ITS INDEX. Rows move, are inserted above
+   * and removed while a rewrite is out; the index would then address whatever
+   * question now sits there.
    */
-  const [rephrasingIdx, setRephrasingIdx] = useState<number | null>(null);
-  const [rephraseError, setRephraseError] = useState<{ idx: number; message: string } | null>(
+  const [rephrasingKey, setRephrasingKey] = useState<string | null>(null);
+  const [rephraseError, setRephraseError] = useState<{ rowKey: string; message: string } | null>(
     null,
   );
-  /** What the live region says. Empty between rephrases, so each one is new. */
-  const [rephraseStatus, setRephraseStatus] = useState("");
+  /**
+   * What the list's live region says: a rephrase's outcome, or where a moved
+   * or inserted question now sits. One sentence per action.
+   */
+  const [listStatus, setListStatus] = useState("");
   /**
    * The live question list, readable synchronously.
    *
@@ -842,69 +973,278 @@ function RoleForm({
   const questionsRef = useRef<QuestionRow[]>(questions);
   questionsRef.current = questions;
 
-  async function rephrase(idx: number) {
+  /**
+   * The control to focus once the list has re-rendered after a move or an
+   * insert. Read and cleared after every commit, so it fires once.
+   */
+  const pendingFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const id = pendingFocus.current;
+    if (id === null) return;
+    pendingFocus.current = null;
+    document.getElementById(id)?.focus();
+  });
+
+  /** The row being dragged (a ref, because dragover fires before a re-render). */
+  const dragKey = useRef<string | null>(null);
+  /** The same row, as state, so it can be drawn as lifted. */
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const dropTargetRef = useRef<DropTarget | null>(null);
+
+  function rowIndex(rowKey: string): number {
+    return questionsRef.current.findIndex((q) => q.rowKey === rowKey);
+  }
+
+  async function rephrase(rowKey: string) {
     // THE GUARD IS THE DISABLE. With `aria-disabled` the element stays
     // focusable and clickable, so this is what actually stops a second press
     // and an empty question — not decoration on top of a `disabled` attribute.
-    const text = questions[idx]?.question.trim();
-    if (!text || rephrasingIdx !== null) return;
+    const idx = rowIndex(rowKey);
+    const text = questionsRef.current[idx]?.question.trim();
+    if (!text || rephrasingKey !== null) return;
     setRephraseError(null);
-    setRephraseStatus(`Rephrasing question ${idx + 1}…`);
-    setRephrasingIdx(idx);
+    setListStatus(`Rephrasing question ${idx + 1}…`);
+    setRephrasingKey(rowKey);
     try {
       const { question } = await api.rephraseQuestion(text);
-      // THE INDEX IS NOT AN IDENTITY. The functional updater kept a stale
-      // snapshot from restoring a deleted row, but it did nothing about the
-      // list RESHUFFLING: remove row 1 while row 4's rephrase is out and
-      // index 4 now addresses what used to be row 5, so the rewrite of one
-      // question silently overwrote a different one — proven by a reviewer,
-      // with the fifth question's text simply gone and no error shown.
+      // THE ROW IS FOUND AGAIN BY ITS KEY, never by the index it had when the
+      // request went out. Remove row 1 while row 4's rephrase is out and index
+      // 4 addresses what used to be row 5; move row 4 into another compartment
+      // and it is somewhere else entirely. A reviewer once proved the index
+      // version overwrote a different question with no error shown.
       //
-      // Neither Add nor Remove is disabled during a rephrase, and pruning an
-      // eight-row draft while one is out is the normal workflow. So the row
-      // is identified by WHAT WAS SENT: if the text at that index is no
-      // longer the text this call was made about, the answer is discarded.
-      const applied = questionsRef.current[idx]?.question.trim() === text;
+      // AND ITS TEXT MUST STILL BE WHAT WAS SENT. Neither moving, inserting nor
+      // removing is blocked during a rephrase, and nor is typing: if the
+      // operator rewrote the question by hand meanwhile, their words win and
+      // the rewrite is discarded.
+      const now = rowIndex(rowKey);
+      const applied = now !== -1 && questionsRef.current[now].question.trim() === text;
       if (applied) {
         setQuestions((prev) =>
-          prev[idx]?.question.trim() === text
-            ? prev.map((q, i) => (i === idx ? { ...q, question } : q))
-            : prev,
+          prev.map((q) =>
+            q.rowKey === rowKey && q.question.trim() === text ? { ...q, question } : q,
+          ),
         );
       }
-      setRephraseStatus(
+      setListStatus(
         applied
-          ? `Question ${idx + 1} rephrased.`
-          : `Question ${idx + 1} changed while Hello was rewriting it, so the rewrite was discarded.`,
+          ? `Question ${now + 1} rephrased.`
+          : now === -1
+            ? "The question Hello was rewriting was removed, so the rewrite was discarded."
+            : `Question ${now + 1} changed while Hello was rewriting it, so the rewrite was discarded.`,
       );
     } catch (err) {
       // 422 is the model failing to phrase it, not an outage. Either way the
       // operator's own text is left exactly as they typed it.
       const message = err instanceof ApiError ? err.message : "Rephrase failed. Try again.";
-      setRephraseError({ idx, message });
-      setRephraseStatus(`Question ${idx + 1}: ${message}`);
+      const now = rowIndex(rowKey);
+      if (now !== -1) setRephraseError({ rowKey, message });
+      setListStatus(now === -1 ? message : `Question ${now + 1}: ${message}`);
     } finally {
-      setRephrasingIdx(null);
+      setRephrasingKey(null);
     }
   }
 
-  function updateQuestion(idx: number, patch: Partial<QuestionRow>) {
+  function updateQuestion(rowKey: string, patch: Partial<QuestionRow>) {
     // A rephrase failure is about the text as it WAS. Editing the row answers
     // it, and leaving the message up (it deliberately outranks the live gate
     // message) hid whether the hand-written fix actually passed — the
     // operator found out at Save, a long scroll away.
-    setRephraseError((prev) => (prev?.idx === idx ? null : prev));
-    setQuestions((prev) =>
-      prev.map((q, i) => (i === idx ? { ...q, ...patch } : q)),
+    setRephraseError((prev) => (prev?.rowKey === rowKey ? null : prev));
+    setQuestions((prev) => prev.map((q) => (q.rowKey === rowKey ? { ...q, ...patch } : q)));
+  }
+
+  /**
+   * The section's own "Add question": a new, uncategorised row at the END,
+   * exactly as it always was. Its id is the lowest unused `qN`, not
+   * `q${length + 1}`, which collided after a removal.
+   */
+  function addQuestion() {
+    setQuestions((prev) => [...prev, emptyQuestion(nextQuestionId(prev.map((q) => q.id)))]);
+  }
+
+  /** A new row directly after this one, in this one's compartment, focused. */
+  function insertQuestionAfter(rowKey: string) {
+    const rows = questionsRef.current;
+    const idx = rowIndex(rowKey);
+    if (idx === -1) return;
+    const row = emptyQuestion(nextQuestionId(rows.map((q) => q.id)));
+    setQuestions(insertAfter(rows, idx, row));
+    pendingFocus.current = rowControlId(row.rowKey, "input");
+    setListStatus(
+      `New question ${idx + 2} added after question ${idx + 1}, in ${bucketLabel(rows[idx].category)}.`,
     );
   }
 
-  function addQuestion() {
-    setQuestions((prev) => [...prev, emptyQuestion(prev.length + 1)]);
+  function removeQuestion(rowKey: string) {
+    // The row's own rephrase failure goes with it.
+    setRephraseError((prev) => (prev?.rowKey === rowKey ? null : prev));
+    setQuestions((prev) => prev.filter((q) => q.rowKey !== rowKey));
   }
 
-  function removeQuestion(idx: number) {
-    setQuestions((prev) => prev.filter((_, i) => i !== idx));
+  /**
+   * Move up / Move down. At the ends the button is `aria-disabled` and this
+   * returns without a change, which is the guard the attribute relies on.
+   * Focus stays on the pressed button of the moved row, wherever it lands.
+   */
+  function stepRow(rowKey: string, direction: "up" | "down") {
+    const rows = questionsRef.current;
+    const idx = rowIndex(rowKey);
+    const result = stepQuestion(rows, idx, direction);
+    if (!result) return;
+    setQuestions(result.rows);
+    pendingFocus.current = rowControlId(rowKey, direction);
+    const label = bucketLabel(result.rows[result.index].category);
+    setListStatus(
+      result.joined
+        ? `Question ${idx + 1} moved into ${label}, as its ${direction === "up" ? "last" : "first"} question.`
+        : `Question ${idx + 1} moved ${direction}. It is now question ${result.index + 1} of ${rows.length}, in ${label}.`,
+    );
+  }
+
+  /** The row's bucket, changed where it stands. The row does not move. */
+  function setRowBucket(rowKey: string, value: string) {
+    const idx = rowIndex(rowKey);
+    if (idx === -1) return;
+    const category = value === NO_SECTION ? undefined : (value as ScreeningCategory);
+    if (questionsRef.current[idx].category === category) return;
+    setQuestions((prev) => prev.map((q) => (q.rowKey === rowKey ? withCategory(q, category) : q)));
+    setListStatus(`Question ${idx + 1} is now in ${bucketLabel(category)}.`);
+  }
+
+  // ── Drag and drop (mouse). Move up / Move down are the keyboard path. ──
+
+  function beginDrag(e: DragEvent<HTMLElement>, rowKey: string) {
+    dragKey.current = rowKey;
+    setDraggingKey(rowKey);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      // Firefox will not start a drag with no data on it — but the data is
+      // under a PRIVATE type only. A `text/plain` (or `text/uri-list`) payload
+      // is accepted by every input and textarea on the page, so releasing the
+      // grip over Job role or a scorecard field would type the row key into
+      // it and the recruiter could save that.
+      e.dataTransfer.setData(QUESTION_ROW_DRAG_TYPE, rowKey);
+      // Drag the whole card, not just the grip.
+      const card = e.currentTarget.closest("[data-question-card]");
+      if (card instanceof HTMLElement && typeof e.dataTransfer.setDragImage === "function") {
+        e.dataTransfer.setDragImage(card, 16, 16);
+      }
+    }
+  }
+
+  function endDrag() {
+    dragKey.current = null;
+    dropTargetRef.current = null;
+    setDraggingKey(null);
+    setDropTarget(null);
+  }
+
+  /** The shown target, as state (to draw it) and as a ref (to drop on it). */
+  function showTarget(next: DropTarget | null) {
+    dropTargetRef.current = next;
+    setDropTarget((prev) =>
+      prev?.gap === next?.gap && prev?.category === next?.category ? prev : next,
+    );
+  }
+
+  /** Apply a drop on `target` (or do nothing, and say nothing, for none). */
+  function applyDrop(target: DropTarget | null) {
+    const rows = questionsRef.current;
+    const from = dragKey.current === null ? -1 : rowIndex(dragKey.current);
+    endDrag();
+    if (!target || from === -1) return;
+    const result = moveQuestionTo(rows, from, target.gap, target.category);
+    if (!result) return;
+    setQuestions(result.rows);
+    setListStatus(
+      `Question ${from + 1} moved. It is now question ${result.index + 1} of ${rows.length}, in ${bucketLabel(target.category)}.`,
+    );
+  }
+
+  /**
+   * Where a drop over this element would land, or null for "back where it
+   * was". A card's upper half is the gap above it and its lower half the gap
+   * below it, both in the card's own compartment. A heading's upper half is
+   * the END of the compartment above it, and its lower half the START of its
+   * own, which is what makes the two distinguishable.
+   */
+  function targetFor(e: DragEvent<HTMLElement>, idx: number, over: "card" | "heading"): DropTarget | null {
+    const rows = questionsRef.current;
+    const row = rows[idx];
+    if (!row) return null;
+    let target: DropTarget;
+    if (over === "heading") {
+      target =
+        idx > 0 && inUpperHalf(e)
+          ? { gap: idx, category: rows[idx - 1].category }
+          : { gap: idx, category: row.category };
+    } else {
+      target = { gap: inUpperHalf(e) ? idx : idx + 1, category: row.category };
+    }
+    const from = dragKey.current === null ? -1 : rowIndex(dragKey.current);
+    return moveQuestionTo(rows, from, target.gap, target.category) ? target : null;
+  }
+
+  function dragOver(e: DragEvent<HTMLElement>, idx: number, over: "card" | "heading") {
+    if (dragKey.current === null) return;
+    // Without this the browser refuses the drop. Handled HERE, so the list
+    // container (which bubbles last) does not also handle it.
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    showTarget(targetFor(e, idx, over));
+  }
+
+  function drop(e: DragEvent<HTMLElement>, idx: number, over: "card" | "heading") {
+    if (dragKey.current === null) return;
+    e.preventDefault();
+    // Applied once: the container must not see this drop as well.
+    e.stopPropagation();
+    applyDrop(targetFor(e, idx, over));
+  }
+
+  /**
+   * THE GAPS BETWEEN CARDS ARE DROP ZONES TOO. The insertion line is drawn in
+   * the gap, which belongs to the list rather than to any card, so this is
+   * where a person releases. Over a gap the target already shown is kept (and
+   * the drop allowed); a drop there lands on that shown target.
+   */
+  function listDragOver(e: DragEvent<HTMLElement>) {
+    if (dragKey.current === null) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = dropTargetRef.current ? "move" : "none";
+  }
+
+  function listDrop(e: DragEvent<HTMLElement>) {
+    if (dragKey.current === null) return;
+    e.preventDefault();
+    applyDrop(dropTargetRef.current);
+  }
+
+  /**
+   * Leaving the list clears the line, so it never claims a landing place
+   * where a release does nothing. `dragleave` also fires on every crossing
+   * between the list's own children, so only a move to somewhere OUTSIDE the
+   * list counts.
+   */
+  function listDragLeave(e: DragEvent<HTMLElement>) {
+    if (dragKey.current === null) return;
+    const to = e.relatedTarget;
+    if (to instanceof Node && e.currentTarget.contains(to)) return;
+    showTarget(null);
+  }
+
+  /** What the insertion line says for a target, in the recruiter's words. */
+  function dropText(target: DropTarget): string {
+    const rows = questionsRef.current;
+    const label = bucketLabel(target.category);
+    const before = rows[target.gap - 1];
+    const after = rows[target.gap];
+    if (!after || after.category !== target.category) return `End of ${label}`;
+    if (!before || before.category !== target.category) return `Start of ${label}`;
+    return `Move here, in ${label}`;
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -933,10 +1273,17 @@ function RoleForm({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const screening_template: ScreeningQuestion[] = questions
-      .filter((q) => q.question.trim())
+    // THE ARRAY ORDER IS THE CALL ORDER, so the rows go out exactly as they
+    // stand. Only `rowKey` stays behind: it is this form's, not the API's.
+    const kept = questions.filter((q) => q.question.trim());
+    // UNIQUE, PLAN-SAFE IDS. `id || q${i + 1}` could itself collide (a blank
+    // id on row 3 next to a real `q3`), and an id outside the plan key
+    // pattern saves fine and then refuses every call. Valid, unique ids are
+    // kept exactly; only the broken ones get the lowest free `qN`.
+    const ids = normaliseQuestionIds(kept.map((q) => q.id));
+    const screening_template: ScreeningQuestion[] = kept
       .map((q, i) => ({
-        id: q.id || `q${i + 1}`,
+        id: ids[i],
         question: q.question.trim(),
         weight: Number(q.weight) || 1,
         // Only when set: `screeningQuestionSchema` has it optional, and
@@ -1077,12 +1424,9 @@ function RoleForm({
             setJd(draft.jd);
             setSkillsText(draft.required_skills.join(", "));
             setQuestions(
-              draft.screening_template.map((q, i) => ({
-                id: q.id || `q${i + 1}`,
-                question: q.question,
-                weight: q.weight ?? 1,
+              draft.screening_template.map((q) => ({
+                ...toQuestionRow(q),
                 mandatory: q.mandatory === true,
-                category: q.category,
               })),
             );
             const rephrased =
@@ -1161,6 +1505,9 @@ function RoleForm({
           <SectionHeader
             level={3}
             title="Screening questions"
+            // The one thing a recruiter must know about this list: its order
+            // is the call's order, on the next call, with nothing to deploy.
+            description="Asked in this order on every call. Drag a question by its grip, or use its arrows, to move it."
             actions={
               <Button type="button" variant="ghost" size="sm" onClick={addQuestion}>
                 Add question
@@ -1174,12 +1521,19 @@ function RoleForm({
             * needs to know it landed. A region mounted WITH its content is
             * not reliably announced, which is why this is always present and
             * only its text changes (the same conclusion `AskHelloButton`
-            * reached and documents).
+            * reached and documents). Moves and inserts say where the question
+            * went through the same region, one sentence per action.
             */}
           <p role="status" aria-live="polite" className="sr-only">
-            {rephraseStatus}
+            {listStatus}
           </p>
-          <div className="mt-3 space-y-3">
+          <div
+            className="mt-3 space-y-3"
+            data-question-list=""
+            onDragOver={listDragOver}
+            onDrop={listDrop}
+            onDragLeave={listDragLeave}
+          >
             {questions.map((q, idx) => {
               const issue = spokenQuestionIssue(q.question, questions, idx);
               // A HEADING WHEN THE COMPARTMENT CHANGES, not a nested list.
@@ -1204,28 +1558,144 @@ function RoleForm({
               // recruiter their new question belongs to a compartment it has
               // nothing to do with.
               const label = sectionHeading(q.category, questions[idx - 1]?.category);
+              const n = idx + 1;
+              const atTop = idx === 0;
+              const atBottom = idx === questions.length - 1;
+              const known = q.category == null || q.category in SCREENING_CATEGORY_LABELS;
+              // The insertion line, drawn in exactly one place per target:
+              // above this row's heading for "end of the compartment above",
+              // above this row's card for "here, in this row's compartment",
+              // and under the last card for the end of the list.
+              const target = dropTarget;
+              const endOfAbove =
+                target !== null &&
+                target.gap === idx &&
+                idx > 0 &&
+                target.category === questions[idx - 1].category &&
+                target.category !== q.category;
+              const here = target !== null && target.gap === idx && target.category === q.category;
+              const afterLast = atBottom && target !== null && target.gap === questions.length;
+              const busy = rephrasingKey === q.rowKey;
+              const rephraseInert = rephrasingKey !== null || !q.question.trim();
               return (
-                <div key={idx} className="space-y-3">
+                <div key={q.rowKey} className="space-y-3">
                   {label && (
-                    <h4 className="pt-1 text-label font-semibold leading-5 text-ink-secondary">
-                      {label}
-                    </h4>
-                  )}
-                <div className="glass-sunken space-y-3 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="text-meta text-ink-tertiary"
-                      // The id is still worth having when there is no topic —
-                      // it is what an older role has — but it is a poor tag
-                      // for a human, so the topic wins when one exists.
-                      title={q.id || `q${idx + 1}`}
+                    <div
+                      className="relative pt-1"
+                      data-question-heading=""
+                      onDragOver={(e) => dragOver(e, idx, "heading")}
+                      onDrop={(e) => drop(e, idx, "heading")}
                     >
-                      {questionTag(q.category, q.id, idx)}
-                    </span>
-                    <div className="flex items-center gap-1">
+                      {endOfAbove && target && <DropLine edge="top" text={dropText(target)} />}
+                      <h4 className="text-label font-semibold leading-5 text-ink-secondary">
+                        {label}
+                      </h4>
+                      {/* WHY A BUCKET IS NOT ONLY A LABEL. Questions in the
+                          per-candidate compartments are rewritten from each
+                          candidate's résumé before the call, so moving one in
+                          or out changes what that candidate hears. */}
+                      {isPersonalisedCategory(q.category) && (
+                        <p className="text-meta text-ink-tertiary">{PERSONALISED_HINT}</p>
+                      )}
+                    </div>
+                  )}
+                <div
+                  data-question-card=""
+                  className={cx(
+                    "glass-sunken relative space-y-3 p-3",
+                    draggingKey === q.rowKey && "opacity-60",
+                  )}
+                  onDragOver={(e) => dragOver(e, idx, "card")}
+                  onDrop={(e) => drop(e, idx, "card")}
+                >
+                  {target && (here || (endOfAbove && !label)) && (
+                    <DropLine edge="top" text={dropText(target)} />
+                  )}
+                  {target && afterLast && <DropLine edge="bottom" text={dropText(target)} />}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {/* THE MOUSE'S WAY TO MOVE A QUESTION. Hidden from
+                          assistive tech and not a tab stop on purpose: a
+                          focusable grip that does nothing from the keyboard
+                          is a trap. Move up / Move down are the keyboard and
+                          screen-reader path to every position this reaches. */}
+                      <span
+                        aria-hidden="true"
+                        draggable
+                        data-drag-handle=""
+                        title="Drag to move this question"
+                        onDragStart={(e) => beginDrag(e, q.rowKey)}
+                        onDragEnd={endDrag}
+                        className="cursor-grab select-none rounded px-1 leading-none text-ink-tertiary hover:text-ink active:cursor-grabbing"
+                      >
+                        ⠿
+                      </span>
+                      <span
+                        className="text-meta text-ink-tertiary"
+                        // The id is still worth having when there is no topic —
+                        // it is what an older role has — but it is a poor tag
+                        // for a human, so the topic wins when one exists.
+                        title={q.id || `q${idx + 1}`}
+                      >
+                        {questionTag(q.category, q.id, idx)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {/* THE ROW'S COMPARTMENT, changed where it stands. The
+                          only way into a compartment that has no questions
+                          yet, and the way out of every one. */}
+                      {/* The design system's picker, never a native select
+                          (owner rule: no operating-system grey list on a
+                          recruiter screen). Six fixed names, so no search box;
+                          in flow, not floating, because the row is inside a
+                          scrolling form. Its trigger is named "Section for
+                          question N" plus the current section. */}
+                      <div className="w-48" data-question-section={q.category ?? NO_SECTION}>
+                        <Combobox
+                          id={`${q.rowKey}-section`}
+                          aria-label={`Section for question ${n}`}
+                          size="sm"
+                          searchable={false}
+                          value={q.category ?? NO_SECTION}
+                          onChange={(value) => setRowBucket(q.rowKey, value)}
+                          options={sectionOptions(q.category, known)}
+                          placeholder="Section"
+                          searchLabel={`Section for question ${n}`}
+                          listLabel="Sections"
+                        />
+                      </div>
+                      {/* `aria-disabled` at the ends, NOT `disabled`, for the
+                          reason the Rephrase button gives below: a real
+                          `disabled` blurs the button the moment a keyboard
+                          press moves its row to the end, and focus falls to
+                          <body>. The handler returns without a change. */}
+                      <Button
+                        id={rowControlId(q.rowKey, "up")}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={cx(ROW_CONTROL, MOVE_INERT)}
+                        aria-label={`Move question ${n} up`}
+                        aria-disabled={atTop}
+                        onClick={() => stepRow(q.rowKey, "up")}
+                      >
+                        <span aria-hidden="true">↑</span>
+                      </Button>
+                      <Button
+                        id={rowControlId(q.rowKey, "down")}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={cx(ROW_CONTROL, MOVE_INERT)}
+                        aria-label={`Move question ${n} down`}
+                        aria-disabled={atBottom}
+                        onClick={() => stepRow(q.rowKey, "down")}
+                      >
+                        <span aria-hidden="true">↓</span>
+                      </Button>
                       <button
                         type="button"
-                        onClick={() => void rephrase(idx)}
+                        onClick={() => void rephrase(q.rowKey)}
                         // `aria-disabled`, NOT `disabled`, and the handler
                         // guards — the idiom `AskHelloButton` already uses
                         // twice in this codebase, for the reason stated
@@ -1242,37 +1712,33 @@ function RoleForm({
                         // broke" rather than "one request is out" — and it
                         // landed hardest on the one row whose label is the
                         // only progress this feature shows.
-                        aria-disabled={rephrasingIdx !== null || !q.question.trim()}
-                        aria-busy={rephrasingIdx === idx}
+                        aria-disabled={rephraseInert}
+                        aria-busy={busy}
                         // THE STATE IS IN THE ACCESSIBLE NAME. A static
                         // `aria-label` OVERRIDES the visible text, so
                         // "Rephrasing…" was rendered on screen and invisible
                         // to a screen reader — and the visible label was no
                         // longer contained in the accessible name, which is
                         // SC 2.5.3 (Label in Name) verbatim.
-                        aria-label={
-                          rephrasingIdx === idx
-                            ? `Rephrasing question ${idx + 1}…`
-                            : `Rephrase question ${idx + 1}`
-                        }
+                        aria-label={busy ? `Rephrasing question ${n}…` : `Rephrase question ${n}`}
                         // Quiet, one per question: seven filled pills outweighed
                         // Save, which is the one filled action on this form. NO
                         // `opacity-*`: the state a reader waits on is the one a
                         // fade would make hardest to read.
                         className={`inline-flex min-h-9 items-center rounded-control border px-3 text-label font-medium transition-colors duration-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-info ${
-                          rephrasingIdx !== null || !q.question.trim()
+                          rephraseInert
                             ? 'cursor-not-allowed border-line-strong bg-surface-secondary text-ink-tertiary'
                             : 'border-[var(--control)] bg-surface text-ink hover:bg-surface-secondary'
-                        }${rephrasingIdx === idx ? ' cursor-progress' : ''}`}
+                        }${busy ? ' cursor-progress' : ''}`}
                       >
-                        {rephrasingIdx === idx ? "Rephrasing…" : "Rephrase"}
+                        {busy ? "Rephrasing…" : "Rephrase"}
                       </button>
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => removeQuestion(idx)}
-                        aria-label={`Remove question ${idx + 1}`}
+                        onClick={() => removeQuestion(q.rowKey)}
+                        aria-label={`Remove question ${n}`}
                         disabled={questions.length === 1}
                       >
                         Remove
@@ -1282,14 +1748,16 @@ function RoleForm({
                   <div className="flex flex-col gap-3">
                     <Field
                       className="min-w-0 flex-1"
-                      label={`Question ${idx + 1}`}
-                      id={`role-question-${idx}`}
+                      label={`Question ${n}`}
+                      // By the row's own key, so the label, the error and
+                      // focus after an insert all follow the question.
+                      id={rowControlId(q.rowKey, "input")}
                       // The row's OWN failure wins over the static validation
                       // message: "Hello could not rephrase that" is news, and
                       // the gate complaint underneath it is what the operator
                       // already knew.
                       error={
-                        (rephraseError?.idx === idx ? rephraseError.message : null) ??
+                        (rephraseError?.rowKey === q.rowKey ? rephraseError.message : null) ??
                         issue ??
                         undefined
                       }
@@ -1300,13 +1768,29 @@ function RoleForm({
                           aria-describedby={describedBy}
                           value={q.question}
                           onChange={(e) =>
-                            updateQuestion(idx, { question: e.target.value })
+                            updateQuestion(q.rowKey, { question: e.target.value })
                           }
                           placeholder="Question text…"
                           aria-invalid={invalid}
                         />
                       )}
                     </Field>
+                  </div>
+                  <div>
+                    {/* A NEW QUESTION IN THE MIDDLE, in this row's
+                        compartment. Named apart from the section's own "Add
+                        question", which still appends at the end; the visible
+                        words lead the accessible name (SC 2.5.3). */}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className={ROW_CONTROL}
+                      aria-label={`Insert below question ${n}`}
+                      onClick={() => insertQuestionAfter(q.rowKey)}
+                    >
+                      Insert below
+                    </Button>
                   </div>
                 </div>
                 </div>
