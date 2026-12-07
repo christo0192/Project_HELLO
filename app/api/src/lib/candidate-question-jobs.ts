@@ -98,6 +98,12 @@ export interface CandidateQuestionsHandlerDeps {
   model: string;
   generate?: typeof generateCandidateQuestions;
   generateDeps?: CandidateQuestionsDeps;
+  /**
+   * Called after a set is written (the question-parts job for its rewritten
+   * questions). Best effort: anything it throws is swallowed, so it can never
+   * change this job's outcome or make the queue retry a generation.
+   */
+  afterWrite?: (engagementId: string) => Promise<void>;
 }
 
 /**
@@ -187,6 +193,13 @@ export async function runCandidateQuestionsJob(
       templateHash: result.fingerprint,
       model: deps.model,
     });
+    if (deps.afterWrite) {
+      try {
+        await deps.afterWrite(context.engagementId);
+      } catch {
+        /* the set is written; a follow-up that could not be queued is not this job's failure */
+      }
+    }
     // METADATA ONLY — a sanitized outcome code, never an identifier. The
     // logger's `AllowedMeta` deliberately has no field for an engagement or a
     // candidate, and a per-candidate generator is exactly the place someone

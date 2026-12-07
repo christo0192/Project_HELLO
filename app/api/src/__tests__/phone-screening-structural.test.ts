@@ -432,6 +432,12 @@ describe('2. no provider, no dialing, no network, no Ashby mutation', () => {
       // handler that drives it lives in the Ashby package and does not import
       // the core, which is why only this file is listed.
       'lib/candidate-questions.ts',
+      // The auto question parts deriver (M036 S27). It imports only the
+      // question validator's meta-word list and the text normaliser, so a part
+      // label is held to the same banned words as the question and keyed by the
+      // same normalisation the duplicate-text gate uses. It dials nothing and
+      // loops nowhere; its queue handler lives in the Ashby package.
+      'lib/question-parts.ts',
       // Post-call callback backstop. The assessment scorer, when the candidate
       // asked to be called back, books a `system_deferral` appointment through
       // the PURE `scheduleAppointment` write (and reads a live appointment to

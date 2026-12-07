@@ -36,6 +36,11 @@ primary_region = "sin"
   # unaffected: the phone LLM reads its own PHONE_LLM_* config (reasoning
   # "none"), never this key.
   DEEPSEEK_REASONING_EFFORT = "high"
+  # The phone bot's auto question parts, API side (0163). Dark: "off" means no
+  # enqueue, no derivation and no lookup at call start. Turned on with
+  #   fly secrets set QUESTION_PARTS_AUTO=on -a <api app>
+  # and off again with `fly secrets unset QUESTION_PARTS_AUTO`.
+  QUESTION_PARTS_AUTO = "off"
   RECORDINGS_BUCKET = "recordings_v2"
   RECORDING_DOWNLOAD_TTL_SEC = "300"
   RECORDING_MAX_BYTES = "26214400"

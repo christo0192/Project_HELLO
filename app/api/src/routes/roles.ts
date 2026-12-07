@@ -20,6 +20,7 @@ import {
   startRoleDraft,
 } from '../lib/role-draft-jobs.js';
 import { rephraseQuestion, RoleDraftError } from '../lib/role-authoring.js';
+import { scheduleRoleQuestionParts } from '../lib/question-parts-jobs.js';
 
 export const rolesRouter = Router();
 
@@ -321,6 +322,11 @@ rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema)
     .single();
   if (error) return next(error);
 
+  // THE PARTS OF EACH QUESTION ARE WORKED OUT IN THE BACKGROUND (dark unless
+  // QUESTION_PARTS_AUTO=on). Not awaited and never throws: a queue that is down
+  // must not fail, delay or change the save the operator just made.
+  void scheduleRoleQuestionParts(data?.id, screening_template);
+
   // Audit: record resource creation (fail-closed — if audit fails, mutation is aborted)
   try {
     await recordAudit(req, 'resource.create', 201, {
@@ -389,6 +395,9 @@ rolesRouter.put(
     // operator just made, and its only consequence is a stale set, which the
     // regeneration path then replaces on its own fingerprint check.
     if (screening_template !== undefined) {
+      // The parts of any new or reworded question (see POST above): queued,
+      // not awaited, never thrown. Unchanged texts cost no provider call.
+      void scheduleRoleQuestionParts(req.params.id, screening_template);
       try {
         await supabase
           .from('candidate_screening_questions')

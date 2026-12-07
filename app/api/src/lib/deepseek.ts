@@ -81,6 +81,15 @@ export interface DeepseekOptions {
    * already `JSON.parse` the answer and whose prompt asks for JSON set this.
    */
   responseFormat?: 'json_object';
+  /**
+   * Provider-side cap on generated tokens (`max_tokens`). OPT-IN per call and
+   * OMITTED when unset, so every existing caller sends the same bytes. Like
+   * `response_format` it is appended after the messages, leaving the cached
+   * prompt prefix untouched. Used by callers whose answer has a known small
+   * size (the question-parts deriver), so a runaway generation is cut off by
+   * the provider rather than paid for.
+   */
+  maxTokens?: number;
 }
 
 /**
@@ -180,6 +189,12 @@ function validateRuntimeOverrides(opts: DeepseekOptions): void {
   }
   if (opts.responseFormat !== undefined && opts.responseFormat !== 'json_object') {
     throw new TypeError("responseFormat must be 'json_object' when given");
+  }
+  if (opts.maxTokens !== undefined) {
+    const m = opts.maxTokens;
+    if (typeof m !== 'number' || !Number.isInteger(m) || m <= 0 || m > 32_768) {
+      throw new TypeError('maxTokens must be an integer between 1 and 32768');
+    }
   }
 }
 
@@ -295,6 +310,7 @@ export function createDeepseekRunner(deps?: Partial<DeepseekRunnerDeps>): Deepse
       temperature: number;
       reasoning_effort?: string;
       response_format?: { type: 'json_object' };
+      max_tokens?: number;
     } = { model, messages, temperature: 0.2 };
     if (typeof reasoningEffort === 'string' && reasoningEffort.length > 0) {
       requestBody.reasoning_effort = reasoningEffort;
@@ -304,6 +320,7 @@ export function createDeepseekRunner(deps?: Partial<DeepseekRunnerDeps>): Deepse
     if (opts.responseFormat === 'json_object') {
       requestBody.response_format = { type: 'json_object' };
     }
+    if (opts.maxTokens !== undefined) requestBody.max_tokens = opts.maxTokens;
 
     return breaker.call(async () => {
       try {
