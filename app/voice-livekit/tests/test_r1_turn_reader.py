@@ -1614,6 +1614,30 @@ def _without_reader(lines: list[dict]) -> list[dict]:
     return kept
 
 
+# The hook's ``end_intent_wait`` is timed on the real event loop's clock (``loop.time()`` in
+# ``_await_end_intent``), not the rig's fake clock: when the already-finished classifier task takes
+# one scheduler tick to hand back, one run records 0.0 and the other a few milliseconds (0.003 on
+# CI, about 0.015 here). That one value is compared for size, not value for value.
+REAL_CLOCK_WAIT = "end_intent_wait"
+REAL_CLOCK_WAIT_CEILING_SEC = 0.25
+
+
+def _without_real_clock_waits(lines: list[dict]) -> tuple[list[dict], list]:
+    """The lines with each ``end_intent_wait`` duration set aside, and those durations.
+
+    The key stays (its value replaced by a marker), so the lines' count, order and every other
+    field are still compared exactly.
+    """
+    kept: list[dict] = []
+    waits: list = []
+    for line_ in lines:
+        if line_.get("schema") == REAL_CLOCK_WAIT and "duration_sec" in line_:
+            waits.append(line_["duration_sec"])
+            line_ = {**line_, "duration_sec": "<real loop clock>"}
+        kept.append(line_)
+    return kept, waits
+
+
 class TestTheReaderIsInertToSpeech(unittest.IsolatedAsyncioTestCase):
     """Shadow mode, proven: the same conversation says the same words at the same moments, sends
     the model and the end-intent classifier the same messages and writes the same rows, with the
@@ -1670,8 +1694,17 @@ class TestTheReaderIsInertToSpeech(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(on["events"], off["events"])
         self.assertEqual(on["clock"], off["clock"])
         self.assertEqual(on["order"], off["order"])
-        # Timing: every latency stage, plan and reason line is the same, value for value.
-        self.assertEqual(on["lines"], off["lines"])
+        # Timing: every latency stage, plan and reason line is the same, value for value, but for
+        # the real-clock duration of ``end_intent_wait`` (see REAL_CLOCK_WAIT above).
+        lines_on, waits_on = _without_real_clock_waits(on["lines"])
+        lines_off, waits_off = _without_real_clock_waits(off["lines"])
+        self.assertEqual(lines_on, lines_off)
+        # That wait stays small in both runs: the reader adds no wait to the hook.
+        for run, waits in (("off", waits_off), ("on", waits_on)):
+            for seconds in waits:
+                message = f"{REAL_CLOCK_WAIT} ({run} run)"
+                self.assertIsInstance(seconds, float, message)
+                self.assertLess(seconds, REAL_CLOCK_WAIT_CEILING_SEC, message)
         (facts_off,) = off["facts"]
         (facts_on,) = on["facts"]
         shadow_keys = {"reader_shadow", "reader_agreement"}
