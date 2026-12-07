@@ -2,6 +2,21 @@ import type { R1BookGrid, R1BookSlot } from '../../lib/r1/r1-book-api';
 import { formatIstDayLabel, formatIstTimeRange } from '../../lib/ist-datetime';
 import { R1_BOOK_COPY } from './r1-book-copy';
 
+/**
+ * A day chip's label, `Mon 07 Dec`, laid out as three lines (weekday, date, month). The words and
+ * the spaces between them are the label's own, so its text and the radio's name are unchanged.
+ */
+function DayLabel({ label }: { label: string }) {
+  const parts = label.split(' ');
+  if (parts.length !== 3) return <span>{label}</span>;
+  return (
+    <span className="r1-book__day-label">
+      <span className="r1-book__dw">{parts[0]}</span> <span className="r1-book__dd">{parts[1]}</span>{' '}
+      <span className="r1-book__dm">{parts[2]}</span>
+    </span>
+  );
+}
+
 interface R1BookSlotPickerProps {
   grid: R1BookGrid;
   /** The IST date whose times are shown, or null. */
@@ -64,7 +79,7 @@ export function R1BookSlotPicker({
 
       <fieldset className="r1-book__field" disabled={disabled}>
         <legend className="candidate-field-label">{R1_BOOK_COPY.form.dayLegend}</legend>
-        <ul className="r1-book__chips">
+        <ul className="r1-book__chips r1-book__chips--days">
           {grid.days.map((entry) => {
             const open = entry.slots.some(pickable);
             const chosen = entry.date === day;
@@ -85,7 +100,7 @@ export function R1BookSlotPicker({
                     disabled={!open}
                     onChange={() => onDay(entry.date)}
                   />
-                  <span>{formatIstDayLabel(entry.date)}</span>
+                  <DayLabel label={formatIstDayLabel(entry.date)} />
                   {open ? null : <>{' '}<small>{R1_BOOK_COPY.form.dayUnavailable}</small></>}
                 </label>
               </li>
@@ -102,7 +117,7 @@ export function R1BookSlotPicker({
         <legend className="candidate-field-label">{R1_BOOK_COPY.form.timeLegend}</legend>
         {firstTime ? null : <p className="r1-book__hint">{R1_BOOK_COPY.form.noTimesOnDay}</p>}
         {slots.length > 0 ? (
-          <ul className="r1-book__chips">
+          <ul className="r1-book__chips r1-book__chips--times">
             {slots.map((slot) => {
               const current = currentStart !== null && slot.start_at === currentStart;
               const open = pickable(slot);

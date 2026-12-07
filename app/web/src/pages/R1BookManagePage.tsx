@@ -4,7 +4,7 @@ import { R1BookNotice } from '../components/candidate-r1/R1BookNotice';
 import { R1BookSlotPicker } from '../components/candidate-r1/R1BookSlotPicker';
 import { R1BookStatusCard } from '../components/candidate-r1/R1BookStatusCard';
 import { R1_BOOK_COPY, R1_BOOK_MANAGE_COPY } from '../components/candidate-r1/r1-book-copy';
-import { R1Shell } from '../components/candidate-r1/R1Screens';
+import { R1BookShell } from '../components/candidate-r1/R1BookShell';
 import { Button } from '../components/ui';
 import { istDateOf } from '../lib/ist-datetime';
 import {
@@ -30,6 +30,7 @@ import {
   type R1BookStamp,
 } from '../lib/r1/r1-book';
 import { captureManageToken } from '../lib/r1/r1-book-link';
+import { r1BookOrbMode } from '../lib/r1/r1-book-orb';
 
 /**
  * The manage page, `/book/manage#m=<token>` (M035 S07): the link in Dex's calendar invite. The
@@ -778,15 +779,36 @@ export function R1BookManagePage() {
   };
 
   const cardKey = `${stage.name}-${stage.seq}`;
+  // Lexy's orb follows what the page already knows; it is decoration and changes nothing here.
+  const orbMode = r1BookOrbMode({
+    loading: stage.name === 'loading',
+    busy,
+    confirmed: stage.name === 'moved',
+    problem:
+      (stage.name === 'view'
+        && (Object.keys(consentErrors).length > 0 || moveError !== null || slotNotice !== null))
+      || stage.name === 'inactive'
+      || stage.name === 'not_allowed'
+      || stage.name === 'disabled'
+      || stage.name === 'unavailable'
+      || stage.name === 'uncertain',
+  });
 
   return (
-    <R1Shell>
+    <R1BookShell layout="card" orb={orbMode}>
       <meta name="referrer" content="no-referrer" />
 
       {stage.name === 'loading' && (
-        <p className="candidate-glass-card candidate-status-card" role="status">
-          {copy.loading}
-        </p>
+        <div className="r1-book__loading">
+          <p className="candidate-glass-card candidate-status-card" role="status">
+            {copy.loading}
+          </p>
+          <div className="r1-book__skeleton" aria-hidden="true">
+            <i className="r1-book__skeleton-short" />
+            <i />
+            <i />
+          </div>
+        </div>
       )}
 
       {stage.name === 'inactive' && (
@@ -869,6 +891,6 @@ export function R1BookManagePage() {
       <p className="sr-only" aria-live="polite" aria-atomic="true">
         {live}
       </p>
-    </R1Shell>
+    </R1BookShell>
   );
 }

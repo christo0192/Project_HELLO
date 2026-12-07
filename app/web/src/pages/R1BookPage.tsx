@@ -5,7 +5,7 @@ import { R1BookNotice } from '../components/candidate-r1/R1BookNotice';
 import { R1BookSlotPicker } from '../components/candidate-r1/R1BookSlotPicker';
 import { R1BookStatusCard } from '../components/candidate-r1/R1BookStatusCard';
 import { R1_BOOK_COPY } from '../components/candidate-r1/r1-book-copy';
-import { R1Shell } from '../components/candidate-r1/R1Screens';
+import { R1BookShell } from '../components/candidate-r1/R1BookShell';
 import { Button } from '../components/ui';
 import { istDateOf } from '../lib/ist-datetime';
 import {
@@ -34,6 +34,7 @@ import {
   type BookFieldErrors,
   type R1BookStamp,
 } from '../lib/r1/r1-book';
+import { r1BookOrbMode } from '../lib/r1/r1-book-orb';
 
 /**
  * The public booking page, `/book` (M035 S07): one link for every candidate, sent by the hiring
@@ -610,14 +611,16 @@ export function R1BookPage() {
     const emailError = textError('email');
     const phoneError = textError('phone');
     const slotError = fieldErrors.slot ? R1_BOOK_COPY.errors[fieldErrors.slot] : undefined;
+    // The quiet tick in a filled field (decoration only): the value passes the page's own check
+    // and no error is showing for it. Errors still appear only when the person submits.
+    const current = validateBookForm({ ...values, website: '' }, shownTemplate.required_consents);
+    const fieldState = (field: 'name' | 'email' | 'phone'): 'error' | 'ok' | undefined => {
+      if (fieldErrors[field]) return 'error';
+      return values[field].trim() !== '' && !current[field] ? 'ok' : undefined;
+    };
     return (
+      // The heading and introduction are in Lexy's panel (R1BookShell), before this in reading order.
       <section className="candidate-glass-card r1-book" aria-labelledby={FORM_TITLE_ID}>
-        <p className="candidate-eyebrow">{copy.eyebrow}</p>
-        <h1 id={FORM_TITLE_ID} tabIndex={-1}>
-          {copy.title}
-        </h1>
-        <p className="candidate-muted">{copy.intro}</p>
-
         <form noValidate method="post" onSubmit={onSubmit}>
           <R1BookErrorSummary items={summaryItems()} ref={summaryRef} />
 
@@ -625,21 +628,24 @@ export function R1BookPage() {
             <legend>{copy.detailsLegend}</legend>
             <p className="r1-book__hint">{copy.detailsHint}</p>
 
-            <div className="r1-book__field">
+            <div className="r1-book__field" data-state={fieldState('name')}>
               <label className="candidate-field-label" htmlFor={NAME_ID}>
                 {copy.nameLabel}
               </label>
-              <input
-                id={NAME_ID}
-                className="r1-book__input"
-                type="text"
-                autoComplete="name"
-                value={values.name}
-                readOnly={submitting}
-                aria-invalid={nameError ? true : undefined}
-                aria-describedby={describedBy(nameError !== null && `${NAME_ID}-error`)}
-                onChange={(event) => setText('name', event.target.value)}
-              />
+              <div className="r1-book__control">
+                <input
+                  id={NAME_ID}
+                  className="r1-book__input"
+                  type="text"
+                  autoComplete="name"
+                  value={values.name}
+                  readOnly={submitting}
+                  aria-invalid={nameError ? true : undefined}
+                  aria-describedby={describedBy(nameError !== null && `${NAME_ID}-error`)}
+                  onChange={(event) => setText('name', event.target.value)}
+                />
+                <span className="r1-book__ok" aria-hidden="true" />
+              </div>
               {nameError ? (
                 <p id={`${NAME_ID}-error`} className="r1-book__field-error">
                   {nameError}
@@ -647,25 +653,28 @@ export function R1BookPage() {
               ) : null}
             </div>
 
-            <div className="r1-book__field">
+            <div className="r1-book__field" data-state={fieldState('email')}>
               <label className="candidate-field-label" htmlFor={EMAIL_ID}>
                 {copy.emailLabel}
               </label>
-              <input
-                id={EMAIL_ID}
-                className="r1-book__input"
-                type="email"
-                autoComplete="email"
-                spellCheck={false}
-                value={values.email}
-                readOnly={submitting}
-                aria-invalid={emailError ? true : undefined}
-                aria-describedby={describedBy(
-                  `${EMAIL_ID}-hint`,
-                  emailError !== null && `${EMAIL_ID}-error`,
-                )}
-                onChange={(event) => setText('email', event.target.value)}
-              />
+              <div className="r1-book__control">
+                <input
+                  id={EMAIL_ID}
+                  className="r1-book__input"
+                  type="email"
+                  autoComplete="email"
+                  spellCheck={false}
+                  value={values.email}
+                  readOnly={submitting}
+                  aria-invalid={emailError ? true : undefined}
+                  aria-describedby={describedBy(
+                    `${EMAIL_ID}-hint`,
+                    emailError !== null && `${EMAIL_ID}-error`,
+                  )}
+                  onChange={(event) => setText('email', event.target.value)}
+                />
+                <span className="r1-book__ok" aria-hidden="true" />
+              </div>
               <p id={`${EMAIL_ID}-hint`} className="r1-book__hint">
                 {copy.emailHint}
               </p>
@@ -676,25 +685,28 @@ export function R1BookPage() {
               ) : null}
             </div>
 
-            <div className="r1-book__field">
+            <div className="r1-book__field" data-state={fieldState('phone')}>
               <label className="candidate-field-label" htmlFor={PHONE_ID}>
                 {copy.phoneLabel}
               </label>
-              <input
-                id={PHONE_ID}
-                className="r1-book__input"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                value={values.phone}
-                readOnly={submitting}
-                aria-invalid={phoneError ? true : undefined}
-                aria-describedby={describedBy(
-                  `${PHONE_ID}-hint`,
-                  phoneError !== null && `${PHONE_ID}-error`,
-                )}
-                onChange={(event) => setText('phone', event.target.value)}
-              />
+              <div className="r1-book__control">
+                <input
+                  id={PHONE_ID}
+                  className="r1-book__input"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  value={values.phone}
+                  readOnly={submitting}
+                  aria-invalid={phoneError ? true : undefined}
+                  aria-describedby={describedBy(
+                    `${PHONE_ID}-hint`,
+                    phoneError !== null && `${PHONE_ID}-error`,
+                  )}
+                  onChange={(event) => setText('phone', event.target.value)}
+                />
+                <span className="r1-book__ok" aria-hidden="true" />
+              </div>
               <p id={`${PHONE_ID}-hint`} className="r1-book__hint">
                 {copy.phoneHint}
               </p>
@@ -783,15 +795,55 @@ export function R1BookPage() {
 
   const states = R1_BOOK_COPY.states;
   const cardKey = `${stage.name}-${stage.seq}`;
+  const formCopy = R1_BOOK_COPY.form;
+  const showingForm = stage.name === 'form' && template !== null && grid !== null;
+  // Lexy's orb follows what the page already knows; it is decoration and changes nothing here.
+  const orbMode = r1BookOrbMode({
+    loading: stage.name === 'loading',
+    busy: submitting,
+    confirmed: stage.name === 'done' && stage.kind === 'booked',
+    problem:
+      (stage.name === 'form' && (Object.keys(fieldErrors).length > 0 || serverInvalid || slotNotice !== null))
+      || (stage.name === 'choose' && chooseError)
+      || stage.name === 'closed'
+      || stage.name === 'retry'
+      || stage.name === 'uncertain'
+      || (stage.name === 'done' && (stage.kind === 'not_found' || stage.kind === 'not_open')),
+  });
 
   return (
-    <R1Shell>
+    <R1BookShell
+      layout={showingForm ? 'form' : 'card'}
+      orb={orbMode}
+      intro={
+        <>
+          <p className="candidate-eyebrow">{formCopy.eyebrow}</p>
+          <h1 id={FORM_TITLE_ID} tabIndex={-1}>
+            {formCopy.title}
+          </h1>
+          <p className="candidate-muted">{formCopy.intro}</p>
+        </>
+      }
+    >
       <meta name="referrer" content="no-referrer" />
 
       {stage.name === 'loading' && (
-        <p className="candidate-glass-card candidate-status-card" role="status">
-          {states.loading}
-        </p>
+        <div className="r1-book__loading">
+          <p className="candidate-glass-card candidate-status-card" role="status">
+            {states.loading}
+          </p>
+          <div className="r1-book__skeleton" aria-hidden="true">
+            <i className="r1-book__skeleton-short" />
+            <i />
+            <i />
+            <i />
+            <span className="r1-book__skeleton-days">
+              {[0, 1, 2, 3, 4, 5, 6].map((index) => (
+                <i key={index} />
+              ))}
+            </span>
+          </div>
+        </div>
       )}
 
       {stage.name === 'closed' && stage.kind === 'not_open' && (
@@ -942,6 +994,6 @@ export function R1BookPage() {
       <p className="sr-only" aria-live="polite" aria-atomic="true">
         {live}
       </p>
-    </R1Shell>
+    </R1BookShell>
   );
 }

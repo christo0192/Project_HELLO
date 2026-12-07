@@ -10,9 +10,10 @@
  * no typed value or token in a URL and a bare address bar. The key states run axe STRICTLY and,
  * on the phone project, fail on any sideways scroll.
  *
- * The suite is kept to eight tests (the web-e2e job has a 25-minute limit). Each submit waits
- * once for the grid's 3.5 s minimum age (D-S07-M5), so the booked and moved cards are awaited
- * with a longer timeout.
+ * The suite is kept small (the web-e2e job has a 25-minute limit): eight flow tests, plus five
+ * for the "Same Lexy" look (the orb from our own origin, three load failures, reduced motion).
+ * Each submit waits once for the grid's 3.5 s minimum age (D-S07-M5), so the booked and moved
+ * cards are awaited with a longer timeout.
  *
  * The `.e2e.ts` suffix keeps this out of vitest (`src/**\/*.test.*`).
  */
@@ -31,6 +32,7 @@ import {
   test,
 } from './fixtures/book-harness';
 import { expectMobileFits, heading } from './fixtures/candidate-flows';
+import { MOCK_API_ORIGIN } from './fixtures/env';
 import {
   BOOK_GRID_TOKEN,
   MANAGE_TOKEN,
@@ -429,6 +431,148 @@ test.describe('the manage page (/book/manage)', () => {
     await expectBookHygiene(book, []);
     await expectMobileFits(page, testInfo);
     await auditA11y(page, testInfo, 'r1-book-manage-inactive', { strict: true });
+    book.expectHealthy();
+  });
+});
+
+// ── "Same Lexy" (owner-approved 2026-12-07): the look, Lexy's orb and what it may load ───────────
+
+test.describe("Lexy's orb on the booking pages", () => {
+  test.use({ reducedMotion: 'no-preference' });
+
+  test('the orb is drawn from our own origin only, and the page is laid out for the window', async ({ book }, testInfo) => {
+    const { page } = book;
+    const requests: string[] = [];
+    page.on('request', (request) => requests.push(request.url()));
+    const wasm: string[] = [];
+    page.on('response', (response) => {
+      if ((response.headers()['content-type'] ?? '').includes('application/wasm')) {
+        wasm.push(`${response.request().method()} ${new URL(response.url()).pathname}`);
+      }
+    });
+    await openBook(book);
+    await expect(heading(page, FORM_TITLE)).toBeVisible();
+    const orb = page.locator('.r1-lexy__orb');
+    await expect(orb).toHaveAttribute('data-look', 'rive', { timeout: 20_000 });
+    await expect(orb).toHaveAttribute('data-mode', 'idle');
+    await expect(orb).toHaveAttribute('aria-hidden', 'true');
+    await expect(orb.locator('a, button, input, [tabindex]')).toHaveCount(0);
+
+    // Laptop: Lexy's panel beside the form. Phone: a compact header above it, a 96 px orb.
+    const panel = await page.locator('.r1-lexy__panel').boundingBox();
+    const work = await page.locator('.r1-lexy__work').boundingBox();
+    const orbBox = await orb.boundingBox();
+    if (testInfo.project.name === 'mobile') {
+      expect(Math.round(orbBox?.width ?? 0)).toBe(96);
+      expect((work?.y ?? 0)).toBeGreaterThanOrEqual((panel?.y ?? 0) + (panel?.height ?? 0) - 1);
+    } else {
+      expect((work?.x ?? 0)).toBeGreaterThanOrEqual((panel?.x ?? 0) + (panel?.width ?? 0) - 1);
+      expect(orbBox?.width ?? 0).toBeGreaterThan(300);
+    }
+    await expectMobileFits(page, testInfo);
+
+    // Picking a time and typing reach the orb; a failed check turns it grey until the next check.
+    await page.getByRole('button', { name: 'Book my interview' }).click();
+    await expect(orb).toHaveAttribute('data-mode', 'dim');
+    await fillForm(page);
+    // Hold the booking a moment: while it is on its way the points sort into bands.
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(`${MOCK_API_ORIGIN}${ROUTES.book}`, async (route) => {
+      await gate;
+      await route.fallback();
+    });
+    await page.getByRole('button', { name: 'Book my interview' }).click();
+    await expect(orb).toHaveAttribute('data-mode', 'think', AFTER_SUBMIT);
+    release();
+    await expect(heading(page, BOOKED_TITLE)).toBeVisible(AFTER_SUBMIT);
+    await expect(orb).toHaveAttribute('data-mode', 'confirmed');
+    await auditA11y(page, testInfo, 'r1-book-lexy-booked', { strict: true });
+
+    // Everything came from our own origin (the fake API origin is the booking server).
+    const origin = new URL(page.url()).origin;
+    const foreign = requests.filter(
+      (url) => !url.startsWith(origin) && !url.startsWith(MOCK_API_ORIGIN) && !url.startsWith('data:') && !url.startsWith('blob:'),
+    );
+    expect(foreign).toEqual([]);
+    for (const asset of [/rive\.wasm/, /ai-glow\.riv/, /figtree-latin-wght-normal\.woff2/]) {
+      expect(requests.some((url) => asset.test(url)), String(asset)).toBe(true);
+    }
+    // One HEAD (is our WASM there?), then the primary build once; never the fallback build.
+    expect(wasm.sort()).toEqual([
+      'GET /node_modules/@rive-app/canvas-lite/rive.wasm',
+      'HEAD /node_modules/@rive-app/canvas-lite/rive.wasm',
+    ]);
+    await expectBookHygiene(book, TYPED_VALUES);
+    book.expectHealthy();
+  });
+
+  for (const [what, failing, reason] of [
+    ['the Rive file', (url: URL) => url.pathname.endsWith('/ai-glow.riv') && url.search === '', 'riv_load'],
+    ['the WASM', (url: URL) => /\/rive(?:_fallback)?\.wasm$/.test(url.pathname) && url.search === '', 'wasm_load'],
+    ['the orb chunk', (url: URL) => url.pathname.endsWith('/r1-book-orb-engine.ts'), 'chunk_load'],
+  ] as const) {
+    test(`${what} fails to load: the plain core stays and a person books with the keyboard`, async ({ book }, testInfo) => {
+      const { page } = book;
+      await page.route(failing, (route) => route.fulfill({ status: 404, body: '' }));
+      await openBook(book);
+      const orb = page.locator('.r1-lexy__orb');
+      await expect(orb).toHaveAttribute('data-fallback', reason, { timeout: 20_000 });
+      await expect(orb.locator('.r1-lexy__orb-core')).toBeVisible();
+      await expect(orb).not.toHaveAttribute('data-look', 'rive');
+
+      const name = page.getByLabel('Full name', { exact: true });
+      await tabTo(page, name);
+      await page.keyboard.type(TYPED.name);
+      await tabExpect(page, page.getByLabel('Email address', { exact: true }));
+      await page.keyboard.type(TYPED.email);
+      await tabExpect(page, page.getByLabel('Mobile number', { exact: true }));
+      await page.keyboard.type(TYPED.phone);
+      await tabExpect(page, dayRadio(page, /^Wed\b/));
+      await page.keyboard.press('ArrowRight');
+      await tabExpect(page, timeRadio(page, '09:30'));
+      await page.keyboard.press('Space');
+      await expect(timeRadio(page, '09:30')).toBeChecked();
+      await tabExpect(page, page.getByRole('region', { name: 'Full notice' }));
+      for (let index = 0; index <= R1_BOOK_TEMPLATE.required_consents.length; index += 1) {
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Space');
+      }
+      await tabExpect(page, page.getByRole('button', { name: 'Book my interview' }));
+      await page.keyboard.press('Enter');
+      await expect(heading(page, BOOKED_TITLE)).toBeVisible(AFTER_SUBMIT);
+      await expect(heading(page, BOOKED_TITLE)).toBeFocused();
+      await expectMobileFits(page, testInfo);
+      // The failed asset's own 404 is the only console line; the page logs nothing.
+      dropNetworkLogLines(book, 404);
+      book.expectHealthy();
+    });
+  }
+});
+
+test.describe('the booking pages with motion reduced', () => {
+  test.use({ reducedMotion: 'reduce' });
+
+  test('the orb is drawn still, and nothing is hidden', async ({ book }) => {
+    const { page } = book;
+    await openBook(book);
+    const orb = page.locator('.r1-lexy__orb');
+    await expect(orb).toHaveAttribute('data-look', 'rive', { timeout: 20_000 });
+    // The form sections are all shown at full opacity, with no entrance left to finish.
+    const faded = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.r1-lexy__work *'))
+        .filter((element) => (element as HTMLElement).offsetParent !== null && !element.closest('[aria-hidden="true"]'))
+        .filter((element) => Number(getComputedStyle(element).opacity) < 1)
+        .map((element) => element.className),
+    );
+    expect(faded).toEqual([]);
+    // Two frames apart, the still orb's canvas has not changed.
+    const pixels = () => page.evaluate(() => (document.querySelector('.r1-lexy__orb-fx') as HTMLCanvasElement).toDataURL());
+    const first = await pixels();
+    await page.waitForTimeout(500);
+    expect(await pixels()).toBe(first);
     book.expectHealthy();
   });
 });
