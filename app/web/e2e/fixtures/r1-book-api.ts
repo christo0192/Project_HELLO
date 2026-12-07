@@ -18,6 +18,11 @@
  *     `not_found`; a grid token other than the one served, or a `slot_start` the grid does not
  *     offer as available, is 409 `slot_unavailable`; the same `request_id` again answers 201 with
  *     the slot it booked the first time;
+ *   - the one consent checkbox (owner 2026-12-07): with `singleConsent` the notice carries
+ *     `agreement {id, version, text}` (the id follows the notice version); a consent may then send
+ *     `agreement_id`, which must be that id (else 409 `consent_stale`). With `acceptsAgreement`
+ *     false the fake is an API from before the change: `agreement_id` is an unknown key, 400.
+ *     Off by default, so the five-box journeys run as before;
  *   - the manage token travels in the body only; any token but `MANAGE_TOKEN` is 404
  *     `not_found`. A move sends a new invite, whose new link replaces this one, so after a move
  *     the token is spent (404). After a cancel the booking is terminal: `manage` is 404, and a
@@ -37,6 +42,7 @@
 import type { MockResponse } from './api-router';
 import type { ApiRouter } from './harness';
 import { FROZEN_NOW_MS } from './env';
+import { createHash } from 'node:crypto';
 
 /** The seven routes, by the names the web client gives them (`R1_BOOK_ROUTES`). */
 export const R1_BOOK_FAKE_ROUTES = Object.freeze({
@@ -133,6 +139,15 @@ const R1_BOOK_CONSENT_ITEMS = [
 
 export const R1_BOOK_TEMPLATE_VERSION = 'e2e-book-v1';
 
+/** The one checkbox's sentence, as the API serves it (the owner's approved wording). */
+export const R1_BOOK_AGREEMENT_TEXT =
+  'I have read and understood the notice above, I agree to each of the points listed, and I confirm I am located in India.';
+
+/** The agreement id the fake serves for a notice version (64 hex, changes with the version). */
+export function r1BookAgreementId(templateVersion: string): string {
+  return createHash('sha256').update(`e2e-agreement:${templateVersion}`, 'utf8').digest('hex');
+}
+
 /** The notice as `GET /api/r1/book/consent-template` sends it (the version comes from the state). */
 export const R1_BOOK_TEMPLATE = Object.freeze({
   version: R1_BOOK_TEMPLATE_VERSION,
@@ -186,6 +201,10 @@ export interface R1BookMockState {
   fullyBooked: boolean;
   /** The newest active notice. A book or re-consent naming another version is 409 `consent_stale`. */
   templateVersion: string;
+  /** The notice offers the one consent checkbox (`agreement`): R1_MEET_PUBLIC_SINGLE_CONSENT on. */
+  singleConsent: boolean;
+  /** False: an API from before the one checkbox, whose strict schema refuses `agreement_id` (400). */
+  acceptsAgreement: boolean;
   /**
    * What a valid, new booking request meets once the grid, slot and consent checks pass:
    * `booked` (201), `not_found` (no bookable application), `already_booked`, or
@@ -219,6 +238,8 @@ export function createR1BookState(): R1BookMockState {
     disabled: false,
     fullyBooked: false,
     templateVersion: R1_BOOK_TEMPLATE_VERSION,
+    singleConsent: false,
+    acceptsAgreement: true,
     bookOutcome: 'booked',
     manage: {
       state: 'booked',
@@ -305,10 +326,20 @@ const BOOK_KEYS = ['request_id', 'name', 'email', 'phone', 'slot_start', 'grid_t
 const BOOK_KEYS_WITH_OPTION = [...BOOK_KEYS, 'option'];
 const CONSENT_KEYS = ['template_version', 'consents', 'in_india'];
 
-/** `consent: { template_version, consents, in_india }`, each of its type (section 6, row 3). */
-function consentShapeOk(consent: unknown): consent is { template_version: string; consents: string[]; in_india: boolean } {
+/**
+ * `consent: { template_version, consents, in_india }`, each of its type (section 6, row 3), plus
+ * the optional 64-hex `agreement_id` when this fake knows the one checkbox.
+ */
+function consentShapeOk(
+  consent: unknown,
+  acceptsAgreement = true,
+): consent is { template_version: string; consents: string[]; in_india: boolean; agreement_id?: string } {
   return (
-    exactKeys(consent, CONSENT_KEYS)
+    (exactKeys(consent, CONSENT_KEYS)
+      || (acceptsAgreement
+        && exactKeys(consent, [...CONSENT_KEYS, 'agreement_id'])
+        && typeof consent.agreement_id === 'string'
+        && /^[a-f0-9]{64}$/.test(consent.agreement_id)))
     && isText(consent.template_version, 1, 64)
     && Array.isArray(consent.consents)
     && consent.consents.length >= 1
@@ -318,7 +349,7 @@ function consentShapeOk(consent: unknown): consent is { template_version: string
   );
 }
 
-function bookShapeOk(body: unknown): body is Body {
+function bookShapeOk(body: unknown, acceptsAgreement = true): body is Body {
   return (
     (exactKeys(body, BOOK_KEYS) || (exactKeys(body, BOOK_KEYS_WITH_OPTION) && isText(body.option, 0, 64)))
     && typeof body.request_id === 'string'
@@ -329,7 +360,7 @@ function bookShapeOk(body: unknown): body is Body {
     && typeof body.slot_start === 'string'
     && ZONED_INSTANT_RE.test(body.slot_start)
     && typeof body.grid_token === 'string'
-    && consentShapeOk(body.consent)
+    && consentShapeOk(body.consent, acceptsAgreement)
     && isText(body.website, 0, 200)
   );
 }
@@ -373,7 +404,13 @@ export function r1BookRouter(state: R1BookMockState): ApiRouter {
       case 'consentTemplate': {
         // A GET takes no input: a body or a query string is refused.
         if (body !== null || url.search !== '') return INVALID();
-        return forced() ?? json(200, { ...R1_BOOK_TEMPLATE, version: state.templateVersion });
+        return forced() ?? json(200, {
+          ...R1_BOOK_TEMPLATE,
+          version: state.templateVersion,
+          ...(state.singleConsent
+            ? { agreement: { id: r1BookAgreementId(state.templateVersion), version: '2026-12-07.1', text: R1_BOOK_AGREEMENT_TEXT } }
+            : {}),
+        });
       }
       case 'slots': {
         if (body !== null || url.search !== '') return INVALID();
@@ -392,7 +429,7 @@ export function r1BookRouter(state: R1BookMockState): ApiRouter {
       }
       case 'book': {
         // 2. The strict body.
-        if (!bookShapeOk(body)) return INVALID();
+        if (!bookShapeOk(body, state.acceptsAgreement)) return INVALID();
         const failure = forced();
         if (failure) return failure;
         // 3. Not the grid that was served (a stale or forged one).
@@ -412,11 +449,14 @@ export function r1BookRouter(state: R1BookMockState): ApiRouter {
           return refuse(409, 'slot_unavailable');
         }
         // 8. The consent: the newest notice, every purpose and the India tick.
-        const consent = body.consent as { template_version: string; consents: string[]; in_india: boolean };
+        const consent = body.consent as { template_version: string; consents: string[]; in_india: boolean; agreement_id?: string };
         if (consent.template_version !== state.templateVersion) {
           return refuse(409, 'consent_stale', { template_version: state.templateVersion });
         }
         if (!consentComplete(consent)) return INVALID();
+        if (consent.agreement_id !== undefined && consent.agreement_id !== r1BookAgreementId(state.templateVersion)) {
+          return refuse(409, 'consent_stale', { template_version: state.templateVersion });
+        }
         // 9. The match.
         const email = (body.email as string).trim().toLowerCase();
         if (state.bookOutcome === 'not_found') return refuse(404, 'not_found');
@@ -499,7 +539,7 @@ export function r1BookRouter(state: R1BookMockState): ApiRouter {
         return json(200, { status: 'cancelled' });
       }
       case 'consent': {
-        if (!exactKeys(body, ['token', 'consent']) || typeof body.token !== 'string' || !consentShapeOk(body.consent)) {
+        if (!exactKeys(body, ['token', 'consent']) || typeof body.token !== 'string' || !consentShapeOk(body.consent, state.acceptsAgreement)) {
           return INVALID();
         }
         if (!liveToken(body.token) || state.manage === null) return refuse(404, 'not_found');
@@ -512,6 +552,9 @@ export function r1BookRouter(state: R1BookMockState): ApiRouter {
           return refuse(409, 'consent_stale', { template_version: state.templateVersion });
         }
         if (!consentComplete(body.consent)) return INVALID();
+        if (body.consent.agreement_id !== undefined && body.consent.agreement_id !== r1BookAgreementId(state.templateVersion)) {
+          return refuse(409, 'consent_stale', { template_version: state.templateVersion });
+        }
         booking.consentCurrent = true;
         return json(200, { status: 'consented' });
       }
