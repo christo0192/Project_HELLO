@@ -5083,18 +5083,44 @@ thinking, everything pops up only when the bot is actually doing that".
   complete for 3 s, so the browser throttled or stopped drawing; the word and caption are cleared at
   once so nothing stale stays on screen. The voice is never interrupted: the hidden `<audio>` element sits outside both
   tiles.
-- **The governor.** The frame loop runs at most 15 times a second and measures itself. If its average
-  script cost per frame stays over 25 ms for 2 s, or the average interval between completed frames
-  stays over 150 ms (a clearly starved loop; raster and compositing it cannot time) for 3 s, quality
-  steps down one level
-  and never back up during the call: 1 half the points, 2 no bloom, 3 the orb advanced and redrawn on
-  every second frame (7.5 a second, still at full resolution; the points and the word keep every
-  frame) and the caption fades without blur, 4 a static orb (the word and the caption still follow
-  her). No level ever draws anything at reduced resolution (owner, 2026-12-04: the tile only ever
-  drops effects, never sharpness; until then level 3 drew the orb at half resolution). The tile
-  carries `data-quality` (0-4) and, once a second, `data-frame-ms`, `data-frame-interval-ms`,
-  `data-raf-ms` (the browser's raw animation-frame cadence: a slow rAF, not a slow machine, shows
-  here), `data-fx-ms` and `data-orb-ms` (averages, numbers only) for checks.
+- **The governor** (`app/web/src/components/r1-meet-glow/glow-governor.ts`, every constant there).
+  The frame loop runs at most 15 times a second and measures itself. If its average script cost per
+  frame stays over 25 ms for 2 s, or the average interval between completed frames stays over 150 ms
+  (a clearly starved loop; raster and compositing it cannot time) for 3 s, quality steps down one
+  level: 1 half the points, 2 no bloom, 3 the orb advanced and redrawn on every second frame (7.5 a
+  second, still at full resolution; the points and the word keep every frame) and the caption fades
+  without blur, 4 a static orb (the word and the caption still follow her). No level ever draws
+  anything at reduced resolution (owner, 2026-12-04: the tile only ever drops effects, never
+  sharpness; until then level 3 drew the orb at half resolution).
+- **Start-up and climbing back** (owner, 2026-12-07: "yes go ahead with 1.", after the first real call
+  with the health report fell to the static orb within 44 s of the page and stayed there for the
+  whole 7-minute interview on a machine that looked healthy afterwards; the Recall machine size is
+  unchanged). Until 2026-12-07 the governor never stepped back up. Now:
+  - *Settling.* No step down is decided before the interview has been live for 20 s without a break
+    AND 30 frames have completed since; the tile draws at full quality until then, and the averages
+    start afresh at that moment. The 3 s stall watchdog (`frame_stall`) and the classic tile fallback
+    are not part of the governor and work exactly as before.
+  - *Climbing.* Below level 0, 30 s at the current level with real headroom (cost average under
+    15 ms, 60% of the budget, AND interval average under 100 ms) steps UP one level; the averages
+    start again. Level 4 draws nothing per frame, so it is left on the interval alone: the tile climbs
+    to 3 and is judged there by the same rules.
+  - *No flicker.* A step down within 60 s of climbing to a level is a failed climb of that level: the
+    next attempt waits at least 60 s after the failure (and the 30 s hold), and after 2 failures the
+    level below is the ceiling for the rest of the call (a box that cannot draw at all: two attempts
+    of a few seconds at level 3, then the static orb for good). At most 6 climbs per call. The bloom
+    fades in and out over about a second instead of switching, and the caption's blur rule
+    (`data-caption="plain"` at levels 3 and 4) changes only while no caption is on screen, so a word
+    never jumps mid-transition. The shell of points re-lays when the count changes (900 at level 0,
+    450 below), as it always has on a step down.
+- **What the tile shows for checks.** `data-quality` (0-4) and, once a second, `data-frame-ms`,
+  `data-fx-ms`, `data-orb-ms` (averages at the CURRENT level: cleared at every change of level, never
+  shown at level 4, where nothing is drawn per frame), `data-frame-interval-ms`, `data-raf-ms` (the
+  browser's raw animation-frame cadence: a slow rAF, not a slow machine, shows here), and what the
+  governor did: `data-gov-settled` (1 once settled), `data-gov-drops`, `data-gov-climbs`,
+  `data-gov-last-drop` (`cost` or `interval`), `data-gov-ceiling` (absent while none),
+  `data-gov-first-drop-s` and `data-gov-first-drop-live-s`, `data-gov-l0-s` to `data-gov-l4-s` (whole
+  seconds at each level) and `data-gov-l0-ms` to `data-gov-l3-ms` (the cost of one frame at each level
+  when it was last drawn there; absent where it never was).
 - **Credit.** The orb is "AI Glow" by alexrengised
   (https://rive.app/marketplace/16263-30639-ai-glow), licensed under CC BY 4.0
   (https://creativecommons.org/licenses/by/4.0/), used unmodified
@@ -5106,6 +5132,13 @@ thinking, everything pops up only when the bot is actually doing that".
   0.2 ms), frames every 77 ms, main thread about 17% busy; attack 63-123 ms and release about 0.4 s
   measured from a real audio track. Under 4x CPU throttling the governor stepped to the static orb
   within 8 s. Recall's own box was not measured: watch `data-quality` on the first real calls.
+- **Governor measured** (2026-12-07, same laptop and flags, `e2e/r1-meet-glow.e2e.ts`, the governor
+  test, 6x CPU throttling): throttled from engine-ready through the first 15 s of the live interview,
+  full quality held (no drop, not yet settled) with a frame costing about 125 ms of script and frames
+  about 315 ms apart. That is the price of settling: for the first 20 s of the interview a starved box
+  draws at full quality (the 3 s stall watchdog still guards it). Throttled again after settling, it
+  stepped down (reason `cost`) 3.4 s later, 25 s after live; unthrottled, it climbed back to level 0
+  31 s after the drop. Unthrottled costs: level 0 about 13 ms, level 1 about 6 ms.
 - **Level 3 measured** (2026-12-04, same laptop and flags, the orb forced to each level while she
   speaks, total CPU of every browser process over 10 s, noisy by 100 ms/s or more between runs): level 2
   about 400-600 ms of CPU per second; the old level 3 (orb at half resolution) about 410-480; the new
@@ -5113,7 +5146,7 @@ thinking, everything pops up only when the bot is actually doing that".
   frame is 1-2 ms at levels 2 and 3 either way: the cost the step saves is raster and compositing of
   the 640x640 orb canvas, which the script timer cannot see.
 
-### Meet tile health report (migration 0158, with the Meet switch)
+### Meet tile health report (migrations 0158 and 0160, with the Meet switch)
 
 Owner, 2026-12-04: "Have the tile report its health to our logs (quality level, any fallback to the
 old tile)". After any real Meet call we can now say which tile ran, whether it fell back and why, the
@@ -5128,10 +5161,21 @@ and what the browser looked like.
   (`navigator.hardwareConcurrency`, 0-256), `stage` (`idle`, `connecting`, `live`, `ended`,
   `unavailable`), `uptime_s` (seconds since the page loaded) and `seq`. Closed words and bounded
   numbers only: nothing anybody said, no id, no URL. The ticket the page already holds is in the body.
+- **The governor section** (2026-12-07, migration 0160; the glow tile only, the classic tile sends
+  none): `governor` = `drops`, `climbs` (0-100), `last_drop` (`cost`, `interval` or null),
+  `ceiling` (1-4 or null), `first_drop_s` (page uptime seconds) and `first_drop_live_s` (seconds since
+  live), null with no drop, `l0_s` to `l4_s` (whole seconds at each level) and `l0_ms` to `l3_ms` (the
+  cost of one frame at each level when it was last drawn there, null if never). Optional in the strict
+  body. Rollout: the web reaches Vercel minutes before the API reaches Fly; an API from before 0160
+  answers a report with `governor` 400 and the page re-sends that same report once without it and
+  leaves it out for the rest of the page load. So a call whose page met the old API loses only the
+  governor section (every 0158 field is still recorded); a page cached from before 2026-12-07 is
+  accepted by the new API as it is.
 - **When.** About 15 s after the interview is live; on any change of tile, fallback, quality or level
   source (never two within 10 s); every 120 s while live; once when the interview ends. At most 30 per
-  page load. Fire and forget: never awaited, never retried, every error swallowed, no console line. A
-  failed or slow report changes nothing on the page, the voice or the call.
+  page load. Fire and forget: never awaited, never retried (except the one re-send without
+  `governor` after a 400, above), every error swallowed, no console line. A failed or slow report
+  changes nothing on the page, the voice or the call.
 - **The API.** Behind the same switch as the exchange (`R1_MEET_ENABLED`; off answers 503
   `meet_disabled`), strict body (2 KB cap), its own per-ticket bucket (12 per window). Only a ticket
   the bridge has already exchanged (claimed), up to 15 minutes past its window, is accepted; any other
@@ -5139,7 +5183,9 @@ and what the browser looked like.
   answers 204 and writes ONE log line, `error_category = r1_meet_tile_report`, info (warn on a
   fallback or quality 3 and above), `error_type` a closed word: `<tile>_fallback_<label>` (for
   example `classic_fallback_frame_stall`) or `<tile>_q<level>_<levels>_<meeting levels>` (for example
-  `glow_q0_meter_meter`, `classic_qx_none_none`). A storage error still answers 204 and logs one warn
+  `glow_q0_meter_meter`, `classic_qx_none_none`); a report with the governor section adds
+  `_d<drops>_<last drop or none>` (for example `glow_q2_meter_meter_d3_cost`,
+  `glow_q0_meter_meter_d0_none`). A storage error still answers 204 and logs one warn
   `r1_meet_tile_report_failed` / `store_failed` (a look-up failure: `peek_failed`, answered 503). The
   ticket, its digest and every id are never logged.
 - **The table.** `screening_v2.r1_meet_tile_reports`, one row per Meet booking (cascades with the
@@ -5147,7 +5193,12 @@ and what the browser looked like.
   `fallback` (the FIRST one of the call), `quality_last`, `quality_max`, `frame_ms_last`,
   `frame_ms_max`, `interval_ms_last`, `interval_ms_max`, `raf_ms_last`, `fx_ms_last`, `orb_ms_last`,
   `levels`, `meeting_levels`, `viewport_w`, `viewport_h`, `dpr_x100`, `cores`, `stage_last`,
-  `uptime_s_last`. At most 40 reports per booking (later ones are ignored). service_role only.
+  `uptime_s_last`, and (0160) `gov_drops`, `gov_climbs`, `gov_last_drop`, `gov_ceiling`,
+  `gov_first_drop_s`, `gov_first_drop_live_s`, `gov_l0_s` to `gov_l4_s`, `gov_l0_ms` to `gov_l3_ms`
+  (all null until a report with the section arrives; a later report with it replaces them, one without
+  it leaves them). At most 40 reports per booking (later ones are ignored). service_role only. The API
+  writes through `record_r1_meet_tile_report_v2` (0160); 0158's `record_r1_meet_tile_report` stays for
+  an API from before 0160.
 - **Reading a call's report** (read-only; put the round id in):
 
   ```sql
@@ -5158,12 +5209,40 @@ and what the browser looked like.
    order by t.last_at;
   ```
 
+  The governor at a glance (same filter):
+
+  ```sql
+  select t.quality_last, t.quality_max, t.gov_drops, t.gov_climbs, t.gov_last_drop, t.gov_ceiling,
+         t.gov_first_drop_s, t.gov_first_drop_live_s,
+         array[t.gov_l0_s, t.gov_l1_s, t.gov_l2_s, t.gov_l3_s, t.gov_l4_s] as seconds_at_level,
+         array[t.gov_l0_ms, t.gov_l1_ms, t.gov_l2_ms, t.gov_l3_ms] as frame_ms_at_level,
+         t.interval_ms_last, t.raf_ms_last, t.cores, t.uptime_s_last
+    from screening_v2.r1_meet_tile_reports t
+    join screening_v2.r1_meet_bookings b on b.id = t.booking_id
+   where b.round_id = '<round id>';
+  ```
+
   How to read it: `fallback` set = the classic tile ran from then on (`frame_stall` = the browser
   stopped drawing for 3 s); `quality_max` 3 or 4 = the governor stepped down (the box was starved);
   `interval_ms_max` well over 150 with a small `frame_ms_max` = the page was starved by something
   other than our script; `raf_ms_last` far from 16-17 = the browser's own frame cadence was slow;
   `viewport_w`/`viewport_h` other than 1280x720 or `dpr_x100` other than 100 = Recall rendered the page
   at another size; `cores` = what Recall's machine told the page.
+
+  **How to read a call (the governor).** The start-up can no longer cause a drop, so:
+  - *Healthy:* `gov_drops` 0, nearly all time in `gov_l0_s`, `gov_l0_ms` well under 25.
+  - *Start-up only was heavy, the machine is fine:* `gov_drops` 0 (or a drop followed by climbs back to
+    level 0, `quality_last` 0) and most time at level 0. Under the old rule this call would have shown
+    the static orb.
+  - *The machine cannot hold the animation:* drops after settling (`gov_first_drop_live_s` 20 or more)
+    and the tile stays down: a `gov_ceiling`, or most time in `gov_l3_s` / `gov_l4_s`, with the cost
+    at the level it fell from over 25 (`gov_last_drop = cost`) or `interval_ms_last` over 150
+    (`gov_last_drop = interval`; with `raf_ms_last` near 16-17 that is a starved page, not a slow rAF).
+    `gov_ceiling` 4 = level 3 failed twice: the box cannot draw even the lightest animation.
+  - *At the margin:* several drops and climbs with no ceiling (at most 6 climbs a call): the cost
+    sits near the budget; `gov_l0_ms` / `gov_l1_ms` say by how much.
+  - *Mid-call pressure:* a late `gov_first_drop_live_s` (minutes in) with climbs after it = something
+    else on Recall's box took the CPU for a while, and the tile came back.
 
 ### Meet: microphone and camera required (R1_MEET_MEDIA_REQUIRED, ON by default)
 

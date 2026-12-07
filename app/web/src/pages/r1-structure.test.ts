@@ -388,13 +388,17 @@ describe('the Meet bridge is audio-only and narrow', () => {
   it('calls the ticket exchange and the tile health report, and no other R1 route', () => {
     const page = codeOf(PAGE);
     expect(page).toContain('r1Api.meetExchange(');
-    expect([...new Set([...page.matchAll(/\br1Api\.(\w+)/g)].map((match) => match[1]))]).toEqual([
+    expect([...new Set([...page.matchAll(/\br1Api\.(\w+)/g)].map((match) => match[1]))].sort()).toEqual([
       'meetExchange',
       'meetTileReport',
     ]);
     // The health report (owner 2026-12-04) is fire and forget: never awaited, its promise caught.
-    expect(page).toContain('void r1Api.meetTileReport(ticket, step.send).catch(() => undefined);');
-    expect(page).not.toMatch(/await r1Api\.meetTileReport/);
+    // It goes through the one sender of the page load (2026-12-07: the governor section, dropped
+    // after an API that predates it answers 400).
+    expect(page).toContain('void sendReportRef.current(ticket, step.send).catch(() => undefined);');
+    expect(page).toContain('createR1MeetTileReportSender((ticket, report, withGovernor) =>');
+    expect(page).toContain('r1Api.meetTileReport(ticket, report, withGovernor))');
+    expect(page).not.toMatch(/await (r1Api\.meetTileReport|sendReportRef)/);
     expect(page).not.toMatch(
       /r1Api\.status\(|consentTemplate\(|submitConsent\(|withdrawConsent\(|preflight\(|createAttempt\(|r1Api\.exchange\(|r1Api\.ready\(/,
     );

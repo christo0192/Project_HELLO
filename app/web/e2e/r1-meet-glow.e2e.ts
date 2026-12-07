@@ -10,6 +10,11 @@
  * e2e artifacts folder), and reports the frame cost the tile measures itself (`data-frame-ms`) and
  * the page's main-thread time (CDP Performance metrics), plain and under 4x CPU throttling.
  *
+ * The governor (glow-governor.ts, owner 2026-12-07) is checked with real CPU throttling: a starved
+ * start (the first ~15 s of the live interview, throttled) changes nothing before the page has
+ * settled; throttling after it steps quality down; healthy again, it climbs back; and the health
+ * reports carry what it did (`governor`).
+ *
  *   npx playwright test --config e2e/playwright.config.ts e2e/r1-meet-glow.e2e.ts --project desktop
  */
 import { mkdirSync } from 'node:fs';
@@ -339,6 +344,166 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     expect(reports[0]).toMatchObject({ tile: 'glow', fallback: null, stage: 'live', seq: 1, viewport_w: 1280, viewport_h: 720 });
     expect(reports[reports.length - 1]).toMatchObject({ tile: 'glow', stage: 'ended' });
     expectTileReportsClosed(r1);
+    r1.expectHealthy();
+  });
+
+  test('the governor ignores a starved start, steps down when starved after settling, and climbs back', async ({ r1 }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'one 1280x720 run is the check');
+    test.setTimeout(300_000);
+    const { page } = r1;
+    const requests: string[] = [];
+    page.on('request', (request) => requests.push(request.url()));
+    await installSound(page);
+    const attr = async (name: string) => tile(page).getAttribute(name);
+    const num = async (name: string) => {
+      const value = await attr(name);
+      return value === null ? null : Number(value);
+    };
+    /** Everything the governor publishes, read in one go. */
+    const read = () =>
+      tile(page).evaluate((el: HTMLElement) => {
+        const d = el.dataset;
+        const n = (value: string | undefined) => (value === undefined ? null : Number(value));
+        return {
+          quality: d.quality ?? null,
+          drops: d.govDrops ?? null,
+          climbs: d.govClimbs ?? null,
+          lastDrop: d.govLastDrop ?? null,
+          ceiling: d.govCeiling ?? null,
+          firstDropLiveS: n(d.govFirstDropLiveS),
+          frameMs: n(d.frameMs),
+          intervalMs: n(d.frameIntervalMs),
+          costs: [n(d.govL0Ms), n(d.govL1Ms), n(d.govL2Ms), n(d.govL3Ms)],
+          l4Ms: n(d.govL4Ms),
+          seconds: [n(d.govL0S), n(d.govL1S), n(d.govL2S), n(d.govL3S), n(d.govL4S)],
+        };
+      });
+    const cdp = await page.context().newCDPSession(page);
+    const throttle = (rate: number) => cdp.send('Emulation.setCPUThrottlingRate', { rate });
+    /** Throttled hard enough that a full-quality frame is well over the 25 ms budget on any box. */
+    const STARVED = 6;
+
+    await openBridge(r1);
+    // The engine is ready (it loads unthrottled: the 12 s load timeout is the fallback's business),
+    // then the start is starved: joining, her first audio and the first ~15 s of the interview.
+    await expect(tile(page)).toHaveAttribute('data-quality', '0', { timeout: 15_000 });
+    await throttle(STARVED);
+    await expect(tile(page)).toHaveAttribute('data-state', 'live', { timeout: 15_000 });
+    const liveAt = Date.now();
+    // Her voice (real audio) and her first words; nothing slow from the test while throttled.
+    await r1.mock.joinAgent({ phase: 'opening', 'lk.agent.state': 'speaking' });
+    await page.evaluate(() => window.__r1Mock!.subscribeAgentAudio(window.__glow!.makeVoice()));
+    await setVoice(page, true);
+    await r1.mock.caption('SG_gov', "Hi, I'm Lexy, an AI interviewer.", false);
+    await page.waitForTimeout(Math.max(0, 12_000 - (Date.now() - liveAt)));
+    // One read of the tile (a throttled page answers slowly: read everything at once).
+    const starved = await tile(page).evaluate((el: HTMLElement) => ({
+      sinceLiveMs: 0,
+      quality: el.dataset.quality ?? null,
+      drops: el.dataset.govDrops ?? null,
+      settled: el.dataset.govSettled ?? null,
+      frameMs: el.dataset.frameMs === undefined ? null : Number(el.dataset.frameMs),
+      intervalMs: el.dataset.frameIntervalMs === undefined ? null : Number(el.dataset.frameIntervalMs),
+      l0Ms: el.dataset.govL0Ms === undefined ? null : Number(el.dataset.govL0Ms),
+    }));
+    starved.sinceLiveMs = Date.now() - liveAt;
+    await throttle(1);
+    console.log(`[glow] governor: starved start ${JSON.stringify(starved)}`);
+    test.info().annotations.push({ type: 'starved_start', description: JSON.stringify(starved) });
+    // Before settling: over budget, and still full quality with no drop. Settling is the page's own
+    // judgement (20 s live AND 30 frames), so it is read from the tile, not from the test's clock: a
+    // throttled page answers the test late (20.4 s after live on a busy laptop) and a starved loop
+    // needs longer than 20 s for its 30 frames.
+    expect(starved.settled).toBeNull();
+    expect((starved.frameMs ?? 0) > 25 || (starved.intervalMs ?? 0) > 150).toBe(true);
+    expect(starved.quality).toBe('0');
+    expect(starved.drops).toBe('0');
+
+    // Settled: 20 s live (and 30 frames).
+    await expect(tile(page)).toHaveAttribute('data-gov-settled', '1', { timeout: 20_000 });
+    const settledAt = Date.now();
+    await expect(tile(page)).toHaveAttribute('data-quality', '0');
+    await page.waitForTimeout(3_000);
+    const healthyL0 = await num('data-frame-ms');
+
+    // Starved after settling: one step down within a few seconds; the throttle comes off at once.
+    await throttle(STARVED);
+    const throttledAt = Date.now();
+    await page.waitForFunction(
+      () => document.querySelector('section[data-tile="glow"]')?.getAttribute('data-quality') !== '0',
+      null,
+      { timeout: 20_000, polling: 100 },
+    );
+    const droppedAt = Date.now();
+    await throttle(1);
+    const dropped = { ...(await read()), afterThrottleMs: droppedAt - throttledAt, afterSettleMs: droppedAt - settledAt };
+    console.log(`[glow] governor: dropped ${JSON.stringify(dropped)}`);
+    test.info().annotations.push({ type: 'governor_drop', description: JSON.stringify(dropped) });
+    expect(Number(dropped.quality)).toBeGreaterThanOrEqual(1);
+    expect(dropped.lastDrop === 'cost' || dropped.lastDrop === 'interval').toBe(true);
+    expect(Number(dropped.firstDropLiveS)).toBeGreaterThanOrEqual(20);
+    expect(dropped.afterThrottleMs).toBeGreaterThanOrEqual(1_500);
+    expect(Number(dropped.quality), 'level = drops - climbs').toBe(Number(dropped.drops) - Number(dropped.climbs));
+
+    // Healthy again: 30 s with headroom at a level climbs one level. The test does not assume how
+    // deep the drop went: on a busy box the page may still step down once more after the throttle
+    // comes off (a 2026-12-07 local run went to level 2), so it waits long enough for four climbs.
+    let climbed = true;
+    try {
+      await page.waitForFunction(
+        () => document.querySelector('section[data-tile="glow"]')?.getAttribute('data-quality') === '0',
+        null,
+        { timeout: 4 * 30_000 + 30_000, polling: 250 },
+      );
+    } catch {
+      climbed = false;
+    }
+    const climbedAt = Date.now();
+    // One read of everything (the tile changes between separate reads).
+    const after = { ...(await read()), climbed, climbAfterMs: climbedAt - droppedAt, healthyL0 };
+    console.log(`[glow] governor: after ${JSON.stringify(after)}`);
+    test.info().annotations.push({ type: 'governor_climb', description: JSON.stringify(after) });
+    // The level and the counts are written in the same frame (CI run 47779488616 read a climbed level
+    // with a stale climb count): at any moment, level = drops - climbs.
+    expect(Number(after.quality), 'level = drops - climbs').toBe(Number(after.drops) - Number(after.climbs));
+    if (climbed) {
+      expect(Number(after.climbs)).toBe(Number(after.drops));
+      // Each climb needs 30 s at its level; later drops only make it longer.
+      expect(after.climbAfterMs).toBeGreaterThanOrEqual(Number(after.climbs) * 30_000 - 1_000);
+    } else {
+      // A box with no headroom at its level must not climb: that is the rule, not a failure.
+      expect((after.frameMs ?? 0) >= 15 || (after.intervalMs ?? 0) >= 100, 'no climb only without headroom').toBe(true);
+    }
+    expect(after.l4Ms).toBeNull();
+    await setVoice(page, false);
+
+    // The end report carries what the governor did.
+    await r1.mock.setPhase('ended');
+    await expect(tile(page)).toHaveAttribute('data-state', 'ended');
+    await page.waitForTimeout(1_500);
+    await cdp.detach();
+    const final = await read();
+    const reports = bodiesOf(r1, '/api/r1/meet/tile-report');
+    console.log(`[glow] governor reports ${JSON.stringify(reports.map((report) => ({ ...report, ticket: undefined })))}`);
+    expect(reports.length).toBeGreaterThanOrEqual(2);
+    for (const report of reports) {
+      expect(report, 'every glow report carries the governor section').toHaveProperty('governor');
+      const section = (report as { quality: number; governor: { drops: number; climbs: number } });
+      expect(section.quality, 'every report: level = drops - climbs').toBe(section.governor.drops - section.governor.climbs);
+    }
+    const last = reports[reports.length - 1] as { stage: string; governor: Record<string, unknown> };
+    expect(last.stage).toBe('ended');
+    expect(last.governor).toMatchObject({ drops: Number(final.drops), climbs: Number(final.climbs), last_drop: final.lastDrop });
+    expect(last.governor).not.toHaveProperty('l4_ms');
+    expect(Number(last.governor.first_drop_live_s)).toBeGreaterThanOrEqual(20);
+    expect(Number(last.governor.first_drop_s)).toBeGreaterThanOrEqual(Number(last.governor.first_drop_live_s));
+    expectTileReportsClosed(r1);
+    // Everything came from our own origin (the fake API origin is the server, not a third party).
+    const origin = new URL(page.url()).origin;
+    const foreign = requests.filter(
+      (url) => !url.startsWith(origin) && !url.startsWith(MOCK_API_ORIGIN) && !url.startsWith('data:') && !url.startsWith('blob:'),
+    );
+    expect(foreign).toEqual([]);
     r1.expectHealthy();
   });
 

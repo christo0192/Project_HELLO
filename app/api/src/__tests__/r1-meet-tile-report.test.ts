@@ -13,7 +13,14 @@
  *   4 the happy path: 204 with no body, one closed log line (info, or warn on a fallback or quality
  *     3+), the report stored by booking id, and no ticket, digest or id in any log line;
  *   5 a storage failure is still 204 with one closed warn; past the cap nothing is logged;
- *   6 through createApp: public by exact path, its own per-ticket bucket.
+ *   6 through createApp: public by exact path, its own per-ticket bucket;
+ *   7 the governor section (2026-12-07) and the rollout orders: an old page's body (no `governor`)
+ *     on this API, a new page's body on this API, and a new page's body on an API from before 0160
+ *     (its strict schema, which is this one without `governor`): refused 400, and the same report
+ *     without the section accepted (the page's sender re-sends it so, r1-meet-tile-report.ts).
+ *
+ * The write is 0160's `record_r1_meet_tile_report_v2` (0158's rules plus the governor columns: a
+ * report with the section replaces the stored section, one without it leaves it).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +48,7 @@ import {
   R1_MEET_TILE_REPORT_GRACE_MS,
   R1_MEET_TILE_REPORT_RPC,
   R1_MEET_TILE_REPORTS_PER_BOOKING,
+  R1_MEET_TILE_GOVERNOR_COUNT_MAX,
   r1MeetTileReportSchema,
   r1MeetTileReportWord,
 } from '../lib/r1/meet/tile-report.js';
@@ -118,7 +126,7 @@ afterEach(() => {
   }
 });
 
-/** The 0158 function, doubled with its rules. */
+/** The 0160 function, doubled with its rules (0158's, plus the governor section). */
 function recordDouble(args: Record<string, any>): boolean {
   const booking = h.tables.r1_meet_bookings?.find((row) => row.id === args.p_booking_id);
   if (!booking) return false;
@@ -132,6 +140,9 @@ function recordDouble(args: Record<string, any>): boolean {
       quality_max: args.p_quality,
       frame_ms_max: args.p_frame_ms,
       stage_last: args.p_stage,
+      gov_drops: args.p_gov_drops,
+      gov_last_drop: args.p_gov_last_drop,
+      gov_ceiling: args.p_gov_ceiling,
     });
     return true;
   }
@@ -143,8 +154,39 @@ function recordDouble(args: Record<string, any>): boolean {
   row.quality_max = Math.max(row.quality_max ?? -1, args.p_quality ?? -1);
   row.frame_ms_max = Math.max(row.frame_ms_max ?? -1, args.p_frame_ms ?? -1);
   row.stage_last = args.p_stage;
+  if (args.p_gov_drops !== null) {
+    row.gov_drops = args.p_gov_drops;
+    row.gov_last_drop = args.p_gov_last_drop;
+    row.gov_ceiling = args.p_gov_ceiling;
+  }
   return true;
 }
+
+/** A governor section as the glow tile sends it after two drops (the last one on cost) and one climb. */
+const GOVERNOR = Object.freeze({
+  drops: 3,
+  climbs: 1,
+  last_drop: 'cost',
+  ceiling: 2,
+  first_drop_s: 64,
+  first_drop_live_s: 23,
+  l0_s: 64,
+  l1_s: 40,
+  l2_s: 300,
+  l3_s: 0,
+  l4_s: 0,
+  l0_ms: 27,
+  l1_ms: 26,
+  l2_ms: 11,
+  l3_ms: null,
+});
+
+/** The rpc arguments of a report with no governor section. */
+const NO_GOVERNOR_ARGS = Object.freeze({
+  p_gov_drops: null, p_gov_climbs: null, p_gov_last_drop: null, p_gov_ceiling: null, p_gov_first_drop_s: null,
+  p_gov_first_drop_live_s: null, p_gov_l0_s: null, p_gov_l1_s: null, p_gov_l2_s: null, p_gov_l3_s: null,
+  p_gov_l4_s: null, p_gov_l0_ms: null, p_gov_l1_ms: null, p_gov_l2_ms: null, p_gov_l3_ms: null,
+});
 
 function use(tables: Tables, overrides: Partial<R1CandidateDeps> = {}): Harness {
   h = buildHarness(tables, { meetEnabled: () => true, now: () => clock, ...overrides });
@@ -350,6 +392,7 @@ describe('4. a recorded report', () => {
       p_cores: 4,
       p_stage: 'live',
       p_uptime_s: 42,
+      ...NO_GOVERNOR_ARGS,
     });
     // Nothing else is written: no claim, no bind, no admission.
     expect(h.db.rpcCalls.map((call) => call.fn)).toEqual([R1_MEET_TILE_REPORT_RPC]);
@@ -448,5 +491,109 @@ describe('6. through createApp', () => {
     const exchange = await request(app).post(EXCHANGE).send({ ticket: MEET_TICKET });
     expect(exchange.status).toBe(503);
     expect(exchange.headers['x-ratelimit-remaining']).toBe(String(R1_MEET_EXCHANGE_LIMIT - 1));
+  });
+});
+
+describe('7. the governor section (2026-12-07) and the rollout orders', () => {
+  it('names the 0160 write', () => {
+    expect(R1_MEET_TILE_REPORT_RPC).toBe('record_r1_meet_tile_report_v2');
+  });
+
+  it('old page, new API: a body without `governor` is accepted, stored with no section, logged with the old word', async () => {
+    const response = await report();
+    expect(response.status).toBe(204);
+    const call = h.db.rpcCalls.find((entry) => entry.fn === R1_MEET_TILE_REPORT_RPC)!;
+    expect(call.args).toMatchObject(NO_GOVERNOR_ARGS);
+    expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q0_meter_meter']);
+  });
+
+  it('new page, new API: the section is stored and the closed word carries the drops and the last reason', async () => {
+    const response = await report({ quality: 2, seq: 3, governor: GOVERNOR });
+    expect(response.status, response.text).toBe(204);
+    const call = h.db.rpcCalls.find((entry) => entry.fn === R1_MEET_TILE_REPORT_RPC)!;
+    expect(call.args).toMatchObject({
+      p_quality: 2,
+      p_gov_drops: 3,
+      p_gov_climbs: 1,
+      p_gov_last_drop: 'cost',
+      p_gov_ceiling: 2,
+      p_gov_first_drop_s: 64,
+      p_gov_first_drop_live_s: 23,
+      p_gov_l0_s: 64,
+      p_gov_l1_s: 40,
+      p_gov_l2_s: 300,
+      p_gov_l3_s: 0,
+      p_gov_l4_s: 0,
+      p_gov_l0_ms: 27,
+      p_gov_l1_ms: 26,
+      p_gov_l2_ms: 11,
+      p_gov_l3_ms: null,
+    });
+    expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q2_meter_meter_d3_cost']);
+    // A later report from an old cached page leaves the stored section as it was.
+    await report({ seq: 4 });
+    expect(stored.get(MEET_BOOKING)).toMatchObject({ reports: 2, gov_drops: 3, gov_last_drop: 'cost', gov_ceiling: 2 });
+    expectNoSecretsLogged();
+  });
+
+  it('new page, API from before 0160: the body with `governor` is refused 400, the same report without it is accepted', () => {
+    // The pre-0160 schema is exactly this one without `governor` (same keys, same strictness).
+    const before = r1MeetTileReportSchema.omit({ governor: true }).strict();
+    const body = { ticket: MEET_TICKET, ...REPORT, governor: GOVERNOR };
+    expect(before.safeParse(body).success).toBe(false);
+    const { governor: _section, ...withoutSection } = body;
+    expect(before.safeParse(withoutSection).success).toBe(true);
+    // And this API takes both.
+    expect(r1MeetTileReportSchema.safeParse(body).success).toBe(true);
+    expect(r1MeetTileReportSchema.safeParse(withoutSection).success).toBe(true);
+  });
+
+  const bad: Array<[string, unknown]> = [
+    ['an unknown key in the section', { ...GOVERNOR, caption: 'hello' }],
+    ['a missing key in the section', (() => { const { l4_s: _l, ...rest } = GOVERNOR; return rest; })()],
+    ['an unknown reason', { ...GOVERNOR, last_drop: 'heat' }],
+    ['a ceiling of 0', { ...GOVERNOR, ceiling: 0 }],
+    ['a ceiling of 5', { ...GOVERNOR, ceiling: 5 }],
+    ['too many drops', { ...GOVERNOR, drops: 101 }],
+    ['a fractional cost', { ...GOVERNOR, l0_ms: 2.5 }],
+    ['seconds over a day', { ...GOVERNOR, l2_s: 86_401 }],
+    ['a drop with no reason', { ...GOVERNOR, last_drop: null }],
+    ['a drop with no time', { ...GOVERNOR, first_drop_s: null }],
+    ['no drop with a reason', { ...GOVERNOR, drops: 0 }],
+    ['a null section', null],
+    ['a section that is a word', 'cost'],
+  ];
+  it.each(bad)('%s: 400 invalid_request, nothing read', async (_name, governor) => {
+    const response = await report({ governor });
+    expect(response.status, response.text).toBe(400);
+    expect(response.body).toEqual({ error: 'invalid_request' });
+    expect(h.db.rpcCalls).toEqual([]);
+  });
+
+  it('a tile that never dropped: no reason, no time, no ceiling, and the word says d0_none', async () => {
+    const quiet = { ...GOVERNOR, drops: 0, climbs: 0, last_drop: null, ceiling: null, first_drop_s: null, first_drop_live_s: null };
+    expect((await report({ governor: quiet })).status).toBe(204);
+    expect(tileLines(infoLines()).map((line) => line.error_type)).toEqual(['glow_q0_meter_meter_d0_none']);
+  });
+
+  it('every word it can log is still a safe identifier of at most 64 characters, and the largest body fits the 2 KB cap', () => {
+    const widest = { ...GOVERNOR, drops: R1_MEET_TILE_GOVERNOR_COUNT_MAX, last_drop: 'interval' };
+    for (const fallback of [...R1_MEET_TILE_FALLBACKS, null]) {
+      for (const governor of [widest, undefined]) {
+        const word = r1MeetTileReportWord({ ...REPORT, tile: 'classic', fallback, governor } as never);
+        expect(word, word).toMatch(/^[a-z0-9_]{1,64}$/);
+      }
+    }
+    expect(r1MeetTileReportWord({ ...REPORT, tile: 'classic', fallback: 'canvas_unsupported', governor: widest } as never))
+      .toBe('classic_fallback_canvas_unsupported_d100_interval');
+    const largest = {
+      ticket: 'x'.repeat(128), ...REPORT, tile: 'classic', fallback: 'canvas_unsupported', quality: 4, frame_ms: 10_000,
+      interval_ms: 10_000, raf_ms: 10_000, fx_ms: 10_000, orb_ms: 10_000, levels: 'reported', meeting_levels: 'reported',
+      viewport_w: 10_000, viewport_h: 10_000, dpr_x100: 1_000, cores: 256, stage: 'unavailable', uptime_s: 86_400, seq: 30,
+      governor: { ...widest, climbs: 100, ceiling: 4, first_drop_s: 86_400, first_drop_live_s: 86_400, l0_s: 86_400,
+        l1_s: 86_400, l2_s: 86_400, l3_s: 86_400, l4_s: 86_400, l0_ms: 10_000, l1_ms: 10_000, l2_ms: 10_000, l3_ms: 10_000 },
+    };
+    expect(r1MeetTileReportSchema.safeParse(largest).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(largest))).toBeLessThan(2048);
   });
 });

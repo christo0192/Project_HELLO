@@ -137,4 +137,31 @@ describe('the public booking rehearsal suite', () => {
       expect(suite, label).toContain(label);
     }
   });
+
+  it('G2: drives the 0160 governor section through the v2 write as the API calls it, next to 0158 write', () => {
+    expect(suite.indexOf('-- G2. 0160')).toBeGreaterThan(suite.indexOf('-- G. 0158'));
+    expect(suite.indexOf('-- G2. 0160')).toBeLessThan(suite.indexOf("raise notice 'R1 REHEARSAL: % assertions passed'"));
+    const g2 = suite.slice(suite.indexOf('do $$', suite.indexOf('-- G2. 0160')));
+    // The route's argument order (lib/r1/meet/tile-report.ts): the 0158 arguments, then drops,
+    // climbs, last drop, ceiling, first drop (page and live), seconds at levels 0-4, cost at 0-3.
+    expect(g2).toContain("ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-02T10:01:00Z', 'glow', null, 2, 11, 80, 16, 9, 1,\n"
+      + "    'meter', 'meter', 1280, 720, 100, 4, 'live', 75,\n"
+      + "    3, 1, 'cost', 2, 64, 23, 64, 40, 300, 0, 0, 27, 26, 11, null);");
+    // An API from before 0160 still calls 0158 write.
+    expect(g2).toContain("ok := screening_v2.record_r1_meet_tile_report(b, '2031-01-02T10:00:00Z', 'glow', null, 0, 8, 77, 16, 7, 1,");
+    expect(g2).toContain('set local role service_role;');
+    for (const label of [
+      "'G2 0158''s write still records (an API from before 0160), with no governor section'",
+      "'G2 the v2 write records the section with the 0158 values'",
+      "'G2 a report without the section keeps the stored section'",
+      "'G2 a later section replaces the stored one whole'",
+      "'G2 a drop with no reason is refused by the section CHECK'",
+      "'G2 a half section is refused by the section CHECK'",
+      "'G2 past 40 reports nothing changes, section included, and the write answers false'",
+      "'G2 an unknown booking records nothing and answers false'",
+      "'G2 the v2 write: invoker rights, pinned, executable by service_role only; 0158''s write still is'",
+    ]) {
+      expect(suite, label).toContain(label);
+    }
+  });
 });

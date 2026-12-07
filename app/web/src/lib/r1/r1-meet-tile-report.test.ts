@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { R1_GLOW_FAILURES } from '../../components/r1-meet-glow/glow-fallback';
 import {
+  createR1MeetTileReportSender,
+  readR1MeetTileGovernor,
   readR1MeetTileSnapshot,
+  R1_MEET_TILE_GOVERNOR_KEYS,
   R1_MEET_TILE_FALLBACKS,
   R1_MEET_TILE_REPORT_EVERY_MS,
   R1_MEET_TILE_REPORT_FIRST_MS,
@@ -32,6 +35,7 @@ const SNAP: R1MeetTileSnapshot = Object.freeze({
   cores: 4,
   stage: 'live',
   uptime_s: 30,
+  governor: null,
 });
 
 /** Run the reporter once a second from `from` to `to` (ms), with `at(t)` the snapshot; the reports sent. */
@@ -119,10 +123,11 @@ describe('when the page reports', () => {
     expect(stepR1MeetTileReporter(capped, { ...SNAP, stage: 'ended' }, 3_000_000).send).toBeNull();
   });
 
-  it('carries exactly the documented keys, in order', () => {
+  it('carries exactly the documented keys (and the governor section, sent as the optional `governor`)', () => {
     const { sent } = run(() => SNAP, 0, 20_000);
     const { at: _at, ...report } = sent[0]!;
-    expect(Object.keys(report).sort()).toEqual([...R1_MEET_TILE_REPORT_KEYS].sort());
+    expect(Object.keys(report).sort()).toEqual([...R1_MEET_TILE_REPORT_KEYS, 'governor'].sort());
+    expect(R1_MEET_TILE_REPORT_KEYS).not.toContain('governor');
   });
 });
 
@@ -167,6 +172,7 @@ describe('what a report reads', () => {
       cores: 4,
       stage: 'live',
       uptime_s: 61,
+      governor: null,
     });
   });
 
@@ -216,5 +222,146 @@ describe('what a report reads', () => {
 
   it('the fallback words are exactly the glow tile\'s own labels', () => {
     expect([...R1_MEET_TILE_FALLBACKS]).toEqual([...R1_GLOW_FAILURES]);
+  });
+});
+
+describe('what the governor section reads (data-gov-*, 2026-12-07)', () => {
+  const GOV = {
+    govSettled: '1',
+    govDrops: '2',
+    govClimbs: '1',
+    govLastDrop: 'interval',
+    govCeiling: '2',
+    govFirstDropS: '44',
+    govFirstDropLiveS: '23',
+    govL0S: '60',
+    govL1S: '31',
+    govL2S: '200',
+    govL3S: '0',
+    govL4S: '0',
+    govL0Ms: '27',
+    govL1Ms: '19',
+    govL2Ms: '9',
+  };
+
+  it('reads every field as a bounded integer or a closed word, absent costs as null', () => {
+    expect(readR1MeetTileGovernor(GOV)).toEqual({
+      drops: 2,
+      climbs: 1,
+      last_drop: 'interval',
+      ceiling: 2,
+      first_drop_s: 44,
+      first_drop_live_s: 23,
+      l0_s: 60,
+      l1_s: 31,
+      l2_s: 200,
+      l3_s: 0,
+      l4_s: 0,
+      l0_ms: 27,
+      l1_ms: 19,
+      l2_ms: 9,
+      l3_ms: null,
+    });
+    expect(Object.keys(readR1MeetTileGovernor(GOV)!)).toEqual([...R1_MEET_TILE_GOVERNOR_KEYS]);
+  });
+
+  it('a tile that never dropped: no reason, no first drop, no ceiling', () => {
+    const quiet = { govDrops: '0', govClimbs: '0', govL0S: '400', govL1S: '0', govL2S: '0', govL3S: '0', govL4S: '0', govL0Ms: '13' };
+    expect(readR1MeetTileGovernor(quiet)).toMatchObject({ drops: 0, last_drop: null, ceiling: null, first_drop_s: null, first_drop_live_s: null, l0_ms: 13 });
+  });
+
+  it('is part of the glow snapshot only', () => {
+    const input = {
+      tile: 'glow' as const,
+      fallback: null,
+      stage: 'live',
+      glow: { quality: '2', ...GOV },
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      devicePixelRatio: 1,
+      hardwareConcurrency: 4,
+      nowMs: 61_900,
+    };
+    expect(readR1MeetTileSnapshot(input).governor).toMatchObject({ drops: 2, ceiling: 2 });
+    expect(readR1MeetTileSnapshot({ ...input, tile: 'classic', fallback: 'frame_stall' }).governor).toBeNull();
+    expect(readR1MeetTileSnapshot({ ...input, glow: null }).governor).toBeNull();
+  });
+
+  it('anything out of shape sends no section at all rather than half of one', () => {
+    const broken: Array<Record<string, string | undefined>> = [
+      { ...GOV, govDrops: undefined },
+      { ...GOV, govL3S: undefined },
+      { ...GOV, govDrops: '101' },
+      { ...GOV, govClimbs: '-1' },
+      { ...GOV, govLastDrop: 'heat' },
+      { ...GOV, govCeiling: '0' },
+      { ...GOV, govCeiling: '5' },
+      { ...GOV, govL1S: '86401' },
+      { ...GOV, govFirstDropS: undefined },
+      { ...GOV, govFirstDropLiveS: undefined },
+      { ...GOV, govLastDrop: undefined },
+      { ...GOV, govDrops: '0' },
+    ];
+    for (const glow of broken) expect(readR1MeetTileGovernor(glow), JSON.stringify(glow)).toBeNull();
+    // A junk cost is only that cost unknown.
+    expect(readR1MeetTileGovernor({ ...GOV, govL0Ms: 'NaN' })?.l0_ms).toBeNull();
+    expect(readR1MeetTileGovernor({ ...GOV, govL0Ms: '99999' })?.l0_ms).toBe(10_000);
+  });
+
+  it('carries no text: every string is cost or interval', () => {
+    const governor = readR1MeetTileGovernor({ ...GOV, caption: 'Hi I am Lexy' } as never)!;
+    for (const value of Object.values(governor)) {
+      if (typeof value === 'string') expect(['cost', 'interval']).toContain(value);
+      else if (value !== null) expect(Number.isInteger(value)).toBe(true);
+    }
+  });
+});
+
+describe('the report sender and the rollout (createR1MeetTileReportSender)', () => {
+  const GOVERNOR = {
+    drops: 1, climbs: 0, last_drop: 'cost' as const, ceiling: null, first_drop_s: 44, first_drop_live_s: 23,
+    l0_s: 44, l1_s: 10, l2_s: 0, l3_s: 0, l4_s: 0, l0_ms: 27, l1_ms: 12, l2_ms: null, l3_ms: null,
+  };
+  const REPORT: R1MeetTileReport = { ...SNAP, governor: GOVERNOR, seq: 1 };
+
+  it('new page and new API: every report carries the governor section, once each', async () => {
+    const post = vi.fn(async () => 204);
+    const send = createR1MeetTileReportSender(post);
+    await send('t', REPORT);
+    await send('t', { ...REPORT, seq: 2 });
+    expect(post.mock.calls.map((call) => [(call as unknown[])[2], ((call as unknown[])[1] as R1MeetTileReport).seq])).toEqual([[true, 1], [true, 2]]);
+  });
+
+  it('new page and an API from before 2026-12-07 (400): that report is re-sent once without it, and the rest go without it', async () => {
+    const post = vi.fn(async (_ticket: string, _report: R1MeetTileReport, withGovernor: boolean) => (withGovernor ? 400 : 204));
+    const send = createR1MeetTileReportSender(post);
+    await send('t', REPORT);
+    await send('t', { ...REPORT, seq: 2 });
+    expect(post.mock.calls.map((call) => [call[2], call[1].seq])).toEqual([[true, 1], [false, 1], [false, 2]]);
+  });
+
+  it('only a 400 to a body with the section downgrades: any other answer or a network failure changes nothing', async () => {
+    for (const answer of [204, 404, 429, 503, null]) {
+      const post = vi.fn(async () => answer);
+      const send = createR1MeetTileReportSender(post);
+      await send('t', REPORT);
+      await send('t', { ...REPORT, seq: 2 });
+      expect(post.mock.calls.map((call) => (call as unknown[])[2]), String(answer)).toEqual([true, true]);
+    }
+    // A 400 to a report without a section (the classic tile) is not a re-send either.
+    const post = vi.fn(async () => 400);
+    const send = createR1MeetTileReportSender(post);
+    await send('t', { ...REPORT, governor: null });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]).toEqual(['t', { ...REPORT, governor: null }, false]);
+  });
+
+  it('never rejects or throws', async () => {
+    const send = createR1MeetTileReportSender(() => {
+      throw new Error('boom');
+    });
+    await expect(send('t', REPORT)).resolves.toBeUndefined();
+    const rejecting = createR1MeetTileReportSender(async () => Promise.reject(new Error('down')));
+    await expect(rejecting('t', REPORT)).resolves.toBeUndefined();
   });
 });

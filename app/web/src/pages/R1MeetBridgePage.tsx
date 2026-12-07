@@ -18,6 +18,7 @@ import {
   type R1MeetRoomHandlers,
 } from '../lib/r1/r1-meet-room';
 import {
+  createR1MeetTileReportSender,
   readR1MeetTileSnapshot,
   R1_MEET_TILE_REPORT_MAX,
   R1_MEET_TILE_REPORT_TICK_MS,
@@ -58,9 +59,11 @@ import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1
  *   - The one other call is the tile health report (owner 2026-12-04; r1-meet-tile-report.ts):
  *     `r1Api.meetTileReport`, the same ticket in the body, closed words and bounded numbers about
  *     the camera tile only, about 15 s after the interview is live, on a change, every 120 s and
- *     at the end, at most 30 per page. Fire and forget from a timer: never awaited, never retried,
- *     nothing thrown into React, no ticket no report. It reads the tile's own `data-*` numbers and
- *     never touches the audio, the room or the tile.
+ *     at the end, at most 30 per page. Fire and forget from a timer: never awaited, nothing thrown
+ *     into React, no ticket no report. The glow tile's report also carries what its governor did
+ *     (`governor`); an API that predates it answers 400, and that one report is re-sent without it
+ *     (createR1MeetTileReportSender), the only answer the page reads and the only re-send. It reads
+ *     the tile's own `data-*` numbers and never touches the audio, the room or the tile.
  *   - The tile never shows the candidate's name (there is no source for it) and the page loads
  *     no third-party script, font, image or stylesheet. Every request already carries no
  *     referrer; the page also declares a no-referrer policy while it is mounted.
@@ -102,6 +105,9 @@ export function R1MeetBridgePage() {
   reportViewRef.current = { stage: stage.name, tile: tileChoice, fallback: glowFailure };
   const reporterRef = useRef<R1MeetTileReporter>(R1_MEET_TILE_REPORTER_START);
   const reportTickRef = useRef<(() => void) | null>(null);
+  /** One sender per page load: it remembers whether the API refused the `governor` section. */
+  const sendReportRef = useRef(createR1MeetTileReportSender((ticket, report, withGovernor) =>
+    r1Api.meetTileReport(ticket, report, withGovernor)));
 
   // Ticket capture. The fragment is stripped at once, whatever it held. Safe under StrictMode's
   // double effect: the second capture finds the fragment already stripped and must not
@@ -276,7 +282,7 @@ export function R1MeetBridgePage() {
         });
         const step = stepR1MeetTileReporter(reporter, snapshot, now);
         reporterRef.current = step.state;
-        if (step.send) void r1Api.meetTileReport(ticket, step.send).catch(() => undefined);
+        if (step.send) void sendReportRef.current(ticket, step.send).catch(() => undefined);
       } catch {
         // A report is never worth anything that could reach the call.
       }

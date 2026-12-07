@@ -16,6 +16,7 @@ import {
   R1_MEET_RESUME_TOKEN,
   R1_MEET_TICKET,
   R1_MEET_TILE_REPORT_KEYS,
+  R1_MEET_TILE_GOVERNOR_KEYS,
 } from './r1-candidate-api';
 
 export const TOKEN_HASH = `#${R1_LINK_TOKEN}`;
@@ -159,14 +160,25 @@ export function expectTileReportsClosed(r1: R1Harness): void {
     'frame_error', 'frame_stall', 'render_error',
   ]);
   for (const body of bodiesOf(r1, '/api/r1/meet/tile-report')) {
-    expect(Object.keys(body ?? {}).sort(), 'tile report keys').toEqual(['ticket', ...R1_MEET_TILE_REPORT_KEYS].sort());
-    for (const [key, value] of Object.entries(body ?? {})) {
+    const { governor, ...rest } = body ?? {};
+    expect(Object.keys(rest).sort(), 'tile report keys').toEqual(['ticket', ...R1_MEET_TILE_REPORT_KEYS].sort());
+    for (const [key, value] of Object.entries(rest)) {
       if (key === 'ticket') {
         expect(value).toBe(R1_MEET_TICKET);
       } else if (typeof value === 'string') {
         expect(words.has(value), `${key}=${value}`).toBe(true);
       } else if (value !== null) {
         expect(Number.isInteger(value), `${key} is an integer`).toBe(true);
+      }
+    }
+    // The optional governor section (2026-12-07): its exact keys, bounded integers and two words.
+    if (body && 'governor' in body) {
+      expect(governor && typeof governor === 'object', 'governor is an object').toBe(true);
+      const section = governor as Record<string, unknown>;
+      expect(Object.keys(section).sort(), 'governor keys').toEqual([...R1_MEET_TILE_GOVERNOR_KEYS].sort());
+      for (const [key, value] of Object.entries(section)) {
+        if (typeof value === 'string') expect(['cost', 'interval'], `governor.${key}=${value}`).toContain(value);
+        else if (value !== null) expect(Number.isInteger(value), `governor.${key} is an integer`).toBe(true);
       }
     }
   }

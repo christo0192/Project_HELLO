@@ -80,6 +80,7 @@ describe('0140 shape', () => {
     // 0157_shared_scorecard_view.sql (shared candidate scorecard view) adds the shared_view_settings row and two read-only functions; it touches none of these tables.
     // 0158_r1_meet_tile_reports.sql (Meet tile health report) adds one R1 Meet table and one function; it touches none of these tables.
     // 0159_r1_meet_media_off.sql (Meet microphone and camera required) re-states r1_settle_attempt, the booking reason checks and the day count; it touches none of these tables.
+    // 0160_r1_meet_tile_report_governor.sql (Meet tile health report governor section) adds columns to r1_meet_tile_reports and one function; it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0141_ashby_progress_nudge.sql',
       '0142_r1_meet_bookings.sql',
@@ -98,6 +99,7 @@ describe('0140 shape', () => {
       '0157_shared_scorecard_view.sql',
       '0158_r1_meet_tile_reports.sql',
       '0159_r1_meet_media_off.sql',
+      '0160_r1_meet_tile_report_governor.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

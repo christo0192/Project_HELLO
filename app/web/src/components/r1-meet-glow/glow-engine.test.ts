@@ -3,7 +3,8 @@
  * a hand-driven frame clock. What it proves: everything Rive needs comes from our bundle; every
  * load failure has its label; the state word and the caption follow the MEASURED sound, not the
  * attribute; the meters never reach the speakers; a throwing frame stops the loop; the governor
- * steps down and never up; stop() frees everything.
+ * ignores the start-up, steps down, climbs back and publishes what it did, and a change of level
+ * never flashes; stop() frees everything.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -448,11 +449,40 @@ describe('the meters never reach the speakers', () => {
   });
 });
 
+/** Past the start-up: the interview has been live for 21 s at a cheap frame cost (glow-governor.ts A). */
+function settleLive() {
+  run(15 * 21);
+}
+
 describe('the governor', () => {
-  it('steps down after 2 s over budget, one level at a time, never back up', async () => {
+  it('ignores a start-up burst: 20 s over budget before settling changes nothing, the same burst after it steps down', async () => {
+    const { root } = start();
+    await settle();
+    frameCost = 40;
+    run(15 * 19);
+    expect(root.dataset.quality).toBe('0');
+    expect(root.dataset.govSettled).toBeUndefined();
+    expect(root.dataset.govDrops).toBe('0');
+    // Settled (20 s live, 30 frames): the averages start afresh, then 2 s over budget steps down.
+    run(15 * 2);
+    expect(root.dataset.govSettled).toBe('1');
+    run(40);
+    expect(root.dataset.quality).toBe('1');
+  });
+
+  it('nothing is judged while the interview is not live (joining, a problem)', async () => {
+    const { root } = start({ live: false, look: 'connecting' });
+    await settle();
+    frameCost = 40;
+    run(15 * 60);
+    expect(root.dataset.quality).toBe('0');
+    expect(root.dataset.govSettled).toBeUndefined();
+  });
+
+  it('steps down after 2 s over budget, one level at a time, and climbs back one level after 30 s healthy', async () => {
     const { root, orbCanvas } = start();
     await settle();
-    run(5);
+    settleLive();
     expect(root.dataset.quality).toBe('0');
     frameCost = 40;
     // The average needs a few frames to cross 25 ms, then 2 s (30 frames) over budget.
@@ -470,17 +500,29 @@ describe('the governor', () => {
     expect(orbCanvas.height).toBe(640);
     run(32);
     expect(root.dataset.quality).toBe('4');
+    // Healthy again: 30 s at each level climbs one level.
     frameCost = 1;
-    run(15 * 10);
+    run(15 * 29);
     expect(root.dataset.quality).toBe('4');
+    run(15 * 2);
+    expect(root.dataset.quality).toBe('3');
+    run(15 * 31);
+    expect(root.dataset.quality).toBe('2');
+    run(15 * 62);
+    expect(root.dataset.quality).toBe('0');
+    run(15);
+    expect(root.dataset.govDrops).toBe('4');
+    expect(root.dataset.govClimbs).toBe('4');
+    expect(root.dataset.govLastDrop).toBe('cost');
+    expect(root.dataset.govCeiling).toBeUndefined();
   });
 
   it('level 3 keeps the orb sharp (full resolution) and redraws it on every second frame only', async () => {
     const { root, orbCanvas } = start();
     await settle();
-    run(5);
+    settleLive();
     frameCost = 40;
-    while (root.dataset.quality !== '3') run(1);
+    while (String(root.dataset.quality) !== '3') run(1);
     frameCost = 1;
     const draws = () => rive.state.calls.filter((call) => call === 'artboard.draw').length;
     const before = draws();
@@ -503,12 +545,181 @@ describe('the governor', () => {
   it('a single slow frame never steps it down', async () => {
     const { root } = start();
     await settle();
-    run(5);
+    settleLive();
     frameCost = 200;
     run(1);
     frameCost = 1;
     run(60);
     expect(root.dataset.quality).toBe('0');
+  });
+});
+
+describe('what the tile publishes about the governor (the health report reads it)', () => {
+  it('publishes drops, climbs, the reason, the first drop, the time and the cost at each level', async () => {
+    const { root } = start();
+    await settle();
+    settleLive();
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '1') run(1);
+    frameCost = 3;
+    run(15 * 5);
+    expect(root.dataset.govDrops).toBe('1');
+    expect(root.dataset.govClimbs).toBe('0');
+    expect(root.dataset.govLastDrop).toBe('cost');
+    // The clock starts at 1 s of page time; live from the first frame; settled after 21 s.
+    expect(Number(root.dataset.govFirstDropS)).toBeGreaterThanOrEqual(23);
+    expect(Number(root.dataset.govFirstDropLiveS)).toBeGreaterThanOrEqual(22);
+    expect(Number(root.dataset.govL0S)).toBeGreaterThanOrEqual(22);
+    expect(Number(root.dataset.govL1S)).toBeGreaterThanOrEqual(4);
+    expect(root.dataset.govL2S).toBe('0');
+    expect(root.dataset.govL4S).toBe('0');
+    // Level 0 was last drawn over budget; level 1 is drawn now, cheaply; levels 2 and 3 never were.
+    expect(Number(root.dataset.govL0Ms)).toBeGreaterThan(25);
+    expect(Number(root.dataset.govL1Ms)).toBeLessThan(5);
+    expect(root.dataset.govL2Ms).toBeUndefined();
+    expect(root.dataset.govL3Ms).toBeUndefined();
+    expect(root.dataset.govL4Ms).toBeUndefined();
+    // Every attribute is a closed word or an integer.
+    for (const [key, value] of Object.entries(root.dataset)) {
+      if (key.startsWith('gov')) expect(value, key).toMatch(/^(?:\d{1,6}|cost|interval)$/);
+    }
+  });
+
+  it('the governor attributes change in the same frame as data-quality: a reader never sees a new level with old counts', async () => {
+    // CI run 47779488616: data-quality read 0 after a climb while data-gov-climbs still read 0,
+    // because the governor attributes were only written on the once-a-second publish. The health
+    // report reads the tile once a second and sends on a change of quality, so it could send that.
+    const { root } = start();
+    await settle();
+    settleLive();
+    const seen: Array<[string | undefined, string | undefined, string | undefined]> = [];
+    const step = () => {
+      run(1);
+      seen.push([root.dataset.quality, root.dataset.govDrops, root.dataset.govClimbs]);
+    };
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '2') step();
+    frameCost = 1;
+    while (String(root.dataset.quality) !== '0') step();
+    // At every frame boundary (where the report's timer can read the tile): level = drops - climbs.
+    expect(seen.length).toBeGreaterThan(15 * 60);
+    for (const [quality, drops, climbs] of seen) {
+      expect(Number(quality), `quality ${quality} with ${drops} drops and ${climbs} climbs`).toBe(Number(drops) - Number(climbs));
+    }
+    expect(seen[seen.length - 1]).toEqual(['0', '2', '2']);
+  });
+
+  it('nothing stale at level 4: no frame, orb or points cost, while the interval and rAF cadence stay', async () => {
+    const { root } = start();
+    await settle();
+    settleLive();
+    run(15 * 2);
+    expect(root.dataset.frameMs).toBeDefined();
+    expect(root.dataset.fxMs).toBeDefined();
+    expect(root.dataset.orbMs).toBeDefined();
+    frameCost = 60;
+    while (String(root.dataset.quality) !== '4') run(1);
+    frameCost = 0;
+    run(15 * 3);
+    expect(root.dataset.frameMs).toBeUndefined();
+    expect(root.dataset.fxMs).toBeUndefined();
+    expect(root.dataset.orbMs).toBeUndefined();
+    expect(Number(root.dataset.frameIntervalMs)).toBeCloseTo(1000 / 15, 0);
+    expect(root.dataset.rafMs).toBeDefined();
+    // Level 3's cost is the one it was last drawn at; level 4 has none.
+    expect(Number(root.dataset.govL3Ms)).toBeGreaterThan(25);
+    expect(root.dataset.govL4Ms).toBeUndefined();
+  });
+
+  it('after a change of level the published costs are the new level own costs', async () => {
+    const { root } = start();
+    await settle();
+    settleLive();
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '1') run(1);
+    // Right after the step nothing from level 0 (40 ms) is shown as level 1's cost.
+    frameCost = 4;
+    run(1);
+    expect(root.dataset.frameMs === undefined || Number(root.dataset.frameMs) < 10).toBe(true);
+    run(15 * 2);
+    expect(Number(root.dataset.frameMs)).toBeLessThan(10);
+  });
+});
+
+describe('a change of level never flashes', () => {
+  function captionFeed() {
+    const feed = createR1MeetFeed();
+    feed.agentTrack = track('agent');
+    feed.meetingTrack = track('meeting');
+    return feed;
+  }
+
+  it('the caption line survives a change of level, and its blur rule changes only once no caption is on screen', async () => {
+    const feed = captionFeed();
+    const { root, caption } = start({ live: true, look: 'live' }, feed);
+    await settle();
+    settleLive();
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '2') run(1);
+    frameCost = 1;
+    // She speaks: a caption line with words that condense in.
+    levels.set('agent', amp(0.7));
+    feed.agentState = 'speaking';
+    feed.segments.push({ id: 'SG_1', text: 'Thanks for joining today', final: false });
+    run(3);
+    const line = caption.querySelector('.r1-glow__line:not(.is-out)');
+    expect(line).not.toBeNull();
+    // Starved again mid-sentence: level 3. The words keep their element and their blur rule.
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '3') run(1);
+    frameCost = 1;
+    run(2);
+    expect(caption.querySelector('.r1-glow__line:not(.is-out)')).toBe(line);
+    expect(line?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thanks for joining today');
+    expect(root.dataset.caption).toBeUndefined();
+    // She stops; the candidate talks: the line leaves, and once it is gone the plain rule applies.
+    levels.set('agent', 0);
+    levels.set('meeting', amp(0.8));
+    feed.agentState = 'listening';
+    run(4);
+    expect(root.dataset.caption).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    run(1);
+    expect(caption.childElementCount).toBe(0);
+    expect(root.dataset.caption).toBe('plain');
+  });
+
+  it('the bloom fades out on a drop and back in on a climb; at full quality it is exactly as approved', async () => {
+    const alphas: number[] = [];
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function (this: HTMLCanvasElement) {
+      const context = fake2d();
+      context.drawImage = ((source: { width?: number }) => {
+        // The bloom is the small (175 x 130) copy drawn back onto the points canvas.
+        if (source?.width === 175 && this.width !== 175) alphas.push(context.globalAlpha);
+      }) as typeof context.drawImage;
+      return context as unknown as CanvasRenderingContext2D;
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext);
+    const { root } = start();
+    await settle();
+    settleLive();
+    expect(alphas.length).toBeGreaterThan(0);
+    expect(new Set(alphas)).toEqual(new Set([0.75]));
+    frameCost = 40;
+    while (String(root.dataset.quality) !== '2') run(1);
+    alphas.length = 0;
+    frameCost = 1;
+    run(30);
+    // Fading, not cut: a few frames still draw it, each fainter, then none.
+    expect(alphas.length).toBeGreaterThan(2);
+    expect(alphas.length).toBeLessThan(30);
+    for (let i = 1; i < alphas.length; i += 1) expect(alphas[i]).toBeLessThan(alphas[i - 1]);
+    // Healthy: back to level 1, the bloom fades in, then holds at exactly 0.75.
+    while (String(root.dataset.quality) !== '1') run(1);
+    alphas.length = 0;
+    run(45);
+    expect(alphas[0]).toBeLessThan(0.75);
+    for (let i = 1; i < alphas.length; i += 1) expect(alphas[i]).toBeGreaterThanOrEqual(alphas[i - 1]);
+    expect(alphas[alphas.length - 1]).toBe(0.75);
   });
 });
 
@@ -645,6 +856,7 @@ describe('the frame interval reaches the governor', () => {
   it('frames that complete only 5 times a second step quality down, and the interval is published', async () => {
     const { root } = start();
     await settle();
+    settleLive();
     for (let i = 0; i < 60; i += 1) {
       clock += 200 - 1000 / 15;
       run(1);
