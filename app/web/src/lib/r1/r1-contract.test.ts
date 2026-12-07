@@ -176,6 +176,7 @@ const INVOCATIONS: Record<R1RouteName, Invocation[]> = {
           uptime_s: 30,
           seq: 1,
           governor: null,
+          audio: null,
         }),
     },
     {
@@ -202,6 +203,39 @@ const INVOCATIONS: Record<R1RouteName, Invocation[]> = {
           governor: {
             drops: 2, climbs: 0, last_drop: 'cost', ceiling: null, first_drop_s: 44, first_drop_live_s: 23,
             l0_s: 44, l1_s: 3, l2_s: 40, l3_s: 0, l4_s: 0, l0_ms: 27, l1_ms: 26, l2_ms: 9, l3_ms: null,
+          },
+          audio: null,
+        }),
+    },
+    {
+      label: 'a report with the governor and audio sections',
+      run: () =>
+        r1Api.meetTileReport(TICKET, {
+          tile: 'glow',
+          fallback: null,
+          quality: 0,
+          frame_ms: 8,
+          interval_ms: 77,
+          raf_ms: 16,
+          fx_ms: 7,
+          orb_ms: 0,
+          levels: 'meter',
+          meeting_levels: 'meter',
+          viewport_w: 1280,
+          viewport_h: 720,
+          dpr_x100: 100,
+          cores: 4,
+          stage: 'live',
+          uptime_s: 90,
+          seq: 3,
+          governor: {
+            drops: 0, climbs: 0, last_drop: null, ceiling: null, first_drop_s: null, first_drop_live_s: null,
+            l0_s: 90, l1_s: 0, l2_s: 0, l3_s: 0, l4_s: 0, l0_ms: 9, l1_ms: null, l2_ms: null, l3_ms: null,
+          },
+          audio: {
+            samples: 30, packets_received: 2_950, packets_lost: 3, loss_x100: 10, jitter_ms: 3, jitter_ms_max: 12,
+            conceal_x100: 21, conceal_events: 4, worst_x100: 160, worst_at_live_s: 2, jb_ms: 58,
+            playout_synth_x100: null, playout_synth_events: null, long_tasks: 5, long_task_ms: 410,
           },
         }),
     },

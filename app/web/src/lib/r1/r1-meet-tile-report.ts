@@ -19,11 +19,20 @@
  * it was last drawn there. Closed words and bounded integers again. The classic tile has none, and
  * then the key is not sent at all.
  *
- * Rollout (the web reaches Vercel minutes before the API reaches Fly): an API from before
- * 2026-12-07 refuses a body with `governor` (its schema is strict) with 400. So the page's sender
- * (`createR1MeetTileReportSender`) sends `governor` until such a 400, then re-sends that same report
- * once without it and leaves it out for the rest of the page load. The page reads nothing else of
- * an answer, and never retries anything else.
+ * Since 2026-12-07 (owner: "Audio numbers: may I add measurements of broken or late audio to the
+ * health report? yes do this") a report from a live page also carries `audio`: how the
+ * interviewer's voice arrived at the page (lost packets, jitter, concealed samples, the worst
+ * 10-second window, the jitter buffer delay, playout glitches and main-thread long tasks when the
+ * browser has them; r1-meet-audio-health.ts). Bounded integers only. Before the interview is live
+ * there is none, and then the key is not sent at all.
+ *
+ * Rollout (the web reaches Vercel minutes before the API reaches Fly): an API that predates a
+ * section refuses a body with it (its schema is strict) with 400. So the page's sender
+ * (`createR1MeetTileReportSender`) sends both sections until such a 400, then re-sends that same
+ * report without the newest section it sent (`audio` first, then `governor`) and leaves that
+ * section out for the rest of the page load. An API from before `audio` therefore costs one
+ * re-send, one from before `governor` at most two, once per page load. The page reads nothing else
+ * of an answer, and never retries anything else.
  *
  * When (`stepR1MeetTileReporter`, pure): once about 15 s after the interview is live; then on any
  * change of tile, fallback, quality or level source (at least 10 s after the previous report);
@@ -35,6 +44,7 @@
  */
 
 import type { R1GlowFailure } from '../../components/r1-meet-glow/glow-fallback';
+import { closeR1MeetTileAudio, type R1MeetTileAudio } from './r1-meet-audio-health';
 
 /** The first report, this long after the interview is live. */
 export const R1_MEET_TILE_REPORT_FIRST_MS = 15_000;
@@ -131,13 +141,15 @@ export interface R1MeetTileSnapshot {
   uptime_s: number;
   /** What the governor did (glow tile only), or null. Sent as the optional body key `governor`. */
   governor: R1MeetTileGovernor | null;
+  /** How her voice arrived (once live), or null. Sent as the optional body key `audio`. */
+  audio: R1MeetTileAudio | null;
 }
 
 export interface R1MeetTileReport extends R1MeetTileSnapshot {
   seq: number;
 }
 
-/** The keys of a report every API takes, in the order it documents them (after `ticket`; `governor` is extra). */
+/** The keys of a report every API takes, in the order it documents them (after `ticket`; `governor` and `audio` are extra). */
 export const R1_MEET_TILE_REPORT_KEYS: readonly (keyof R1MeetTileReport)[] = Object.freeze([
   'tile',
   'fallback',
@@ -246,6 +258,8 @@ export interface R1MeetTileSnapshotInput {
   hardwareConcurrency: unknown;
   /** `performance.now()`, ms since the page loaded. */
   nowMs: number;
+  /** The audio sampler's section (r1-meet-audio-health.ts), or null; checked again here. */
+  audio?: unknown;
 }
 
 /** Everything a report carries, read from the page and closed or clamped here. Pure. */
@@ -270,6 +284,7 @@ export function readR1MeetTileSnapshot(input: R1MeetTileSnapshotInput): R1MeetTi
     stage: STAGES.includes(input.stage) ? (input.stage as R1MeetTileStage) : 'idle',
     uptime_s: boundedInt(Math.floor(input.nowMs / 1000), 0, 86_400, 0),
     governor: readR1MeetTileGovernor(glow),
+    audio: closeR1MeetTileAudio(input.audio ?? null),
   };
 }
 
@@ -349,28 +364,46 @@ export function stepR1MeetTileReporter(
   return { state: { ...state, liveAt }, send: null };
 }
 
-/** Posts one report, with or without `governor`; answers the HTTP status, or null when none came. */
+/** Which optional sections a post carries (each only when the report has it). */
+export interface R1MeetTileReportSections {
+  governor: boolean;
+  audio: boolean;
+}
+
+/** Posts one report with the sections named; answers the HTTP status, or null when none came. */
 export type R1MeetTileReportPost = (
   ticket: string,
   report: R1MeetTileReport,
-  withGovernor: boolean,
+  sections: R1MeetTileReportSections,
 ) => Promise<number | null>;
 
+/** At most this many posts per report: the report, then one re-send per optional section. */
+export const R1_MEET_TILE_REPORT_POSTS_MAX = 3;
+
 /**
- * The page's report sender (one per page load): sends `governor` until an API answers such a body
- * 400 (an API from before 2026-12-07, whose strict schema has no `governor`), then re-sends that
- * same report once without it and leaves it out for the rest of the page load. Fire and forget: it
- * never rejects or throws, and nothing else of an answer is read.
+ * The page's report sender (one per page load). It sends every section the report has and the API
+ * has not refused. A 400 to a body with a section means an API that predates it (its strict schema
+ * has no such key): the newest section sent is dropped for the rest of the page load (`audio`, the
+ * 2026-12-07 audio numbers, before `governor`, the 2026-12-07 governor section) and the same report
+ * is re-sent. So the API live before `audio` gets the governor report after one 400, and an API
+ * from before `governor` gets the plain report after at most two; each refusal is remembered, so it
+ * happens at most once per section per page load. A 400 to a plain body, or any other answer, ends
+ * it. Fire and forget: it never rejects or throws, and nothing else of an answer is read.
  */
 export function createR1MeetTileReportSender(post: R1MeetTileReportPost) {
-  let governorRefused = false;
+  const refused = { governor: false, audio: false };
   return async (ticket: string, report: R1MeetTileReport): Promise<void> => {
     try {
-      const withGovernor = !governorRefused && report.governor !== null;
-      const status = await post(ticket, report, withGovernor);
-      if (withGovernor && status === 400) {
-        governorRefused = true;
-        await post(ticket, report, false);
+      for (let posts = 0; posts < R1_MEET_TILE_REPORT_POSTS_MAX; posts += 1) {
+        const sections: R1MeetTileReportSections = {
+          governor: !refused.governor && report.governor !== null,
+          audio: !refused.audio && report.audio !== null,
+        };
+        const status = await post(ticket, report, sections);
+        if (status !== 400) return;
+        if (sections.audio) refused.audio = true;
+        else if (sections.governor) refused.governor = true;
+        else return;
       }
     } catch {
       // A report is never worth anything that could reach the call.

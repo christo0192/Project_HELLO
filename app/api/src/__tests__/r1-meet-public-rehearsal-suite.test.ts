@@ -164,4 +164,36 @@ describe('the public booking rehearsal suite', () => {
       expect(suite, label).toContain(label);
     }
   });
+
+  it('G3: drives the 0161 audio section through the v3 write as the API calls it (one JSON report), next to 0160 write', () => {
+    expect(suite.indexOf('-- G3. 0161')).toBeGreaterThan(suite.indexOf('-- G2. 0160'));
+    expect(suite.indexOf('-- G3. 0161')).toBeLessThan(suite.indexOf("raise notice 'R1 REHEARSAL: % assertions passed'"));
+    const g3 = suite.slice(suite.indexOf('do $$', suite.indexOf('-- G3. 0161')));
+    // The route's call (lib/r1/meet/tile-report.ts): the booking, the time, the parsed report as JSON
+    // with every 0158 key and the optional governor and audio objects.
+    expect(g3).toContain("ok := screening_v2.record_r1_meet_tile_report_v3(b, '2031-01-03T10:01:00Z',\n"
+      +"    base || jsonb_build_object('quality', 2, 'frame_ms', 11, 'uptime_s', 75, 'seq', 2, 'governor', gov, 'audio', audio));");
+    for (const key of ['tile', 'fallback', 'quality', 'frame_ms', 'interval_ms', 'raf_ms', 'fx_ms', 'orb_ms', 'levels',
+      'meeting_levels', 'viewport_w', 'viewport_h', 'dpr_x100', 'cores', 'stage', 'uptime_s', 'seq']) {
+      expect(g3.slice(0, g3.indexOf('gov constant')), key).toContain(`'${key}', `);
+    }
+    // An API from before 0161 still calls 0160 write.
+    expect(g3).toContain("ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-03T10:00:00Z', 'glow', null, 0, 8, 77, 16, 7, 1,");
+    expect(g3).toContain('set local role service_role;');
+    for (const label of [
+      "'G3 0160''s write still records (an API from before 0161), with no audio section'",
+      "'G3 the v3 write records the 0158 values, the governor and the audio section'",
+      "'G3 a report without the sections keeps the stored ones'",
+      "'G3 a later audio section replaces the stored one whole'",
+      "'G3 a worst window with no time is refused by the section CHECK'",
+      "'G3 a half section (no sample count) is refused by the section CHECK'",
+      "'G3 a report that is not a JSON object is refused'",
+      "'G3 a refused report changes nothing (not even the report count)'",
+      "'G3 past 40 reports nothing changes, audio section included, and the write answers false'",
+      "'G3 an unknown booking records nothing and answers false'",
+      "'G3 the v3 write: invoker rights, pinned, executable by service_role only; 0160''s and 0158''s writes still are'",
+    ]) {
+      expect(suite, label).toContain(label);
+    }
+  });
 });

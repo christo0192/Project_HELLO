@@ -5146,7 +5146,7 @@ thinking, everything pops up only when the bot is actually doing that".
   frame is 1-2 ms at levels 2 and 3 either way: the cost the step saves is raster and compositing of
   the 640x640 orb canvas, which the script timer cannot see.
 
-### Meet tile health report (migrations 0158 and 0160, with the Meet switch)
+### Meet tile health report (migrations 0158, 0160 and 0161, with the Meet switch)
 
 Owner, 2026-12-04: "Have the tile report its health to our logs (quality level, any fallback to the
 old tile)". After any real Meet call we can now say which tile ran, whether it fell back and why, the
@@ -5171,11 +5171,34 @@ and what the browser looked like.
   leaves it out for the rest of the page load. So a call whose page met the old API loses only the
   governor section (every 0158 field is still recorded); a page cached from before 2026-12-07 is
   accepted by the new API as it is.
+- **The audio section** (2026-12-07, migration 0161; owner: "Audio numbers: may I add measurements of
+  broken or late audio to the health report? yes do this"). How the interviewer's voice ARRIVED at the
+  bridge page, measured on the page (`app/web/src/lib/r1/r1-meet-audio-health.ts`): every 2 s while
+  the interview is live, one `getStats` of the WebRTC receiver of her audio track (livekit-client's
+  public `RemoteTrack.getRTCStatsReport()`), plus the page's long-task observer. Read-only: nothing the
+  candidate sees or hears changes, the audio element, the track and the room are never touched, and the
+  reading stops when the interview ends. `audio` = `samples` (readings taken, 0-100000; 0 = live but
+  her audio was never read), `packets_received`, `packets_lost` (0-10000000), `loss_x100` (lost over
+  received plus lost, percent x 100, 0-10000), `jitter_ms` and `jitter_ms_max` (latest and highest,
+  0-10000), `conceal_x100` (samples the browser invented to cover gaps, not counting silence, over
+  samples received, for the page load, percent x 100), `conceal_events` (0-1000000), `worst_x100`
+  and `worst_at_live_s` (the worst 10-second window of concealment and when it began, seconds since
+  live; null before 10 s of readings), `jb_ms` (average jitter buffer delay; null before anything was
+  played), `playout_synth_x100` and `playout_synth_events` (playout glitches from the browser's
+  `media-playout` statistics: synthesized over played duration; null when the browser does not report
+  them), `long_tasks` and `long_task_ms` (main-thread tasks over 50 ms while live, count and total
+  ms; null when the browser does not report them). Totals survive a new track or a reset receiver.
+  Counters only: no stats id, no device label, nothing anybody said. Not sent before the interview is
+  live. Optional in the strict body, like `governor`. Rollout: an API that predates a section answers
+  400 to a body with it; the page re-sends the same report without the newest section it sent
+  (`audio` first, then `governor`) and leaves that section out for the rest of the page load. So the
+  API live before 0161 costs one re-send and loses only `audio`; an API from before 0160 costs at most
+  two re-sends (once per page load) and gets the plain report.
 - **When.** About 15 s after the interview is live; on any change of tile, fallback, quality or level
   source (never two within 10 s); every 120 s while live; once when the interview ends. At most 30 per
-  page load. Fire and forget: never awaited, never retried (except the one re-send without
-  `governor` after a 400, above), every error swallowed, no console line. A failed or slow report
-  changes nothing on the page, the voice or the call.
+  page load. Fire and forget: never awaited, never retried (except the re-sends without a section
+  after a 400, above: at most two per page load), every error swallowed, no console line. A failed or
+  slow report changes nothing on the page, the voice or the call.
 - **The API.** Behind the same switch as the exchange (`R1_MEET_ENABLED`; off answers 503
   `meet_disabled`), strict body (2 KB cap), its own per-ticket bucket (12 per window). Only a ticket
   the bridge has already exchanged (claimed), up to 15 minutes past its window, is accepted; any other
@@ -5185,7 +5208,10 @@ and what the browser looked like.
   example `classic_fallback_frame_stall`) or `<tile>_q<level>_<levels>_<meeting levels>` (for example
   `glow_q0_meter_meter`, `classic_qx_none_none`); a report with the governor section adds
   `_d<drops>_<last drop or none>` (for example `glow_q2_meter_meter_d3_cost`,
-  `glow_q0_meter_meter_d0_none`). A storage error still answers 204 and logs one warn
+  `glow_q0_meter_meter_d0_none`); a report with the audio section adds
+  `_a<loss bucket><concealment bucket>`, each bucket 0 (under 0.5 %), 1 (under 2 %), 2 (under 5 %) or
+  3 (5 % or more), or `_axx` when no reading came in (for example `glow_q2_meter_meter_d3_cost_a01`,
+  `classic_qx_none_none_a00`). A storage error still answers 204 and logs one warn
   `r1_meet_tile_report_failed` / `store_failed` (a look-up failure: `peek_failed`, answered 503). The
   ticket, its digest and every id are never logged.
 - **The table.** `screening_v2.r1_meet_tile_reports`, one row per Meet booking (cascades with the
@@ -5196,9 +5222,16 @@ and what the browser looked like.
   `uptime_s_last`, and (0160) `gov_drops`, `gov_climbs`, `gov_last_drop`, `gov_ceiling`,
   `gov_first_drop_s`, `gov_first_drop_live_s`, `gov_l0_s` to `gov_l4_s`, `gov_l0_ms` to `gov_l3_ms`
   (all null until a report with the section arrives; a later report with it replaces them, one without
-  it leaves them). At most 40 reports per booking (later ones are ignored). service_role only. The API
-  writes through `record_r1_meet_tile_report_v2` (0160); 0158's `record_r1_meet_tile_report` stays for
-  an API from before 0160.
+  it leaves them), and (0161) `audio_samples`, `audio_packets_received`, `audio_packets_lost`,
+  `audio_loss_x100`, `audio_jitter_ms`, `audio_jitter_ms_max`, `audio_conceal_x100`,
+  `audio_conceal_events`, `audio_worst_x100`, `audio_worst_at_live_s`, `audio_jb_ms`,
+  `audio_playout_synth_x100`, `audio_playout_synth_events`, `audio_long_tasks`, `audio_long_task_ms`
+  (the same rule: null until a report with the section, replaced whole by a later one, kept by one
+  without it). At most 40 reports per booking (later ones are ignored). service_role only. The API
+  writes through `record_r1_meet_tile_report_v3(p_booking_id, p_now, p_report jsonb)` (0161: the
+  report as one JSON object; it records through 0160's `record_r1_meet_tile_report_v2` and then the
+  audio section, so a later section only needs a `create or replace` of v3). 0160's v2 and 0158's
+  `record_r1_meet_tile_report` stay for an API from before 0161 or 0160.
 - **Reading a call's report** (read-only; put the round id in):
 
   ```sql
@@ -5228,6 +5261,38 @@ and what the browser looked like.
   other than our script; `raf_ms_last` far from 16-17 = the browser's own frame cadence was slow;
   `viewport_w`/`viewport_h` other than 1280x720 or `dpr_x100` other than 100 = Recall rendered the page
   at another size; `cores` = what Recall's machine told the page.
+
+  The audio at a glance (same filter):
+
+  ```sql
+  select t.audio_samples, t.audio_packets_received, t.audio_packets_lost,
+         t.audio_loss_x100 / 100.0 as loss_pct, t.audio_conceal_x100 / 100.0 as conceal_pct,
+         t.audio_conceal_events, t.audio_worst_x100 / 100.0 as worst_window_pct, t.audio_worst_at_live_s,
+         t.audio_jitter_ms, t.audio_jitter_ms_max, t.audio_jb_ms,
+         t.audio_playout_synth_x100 / 100.0 as playout_glitch_pct, t.audio_playout_synth_events,
+         t.audio_long_tasks, t.audio_long_task_ms, t.cores, t.uptime_s_last
+    from screening_v2.r1_meet_tile_reports t
+    join screening_v2.r1_meet_bookings b on b.id = t.booking_id
+   where b.round_id = '<round id>';
+  ```
+
+  **How to read the audio numbers.** They describe her voice as it reached the bridge page, before
+  Recall captures the page's sound for the meeting.
+  - *Loss and concealment near zero (under 0.5 %), yet crackle was heard in the meeting:* the voice
+    arrived clean, so the fault is before the link (the generated speech itself, in the voice worker)
+    or after the page (Recall's capture of the page's sound, or Meet). Check a recording of the speech
+    on our side next.
+  - *Concealment with the worst window at the start (`audio_worst_at_live_s` small) and a low figure
+    for the whole call:* the trouble was start-up load (the page, the bot's machine or the link
+    warming up); look at `audio_long_tasks` and the governor's start for the same call.
+  - *Concealment throughout (the worst window close to the whole-call figure):* the link or the bot's
+    machine. Loss and jitter high as well = the network between LiveKit and Recall's machine; loss
+    low but long tasks many or long (`audio_long_task_ms` in seconds) = the bot's machine is starved
+    and cannot play out in time.
+  - *`audio_playout_synth_x100` well above 0:* the browser itself had to invent sound while playing
+    (an output glitch on Recall's machine), whatever the network did.
+  - *`audio_samples` 0:* the page was live but never read her audio (no track, or the browser gave no
+    statistics): the report says nothing about the voice for that call.
 
   **How to read a call (the governor).** The start-up can no longer cause a drop, so:
   - *Healthy:* `gov_drops` 0, nearly all time in `gov_l0_s`, `gov_l0_ms` well under 25.
