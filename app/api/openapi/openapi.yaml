@@ -8797,9 +8797,16 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: job_id
+          in: query
+          required: false
+          description: An Ashby job mapping (ashby_job_mappings.id, as GET /api/candidates/ashby-jobs lists them). The figures then come from the job rollup (0162), where a candidate counts under the job of its newest application link, and the HR probe is scoped to that mapping. Not together with role_id.
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
-          description: Funnel summary. meta states whether HR stage tracking is observable, whether the server carries 0098's columns, when the roll-up last RAN (from its heartbeat, not from the data), and the trailing window it recomputes — each a fact the dashboard renders rather than deduces from the counts.
+          description: Funnel summary. meta states whether HR stage tracking is observable, whether the server carries 0098's columns, when the roll-up last RAN (from its heartbeat, not from the data), and the trailing window it recomputes — each a fact the dashboard renders rather than deduces from the counts. filters states which role or job filter the figures were computed under.
           content:
             application/json:
               schema:
@@ -8811,7 +8818,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '400':
-          description: Invalid date or role filter.
+          description: Invalid date, role or job filter, or role_id and job_id together.
           content:
             application/json:
               schema:
@@ -9090,15 +9097,22 @@ paths:
           required: false
           schema:
             type: string
+        - name: job_id
+          in: query
+          required: false
+          description: An Ashby job mapping id; the figures come from the job rollup (0162). Not together with role_id.
+          schema:
+            type: string
+            format: uuid
       responses:
         '200':
-          description: Funnel summary (totals, conversions, series). Empty until the rollup is refreshed.
+          description: Funnel summary (totals, conversions, series, and filters — the role or job filter applied). Empty until the rollup is refreshed.
           content:
             application/json:
               schema:
                 type: object
         '400':
-          description: Invalid date or role filter.
+          description: Invalid date, role or job filter, or role_id and job_id together.
           content:
             application/json:
               schema:
@@ -10922,6 +10936,19 @@ components:
           description: Newest refreshed_at among the rows IN THIS WINDOW. Null for an empty window, which says nothing about whether the roll-up has run — use meta.rollup_refreshed_at for that.
         meta:
           $ref: '#/components/schemas/FunnelMeta'
+        filters:
+          type: object
+          description: The filter these figures were computed under, stated so the dashboard never infers it. Both null when unfiltered. Absent on an API from before 0162 (which refuses job_id), so a client that asked for a job and does not find it here must not show the figures under that job's name.
+          required: [role_id, job_id]
+          properties:
+            role_id:
+              type: string
+              format: uuid
+              nullable: true
+            job_id:
+              type: string
+              format: uuid
+              nullable: true
     FunnelMeta:
       type: object
       description: Facts the dashboard renders rather than infers. Every attempt to deduce these from the counts was wrong for the configuration this system ships with.

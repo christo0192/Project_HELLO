@@ -80,6 +80,14 @@ export interface FunnelSummaryInput {
   from?: string;
   to?: string;
   roleId?: string;
+  /**
+   * An Ashby job mapping (`ashby_job_mappings.id`, 0162). The window is then
+   * read from the JOB rollup (`funnel_stage_daily_job`) filtered to that
+   * mapping, and the HR probe is scoped to it. Without it, the read is exactly
+   * the role rollup as before. Never together with `roleId`: the routes refuse
+   * both with a 400, and this loader throws rather than pick one.
+   */
+  jobId?: string;
   /** Reported as `meta.refresh_window_days`; purely informational. */
   refreshWindowDays?: number;
   /**
@@ -87,7 +95,8 @@ export interface FunnelSummaryInput {
    *
    * They are NOT aggregated when exactly one rollup row contributes to a day —
    * which a `role_id` filter guarantees, because the grain is unique on
-   * (cohort_day, role_id). On a day where that role saw ONE candidate,
+   * (cohort_day, role_id), and a `job_id` filter likewise on
+   * (cohort_day, job_mapping_id). On a day where that role saw ONE candidate,
    * `median_ttfc_sec` is that individual's time-to-first-connect. Fine for an
    * admin; not something to widen to every interviewer.
    */
@@ -150,6 +159,18 @@ export interface FunnelMeta {
   refresh_window_days: number;
 }
 
+/**
+ * Which filter this summary was computed under, stated so the dashboard never
+ * has to infer it. The web deploys before the API: an API from before 0162
+ * refuses `job_id` outright (its strict query schema answers 400), and a
+ * response that does not SAY it applied the job is never shown under a job's
+ * name. Both null when unfiltered.
+ */
+export interface FunnelSummaryFilters {
+  role_id: string | null;
+  job_id: string | null;
+}
+
 export interface FunnelSummary {
   range: { from: string; to: string };
   totals: Record<string, number>;
@@ -157,6 +178,7 @@ export interface FunnelSummary {
   series: Array<Record<string, unknown>>;
   refreshed_at: string | null;
   meta: FunnelMeta;
+  filters: FunnelSummaryFilters;
 }
 
 /** Fields 0098 adds. Absent until that migration is applied. */
@@ -170,6 +192,12 @@ const LEGACY_COUNT_FIELDS = FUNNEL_COUNT_FIELDS.filter(
 
 const SELECT_COLUMNS = `cohort_day, role_id, ${FUNNEL_COUNT_FIELDS.join(', ')}, median_ttfc_sec, p95_ttfc_sec, refreshed_at`;
 const SELECT_COLUMNS_LEGACY = `cohort_day, role_id, ${LEGACY_COUNT_FIELDS.join(', ')}, median_ttfc_sec, p95_ttfc_sec, refreshed_at`;
+/**
+ * The job rollup (0162) was created with every 0098 column, so it has no
+ * legacy column set: a server without it has no job table at all, and that
+ * read fails rather than falls back.
+ */
+const SELECT_COLUMNS_JOB = `cohort_day, job_mapping_id, ${FUNNEL_COUNT_FIELDS.join(', ')}, median_ttfc_sec, p95_ttfc_sec, refreshed_at`;
 
 /** PostgREST surfaces an unknown column as 42703. */
 function isUndefinedColumn(error: unknown): boolean {
@@ -185,6 +213,19 @@ export async function loadFunnelSummary(
   supabase: FunnelReader,
   input: FunnelSummaryInput = {},
 ): Promise<FunnelSummary> {
+  if (input.roleId && input.jobId) {
+    // The routes answer this with a 400 before calling; reaching here is a
+    // programming error, and summing one filter under the other's name is the
+    // exact mistake the `filters` field exists to prevent.
+    throw new Error('funnel summary: role and job filters are exclusive');
+  }
+  // The job filter reads the job rollup keyed by mapping; every other request
+  // reads the role rollup exactly as before 0162.
+  const byJob = Boolean(input.jobId);
+  const table = byJob ? 'funnel_stage_daily_job' : 'funnel_stage_daily';
+  const key = byJob ? 'job_mapping_id' : 'role_id';
+  const keyValue = byJob ? input.jobId : input.roleId;
+
   const to = input.to ?? funnelDayOffset(0);
   const requestedFrom = input.from ?? funnelDayOffset(29);
   const minFrom = funnelDayBefore(to, FUNNEL_MAX_SPAN_DAYS);
@@ -207,13 +248,13 @@ export async function loadFunnelSummary(
     const read = await readAllPages<Record<string, unknown>>((first, last) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       let q: any = supabase
-        .from('funnel_stage_daily')
+        .from(table)
         .select(columns)
         .gte('cohort_day', from)
         .lte('cohort_day', to)
         .order('cohort_day', { ascending: true })
-        .order('role_id', { ascending: true });
-      if (input.roleId) q = q.eq('role_id', input.roleId);
+        .order(key, { ascending: true });
+      if (keyValue) q = q.eq(key, keyValue);
       return q.range(first, last);
     }, FUNNEL_MAX_PAGES);
     return read.ok ? { data: read.rows, error: null } : { data: null, error: read.error };
@@ -272,6 +313,9 @@ export async function loadFunnelSummary(
         // role, so one wired job must not arm the band for candidates who all
         // arrived through an unwired one.
         if (input.roleId) mq = mq.eq('role_id', input.roleId);
+        // Scoped to the filtered job: only that mapping's synced links can make
+        // its HR figures observable.
+        if (input.jobId) mq = mq.eq('id', input.jobId);
         return mq.range(first, last);
       }, HR_PROBE_MAX_PAGES);
       if (!mapRead.ok) {
@@ -347,7 +391,7 @@ export async function loadFunnelSummary(
   })();
 
   let schemaCurrent = true;
-  let { data, error } = await run(SELECT_COLUMNS);
+  let { data, error } = await run(byJob ? SELECT_COLUMNS_JOB : SELECT_COLUMNS);
   // SCHEMA SKEW. The API image and the migration ship separately in this
   // project, and migrations are an operator-gated step that has lagged before.
   // Naming 0098's columns unconditionally would make `GET
@@ -355,7 +399,7 @@ export async function loadFunnelSummary(
   // during that window, with a sanitized message giving no hint why. Fall back
   // to the 0090 column set and report the new fields as zero, which is exactly
   // what they are until the rollup is recomputed.
-  if (error && isUndefinedColumn(error)) {
+  if (!byJob && error && isUndefinedColumn(error)) {
     schemaCurrent = false;
     ({ data, error } = await run(SELECT_COLUMNS_LEGACY));
   }
@@ -467,6 +511,10 @@ export async function loadFunnelSummary(
       rollup_refreshed_at: rollupRefreshedAt ?? null,
       rollup_freshness_known: rollupRefreshedAt !== undefined,
       refresh_window_days: input.refreshWindowDays ?? 30,
+    },
+    filters: {
+      role_id: byJob ? null : input.roleId ?? null,
+      job_id: byJob ? input.jobId ?? null : null,
     },
   };
 }

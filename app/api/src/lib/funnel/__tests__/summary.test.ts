@@ -35,6 +35,8 @@ function kindOf(rec: Recorded): 'window' | 'freshness' | 'links' | 'mappings' {
   if (rec.table === 'ashby_job_mappings') return 'mappings';
   if (rec.table === 'funnel_rollup_runs') return 'freshness';
   if (rec.table === 'funnel_stage_daily') return 'window';
+  // The job rollup (0162) serves the window when a job filter is asked for.
+  if (rec.table === 'funnel_stage_daily_job') return 'window';
   // THROW, never default. A silent fallback would serve one query's handler to
   // another and quietly make half the suite assert against the wrong read.
   throw new Error(`unexpected table in funnel summary: ${rec.table}`);
@@ -566,6 +568,99 @@ describe('loadFunnelSummary — figures', () => {
     const { reader } = healthy({ window: () => ok([row({ role_id: 'role-a' })]) });
     const out = await loadFunnelSummary(reader, { omitTimings: true });
     expect(out.series[0]).toMatchObject({ role_id: null });
+  });
+});
+
+describe('loadFunnelSummary — the Ashby job filter (0162)', () => {
+  const JOB = '0b9a2f4e-6c1d-4e8a-9f3b-2a7c5d8e1f60';
+
+  /** A job-rollup row: the role row's counters keyed by job_mapping_id. */
+  function jobRow(over: Record<string, unknown> = {}) {
+    const { role_id: _r, ...counters } = row();
+    return { ...counters, job_mapping_id: JOB, ...over };
+  }
+
+  it('reads the JOB rollup filtered to that mapping, in (cohort_day, job_mapping_id) order', async () => {
+    const { reader, calls } = healthy({ window: () => ok([jobRow({ dialed: 6, candidates_total: 9 })]) });
+    const out = await loadFunnelSummary(reader, { jobId: JOB });
+
+    const windows = calls.filter((c) => kindOfCall(c) === 'window');
+    expect(windows.map((c) => c.table)).toEqual(['funnel_stage_daily_job']);
+    expect(windows[0].ops).toContainEqual(['eq', 'job_mapping_id', JOB]);
+    expect(windows[0].ops).toContainEqual(['order', 'cohort_day', { ascending: true }]);
+    expect(windows[0].ops).toContainEqual(['order', 'job_mapping_id', { ascending: true }]);
+    expect(windows[0].ops.map(([op, col]) => `${op}:${col}`)).not.toContain('eq:role_id');
+    expect(windows[0].columns).toContain('job_mapping_id');
+    expect(windows[0].columns).not.toContain('role_id');
+    expect(windows[0].columns).toContain('candidates_total');
+    expect(out.totals.dialed).toBe(6);
+    expect(out.totals.candidates_total).toBe(9);
+    expect(out.meta.schema_current).toBe(true);
+  });
+
+  it('says which filter it applied: the job, and no role', async () => {
+    const { reader } = healthy({ window: () => ok([jobRow()]) });
+    expect((await loadFunnelSummary(reader, { jobId: JOB })).filters).toEqual({ role_id: null, job_id: JOB });
+  });
+
+  it('says which filter it applied: the role, and no job; nothing when unfiltered', async () => {
+    const a = healthy();
+    expect((await loadFunnelSummary(a.reader, { roleId: 'role-b' })).filters).toEqual({ role_id: 'role-b', job_id: null });
+    const b = healthy();
+    expect((await loadFunnelSummary(b.reader)).filters).toEqual({ role_id: null, job_id: null });
+  });
+
+  it('scopes the HR probe to that one mapping', async () => {
+    // Several jobs share one role, and a wired one must not arm the band for a
+    // job whose links were never synced.
+    const { reader, calls } = healthy({ window: () => ok([jobRow()]) });
+    await loadFunnelSummary(reader, { jobId: JOB });
+    const maps = calls.find((c) => c.table === 'ashby_job_mappings')!;
+    expect(maps.ops).toContainEqual(['eq', 'id', JOB]);
+    expect(maps.ops.map(([op, col]) => `${op}:${col}`)).not.toContain('eq:role_id');
+    expect(maps.ops).toContainEqual(['not', 'ai_screening_stage_id', 'is', null]);
+    expect(maps.ops).toContainEqual(['not', 'reference_check_stage_id', 'is', null]);
+  });
+
+  it('keeps omitTimings and the single-person strip on a job-filtered day', async () => {
+    const { reader } = healthy({
+      window: () => ok([jobRow({ candidates_total: 1, connects_total: 1, total_call_seconds: 300, median_ttfc_sec: 12, p95_ttfc_sec: 12 })]),
+    });
+    const out = await loadFunnelSummary(reader, { jobId: JOB, omitTimings: true });
+    expect(out.series[0]).not.toHaveProperty('median_ttfc_sec');
+    expect(out.series[0]).not.toHaveProperty('total_call_seconds');
+    // The job id never reaches a series row; role_id stays the null it always was.
+    expect(out.series[0]).not.toHaveProperty('job_mapping_id');
+    expect(out.series[0]).toMatchObject({ role_id: null, candidates_total: 1 });
+  });
+
+  it('fails (no legacy fallback) when the job rollup cannot be read, e.g. the API is ahead of 0162', async () => {
+    const { reader, calls } = healthy({ window: () => fail('42P01') });
+    await expect(loadFunnelSummary(reader, { jobId: JOB })).rejects.toThrow('failed to load funnel summary');
+    expect(calls.filter((c) => kindOfCall(c) === 'window')).toHaveLength(1);
+    const unknownColumn = healthy({ window: () => fail('42703') });
+    await expect(loadFunnelSummary(unknownColumn.reader, { jobId: JOB })).rejects.toThrow('failed to load funnel summary');
+    expect(unknownColumn.calls.filter((c) => kindOfCall(c) === 'window')).toHaveLength(1);
+  });
+
+  it('refuses a role AND a job filter rather than pick one', async () => {
+    const { reader, calls } = healthy();
+    await expect(loadFunnelSummary(reader, { roleId: 'role-b', jobId: JOB })).rejects.toThrow(/exclusive/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('leaves the unfiltered and role-filtered reads exactly as before 0162', async () => {
+    for (const input of [{}, { roleId: 'role-b' }]) {
+      const { reader, calls } = healthy();
+      await loadFunnelSummary(reader, input);
+      const windows = calls.filter((c) => kindOfCall(c) === 'window');
+      expect(windows.map((c) => c.table)).toEqual(['funnel_stage_daily']);
+      expect(windows[0].columns.startsWith('cohort_day, role_id, entered_parse,')).toBe(true);
+      expect(windows[0].ops).toContainEqual(['order', 'role_id', { ascending: true }]);
+      expect(calls.map((c) => c.table)).not.toContain('funnel_stage_daily_job');
+      const maps = calls.find((c) => c.table === 'ashby_job_mappings')!;
+      expect(maps.ops.map(([op, col]) => `${op}:${col}`)).not.toContain('eq:id');
+    }
   });
 });
 

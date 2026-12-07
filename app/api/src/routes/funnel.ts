@@ -17,7 +17,8 @@
  * the response is counts, ISO days and derived ratios read from the
  * `funnel_stage_daily` rollup. No name, phone, email, transcript, résumé text
  * or candidate id crosses this boundary — the rollup has no column that could
- * carry one. `role_id` is nulled during per-day aggregation.
+ * carry one. `role_id` is nulled during per-day aggregation, and the job
+ * rollup's `job_mapping_id` never reaches a series row.
  */
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
@@ -31,7 +32,7 @@ import { env } from '../lib/env.js';
 export const funnelRouter = Router();
 
 /**
- * GET /api/funnel/summary?from&to&role_id
+ * GET /api/funnel/summary?from&to&(role_id|job_id)
  * Topline funnel over a date window (default trailing 30d), the derived
  * stage-to-stage conversions, and the per-day series for the trend charts.
  * Empty until the rollup has been refreshed at least once.
@@ -46,8 +47,11 @@ funnelRouter.get(
         from: req.query.from as string | undefined,
         to: req.query.to as string | undefined,
         roleId: req.query.role_id as string | undefined,
-        // Per-day latency percentiles are not aggregated on a role-filtered
-        // day and can describe a single candidate. Admin keeps them.
+        // An Ashby job (0162): read from the job rollup; never with role_id
+        // (the schema answers that 400 before this runs).
+        jobId: req.query.job_id as string | undefined,
+        // Per-day latency percentiles are not aggregated on a role- or
+        // job-filtered day and can describe a single candidate. Admin keeps them.
         omitTimings: true,
         refreshWindowDays: env.funnelRollupWindowDays,
       });

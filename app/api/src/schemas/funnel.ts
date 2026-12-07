@@ -27,16 +27,24 @@ export const FUNNEL_STAGES = [
 ] as const;
 
 /**
- * GET /api/admin/funnel/summary — bounded date window + optional role filter.
- * Dates are optional; the handler defaults to a trailing 30-day window.
+ * GET /api/funnel/summary and GET /api/admin/funnel/summary — bounded date
+ * window + an optional role OR Ashby job filter. Dates are optional; the
+ * handler defaults to a trailing 30-day window. `job_id` is an
+ * `ashby_job_mappings.id` (0162 reads the job rollup for it); it cannot be
+ * combined with `role_id`, which is answered 400 like any invalid query.
  */
 export const funnelSummaryQuerySchema = z
   .object({
     from: dayString.optional(),
     to: dayString.optional(),
     role_id: uuidSchema.optional(),
+    job_id: uuidSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => !(v.role_id && v.job_id), {
+    message: 'filter by role_id or by job_id, not both',
+    path: ['job_id'],
+  });
 
 export type FunnelSummaryQueryInput = z.infer<typeof funnelSummaryQuerySchema>;
 
