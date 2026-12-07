@@ -107,8 +107,6 @@ import type {
   ScorecardMetricTemplate,
   ScorecardMetricUpdateInput,
   SessionDetail,
-  SharedCandidateView,
-  SharedMeResponse,
   StartLiveKitResult,
   StartScreeningResult,
   StatusTransitionResponse,
@@ -151,14 +149,6 @@ export const api = {
   // Phase 9: bounded public status + authoritative /api/me
   status: () => request<PublicStatus>('/api/status'),
   getMe: () => request<MeResponse>('/api/me'),
-
-  // M039: the shared candidate scorecard view, the only routes a shared viewer
-  // may call. The web asks /api/shared/me only after /api/me said 403.
-  getSharedMe: () => request<SharedMeResponse>('/api/shared/me'),
-  getSharedCandidate: (id: string) =>
-    request<SharedCandidateView>(`/api/shared/candidates/${encodeURIComponent(id)}`),
-  getSharedInterviewRound: (roundId: string) =>
-    request<SharedCandidateView>(`/api/shared/interview-rounds/${encodeURIComponent(roundId)}`),
 
   // Roles
   listRoles: () => request<Role[]>('/api/roles'),

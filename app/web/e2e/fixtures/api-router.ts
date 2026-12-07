@@ -331,13 +331,6 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/health', () => ok({ ok: true })],
   ['GET', '/api/status', (_r, db) => ok(db.status)],
   ['GET', '/api/me', (_r, db) => ok(db.me)],
-  // M039: the shared view. The seeded user is staff (`db.me` has no `principal`, which reads as staff), so
-  // the app asks the two shared reads only on a staff 404/403 (the D5 fallback) and the API's answer for an
-  // unknown id is this one 404. The app no longer asks /api/shared/me (the principal comes from /api/me);
-  // its entry stays only because the API route still exists.
-  ['GET', '/api/shared/me', () => ({ status: 503, json: { error: 'service_unavailable' } })],
-  ['GET', '/api/shared/candidates/:id', () => ({ status: 404, json: { error: 'not_found' } })],
-  ['GET', '/api/shared/interview-rounds/:id', () => ({ status: 404, json: { error: 'not_found' } })],
 
   // ── Roles + Ask Hello drafting ─────────────────────────────────────
   // Every row carries `has_ashby_mapping`, derived the way the API derives
