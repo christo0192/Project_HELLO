@@ -54,6 +54,7 @@ import type {
   CandidatePreflightResult,
   CandidateDetail,
   CandidatePhoneAttemptsResponse,
+  CandidateAshbyJob,
   CandidatesSummary,
   CandidateInviteExchangeResponse,
   CandidateInviteResult,
@@ -268,6 +269,9 @@ export const api = {
     ),
   getCandidatesSummary: () =>
     request<CandidatesSummary>('/api/candidates/summary'),
+  /** The non-archived Ashby jobs the Candidates page filters by (viewer+). */
+  listCandidateAshbyJobs: () =>
+    request<{ jobs: CandidateAshbyJob[] }>('/api/candidates/ashby-jobs'),
 
   // ── R1 (WebRTC sales role-play): HR side ────────────────────────
   // Sends and lifecycle actions need interviewer or above (owner or admin);

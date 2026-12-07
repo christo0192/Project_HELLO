@@ -846,6 +846,9 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/appeals': ONE_CANDIDATE,
   '/api/candidate-consent/template': ONE_RECORD,
   '/api/candidates/:id': ONE_CANDIDATE,
+  // The Candidates page job filter: the non-archived Ashby job mappings, four fields each.
+  '/api/candidates/ashby-jobs':
+    'grows with Ashby mappings (configuration), not candidates; paged past the row cap and bounded at 5 pages with an explicit error, and no id-list read',
   '/api/candidates/:id/ashby-workflow': ONE_CANDIDATE,
   '/api/candidates/:id/interview-rounds': ONE_CANDIDATE,
   '/api/candidates/:id/phone-attempts': ONE_CANDIDATE,

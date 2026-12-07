@@ -54,13 +54,15 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import {
   candidateMatchesJobState,
+  candidatesCarryJobId,
   candidatesCarryJobStatus,
   hasMappingStatuses,
+  jobFilterOptions,
   roleFilterOptions,
   roleMatchesJobState,
   shouldResetRoleFilter,
 } from "../lib/mapped-roles";
-import type { Candidate, Role } from "../types";
+import type { Candidate, CandidateAshbyJob, Role } from "../types";
 import type { CandidateFilters, CandidateListView, CandidateSortKey } from "../components/talent";
 import { CandidateButton, CandidateInput } from "../components/design/candidate";
 import {
@@ -360,7 +362,7 @@ export function CandidatesPage() {
   const { search: listSearch } = useLocation();
   const filters = parseCandidateFilters(searchParams);
   const filterKey = buildCandidateSearch(filters).toString();
-  const { roleId } = filters;
+  const { roleId, jobId: urlJobId } = filters;
   const view = parseCandidateListView(searchParams);
   // Read through a ref: the filter callbacks below are memoised on the filters
   // alone, and a stale closure would put back the size the reader just changed.
@@ -506,6 +508,37 @@ export function CandidatesPage() {
   }, []);
   useEffect(loadRoles, [loadRoles]);
 
+  /**
+   * The Ashby jobs the dropdown lists (owner request 2026-12-07): every
+   * non-archived job mapping, by its saved name. Read once; choosing a job
+   * filters the rows already loaded, so it never refetches the list.
+   *
+   * `jobsFailed` covers every way the read cannot answer, an API older than
+   * the route (404) included: the page then keeps its ROLE dropdown exactly as
+   * before. The call sits inside the promise chain so even a synchronous throw
+   * lands in the fallback rather than breaking the page.
+   */
+  const [jobs, setJobs] = useState<CandidateAshbyJob[]>([]);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
+  const [jobsFailed, setJobsFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve()
+      .then(() => api.listCandidateAshbyJobs())
+      .then((body) => {
+        if (!live) return;
+        if (!body || !Array.isArray(body.jobs)) throw new Error("malformed jobs payload");
+        setJobs(body.jobs);
+        setJobsLoaded(true);
+      })
+      .catch(() => {
+        if (live) setJobsFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
   useEffect(() => {
     loadCandidates(roleId);
   }, [roleId, loadCandidates]);
@@ -561,6 +594,13 @@ export function CandidatesPage() {
     [applyFilters],
   );
 
+  // Picking a job clears any `?role=` (the dropdown no longer offers roles);
+  // "All jobs" clears both.
+  const setJob = useCallback(
+    (nextJob: string) => applyFilters({ jobId: nextJob || null, roleId: null }),
+    [applyFilters],
+  );
+
   // The role filter lists only the roles the server flags `has_ashby_mapping`
   // (a live, paused or drift Ashby job mapping), by role title (owner
   // decision, M008), or every role on an API older than the flag. A role in
@@ -601,6 +641,67 @@ export function CandidatesPage() {
     setSearchParams(searchFor({ ...filters, jobState: null }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dropUnusableScope, filterKey, setSearchParams]);
+
+  // THE ASHBY JOB DROPDOWN (owner request 2026-12-07). One role can be mapped
+  // to several Ashby jobs, so the dropdown lists JOBS and filters the loaded
+  // rows on their own `ashby_job_id`, client-side, where the Active / Paused
+  // scope is applied: every figure, strip, chip and the table re-base on the
+  // job as they re-base on a role. `?role=` links keep working (server-side
+  // load, "Role:" chip); the role is just no longer offered here.
+  //
+  // FALLBACK, no regression: the web and the API deploy separately. When the
+  // jobs read fails, or the loaded rows do not carry `ashby_job_id`, the ROLE
+  // dropdown is shown exactly as before and a `job` in the URL is dropped
+  // (REPLACE) once that is known. The "rows lack it" verdict is kept across a
+  // reload, so the control does not flip while a role reloads the list.
+  const rowsLackJobIdNow =
+    rawCandidates && rawCandidates.length > 0 ? !candidatesCarryJobId(rawCandidates) : null;
+  const rowsLackJobIdRef = useRef(false);
+  if (rowsLackJobIdNow !== null) rowsLackJobIdRef.current = rowsLackJobIdNow;
+  const rowsLackJobId = rowsLackJobIdNow ?? rowsLackJobIdRef.current;
+  const jobsSettled = jobsLoaded || jobsFailed;
+  const jobOptions = useMemo(() => jobFilterOptions(jobs, roles), [jobs, roles]);
+  /**
+   * The job dropdown can answer: jobs read, at least one job to offer, rows
+   * carry the id. An EMPTY job list is role mode too: an interviewer is shown
+   * only the mappings they own, and mappings are made by admins, so theirs can
+   * be empty while their roles are mapped. They keep the role dropdown they
+   * had rather than losing the control altogether.
+   */
+  const jobMode = jobsLoaded && jobOptions.length > 0 && !rowsLackJobId;
+  /** Show today's role dropdown instead. Neither shows until the jobs read settles. */
+  const roleMode = jobsSettled && !jobMode;
+  /**
+   * The EFFECTIVE job: what the URL asked for, if the job filter can answer it
+   * AND the job is one of the options. An unknown job (archived since the link
+   * was made, or another owner's) filters nothing while the effect below drops
+   * it, so the page never paints an empty list for a job it cannot name.
+   */
+  const selectedJob = jobMode && urlJobId ? jobOptions.find((option) => option.id === urlJobId) : undefined;
+  const jobId = selectedJob ? urlJobId : null;
+  // A deep link with `?job=` waits for the jobs read rather than flashing the
+  // unscoped set, then either applies or is dropped.
+  const awaitingJobs = urlJobId !== null && !jobsSettled;
+  const dropUnusableJob = urlJobId !== null && roleMode;
+  useEffect(() => {
+    if (!dropUnusableJob) return;
+    setSearchParams(searchFor({ ...filters, jobId: null }), { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dropUnusableJob, filterKey, setSearchParams]);
+  // A job not among the options falls back to "All jobs": only once the jobs
+  // have loaded, never because the read failed.
+  const resetJob = jobMode && shouldResetRoleFilter(urlJobId, jobsLoaded, jobOptions);
+  useEffect(() => {
+    if (!resetJob) return;
+    setSearchParams(searchFor({ ...filters, jobId: null }), { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetJob, filterKey, setSearchParams]);
+  /** The loaded rows inside the chosen job (all of them with none). Client-side only. */
+  const jobScoped = useMemo(() => {
+    if (!rawCandidates) return null;
+    return jobId ? rawCandidates.filter((c) => c.ashby_job_id === jobId) : rawCandidates;
+  }, [rawCandidates, jobId]);
+
   /** Roles in the scope: feeds the Pipeline-by-role panel (a role-level funnel). */
   const scopedRoles = useMemo(
     () => (jobState && roleStatusesAvailable ? roles.filter((r) => roleMatchesJobState(r, jobState)) : roles),
@@ -608,21 +709,22 @@ export function CandidatesPage() {
   );
   /** Candidates inside the Ashby job scope; the rest of the page reads this. */
   const candidates = useMemo(() => {
-    if (!rawCandidates || awaitingRoles) return null;
-    if (!jobState) return rawCandidates;
-    return rawCandidates.filter((c) => candidateMatchesJobState(c, jobState, perCandidate, roleById));
-  }, [rawCandidates, awaitingRoles, jobState, perCandidate, roleById]);
+    if (!jobScoped || awaitingRoles || awaitingJobs) return null;
+    if (!jobState) return jobScoped;
+    return jobScoped.filter((c) => candidateMatchesJobState(c, jobState, perCandidate, roleById));
+  }, [jobScoped, awaitingRoles, awaitingJobs, jobState, perCandidate, roleById]);
   /**
    * Per-segment counts for the Active / Paused control. Computed over the SAME
-   * loaded set the rows come from (the role-scoped load) with the SAME
-   * predicate, so a segment's number is exactly the rows it shows.
+   * loaded set the rows come from (the role-scoped load, narrowed to the
+   * chosen Ashby job) with the SAME predicate, so a segment's number is
+   * exactly the rows it shows.
    */
   const jobStateCounts = useMemo(() => {
-    if (!rawCandidates || !statusesAvailable) return null;
+    if (!jobScoped || !statusesAvailable) return null;
     const count = (state: "active" | "paused") =>
-      rawCandidates.filter((c) => candidateMatchesJobState(c, state, perCandidate, roleById)).length;
-    return { all: rawCandidates.length, active: count("active"), paused: count("paused") };
-  }, [rawCandidates, statusesAvailable, perCandidate, roleById]);
+      jobScoped.filter((c) => candidateMatchesJobState(c, state, perCandidate, roleById)).length;
+    return { all: jobScoped.length, active: count("active"), paused: count("paused") };
+  }, [jobScoped, statusesAvailable, perCandidate, roleById]);
   // The dropdown lists ALL mapped roles whatever the scope; the scope and the
   // role intersect.
   const roleOptions = useMemo(() => roleFilterOptions(roles), [roles]);
@@ -742,20 +844,23 @@ export function CandidatesPage() {
     null,
   );
 
-  // From the EFFECTIVE scope, so an unusable `?ashby=` never leaves a chip-less row.
-  const active = hasActiveFilters({ ...filters, jobState });
+  // From the EFFECTIVE scope and job, so an unusable `?ashby=` or `?job=` never
+  // leaves a chip-less row.
+  const active = hasActiveFilters({ ...filters, jobState, jobId });
   /** Active filters other than the Ashby scope, which re-bases the figures instead of narrowing them. */
-  const narrowed = hasActiveFilters({ ...filters, jobState: null });
+  const narrowed = hasActiveFilters({ ...filters, jobState: null, jobId });
   const jobStateLabel = jobState === "active" ? "Active" : jobState === "paused" ? "Paused" : null;
   const roleTitle = roles.find((r) => r.id === roleId)?.title;
+  /** The job's name stands where the role title stood (the loaded cohort's name). */
+  const cohortTitle = selectedJob?.label ?? roleTitle;
 
   const phoneProgressUnknown = useMemo(
     () => anyPhoneProgressUnknown(candidates ?? []),
     [candidates],
   );
 
-  // Live count per DISPLAY status from the currently loaded (role-scoped)
-  // set: the same key the row badge and the status filter use.
+  // Live count per DISPLAY status from the currently loaded set (scoped by
+  // role, Ashby job and Active / Paused): the same key the row badge and the status filter use.
   const statusCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const c of candidates ?? []) {
@@ -863,7 +968,9 @@ export function CandidatesPage() {
           question the page is opened with ("how is each role doing"), and it
           follows the page's role filter so drilling into one role narrows the
           chart with it. */}
-      <RolePipelinePanel roles={scopedRoles} roleId={roleId} />
+      {/* With a job chosen the panel narrows to that job's ROLE (it stays a
+          role-level funnel); a role-less job leaves it as with no filter. */}
+      <RolePipelinePanel roles={scopedRoles} roleId={selectedJob?.roleId ?? roleId} />
 
       {/* Filter bar — one panel, so the whole filter contract reads as a
           single control surface rather than four stacked rows. */}
@@ -939,7 +1046,26 @@ export function CandidatesPage() {
                 ]}
               />
             )}
-            {roleOptions.length > 0 && (
+            {jobMode && jobOptions.length > 0 && (
+              <Combobox
+                id="job-filter"
+                aria-label="Filter by Ashby job"
+                size="md"
+                floating
+                value={jobId ?? ""}
+                onChange={setJob}
+                options={[
+                  { value: "", label: "All jobs" },
+                  ...jobOptions.map((option) => ({ value: option.id, label: option.label })),
+                ]}
+                placeholder="All jobs"
+                searchLabel="Search jobs"
+                listLabel="Ashby jobs"
+                noun={["job", "jobs"]}
+                className="w-full sm:w-56"
+              />
+            )}
+            {roleMode && roleOptions.length > 0 && (
               <Combobox
                 id="role-filter"
                 aria-label="Filter by role"
@@ -968,8 +1094,9 @@ export function CandidatesPage() {
             className="mt-3"
             action={<RetryButton onRetry={loadRoles} />}
           >
-            Roles couldn't load, so the Agent and Role columns show a dash and the role filter is
-            missing.
+            {jobMode
+              ? "Roles couldn't load, so the Agent and Role columns show a dash."
+              : "Roles couldn't load, so the Agent and Role columns show a dash and the role filter is missing."}
           </InlineNotice>
         )}
 
@@ -1033,13 +1160,13 @@ export function CandidatesPage() {
               tone: candidateStatusMark(status),
             }))}
             footnote={
-              // The cohort is the LOADED set, which the role filter narrows
-              // server-side but the status filter does not. Said plainly,
+              // The cohort is the LOADED set, which a role (server-side) or an
+              // Ashby job (in the browser) narrows but the status filter does not. Said plainly,
               // because the heading a few pixels above can read "1 of 3" and a
               // picture under it is taken to be a picture of the 1.
               narrowed
                 ? `Across all ${candidates.length.toLocaleString()} loaded candidates${
-                    roleTitle ? ` in ${roleTitle}` : ''
+                    cohortTitle ? ` in ${cohortTitle}` : ''
                   }${jobStateLabel ? ` (${jobStateLabel} Ashby jobs)` : ''}, not the current filter.`
                 : jobStateLabel
                   ? `${jobStateLabel} Ashby jobs only.`
@@ -1167,6 +1294,12 @@ export function CandidatesPage() {
               <FilterChip
                 label={`Ashby jobs: ${jobStateLabel}`}
                 onRemove={() => applyFilters({ jobState: null })}
+              />
+            )}
+            {selectedJob && (
+              <FilterChip
+                label={`Job: ${selectedJob.label}`}
+                onRemove={() => applyFilters({ jobId: null })}
               />
             )}
             {roleTitle && (

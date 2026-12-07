@@ -663,6 +663,12 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
   // null (no link / archived / missing / unreadable). Same additive contract
   // as resume_review: a failure degrades to null, never fails the list.
   const jobStatus = new Map<string, AshbyJobStatus>();
+  // The id of that same mapping (`ashby_job_mappings.id`, never the Ashby
+  // `external_job_id`), set for exactly the candidates `jobStatus` holds a
+  // status for, so the two fields always agree: the Candidates page filters by
+  // Ashby job on it client-side. It falls out of the mappings read above; no
+  // extra query.
+  const jobId = new Map<string, string>();
   // False when the per-candidate status could not be computed completely (a
   // failed or truncated links/mappings read). The field is then OMITTED from
   // every row so the web falls back to the role-level rule instead of showing
@@ -724,7 +730,10 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
       }
       for (const [candidateId, mappingId] of byCandidate) {
         const status = statusByMapping.get(mappingId);
-        if (status) jobStatus.set(candidateId, status);
+        if (status) {
+          jobStatus.set(candidateId, status);
+          jobId.set(candidateId, mappingId);
+        }
       }
       jobStatusKnown = true;
     } catch { /* additive only — never fails the list */ }
@@ -766,7 +775,11 @@ candidatesRouter.get('/', requireRole('viewer'), validateQuery(listCandidatesQue
       // enabled (Live) | paused | drift (Out of sync) of the Ashby job this
       // candidate applied through; null when there is none to report.
       // Omitted entirely (not null) when the status could not be computed.
-      ...(jobStatusKnown || ids.length === 0 ? { ashby_job_status: jobStatus.get(row.id) ?? null } : {}),
+      // ashby_job_id: that same mapping's id, under exactly the same contract
+      // (present on every row or on none; null when ashby_job_status is null).
+      ...(jobStatusKnown || ids.length === 0
+        ? { ashby_job_status: jobStatus.get(row.id) ?? null, ashby_job_id: jobId.get(row.id) ?? null }
+        : {}),
       // dial_count / phone_state / phone_state_reason / last_dialed_at.
       // null dial_count = unknown; 0 = never dialled. The reason is
       // interviewer+ only (same floor as /:id/phone-cycles).
@@ -821,6 +834,83 @@ candidatesRouter.get('/summary', requireRole('viewer'), async (req, res, next) =
     average_score: scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 10) / 10 : null,
     recommendation_distribution: distribution,
   });
+});
+
+/** One Ashby job the Candidates page can filter by (`GET /api/candidates/ashby-jobs`). */
+export interface CandidateAshbyJob {
+  /** `ashby_job_mappings.id`: the value a list row's `ashby_job_id` carries. */
+  id: string;
+  /** The mapping's saved job name (`label`), trimmed; null when it has none. */
+  name: string | null;
+  status: AshbyJobStatus;
+  /** The HELLO role the job screens for; null for a role-less (AI Interview) mapping. */
+  role_id: string | null;
+}
+
+/**
+ * Page ceiling of the jobs read: 5 x 1,000 mappings. Mappings grow with
+ * configuration, not candidates (production holds a handful), so past this the
+ * route fails closed with an error rather than answering a silently short list.
+ */
+const ASHBY_JOBS_MAX_PAGES = 5;
+
+/** A mapping row as the jobs read selects it, projected to the four public fields. */
+function projectAshbyJob(row: Record<string, unknown>): CandidateAshbyJob | null {
+  if (typeof row.id !== 'string') return null;
+  // A status the code does not know is dropped, as the list's ashby_job_status
+  // drops it: no row can be attributed to such a job, so it filters nothing.
+  if (row.status !== 'enabled' && row.status !== 'paused' && row.status !== 'drift') return null;
+  const label = typeof row.label === 'string' ? row.label.trim() : '';
+  return {
+    id: row.id,
+    name: label === '' ? null : label,
+    status: row.status,
+    role_id: typeof row.role_id === 'string' ? row.role_id : null,
+  };
+}
+
+// The Ashby jobs the Candidates page filters by — viewer and above. Every
+// NON-ARCHIVED `ashby_job_mappings` row, any mapping_kind (an AI Interview
+// mapping has no role and is still a job candidates flow through), live and
+// paused alike: the filter must reach every candidate the list can show.
+//
+// Exactly four fields leave: the mapping id (what each list row's
+// `ashby_job_id` carries), the saved job name, the status and the role. Never
+// the Ashby external job id, stage ids or the owner. The live Ashby directory
+// (Mission Control `/jobs`) is admin-only, audited and calls Ashby; this reads
+// only our own saved names.
+//
+// Interviewer sees only mappings they own (the owner rule of the candidate
+// list and GET /api/roles); admin and viewer see all. No audit row: the same
+// kind of unaudited viewer read as GET /api/roles. A database error is an
+// error response, never an empty list (the page then keeps its role filter).
+// Paged past PostgREST's row cap, bounded at ASHBY_JOBS_MAX_PAGES pages; past
+// the bound it is an error, never a short list.
+//
+// Declared before `/:id`, whose uuid param check would otherwise answer it 400.
+candidatesRouter.get('/ashby-jobs', requireRole('viewer'), async (req, res, next) => {
+  const page = await readAllPages<Record<string, unknown>>((from, to) => {
+    let q = supabase
+      .from('ashby_job_mappings')
+      .select('id, label, status, role_id')
+      .is('archived_at', null)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+    if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
+    return q.range(from, to);
+  }, ASHBY_JOBS_MAX_PAGES);
+  if (!page.ok) return next(page.error);
+  // Pages are separate requests: a mapping created between two of them can
+  // repeat a row. Keep the first copy.
+  const seen = new Set<string>();
+  const jobs: CandidateAshbyJob[] = [];
+  for (const row of page.rows) {
+    const job = projectAshbyJob(row);
+    if (!job || seen.has(job.id)) continue;
+    seen.add(job.id);
+    jobs.push(job);
+  }
+  res.json({ jobs });
 });
 
 // Manual phone request — interviewer/admin. This route only creates/adopts the

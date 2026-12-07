@@ -402,10 +402,23 @@ const ROUTES: Array<[string, string, Handler]> = [
     // application link points at. The fixture has one mapping per mapped role
     // and links each candidate to their role's mapping; unmapped roles (and
     // role-less candidates) have no link, so null.
-    const statusOf = (roleKey: string | null) =>
-      db.ashby.mappings.find((m) => m.roleId === roleKey)?.status ?? null;
-    return ok(rows.map((c) => ({ ...c, ashby_job_status: c.role_id ? statusOf(c.role_id) : null })));
+    // `ashby_job_id` is that same mapping's id (the Candidates job filter).
+    const mappingOf = (roleKey: string | null) => db.ashby.mappings.find((m) => m.roleId === roleKey) ?? null;
+    return ok(rows.map((c) => {
+      const mapping = c.role_id ? mappingOf(c.role_id) : null;
+      return { ...c, ashby_job_status: mapping?.status ?? null, ashby_job_id: mapping?.id ?? null };
+    }));
   }],
+  // The Candidates job filter: every non-archived mapping (archive REMOVES a
+  // fixture mapping), four fields each.
+  ['GET', '/api/candidates/ashby-jobs', (_r, db) => ok({
+    jobs: db.ashby.mappings.map((m) => ({
+      id: m.id,
+      name: m.label?.trim() || null,
+      status: m.status,
+      role_id: m.roleId || null,
+    })),
+  })],
   ['GET', '/api/candidates/:id', ({ params }, db) => {
     const detail = db.candidateDetail(params.id);
     return detail ? ok(detail) : notFound('candidate');
