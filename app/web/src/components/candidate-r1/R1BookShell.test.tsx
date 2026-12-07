@@ -65,6 +65,120 @@ function selectorsOf(css: string): string[] {
   return selectors.filter(Boolean);
 }
 
+interface CssRule {
+  selectors: string[];
+  body: string;
+  /** The at-rules around it, outermost first (e.g. `@supports selector(:has(*))`). */
+  at: string[];
+}
+
+/** Every style rule with its declarations and the at-rules it sits in (keyframes left out). */
+function rulesOf(css: string): CssRule[] {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules: CssRule[] = [];
+  const stack: string[] = [];
+  let buffer = '';
+  let index = 0;
+  while (index < plain.length) {
+    const char = plain[index];
+    if (char === '{') {
+      const head = buffer.trim();
+      buffer = '';
+      if (head.startsWith('@')) {
+        stack.push(head);
+        index += 1;
+        continue;
+      }
+      const end = plain.indexOf('}', index);
+      if (!stack.some((at) => at.startsWith('@keyframes'))) {
+        rules.push({ selectors: splitTopLevel(head), body: plain.slice(index + 1, end), at: [...stack] });
+      }
+      index = end + 1;
+      continue;
+    }
+    if (char === '}') {
+      stack.pop();
+      buffer = '';
+    } else {
+      buffer += char;
+    }
+    index += 1;
+  }
+  return rules;
+}
+
+const HAS_GUARD = '@supports selector(:has(*))';
+
+describe('the booking theme holds without :has()', () => {
+  // Every :has() rule only adds polish: a browser without it (older WebViews, in-app browsers)
+  // still shows focus on every control, marks every chosen and every wrong control, lays out the
+  // result cards and paints the page dark.
+  const rules = rulesOf(read(STYLESHEET));
+  const guarded = (rule: CssRule): boolean => rule.at.includes(HAS_GUARD);
+  const removesOutline = (rule: CssRule): boolean => /(?:^|;)\s*outline:\s*(?:none|0)\s*(?:;|$)/.test(rule.body);
+  const drawsOutline = (rule: CssRule): boolean => /outline:\s*2px solid/.test(rule.body);
+
+  it('reads the stylesheet', () => {
+    expect(rules.length).toBeGreaterThan(150);
+    expect(rules.filter(guarded).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('takes no focus ring away outside the :has() guard unless the same control keeps one', () => {
+    const offenders: string[] = [];
+    for (const rule of rules.filter((r) => !guarded(r) && removesOutline(r))) {
+      for (const selector of rule.selectors) {
+        // A heading the page focuses itself (tabindex -1) after a change, never reached by Tab.
+        if (/^\.r1-lexy h[12]:focus$/.test(selector)) continue;
+        // A field whose ring is drawn by the same rule (outline: none, then its own outline).
+        if (drawsOutline(rule)) continue;
+        // A control inside a label whose :focus-within ring needs no :has().
+        const label = /^(\.r1-lexy \.[\w-]+) input(?:\[[^\]]+\])?:focus-visible$/.exec(selector)?.[1];
+        if (label && rules.some((r) => !guarded(r) && r.selectors.includes(`${label}:focus-within`) && drawsOutline(r))) continue;
+        offenders.push(selector);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('draws every focus ring that uses :has() only inside the guard, over a ring that needs none', () => {
+    const hasFocus = rules.filter((r) => r.selectors.some((s) => s.includes(':has(') && /focus/.test(s)));
+    expect(hasFocus.length).toBeGreaterThan(0);
+    for (const rule of hasFocus) expect(guarded(rule), rule.selectors.join(', ')).toBe(true);
+    // The base rings: chips, consent boxes and application choices.
+    const base = (selector: string) =>
+      rules.some((r) => !guarded(r) && r.selectors.includes(selector) && drawsOutline(r));
+    expect(base('.r1-lexy .r1-book__chip:focus-within')).toBe(true);
+    expect(base('.r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible')).toBe(true);
+    expect(base('.r1-lexy .r1-book__choice:focus-within')).toBe(true);
+  });
+
+  it('marks chosen and wrong controls on the control itself, without :has()', () => {
+    const plain = (selector: string, pattern: RegExp) =>
+      rules.some((r) => !guarded(r) && r.selectors.includes(selector) && !selector.includes(':has(') && pattern.test(r.body));
+    expect(plain('.r1-lexy .r1-book__chips--days .r1-book__chip[data-checked="true"]::after', /background: var\(--lx-accent\)/)).toBe(true);
+    expect(plain('.r1-lexy .r1-book__chips--times .r1-book__chip[data-checked="true"]::after', /border: solid/)).toBe(true);
+    expect(plain('.r1-lexy .candidate-consent__item input[type="checkbox"]:checked', /background-image: url/)).toBe(true);
+    expect(plain('.r1-lexy .r1-book__choice input:checked', /border: 7px solid/)).toBe(true);
+    expect(plain('.r1-lexy .r1-book__input[aria-invalid="true"]', /border-color: var\(--lx-error\)/)).toBe(true);
+    expect(plain('.r1-lexy .candidate-consent__item input[type="checkbox"][aria-invalid="true"]', /border-color: var\(--lx-error\)/)).toBe(true);
+  });
+
+  it('never puts :has() in a selector list with other selectors (one invalid selector drops the whole rule)', () => {
+    const mixed = rules.filter((r) => r.selectors.length > 1 && r.selectors.some((s) => s.includes(':has(')));
+    expect(mixed.map((r) => r.selectors.join(', ')).filter((list) => !/^html:has\(\.r1-lexy\), body:has\(\.r1-lexy\)$/.test(list))).toEqual([]);
+    // The result cards and the manage page's booking are laid out by the shell's layout, not :has().
+    expect(read(STYLESHEET)).not.toContain(':not(:has(form))');
+    expect(rules.some((r) => r.selectors.includes('.r1-lexy[data-layout="card"] .r1-book'))).toBe(true);
+  });
+
+  it('paints the page dark around and below the shell without :has()', () => {
+    const backdrop = rules.find((r) => r.selectors.includes('.r1-lexy::after'));
+    expect(backdrop?.body).toMatch(/position: fixed/);
+    expect(backdrop?.body).toMatch(/inset: -50vh 0/);
+    expect(backdrop?.body).toMatch(/background: var\(--lx-bg\)/);
+  });
+});
+
 describe('the booking theme is scoped to the booking pages', () => {
   it('every rule of r1-book-lexy.css applies only inside .r1-lexy', () => {
     const selectors = selectorsOf(read(STYLESHEET));

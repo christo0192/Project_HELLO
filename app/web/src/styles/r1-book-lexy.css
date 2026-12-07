@@ -70,6 +70,16 @@
 /* Overscroll and the area under a short page match the theme (only while a booking page is open).
    The one colour outside the token block: html and body sit outside .r1-lexy, so it is --lx-bg's value. */
 html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
+/* The same without :has(): the shell paints the whole viewport (and past it, for overscroll)
+   behind itself, so no light band shows around or below a short page. */
+.r1-lexy::after {
+  content: '';
+  position: fixed;
+  inset: -50vh 0;
+  z-index: -1;
+  background: var(--lx-bg);
+  pointer-events: none;
+}
 /* Lexy's column keeps its colour the full height of a long page; the panel sticks inside it. */
 .r1-lexy::before {
   content: '';
@@ -493,6 +503,8 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 }
 .r1-lexy .candidate-consent__item:has(input:checked) { border-color: var(--lx-accent-line-strong); background: var(--lx-surface-checked); }
 .r1-lexy .candidate-consent__item:has(input[aria-invalid="true"]) { border-color: var(--lx-error); }
+/* A box in error is marked on the box itself too (no :has() needed). */
+.r1-lexy .candidate-consent__item input[type="checkbox"][aria-invalid="true"] { border-color: var(--lx-error); }
 .r1-lexy .candidate-consent__item:has(input:disabled) { cursor: not-allowed; }
 .r1-lexy .candidate-consent__item input[type="checkbox"] {
   -webkit-appearance: none;
@@ -513,8 +525,12 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   /* The tick, in the accent's ink (#06121f). */
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l3 3 6-6.6' fill='none' stroke='%2306121f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
-.r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible { outline: none; }
-.r1-lexy .candidate-consent__item:has(input:focus-visible) { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+.r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+/* Where :has() exists, the ring moves out to the whole row (polish only). */
+@supports selector(:has(*)) {
+  .r1-lexy .candidate-consent__item input[type="checkbox"]:focus-visible { outline: none; }
+  .r1-lexy .candidate-consent__item:has(input:focus-visible) { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+}
 .r1-lexy .r1-book__section > .r1-book__field + .r1-book__field { margin-top: 12px; }
 
 /* The error summary */
@@ -598,16 +614,16 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 /* ── Outcome cards, and the manage page's booking ────────────────────────────────────────── */
 
 .r1-lexy .candidate-status-card:not([role="status"]),
-.r1-lexy .r1-book:not(:has(form)) {
+.r1-lexy[data-layout="card"] .r1-book {
   max-width: 560px;
   padding-top: 12vh;
   animation: r1-lexy-rise 460ms var(--lx-ease) both;
 }
-.r1-lexy .r1-book:not(:has(form)) { max-width: 600px; padding-top: 8vh; }
+.r1-lexy[data-layout="card"] .r1-book { max-width: 600px; padding-top: 8vh; }
 .r1-lexy .candidate-status-card .candidate-eyebrow,
-.r1-lexy .r1-book:not(:has(form)) > .candidate-eyebrow { margin-bottom: 10px; }
+.r1-lexy[data-layout="card"] .r1-book > .candidate-eyebrow { margin-bottom: 10px; }
 .r1-lexy .candidate-status-card h1,
-.r1-lexy .r1-book:not(:has(form)) > h1 {
+.r1-lexy[data-layout="card"] .r1-book > h1 {
   margin: 0;
   color: var(--lx-text);
   font-size: clamp(30px, 3vw, 42px);
@@ -630,15 +646,15 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 }
 .r1-lexy .candidate-status-card .r1-book__when { animation: r1-lexy-rise 520ms var(--lx-ease) 160ms both; }
 .r1-lexy .candidate-status-card > .candidate-muted,
-.r1-lexy .r1-book:not(:has(form)) > .candidate-muted { margin-top: 14px; font-size: 16px; }
+.r1-lexy[data-layout="card"] .r1-book > .candidate-muted { margin-top: 14px; font-size: 16px; }
 .r1-lexy .candidate-status-card > :is(h1, .r1-book__when) + .candidate-muted { color: var(--lx-text); }
 .r1-lexy .candidate-status-card > .r1-book__actions,
-.r1-lexy .r1-book:not(:has(form)) > .r1-book__actions { max-width: 360px; margin-top: 28px; }
-.r1-lexy .r1-book:not(:has(form)) > .r1-book__notice { margin: 18px 0 0; border-color: var(--lx-accent-line); background: var(--lx-accent-soft); color: var(--lx-text); }
-.r1-lexy .r1-book:not(:has(form)) > .r1-book__section { margin-top: 40px; }
-.r1-lexy .r1-book:not(:has(form)) > .r1-book__section > .candidate-muted { margin: 0 0 18px; }
-.r1-lexy .r1-book:not(:has(form)) > .r1-book__section > .r1-book__actions { max-width: none; margin-top: 24px; }
-.r1-lexy .r1-book:not(:has(form)) > .r1-book__section > .candidate-consent__items { margin-top: 18px; }
+.r1-lexy[data-layout="card"] .r1-book > .r1-book__actions { max-width: 360px; margin-top: 28px; }
+.r1-lexy[data-layout="card"] .r1-book > .r1-book__notice { margin: 18px 0 0; border-color: var(--lx-accent-line); background: var(--lx-accent-soft); color: var(--lx-text); }
+.r1-lexy[data-layout="card"] .r1-book > .r1-book__section { margin-top: 40px; }
+.r1-lexy[data-layout="card"] .r1-book > .r1-book__section > .candidate-muted { margin: 0 0 18px; }
+.r1-lexy[data-layout="card"] .r1-book > .r1-book__section > .r1-book__actions { max-width: none; margin-top: 24px; }
+.r1-lexy[data-layout="card"] .r1-book > .r1-book__section > .candidate-consent__items { margin-top: 18px; }
 .r1-lexy .r1-book__actions > .r1-book__hint { margin: -2px 0 6px; }
 
 /* The choice of application */
@@ -662,6 +678,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
 .r1-lexy .r1-book__choice:has(input:checked) { padding: 12px 16px; border: 1px solid var(--lx-accent); background: var(--lx-accent-soft); font-weight: 650; }
 .r1-lexy .r1-book__choice:has(input:disabled) { color: var(--lx-muted); cursor: not-allowed; }
 .r1-lexy .r1-book__choice:focus-within { outline: 2px solid var(--lx-accent); outline-offset: 3px; }
+/* A checked application is marked by its own radio (an inner dot), whatever the browser. */
 .r1-lexy .r1-book__choice input {
   -webkit-appearance: none;
   appearance: none;
@@ -675,6 +692,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   cursor: inherit;
 }
 .r1-lexy .r1-book__choice input:checked { border: 7px solid var(--lx-accent); background: var(--lx-accent-ink); }
+/* The label's :focus-within ring above needs no :has(); the radio's own ring would double it. */
 .r1-lexy .r1-book__choice input:focus-visible { outline: none; }
 .r1-lexy .r1-book__choice span { min-width: 0; overflow-wrap: anywhere; }
 
@@ -733,7 +751,7 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   .r1-lexy .r1-book__chips--times .r1-book__chip[data-checked="true"]::after { right: 12px; }
   .r1-lexy .r1-notice__body { max-height: 260px; padding: 4px 16px 14px; }
   .r1-lexy .candidate-status-card:not([role="status"]),
-  .r1-lexy .r1-book:not(:has(form)) { padding-top: 8px; }
+  .r1-lexy[data-layout="card"] .r1-book { padding-top: 8px; }
 }
 
 /* ── Motion reduced: movement goes, short fades stay; nothing is hidden ─────────────────────── */

@@ -378,3 +378,103 @@ test.describe('manage page states @shots', () => {
     });
   }
 });
+
+test.describe('booking pages without :has() @shots', () => {
+  // A faithful stand-in for a browser without :has() (older WebViews, in-app browsers): every
+  // stylesheet is served with each rule that uses :has() dropped, and every
+  // `@supports selector(:has(*))` block removed, exactly as such a browser would ignore them.
+  const NOHAS = process.env.BOOK_NOHAS_DIR ?? path.join(SHOTS, 'nohas');
+
+  async function withoutHas(page: Page): Promise<void> {
+    await page.route((url) => url.pathname.endsWith('.css'), async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const strip = (css: string): string =>
+        css
+          // Comments first: a browser never reads one as part of a selector.
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/@supports selector\(:has\(\*\)\)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '')
+          .replace(/[^{}]*:has\([^{}]*\{[^{}]*\}/g, '');
+      // Vite's dev server answers a CSS import with a module holding the CSS as one string.
+      const next = body.replace(
+        /(const __vite__css = ")((?:[^"\\]|\\.)*)(")/,
+        (_all, open: string, css: string, close: string) => open + strip(css) + close,
+      );
+      await route.fulfill({ response, body: next });
+    });
+  }
+
+  async function shootNoHas(page: Page, project: string, name: string): Promise<void> {
+    mkdirSync(NOHAS, { recursive: true });
+    await page.screenshot({ path: path.join(NOHAS, `${name}-${project}.png`), caret: 'hide' });
+  }
+
+  test('keyboard focus on a consent box, and the booked card', async ({ book }, testInfo) => {
+    const project = testInfo.project.name;
+    const { page } = book;
+    await withoutHas(page);
+    await openBook(book);
+    // The stand-in took effect: no rule of the booking theme uses :has() any more.
+    const hasRules = await page.evaluate(() =>
+      Array.from(document.styleSheets).flatMap((sheet) => {
+        try {
+          return Array.from(sheet.cssRules).map((rule) => rule.cssText).filter((text) => text.includes(':has('));
+        } catch {
+          return [];
+        }
+      }),
+    );
+    expect(hasRules).toEqual([]);
+    await orbReady(page);
+    await fillForm(page);
+    await page.getByRole('checkbox', { name: 'I confirm I am located in India.' }).uncheck();
+    // Reach the first purpose box with the keyboard: from the notice region, one Tab.
+    await page.getByRole('region', { name: 'Full notice' }).focus();
+    await page.keyboard.press('Tab');
+    const box = page.getByRole('group', { name: 'Please agree to each purpose separately' }).getByRole('checkbox').first();
+    await expect(box).toBeFocused();
+    const ring = await box.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return `${style.outlineStyle} ${style.outlineWidth}`;
+    });
+    expect(ring).toBe('solid 2px');
+    await box.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(400);
+    await shootNoHas(page, project, 'form-consent-focus');
+
+    await page.getByRole('checkbox', { name: 'I confirm I am located in India.' }).check();
+    await submitBook(page);
+    await expect(heading(page, 'Your interview is booked')).toBeVisible(AFTER_SUBMIT);
+    await page.waitForTimeout(1500);
+    await shootNoHas(page, project, 'booked');
+    // Without :has() the page's own background stays the app's light one, so the shell's fixed
+    // backdrop must cover the viewport and beyond (overscroll) in the theme's dark.
+    const backdrop = await page.evaluate(() => {
+      const main = document.querySelector('.r1-lexy') as HTMLElement;
+      const after = getComputedStyle(main, '::after');
+      return {
+        html: getComputedStyle(document.documentElement).backgroundColor,
+        position: after.position,
+        top: after.top,
+        background: after.backgroundColor,
+      };
+    });
+    console.log(`[nohas] html background ${backdrop.html}; backdrop ${backdrop.position} ${backdrop.top} ${backdrop.background}`);
+    expect(backdrop).toMatchObject({ position: 'fixed', background: 'rgb(13, 15, 20)' });
+    book.expectHealthy();
+  });
+
+  test('the manage page booking card', async ({ book }, testInfo) => {
+    const project = testInfo.project.name;
+    const { page } = book;
+    await withoutHas(page);
+    await openManage(book);
+    await expect(heading(page, 'Your interview with Lexy')).toBeVisible();
+    await orbReady(page);
+    await page.getByRole('button', { name: 'Change the time' }).focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await shootNoHas(page, project, 'manage-view-focus');
+    book.expectHealthy();
+  });
+});
