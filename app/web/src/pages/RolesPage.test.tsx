@@ -2022,11 +2022,22 @@ describe('Reordering questions — the array is the call, so moving a row moves 
       .map((el) => (el as HTMLInputElement).value);
   }
 
-  /** Each row's section select, top to bottom ('' = no section). */
+  /** Each row's section, top to bottom ('' = no section), as its picker holds it. */
   function sections(): string[] {
-    return screen
-      .getAllByRole('combobox', { name: /^Section for question \d+$/ })
-      .map((el) => (el as HTMLSelectElement).value);
+    return Array.from(document.querySelectorAll('[data-question-section]')).map(
+      (el) => el.getAttribute('data-question-section') ?? '',
+    );
+  }
+
+  /** The row's section picker: a Combobox trigger named "Section for question N <current>". */
+  function sectionPicker(n: number): HTMLElement {
+    return screen.getByRole('button', { name: new RegExp(`^Section for question ${n} `) });
+  }
+
+  /** Pick a section for row N the way a recruiter does: open the picker, choose by name. */
+  async function choose(n: number, label: string) {
+    await userEvent.click(sectionPicker(n));
+    await userEvent.click(screen.getByRole('option', { name: label }));
   }
 
   function headings(): string[] {
@@ -2126,16 +2137,12 @@ describe('Reordering questions — the array is the call, so moving a row moves 
 
   it("changes a row's compartment IN PLACE with its section select, including to none", async () => {
     await open();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Section for question 4' }), {
-      target: { value: 'stability' },
-    });
+    await choose(4, 'Stability');
     expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
     expect(headings()).toEqual(['Introduction', 'Profile relevance', 'Stability', 'Compensation and notice']);
     announced('Question 4 is now in Stability.');
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Section for question 5' }), {
-      target: { value: '' },
-    });
+    await choose(5, 'Additional questions');
     expect(headings()).toEqual(['Introduction', 'Profile relevance', 'Stability', 'Additional questions']);
     announced('Question 5 is now in Additional questions.');
 
@@ -2149,13 +2156,45 @@ describe('Reordering questions — the array is the call, so moving a row moves 
   it('is the way INTO a compartment that has no questions yet', async () => {
     await open();
     expect(screen.queryByRole('heading', { level: 4, name: 'Stability' })).not.toBeInTheDocument();
-    const select = screen.getByRole('combobox', { name: 'Section for question 3' });
-    // Every compartment is offered, plus "no compartment".
-    expect(within(select).getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).toEqual([
-      'introduction', 'profile_relevance', 'shift_fit', 'stability', 'compensation', '',
+    // The picker names the row's current section.
+    expect(sectionPicker(3)).toHaveAccessibleName('Section for question 3 Profile relevance');
+    await userEvent.click(sectionPicker(3));
+    // Every compartment is offered, plus "no compartment", in a listbox.
+    const list = screen.getByRole('listbox', { name: 'Sections' });
+    expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Introduction', 'Profile relevance', 'Shift fit', 'Stability', 'Compensation and notice', 'Additional questions',
     ]);
-    fireEvent.change(select, { target: { value: 'stability' } });
+    await userEvent.click(within(list).getByRole('option', { name: 'Stability' }));
     expect(screen.getByRole('heading', { level: 4, name: 'Stability' })).toBeInTheDocument();
+    // The row did not move, and focus is back on its picker.
+    expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+    expect(sectionPicker(3)).toHaveFocus();
+  });
+
+  it('is keyboard operable: open with Enter, arrow to a section, Enter picks it', async () => {
+    await open();
+    const user = userEvent.setup();
+    sectionPicker(4).focus();
+    await user.keyboard('{Enter}');
+    // Starts on the current section (Shift fit); one down is Stability.
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(sections()[3]).toBe('stability');
+    announced('Question 4 is now in Stability.');
+    expect(sectionPicker(4)).toHaveFocus();
+  });
+
+  it('shows a section this build does not know as chosen, without renaming it', async () => {
+    const drifted = {
+      ...ROLE,
+      screening_template: [
+        ROLE.screening_template[0],
+        { id: 'q2', question: 'How do you pick your tools?', weight: 1, category: 'tooling_fit' as unknown as 'stability' },
+      ],
+    };
+    await open(drifted as unknown as typeof ROLE);
+    expect(sectionPicker(2)).toHaveAccessibleName('Section for question 2 Unrecognised section');
+    const body = await saved();
+    expect(body[1].category).toBe('tooling_fit');
   });
 
   it('INSERTS a question directly after a row, in that row\'s compartment, focused, with a fresh id', async () => {
@@ -2261,7 +2300,7 @@ describe('Reordering questions — the array is the call, so moving a row moves 
     expect(screen.getAllByText(hint)).toHaveLength(1);
     const relevance = screen.getByRole('heading', { level: 4, name: 'Profile relevance' });
     expect(relevance.parentElement).toHaveTextContent(hint);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Section for question 4' }), { target: { value: 'stability' } });
+    await choose(4, 'Stability');
     expect(screen.getAllByText(hint)).toHaveLength(2);
   });
 

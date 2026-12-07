@@ -32,8 +32,8 @@ import {
   PageHeader,
   Pagination,
   SectionHeader,
+  Combobox,
   SegmentedControl,
-  SelectField,
   SlideOver,
   TextArea,
   TextField,
@@ -129,8 +129,23 @@ const PERSONALISED_HINT =
  */
 const QUESTION_ROW_DRAG_TYPE = "application/x-hello-question-row";
 
-/** The bucket select's value for "no compartment". */
+/** The section picker's value for "no compartment". */
 const NO_SECTION = "";
+
+/**
+ * The section picker's options: every compartment, then "no compartment", and
+ * — only for a row that already carries one — a compartment this build does
+ * not know, so the picker can show it as chosen without inventing a name.
+ */
+function sectionOptions(current: ScreeningCategory | undefined, known: boolean) {
+  const options = (Object.keys(SCREENING_CATEGORY_LABELS) as ScreeningCategory[]).map((category) => ({
+    value: category as string,
+    label: SCREENING_CATEGORY_LABELS[category],
+  }));
+  options.push({ value: NO_SECTION, label: UNCATEGORISED_SECTION_LABEL });
+  if (!known && current != null) options.push({ value: current, label: UNKNOWN_SECTION_LABEL });
+  return options;
+}
 
 /** Where a dragged question would land: a gap in the list, and a bucket. */
 interface DropTarget {
@@ -1629,21 +1644,25 @@ function RoleForm({
                       {/* THE ROW'S COMPARTMENT, changed where it stands. The
                           only way into a compartment that has no questions
                           yet, and the way out of every one. */}
-                      <div className="w-44">
-                        <SelectField
-                          size="sm"
+                      {/* The design system's picker, never a native select
+                          (owner rule: no operating-system grey list on a
+                          recruiter screen). Six fixed names, so no search box;
+                          in flow, not floating, because the row is inside a
+                          scrolling form. Its trigger is named "Section for
+                          question N" plus the current section. */}
+                      <div className="w-48" data-question-section={q.category ?? NO_SECTION}>
+                        <Combobox
+                          id={`${q.rowKey}-section`}
                           aria-label={`Section for question ${n}`}
+                          size="sm"
+                          searchable={false}
                           value={q.category ?? NO_SECTION}
-                          onChange={(e) => setRowBucket(q.rowKey, e.target.value)}
-                        >
-                          {(Object.keys(SCREENING_CATEGORY_LABELS) as ScreeningCategory[]).map((category) => (
-                            <option key={category} value={category}>
-                              {SCREENING_CATEGORY_LABELS[category]}
-                            </option>
-                          ))}
-                          <option value={NO_SECTION}>{UNCATEGORISED_SECTION_LABEL}</option>
-                          {!known && <option value={q.category}>{UNKNOWN_SECTION_LABEL}</option>}
-                        </SelectField>
+                          onChange={(value) => setRowBucket(q.rowKey, value)}
+                          options={sectionOptions(q.category, known)}
+                          placeholder="Section"
+                          searchLabel={`Section for question ${n}`}
+                          listLabel="Sections"
+                        />
                       </div>
                       {/* `aria-disabled` at the ends, NOT `disabled`, for the
                           reason the Rephrase button gives below: a real
