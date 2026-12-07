@@ -104,6 +104,7 @@ describe('0138 shape', () => {
     // 0160_r1_meet_tile_report_governor.sql (Meet tile health report governor section) adds columns to r1_meet_tile_reports and one function; it touches none of these tables.
     // 0161_r1_meet_tile_report_audio.sql (Meet tile health report audio section) adds columns to r1_meet_tile_reports and one function; it touches none of these tables.
     // 0162_funnel_job_rollup.sql (the funnel rollup by Ashby job) adds funnel_stage_daily_job, v_funnel_candidate_job and one function and lifts refresh_funnel_rollup; it touches none of these tables.
+    // 0163_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -127,6 +128,7 @@ describe('0138 shape', () => {
       '0160_r1_meet_tile_report_governor.sql',
       '0161_r1_meet_tile_report_audio.sql',
       '0162_funnel_job_rollup.sql',
+      '0163_question_parts.sql',
     ]);
   });
 

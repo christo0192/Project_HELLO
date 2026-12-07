@@ -13,6 +13,7 @@ on:
       - 'scripts/test-scorecard-scale.sh'
       - 'scripts/test-scorecard-communication.sh'
       - 'scripts/test-candidate-questions.sh'
+      - 'scripts/test-question-parts.sh'
       - 'scripts/test-gate-transcript.sh'
       - 'scripts/test-r1-foundation.sh'
       - 'scripts/test-phone-0125.sh'
@@ -49,6 +50,7 @@ on:
       - 'scripts/test-scorecard-scale.sh'
       - 'scripts/test-scorecard-communication.sh'
       - 'scripts/test-candidate-questions.sh'
+      - 'scripts/test-question-parts.sh'
       - 'scripts/test-gate-transcript.sh'
       - 'scripts/test-r1-foundation.sh'
       - 'scripts/test-phone-0125.sh'
@@ -184,6 +186,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Ask Hello 0101 one-live-job index (isolated real Postgres)
         run: bash scripts/test-role-drafts-index.sh
+
+  question-parts-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # 0163 adds the table the phone bot's auto question parts are stored in.
+      # Every vitest suite mocks Supabase, so this is the only execution of it.
+      - name: Auto question parts 0163 table (isolated real Postgres)
+        run: bash scripts/test-question-parts.sh
 
   candidate-questions-test:
     runs-on: ubuntu-latest
