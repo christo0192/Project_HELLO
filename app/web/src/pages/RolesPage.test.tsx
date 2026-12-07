@@ -9,7 +9,7 @@
  *   - Keyboard and focus management
  */
 
-import { fireEvent, render as rtlRender, screen, waitFor, act, within } from '@testing-library/react';
+import { createEvent, fireEvent, render as rtlRender, screen, waitFor, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -1003,14 +1003,13 @@ describe('Rephrase — the way out of an unforgiving question gate', () => {
     );
   });
 
-  it('DISCARDS the rewrite when the row moved underneath it', async () => {
+  it('LANDS ON THE ROW IT WAS ASKED FOR when a row above it is removed', async () => {
     // THREE ROWS, DELIBERATELY. The index is not an identity: remove a row
     // above the one being rephrased and that index now addresses what used to
-    // be the row BELOW it, so the rewrite of one question silently replaces a
-    // different one. With only two rows the shifted index falls off the end
-    // and a naive `prev.map((q,i) => i === idx ? … : q)` is a harmless no-op
-    // — the fixture passed with the guard deleted, which is the one thing a
-    // regression test must not do.
+    // be the row BELOW it. This used to be handled by DISCARDING the rewrite;
+    // rows now carry their own identity (`rowKey`), so the rewrite follows the
+    // question it was asked for to its new position, and the row that slid
+    // into the old index is left alone.
     const threeRows = {
       ...mockRole,
       screening_template: [
@@ -1032,15 +1031,58 @@ describe('Rephrase — the way out of an unforgiving question gate', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 2' }));
     await userEvent.click(screen.getByRole('button', { name: 'Remove question 1' }));
     await act(async () => {
-      release({ question: 'A REWRITE THAT MUST NOT LAND?' });
+      release({ question: 'SECOND, rewritten?' });
     });
 
     const values = [1, 2].map(
       (n) => (screen.getByLabelText(`Question ${n}`) as HTMLInputElement).value,
     );
-    // The two survivors are untouched, and nothing anywhere took the rewrite.
-    expect(values).toEqual(['SECOND-original?', 'THIRD-original?']);
+    expect(values).toEqual(['SECOND, rewritten?', 'THIRD-original?']);
+    expect(screen.getByText('Question 1 rephrased.')).toBeInTheDocument();
+  });
+
+  it('DISCARDS the rewrite when the operator retyped the question meanwhile', async () => {
+    // Their own words win over a rewrite of words they no longer have.
+    let release: (v: unknown) => void = () => {};
+    mockApi.rephraseQuestion.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const field = await openEditor();
+    await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 1' }));
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Typed by hand?');
+    await act(async () => {
+      release({ question: 'A REWRITE THAT MUST NOT LAND?' });
+    });
+    expect((screen.getByLabelText('Question 1') as HTMLInputElement).value).toBe('Typed by hand?');
     expect(screen.queryByDisplayValue('A REWRITE THAT MUST NOT LAND?')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Question 1 changed while Hello was rewriting it, so the rewrite was discarded.'),
+    ).toBeInTheDocument();
+  });
+
+  it('DISCARDS the rewrite, and says so, when its row was removed', async () => {
+    let release: (v: unknown) => void = () => {};
+    mockApi.rephraseQuestion.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    await openEditor();
+    await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 2' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove question 2' }));
+    await act(async () => {
+      release({ question: 'A REWRITE THAT MUST NOT LAND?' });
+    });
+    expect(screen.queryByDisplayValue('A REWRITE THAT MUST NOT LAND?')).not.toBeInTheDocument();
+    expect((screen.getByLabelText('Question 1') as HTMLInputElement).value).toBe(
+      mockRole.screening_template[0].question,
+    );
+    expect(
+      screen.getByText('The question Hello was rewriting was removed, so the rewrite was discarded.'),
+    ).toBeInTheDocument();
   });
 
   it('FREES THE BUTTONS once the call settles, on success and on failure', async () => {
@@ -1499,8 +1541,9 @@ describe('The screening call is shown in compartments', () => {
     await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
     await screen.findByLabelText('Question 1');
 
+    // BY HEADING: every row's section select also lists these names.
     for (const label of ['Introduction', 'Profile relevance', 'Shift fit', 'Stability', 'Compensation and notice']) {
-      expect(screen.getAllByText(label), label).toHaveLength(1);
+      expect(screen.getAllByRole('heading', { level: 4, name: label }), label).toHaveLength(1);
     }
   });
 
@@ -1547,7 +1590,7 @@ describe('The screening call is shown in compartments', () => {
     await userEvent.click(screen.getByRole('button', { name: /Add question/i }));
     await screen.findByLabelText('Question 7');
 
-    expect(screen.getAllByText('Additional questions')).toHaveLength(1);
+    expect(screen.getAllByRole('heading', { level: 4, name: 'Additional questions' })).toHaveLength(1);
     // No heading may be empty: an empty <h4> is invisible on screen and an
     // `empty-heading` violation to a screen reader.
     for (const heading of screen.getAllByRole('heading', { level: 4 })) {
@@ -1575,7 +1618,7 @@ describe('The screening call is shown in compartments', () => {
     await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
     await screen.findByLabelText('Question 1');
 
-    expect(screen.getAllByText('Introduction')).toHaveLength(1);
+    expect(screen.getAllByRole('heading', { level: 4, name: 'Introduction' })).toHaveLength(1);
     for (const heading of screen.getAllByRole('heading', { level: 4 })) {
       expect(heading.textContent?.trim()).toBeTruthy();
     }
@@ -1619,7 +1662,7 @@ describe('The screening call is shown in compartments', () => {
     render(<RolesPage />);
     await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
     expect(await screen.findByLabelText('Question 1')).toBeInTheDocument();
-    expect(screen.queryByText('Profile relevance')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 4, name: 'Profile relevance' })).not.toBeInTheDocument();
   });
 });
 
@@ -1936,5 +1979,438 @@ describe('Unsaved scorecard edits', () => {
   it('keeps every Rephrase quiet, so Save is the one filled action', () => {
     const source = readFileSync(resolve(__dirname, 'RolesPage.tsx'), 'utf8');
     expect(source).not.toMatch(/ask-hello/);
+  });
+});
+
+describe('Reordering questions — the array is the call, so moving a row moves the question on the call', () => {
+  // `phone_normalize_question_plan` copies `screening_template` into the plan
+  // in array order and the phone worker asks the plan by index, so every
+  // assertion below that reads the SAVED PAYLOAD is an assertion about the
+  // order a candidate will hear.
+  const ROLE = {
+    ...mockRole,
+    screening_template: [
+      { id: 'q1', question: 'Tell me about yourself and your recent role?', weight: 1, mandatory: true, category: 'introduction' as const },
+      { id: 'q2', question: 'What does your current role involve day to day?', weight: 2, category: 'profile_relevance' as const },
+      { id: 'q3', question: 'How do you handle an unhappy customer?', weight: 1, category: 'profile_relevance' as const },
+      { id: 'q4', question: 'How do you feel about working nights regularly?', weight: 1, mandatory: true, category: 'shift_fit' as const },
+      { id: 'q5', question: 'What is your current annual CTC?', weight: 1, mandatory: true, category: 'compensation' as const },
+    ],
+  };
+  const TEXT = Object.fromEntries(ROLE.screening_template.map((q) => [q.id, q.question])) as Record<string, string>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.getRoleScorecard.mockResolvedValue({ scorecard: { metrics: [] } });
+    mockApi.listScorecardMetrics.mockResolvedValue([]);
+    mockApi.getActiveRoleDraft.mockResolvedValue({ active: null });
+    mockApi.listRoles.mockResolvedValue([ROLE]);
+    mockApi.updateRole.mockResolvedValue(ROLE);
+  });
+
+  async function open(role: typeof ROLE = ROLE) {
+    mockApi.listRoles.mockResolvedValue([role]);
+    render(<RolesPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
+    await screen.findByLabelText('Question 1');
+  }
+
+  /** The question texts, top to bottom. */
+  function texts(): string[] {
+    return screen
+      .getAllByLabelText(/^Question \d+$/)
+      .map((el) => (el as HTMLInputElement).value);
+  }
+
+  /** Each row's section select, top to bottom ('' = no section). */
+  function sections(): string[] {
+    return screen
+      .getAllByRole('combobox', { name: /^Section for question \d+$/ })
+      .map((el) => (el as HTMLSelectElement).value);
+  }
+
+  function headings(): string[] {
+    return screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent ?? '');
+  }
+
+  /** The sentence in the list's live region (and only there). */
+  function announced(text: string) {
+    const el = screen.getByText(text);
+    expect(el.closest('[role="status"]'), 'announced through the permanent status region').not.toBeNull();
+  }
+
+  async function saved() {
+    await userEvent.click(screen.getByRole('button', { name: /Save changes/i }));
+    await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalled());
+    return (mockApi.updateRole.mock.calls[0][1] as {
+      screening_template: Array<{ id: string; question: string; weight: number; mandatory?: boolean; category?: string }>;
+    }).screening_template;
+  }
+
+  it('moves a question up and down INSIDE its compartment, keeps focus on the pressed button, and says where it went', async () => {
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 3 up' }));
+
+    expect(texts()).toEqual([TEXT.q1, TEXT.q3, TEXT.q2, TEXT.q4, TEXT.q5]);
+    expect(sections()).toEqual(['introduction', 'profile_relevance', 'profile_relevance', 'shift_fit', 'compensation']);
+    // The moved row's own button, now named for its new number.
+    expect(screen.getByRole('button', { name: 'Move question 2 up' })).toHaveFocus();
+    announced('Question 3 moved up. It is now question 2 of 5, in Profile relevance.');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 2 down' }));
+    expect(texts()).toEqual([TEXT.q1, TEXT.q2, TEXT.q3, TEXT.q4, TEXT.q5]);
+    expect(screen.getByRole('button', { name: 'Move question 3 down' })).toHaveFocus();
+    announced('Question 2 moved down. It is now question 3 of 5, in Profile relevance.');
+  });
+
+  it('crosses a compartment boundary in two presses: JOIN the compartment above, then pass its last question', async () => {
+    await open();
+    // q2 is the first relevance question; above it is the introduction.
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 2 up' }));
+    // Press one: same place, new compartment — it is now the introduction's last question.
+    expect(texts()).toEqual([TEXT.q1, TEXT.q2, TEXT.q3, TEXT.q4, TEXT.q5]);
+    expect(sections()).toEqual(['introduction', 'introduction', 'profile_relevance', 'shift_fit', 'compensation']);
+    expect(screen.getByRole('button', { name: 'Move question 2 up' })).toHaveFocus();
+    announced('Question 2 moved into Introduction, as its last question.');
+
+    // Press two: it passes the question above it, inside the introduction.
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 2 up' }));
+    expect(texts()).toEqual([TEXT.q2, TEXT.q1, TEXT.q3, TEXT.q4, TEXT.q5]);
+    expect(sections()).toEqual(['introduction', 'introduction', 'profile_relevance', 'shift_fit', 'compensation']);
+    expect(screen.getByRole('button', { name: 'Move question 1 up' })).toHaveFocus();
+    announced('Question 2 moved up. It is now question 1 of 5, in Introduction.');
+  });
+
+  it('crosses DOWN the same way: join the compartment below as its first question, then pass it', async () => {
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 3 down' }));
+    expect(texts()).toEqual([TEXT.q1, TEXT.q2, TEXT.q3, TEXT.q4, TEXT.q5]);
+    expect(sections()[2]).toBe('shift_fit');
+    announced('Question 3 moved into Shift fit, as its first question.');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 3 down' }));
+    expect(texts()).toEqual([TEXT.q1, TEXT.q2, TEXT.q4, TEXT.q3, TEXT.q5]);
+    expect(sections()).toEqual(['introduction', 'profile_relevance', 'shift_fit', 'shift_fit', 'compensation']);
+    expect(screen.getByRole('button', { name: 'Move question 4 down' })).toHaveFocus();
+  });
+
+  it('marks the two ends aria-disabled (never `disabled`), and a press there changes nothing', async () => {
+    await open();
+    const top = screen.getByRole('button', { name: 'Move question 1 up' });
+    const bottom = screen.getByRole('button', { name: 'Move question 5 down' });
+    expect(top).toHaveAttribute('aria-disabled', 'true');
+    expect(bottom).toHaveAttribute('aria-disabled', 'true');
+    // Still focusable and pressable: the handler is the guard.
+    expect(top).not.toBeDisabled();
+    expect(bottom).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Move question 1 down' })).toHaveAttribute('aria-disabled', 'false');
+    expect(screen.getByRole('button', { name: 'Move question 5 up' })).toHaveAttribute('aria-disabled', 'false');
+
+    await userEvent.click(top);
+    await userEvent.click(bottom);
+    expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+    expect(sections()).toEqual(ROLE.screening_template.map((q) => q.category));
+    // The last press keeps its focus, and nothing was announced.
+    expect(bottom).toHaveFocus();
+    expect(screen.queryByText(/moved/)).not.toBeInTheDocument();
+  });
+
+  it('a row moved to an end keeps focus on its now-inert button', async () => {
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 2 up' })); // join
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 2 up' })); // pass
+    const now = screen.getByRole('button', { name: 'Move question 1 up' });
+    expect(now).toHaveFocus();
+    expect(now).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it("changes a row's compartment IN PLACE with its section select, including to none", async () => {
+    await open();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Section for question 4' }), {
+      target: { value: 'stability' },
+    });
+    expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+    expect(headings()).toEqual(['Introduction', 'Profile relevance', 'Stability', 'Compensation and notice']);
+    announced('Question 4 is now in Stability.');
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Section for question 5' }), {
+      target: { value: '' },
+    });
+    expect(headings()).toEqual(['Introduction', 'Profile relevance', 'Stability', 'Additional questions']);
+    announced('Question 5 is now in Additional questions.');
+
+    const body = await saved();
+    expect(body.map((q) => q.id)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5']);
+    expect(body.map((q) => q.category)).toEqual(['introduction', 'profile_relevance', 'profile_relevance', 'stability', undefined]);
+    // No category key at all for "none", exactly like an older role.
+    expect('category' in body[4]).toBe(false);
+  });
+
+  it('is the way INTO a compartment that has no questions yet', async () => {
+    await open();
+    expect(screen.queryByRole('heading', { level: 4, name: 'Stability' })).not.toBeInTheDocument();
+    const select = screen.getByRole('combobox', { name: 'Section for question 3' });
+    // Every compartment is offered, plus "no compartment".
+    expect(within(select).getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).toEqual([
+      'introduction', 'profile_relevance', 'shift_fit', 'stability', 'compensation', '',
+    ]);
+    fireEvent.change(select, { target: { value: 'stability' } });
+    expect(screen.getByRole('heading', { level: 4, name: 'Stability' })).toBeInTheDocument();
+  });
+
+  it('INSERTS a question directly after a row, in that row\'s compartment, focused, with a fresh id', async () => {
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Insert below question 2' }));
+
+    expect(texts()).toEqual([TEXT.q1, TEXT.q2, '', TEXT.q3, TEXT.q4, TEXT.q5]);
+    expect(sections()[2]).toBe('profile_relevance');
+    expect(screen.getByLabelText('Question 3')).toHaveFocus();
+    announced('New question 3 added after question 2, in Profile relevance.');
+
+    await userEvent.type(screen.getByLabelText('Question 3'), 'Which tools do you sell with?');
+    const body = await saved();
+    expect(body.map((q) => q.id)).toEqual(['q1', 'q2', 'q6', 'q3', 'q4', 'q5']);
+    expect(body[2]).toEqual({
+      id: 'q6', question: 'Which tools do you sell with?', weight: 1, category: 'profile_relevance',
+    });
+  });
+
+  it('keeps "Add question" exactly as it was: it APPENDS, uncategorised, and is named only that', async () => {
+    await open();
+    // One control by that exact name; the per-row ones are named apart.
+    expect(screen.getAllByRole('button', { name: /Add question/i })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Add question' }));
+    expect(texts()).toEqual([...ROLE.screening_template.map((q) => q.question), '']);
+    expect(sections()[5]).toBe('');
+  });
+
+  it('NEVER DUPLICATES AN ID after a removal: a new question takes the lowest unused qN', async () => {
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Remove question 3' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add question' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Insert below question 1' }));
+    // Rows now: q1, NEW(after q1), q2, q4, q5, NEW(end).
+    await userEvent.type(screen.getByLabelText('Question 2'), 'What did you sell before this?');
+    await userEvent.type(screen.getByLabelText('Question 6'), 'Anything else we should know?');
+
+    const body = await saved();
+    const ids = body.map((q) => q.id);
+    expect(new Set(ids.map((id) => id.toLowerCase())).size).toBe(ids.length);
+    // `q${length + 1}` would have minted q5 for the appended row — a second q5.
+    expect(ids).toEqual(['q1', 'q6', 'q2', 'q4', 'q5', 'q3']);
+  });
+
+  it('SAVES order, ids, compartments, weights and [MUST ASK] exactly as the rows stand after moves', async () => {
+    await open();
+    // Pay first: three presses up from the bottom crosses into shift fit,
+    // passes q4, then joins relevance.
+    for (const n of [5, 5, 4]) {
+      await userEvent.click(screen.getByRole('button', { name: `Move question ${n} up` }));
+    }
+    const body = await saved();
+    expect(body).toEqual([
+      { id: 'q1', question: TEXT.q1, weight: 1, mandatory: true, category: 'introduction' },
+      { id: 'q2', question: TEXT.q2, weight: 2, category: 'profile_relevance' },
+      { id: 'q3', question: TEXT.q3, weight: 1, category: 'profile_relevance' },
+      { id: 'q5', question: TEXT.q5, weight: 1, mandatory: true, category: 'profile_relevance' },
+      { id: 'q4', question: TEXT.q4, weight: 1, mandatory: true, category: 'shift_fit' },
+    ]);
+    // Nothing client-only leaks into the payload.
+    for (const q of body) expect(Object.keys(q)).not.toContain('rowKey');
+  });
+
+  it('LANDS A REPHRASE ON ITS OWN QUESTION when that row is moved, even into another compartment, while it is out', async () => {
+    let release: (v: unknown) => void = () => {};
+    mockApi.rephraseQuestion.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 3' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 3 up' })); // q3 -> row 2
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 2 up' })); // joins Introduction
+    // The busy state followed the row too.
+    expect(screen.getByRole('button', { name: 'Rephrasing question 2…' })).toHaveAttribute('aria-busy', 'true');
+    await act(async () => {
+      release({ question: 'How do you calm an upset customer?' });
+    });
+
+    expect(texts()).toEqual([TEXT.q1, 'How do you calm an upset customer?', TEXT.q2, TEXT.q4, TEXT.q5]);
+    announced('Question 2 rephrased.');
+    const body = await saved();
+    expect(body[1]).toEqual({ id: 'q3', question: 'How do you calm an upset customer?', weight: 1, category: 'introduction' });
+  });
+
+  it('keeps a rephrase failure on its own row when rows move', async () => {
+    mockApi.rephraseQuestion.mockRejectedValue(new ApiError('Hello could not rephrase that question.', 422));
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Rephrase question 3' }));
+    await waitFor(() => expect(screen.getAllByText('Hello could not rephrase that question.').length).toBeGreaterThan(0));
+    await userEvent.click(screen.getByRole('button', { name: 'Move question 3 up' }));
+    const row2 = screen.getByLabelText('Question 2');
+    expect(row2).toHaveValue(TEXT.q3);
+    expect(row2).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Question 3')).toHaveAttribute('aria-invalid', 'false');
+  });
+
+  it('says, under each per-candidate compartment only, that its questions may be reworded per candidate', async () => {
+    await open();
+    const hint = 'Questions in this section may be reworded for each candidate from their résumé.';
+    // One relevance heading in the fixture, no stability heading.
+    expect(screen.getAllByText(hint)).toHaveLength(1);
+    const relevance = screen.getByRole('heading', { level: 4, name: 'Profile relevance' });
+    expect(relevance.parentElement).toHaveTextContent(hint);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Section for question 4' }), { target: { value: 'stability' } });
+    expect(screen.getAllByText(hint)).toHaveLength(2);
+  });
+
+  it('SAVES SAFE IDS for an older role holding a blank, a duplicate and an unplannable id, and keeps the valid ones', async () => {
+    const legacy = {
+      ...ROLE,
+      screening_template: [
+        { id: 'q1', question: 'First question about your role?', weight: 1 },
+        { id: '', question: 'Second question about your targets?', weight: 1 },
+        { id: 'Q1', question: 'Third question about your team?', weight: 1 },
+        { id: 'has space', question: 'Fourth question about your shifts?', weight: 1 },
+        { id: 'q2', question: 'Fifth question about your notice?', weight: 1 },
+      ],
+    };
+    await open(legacy as unknown as typeof ROLE);
+    const body = await saved();
+    // q1 and q2 are valid and unique, so they are untouched — even q2, which
+    // the old `id || q${i + 1}` would have handed to the blank row as well.
+    expect(body.map((q) => q.id)).toEqual(['q1', 'q3', 'q4', 'q5', 'q2']);
+  });
+
+  describe('drag and drop', () => {
+    function dataTransfer() {
+      return { setData: vi.fn(), getData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' };
+    }
+    function card(n: number): HTMLElement {
+      return screen.getByLabelText(`Question ${n}`).closest('[data-question-card]') as HTMLElement;
+    }
+    function handle(n: number): HTMLElement {
+      return card(n).querySelector('[data-drag-handle]') as HTMLElement;
+    }
+    function headingBlock(name: string): HTMLElement {
+      return screen.getByRole('heading', { level: 4, name }).closest('[data-question-heading]') as HTMLElement;
+    }
+    /** jsdom lays nothing out: give the element a box so "upper half" means something. */
+    function box(el: HTMLElement) {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+        top: 100, height: 40, bottom: 140, left: 0, right: 0, width: 0, x: 0, y: 100, toJSON: () => ({}),
+      } as DOMRect);
+    }
+    function fireAt(kind: 'dragOver' | 'drop', el: HTMLElement, clientY: number, data: object) {
+      const event = createEvent[kind](el, { dataTransfer: data });
+      Object.defineProperty(event, 'clientY', { value: clientY });
+      fireEvent(el, event);
+    }
+    const UPPER = 105;
+    const LOWER = 135;
+
+    function indicator(): string | null {
+      const el = document.querySelector('[data-drop-indicator]');
+      return el ? el.getAttribute('data-drop-indicator') : null;
+    }
+
+    it('drops a question into the MIDDLE of another compartment, and it takes that compartment', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(5), { dataTransfer: data });
+      expect(data.setData).toHaveBeenCalledWith('text/plain', expect.any(String));
+      const target = card(3);
+      box(target);
+      fireAt('dragOver', target, UPPER, data);
+      // A clear insertion line while dragging, saying where it will land.
+      expect(indicator()).toBe('Move here, in Profile relevance');
+      fireAt('drop', target, UPPER, data);
+      fireEvent.dragEnd(handle(3));
+
+      expect(texts()).toEqual([TEXT.q1, TEXT.q2, TEXT.q5, TEXT.q3, TEXT.q4]);
+      expect(sections()[2]).toBe('profile_relevance');
+      expect(indicator()).toBeNull();
+      announced('Question 5 moved. It is now question 3 of 5, in Profile relevance.');
+      const body = await saved();
+      // It kept its id and its [MUST ASK].
+      expect(body[2]).toEqual({ id: 'q5', question: TEXT.q5, weight: 1, mandatory: true, category: 'profile_relevance' });
+    });
+
+    it('tells "end of the compartment above" from "start of the next" at a heading', async () => {
+      await open();
+      let data = dataTransfer();
+      fireEvent.dragStart(handle(1), { dataTransfer: data });
+      let heading = headingBlock('Shift fit');
+      box(heading);
+      // Upper half of the Shift fit heading: the END of Profile relevance.
+      fireAt('dragOver', heading, UPPER, data);
+      expect(indicator()).toBe('End of Profile relevance');
+      fireAt('drop', heading, UPPER, data);
+      expect(texts()).toEqual([TEXT.q2, TEXT.q3, TEXT.q1, TEXT.q4, TEXT.q5]);
+      expect(sections()).toEqual(['profile_relevance', 'profile_relevance', 'profile_relevance', 'shift_fit', 'compensation']);
+
+      // Lower half of the same heading: the START of Shift fit.
+      data = dataTransfer();
+      fireEvent.dragStart(handle(3), { dataTransfer: data });
+      heading = headingBlock('Shift fit');
+      box(heading);
+      fireAt('dragOver', heading, LOWER, data);
+      expect(indicator()).toBe('Start of Shift fit');
+      fireAt('drop', heading, LOWER, data);
+      expect(texts()).toEqual([TEXT.q2, TEXT.q3, TEXT.q1, TEXT.q4, TEXT.q5]);
+      expect(sections()).toEqual(['profile_relevance', 'profile_relevance', 'shift_fit', 'shift_fit', 'compensation']);
+    });
+
+    it('drops after the last question, at the end of the last compartment', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(1), { dataTransfer: data });
+      const last = card(5);
+      box(last);
+      fireAt('dragOver', last, LOWER, data);
+      expect(indicator()).toBe('End of Compensation and notice');
+      fireAt('drop', last, LOWER, data);
+      expect(texts()).toEqual([TEXT.q2, TEXT.q3, TEXT.q4, TEXT.q5, TEXT.q1]);
+      expect(sections()[4]).toBe('compensation');
+    });
+
+    it('shows no line and changes nothing when the question is dropped back where it was', async () => {
+      await open();
+      const data = dataTransfer();
+      fireEvent.dragStart(handle(3), { dataTransfer: data });
+      const self = card(3);
+      box(self);
+      fireAt('dragOver', self, UPPER, data);
+      expect(indicator()).toBeNull();
+      fireAt('drop', self, UPPER, data);
+      expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+    });
+
+    it('ignores a drag that did not start on a question grip', async () => {
+      await open();
+      const target = card(2);
+      box(target);
+      fireAt('dragOver', target, UPPER, dataTransfer());
+      fireAt('drop', target, UPPER, dataTransfer());
+      expect(texts()).toEqual(ROLE.screening_template.map((q) => q.question));
+      expect(indicator()).toBeNull();
+    });
+
+    it('keeps the grip out of the tab order and away from assistive tech (the arrows are that path)', async () => {
+      await open();
+      const grip = handle(1);
+      expect(grip).toHaveAttribute('aria-hidden', 'true');
+      expect(grip).toHaveAttribute('draggable', 'true');
+      expect(grip.tabIndex).toBe(-1);
+    });
+  });
+
+  it('has no axe violations with the move controls on every row', async () => {
+    mockApi.listRoles.mockResolvedValue([ROLE]);
+    const { container } = render(<RolesPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
+    await screen.findByLabelText('Question 1');
+    await expect(container).toHaveNoViolations();
   });
 });
