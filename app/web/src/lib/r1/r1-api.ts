@@ -25,7 +25,7 @@
  */
 
 import { ApiError, apiClient } from '../api-client';
-import { R1_MEET_TILE_REPORT_KEYS, type R1MeetTileReport } from './r1-meet-tile-report';
+import { R1_MEET_TILE_GOVERNOR_KEYS, R1_MEET_TILE_REPORT_KEYS, type R1MeetTileReport } from './r1-meet-tile-report';
 
 export const R1_ROUTES = Object.freeze({
   status: '/api/r1/status',
@@ -183,10 +183,11 @@ export const R1_CONTRACT: Readonly<Record<R1RouteName, R1RouteContract>> = Objec
   }),
   // The bridge page's tile health report (owner 2026-12-04): the same ticket, and closed words and
   // bounded numbers about the camera tile only (r1-meet-tile-report.ts). 204, no body; the page
-  // never reads the answer.
+  // reads only whether a body with `governor` (2026-12-07, the glow tile only) was refused 400 by
+  // an API that predates it, and then sends without it (createR1MeetTileReportSender).
   meetTileReport: route('meetTileReport', {
     request: ['ticket', ...R1_MEET_TILE_REPORT_KEYS],
-    requestOptional: [],
+    requestOptional: ['governor'],
     response: [],
     responseOptional: [],
   }),
@@ -770,14 +771,20 @@ export const r1Api = {
 
   /**
    * The Meet tile health report, fire and forget: `keepalive` (so the end report survives the page
-   * closing), credential-free like every R1 call, never retried, and it NEVER rejects or throws:
-   * every failure (a throwing or refused fetch, any status) resolves quietly, with no console line.
-   * The caller does not await it.
+   * closing), credential-free like every R1 call, and it NEVER rejects or throws: every failure (a
+   * throwing or refused fetch, any status) resolves quietly, with no console line. It answers the
+   * HTTP status (or null when no answer came), which only createR1MeetTileReportSender reads: with
+   * `withGovernor` (and a governor section to send) the body carries `governor` too.
    */
-  meetTileReport: (ticket: string, report: R1MeetTileReport): Promise<void> => {
+  meetTileReport: (ticket: string, report: R1MeetTileReport, withGovernor = true): Promise<number | null> => {
     try {
       const body: Json = { ticket };
       for (const key of R1_MEET_TILE_REPORT_KEYS) body[key] = report[key];
+      if (withGovernor && report.governor) {
+        const governor: Json = {};
+        for (const key of R1_MEET_TILE_GOVERNOR_KEYS) governor[key] = report.governor[key];
+        body.governor = governor;
+      }
       return fetch(`${apiClient.BASE_URL}${R1_CONTRACT.meetTileReport.path}`, {
         method: R1_CONTRACT.meetTileReport.method,
         headers: { 'Content-Type': 'application/json' },
@@ -787,11 +794,11 @@ export const r1Api = {
         referrerPolicy: 'no-referrer',
         keepalive: true,
       }).then(
-        () => undefined,
-        () => undefined,
+        (response) => (typeof response?.status === 'number' ? response.status : null),
+        () => null,
       );
     } catch {
-      return Promise.resolve();
+      return Promise.resolve(null);
     }
   },
 };

@@ -8,6 +8,9 @@
  *      jsonb, no free text), every vocabulary equal to the API's;
  *   3. the write keeps the last values, the maxima, the FIRST fallback, and stops at 40 reports;
  *   4. invoker rights, pinned search_path, service_role only; RLS on, no policy.
+ *
+ * The API calls 0160's record_r1_meet_tile_report_v2 since 2026-12-07; 0158's function stays for
+ * an API from before 0160 (r1-meet-tile-report-governor-migration.test.ts).
  */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -20,7 +23,6 @@ import {
   R1_MEET_TILE_FALLBACKS,
   R1_MEET_TILE_KINDS,
   R1_MEET_TILE_LEVEL_SOURCES,
-  R1_MEET_TILE_REPORT_RPC,
   R1_MEET_TILE_REPORTS_PER_BOOKING,
   R1_MEET_TILE_STAGES,
 } from '../lib/r1/meet/tile-report.js';
@@ -28,6 +30,8 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const migrations = path.resolve(here, '../../../supabase/migrations');
 const FILE = '0158_r1_meet_tile_reports.sql';
+/** 0158's write (the API from before 0160 calls it; 0160 adds record_r1_meet_tile_report_v2). */
+const R1_MEET_TILE_REPORT_RPC = 'record_r1_meet_tile_report';
 const SQL = readFileSync(path.join(migrations, FILE), 'utf8').replace(/\r\n/g, '\n');
 const CODE = SQL.replace(/^\s*--.*$/gm, '');
 const squash = (text: string) => text.replace(/\s+/g, ' ').trim();

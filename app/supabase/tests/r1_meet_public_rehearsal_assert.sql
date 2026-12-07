@@ -45,6 +45,10 @@
 --   G  0158 the Meet tile health report: the write the API calls (first report, later reports keep
 --      the maxima and the first fallback, the CHECKs, the 40-report cap, an unknown booking), the
 --      cascade with the booking, and the privileges.
+--   G2 0160 the governor section of the tile report: 0158's write still records (an API from
+--      before 0160), the v2 write the API calls records the section with the 0158 values, a report
+--      without the section keeps the stored one, a later section replaces it whole, the CHECKs, the
+--      cap, an unknown booking, and the privileges.
 --   E  0154 r1_meet_public_person_state against the later steps: every person-wide case answers
 --      the same refusal as the step that refuses it today (or eligible where a later step decides
 --      on the candidate), HR's re-linkable retake round and a lapsed own round stay bookable, its
@@ -1028,6 +1032,114 @@ begin
             and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
        from pg_proc p
       where p.oid = 'screening_v2.record_r1_meet_tile_report(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer)'::regprocedure));
+end;
+$$;
+
+-- =============================================================================================
+-- G2. 0160 the governor section of the Meet tile health report, through the write the API calls
+--     from 0160 on (record_r1_meet_tile_report_v2, as service_role, with the arguments the route
+--     sends), and 0158's write still working for an API from before 0160. On B2's booking.
+-- =============================================================================================
+do $$
+declare
+  b constant uuid := _r1_rehearsal.id(40, 202);
+  other constant uuid := _r1_rehearsal.id(40, 201);
+  nobody constant uuid := _r1_rehearsal.id(40, 999);
+  ok boolean;
+  r screening_v2.r1_meet_tile_reports%rowtype;
+  v2 constant text := 'select screening_v2.record_r1_meet_tile_report_v2(%L, now(), %L, null, 2, 1, 1, 1, 1, 1, null, null, '
+                      '1, 1, 100, 4, %L, 1, %s)';
+begin
+  perform _r1_rehearsal.assert('G2 B2''s booking has no tile report yet',
+    not exists (select 1 from screening_v2.r1_meet_tile_reports x where x.booking_id = b));
+  -- An API from before 0160 calls 0158's write: it records, with no section.
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report(b, '2031-01-02T10:00:00Z', 'glow', null, 0, 8, 77, 16, 7, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 15);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G2 0158''s write still records (an API from before 0160), with no governor section',
+    ok and r.reports = 1 and r.quality_last = 0 and r.gov_drops is null and r.gov_climbs is null
+    and r.gov_l0_s is null and r.gov_l0_ms is null, row_to_json(r)::text);
+  -- The API from 0160 on: a new page's report, with the section.
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-02T10:01:00Z', 'glow', null, 2, 11, 80, 16, 9, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 75,
+    3, 1, 'cost', 2, 64, 23, 64, 40, 300, 0, 0, 27, 26, 11, null);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G2 the v2 write records the section with the 0158 values',
+    ok and r.reports = 2 and r.quality_last = 2 and r.quality_max = 2 and r.frame_ms_max = 11
+    and r.gov_drops = 3 and r.gov_climbs = 1 and r.gov_last_drop = 'cost' and r.gov_ceiling = 2
+    and r.gov_first_drop_s = 64 and r.gov_first_drop_live_s = 23 and r.gov_l0_s = 64 and r.gov_l1_s = 40
+    and r.gov_l2_s = 300 and r.gov_l3_s = 0 and r.gov_l4_s = 0 and r.gov_l0_ms = 27 and r.gov_l1_ms = 26
+    and r.gov_l2_ms = 11 and r.gov_l3_ms is null, row_to_json(r)::text);
+  -- An old cached page's report through v2 (no section): the stored section stays.
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-02T10:02:00Z', 'glow', null, 1, 9, 70, 16, 8, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'ended', 135,
+    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G2 a report without the section keeps the stored section',
+    ok and r.reports = 3 and r.stage_last = 'ended' and r.quality_last = 1 and r.quality_max = 2
+    and r.gov_drops = 3 and r.gov_last_drop = 'cost' and r.gov_ceiling = 2 and r.gov_l2_s = 300, row_to_json(r)::text);
+  -- A later page load's section replaces the stored one whole (no drop: no reason, no time, no ceiling).
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-02T10:03:00Z', 'glow', null, 0, 8, 67, 16, 7, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 30,
+    0, 0, null, null, null, null, 30, 0, 0, 0, 0, 13, null, null, null);
+  reset role;
+  select * into r from screening_v2.r1_meet_tile_reports x where x.booking_id = b;
+  perform _r1_rehearsal.assert('G2 a later section replaces the stored one whole',
+    ok and r.reports = 4 and r.gov_drops = 0 and r.gov_climbs = 0 and r.gov_last_drop is null and r.gov_ceiling is null
+    and r.gov_first_drop_s is null and r.gov_first_drop_live_s is null and r.gov_l0_s = 30 and r.gov_l2_s = 0
+    and r.gov_l0_ms = 13 and r.gov_l1_ms is null and r.gov_l2_ms is null, row_to_json(r)::text);
+  -- The CHECKs: every value closed or bounded, and the section whole and consistent.
+  perform _r1_rehearsal.raises('G2 an unknown drop reason is refused by its CHECK',
+    format(v2, b, 'glow', 'live', '1, 0, ''heat'', null, 5, 1, 5, 0, 0, 0, 0, 30, null, null, null'), '23514');
+  perform _r1_rehearsal.raises('G2 a ceiling above 4 is refused by its CHECK',
+    format(v2, b, 'glow', 'live', '1, 0, ''cost'', 5, 5, 1, 5, 0, 0, 0, 0, 30, null, null, null'), '23514');
+  perform _r1_rehearsal.raises('G2 a drop with no reason is refused by the section CHECK',
+    format(v2, b, 'glow', 'live', '1, 0, null, null, 5, 1, 5, 0, 0, 0, 0, 30, null, null, null'), '23514');
+  perform _r1_rehearsal.raises('G2 no drop with a first-drop time is refused by the section CHECK',
+    format(v2, b, 'glow', 'live', '0, 0, null, null, 5, null, 5, 0, 0, 0, 0, 30, null, null, null'), '23514');
+  perform _r1_rehearsal.raises('G2 a half section is refused by the section CHECK',
+    format(v2, b, 'glow', 'live', '0, 0, null, null, null, null, null, 0, 0, 0, 0, null, null, null, null'), '23514');
+  -- (A first report, on B1's booking: no stored section to fall back on.)
+  perform _r1_rehearsal.raises('G2 a section without its drop count is refused by the section CHECK',
+    format(v2, other, 'glow', 'live', 'null, 0, null, null, null, null, 5, 0, 0, 0, 0, null, null, null, null'), '23514');
+  perform _r1_rehearsal.assert('G2 a refused first report leaves no row',
+    not exists (select 1 from screening_v2.r1_meet_tile_reports x where x.booking_id = other));
+  perform _r1_rehearsal.raises('G2 a cost above 10 s is refused by its CHECK',
+    format(v2, b, 'glow', 'live', '0, 0, null, null, null, null, 5, 0, 0, 0, 0, 10001, null, null, null'), '23514');
+  -- The cap: a booking at 40 reports is left as it is, section included.
+  update screening_v2.r1_meet_tile_reports set reports = 40 where booking_id = b;
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v2(b, '2031-01-02T10:09:00Z', 'glow', null, 4, 99, 99, 16, 9, 9,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 600,
+    5, 0, 'interval', 4, 70, 30, 70, 2, 2, 2, 500, 30, 28, 27, 26);
+  reset role;
+  perform _r1_rehearsal.assert('G2 past 40 reports nothing changes, section included, and the write answers false',
+    ok is false and (select x.reports = 40 and x.quality_max = 2 and x.gov_drops = 0 and x.gov_ceiling is null
+                       and x.last_at = '2031-01-02T10:03:00Z'
+                       from screening_v2.r1_meet_tile_reports x where x.booking_id = b));
+  set local role service_role;
+  ok := screening_v2.record_r1_meet_tile_report_v2(nobody, now(), 'glow', null, 0, 1, 1, 1, 1, 1,
+    'meter', 'meter', 1280, 720, 100, 4, 'live', 1,
+    0, 0, null, null, null, null, 1, 0, 0, 0, 0, 1, null, null, null);
+  reset role;
+  perform _r1_rehearsal.assert('G2 an unknown booking records nothing and answers false',
+    ok is false and not exists (select 1 from screening_v2.r1_meet_tile_reports x where x.booking_id = nobody));
+  perform _r1_rehearsal.assert('G2 the v2 write: invoker rights, pinned, executable by service_role only; 0158''s write still is',
+    (select not p.prosecdef and p.proconfig @> array['search_path=pg_catalog, screening_v2']
+            and has_function_privilege('service_role', p.oid, 'execute')
+            and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+       from pg_proc p
+      where p.oid = 'screening_v2.record_r1_meet_tile_report_v2(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer, integer, integer, text, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer, integer)'::regprocedure)
+    and has_function_privilege('service_role',
+      'screening_v2.record_r1_meet_tile_report(uuid, timestamptz, text, text, integer, integer, integer, integer, integer, integer, text, text, integer, integer, integer, integer, text, integer)'::regprocedure,
+      'execute'));
 end;
 $$;
 

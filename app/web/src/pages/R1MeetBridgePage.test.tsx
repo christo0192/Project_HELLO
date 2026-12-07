@@ -745,6 +745,25 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     error.mockRestore();
   });
 
+  it('the glow tile report carries what the governor did, and an API that refuses it (400) gets the same report without it', async () => {
+    fakeClock();
+    h.otherApi.meetTileReport.mockImplementation(async (_ticket: string, _report: unknown, withGovernor: boolean) =>
+      (withGovernor ? 400 : 204));
+    await toLive();
+    const section = tile() as HTMLElement;
+    Object.assign(section.dataset, {
+      govDrops: '1', govClimbs: '0', govLastDrop: 'cost', govFirstDropS: '44', govFirstDropLiveS: '23',
+      govL0S: '44', govL1S: '5', govL2S: '0', govL3S: '0', govL4S: '0', govL0Ms: '27', govL1Ms: '12',
+    });
+    await advance(17_000);
+    const calls = h.otherApi.meetTileReport.mock.calls as unknown as Array<[string, Record<string, unknown>, boolean]>;
+    expect(calls.map((call) => [call[2], call[1].seq])).toEqual([[true, 1], [false, 1]]);
+    expect(calls[0][1].governor).toMatchObject({ drops: 1, last_drop: 'cost', first_drop_s: 44, l0_ms: 27, l2_ms: null });
+    // The rest of the page load goes without the section: one call per report.
+    await advance(121_000);
+    expect(calls.map((call) => [call[2], call[1].seq])).toEqual([[true, 1], [false, 1], [false, 2]]);
+  });
+
   it('with no ticket, never reports', async () => {
     fakeClock();
     openPage('');

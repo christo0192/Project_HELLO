@@ -11,6 +11,20 @@
  * the seconds since the page loaded, and the report's number. Never anything the candidate or the
  * interviewer said, no id, no URL, no free text.
  *
+ * Since 2026-12-07 (owner: "record when and why each drop happened, so the next call gives a clear
+ * answer") a report of the glow tile also carries `governor`: what the frame-cost governor did
+ * (glow-governor.ts, published by the engine as `data-gov-*`): drops and climbs, why the last drop
+ * happened (`cost` or `interval`), the first drop in page seconds and in seconds since live, the
+ * ceiling (or null), the whole seconds at each level and the cost of one frame at each level when
+ * it was last drawn there. Closed words and bounded integers again. The classic tile has none, and
+ * then the key is not sent at all.
+ *
+ * Rollout (the web reaches Vercel minutes before the API reaches Fly): an API from before
+ * 2026-12-07 refuses a body with `governor` (its schema is strict) with 400. So the page's sender
+ * (`createR1MeetTileReportSender`) sends `governor` until such a 400, then re-sends that same report
+ * once without it and leaves it out for the rest of the page load. The page reads nothing else of
+ * an answer, and never retries anything else.
+ *
  * When (`stepR1MeetTileReporter`, pure): once about 15 s after the interview is live; then on any
  * change of tile, fallback, quality or level source (at least 10 s after the previous report);
  * every 120 s while live; and once when the interview ends (if it was ever live). At most 30 reports
@@ -53,6 +67,50 @@ export const R1_MEET_TILE_FALLBACKS: readonly R1GlowFailure[] = Object.freeze([
 const STAGES: readonly string[] = ['idle', 'connecting', 'live', 'ended', 'unavailable'];
 const LEVEL_SOURCES: readonly string[] = ['meter', 'reported'];
 
+export type R1MeetTileDropReason = 'cost' | 'interval';
+
+/** What the glow tile's governor did this page load (bounded integers and closed words). */
+export interface R1MeetTileGovernor {
+  drops: number;
+  climbs: number;
+  last_drop: R1MeetTileDropReason | null;
+  /** The best level the tile may still reach, 1 to 4; null while there is no ceiling. */
+  ceiling: number | null;
+  first_drop_s: number | null;
+  first_drop_live_s: number | null;
+  l0_s: number;
+  l1_s: number;
+  l2_s: number;
+  l3_s: number;
+  l4_s: number;
+  l0_ms: number | null;
+  l1_ms: number | null;
+  l2_ms: number | null;
+  l3_ms: number | null;
+}
+
+/** The keys of `governor`, in the order the API documents them. */
+export const R1_MEET_TILE_GOVERNOR_KEYS: readonly (keyof R1MeetTileGovernor)[] = Object.freeze([
+  'drops',
+  'climbs',
+  'last_drop',
+  'ceiling',
+  'first_drop_s',
+  'first_drop_live_s',
+  'l0_s',
+  'l1_s',
+  'l2_s',
+  'l3_s',
+  'l4_s',
+  'l0_ms',
+  'l1_ms',
+  'l2_ms',
+  'l3_ms',
+]);
+
+/** Most drops or climbs a report can carry (the governor allows far fewer: at most 6 climbs). */
+export const R1_MEET_TILE_GOVERNOR_COUNT_MAX = 100;
+
 /** One look at the tile: everything a report carries but its number. */
 export interface R1MeetTileSnapshot {
   tile: R1MeetTileKind;
@@ -71,13 +129,15 @@ export interface R1MeetTileSnapshot {
   cores: number;
   stage: R1MeetTileStage;
   uptime_s: number;
+  /** What the governor did (glow tile only), or null. Sent as the optional body key `governor`. */
+  governor: R1MeetTileGovernor | null;
 }
 
 export interface R1MeetTileReport extends R1MeetTileSnapshot {
   seq: number;
 }
 
-/** The keys of a report, in the order the API documents them (after `ticket`). */
+/** The keys of a report every API takes, in the order it documents them (after `ticket`; `governor` is extra). */
 export const R1_MEET_TILE_REPORT_KEYS: readonly (keyof R1MeetTileReport)[] = Object.freeze([
   'tile',
   'fallback',
@@ -120,6 +180,60 @@ function attrSource(value: string | undefined): R1MeetLevelSource | null {
   return value !== undefined && LEVEL_SOURCES.includes(value) ? (value as R1MeetLevelSource) : null;
 }
 
+/** A `data-gov-*` integer in [0, max], or null when absent or junk. */
+function attrInt(value: string | undefined, max: number): number | null {
+  if (value === undefined || !/^\d{1,7}$/.test(value)) return null;
+  const n = Number(value);
+  return n <= max ? n : null;
+}
+
+/**
+ * The governor's `data-gov-*` attributes as a report section, or null when the tile publishes none
+ * (or anything is out of shape: then nothing of it is sent, rather than half of it).
+ */
+export function readR1MeetTileGovernor(glow: Readonly<Record<string, string | undefined>> | null): R1MeetTileGovernor | null {
+  if (!glow) return null;
+  const drops = attrInt(glow.govDrops, R1_MEET_TILE_GOVERNOR_COUNT_MAX);
+  const climbs = attrInt(glow.govClimbs, R1_MEET_TILE_GOVERNOR_COUNT_MAX);
+  const seconds = [glow.govL0S, glow.govL1S, glow.govL2S, glow.govL3S, glow.govL4S].map((value) => attrInt(value, 86_400));
+  if (drops === null || climbs === null || seconds.some((value) => value === null)) return null;
+  const lastRaw = glow.govLastDrop;
+  const last_drop = lastRaw === 'cost' || lastRaw === 'interval' ? lastRaw : null;
+  const ceiling = glow.govCeiling === undefined ? null : attrInt(glow.govCeiling, 4);
+  const first_drop_s = attrInt(glow.govFirstDropS, 86_400);
+  const first_drop_live_s = attrInt(glow.govFirstDropLiveS, 86_400);
+  // The shape the API checks: a drop has a reason and a time, no drop has neither.
+  const dropped = drops > 0;
+  if (
+    (lastRaw !== undefined && last_drop === null)
+    || (glow.govCeiling !== undefined && (ceiling === null || ceiling < 1))
+    || dropped !== (last_drop !== null)
+    || dropped !== (first_drop_s !== null)
+    || dropped !== (first_drop_live_s !== null)
+  ) {
+    return null;
+  }
+  const cost = (value: string | undefined): number | null => (value === undefined ? null : attrMs(value));
+  const [l0_s, l1_s, l2_s, l3_s, l4_s] = seconds as number[];
+  return {
+    drops,
+    climbs,
+    last_drop,
+    ceiling,
+    first_drop_s,
+    first_drop_live_s,
+    l0_s,
+    l1_s,
+    l2_s,
+    l3_s,
+    l4_s,
+    l0_ms: cost(glow.govL0Ms),
+    l1_ms: cost(glow.govL1Ms),
+    l2_ms: cost(glow.govL2Ms),
+    l3_ms: cost(glow.govL3Ms),
+  };
+}
+
 export interface R1MeetTileSnapshotInput {
   tile: R1MeetTileKind;
   fallback: R1GlowFailure | null;
@@ -155,6 +269,7 @@ export function readR1MeetTileSnapshot(input: R1MeetTileSnapshotInput): R1MeetTi
     cores: boundedInt(input.hardwareConcurrency, 0, 256, 0),
     stage: STAGES.includes(input.stage) ? (input.stage as R1MeetTileStage) : 'idle',
     uptime_s: boundedInt(Math.floor(input.nowMs / 1000), 0, 86_400, 0),
+    governor: readR1MeetTileGovernor(glow),
   };
 }
 
@@ -232,4 +347,33 @@ export function stepR1MeetTileReporter(
     return emit({ liveAt });
   }
   return { state: { ...state, liveAt }, send: null };
+}
+
+/** Posts one report, with or without `governor`; answers the HTTP status, or null when none came. */
+export type R1MeetTileReportPost = (
+  ticket: string,
+  report: R1MeetTileReport,
+  withGovernor: boolean,
+) => Promise<number | null>;
+
+/**
+ * The page's report sender (one per page load): sends `governor` until an API answers such a body
+ * 400 (an API from before 2026-12-07, whose strict schema has no `governor`), then re-sends that
+ * same report once without it and leaves it out for the rest of the page load. Fire and forget: it
+ * never rejects or throws, and nothing else of an answer is read.
+ */
+export function createR1MeetTileReportSender(post: R1MeetTileReportPost) {
+  let governorRefused = false;
+  return async (ticket: string, report: R1MeetTileReport): Promise<void> => {
+    try {
+      const withGovernor = !governorRefused && report.governor !== null;
+      const status = await post(ticket, report, withGovernor);
+      if (withGovernor && status === 400) {
+        governorRefused = true;
+        await post(ticket, report, false);
+      }
+    } catch {
+      // A report is never worth anything that could reach the call.
+    }
+  };
 }

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PUBLIC_ROUTES, isPublicRoute } from '../lib/auth.js';
 import { r1CandidateRouter } from '../routes/r1-candidate.js';
 import { r1BookRouter } from '../routes/r1-book.js';
+import { r1MeetTileGovernorSchema } from '../lib/r1/meet/tile-report.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const spec = readFileSync(path.resolve(here, '../../openapi/openapi.yaml'), 'utf8');
@@ -163,6 +164,17 @@ describe('R1 candidate surface contract', () => {
     }
     expect(tile).toMatch(/operationId: reportR1MeetTileHealth/);
     expect(tile).toMatch(/additionalProperties: false/);
+    // 2026-12-07: the optional governor section, closed, with exactly the API schema's keys, and
+    // NOT required (a page cached from before omits it).
+    const governorKeys = Object.keys(r1MeetTileGovernorSchema.shape);
+    const governorBlock = tile.slice(tile.indexOf('                governor:'), tile.indexOf('      responses:'));
+    expect(governorBlock).toMatch(/type: object\s+additionalProperties: false/);
+    expect(governorBlock).toContain(`required: [${governorKeys.join(', ')}]`);
+    for (const key of governorKeys) expect(governorBlock, key).toMatch(new RegExp(`\n {20}${key}:\n`));
+    expect(governorBlock).toContain('enum: [cost, interval]');
+    const required = tile.match(/required: \[ticket[^\]]*\]/)![0];
+    expect(required).not.toContain('governor');
+    expect(tile).toMatch(/\bglow_q2_meter_meter_d3_cost\b/);
     // M035 S06: each booking route documents its statuses and names every section-6 word it can
     // answer INSIDE its own path block (the web contract test reads them per route).
     const book: Array<[string, string, string[], string[]]> = [

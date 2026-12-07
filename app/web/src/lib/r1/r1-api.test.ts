@@ -828,19 +828,38 @@ describe('r1Api.meetTileReport (the Meet tile health report)', () => {
     stage: 'live' as const,
     uptime_s: 61,
     seq: 2,
+    governor: null,
+  };
+  const GOVERNOR = {
+    drops: 2, climbs: 1, last_drop: 'interval' as const, ceiling: 2, first_drop_s: 44, first_drop_live_s: 23,
+    l0_s: 60, l1_s: 31, l2_s: 200, l3_s: 0, l4_s: 0, l0_ms: 27, l1_ms: 19, l2_ms: 9, l3_ms: null,
   };
 
   it('posts the ticket and the report to its own path, keepalive, credential-free, no referrer', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
-    await expect(r1Api.meetTileReport(TICKET, REPORT)).resolves.toBeUndefined();
+    await expect(r1Api.meetTileReport(TICKET, REPORT)).resolves.toBe(204);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url.endsWith(R1_ROUTES.meetTileReport)).toBe(true);
     expect(url).not.toContain(TICKET);
     expect(init).toMatchObject({ method: 'POST', keepalive: true, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
     expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
-    expect(JSON.parse(String(init.body))).toEqual({ ticket: TICKET, ...REPORT });
+    const { governor: _none, ...flat } = REPORT;
+    // No governor section (the classic tile): the key is not sent at all.
+    expect(JSON.parse(String(init.body))).toEqual({ ticket: TICKET, ...flat });
+  });
+
+  it('the glow tile governor section goes as `governor`, and is left out when told to', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const { governor: _none, ...flat } = REPORT;
+    await r1Api.meetTileReport(TICKET, { ...REPORT, governor: GOVERNOR });
+    expect(JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ ticket: TICKET, ...flat, governor: GOVERNOR });
+    await r1Api.meetTileReport(TICKET, { ...REPORT, governor: GOVERNOR }, false);
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ ticket: TICKET, ...flat });
+    const url = (fetchMock.mock.calls[0] as unknown as [string])[0];
+    expect(url).not.toContain('?');
   });
 
   it('never rejects and never logs: a throwing fetch, a refused one, an error status', async () => {
@@ -857,7 +876,8 @@ describe('r1Api.meetTileReport (the Meet tile health report)', () => {
       async () => new Response('', { status: 500 }),
     ]) {
       globalThis.fetch = vi.fn(impl) as unknown as typeof fetch;
-      await expect(r1Api.meetTileReport(TICKET, REPORT)).resolves.toBeUndefined();
+      const answer = await r1Api.meetTileReport(TICKET, REPORT);
+      expect(answer === null || answer === 404 || answer === 500).toBe(true);
     }
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
