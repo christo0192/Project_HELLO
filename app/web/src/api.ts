@@ -595,13 +595,16 @@ export const api = {
   listAdminQuotas: () => request<QuotaPolicyListResponse>('/api/admin/quotas'),
   /**
    * Recruiter-facing funnel summary (interviewer+). Same aggregation as the
-   * admin read below — the dashboard KPIs must not be admin-only.
+   * admin read below — the dashboard KPIs must not be admin-only. `job_id`
+   * (an Ashby job mapping id) and `role_id` are exclusive; the server answers
+   * both with a 400 and states the filter it applied in `filters`.
    */
-  getScreeningFunnel: (params?: { from?: string; to?: string; role_id?: string }) => {
+  getScreeningFunnel: (params?: { from?: string; to?: string; role_id?: string; job_id?: string }) => {
     const qs = new URLSearchParams();
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
     if (params?.role_id) qs.set('role_id', params.role_id);
+    if (params?.job_id) qs.set('job_id', params.job_id);
     const q = qs.toString();
     return request<FunnelSummaryResponse>(`/api/funnel/summary${q ? `?${q}` : ''}`);
   },

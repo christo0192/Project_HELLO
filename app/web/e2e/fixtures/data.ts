@@ -1134,17 +1134,26 @@ function funnelDay(day: string, seed: number): FunnelDailyRow {
  * `recruiterView` drops the latency percentiles exactly as the recruiter route
  * does, so the dashboard is rendered against the payload it really receives.
  */
-export function funnelSummary(from: string | null, to: string | null, roleId: string | null, recruiterView: boolean): FunnelSummaryResponse {
+export function funnelSummary(
+  from: string | null,
+  to: string | null,
+  roleId: string | null,
+  recruiterView: boolean,
+  jobId: string | null = null,
+): FunnelSummaryResponse {
   const toDay = to ?? iso(FROZEN_NOW_MS).slice(0, 10);
   const fromDay = from ?? iso(Date.parse(`${toDay}T00:00:00Z`) - 29 * DAY).slice(0, 10);
   const series: FunnelDailyRow[] = [];
+  // A role or an Ashby job filter (never both: the API answers that 400)
+  // narrows the cohort; seeding by its id keeps it stable.
+  const filterId = jobId ?? roleId;
   for (let d = Date.parse(`${fromDay}T00:00:00Z`); d <= Date.parse(`${toDay}T00:00:00Z`) && series.length < 400; d += DAY) {
     const day = iso(d).slice(0, 10);
-    // A role filter narrows the cohort; seeding by role keeps it stable.
-    const row = funnelDay(day, Math.floor(d / DAY) + (roleId ? roleId.charCodeAt(roleId.length - 1) * 7 : 0));
-    if (roleId) for (const k of TOTAL_KEYS) row[k] = Math.floor((row[k] ?? 0) / 3);
+    const row = funnelDay(day, Math.floor(d / DAY) + (filterId ? filterId.charCodeAt(filterId.length - 1) * 7 : 0));
+    if (filterId) for (const k of TOTAL_KEYS) row[k] = Math.floor((row[k] ?? 0) / 3);
     if (recruiterView) { row.median_ttfc_sec = null; row.p95_ttfc_sec = null; }
-    series.push({ ...row, role_id: roleId });
+    // A job id never reaches a series row; role_id is the role filter, as before.
+    series.push({ ...row, role_id: jobId ? null : roleId });
   }
   const totals = Object.fromEntries(TOTAL_KEYS.map((k) => [k, series.reduce((s, r) => s + ((r[k] as number) ?? 0), 0)])) as unknown as FunnelSummaryTotals;
   const rate = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 1000 : null);
@@ -1170,6 +1179,8 @@ export function funnelSummary(from: string | null, to: string | null, roleId: st
       rollup_freshness_known: true,
       refresh_window_days: 30,
     },
+    // The filter the figures were computed under, as the API states it.
+    filters: { role_id: jobId ? null : roleId, job_id: jobId },
   };
 }
 

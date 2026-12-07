@@ -106,6 +106,18 @@ const MEET_ZONED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})
 const MEET_BOOKING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MEET_INVALID_QUERY: MockResponse = { status: 400, json: { error: 'invalid_query' } };
 
+/** The funnel summary's answer to role_id AND job_id: the API's validation 400. */
+const FUNNEL_BOTH_FILTERS: MockResponse = {
+  status: 400,
+  json: {
+    error: {
+      type: 'validation_error',
+      message: 'Query parameter validation failed',
+      details: [{ field: 'job_id', code: 'custom', message: 'filter by role_id or by job_id, not both' }],
+    },
+  },
+};
+
 /** An absent parameter is null; one that is not a zoned instant is undefined; else its canonical form. */
 function meetInstant(value: string | null): string | null | undefined {
   if (value === null) return null;
@@ -530,8 +542,14 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/admin/quotas', (_r, db) => ok({ policies: db.quotas })],
   ['POST', '/api/admin/quotas', () => ok({ ok: true, id: mintId(), created: true })],
   ['PATCH', '/api/admin/quotas/:id', ({ params }) => ok({ ok: true, id: params.id })],
-  ['GET', '/api/funnel/summary', ({ query }) => ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), true))],
-  ['GET', '/api/admin/funnel/summary', ({ query }) => ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), false))],
+  // role_id OR job_id (an Ashby job mapping id, 0162); both together is the
+  // API's validation 400. The answer states the filter it applied.
+  ['GET', '/api/funnel/summary', ({ query }) => (query.get('role_id') && query.get('job_id')
+    ? FUNNEL_BOTH_FILTERS
+    : ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), true, query.get('job_id'))))],
+  ['GET', '/api/admin/funnel/summary', ({ query }) => (query.get('role_id') && query.get('job_id')
+    ? FUNNEL_BOTH_FILTERS
+    : ok(funnelSummary(query.get('from'), query.get('to'), query.get('role_id'), false, query.get('job_id'))))],
   ['GET', '/api/admin/funnel/failures', (_r, db) => ok(db.funnelFailures)],
   ['GET', '/api/admin/funnel/candidates', ({ query }, db) => {
     const limit = Number(query.get('limit') ?? 50);

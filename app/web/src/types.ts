@@ -1424,6 +1424,16 @@ export interface FunnelMeta {
   refresh_window_days: number;
 }
 
+/**
+ * The filter a funnel summary was computed under (0162), stated by the server.
+ * A summary asked for a job and not saying it applied that job is never shown
+ * under the job's name. Absent on an API older than the job filter.
+ */
+export interface FunnelSummaryFilters {
+  role_id: string | null;
+  job_id: string | null;
+}
+
 export interface FunnelSummaryResponse {
   range: { from: string; to: string };
   totals: FunnelSummaryTotals;
@@ -1431,6 +1441,7 @@ export interface FunnelSummaryResponse {
   series: FunnelDailyRow[];
   refreshed_at: string | null;
   meta?: FunnelMeta;
+  filters?: FunnelSummaryFilters;
 }
 
 export interface FunnelFailureGroup {
