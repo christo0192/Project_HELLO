@@ -9,8 +9,9 @@
  *   3. the write keeps the last values, the maxima, the FIRST fallback, and stops at 40 reports;
  *   4. invoker rights, pinned search_path, service_role only; RLS on, no policy.
  *
- * The API calls 0160's record_r1_meet_tile_report_v2 since 2026-12-07; 0158's function stays for
- * an API from before 0160 (r1-meet-tile-report-governor-migration.test.ts).
+ * The API calls 0161's record_r1_meet_tile_report_v3 since 2026-12-07 (it records through 0160's
+ * v2); 0158's function stays for an API from before 0160 (r1-meet-tile-report-governor-migration.test.ts,
+ * r1-meet-tile-report-audio-migration.test.ts).
  */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
