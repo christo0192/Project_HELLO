@@ -1,42 +1,25 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * M039: structural guards for the shared candidate page (the style of
- * r1-structure.test.ts).
- *
- * What a shared viewer's page is built from must never reach the app shell, the
- * live-call panel or the browser's own database client, and the page calls one
- * thing: the shared route for its link. The import graph is walked from the
- * shared page's own files; the auth context and the API module are the two
- * sanctioned gateways (they hold the session and the token) and are not walked
- * into.
+ * M039: structural guards for what a shared viewer gets (the style of
+ * r1-structure.test.ts): the route guard decides for them before any shell, the
+ * real candidate page and R1 review are what they read, the shared-only page
+ * reaches neither the app shell, the live-call panel nor the browser's database
+ * client and has no way out but Sign out, and the sign-in return-to allows the
+ * two shared links only. The import graph is walked from the shared-only page;
+ * the auth context and the API module are the two sanctioned gateways (they hold
+ * the session and the token) and are not walked into.
  */
 
 const ROOT = process.cwd();
-const SRC = resolve(ROOT, 'src');
 
 const read = (file: string): string => readFileSync(resolve(ROOT, file), 'utf8');
 const codeOf = (file: string): string =>
   read(file).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
 
-function walkDir(directory: string): string[] {
-  const found: string[] = [];
-  for (const name of readdirSync(resolve(ROOT, directory))) {
-    const rel = join(directory, name).replace(/\\/g, '/');
-    if (statSync(resolve(ROOT, rel)).isDirectory()) found.push(...walkDir(rel));
-    else found.push(rel);
-  }
-  return found;
-}
-
-/** The shared page's own files: the two pages and the shared-view components. */
-const OWN_FILES = [
-  'src/pages/SharedCandidatePage.tsx',
-  'src/pages/SharedOnlyPage.tsx',
-  ...walkDir('src/components/shared-view'),
-].filter((file) => /\.(ts|tsx)$/.test(file) && !/\.test\.(ts|tsx)$/.test(file));
+const SHARED_ONLY_PAGE = 'src/pages/SharedOnlyPage.tsx';
 
 /** Modules the walk does not enter: they hold the session and the token, and are the only way to them. */
 const GATEWAYS = new Set(['src/lib/auth.tsx', 'src/api.ts']);
@@ -62,11 +45,11 @@ function importsOf(file: string): string[] {
   return specs.map((spec) => resolveImport(file, spec)).filter((resolved): resolved is string => resolved !== null);
 }
 
-/** Every module reachable from the shared page's own files, gateways excluded (but recorded). */
+/** Every module reachable from the shared-only page, gateways excluded (but recorded). */
 function reachable(): { files: Set<string>; gateways: Set<string> } {
   const files = new Set<string>();
   const gateways = new Set<string>();
-  const queue = [...OWN_FILES];
+  const queue = [SHARED_ONLY_PAGE];
   while (queue.length > 0) {
     const file = queue.shift()!;
     if (GATEWAYS.has(file)) {
@@ -80,17 +63,14 @@ function reachable(): { files: Set<string>; gateways: Set<string> } {
   return { files, gateways };
 }
 
-describe('the shared page stays out of the app shell and the database client', () => {
+describe('the shared-only page stays out of the app shell and the database client', () => {
   const { files, gateways } = reachable();
 
-  it('walks a real graph that includes the page and its parts', () => {
-    expect(OWN_FILES).toContain('src/pages/SharedCandidatePage.tsx');
-    expect(OWN_FILES).toContain('src/components/shared-view/SharedScorecardView.tsx');
-    expect(OWN_FILES).toContain('src/components/shared-view/useSharedView.ts');
-    expect(files.size).toBeGreaterThan(20);
-    expect(files).toContain('src/components/talent/CandidateScorecardV2.tsx');
-    expect(gateways).toEqual(new Set(['src/lib/auth.tsx', 'src/api.ts']));
-    expect(existsSync(SRC)).toBe(true);
+  it('walks a real graph from the page', () => {
+    expect(files).toContain(SHARED_ONLY_PAGE);
+    expect(files).toContain('src/components/navigation/index.ts');
+    expect(files.size).toBeGreaterThan(3);
+    expect(gateways).toEqual(new Set(['src/lib/auth.tsx']));
   });
 
   it.each([
@@ -101,13 +81,8 @@ describe('the shared page stays out of the app shell and the database client', (
     'src/lib/api-client.ts',
     'src/pages/CandidateDetailPage.tsx',
     'src/pages/R1ReviewPage.tsx',
-    'src/components/talent/TranscriptionSyncWorkspace.tsx',
-    'src/components/talent/CandidateOverviewSections.tsx',
-    'src/components/r1/R1RoundsPanel.tsx',
-    'src/components/r1-review/OverviewPanel.tsx',
-    'src/components/r1-review/RecordingPanel.tsx',
   ])('never reaches %s', (forbidden) => {
-    expect(files.has(forbidden), `${forbidden} is reachable from the shared page`).toBe(false);
+    expect(files.has(forbidden), `${forbidden} is reachable from the shared-only page`).toBe(false);
   });
 
   it('no module it reaches talks to the database, the storage or the network itself', () => {
@@ -119,36 +94,19 @@ describe('the shared page stays out of the app shell and the database client', (
   });
 });
 
-describe('the shared page has no way out but Sign out, and one read', () => {
-  it('its own files import no router link and draw no anchor', () => {
-    for (const file of OWN_FILES) {
-      const code = codeOf(file);
-      expect(code, `${file} imports a router link`).not.toMatch(/\b(Link|NavLink)\b/);
-      expect(code, `${file} draws an anchor`).not.toMatch(/<a[\s>]/);
-      expect(code, `${file} sets an href`).not.toMatch(/\bhref\b/);
-    }
-  });
-
-  it('calls only the shared routes, through the API module', () => {
-    const calls = new Set<string>();
-    for (const file of OWN_FILES) {
-      for (const match of codeOf(file).matchAll(/\bapi\.(\w+)/g)) calls.add(match[1]);
-      expect(codeOf(file), `${file} hard-codes an API path`).not.toMatch(/['"`]\/api\//);
-    }
-    expect([...calls].sort()).toEqual(['getSharedCandidate', 'getSharedInterviewRound']);
-    const apiModule = read('src/api.ts');
-    expect(apiModule).toMatch(/getSharedCandidate: \(id: string\) =>\s*request<SharedCandidateView>\(`\/api\/shared\/candidates\/\$\{encodeURIComponent\(id\)\}`\)/);
-    expect(apiModule).toMatch(/getSharedInterviewRound: \(roundId: string\) =>\s*request<SharedCandidateView>\(`\/api\/shared\/interview-rounds\/\$\{encodeURIComponent\(roundId\)\}`\)/);
-    expect(apiModule).toContain("getSharedMe: () => request<SharedMeResponse>('/api/shared/me')");
+describe('the shared-only page has no way out but Sign out', () => {
+  it('imports no router link and draws no anchor', () => {
+    const code = codeOf(SHARED_ONLY_PAGE);
+    expect(code).not.toMatch(/\b(Link|NavLink)\b/);
+    expect(code).not.toMatch(/<a[\s>]/);
+    expect(code).not.toMatch(/\bhref\b/);
   });
 
   it('subscribes to nothing and keeps nothing in web storage', () => {
-    for (const file of OWN_FILES) {
-      const code = codeOf(file);
-      expect(code, `${file} subscribes`).not.toMatch(/\.channel\(|\.subscribe\(|postgres_changes/);
-      expect(code, `${file} uses web storage`).not.toMatch(/localStorage|sessionStorage|indexedDB/);
-      expect(code, `${file} injects HTML`).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);
-    }
+    const code = codeOf(SHARED_ONLY_PAGE);
+    expect(code).not.toMatch(/\.channel\(|\.subscribe\(|postgres_changes/);
+    expect(code).not.toMatch(/localStorage|sessionStorage|indexedDB/);
+    expect(code).not.toMatch(/dangerouslySetInnerHTML|innerHTML/);
   });
 });
 
@@ -166,16 +124,14 @@ describe('the guard decides for a shared viewer before any shell', () => {
     expect(shared).toBeGreaterThan(guard.indexOf('if (!isAuthenticated) {'));
   });
 
-  it('gives a shared viewer the REAL candidate page and R1 review, lazily, never the scorecard-only page', () => {
+  it('gives a shared viewer the REAL candidate page and R1 review, lazily', () => {
     expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/CandidateDetailPage'\)\)\.CandidateDetailPage,/);
     expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/R1ReviewPage'\)\)\.R1ReviewPage,/);
-    expect(guard).not.toMatch(/SharedCandidatePage/);
     // The bare shell has no way out but Sign out: no router link, no anchor, no Layout.
     expect(guard).not.toMatch(/\b(Link|NavLink)\b/);
     expect(guard).not.toMatch(/<a[\s>]/);
     expect(guard).not.toMatch(/\bLayout\b/);
     const app = codeOf('src/App.tsx');
-    expect(app).not.toMatch(/SharedCandidatePage/);
     // The shared-only page is public: it sits before the protected recruiter routes.
     expect(app).toContain('<Route path="/shared-only" element={<SharedOnlyPage />} />');
     expect(app.indexOf('path="/shared-only"')).toBeLessThan(app.indexOf('<ProtectedRoute />'));

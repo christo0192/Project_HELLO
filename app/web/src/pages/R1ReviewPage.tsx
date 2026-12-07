@@ -39,10 +39,9 @@ import { canActOnRound } from '../lib/r1';
 import { attemptLabels, r1RecordingStateCopy } from '../lib/r1-recording';
 import { attemptParam, cueSecFrom, replacedAssessmentOf, reviewAttemptFrom, reviewTabFrom } from '../lib/r1-review';
 import { isStagedAttempt } from '../lib/r1-staged-review';
-import { clearReturnTo, sharedLinkTarget } from '../lib/return-to';
+import { clearReturnTo } from '../lib/return-to';
 import { useIsSharedViewer } from '../lib/auth';
 import { apiErrorCopy } from '../lib/api-error-copy';
-import { SharedScorecardFallback } from '../components/shared-view/SharedScorecardFallback';
 import type { R1ReviewResponse } from '../lib/r1-types';
 import type { MeResponse } from '../types';
 
@@ -51,8 +50,7 @@ type Load =
   /** `stale`: the last re-read failed, so this may no longer be how the round stands. */
   | { status: 'ready'; review: R1ReviewResponse; stale: boolean }
   | { status: 'error'; message: string }
-  /** `code`: the HTTP status that said so (400, 403 or 404); M039 D5 tries the shared view on 403/404. */
-  | { status: 'unavailable'; code: number };
+  | { status: 'unavailable' };
 
 function statusOf(error: unknown): number {
   const status = (error as { status?: unknown } | null)?.status;
@@ -107,7 +105,7 @@ export function R1ReviewPage() {
         if (!live) return;
         const status = statusOf(error);
         // 400 is an address that can never work, so a Try again would only fail the same way.
-        if (status === 400 || status === 403 || status === 404) setLoad({ status: 'unavailable', code: status });
+        if (status === 400 || status === 403 || status === 404) setLoad({ status: 'unavailable' });
         // A re-read that fails leaves the page as it was, and says so.
         // A shared viewer gets words, never a machine code.
         else setLoad((current) => (current.status === 'ready' ? { ...current, stale: true } : { status: 'error', message: shared ? apiErrorCopy(error) : messageOf(error) }));
@@ -227,26 +225,19 @@ export function R1ReviewPage() {
   }
 
   if (load.status === 'unavailable') {
-    const unavailable = (
-      <EmptyPanel
-        title="This interview is not available."
-        hint="It may have been removed, or your role may not include it."
-        action={
-          shared ? undefined : (
-            <Link to="/candidates" className="text-sm text-ink underline underline-offset-2">
-              Back to candidates
-            </Link>
-          )
-        }
-      />
-    );
-    // M039 D5: not found / forbidden (an interviewer who does not own the candidate) tries the shared
-    // view once; on anything but a 200 it is today's state, unchanged.
-    // A shared viewer is never sent to the shared view: they are the shared view.
-    const sharedTarget = !shared && (load.code === 403 || load.code === 404) ? sharedLinkTarget(`/interviews/${roundId}`) : null;
     return (
       <CandidateShell variant="inset">
-        {sharedTarget ? <SharedScorecardFallback target={sharedTarget}>{unavailable}</SharedScorecardFallback> : unavailable}
+        <EmptyPanel
+          title="This interview is not available."
+          hint="It may have been removed, or your role may not include it."
+          action={
+            shared ? undefined : (
+              <Link to="/candidates" className="text-sm text-ink underline underline-offset-2">
+                Back to candidates
+              </Link>
+            )
+          }
+        />
       </CandidateShell>
     );
   }

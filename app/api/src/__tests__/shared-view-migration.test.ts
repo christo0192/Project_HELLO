@@ -166,12 +166,6 @@ describe('0157 — shared_view_distinct_candidates', () => {
   it('counts distinct shared-view targets of one viewer since a time (NULL since = all time)', () => {
     expect(COUNT).toMatch(/select count\(distinct e\.target_id\)::integer\s+from screening_v2\.audit_events e\s+where e\.actor_id = p_user_id\s+and e\.created_at >= coalesce\(p_since, '-infinity'::timestamptz\)\s+and e\.action = 'resource_read'\s+and e\.target_type = 'shared_scorecard';/);
   });
-
-  it('counts what the API writes: the route audits resource.read with resource shared_scorecard', () => {
-    const route = lf(readFileSync(path.resolve(here, '../routes/shared-view.ts'), 'utf8'));
-    expect(route).toContain("event: 'resource.read'");
-    expect(route).toContain("metadata: { resource: 'shared_scorecard', candidate_id: storedId, via }");
-  });
 });
 
 describe('0157 — one domain list, three places', () => {

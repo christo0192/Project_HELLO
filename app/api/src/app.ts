@@ -55,7 +55,6 @@ import {
   finalErrorHandler,
 } from './lib/validation.js';
 import { createRequireAuth, isPublicRoute, setAuthSupabaseClient, type AccessResolver, type MembershipResolver, type TokenVerifier } from './lib/auth.js';
-import { createSharedViewRouter, type SharedViewDeps } from './routes/shared-view.js';
 import {
   createDefaultSharedAccessResolver,
   createSharedPrincipalCheck,
@@ -94,11 +93,6 @@ export interface CreateAppOptions {
      */
     resolveShared?: SharedAccessResolver;
   };
-  /**
-   * Injected ports for the shared candidate scorecard view (testing only): token
-   * verifier, access decision, database, clock and audit sink of routes/shared-view.ts.
-   */
-  sharedViewDeps?: SharedViewDeps;
   /**
    * Injected audit sink override (for testing).
    * When provided, replaces the default DB-backed sink.
@@ -366,14 +360,6 @@ export function createApp(opts: CreateAppOptions = {}) {
   // read, verification, database or queue work (a 503 would get the Recall
   // endpoint disabled before go-live). It reads its own raw body.
   app.use('/api/integrations/recall', recallWebhookRouter);
-
-  // Shared candidate scorecard view (M039). Mounted before recruiter auth for the
-  // webhooks' reason: its principal is not a recruiter session. Its own middleware
-  // (organisation Google sign-in, 0157) sits on its three GET routes only and never
-  // sets req.authUser; any other method or path under /api/shared falls through to
-  // the auth middleware below, which refuses a shared viewer as before. Covered by
-  // the global per-IP limiter, plus 30 requests a minute per viewer.
-  app.use('/api/shared', createSharedViewRouter(opts.sharedViewDeps));
 
   // ── Auth middleware: runs after CORS so preflight succeeds ─────
   // Uses DI seam when authDeps is provided (tests).

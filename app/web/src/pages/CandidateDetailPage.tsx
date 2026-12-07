@@ -69,10 +69,9 @@ import {
   isDuplicateApplicationHold,
 } from "../lib/duplicate-hold";
 import { formatDateTime } from "../lib/datetime";
-import { clearReturnTo, sharedLinkTarget } from "../lib/return-to";
+import { clearReturnTo } from "../lib/return-to";
 import { useIsSharedViewer } from "../lib/auth";
 import { apiErrorCopy } from "../lib/api-error-copy";
-import { SharedScorecardFallback } from "../components/shared-view/SharedScorecardFallback";
 import {
   PhoneSlotDialog,
   appointmentStatusTerm,
@@ -143,8 +142,6 @@ export function CandidateDetailPage() {
   const [detail, setDetail] = useState<CandidateDetail | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // M039 D5: the status of the failed read, so only "not found / forbidden" tries the shared view.
-  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   // M039: a candidate link is a sign-in return-to now; arriving here is its consume point.
   useEffect(clearReturnTo, []);
   // The R1 tab's own read of the rounds, for the line under the phone score: its
@@ -232,7 +229,6 @@ export function CandidateDetailPage() {
   const load = useCallback(() => {
     if (!id) return;
     setError(null);
-    setErrorStatus(null);
     setDetail(null);
     setMe(null);
     // The route keeps this page mounted from one candidate to the next, and the
@@ -255,7 +251,6 @@ export function CandidateDetailPage() {
         setMe(currentMe);
       })
       .catch((e: ApiError) => {
-        setErrorStatus(typeof e?.status === "number" ? e.status : null);
         // A shared viewer gets words, never a machine code (a 403 or 429 from the shared access rules).
         setError(shared ? apiErrorCopy(e) : e.message);
       });
@@ -352,23 +347,12 @@ export function CandidateDetailPage() {
       });
   }, [id]);
 
-  if (error) {
-    // M039 D5: not found / forbidden (an interviewer who does not own the candidate) tries the shared
-    // view once; on anything but a 200 it is today's state, unchanged.
-    // A shared viewer is never sent to the shared view: they are the shared view.
-    const sharedTarget =
-      !shared && (errorStatus === 404 || errorStatus === 403) ? sharedLinkTarget(`/candidates/${id ?? ""}`) : null;
-    const unavailable = <CandidateErrorState message={error} onRetry={load} />;
+  if (error)
     return (
       <CandidateShell variant="inset">
-        {sharedTarget ? (
-          <SharedScorecardFallback target={sharedTarget}>{unavailable}</SharedScorecardFallback>
-        ) : (
-          unavailable
-        )}
+        <CandidateErrorState message={error} onRetry={load} />
       </CandidateShell>
     );
-  }
   if (!detail || !me)
     return (
       <CandidateShell variant="inset">

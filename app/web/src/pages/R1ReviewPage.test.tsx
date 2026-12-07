@@ -19,6 +19,7 @@ import type {
 } from '../lib/r1-types';
 import { R1ReviewPage } from './R1ReviewPage';
 import { installPointerEvent, pointerDown, pointerMove } from '../test/pointer';
+import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 
 const mockApi = vi.hoisted(() => ({
   getR1Review: vi.fn(),
@@ -213,6 +214,15 @@ describe('loading and failing', () => {
     expect(await screen.findByText('This interview is not available.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+  });
+
+  it('consumes a parked sign-in return-to on mount (the review was reached)', async () => {
+    resetReturnToReplay();
+    rememberReturnTo('/interviews/00000000-0000-4000-8000-000000000001');
+    expect(window.sessionStorage.getItem('ashby.returnTo')).not.toBeNull();
+    mockApi.getR1Review.mockReturnValue(new Promise(() => undefined));
+    open();
+    await waitFor(() => expect(window.sessionStorage.getItem('ashby.returnTo')).toBeNull());
   });
 
   it('asks for the round once, by the id in the address', async () => {

@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CandidateDetailPage } from './CandidateDetailPage';
 import { optionsOf, pickOption } from '../components/design/__tests__/helpers';
 import { mockCandidateDetail, mockSessionDetail } from '../test/helpers';
+import { rememberReturnTo, resetReturnToReplay } from '../lib/return-to';
 
 const mockApi = {
   getCandidate: vi.fn(),
@@ -229,6 +230,15 @@ describe('CandidateDetailPage', () => {
     mockApi.getCandidate.mockReturnValue(new Promise(() => {}));
     renderDetailPage();
     expect(screen.getByText('Loading candidate…')).toBeInTheDocument();
+  });
+
+  it('consumes a parked sign-in return-to on mount (the candidate page was reached)', async () => {
+    resetReturnToReplay();
+    rememberReturnTo('/candidates/00000000-0000-4000-8000-000000000001');
+    expect(window.sessionStorage.getItem('ashby.returnTo')).not.toBeNull();
+    mockApi.getCandidate.mockReturnValue(new Promise(() => {}));
+    renderDetailPage();
+    await waitFor(() => expect(window.sessionStorage.getItem('ashby.returnTo')).toBeNull());
   });
 
   it('shows error state on API failure', async () => {

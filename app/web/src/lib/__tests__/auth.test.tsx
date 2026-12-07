@@ -84,11 +84,9 @@ vi.mock('../supabase', () => ({
 // Phase 9 L4: AuthProvider loads the authoritative role from /api/me after
 // an AAL2 session. The api module must be mocked so no real fetch happens.
 // Path is relative to this test file (src/lib/__tests__) → src/api.ts.
-// M039: /api/shared/me is never asked any more (the principal comes from /api/me);
-// the mock stays so a call would be seen.
-const { getMe, getSharedMe } = vi.hoisted(() => ({ getMe: vi.fn(), getSharedMe: vi.fn() }));
+const { getMe } = vi.hoisted(() => ({ getMe: vi.fn() }));
 vi.mock('../../api', () => ({
-  api: { getMe, getSharedMe },
+  api: { getMe },
   ApiError: class ApiError extends Error {
     status: number;
     constructor(message: string, status: number) {
@@ -203,7 +201,6 @@ describe('AuthProvider', () => {
     setupMockSupabase();
     vi.clearAllMocks();
     getMe.mockResolvedValue({ userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true });
-    getSharedMe.mockRejectedValue(Object.assign(new Error('forbidden'), { status: 403 }));
   });
 
   it('shows loading state initially, then transitions to no session', async () => {
@@ -707,7 +704,7 @@ describe('AuthProvider', () => {
 
 /**
  * M039: the shared viewer principal comes from GET /api/me's own `principal`
- * field, in ONE call. /api/shared/me is never asked. A 403 from /api/me is the
+ * field, in ONE call. A 403 from /api/me is the
  * blocked state again; a network error or a 5xx is the Retry state.
  */
 describe('AuthProvider principal (M039)', () => {
@@ -743,12 +740,6 @@ describe('AuthProvider principal (M039)', () => {
       return { data: { subscription: { unsubscribe: vi.fn() } } };
     });
     getMe.mockResolvedValue(admin);
-    // Never asked any more: a call would be a bug, so it would also fail loudly here.
-    getSharedMe.mockResolvedValue({ principal: 'shared_viewer' });
-  });
-
-  afterEach(() => {
-    expect(getSharedMe).not.toHaveBeenCalled();
   });
 
   async function boot(expected: string) {

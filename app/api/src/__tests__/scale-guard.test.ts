@@ -908,12 +908,6 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/scorecards/metrics': STAFF_SIZED,
   '/api/scorecards/roles/:roleId/scorecard': ONE_RECORD,
   '/api/screening/:id': ONE_RECORD,
-  // M039: the shared viewer's reads. /me is one RPC; the two views read one candidate (its sessions,
-  // assessments and rounds by candidate_id, each round through the review read model) and send no
-  // id-list read.
-  '/api/shared/candidates/:id': ONE_CANDIDATE,
-  '/api/shared/interview-rounds/:roundId': "one round, then that one candidate's sessions, assessments and rounds",
-  '/api/shared/me': ONE_RECORD,
   '/api/status': NO_DB_LIST,
 };
 
