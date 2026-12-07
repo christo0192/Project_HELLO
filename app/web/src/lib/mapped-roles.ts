@@ -19,7 +19,7 @@
  * M008 — never an empty or broken control. Once the flag is present, only
  * `has_ashby_mapping === true` is listed.
  */
-import { uniqueRoleLabels } from './role-label';
+import { numberDuplicates, uniqueRoleLabels } from './role-label';
 
 export interface RoleFilterOption {
   /** The role id: the option VALUE the filter sends. */
@@ -134,4 +134,80 @@ export function shouldResetRoleFilter(
 ): boolean {
   if (!selectedId || !rolesLoaded) return false;
   return !options.some((option) => option.id === selectedId);
+}
+
+// ── The Ashby job filter (Candidates page, owner request 2026-12-07) ─────────
+//
+// One HELLO role can be mapped to several Ashby jobs (an India job and a US
+// job on one role), so a role filter cannot tell them apart. The Candidates
+// dropdown lists the Ashby JOBS instead, by the name saved on each mapping
+// (`GET /api/candidates/ashby-jobs`), and filters the loaded rows on their own
+// `ashby_job_id` client-side. Every non-archived job is listed, live and
+// paused: the Active / Paused control intersects with it, as it did with a role.
+//
+// FALLBACK: the web and the API deploy separately. When the jobs request fails
+// (an API older than it answers 404) or the rows do not carry `ashby_job_id`,
+// the page keeps the ROLE dropdown exactly as before.
+
+/** The slice of a job the dropdown reads (`CandidateAshbyJob`). */
+export type FilterableJob = {
+  id: string;
+  name: string | null;
+  role_id: string | null;
+};
+
+export interface JobFilterOption {
+  /** The mapping id: the option VALUE and the `job` URL param. */
+  id: string;
+  /** What the option reads; unique among the options. */
+  label: string;
+  /** The job's HELLO role, if any (narrows the Pipeline-by-role panel). */
+  roleId: string | null;
+}
+
+/** What a job with no saved name and no known role reads as. */
+export const UNNAMED_JOB_LABEL = 'Unnamed Ashby job';
+
+/**
+ * The options after "All jobs", sorted by label like the role filter. A job
+ * reads as its saved name; with none, its role's title; with neither,
+ * "Unnamed Ashby job". Two that would read the same are told apart, each step
+ * only where needed: first the role title in brackets (`Advisor (Sales US)`),
+ * then whatever still clashes is numbered after a middle dot (`Advisor · 2`),
+ * the role filter's own rule.
+ */
+export function jobFilterOptions(
+  jobs: readonly FilterableJob[],
+  roles: readonly FilterableRole[],
+): JobFilterOption[] {
+  const titleById = new Map<string, string>();
+  for (const role of roles) {
+    const title = role.title?.trim();
+    if (title) titleById.set(role.id, title);
+  }
+  const roleTitle = (job: FilterableJob) => (job.role_id ? titleById.get(job.role_id) ?? null : null);
+  const base = (job: FilterableJob) => job.name?.trim() || roleTitle(job) || UNNAMED_JOB_LABEL;
+  const counts = new Map<string, number>();
+  for (const job of jobs) counts.set(base(job), (counts.get(base(job)) ?? 0) + 1);
+  const labels = numberDuplicates(
+    jobs.map((job) => {
+      const label = base(job);
+      const title = roleTitle(job);
+      const clash = (counts.get(label) ?? 0) > 1 && title !== null && title !== label;
+      return { id: job.id, label: clash ? `${label} (${title})` : label };
+    }),
+  );
+  return jobs
+    .map((job) => ({ id: job.id, label: labels.get(job.id) ?? base(job), roleId: job.role_id ?? null }))
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+}
+
+/**
+ * True when the loaded rows carry the server's `ashby_job_id`. An API older
+ * than the field, or a response whose job read was incomplete, omits it from
+ * every row: then the job filter cannot answer and the role dropdown stays.
+ * An empty set cannot say either way, so it does not count against the jobs.
+ */
+export function candidatesCarryJobId(candidates: ReadonlyArray<{ ashby_job_id?: string | null }>): boolean {
+  return candidates.every((c) => c.ashby_job_id !== undefined);
 }

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   candidateMatchesJobState,
+  candidatesCarryJobId,
   candidatesCarryJobStatus,
+  jobFilterOptions,
+  UNNAMED_JOB_LABEL,
   hasMappingFlag,
   hasMappingStatuses,
   listedRoles,
@@ -164,5 +167,79 @@ describe('per-candidate Ashby job status', () => {
     expect(candidateMatchesJobState(c('both'), 'active', false, byId)).toBe(true);
     expect(candidateMatchesJobState(c('both'), 'paused', false, byId)).toBe(true);
     expect(candidateMatchesJobState(c(null), 'active', false, byId)).toBe(false);
+  });
+});
+
+describe('jobFilterOptions (the Candidates Ashby job dropdown)', () => {
+  const roles: FilterableRole[] = [
+    { id: 'r1', title: ' Advisor Example ' },
+    { id: 'r2', title: 'Intern Example' },
+  ];
+
+  it('labels each job by its saved name, else its role title, else "Unnamed Ashby job", sorted', () => {
+    expect(
+      jobFilterOptions(
+        [
+          { id: 'j1', name: 'Zeta Job', role_id: 'r1' },
+          { id: 'j2', name: null, role_id: 'r2' },
+          { id: 'j3', name: '  ', role_id: null },
+          { id: 'j4', name: 'Alpha Job', role_id: null },
+          // A role the viewer cannot see (or one not loaded): no title to fall back to.
+          { id: 'j5', name: null, role_id: 'r-missing' },
+        ],
+        roles,
+      ),
+    ).toEqual([
+      { id: 'j4', label: 'Alpha Job', roleId: null },
+      { id: 'j2', label: 'Intern Example', roleId: 'r2' },
+      { id: 'j3', label: UNNAMED_JOB_LABEL, roleId: null },
+      { id: 'j5', label: `${UNNAMED_JOB_LABEL} · 2`, roleId: 'r-missing' },
+      { id: 'j1', label: 'Zeta Job', roleId: 'r1' },
+    ]);
+  });
+
+  it('tells clashing labels apart: the role title in brackets first, then a number', () => {
+    const labels = jobFilterOptions(
+      [
+        { id: 'j1', name: 'Advisor', role_id: 'r1' },
+        { id: 'j2', name: 'Advisor', role_id: 'r2' },
+        { id: 'j3', name: 'Advisor', role_id: 'r2' },
+        { id: 'j4', name: 'Advisor', role_id: null },
+        { id: 'j5', name: 'Solo', role_id: 'r1' },
+      ],
+      roles,
+    ).map((o) => o.label);
+    expect(labels).toEqual([
+      'Advisor',
+      'Advisor (Advisor Example)',
+      'Advisor (Intern Example)',
+      'Advisor (Intern Example) · 2',
+      'Solo',
+    ]);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it('a nameless job that reads as its role title is not bracketed with that same title', () => {
+    expect(
+      jobFilterOptions(
+        [
+          { id: 'j1', name: null, role_id: 'r2' },
+          { id: 'j2', name: null, role_id: 'r2' },
+        ],
+        roles,
+      ).map((o) => o.label),
+    ).toEqual(['Intern Example', 'Intern Example · 2']);
+  });
+
+  it('no jobs, no options', () => {
+    expect(jobFilterOptions([], roles)).toEqual([]);
+  });
+});
+
+describe('candidatesCarryJobId', () => {
+  it('true when every row carries the field (null included); false when any row lacks it', () => {
+    expect(candidatesCarryJobId([{ ashby_job_id: 'j1' }, { ashby_job_id: null }])).toBe(true);
+    expect(candidatesCarryJobId([{ ashby_job_id: 'j1' }, {}])).toBe(false);
+    expect(candidatesCarryJobId([])).toBe(true);
   });
 });
