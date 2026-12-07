@@ -9,6 +9,7 @@ import { r1Api } from '../lib/r1/r1-api';
 import { anchorClock, retimeClock, type R1Clock } from '../lib/r1/r1-clock';
 import { captureMeetTicket, readMeetTileChoice } from '../lib/r1/r1-link';
 import { runMeetExchange } from '../lib/r1/r1-meet';
+import { createR1MeetAudioSampler, observeR1MeetLongTasks } from '../lib/r1/r1-meet-audio-health';
 import { clearR1MeetFeed, createR1MeetFeed, pushR1MeetSegments } from '../lib/r1/r1-meet-feed';
 import {
   captureMeetAudio,
@@ -61,9 +62,14 @@ import { isLeadCardVisible, isR1ResumingPause, type R1Phase } from '../lib/r1/r1
  *     the camera tile only, about 15 s after the interview is live, on a change, every 120 s and
  *     at the end, at most 30 per page. Fire and forget from a timer: never awaited, nothing thrown
  *     into React, no ticket no report. The glow tile's report also carries what its governor did
- *     (`governor`); an API that predates it answers 400, and that one report is re-sent without it
- *     (createR1MeetTileReportSender), the only answer the page reads and the only re-send. It reads
- *     the tile's own `data-*` numbers and never touches the audio, the room or the tile.
+ *     (`governor`), and from live on every report carries how her voice arrived (`audio`, owner
+ *     2026-12-07: lost packets, jitter, concealment, the worst 10-second window, the jitter buffer
+ *     delay, playout glitches and long tasks when the browser has them; r1-meet-audio-health.ts).
+ *     An API that predates a section answers 400, and that report is re-sent without the newest
+ *     section, once per section per page load (createR1MeetTileReportSender), the only answer the
+ *     page reads and the only re-sends. It reads the tile's own `data-*` numbers and, every 2 s
+ *     while live, one `getStats` of her audio receiver; it never touches the audio element, the
+ *     room or the tile, and the sampling stops when the interview is no longer live.
  *   - The tile never shows the candidate's name (there is no source for it) and the page loads
  *     no third-party script, font, image or stylesheet. Every request already carries no
  *     referrer; the page also declares a no-referrer policy while it is mounted.
@@ -105,9 +111,16 @@ export function R1MeetBridgePage() {
   reportViewRef.current = { stage: stage.name, tile: tileChoice, fallback: glowFailure };
   const reporterRef = useRef<R1MeetTileReporter>(R1_MEET_TILE_REPORTER_START);
   const reportTickRef = useRef<(() => void) | null>(null);
-  /** One sender per page load: it remembers whether the API refused the `governor` section. */
-  const sendReportRef = useRef(createR1MeetTileReportSender((ticket, report, withGovernor) =>
-    r1Api.meetTileReport(ticket, report, withGovernor)));
+  /** One sender per page load: it remembers which sections (`audio`, `governor`) the API refused. */
+  const sendReportRef = useRef(createR1MeetTileReportSender((ticket, report, sections) =>
+    r1Api.meetTileReport(ticket, report, sections.governor, sections.audio)));
+  /** How her voice arrives (read-only receiver statistics; it starts when live, stops after). */
+  const [audioSampler] = useState(() => createR1MeetAudioSampler({
+    now: () => performance.now(),
+    setInterval: (callback, ms) => window.setInterval(callback, ms),
+    clearInterval: (handle) => window.clearInterval(handle as number),
+    observeLongTasks: observeR1MeetLongTasks,
+  }));
 
   // Ticket capture. The fragment is stripped at once, whatever it held. Safe under StrictMode's
   // double effect: the second capture finds the fragment already stripped and must not
@@ -135,8 +148,9 @@ export function R1MeetBridgePage() {
 
   // One start per page. StrictMode runs this effect twice on the same refs, and the chain the
   // first run starts outlives the cleanup between the two (it re-checks `mountedRef` after every
-  // await), so the second run only has to do nothing. Everything the chain needs is a ref or a
-  // state setter, so it lives inside the effect and the effect has no dependencies.
+  // await), so the second run only has to do nothing. Everything the chain needs is a ref, a state
+  // setter or the page's one audio sampler (made once), so it lives inside the effect and the effect
+  // never runs again.
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
@@ -186,6 +200,8 @@ export function R1MeetBridgePage() {
         feed.reportedLocalLevel = local;
       },
       onAgentTranscript: (segments) => pushR1MeetSegments(feed, segments),
+      // The health report's audio numbers: a read of her receiver's statistics, never the track.
+      onAgentAudioStats: (source) => audioSampler.setSource(source),
     };
 
     const start = async (): Promise<void> => {
@@ -252,7 +268,7 @@ export function R1MeetBridgePage() {
     };
 
     void start();
-  }, []);
+  }, [audioSampler]);
 
   // The tile health report (r1-meet-tile-report.ts). A timer looks at the tile once a second and the
   // pure step decides; a send is fire and forget. Everything is inside try/catch: a report can never
@@ -279,6 +295,7 @@ export function R1MeetBridgePage() {
           devicePixelRatio: window.devicePixelRatio,
           hardwareConcurrency: navigator.hardwareConcurrency,
           nowMs: now,
+          audio: audioSampler.section(),
         });
         const step = stepR1MeetTileReporter(reporter, snapshot, now);
         reporterRef.current = step.state;
@@ -293,7 +310,15 @@ export function R1MeetBridgePage() {
       window.clearInterval(timer);
       reportTickRef.current = null;
     };
-  }, []);
+  }, [audioSampler]);
+
+  // The audio numbers are sampled only while the interview is live: leaving live (the end, or the
+  // page going) stops the sampler for good. (StrictMode's double effect runs at mount, before live.)
+  useEffect(() => {
+    if (stage.name !== 'live') return undefined;
+    audioSampler.start();
+    return () => audioSampler.stop();
+  }, [stage.name, audioSampler]);
 
   // The end report goes at once, not on the next tick.
   useEffect(() => {

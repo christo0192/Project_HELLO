@@ -12,11 +12,33 @@ import {
   R1_MEET_TILE_REPORT_MAX,
   R1_MEET_TILE_REPORT_MIN_GAP_MS,
   R1_MEET_TILE_REPORTER_START,
+  R1_MEET_TILE_REPORT_POSTS_MAX,
   stepR1MeetTileReporter,
   type R1MeetTileReport,
   type R1MeetTileReporter,
+  type R1MeetTileReportSections,
   type R1MeetTileSnapshot,
 } from './r1-meet-tile-report';
+import { R1_MEET_TILE_AUDIO_KEYS, type R1MeetTileAudio } from './r1-meet-audio-health';
+
+/** An audio section as a live page sends it (bounded integers only). */
+const AUDIO: R1MeetTileAudio = Object.freeze({
+  samples: 12,
+  packets_received: 1_180,
+  packets_lost: 12,
+  loss_x100: 101,
+  jitter_ms: 4,
+  jitter_ms_max: 19,
+  conceal_x100: 87,
+  conceal_events: 9,
+  worst_x100: 412,
+  worst_at_live_s: 2,
+  jb_ms: 61,
+  playout_synth_x100: null,
+  playout_synth_events: null,
+  long_tasks: 3,
+  long_task_ms: 240,
+});
 
 const SNAP: R1MeetTileSnapshot = Object.freeze({
   tile: 'glow',
@@ -36,6 +58,7 @@ const SNAP: R1MeetTileSnapshot = Object.freeze({
   stage: 'live',
   uptime_s: 30,
   governor: null,
+  audio: null,
 });
 
 /** Run the reporter once a second from `from` to `to` (ms), with `at(t)` the snapshot; the reports sent. */
@@ -123,11 +146,18 @@ describe('when the page reports', () => {
     expect(stepR1MeetTileReporter(capped, { ...SNAP, stage: 'ended' }, 3_000_000).send).toBeNull();
   });
 
-  it('carries exactly the documented keys (and the governor section, sent as the optional `governor`)', () => {
+  it('carries exactly the documented keys (and the governor and audio sections, sent as the optional `governor` and `audio`)', () => {
     const { sent } = run(() => SNAP, 0, 20_000);
     const { at: _at, ...report } = sent[0]!;
-    expect(Object.keys(report).sort()).toEqual([...R1_MEET_TILE_REPORT_KEYS, 'governor'].sort());
+    expect(Object.keys(report).sort()).toEqual([...R1_MEET_TILE_REPORT_KEYS, 'governor', 'audio'].sort());
     expect(R1_MEET_TILE_REPORT_KEYS).not.toContain('governor');
+    expect(R1_MEET_TILE_REPORT_KEYS).not.toContain('audio');
+  });
+
+  it('the audio section rides along as it is: a change in it is not a report of its own', () => {
+    const { sent } = run((t) => ({ ...SNAP, audio: { ...AUDIO, samples: Math.floor(t / 2000) } }), 0, 100_000);
+    expect(sent.map((report) => report.at)).toEqual([15_000]);
+    expect(sent[0]!.audio).toEqual({ ...AUDIO, samples: 7 });
   });
 });
 
@@ -173,6 +203,7 @@ describe('what a report reads', () => {
       stage: 'live',
       uptime_s: 61,
       governor: null,
+      audio: null,
     });
   });
 
@@ -317,43 +348,152 @@ describe('what the governor section reads (data-gov-*, 2026-12-07)', () => {
   });
 });
 
+describe('the audio section a report reads (2026-12-07)', () => {
+  const input = {
+    tile: 'glow' as const,
+    fallback: null,
+    stage: 'live',
+    glow: null,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    devicePixelRatio: 1,
+    hardwareConcurrency: 4,
+    nowMs: 30_000,
+  };
+
+  it('is the sampler section as it is, or null when there is none', () => {
+    expect(readR1MeetTileSnapshot({ ...input, audio: AUDIO }).audio).toEqual(AUDIO);
+    expect(readR1MeetTileSnapshot(input).audio).toBeNull();
+    expect(readR1MeetTileSnapshot({ ...input, audio: null }).audio).toBeNull();
+  });
+
+  it('anything out of shape sends no section at all rather than half of one', () => {
+    for (const bad of [
+      { ...AUDIO, loss_x100: 10_001 },
+      { ...AUDIO, samples: -1 },
+      { ...AUDIO, jitter_ms: 1.5 },
+      { ...AUDIO, conceal_x100: '12' },
+      { ...AUDIO, worst_at_live_s: null },
+      { ...AUDIO, long_tasks: null },
+      (() => { const { jb_ms: _j, ...rest } = AUDIO; return rest; })(),
+      'audio',
+      42,
+    ]) {
+      expect(readR1MeetTileSnapshot({ ...input, audio: bad }).audio, JSON.stringify(bad)).toBeNull();
+    }
+    // An unknown extra key is dropped, never sent.
+    expect(Object.keys(readR1MeetTileSnapshot({ ...input, audio: { ...AUDIO, caption: 'x' } }).audio ?? {}).sort())
+      .toEqual([...R1_MEET_TILE_AUDIO_KEYS].sort());
+  });
+});
+
 describe('the report sender and the rollout (createR1MeetTileReportSender)', () => {
   const GOVERNOR = {
     drops: 1, climbs: 0, last_drop: 'cost' as const, ceiling: null, first_drop_s: 44, first_drop_live_s: 23,
     l0_s: 44, l1_s: 10, l2_s: 0, l3_s: 0, l4_s: 0, l0_ms: 27, l1_ms: 12, l2_ms: null, l3_ms: null,
   };
-  const REPORT: R1MeetTileReport = { ...SNAP, governor: GOVERNOR, seq: 1 };
+  const REPORT: R1MeetTileReport = { ...SNAP, governor: GOVERNOR, audio: AUDIO, seq: 1 };
+  type Post = (ticket: string, report: R1MeetTileReport, sections: R1MeetTileReportSections) => Promise<number | null>;
 
-  it('new page and new API: every report carries the governor section, once each', async () => {
-    const post = vi.fn(async () => 204);
+  /** The three APIs a page can meet: each strict, each refusing (400) a section it predates. */
+  const API = {
+    new: async () => 204,
+    // Live today (2026-12-07, before this change): knows `governor`, not `audio`.
+    governorOnly: async (_t: string, _r: R1MeetTileReport, sections: R1MeetTileReportSections) => (sections.audio ? 400 : 204),
+    // From before `governor`.
+    plainOnly: async (_t: string, _r: R1MeetTileReport, sections: R1MeetTileReportSections) =>
+      (sections.audio || sections.governor ? 400 : 204),
+  } satisfies Record<string, Post>;
+
+  /** What each post carried: [governor, audio, seq]. */
+  const posts = (post: ReturnType<typeof vi.fn<Post>>) =>
+    post.mock.calls.map(([, report, sections]) => [sections.governor, sections.audio, report.seq]);
+
+  it('new page and new API: every report carries both sections, one post each', async () => {
+    const post = vi.fn<Post>(API.new);
     const send = createR1MeetTileReportSender(post);
     await send('t', REPORT);
     await send('t', { ...REPORT, seq: 2 });
-    expect(post.mock.calls.map((call) => [(call as unknown[])[2], ((call as unknown[])[1] as R1MeetTileReport).seq])).toEqual([[true, 1], [true, 2]]);
+    expect(posts(post)).toEqual([[true, true, 1], [true, true, 2]]);
   });
 
-  it('new page and an API from before 2026-12-07 (400): that report is re-sent once without it, and the rest go without it', async () => {
-    const post = vi.fn(async (_ticket: string, _report: R1MeetTileReport, withGovernor: boolean) => (withGovernor ? 400 : 204));
+  it('new page and the API live today (governor, no audio): one 400, then the report it understands, for the rest of the page load', async () => {
+    const post = vi.fn<Post>(API.governorOnly);
     const send = createR1MeetTileReportSender(post);
     await send('t', REPORT);
     await send('t', { ...REPORT, seq: 2 });
-    expect(post.mock.calls.map((call) => [call[2], call[1].seq])).toEqual([[true, 1], [false, 1], [false, 2]]);
+    await send('t', { ...REPORT, seq: 3 });
+    expect(posts(post)).toEqual([[true, true, 1], [true, false, 1], [true, false, 2], [true, false, 3]]);
+    expect((await Promise.all(post.mock.results.map((result) => result.value)))).toEqual([400, 204, 204, 204]);
   });
 
-  it('only a 400 to a body with the section downgrades: any other answer or a network failure changes nothing', async () => {
+  it('new page and an API from before governor: the plain report after at most two re-sends, then plain only', async () => {
+    const post = vi.fn<Post>(API.plainOnly);
+    const send = createR1MeetTileReportSender(post);
+    await send('t', REPORT);
+    await send('t', { ...REPORT, seq: 2 });
+    expect(posts(post)).toEqual([[true, true, 1], [true, false, 1], [false, false, 1], [false, false, 2]]);
+    expect(post.mock.calls.filter(([, report]) => report.seq === 1)).toHaveLength(3);
+  });
+
+  it('the classic tile (no governor) on the API live today: one re-send without audio', async () => {
+    const post = vi.fn<Post>(API.governorOnly);
+    const send = createR1MeetTileReportSender(post);
+    await send('t', { ...REPORT, governor: null });
+    await send('t', { ...REPORT, governor: null, seq: 2 });
+    expect(posts(post)).toEqual([[false, true, 1], [false, false, 1], [false, false, 2]]);
+  });
+
+  it('a report from before live (no audio yet) on the API live today goes as it is; the first one with audio pays the one 400', async () => {
+    const post = vi.fn<Post>(API.governorOnly);
+    const send = createR1MeetTileReportSender(post);
+    await send('t', { ...REPORT, audio: null });
+    await send('t', { ...REPORT, seq: 2 });
+    await send('t', { ...REPORT, seq: 3 });
+    expect(posts(post)).toEqual([[true, false, 1], [true, true, 2], [true, false, 2], [true, false, 3]]);
+  });
+
+  it('every rollout order ends with a 204 for every report, within three posts each, the decision kept for the page load', async () => {
+    const reports: R1MeetTileReport[] = [
+      { ...REPORT, audio: null },
+      REPORT,
+      { ...REPORT, seq: 3 },
+      { ...REPORT, governor: null, seq: 4 },
+    ];
+    for (const [name, api] of Object.entries(API)) {
+      const post = vi.fn<Post>(api);
+      const send = createR1MeetTileReportSender(post);
+      for (const report of reports) {
+        const before = post.mock.calls.length;
+        await send('t', report);
+        const made = post.mock.results.slice(before);
+        expect(made.length, name).toBeLessThanOrEqual(R1_MEET_TILE_REPORT_POSTS_MAX);
+        expect(await made[made.length - 1]!.value, name).toBe(204);
+      }
+      // Across the page load: at most one 400 per section.
+      const refused = (await Promise.all(post.mock.results.map((result) => result.value))).filter((status) => status === 400);
+      expect(refused.length, name).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('only a 400 to a body with a section downgrades: any other answer or a network failure changes nothing', async () => {
     for (const answer of [204, 404, 429, 503, null]) {
-      const post = vi.fn(async () => answer);
+      const post = vi.fn<Post>(async () => answer);
       const send = createR1MeetTileReportSender(post);
       await send('t', REPORT);
       await send('t', { ...REPORT, seq: 2 });
-      expect(post.mock.calls.map((call) => (call as unknown[])[2]), String(answer)).toEqual([true, true]);
+      expect(posts(post), String(answer)).toEqual([[true, true, 1], [true, true, 2]]);
     }
-    // A 400 to a report without a section (the classic tile) is not a re-send either.
-    const post = vi.fn(async () => 400);
+    // A 400 to a report without a section (the classic tile before live) is not a re-send either.
+    const post = vi.fn<Post>(async () => 400);
     const send = createR1MeetTileReportSender(post);
-    await send('t', { ...REPORT, governor: null });
+    await send('t', { ...REPORT, governor: null, audio: null });
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post.mock.calls[0]).toEqual(['t', { ...REPORT, governor: null }, false]);
+    expect(post.mock.calls[0]).toEqual(['t', { ...REPORT, governor: null, audio: null }, { governor: false, audio: false }]);
+    // An API that refuses everything: three posts, then nothing more for that report.
+    const stubborn = vi.fn<Post>(async () => 400);
+    await createR1MeetTileReportSender(stubborn)('t', REPORT);
+    expect(posts(stubborn)).toEqual([[true, true, 1], [true, false, 1], [false, false, 1]]);
   });
 
   it('never rejects or throws', async () => {

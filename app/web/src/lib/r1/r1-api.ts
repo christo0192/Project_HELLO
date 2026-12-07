@@ -25,6 +25,7 @@
  */
 
 import { ApiError, apiClient } from '../api-client';
+import { R1_MEET_TILE_AUDIO_KEYS } from './r1-meet-audio-health';
 import { R1_MEET_TILE_GOVERNOR_KEYS, R1_MEET_TILE_REPORT_KEYS, type R1MeetTileReport } from './r1-meet-tile-report';
 
 export const R1_ROUTES = Object.freeze({
@@ -183,11 +184,12 @@ export const R1_CONTRACT: Readonly<Record<R1RouteName, R1RouteContract>> = Objec
   }),
   // The bridge page's tile health report (owner 2026-12-04): the same ticket, and closed words and
   // bounded numbers about the camera tile only (r1-meet-tile-report.ts). 204, no body; the page
-  // reads only whether a body with `governor` (2026-12-07, the glow tile only) was refused 400 by
-  // an API that predates it, and then sends without it (createR1MeetTileReportSender).
+  // reads only whether a body with `governor` (2026-12-07, the glow tile only) or `audio`
+  // (2026-12-07, how her voice arrived, once live) was refused 400 by an API that predates it, and
+  // then sends without it (createR1MeetTileReportSender).
   meetTileReport: route('meetTileReport', {
     request: ['ticket', ...R1_MEET_TILE_REPORT_KEYS],
-    requestOptional: ['governor'],
+    requestOptional: ['governor', 'audio'],
     response: [],
     responseOptional: [],
   }),
@@ -774,9 +776,15 @@ export const r1Api = {
    * closing), credential-free like every R1 call, and it NEVER rejects or throws: every failure (a
    * throwing or refused fetch, any status) resolves quietly, with no console line. It answers the
    * HTTP status (or null when no answer came), which only createR1MeetTileReportSender reads: with
-   * `withGovernor` (and a governor section to send) the body carries `governor` too.
+   * `withGovernor` (and a governor section to send) the body carries `governor` too, and with
+   * `withAudio` (and an audio section to send) `audio`.
    */
-  meetTileReport: (ticket: string, report: R1MeetTileReport, withGovernor = true): Promise<number | null> => {
+  meetTileReport: (
+    ticket: string,
+    report: R1MeetTileReport,
+    withGovernor = true,
+    withAudio = true,
+  ): Promise<number | null> => {
     try {
       const body: Json = { ticket };
       for (const key of R1_MEET_TILE_REPORT_KEYS) body[key] = report[key];
@@ -784,6 +792,11 @@ export const r1Api = {
         const governor: Json = {};
         for (const key of R1_MEET_TILE_GOVERNOR_KEYS) governor[key] = report.governor[key];
         body.governor = governor;
+      }
+      if (withAudio && report.audio) {
+        const audio: Json = {};
+        for (const key of R1_MEET_TILE_AUDIO_KEYS) audio[key] = report.audio[key];
+        body.audio = audio;
       }
       return fetch(`${apiClient.BASE_URL}${R1_CONTRACT.meetTileReport.path}`, {
         method: R1_CONTRACT.meetTileReport.method,

@@ -54,6 +54,11 @@
  * like the phase. They are reported through `feed`, which never throws back into livekit-client's
  * event loop: a failing tile cannot disturb the voice bridge.
  *
+ * The audio numbers of the tile health report (2026-12-07, optional handler): when her audio track
+ * is subscribed the page is handed a way to READ its receiver's statistics (livekit-client's public
+ * `RemoteTrack.getRTCStatsReport()`), and null when it goes. Only the read is handed over, never
+ * the track, through the same `feed` guard (r1-meet-audio-health.ts).
+ *
  * The ending rules are REPLICATED from r1-room.ts, not shared with it: the live browser
  * controller stays untouched by the Meet work, and r1-meet-room.test.ts runs the same ending
  * scenarios to keep the two in step. Do not edit r1-room.ts for the bridge.
@@ -82,6 +87,7 @@ import {
   type PhaseSource,
   type R1AgentState,
 } from './r1-agent';
+import type { R1MeetAudioStatsSource } from './r1-meet-audio-health';
 import type { R1MeetCaptionSegment } from './r1-meet-caption';
 import { R1_ROOM_OPTIONS } from './r1-media';
 import { R1_PHASE_ATTRIBUTE, type R1Phase } from './r1-phase';
@@ -146,6 +152,8 @@ export interface R1MeetRoomHandlers {
   onReportedLevels?: (agent: number, local: number) => void;
   /** The glow tile only: the interviewer's own transcription segments (never anyone else's). */
   onAgentTranscript?: (segments: R1MeetCaptionSegment[]) => void;
+  /** The health report only: a read of her audio receiver's statistics, or null when it goes. */
+  onAgentAudioStats?: (source: R1MeetAudioStatsSource | null) => void;
 }
 
 export interface R1MeetRoomController {
@@ -296,6 +304,13 @@ export function createR1MeetRoom(
     return wrappingUp && cause === DisconnectReason.ROOM_DELETED ? 'agent_ended' : 'disconnected';
   }
 
+  /** A read of `track`'s receiver statistics (a fresh one per subscription), or null without one. */
+  function statsSource(track: unknown): R1MeetAudioStatsSource | null {
+    const read = (track as { getRTCStatsReport?: unknown } | null)?.getRTCStatsReport;
+    if (typeof read !== 'function') return null;
+    return { read: () => (read as () => ReturnType<R1MeetAudioStatsSource['read']>).call(track) };
+  }
+
   /** Ask the browser to play remote audio. Best effort: Recall's Chrome needs no gesture. */
   function startPlayback(target: Room): void {
     if (typeof target.startAudio !== 'function') return;
@@ -313,11 +328,13 @@ export function createR1MeetRoom(
         track.attach(element);
         const played = track.mediaStreamTrack;
         feed(() => handlers.onAgentAudioTrack?.(played ?? null));
+        feed(() => handlers.onAgentAudioStats?.(statsSource(track)));
       }
     });
     target.on(RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
       if (track.kind === Track.Kind.Audio && isAgentParticipant(participant)) {
         feed(() => handlers.onAgentAudioTrack?.(null));
+        feed(() => handlers.onAgentAudioStats?.(null));
       }
     });
     target.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {

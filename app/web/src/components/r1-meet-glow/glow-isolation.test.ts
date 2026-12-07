@@ -27,6 +27,7 @@ const TILE_FILES = [
   'src/lib/r1/r1-meet-feed.ts',
   'src/lib/r1/r1-meet-room.ts',
   'src/lib/r1/r1-meet-tile-report.ts',
+  'src/lib/r1/r1-meet-audio-health.ts',
   'src/pages/R1MeetBridgePage.tsx',
 ];
 
@@ -133,12 +134,27 @@ describe('the voice bridge is untouched', () => {
 
   it('the room reports to the tile through a guard that never throws into livekit-client', () => {
     const room = code('src/lib/r1/r1-meet-room.ts');
-    for (const handler of ['onAgentState', 'onAgentAudioTrack', 'onReportedLevels', 'onAgentTranscript']) {
+    for (const handler of ['onAgentState', 'onAgentAudioTrack', 'onReportedLevels', 'onAgentTranscript', 'onAgentAudioStats']) {
       for (const call of room.matchAll(new RegExp(`handlers\\.${handler}\\?\\.\\(`, 'g'))) {
         const before = room.slice(Math.max(0, (call.index ?? 0) - 20), call.index);
         expect(before, handler).toMatch(/feed\(\(\) => $/);
       }
     }
+  });
+
+  it('the audio numbers only READ her receiver statistics: no Web Audio, no media element, no track control', () => {
+    const room = code('src/lib/r1/r1-meet-room.ts');
+    expect(room).toContain('feed(() => handlers.onAgentAudioStats?.(statsSource(track)));');
+    expect(room).toContain('feed(() => handlers.onAgentAudioStats?.(null));');
+    const audio = code('src/lib/r1/r1-meet-audio-health.ts');
+    expect(audio).toContain('PerformanceObserver');
+    expect(audio).not.toMatch(
+      /AudioContext|createMediaStream|MediaStream\(|getUserMedia|\.attach\(|\.detach\(|\.mute\(|\.unmute\(|setVolume|\.volume|\.muted|srcObject|\.play\(|\.pause\(|\.stop\(\)|\.enabled|setPlayoutDelay|playoutDelayHint/,
+    );
+    // The page hands the sampler the room's read, and nothing of the audio element.
+    const page = code('src/pages/R1MeetBridgePage.tsx');
+    expect(page).toContain('onAgentAudioStats: (source) => audioSampler.setSource(source),');
+    expect(page).not.toMatch(/audioSampler\.[a-zA-Z]+\([^)]*audioElementRef/);
   });
 });
 

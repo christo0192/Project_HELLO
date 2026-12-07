@@ -8,6 +8,7 @@ interface Handlers {
   onRoleplayLeft: (seconds: number | null) => void;
   onAgentPresent: (present: boolean) => void;
   onEnded: (reason: 'agent_ended' | 'aborted' | 'disconnected') => void;
+  onAgentAudioStats?: (source: { read: () => Promise<unknown> } | null) => void;
 }
 
 interface Deferred<T> {
@@ -690,10 +691,14 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     const reports = sentReports();
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({ tile: 'glow', fallback: null, stage: 'live', seq: 1 });
-    for (const value of Object.values(reports[0]!)) {
+    const { audio, ...rest } = reports[0]!;
+    for (const value of Object.values(rest)) {
       expect(['string', 'number', 'object'].includes(typeof value)).toBe(true);
       if (typeof value === 'object') expect(value).toBeNull();
     }
+    // Live, but her audio never arrived here: the audio section says so, in integers only.
+    expect(audio).toMatchObject({ samples: 0, packets_received: 0, worst_x100: null });
+    for (const value of Object.values(audio as object)) expect(value === null || Number.isInteger(value)).toBe(true);
     for (const [name, spy] of Object.entries(h.otherApi)) {
       if (name !== 'meetTileReport') expect(spy, name).not.toHaveBeenCalled();
     }
@@ -745,10 +750,11 @@ describe('the tile health report (fire and forget, never touches the call)', () 
     error.mockRestore();
   });
 
-  it('the glow tile report carries what the governor did, and an API that refuses it (400) gets the same report without it', async () => {
+  it('the glow tile report carries what the governor did, and an API from before it (400) gets the same report without it', async () => {
     fakeClock();
-    h.otherApi.meetTileReport.mockImplementation(async (_ticket: string, _report: unknown, withGovernor: boolean) =>
-      (withGovernor ? 400 : 204));
+    // An API from before both sections: it refuses either.
+    h.otherApi.meetTileReport.mockImplementation(async (_ticket: string, _report: unknown, withGovernor: boolean, withAudio: boolean) =>
+      (withGovernor || withAudio ? 400 : 204));
     await toLive();
     const section = tile() as HTMLElement;
     Object.assign(section.dataset, {
@@ -756,12 +762,87 @@ describe('the tile health report (fire and forget, never touches the call)', () 
       govL0S: '44', govL1S: '5', govL2S: '0', govL3S: '0', govL4S: '0', govL0Ms: '27', govL1Ms: '12',
     });
     await advance(17_000);
-    const calls = h.otherApi.meetTileReport.mock.calls as unknown as Array<[string, Record<string, unknown>, boolean]>;
-    expect(calls.map((call) => [call[2], call[1].seq])).toEqual([[true, 1], [false, 1]]);
+    const calls = h.otherApi.meetTileReport.mock.calls as unknown as Array<[string, Record<string, unknown>, boolean, boolean]>;
+    const shape = () => calls.map((call) => [call[2], call[3], call[1].seq]);
+    expect(shape()).toEqual([[true, true, 1], [true, false, 1], [false, false, 1]]);
     expect(calls[0][1].governor).toMatchObject({ drops: 1, last_drop: 'cost', first_drop_s: 44, l0_ms: 27, l2_ms: null });
-    // The rest of the page load goes without the section: one call per report.
+    // The rest of the page load goes without both sections: one call per report.
     await advance(121_000);
-    expect(calls.map((call) => [call[2], call[1].seq])).toEqual([[true, 1], [false, 1], [false, 2]]);
+    expect(shape()).toEqual([[true, true, 1], [true, false, 1], [false, false, 1], [false, false, 2]]);
+  });
+
+  it('the API live before the audio numbers (400 to `audio`) gets the governor report after one re-send', async () => {
+    fakeClock();
+    h.otherApi.meetTileReport.mockImplementation(async (_ticket: string, _report: unknown, _withGovernor: boolean, withAudio: boolean) =>
+      (withAudio ? 400 : 204));
+    await toLive();
+    Object.assign((tile() as HTMLElement).dataset, {
+      govDrops: '0', govClimbs: '0', govL0S: '16', govL1S: '0', govL2S: '0', govL3S: '0', govL4S: '0',
+    });
+    await advance(17_000);
+    await advance(121_000);
+    const calls = h.otherApi.meetTileReport.mock.calls as unknown as Array<[string, Record<string, unknown>, boolean, boolean]>;
+    expect(calls.map((call) => [call[2], call[3], call[1].seq])).toEqual([[true, true, 1], [true, false, 1], [true, false, 2]]);
+  });
+
+  it("carries how her voice arrived, read from her receiver's statistics every 2 s while live, and stops reading at the end", async () => {
+    fakeClock();
+    h.otherApi.meetTileReport.mockResolvedValue(204);
+    const room = await toLive();
+    let packets = 0;
+    const read = vi.fn(async () => {
+      packets += 100;
+      return new Map([['IT', {
+        type: 'inbound-rtp', kind: 'audio', id: 'IT', packetsReceived: packets, packetsLost: 2, jitter: 0.003,
+        concealedSamples: 960, silentConcealedSamples: 0, concealmentEvents: 1, totalSamplesReceived: packets * 960,
+        jitterBufferDelay: packets * 960 * 0.05, jitterBufferEmittedCount: packets * 960,
+      }]]);
+    });
+    act(() => room.handlers.onAgentAudioStats?.({ read }));
+    // A second at a time, so each read's answer lands before the next tick (as in a browser).
+    for (let i = 0; i < 17; i += 1) await advance(1_000);
+    const first = sentReports()[0]!;
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(7);
+    expect(first.audio).toMatchObject({ packets_lost: 2, jitter_ms: 3, jitter_ms_max: 3, conceal_events: 1, jb_ms: 50 });
+    // Every answered read is one sample (the newest read may still be on its way).
+    expect((first.audio as { samples: number }).samples).toBeGreaterThanOrEqual(read.mock.calls.length - 1);
+    expect((first.audio as { samples: number }).samples).toBeLessThanOrEqual(read.mock.calls.length);
+    // The audio element, the track and the room are untouched by the measuring.
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(room.controller.dispose).not.toHaveBeenCalled();
+    act(() => room.handlers.onEnded('agent_ended'));
+    await findH1(R1_MEET_TILE_COPY.ended.agent_ended.title);
+    const reads = read.mock.calls.length;
+    for (let i = 0; i < 30; i += 1) await advance(2_000);
+    expect(read).toHaveBeenCalledTimes(reads);
+    const reports = sentReports();
+    expect(reports.map((report) => report.stage)).toEqual(['live', 'ended']);
+    expect((reports[1]!.audio as { samples: number }).samples).toBeGreaterThanOrEqual(reads - 1);
+  });
+
+  it('a stats read that throws or rejects leaves the tile, the voice and the room untouched', async () => {
+    fakeClock();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    h.otherApi.meetTileReport.mockResolvedValue(204);
+    const room = await toLive();
+    const audio = room.getAudioElement();
+    let calls = 0;
+    act(() => room.handlers.onAgentAudioStats?.({
+      read: () => {
+        calls += 1;
+        if (calls % 2) throw new Error('boom');
+        return Promise.reject(new Error('gone'));
+      },
+    }));
+    for (let i = 0; i < 17; i += 1) await advance(1_000);
+    expect(calls).toBeGreaterThan(2);
+    expect(tile()).toHaveAttribute('data-state', 'live');
+    expect(room.getAudioElement()).toBe(audio);
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(room.controller.dispose).not.toHaveBeenCalled();
+    expect(sentReports()[0]!.audio).toMatchObject({ samples: 0 });
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it('with no ticket, never reports', async () => {
