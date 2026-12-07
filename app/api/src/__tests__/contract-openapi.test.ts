@@ -791,7 +791,9 @@ describe('OpenAPI document integrity', () => {
     // mappings; inline bodies, no new schema). 198 + 1 = 199.
     // The Meet tile health report adds ONE public candidate path: POST /api/r1/meet/tile-report
     // (inline bodies, no new schema). 199 + 1 = 200.
-    expect(Object.keys(paths).length).toBe(200);
+    // The Candidates page job filter adds ONE viewer read: GET /api/candidates/ashby-jobs (the
+    // non-archived Ashby job mappings, four fields each). 200 + 1 = 201.
+    expect(Object.keys(paths).length).toBe(201);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -924,7 +926,10 @@ describe('OpenAPI document integrity', () => {
     //   step, the summary, one candidate row, the list, the switch list, and the switch request and
     //   response. Every one is additionalProperties:false, and a candidate row carries the contract's
     //   eleven fields and no email, phone or Ashby id. 287 + 9 = 296.
-    expect(Object.keys(schemas).length).toBe(296);
+    // The Candidates page job filter adds TWO: one job (CandidateAshbyJob: id, name, status,
+    //   role_id, and nothing else - no Ashby external id, stage id or owner) and the list
+    //   (CandidateAshbyJobList). Both additionalProperties:false. 296 + 2 = 298.
+    expect(Object.keys(schemas).length).toBe(298);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.
@@ -1553,6 +1558,32 @@ describe('live handler shapes match documented schemas', () => {
     expect(validateNamed(withoutStatus, 'CandidateListItem', spec)).toEqual([]);
     expect(validateNamed({ ...res.body[0], ashby_job_status: 'paused' }, 'CandidateListItem', spec)).toEqual([]);
     expect(validateNamed({ ...res.body[0], ashby_job_status: 'bogus' }, 'CandidateListItem', spec)).not.toEqual([]);
+    // ashby_job_id rides with it: nullable, optional, a uuid.
+    expect(res.body[0].ashby_job_id).toBeNull();
+    const { ashby_job_status: _s, ashby_job_id: _j, ...withoutJob } = res.body[0];
+    expect(validateNamed(withoutJob, 'CandidateListItem', spec)).toEqual([]);
+    expect(validateNamed({ ...res.body[0], ashby_job_status: 'paused', ashby_job_id: UUID_1 }, 'CandidateListItem', spec)).toEqual([]);
+    expect(validateNamed({ ...res.body[0], ashby_job_id: 7 }, 'CandidateListItem', spec)).not.toEqual([]);
+  });
+
+  it('GET /api/candidates/ashby-jobs → CandidateAshbyJobList (four fields, nothing else)', async () => {
+    configureTables({
+      ashby_job_mappings: ok([
+        { id: UUID_1, label: '  Program Advisor - Example  ', status: 'paused', role_id: mockRole.id },
+        { id: UUID_2, label: null, status: 'enabled', role_id: null },
+      ]),
+    });
+    const app = createContractApp();
+    const res = await request(app).get('/api/candidates/ashby-jobs').set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(200);
+    expect(validateNamed(res.body, 'CandidateAshbyJobList', spec)).toEqual([]);
+    expect(res.body.jobs).toEqual([
+      { id: UUID_1, name: 'Program Advisor - Example', status: 'paused', role_id: mockRole.id },
+      { id: UUID_2, name: null, status: 'enabled', role_id: null },
+    ]);
+    // additionalProperties:false: an extra field (an Ashby external id, an owner) is a contract break.
+    expect(validateNamed({ jobs: [{ ...res.body.jobs[0], external_job_id: 'x' }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
+    expect(validateNamed({ jobs: [{ ...res.body.jobs[0], status: 'archived' }] }, 'CandidateAshbyJobList', spec)).not.toEqual([]);
   });
 
   it('GET /api/candidates → CandidateListItem[] with phone progress (dialled, never engaged, unknown)', async () => {

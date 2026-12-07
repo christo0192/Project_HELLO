@@ -3820,6 +3820,26 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
 
+  /api/candidates/ashby-jobs:
+    get:
+      tags: [candidates]
+      operationId: listCandidateAshbyJobs
+      summary: Ashby jobs the Candidates page filters by (viewer+; interviewer scoped to mappings they own)
+      description: Every NON-archived Ashby job mapping, any mapping_kind, live and paused alike, with exactly four fields - the mapping id (the value CandidateListItem.ashby_job_id carries), the saved job name, the status and the role. Never the Ashby external job id, stage ids or the owner. Reads only saved mappings, never Ashby. Not audited (the same kind of viewer read as GET /api/roles). Paged past the PostgREST row cap and bounded at 5,000 mappings; past the bound, or on any database error, the answer is an error, never a short or empty list. Not open to a shared viewer.
+      responses:
+        '200':
+          description: The non-archived Ashby jobs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CandidateAshbyJobList'
+        '500':
+          description: The mappings read failed or passed its page bound. Never answered as an empty list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+
   /api/candidates/{id}:
     parameters:
       - name: id
@@ -13094,6 +13114,37 @@ components:
               type: boolean
               description: True iff at least one ashby_job_mappings row with this role_id has archived_at null, in any status (enabled, paused or drift). Computed server-side in one read for the whole list, with no audit write. The Dashboard and Candidates role filters list only roles where this is true.
 
+    CandidateAshbyJob:
+      type: object
+      additionalProperties: false
+      description: One Ashby job (a non-archived ashby_job_mappings row) as the Candidates page filter offers it.
+      required: [id, name, status, role_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: ashby_job_mappings.id - the value CandidateListItem.ashby_job_id carries.
+        name:
+          type: string
+          nullable: true
+          description: The mapping's saved job name (label), trimmed; null when it has none.
+        status:
+          type: string
+          enum: [enabled, paused, drift]
+        role_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The HELLO role the job screens for; null for a role-less (AI Interview) mapping.
+    CandidateAshbyJobList:
+      type: object
+      additionalProperties: false
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/CandidateAshbyJob'
     CandidateListItem:
       type: object
       required: [id, name, email, phone_e164, phone_valid, skills, experience_years, status, role_id, created_at, resume_review, dial_count, phone_state, phone_state_reason, last_dialed_at]
@@ -13145,6 +13196,11 @@ components:
           type: string
           description: Status of the non-archived Ashby job mapping that the candidate's NEWEST application link points at (enabled = Live, paused = Paused, drift = Out of sync); an older link is never consulted. null when the candidate has no Ashby link or that link's mapping is archived or missing. The field is OMITTED from every row of a response when the links or mappings read failed or was truncated, so clients fall back to the role-level rule. Drives the Candidates Active / Paused filter per candidate rather than per role.
           enum: [enabled, paused, drift]
+          nullable: true
+        ashby_job_id:
+          type: string
+          format: uuid
+          description: The id (ashby_job_mappings.id, never the Ashby external job id) of the same non-archived mapping ashby_job_status reports, under exactly the same contract - null whenever ashby_job_status is null, and OMITTED from every row whenever ashby_job_status is omitted. Matches CandidateAshbyJob.id from GET /api/candidates/ashby-jobs; the Candidates page filters by Ashby job on it. Optional so an older API stays valid.
           nullable: true
         intake_type:
           type: string

@@ -221,7 +221,7 @@ describe('GET /api/candidates — resume_review', () => {
     expect(eqCalls).toContainEqual({ table: 'candidates', column: 'owner_id', value: interviewer.id });
   });
 
-  it('the row shape is otherwise byte-identical — only resume_review, intake_type, ashby_job_status and the four phone-progress fields are added', async () => {
+  it('the row shape is otherwise byte-identical — only resume_review, intake_type, ashby_job_status, ashby_job_id and the four phone-progress fields are added', async () => {
     configure({
       candidates: ok([{ ...PARSED_CANDIDATE, resume_id: RESUME_ID }]),
       assessments: ok([]),
@@ -231,7 +231,7 @@ describe('GET /api/candidates — resume_review', () => {
     // dial_count / last_dialed_at / phone_state / phone_state_reason come from
     // lib/candidate-phone-progress.ts (candidates-phone-progress.test.ts).
     expect(Object.keys(res.body[0]).sort()).toEqual([
-      'ashby_job_status', 'created_at', 'dial_count', 'email', 'experience_years', 'id', 'intake_type',
+      'ashby_job_id', 'ashby_job_status', 'created_at', 'dial_count', 'email', 'experience_years', 'id', 'intake_type',
       'last_dialed_at', 'latest_recommendation', 'latest_score', 'name', 'phone_e164', 'phone_state',
       'phone_state_reason', 'phone_valid', 'resume_review', 'role_id', 'skills', 'status',
     ]);
@@ -288,6 +288,35 @@ describe('GET /api/candidates — ashby_job_status', () => {
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     const by = Object.fromEntries(res.body.map((r: { id: string; ashby_job_status: unknown }) => [r.id, r.ashby_job_status]));
     expect(by).toEqual({ c_live: 'enabled', c_paused: 'paused', c_drift: 'drift', c_nolink: null });
+    // ashby_job_id names the same mapping (its own id), so the page can filter by job.
+    const ids = Object.fromEntries(res.body.map((r: { id: string; ashby_job_id: unknown }) => [r.id, r.ashby_job_id]));
+    expect(ids).toEqual({ c_live: 'map_live', c_paused: 'map_paused', c_drift: 'map_drift', c_nolink: null });
+  });
+
+  it('ashby_job_id is the mapping id, never the Ashby external job id, and adds no query', async () => {
+    configure({
+      candidates: ok([cand('c_a')]),
+      assessments: ok([]),
+      ashby_application_links: ok([link('c_a', 'map_a')]),
+      ashby_job_mappings: ok([{ id: 'map_a', status: 'enabled', external_job_id: 'ashby-ext-1' }]),
+    });
+    const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
+    expect(res.body[0].ashby_job_id).toBe('map_a');
+    expect(JSON.stringify(res.body)).not.toContain('ashby-ext-1');
+    expect(fromCalls.filter((t) => t === 'ashby_job_mappings')).toHaveLength(1);
+    expect(selects.find((q) => q.table === 'ashby_job_mappings')!.columns).toBe('id, status');
+  });
+
+  it('a mapping with a status the code does not know is null for BOTH fields', async () => {
+    configure({
+      candidates: ok([cand('c_odd')]),
+      assessments: ok([]),
+      ashby_application_links: ok([link('c_odd', 'map_odd')]),
+      ashby_job_mappings: ok([{ id: 'map_odd', status: 'some_future_status' }]),
+    });
+    const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
+    expect(res.body[0].ashby_job_status).toBeNull();
+    expect(res.body[0].ashby_job_id).toBeNull();
   });
 
   it('is null for an archived or missing mapping (archived rows are filtered out of the read)', async () => {
@@ -299,6 +328,7 @@ describe('GET /api/candidates — ashby_job_status', () => {
     });
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.body[0].ashby_job_status).toBeNull();
+    expect(res.body[0].ashby_job_id).toBeNull();
   });
 
   it('the most recently updated link wins when a candidate has several', async () => {
@@ -310,6 +340,7 @@ describe('GET /api/candidates — ashby_job_status', () => {
     });
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.body[0].ashby_job_status).toBe('paused');
+    expect(res.body[0].ashby_job_id).toBe('map_new');
   });
 
   it('OMITS ashby_job_status from every row when the mappings read fails', async () => {
@@ -322,6 +353,7 @@ describe('GET /api/candidates — ashby_job_status', () => {
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     for (const r of res.body) expect('ashby_job_status' in r).toBe(false);
+    for (const r of res.body) expect('ashby_job_id' in r).toBe(false);
   });
 
   it('OMITS ashby_job_status from every row when the links read fails', async () => {
@@ -333,6 +365,7 @@ describe('GET /api/candidates — ashby_job_status', () => {
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     expect('ashby_job_status' in res.body[0]).toBe(false);
+    expect('ashby_job_id' in res.body[0]).toBe(false);
   });
 
   it('the NEWEST link decides even when its mapping was deleted (null job_mapping_id)', async () => {
@@ -344,6 +377,7 @@ describe('GET /api/candidates — ashby_job_status', () => {
     });
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.body[0].ashby_job_status).toBeNull();
+    expect(res.body[0].ashby_job_id).toBeNull();
   });
 
   it('pages the links read past the PostgREST row cap, and omits the field if the page ceiling is hit', async () => {
@@ -358,6 +392,7 @@ describe('GET /api/candidates — ashby_job_status', () => {
     const res = await request(appFor(admin)).get('/api/candidates').set('Authorization', AUTH);
     expect(res.status).toBe(200);
     expect('ashby_job_status' in res.body[0]).toBe(false);
+    expect('ashby_job_id' in res.body[0]).toBe(false);
     expect(fromCalls.filter((t) => t === 'ashby_application_links').length).toBeGreaterThan(1);
   });
 
