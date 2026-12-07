@@ -1,13 +1,16 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
  * M039: structural guards for what a shared viewer gets (the style of
  * r1-structure.test.ts): the route guard decides for them before any shell, the
  * real candidate page and R1 review are what they read, the shared-only page
- * has no way out but Sign out, and the sign-in return-to allows the two shared
- * links only.
+ * reaches neither the app shell, the live-call panel nor the browser's database
+ * client and has no way out but Sign out, and the sign-in return-to allows the
+ * two shared links only. The import graph is walked from the shared-only page;
+ * the auth context and the API module are the two sanctioned gateways (they hold
+ * the session and the token) and are not walked into.
  */
 
 const ROOT = process.cwd();
@@ -17,6 +20,79 @@ const codeOf = (file: string): string =>
   read(file).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
 
 const SHARED_ONLY_PAGE = 'src/pages/SharedOnlyPage.tsx';
+
+/** Modules the walk does not enter: they hold the session and the token, and are the only way to them. */
+const GATEWAYS = new Set(['src/lib/auth.tsx', 'src/api.ts']);
+
+function resolveImport(fromFile: string, spec: string): string | null {
+  if (!spec.startsWith('.')) return null;
+  const base = resolve(ROOT, dirname(fromFile), spec);
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')]) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return relative(ROOT, candidate).replace(/\\/g, '/');
+    }
+  }
+  return null;
+}
+
+function importsOf(file: string): string[] {
+  const code = codeOf(file);
+  const specs = [
+    ...code.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g),
+    ...code.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g),
+    ...code.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm),
+  ].map((match) => match[1]);
+  return specs.map((spec) => resolveImport(file, spec)).filter((resolved): resolved is string => resolved !== null);
+}
+
+/** Every module reachable from the shared-only page, gateways excluded (but recorded). */
+function reachable(): { files: Set<string>; gateways: Set<string> } {
+  const files = new Set<string>();
+  const gateways = new Set<string>();
+  const queue = [SHARED_ONLY_PAGE];
+  while (queue.length > 0) {
+    const file = queue.shift()!;
+    if (GATEWAYS.has(file)) {
+      gateways.add(file);
+      continue;
+    }
+    if (files.has(file)) continue;
+    files.add(file);
+    for (const next of importsOf(file)) queue.push(next);
+  }
+  return { files, gateways };
+}
+
+describe('the shared-only page stays out of the app shell and the database client', () => {
+  const { files, gateways } = reachable();
+
+  it('walks a real graph from the page', () => {
+    expect(files).toContain(SHARED_ONLY_PAGE);
+    expect(files).toContain('src/components/navigation/index.ts');
+    expect(files.size).toBeGreaterThan(3);
+    expect(gateways).toEqual(new Set(['src/lib/auth.tsx']));
+  });
+
+  it.each([
+    'src/components/Layout.tsx',
+    'src/components/LiveCallPanel.tsx',
+    'src/components/LiveKitCallCard.tsx',
+    'src/lib/supabase.ts',
+    'src/lib/api-client.ts',
+    'src/pages/CandidateDetailPage.tsx',
+    'src/pages/R1ReviewPage.tsx',
+  ])('never reaches %s', (forbidden) => {
+    expect(files.has(forbidden), `${forbidden} is reachable from the shared-only page`).toBe(false);
+  });
+
+  it('no module it reaches talks to the database, the storage or the network itself', () => {
+    for (const file of files) {
+      const code = codeOf(file);
+      expect(code, `${file} imports the Supabase client`).not.toMatch(/lib\/supabase['"]|@supabase\/supabase-js/);
+      expect(code, `${file} calls fetch`).not.toMatch(/\bfetch\(/);
+    }
+  });
+});
 
 describe('the shared-only page has no way out but Sign out', () => {
   it('imports no router link and draws no anchor', () => {

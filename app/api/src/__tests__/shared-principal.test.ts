@@ -19,7 +19,7 @@ import request from 'supertest';
 import { createApp } from '../app.js';
 import { resolveFullAuth, type AccessResolution, type TokenVerifier } from '../lib/auth.js';
 import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
-import type { SharedAccessResolver } from '../lib/shared-viewer.js';
+import { createDefaultSharedAccessResolver, type SharedAccessResolver, type SharedRpcClient } from '../lib/shared-viewer.js';
 import { SHARED_VIEWER_ROUTES, isSharedViewerRoute } from '../lib/shared-viewer-routes.js';
 
 const dbCalls: string[] = [];
@@ -468,5 +468,55 @@ describe('who is a shared principal (S7 bullet 3)', () => {
     const res = await send(app, 'GET', '/api/me', SHARED.token);
     expect(res.status).toBe(200);
     expect(dbCalls).toEqual([]);
+  });
+});
+
+describe('the default resolver (the 0157 RPC production asks)', () => {
+  function rpcClient(answer: () => unknown) {
+    const calls: Array<{ fn: string; args: unknown }> = [];
+    const db: SharedRpcClient = {
+      rpc: (fn, args) => {
+        calls.push({ fn, args });
+        return Promise.resolve().then(answer) as PromiseLike<{ data: unknown; error: unknown }>;
+      },
+    };
+    return { db, calls };
+  }
+
+  it('asks resolve_shared_viewer_access with exactly the user id and the session id', async () => {
+    const { db, calls } = rpcClient(() => ({ data: { status: 'ok', has_role: false }, error: null }));
+    await createDefaultSharedAccessResolver(db)(SHARED_ID, session(1));
+    expect(calls).toEqual([{ fn: 'resolve_shared_viewer_access', args: { p_user_id: SHARED_ID, p_session_id: session(1) } }]);
+  });
+
+  it('maps ok (with a boolean has_role) and disabled to their decisions', async () => {
+    const decide = (data: unknown) => createDefaultSharedAccessResolver(rpcClient(() => ({ data, error: null })).db)(SHARED_ID, session(1));
+    expect(await decide({ status: 'ok', has_role: false })).toEqual({ status: 'ok', hasRole: false });
+    expect(await decide({ status: 'ok', has_role: true })).toEqual({ status: 'ok', hasRole: true });
+    expect(await decide({ status: 'disabled' })).toEqual({ status: 'disabled' });
+  });
+
+  it('an RPC error, a throw and every malformed or unknown answer are denied', async () => {
+    const answers: Array<[string, () => unknown]> = [
+      ['rpc error', () => ({ data: null, error: { message: 'boom' } })],
+      ['thrown', () => { throw new Error('boom'); }],
+      ['null data', () => ({ data: null, error: null })],
+      ['not an object', () => ({ data: 'ok', error: null })],
+      ['upper-case OK', () => ({ data: { status: 'OK' }, error: null })],
+      // ok without a boolean has_role is malformed: never guess whether the login is staff.
+      ['ok without has_role', () => ({ data: { status: 'ok' }, error: null })],
+      ['has_role as text', () => ({ data: { status: 'ok', has_role: 'false' }, error: null })],
+      ['denied', () => ({ data: { status: 'denied' }, error: null })],
+      ['unknown status', () => ({ data: { status: 'maybe' }, error: null })],
+    ];
+    for (const [label, answer] of answers) {
+      const decision = await createDefaultSharedAccessResolver(rpcClient(answer).db)(SHARED_ID, session(1));
+      expect(decision, label).toEqual({ status: 'denied' });
+    }
+  });
+
+  it('a synchronous throw from the client is denied too', async () => {
+    const db: SharedRpcClient = { rpc: () => { throw new Error('boom'); } };
+    expect(await createDefaultSharedAccessResolver(db)(SHARED_ID, session(1))).toEqual({ status: 'denied' });
   });
 });
