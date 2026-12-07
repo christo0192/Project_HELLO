@@ -1397,10 +1397,28 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     const newest = active.map((t) => t.version as string).sort().at(-1);
     return active.find((t) => t.version === newest && t.locale === locale && t.required_consents.length > 0);
   };
+  // 0163: the single-checkbox agreement, the closed shape of r1_meet_public_agreement_ok.
+  const validAgreement = (a: unknown): boolean => {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
+    const g = a as Row;
+    const keys = Object.keys(g);
+    return keys.length === 5 && ['form', 'version', 'id', 'text', 'items'].every((k) => keys.includes(k))
+      && g.form === 'single_checkbox'
+      && typeof g.version === 'string' && g.version.length >= 1 && g.version.length <= 64
+      && typeof g.id === 'string' && /^[a-f0-9]{64}$/.test(g.id)
+      && typeof g.text === 'string' && g.text.length >= 1 && g.text.length <= 500
+      && Array.isArray(g.items) && g.items.length >= 1 && g.items.length <= 8
+      && g.items.every((i: unknown) => !!i && typeof i === 'object' && !Array.isArray(i)
+        && Object.keys(i as Row).length === 2 && typeof (i as Row).type === 'string'
+        && /^[a-z][a-z0-9_]{0,63}$/.test((i as Row).type) && typeof (i as Row).label === 'string'
+        && (i as Row).label.length >= 1 && (i as Row).label.length <= 400)
+      && new Set(g.items.map((i: Row) => i.type)).size === g.items.length;
+  };
   const validConsent = (p: unknown): p is Row => {
     if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
     const c = p as Row;
-    return Object.keys(c).every((k) => ['template_version', 'consents', 'in_india', 'ip_prefix', 'user_agent'].includes(k))
+    if ('agreement' in c && !validAgreement(c.agreement)) return false;
+    return Object.keys(c).every((k) => ['template_version', 'consents', 'in_india', 'ip_prefix', 'user_agent', 'agreement'].includes(k))
       && typeof c.template_version === 'string' && c.template_version.length >= 1 && c.template_version.length <= 64
       && Array.isArray(c.consents) && c.consents.length >= 1 && c.consents.length <= 8
       && c.consents.every((s: unknown) => typeof s === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(s))
@@ -1408,8 +1426,13 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
       && (c.ip_prefix == null || (typeof c.ip_prefix === 'string' && c.ip_prefix.length >= 1 && c.ip_prefix.length <= 64))
       && (c.user_agent == null || (typeof c.user_agent === 'string' && c.user_agent.length >= 1 && c.user_agent.length <= 256));
   };
+  const agreementCovers = (p: Row, template: Row): boolean => !('agreement' in p) || (() => {
+    const types = (p.agreement.items as Row[]).map((i) => i.type as string);
+    return types.length === template.required_consents.length && template.required_consents.every((s: string) => types.includes(s));
+  })();
   const consentRefusal = (p: Row, template: Row | undefined): string | null => !template || p.template_version !== template.version
-    ? 'consent_stale' : !p.in_india || !template.required_consents.every((s: string) => p.consents.includes(s)) ? 'consent_incomplete' : null;
+    ? 'consent_stale' : !p.in_india || !template.required_consents.every((s: string) => p.consents.includes(s))
+      || !agreementCovers(p, template) ? 'consent_incomplete' : null;
   const captureConsent = (round: Row, p: Row, now: string, template: Row): void => {
     for (const c of tables.interview_round_consents) if (c.round_id === round.id && c.withdrawn_at === null) {
       c.withdrawn_at = now;
@@ -1419,7 +1442,8 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
       consents: clone(template.required_consents), method: 'candidate_web', granted_at: now, withdrawn_at: null,
       attested_by_external_id: null, attested_at: null, india_location_attested: null,
       proof: { decision: 'granted', captured_at: now, template_version: template.version, locale: template.locale,
-        ip_prefix: p.ip_prefix ?? null, user_agent: p.user_agent ?? null, source: 'r1_public_booking', channel: 'meet', india_location_confirmed: true } });
+        ip_prefix: p.ip_prefix ?? null, user_agent: p.user_agent ?? null, source: 'r1_public_booking', channel: 'meet', india_location_confirmed: true,
+        ...('agreement' in p ? { agreement: clone(p.agreement) } : {}) } });
   };
   const reusable = (candidateId: unknown, now: number): Row | undefined => tables.interview_rounds.find((r) =>
     r.candidate_id === candidateId && r.kind === 'sales_r1' && roundLiveAt(r, now) && r.starts_used < 3

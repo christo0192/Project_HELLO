@@ -9,6 +9,9 @@ export const r1PublicConsentSchema = z.object({
   consents: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).min(1).max(8)
     .refine((items) => new Set(items).size === items.length),
   in_india: z.boolean(),
+  // The single-checkbox form (owner 2026-12-07): the id of the agreement the page showed
+  // (agreement.ts). Absent on the five-box form.
+  agreement_id: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict();
 const token = z.string().regex(R1_MEET_MANAGE_TOKEN_PATTERN);
 const grid = z.string().regex(R1_MEET_GRID_PATTERN);

@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import type { supabase } from '../../../supabase.js';
 import { R1MeetJobError, R1_MEET_DB_ERROR } from '../jobs.js';
+import type { R1PublicAgreementRecord } from './agreement.js';
 import { r1PublicInstantSchema } from './schemas.js';
 import type { R1MeetPublicSlotRules, R1PublicSlotGridInput } from './slots.js';
 
@@ -87,6 +88,8 @@ export type R1PublicReconsentAnswer = z.infer<typeof reconsentSchema>;
 export interface R1PublicConsentProof {
   readonly template_version: string; readonly consents: readonly string[]; readonly in_india: boolean;
   readonly ip_prefix: string | null; readonly user_agent: string | null;
+  /** The single-checkbox form only (agreement.ts, migration 0163); absent on the five-box form. */
+  readonly agreement?: R1PublicAgreementRecord;
 }
 interface Now { readonly nowIso: string }
 interface Limits { readonly slotSeats: number; readonly publicDayLimit: number; readonly botDayLimit: number }
@@ -122,7 +125,9 @@ async function run(query: () => PromiseLike<{ data: unknown; error: unknown }>):
   } catch { throw dbError(); }
 }
 function proof(p: R1PublicConsentProof) {
-  return { template_version: p.template_version, consents: [...p.consents], in_india: p.in_india, ip_prefix: p.ip_prefix, user_agent: p.user_agent };
+  return { template_version: p.template_version, consents: [...p.consents], in_india: p.in_india, ip_prefix: p.ip_prefix, user_agent: p.user_agent,
+    ...(p.agreement ? { agreement: { form: p.agreement.form, version: p.agreement.version, id: p.agreement.id, text: p.agreement.text,
+      items: p.agreement.items.map((item) => ({ type: item.type, label: item.label })) } } : {}) };
 }
 export const R1_PUBLIC_REPLAY_COLUMNS = 'id, start_at, end_at';
 

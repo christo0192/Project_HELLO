@@ -3,8 +3,11 @@ import type { supabase } from '../../../supabase.js';
 import { loadNewestTemplate, type ConsentTemplate } from '../../consent.js';
 import { r1ConsentItems } from '../../consent-items.js';
 import { R1MeetJobError, R1_MEET_DB_ERROR } from '../jobs.js';
+import type { R1MeetLog } from '../recall-actions.js';
+import { r1PublicAgreement, r1PublicAgreementOffer } from './agreement.js';
 import { r1PublicError, type R1PublicHttpAnswer } from './http.js';
 import { createR1PublicReadCache, readR1PublicCached, type R1PublicReadCache, type R1PublicReadMiss } from './read-cache.js';
+import { R1_MEET_PUBLIC_SINGLE_CONSENT_SWITCH_INVALID, r1MeetPublicSingleConsentSwitch } from './single-consent-config.js';
 
 export async function loadR1PublicUsableTemplate(db: typeof supabase): Promise<ConsentTemplate | null> {
   try {
@@ -21,12 +24,19 @@ export async function loadR1PublicUsableTemplate(db: typeof supabase): Promise<C
   } catch { throw new R1MeetJobError(R1_MEET_DB_ERROR); }
 }
 
-/** The template id is private; labels come from the existing, audience-specific copy. */
-export function r1PublicConsentTemplate(template: ConsentTemplate) {
+/**
+ * The template id is private; labels come from the existing, audience-specific copy. With `single`
+ * (the R1_MEET_PUBLIC_SINGLE_CONSENT switch, on by default) the answer also offers the one-checkbox
+ * agreement (agreement.ts), only when every required key has its label; without it the answer is
+ * exactly the five-box answer.
+ */
+export function r1PublicConsentTemplate(template: ConsentTemplate, options: { readonly single?: boolean } = {}) {
   const items = r1ConsentItems(template.locale, template.required_consents);
+  const agreement = options.single === true && items ? r1PublicAgreement(template) : null;
   return Object.freeze({ version: template.version, locale: 'en-IN' as const, title: template.title, body_md: template.body_md,
     required_consents: Object.freeze([...template.required_consents]),
     ...(items ? { consent_items: Object.freeze(items.map((item) => Object.freeze({ type: item.type, label: item.label }))) } : {}),
+    ...(agreement ? { agreement: r1PublicAgreementOffer(agreement) } : {}),
   });
 }
 
@@ -44,6 +54,8 @@ export function createR1PublicTemplateCache(): R1PublicReadCache<ConsentTemplate
 export async function getR1PublicConsentTemplate(deps: {
   readonly db: typeof supabase; readonly now: () => number; readonly check: () => void;
   readonly source?: NodeJS.ProcessEnv; readonly reads?: R1PublicReadMiss<ConsentTemplate>;
+  /** For the one closed alert of a malformed R1_MEET_PUBLIC_SINGLE_CONSENT value. */
+  readonly log?: R1MeetLog;
 }): Promise<R1PublicHttpAnswer> {
   const read = async (): Promise<ConsentTemplate> => {
     deps.check();
@@ -54,5 +66,11 @@ export async function getR1PublicConsentTemplate(deps: {
   // A read failure (or no usable notice) throws: the router's bounded read answers it.
   const template = deps.reads ? await readR1PublicCached(deps.reads, 'en-IN', deps, read) : await read();
   if (template === null) return r1PublicError('temporarily_unavailable');
-  return Object.freeze({ status: 200, headers: Object.freeze({ 'Cache-Control': 'no-store' }), body: r1PublicConsentTemplate(template) });
+  // The one-checkbox switch (single-consent-config.ts), read per answer; at most one closed alert.
+  const single = r1MeetPublicSingleConsentSwitch(deps.source);
+  if (single.invalid) {
+    try { deps.log?.error({ error_category: R1_MEET_PUBLIC_SINGLE_CONSENT_SWITCH_INVALID }); } catch { /* closed metadata only */ }
+  }
+  return Object.freeze({ status: 200, headers: Object.freeze({ 'Cache-Control': 'no-store' }),
+    body: r1PublicConsentTemplate(template, { single: single.on }) });
 }

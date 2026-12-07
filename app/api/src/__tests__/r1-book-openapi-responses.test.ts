@@ -270,7 +270,7 @@ describe('the seven booking routes: real responses against openapi.yaml', () => 
     const route = '/api/r1/book/consent-template';
     const h = world();
     const ok = await hit(h, route, undefined, 200);
-    expect(Object.keys(ok.body).sort()).toEqual(['body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
+    expect(Object.keys(ok.body).sort()).toEqual(['agreement', 'body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
     await hit(h, route, undefined, 400, 'invalid_request', MALFORMED);
     await limited(h, route, undefined);
     h.w.db.tables.interview_round_consent_templates.length = 0;

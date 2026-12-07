@@ -281,12 +281,13 @@ describe('the 4 KB local parser', () => {
 });
 
 describe('GET consent-template and GET slots', () => {
-  it('the notice: the S07 shape, en-IN, item labels, no template id', async () => {
+  it('the notice: the S07 shape, en-IN, item labels, the one-checkbox agreement (0163, on by default), no template id', async () => {
     const h = world();
     const response = await request(mount(h.deps)).get('/api/r1/book/consent-template?token=ignored');
     expect(response.status).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(Object.keys(response.body).sort()).toEqual(['body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
+    expect(Object.keys(response.body).sort()).toEqual(['agreement', 'body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
+    expect(Object.keys(response.body.agreement)).toEqual(['id', 'version', 'text']);
     expect(response.body).toMatchObject({ version: h.w.template.version, locale: 'en-IN', title: h.w.template.title,
       body_md: h.w.template.body_md, required_consents: h.w.template.required_consents });
     expect(response.body.consent_items.map((item: { type: string }) => item.type)).toEqual(h.w.template.required_consents);
