@@ -929,7 +929,11 @@ describe('OpenAPI document integrity', () => {
     // The Candidates page job filter adds TWO: one job (CandidateAshbyJob: id, name, status,
     //   role_id, and nothing else - no Ashby external id, stage id or owner) and the list
     //   (CandidateAshbyJobList). Both additionalProperties:false. 296 + 2 = 298.
-    expect(Object.keys(schemas).length).toBe(298);
+    // The auto question parts (M036 S27) add TWO to the worker's plan question: the optional
+    //   parts block (PhoneAssessmentQuestionParts: v, items) and one part
+    //   (PhoneAssessmentQuestionPart: label, kind, when). Both additionalProperties:false; a label
+    //   is a grounded description of the question, never candidate data. 298 + 2 = 300.
+    expect(Object.keys(schemas).length).toBe(300);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

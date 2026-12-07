@@ -95,6 +95,12 @@ import { purgePhoneEngagementRecordings } from '../integrations/livekit-phone-di
 import { supabaseStorageRecordingStorage } from '../lib/retention.js';
 import { env } from '../lib/env.js';
 import {
+  createPlanPartsLookup,
+  planQuestionParts,
+  type PlanPartsLookup,
+  type PlanQuestionParts,
+} from '../lib/question-parts-attach.js';
+import {
   createPhoneEgressClient,
   createPhoneEgressOutput,
   phoneEgressConfigured,
@@ -539,6 +545,12 @@ const recordingFailedSchema = z
 
 export interface PhoneWorkerRouterDeps {
   readonly stores?: PhoneStores;
+  /**
+   * The plan-question parts lookup (auto question parts). Production reads
+   * `question_parts`; tests inject one. Used only with QUESTION_PARTS_AUTO on,
+   * and always under PLAN_PARTS_TIMEOUT_MS.
+   */
+  readonly questionParts?: PlanPartsLookup;
   /** Read-only appointment/attempt seam for proposal validation. */
   readonly readStore?: PhoneReadStore;
   /** Resolves an attempt to its engagement. Injected so tests need no DB. */
@@ -722,7 +734,13 @@ export interface PhoneWorkerRouterDeps {
  * body carries a phone number, a SIP or provider identifier, an attempt id, an
  * egress key or raw resume text.
  */
-export function sanitizeAssessmentState(state: PhoneAssessmentState): Record<string, unknown> {
+export function sanitizeAssessmentState(
+  state: PhoneAssessmentState,
+  // The stored parts of each plan question, by key (auto question parts,
+  // QUESTION_PARTS_AUTO). Absent, or no entry for a key: that question's
+  // projection is byte-identical to before.
+  parts?: ReadonlyMap<string, PlanQuestionParts>,
+): Record<string, unknown> {
   return {
     context: {
       session_id: state.sessionId ?? null,
@@ -737,12 +755,17 @@ export function sanitizeAssessmentState(state: PhoneAssessmentState): Record<str
     plan: {
       source: state.planSource ?? null,
       question_count: state.questionCount ?? 0,
-      questions: (state.questions ?? []).map((q) => ({
-        key: q.key,
-        text: q.text,
-        mandatory: q.mandatory,
-        hint: q.hint,
-      })),
+      questions: (state.questions ?? []).map((q) => {
+        const entry: Record<string, unknown> = {
+          key: q.key,
+          text: q.text,
+          mandatory: q.mandatory,
+          hint: q.hint,
+        };
+        const found = parts?.get(q.key);
+        if (found) entry.parts = { v: found.v, items: found.items.map((item) => ({ ...item })) };
+        return entry;
+      }),
     },
     progress: {
       cursor: state.cursor ?? 0,
@@ -958,6 +981,10 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
     ?? (async (sessionId: string): Promise<void> => {
       await runAssessment(sessionId, { source: 'phone' });
     });
+  const questionPartsLookup = (): PlanPartsLookup => deps.questionParts ?? createPlanPartsLookup();
+  /** The parts to attach to this state's plan (never throws, bounded). */
+  const partsFor = (state: PhoneAssessmentState) =>
+    planQuestionParts(state.questions, questionPartsLookup());
   const assessmentQueue = deps.assessmentQueue
     ?? new Queue(new PgAdapter(supabase as never), { defaultMaxAttempts: 5 });
   // Test routers that inject scoreSession retain the synchronous contract;
@@ -1555,7 +1582,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       // egress provider must not delay the first authorized question; the
       // recording reconciler owns one audited retry for the pending marker.
       void startRecordingForAttempt(parsed.data.attempt_id, deps, now());
-      return res.json({ ok: true, status: 'ok', ...sanitizeAssessmentState(result.state) });
+      return res.json({
+        ok: true, status: 'ok', ...sanitizeAssessmentState(result.state, await partsFor(result.state)),
+      });
     } catch {
       return res.status(500).json({ ok: false, status: 'phone_consent_start_error' });
     }
@@ -1611,7 +1640,7 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
           }),
         ]);
       }
-      return res.json({ ok: true, status: 'ok', ...sanitizeAssessmentState(state) });
+      return res.json({ ok: true, status: 'ok', ...sanitizeAssessmentState(state, await partsFor(state)) });
     } catch {
       return res.status(500).json({ ok: false, status: 'phone_assessment_error' });
     }
@@ -1638,7 +1667,7 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       if (state.status !== 'ok') {
         return res.json({ ok: false, status: state.status });
       }
-      return res.json({ ok: true, status: 'ok', ...sanitizeAssessmentState(state) });
+      return res.json({ ok: true, status: 'ok', ...sanitizeAssessmentState(state, await partsFor(state)) });
     } catch {
       return res.status(500).json({ ok: false, status: 'phone_assessment_error' });
     }

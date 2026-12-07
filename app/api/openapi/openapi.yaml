@@ -14544,6 +14544,49 @@ components:
         hint:
           type: string
           nullable: true
+        parts:
+          $ref: '#/components/schemas/PhoneAssessmentQuestionParts'
+      additionalProperties: false
+
+    PhoneAssessmentQuestionParts:
+      type: object
+      description: OPTIONAL, and present only with QUESTION_PARTS_AUTO on. The stored parts (what a complete answer must give) of this question's text, worked out when the question was saved (0163 question_parts) and re-validated at call start. Absent means the worker treats the question exactly as before.
+      required: [v, items]
+      properties:
+        v:
+          type: string
+          description: The deriver version that produced the parts.
+        items:
+          type: array
+          minItems: 2
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/PhoneAssessmentQuestionPart'
+      additionalProperties: false
+
+    PhoneAssessmentQuestionPart:
+      type: object
+      required: [label, kind]
+      properties:
+        label:
+          type: string
+          maxLength: 90
+          description: A short neutral third-person description of one thing the question asks for, grounded in the question's own words.
+        kind:
+          type: string
+          enum: [yes_no, figure, named, open]
+        when:
+          type: object
+          description: The part applies only after this answer to an EARLIER yes_no part (1-based).
+          required: [part, answer]
+          properties:
+            part:
+              type: integer
+              minimum: 1
+            answer:
+              type: string
+              enum: ['yes', 'no']
+          additionalProperties: false
       additionalProperties: false
 
     PhoneAssessmentTurnEntry:
