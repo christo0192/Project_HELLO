@@ -1,5 +1,6 @@
 /**
- * Which roles a role filter lists (Dashboard and Candidates).
+ * Which roles a role filter lists (the Dashboard; on Candidates, the fallback
+ * for when the Ashby job filter cannot answer).
  *
  * Owner decision (M008): a role filter lists only the roles that have an
  * Ashby job mapping, each named by its role title. The SERVER decides which

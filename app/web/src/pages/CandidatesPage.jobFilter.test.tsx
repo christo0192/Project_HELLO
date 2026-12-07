@@ -275,6 +275,25 @@ describe('the job in the URL', () => {
     expect(await screen.findByText('Avery India')).toBeInTheDocument();
   });
 
+  it('a job that is not offered never paints an empty list on its way out', async () => {
+    // The reset is an effect, so one render happens with the unknown job still
+    // in the URL. That render must filter on nothing, not on a job no row has.
+    let sawEmpty = false;
+    const observer = new MutationObserver(() => {
+      if (/No candidates match these filters/.test(document.body.textContent ?? '')) sawEmpty = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    try {
+      renderPage(`/candidates?job=${JOB_UNKNOWN}`);
+      await waitFor(() => expect(location()).not.toContain('job='));
+      await screen.findByText('Avery India');
+      expect(names()).toHaveLength(5);
+    } finally {
+      observer.disconnect();
+    }
+    expect(sawEmpty).toBe(false);
+  });
+
   it('anything but a canonical lower-case uuid is ignored', async () => {
     renderPage(`/candidates?job=${JOB_INDIA.toUpperCase()}`);
     await screen.findByText('Avery India');
@@ -358,5 +377,22 @@ describe('FALLBACK: the role dropdown, exactly as before', () => {
     await pickOption(userEvent.setup(), /^Filter by role/, 'Intern Example');
     expect(location()).toContain(`role=${ROLE_INTERN}`);
     await waitFor(() => expect(mockApi.listCandidates).toHaveBeenLastCalledWith(ROLE_INTERN));
+  });
+
+  it('when the jobs read answers an EMPTY list (an interviewer who owns no job mapping)', async () => {
+    // Interviewers are shown only the mappings they own, and admins make the
+    // mappings. No jobs to offer must not mean no dropdown at all.
+    mockApi.listCandidateAshbyJobs.mockResolvedValue({ jobs: [] });
+    renderPage(`/candidates?job=${JOB_INDIA}`);
+    await screen.findByText('Avery India');
+    await screen.findByRole('button', { name: /^Filter by role/ });
+    expect(screen.queryByRole('button', { name: /^Filter by Ashby job/ })).toBeNull();
+    expect(await optionsOf(userEvent.setup(), /^Filter by role/)).toEqual([
+      'All roles',
+      'Advisor Example',
+      'Intern Example',
+    ]);
+    await waitFor(() => expect(location()).not.toContain('job='));
+    expect(names()).toHaveLength(5);
   });
 });
