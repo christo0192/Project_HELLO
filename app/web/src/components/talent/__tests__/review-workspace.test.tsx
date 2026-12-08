@@ -1110,7 +1110,9 @@ describe('one cue, everywhere at once', () => {
         expect(rowOpen('m-objection')).toBe(true);
       });
 
-      it('the page holds the press when the pane does not scroll: it scrolls by what the row gave back', async () => {
+      it('side by side, the page holds the press when the pane does not scroll: it scrolls by what the row gave back', async () => {
+        // At 1024px and up the panes stand side by side.
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 1024px)', media: query }));
         await arrive();
         fireEvent.click(tick(1));
         paneScrolled(0, { stacked: true });
@@ -1126,6 +1128,20 @@ describe('one cue, everywhere at once', () => {
         expect(rowOpen('m-rapport')).toBe(true);
         expect(chipTop()).toBe(before);
         expect(page).toBe(100);
+        vi.unstubAllGlobals();
+      });
+
+      it('stacked, holds nothing: the rows a cue opened close, and the press brings its turn into the window', async () => {
+        await arrive();
+        fireEvent.click(tick(1));
+        paneScrolled(100, { stacked: true });
+        const scrollIntoView = vi.fn();
+        Element.prototype.scrollIntoView = scrollIntoView;
+        layout((el) => (el.matches('[data-turn-row]') ? 5000 : null));
+        fireEvent.click(chip(3));
+        expect(rowOpen('m-target')).toBe(false);
+        expect(rowOpen('m-rapport')).toBe(true);
+        expect(scrollIntoView).toHaveBeenCalled();
       });
 
       it('moves nothing for a press from outside the pane: nothing there is under the pointer', async () => {

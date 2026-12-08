@@ -200,6 +200,14 @@ const scrollsOnItsOwn = (pane: HTMLElement): boolean => {
   return overflow === 'auto' || overflow === 'scroll';
 };
 
+/**
+ * The two panes stand side by side (the `lg` breakpoint, 1024px). Then a press in the recommendation is held
+ * where it was pressed and the transcript box answers it on its own; stacked, the transcript is below, so
+ * the press brings its row into the window instead and holds nothing. False where it cannot be asked.
+ */
+const panesSideBySide = (): boolean =>
+  typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches;
+
 /** Where a control stands in what scrolls: the pane when it scrolls on its own, else the window. */
 const topInPane = (control: HTMLElement, pane: HTMLElement): number =>
   control.getBoundingClientRect().top - (scrollsOnItsOwn(pane) ? pane.getBoundingClientRect().top : 0);
@@ -854,14 +862,14 @@ export function TranscriptionSyncWorkspace({
    * carry the screen straight back.
    */
   const cue = useCallback(
-    (rowIndex: number, evidenceNumber: number | null) => {
+    (rowIndex: number, evidenceNumber: number | null, intoWindow = true) => {
       const row = rows[rowIndex];
       if (!row) return;
       setQuietCue(false);
       setActiveEvidence(evidenceNumber);
       setActiveTurnIndex(rowIndex);
       moveTape(row.atSec, row.target, row.approximate);
-      bringRowIntoView(true);
+      bringRowIntoView(intoWindow);
       cueWaitRef.current = { file: row.target ? row.target.legId : false };
       if (row.target) playTarget(row.target);
       else handlePause();
@@ -879,13 +887,15 @@ export function TranscriptionSyncWorkspace({
       for (const id of closing) cueOpened.delete(id);
       if (!openMetrics.has(quote.metricId)) cueOpened.add(quote.metricId);
       const pane = reasoningPaneRef.current;
+      const holds = Boolean(pressed && pane && (scrollsOnItsOwn(pane) || panesSideBySide()));
+      // A press in the pane never brings its own quote into view. Stacked, it holds no row open either.
       paneHoldRef.current =
         pressed && pane
           ? {
               control: pressed,
               top: topInPane(pressed, pane),
               scrollTop: scrolledBy(pane),
-              closing,
+              closing: holds ? closing : [],
             }
           : null;
       setOpenMetrics((open) => {
@@ -894,7 +904,8 @@ export function TranscriptionSyncWorkspace({
         return next.add(quote.metricId);
       });
       setQuotePress((count) => count + 1);
-      cue(quote.row, number);
+      // Held, the press stays under the pointer, so the transcript answers in its own box and the window stays.
+      cue(quote.row, number, !holds);
     },
     [quoteNamed, cue, openMetrics],
   );
@@ -1805,9 +1816,10 @@ function TapePlaceholder({ candidateName, aiName }: { candidateName: string; aiN
           <Skeleton height={40} width={40} className="block rounded-full" />
           <Skeleton height={16} width={88} className="block" />
         </div>
-        <div>
+        {/* The strip's own rows: the boxes (22), the bar (24), the axis (6 + 16); and the phone's scroll room. */}
+        <div className="pb-1 sm:pb-0">
           <Skeleton height={24} width="100%" className="mt-[1.375rem] block" />
-          <span className="mt-1.5 block h-5" />
+          <span className="mt-1.5 block h-4" />
         </div>
       </div>
     </div>
