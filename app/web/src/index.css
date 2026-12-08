@@ -301,6 +301,36 @@
 .type-denser .text-sm,
 .type-denser .text-label { font-size: 0.75rem; }
 
+/* ── The page drawn at 80% (owner, 2026-12-08) ────────────────────────
+   On a wide screen the candidate page looks as it does at 80% browser zoom: everything inside it 0.8
+   of its size, and its column centred with the margins the page frame then leaves either side. The frame
+   (sidebar, signed-in bar, the sheet) stays at 100%. The column is capped where the frame's own cap would
+   sit at 80%: 84rem less the frame's 3rem of side padding, in this element's zoomed units. Below `lg` the
+   page is stacked and drawn at 100%, as before. Any page can take it by its outermost content element. */
+@media (min-width: 1024px) {
+  .page-scale-80 {
+    zoom: 0.8;
+    max-width: 81rem;
+    margin-inline: auto;
+  }
+  /* A focus outline keeps its 2px on screen, an accessibility cue the scale must not thin: drawn at 0.8,
+     2.5px is 2 (2px would be 1.6, which the browser snaps to one screen pixel). Doubled class so it also
+     outranks the forced-colours selection rules at the end of this file. */
+  .page-scale-80.page-scale-80 :focus-visible {
+    outline-width: 2.5px !important;
+  }
+}
+/* In a contrast theme a selection draws its focus outline inset (see the end of this file). Drawn at 0.8
+   the 4px inset reaches the words of a small control, so on the scaled page it sits at its own width in. */
+@media (min-width: 1024px) and (forced-colors: active) {
+  .page-scale-80.page-scale-80 [aria-current='page']:focus-visible,
+  .page-scale-80.page-scale-80 [aria-current='true']:focus-visible,
+  .page-scale-80.page-scale-80 [aria-pressed='true']:focus-visible,
+  .page-scale-80.page-scale-80 [aria-selected='true']:focus-visible {
+    outline-offset: -2.5px !important;
+  }
+}
+
 @keyframes skeleton-pulse {
   from { opacity: 1; }
   to { opacity: 0.55; }

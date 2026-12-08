@@ -17,6 +17,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ElementType, ReactNode, RefObject } from 'react';
 import { cx } from '../design/cx';
+import { drawnScale } from '../../lib/drawn-scale';
 
 export const CANDIDATE_SCOPE_CLASS = 'candidate-scope';
 
@@ -134,7 +135,10 @@ function useRatingsFit(
     const whoWidth = who.getBoundingClientRect().width;
     who.style.width = width;
     const actionsWidth = actionsRef.current?.getBoundingClientRect().width ?? 0;
-    setFit(ratingsFit(row.clientWidth - whoWidth - actionsWidth - 2 * HEADER_GAP_PX));
+    // The boxes are in the window's pixels and `clientWidth` in the row's own: one scale for all three when
+    // the page is drawn smaller (`drawnScale`).
+    const scale = drawnScale(row);
+    setFit(ratingsFit(row.clientWidth - (whoWidth + actionsWidth) / scale - 2 * HEADER_GAP_PX));
   }, [rowRef, whoRef, actionsRef]);
 
   // Every commit: the chips and the actions change with the page's own state.
