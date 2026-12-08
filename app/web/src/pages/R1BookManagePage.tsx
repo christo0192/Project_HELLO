@@ -127,12 +127,17 @@ const isTicked = (consents: Readonly<Record<string, boolean>>, type: string): bo
 const pickable = (slot: R1BookSlot, currentStart: string | null): boolean =>
   slot.available && slot.start_at !== currentStart;
 
-/** The day to show: the current one while it still has a pickable time, else the first that has one. */
+/**
+ * The day to show: the current one while it still has a pickable time, else the first that has one.
+ * With nothing to pick anywhere, the day of the booking's own time when the grid lists it (the picker
+ * lists only that day then, so its "Your current time" chip stays in view), else the first open day.
+ */
 function dayFor(grid: R1BookGrid, current: string | null, currentStart: string | null): string | null {
   const kept = grid.days.find((entry) => entry.date === current);
   if (kept && kept.slots.some((slot) => pickable(slot, currentStart))) return kept.date;
   const open = grid.days.find((entry) => entry.slots.some((slot) => pickable(slot, currentStart)));
-  return open?.date ?? firstOpenDay(grid);
+  const own = grid.days.find((entry) => entry.slots.some((slot) => slot.start_at === currentStart));
+  return open?.date ?? own?.date ?? firstOpenDay(grid);
 }
 
 export function R1BookManagePage() {

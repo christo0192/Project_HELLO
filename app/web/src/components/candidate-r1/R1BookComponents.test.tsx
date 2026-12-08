@@ -351,6 +351,7 @@ describe('R1BookNotice', () => {
 // ── R1BookSlotPicker ────────────────────────────────────────────────────────────────────────
 
 function PickerHarness({
+  grid = GRID,
   initialDay = DAY_1.date,
   initialValue = null,
   currentStart,
@@ -360,6 +361,7 @@ function PickerHarness({
   onDay = vi.fn(),
   onChange = vi.fn(),
 }: {
+  grid?: R1BookGrid;
   initialDay?: string | null;
   initialValue?: string | null;
   currentStart?: string | null;
@@ -373,7 +375,7 @@ function PickerHarness({
   const [value, setValue] = useState<string | null>(initialValue);
   return (
     <R1BookSlotPicker
-      grid={GRID}
+      grid={grid}
       day={day}
       onDay={(date) => {
         onDay(date);
@@ -398,43 +400,38 @@ const dayGroup = () => screen.getByRole('group', { name: 'Day' });
 const timeGroup = () => screen.getByRole('group', { name: 'Time' });
 
 describe('R1BookSlotPicker', () => {
-  it('shows every IST day, and says in words that a full day has no times left', () => {
+  it('lists only the days that have a time to pick (the full second day is not rendered)', () => {
     render(<PickerHarness />);
     const days = within(dayGroup()).getAllByRole('radio');
-    expect(days).toHaveLength(3);
+    expect(days).toHaveLength(2);
     expect(days.map((radio) => chipOf(radio).querySelector('span')?.textContent)).toEqual(
-      GRID.days.map((day) => formatIstDayLabel(day.date)),
+      [DAY_1, DAY_3].map((day) => formatIstDayLabel(day.date)),
     );
+    expect(screen.queryByText(formatIstDayLabel(GRID.days[1].date))).toBeNull();
     expect(days[0]).toBeChecked();
-    expect(days[0]).toBeEnabled();
     expect(chipOf(days[0])).toHaveAttribute('data-checked', 'true');
-    expect(days[1]).toBeDisabled();
-    expect(chipOf(days[1])).toHaveAttribute('data-disabled', 'true');
-    expect(chipOf(days[1])).toHaveTextContent(R1_BOOK_COPY.form.dayUnavailable);
-    expect(days[2]).toBeEnabled();
-    expect(chipOf(days[2])).not.toHaveTextContent(R1_BOOK_COPY.form.dayUnavailable);
-    for (const radio of days) expect(radio).toHaveClass('sr-only');
+    for (const radio of days) {
+      expect(radio).toBeEnabled();
+      expect(radio).toHaveClass('sr-only');
+      expect(chipOf(radio)).toHaveAttribute('data-disabled', 'false');
+    }
   });
 
-  it("shows the chosen day's times, and says in words that a taken time is not available", () => {
+  it("lists only the chosen day's times that can be picked (a taken time is not rendered)", () => {
     render(<PickerHarness />);
     const times = within(timeGroup()).getAllByRole('radio');
     expect(times.map((radio) => chipOf(radio).querySelector('span')?.textContent)).toEqual(
-      DAY_1.slots.map((s) => formatIstTimeRange(s.start_at, s.end_at)),
+      DAY_1.slots.slice(1).map((s) => formatIstTimeRange(s.start_at, s.end_at)),
     );
-    expect(times[0]).toBeDisabled();
-    expect(chipOf(times[0])).toHaveTextContent(R1_BOOK_COPY.form.timeUnavailable);
-    expect(chipOf(times[0])).toHaveAttribute('data-disabled', 'true');
-    expect(times[1]).toBeEnabled();
-    expect(times[2]).toBeEnabled();
-    expect(chipOf(times[1])).toHaveAttribute('data-disabled', 'false');
-    expect(chipOf(times[1])).not.toHaveTextContent(R1_BOOK_COPY.form.timeUnavailable);
-    for (const radio of times) expect(radio).not.toBeChecked();
-    // The radio's name is the time, read by a screen reader with its state word.
+    expect(screen.queryByText(formatIstTimeRange(DAY_1.slots[0].start_at, DAY_1.slots[0].end_at))).toBeNull();
+    for (const radio of times) {
+      expect(radio).toBeEnabled();
+      expect(radio).not.toBeChecked();
+      expect(chipOf(radio)).toHaveAttribute('data-disabled', 'false');
+    }
+    // The radio's name is the time alone.
     expect(
-      screen.getByRole('radio', {
-        name: `${formatIstTimeRange(DAY_1.slots[0].start_at, DAY_1.slots[0].end_at)} Not available`,
-      }),
+      screen.getByRole('radio', { name: formatIstTimeRange(DAY_1.slots[1].start_at, DAY_1.slots[1].end_at) }),
     ).toBe(times[0]);
   });
 
@@ -444,48 +441,101 @@ describe('R1BookSlotPicker', () => {
     const onDay = vi.fn();
     render(<PickerHarness onChange={onChange} onDay={onDay} />);
     const times = within(timeGroup()).getAllByRole('radio');
-    await user.click(times[2]);
+    await user.click(times[1]);
     expect(onChange).toHaveBeenLastCalledWith('2026-09-16T10:00:00+05:30');
-    expect(times[2]).toBeChecked();
-    expect(chipOf(times[2])).toHaveAttribute('data-checked', 'true');
-    await user.click(within(dayGroup()).getAllByRole('radio')[2]);
+    expect(times[1]).toBeChecked();
+    expect(chipOf(times[1])).toHaveAttribute('data-checked', 'true');
+    await user.click(within(dayGroup()).getAllByRole('radio')[1]);
     expect(onDay).toHaveBeenLastCalledWith('2026-09-18');
     const dayThree = within(timeGroup()).getAllByRole('radio');
     expect(dayThree).toHaveLength(1);
     expect(chipOf(dayThree[0])).toHaveTextContent(
       formatIstTimeRange(DAY_3.slots[0].start_at, DAY_3.slots[0].end_at),
     );
-    // A disabled time cannot be picked.
-    await user.click(within(dayGroup()).getAllByRole('radio')[0]);
-    await user.click(within(timeGroup()).getAllByRole('radio')[0]);
-    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the booking\'s own time on show but unpickable when moving it', () => {
+  it("keeps the booking's own time on show, unpickable and named, when moving it; other unpickable times stay hidden", () => {
     render(<PickerHarness currentStart={DAY_1.slots[1].start_at} />);
     const times = within(timeGroup()).getAllByRole('radio');
-    expect(times[1]).toBeDisabled();
-    expect(chipOf(times[1])).toHaveTextContent(R1_BOOK_COPY.form.currentTime);
-    expect(chipOf(times[1])).not.toHaveTextContent(R1_BOOK_COPY.form.timeUnavailable);
-    expect(times[2]).toBeEnabled();
-    expect(times[2]).toHaveAttribute('id', 'r1-book-slot-first');
+    expect(times).toHaveLength(2);
+    expect(times[0]).toBeDisabled();
+    expect(chipOf(times[0])).toHaveTextContent(R1_BOOK_COPY.form.currentTime);
+    expect(chipOf(times[0])).toHaveAttribute('data-disabled', 'true');
+    expect(
+      screen.getByRole('radio', {
+        name: `${formatIstTimeRange(DAY_1.slots[1].start_at, DAY_1.slots[1].end_at)} ${R1_BOOK_COPY.form.currentTime}`,
+      }),
+    ).toBe(times[0]);
+    expect(times[1]).toBeEnabled();
+    expect(times[1]).toHaveAttribute('id', 'r1-book-slot-first');
+    expect(screen.queryByText(formatIstTimeRange(DAY_1.slots[0].start_at, DAY_1.slots[0].end_at))).toBeNull();
+  });
+
+  it("keeps the day of the booking's own time listed when that time is all it holds, with the no-times hint", () => {
+    // The third day's one time is the booking's own: nothing there can be picked.
+    render(<PickerHarness currentStart={DAY_3.slots[0].start_at} initialDay={DAY_3.date} />);
+    const days = within(dayGroup()).getAllByRole('radio');
+    expect(days.map((radio) => (radio as HTMLInputElement).value)).toEqual([DAY_1.date, DAY_3.date]);
+    expect(days[1]).toBeChecked();
+    const times = within(timeGroup()).getAllByRole('radio');
+    expect(times).toHaveLength(1);
+    expect(times[0]).toBeDisabled();
+    expect(chipOf(times[0])).toHaveTextContent(R1_BOOK_COPY.form.currentTime);
+    expect(screen.getByText(R1_BOOK_COPY.form.noTimesOnDay)).toBeVisible();
+    // The focus target is the first day that has a time to pick.
+    expect(document.getElementById('r1-book-slot-first')).toBe(days[0]);
   });
 
   it('puts the focus target on the first pickable time of the chosen day', () => {
     render(<PickerHarness />);
     const first = document.getElementById('r1-book-slot-first');
-    expect(first).toBe(within(timeGroup()).getAllByRole('radio')[1]);
+    expect(first).toBe(within(timeGroup()).getAllByRole('radio')[0]);
     expect(document.querySelectorAll('#r1-book-slot-first')).toHaveLength(1);
     expect(screen.queryByText(R1_BOOK_COPY.form.noTimesOnDay)).toBeNull();
   });
 
-  it('puts it on the first open day when the chosen day has no time left, and says so', () => {
+  it('a chosen day that is no longer listed checks no day, lists no time, says so, and points the focus at the first open day', () => {
     render(<PickerHarness initialDay={GRID.days[1].date} />);
     expect(screen.getByText(R1_BOOK_COPY.form.noTimesOnDay)).toBeVisible();
-    for (const radio of within(timeGroup()).getAllByRole('radio')) expect(radio).toBeDisabled();
+    expect(within(timeGroup()).queryAllByRole('radio')).toHaveLength(0);
+    for (const radio of within(dayGroup()).getAllByRole('radio')) expect(radio).not.toBeChecked();
     expect(document.getElementById('r1-book-slot-first')).toBe(
       within(dayGroup()).getAllByRole('radio')[0],
     );
+  });
+
+  it('a refresh that takes away the chosen time removes it from the list; nothing stays checked', () => {
+    const chosen = DAY_1.slots[2].start_at;
+    const { rerender } = render(<PickerHarness initialValue={chosen} />);
+    expect(screen.getByRole('radio', { name: formatIstTimeRange(chosen, DAY_1.slots[2].end_at) })).toBeChecked();
+    const fresh: R1BookGrid = {
+      ...GRID,
+      days: GRID.days.map((day) => (day.date === DAY_1.date
+        ? { ...day, slots: day.slots.map((s) => (s.start_at === chosen ? { ...s, available: false } : s)) }
+        : day)),
+    };
+    rerender(<PickerHarness initialValue={chosen} grid={fresh} />);
+    const times = within(timeGroup()).getAllByRole('radio');
+    expect(times).toHaveLength(1);
+    expect(times[0]).not.toBeChecked();
+    expect(screen.queryByText(formatIstTimeRange(chosen, DAY_1.slots[2].end_at))).toBeNull();
+    expect(document.getElementById('r1-book-slot-first')).toBe(times[0]);
+  });
+
+  it('a refresh that takes away every time of the chosen day removes the day too', () => {
+    const { rerender } = render(<PickerHarness />);
+    const fresh: R1BookGrid = {
+      ...GRID,
+      days: GRID.days.map((day) => (day.date === DAY_1.date
+        ? { ...day, slots: day.slots.map((s) => ({ ...s, available: false })) }
+        : day)),
+    };
+    rerender(<PickerHarness grid={fresh} />);
+    const days = within(dayGroup()).getAllByRole('radio');
+    expect(days.map((radio) => (radio as HTMLInputElement).value)).toEqual([DAY_3.date]);
+    expect(days[0]).not.toBeChecked();
+    expect(screen.getByText(R1_BOOK_COPY.form.noTimesOnDay)).toBeVisible();
+    expect(document.getElementById('r1-book-slot-first')).toBe(days[0]);
   });
 
   it('puts it on the first open day when no day is chosen yet', () => {
@@ -496,25 +546,24 @@ describe('R1BookSlotPicker', () => {
     );
   });
 
-  it('moves within a group with the arrow keys, skipping what cannot be picked', async () => {
+  it('moves within a group with the arrow keys', async () => {
     const user = userEvent.setup();
     const onDay = vi.fn();
     const onChange = vi.fn();
     render(<PickerHarness onDay={onDay} onChange={onChange} />);
     const times = within(timeGroup()).getAllByRole('radio');
-    times[1].focus();
+    times[0].focus();
     await user.keyboard(' ');
     expect(onChange).toHaveBeenLastCalledWith(DAY_1.slots[1].start_at);
     await user.keyboard('{ArrowRight}');
-    expect(times[2]).toHaveFocus();
-    expect(times[2]).toBeChecked();
+    expect(times[1]).toHaveFocus();
+    expect(times[1]).toBeChecked();
     expect(onChange).toHaveBeenLastCalledWith(DAY_1.slots[2].start_at);
-    // The days: from the first, the full second day is skipped.
     const days = within(dayGroup()).getAllByRole('radio');
     days[0].focus();
     await user.keyboard('{ArrowRight}');
-    expect(days[2]).toHaveFocus();
-    expect(days[2]).toBeChecked();
+    expect(days[1]).toHaveFocus();
+    expect(days[1]).toBeChecked();
     expect(onDay).toHaveBeenLastCalledWith(DAY_3.date);
     await user.keyboard('{ArrowLeft}');
     expect(days[0]).toHaveFocus();

@@ -389,10 +389,6 @@ html:has(.r1-lexy), body:has(.r1-lexy) { background: #0d0f14; }
   font-weight: 500;
   cursor: not-allowed;
 }
-.r1-lexy .r1-book__chips--days .r1-book__chip[data-disabled="true"] .r1-book__dd {
-  text-decoration: line-through;
-  text-decoration-thickness: 1.5px;
-}
 /* The chosen day: tinted, outlined and underlined with the accent; its words turn full white */
 .r1-lexy .r1-book__chips--days .r1-book__chip[data-checked="true"] {
   border-color: var(--lx-accent);
