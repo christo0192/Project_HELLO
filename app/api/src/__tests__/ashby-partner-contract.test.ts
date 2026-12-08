@@ -149,7 +149,7 @@ describe('our responses against the contract', () => {
     expect(tooLarge.status).toBe(413);
     expect(check(component('OverlayErrorResponse'), tooLarge.body)).toEqual([]);
     for (let i = 0; i < 10; i += 1) await post('assessment.list', {}, null);
-    const limited = await post('assessment.list', {});
+    const limited = await post('assessment.list', {}, null);
     expect(limited.status).toBe(429);
     expect(check(component('OverlayErrorResponse'), limited.body)).toEqual([]);
   });

@@ -8,14 +8,21 @@
  * password with an empty username. Anything else is a 401.
  *
  * Order (each step only if the previous passed):
- *   1. per-IP auth-failure bucket: over the limit -> 429, before ANY database call;
+ *   1. auth-failure buckets, read from memory before ANY database call (429 when
+ *      empty). All partner traffic comes from Ashby's servers, so many customers
+ *      share source IPs: the fine bucket is keyed on the IP AND the presented key's
+ *      public key id (or the IP and `-` when the header does not parse to the key
+ *      shape), so one customer's wrong key never locks out another customer's
+ *      valid key from the same IP. A coarse per-IP ceiling (120 a minute) stops a
+ *      caller from dodging the fine bucket by inventing a new key id per request,
+ *      each of which would cost a database lookup;
  *   2. header shape and key shape (`hlp_<key_id>_<secret>`, keys.ts);
  *   3. one lookup by the public key id; the secret's SHA-256 is compared in
  *      constant time against the stored digest, or against a fixed digest when
  *      the id is unknown, so both paths do the same work;
  *   4. key `active` and connection `sandbox` or `active`;
  *   5. per-key request bucket: over the limit -> 429.
- * Every failure of 2-4 spends one token of the IP's failure bucket and answers
+ * Every failure of 2-4 spends one token of its fine bucket and of the IP ceiling, and answers
  * the same 401 body. The connection comes ONLY from the key.
  *
  * `last_used_at` is written at most once a minute per key per process (and the
@@ -31,14 +38,17 @@ import { partnerError, type PartnerErrorEnvelope } from './errors.js';
 import { parsePartnerApiKey, partnerSecretMatches } from './keys.js';
 import type { PartnerStore } from './store.js';
 
-/** At most 10 failed authentications per IP per minute. */
+/** At most 10 failed authentications per minute per (IP, presented key id), or per IP for unparseable headers. */
 export const AUTH_FAILURE_LIMIT: RateLimitConfig = { limit: 10, windowSec: 60, maxKeys: 100_000 };
+/** At most 120 failed authentications per minute per IP, whatever key id they name. */
+export const AUTH_FAILURE_IP_CEILING: RateLimitConfig = { limit: 120, windowSec: 60, maxKeys: 100_000 };
 /** At most 60 requests per key per minute. */
 export const KEY_REQUEST_LIMIT: RateLimitConfig = { limit: 60, windowSec: 60, maxKeys: 100_000 };
 /** `last_used_at` is refreshed at most this often per key. */
 export const LAST_USED_REFRESH_MS = 60_000;
 
 const AUTH_FAILURE_PREFIX = 'ashby-partner:auth-fail:';
+const AUTH_FAILURE_IP_PREFIX = 'ashby-partner:auth-fail-ip:';
 const KEY_PREFIX = 'ashby-partner:key:';
 const LIVE_CONNECTION_STATES = new Set(['sandbox', 'active']);
 const BASIC_RE = /^Basic ([A-Za-z0-9+/]{1,512}={0,2})$/;
@@ -83,13 +93,13 @@ export function presentedPartnerKey(header: string | undefined): string | null {
   return null;
 }
 
-/** Seconds until the IP may try again, or 0 when its failure bucket still has a token. Reads memory only. */
-function failureBackoffSec(key: string, nowMs: number): number {
+/** Seconds until a failure bucket has a token again, or 0 when it has one. Reads memory only. */
+function failureBackoffSec(key: string, config: RateLimitConfig, nowMs: number): number {
   const entry = getRateLimitStore().get(key);
   if (!entry) return 0;
-  const refilled = refillBucket(entry, nowMs, AUTH_FAILURE_LIMIT);
+  const refilled = refillBucket(entry, nowMs, config);
   if (refilled.tokens >= 1) return 0;
-  const perSec = AUTH_FAILURE_LIMIT.limit / AUTH_FAILURE_LIMIT.windowSec;
+  const perSec = config.limit / config.windowSec;
   return Math.max(1, Math.ceil((1 - refilled.tokens) / perSec));
 }
 
@@ -114,9 +124,17 @@ export function createPartnerAuth(deps: PartnerAuthDeps) {
 
   return async function partnerAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
     const nowMs = deps.nowMs();
-    const failKey = `${AUTH_FAILURE_PREFIX}${deps.ip(req)}`;
+    const ip = deps.ip(req);
+    // Pure parsing, no I/O: decides which failure bucket this request belongs to.
+    const presented = presentedPartnerKey(req.headers.authorization);
+    const parsed = presented === null ? null : parsePartnerApiKey(presented);
+    const failKey = `${AUTH_FAILURE_PREFIX}${ip}:${parsed ? parsed.keyId : '-'}`;
+    const ipKey = `${AUTH_FAILURE_IP_PREFIX}${ip}`;
 
-    const backoff = failureBackoffSec(failKey, nowMs);
+    const backoff = Math.max(
+      failureBackoffSec(failKey, AUTH_FAILURE_LIMIT, nowMs),
+      failureBackoffSec(ipKey, AUTH_FAILURE_IP_CEILING, nowMs),
+    );
     if (backoff > 0) {
       // No database call of any kind, not even the request log.
       res.setHeader('Retry-After', String(backoff));
@@ -127,13 +145,12 @@ export function createPartnerAuth(deps: PartnerAuthDeps) {
 
     const deny = async (): Promise<void> => {
       consumeToken(failKey, AUTH_FAILURE_LIMIT, nowMs);
+      consumeToken(ipKey, AUTH_FAILURE_IP_CEILING, nowMs);
       res.setHeader('WWW-Authenticate', 'Basic realm="ashby-partner"');
       await deps.reply(req, res, { status: 401, body: partnerError('unauthorized'), outcome: 'unauthorized', connectionId: null });
     };
 
     try {
-      const presented = presentedPartnerKey(req.headers.authorization);
-      const parsed = presented === null ? null : parsePartnerApiKey(presented);
       if (!parsed) return await deny();
 
       const record = await deps.store.findKey(parsed.keyId);

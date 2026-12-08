@@ -177,24 +177,53 @@ describe('authentication', () => {
     expect(w.store.logs[0]!.ipHash).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('after 10 failures from one IP the 11th request is 429 before any lookup, even with a valid key', async () => {
-    for (let i = 0; i < 10; i += 1) {
-      expect((await post('assessment.list', basicUser(`hlp_aaaaaaaaaaaa_${'D'.repeat(43)}`))).status).toBe(401);
-    }
+  /** The real key id of key A with a wrong secret. */
+  const wrongA = () => `${w.keyA.slice(0, -4)}${w.keyA.endsWith('AAAA') ? 'BBBB' : 'AAAA'}`;
+  const fail10 = async (header: string | null) => {
+    for (let i = 0; i < 10; i += 1) expect((await post('assessment.list', header)).status).toBe(401);
+  };
+
+  it('ten failures for key id A from one IP: the 11th for A is 429 before any lookup or log row, and it refills', async () => {
+    await fail10(basicUser(wrongA()));
     const lookups = w.store.calls.filter((c) => c === 'findKey').length;
     const logged = w.store.logs.length;
-    const res = await list(w.keyA);
+    const res = await post('assessment.list', basicUser(w.keyA));
     expect(res.status).toBe(429);
     expect(res.body).toEqual(RATE_LIMITED);
     expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1);
     expect(w.store.calls.filter((c) => c === 'findKey').length).toBe(lookups);
     expect(w.store.logs.length).toBe(logged);
-    // Another IP is unaffected, and the bucket refills with time.
-    w.ip.value = '198.51.100.9';
-    expect((await list(w.keyA)).status).toBe(200);
-    w.ip.value = '203.0.113.7';
     w.clock.now += 60_000;
     expect((await list(w.keyA)).status).toBe(200);
+  });
+
+  it('ten failures for key id A do not delay a valid key B (another customer) from the same IP', async () => {
+    await fail10(basicUser(wrongA()));
+    expect((await list(w.keyB)).status).toBe(200);
+  });
+
+  it('ten malformed headers from one IP do not delay a valid key from that IP, but further malformed ones are 429', async () => {
+    await fail10(`Bearer ${'x'.repeat(20)}`);
+    expect((await list(w.keyA)).status).toBe(200);
+    const res = await post('assessment.list', 'Basic !!!!');
+    expect(res.status).toBe(429);
+  });
+
+  it('a different IP is unaffected by ten failures for key id A', async () => {
+    await fail10(basicUser(wrongA()));
+    w.ip.value = '198.51.100.9';
+    expect((await list(w.keyA)).status).toBe(200);
+  });
+
+  it('inventing a new key id per request is stopped by the 120-a-minute IP ceiling, before any lookup', async () => {
+    for (let i = 0; i < 120; i += 1) {
+      const id = [...i.toString(32).padStart(12, '0')].map((c) => 'abcdefghijklmnopqrstuvwxyz234567'[parseInt(c, 32)]).join('');
+      expect((await post('assessment.list', basicUser(`hlp_${id}_${'E'.repeat(43)}`))).status).toBe(401);
+    }
+    const lookups = w.store.calls.filter((c) => c === 'findKey').length;
+    const res = await post('assessment.list', basicUser(`hlp_zzzzzzzzzzzz_${'E'.repeat(43)}`));
+    expect(res.status).toBe(429);
+    expect(w.store.calls.filter((c) => c === 'findKey').length).toBe(lookups);
   });
 
   it('a key may make 60 requests a minute; the 61st is 429 and recorded against its connection', async () => {
