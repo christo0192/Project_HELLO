@@ -223,7 +223,7 @@ describe('moving through the call', () => {
     sized(rail());
     pressAt(rail(), 400);
     expect(props.onSeek).toHaveBeenCalledTimes(1);
-    expect(props.onSeek).toHaveBeenCalledWith(300);
+    expect(props.onSeek).toHaveBeenCalledWith(300, 'pointer');
     expect(rail()).toHaveFocus();
   });
 
@@ -231,7 +231,7 @@ describe('moving through the call', () => {
     const { props } = strip();
     sized(rail());
     pressAt(rail(), 162);
-    expect(props.onSeek).toHaveBeenCalledWith(60);
+    expect(props.onSeek).toHaveBeenCalledWith(60, 'pointer');
   });
 
   it('follows a drag with previews and seeks once, where it is let go', async () => {
@@ -242,7 +242,7 @@ describe('moving through the call', () => {
     expect(onScrub).toHaveBeenCalledWith(60);
     expect(onScrub).toHaveBeenLastCalledWith(300);
     expect(props.onSeek).toHaveBeenCalledTimes(1);
-    expect(props.onSeek).toHaveBeenCalledWith(300);
+    expect(props.onSeek).toHaveBeenCalledWith(300, 'pointer');
   });
 
   it('gives a drag up on Escape or a lost pointer, and seeks nothing', async () => {
@@ -273,29 +273,48 @@ describe('moving through the call', () => {
     const { props, ref } = strip();
     ref.current!.movePlayhead(100);
     fireEvent.keyDown(rail(), { key: 'ArrowRight' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(105);
+    expect(props.onSeek).toHaveBeenLastCalledWith(105, 'key');
     fireEvent.keyDown(rail(), { key: 'ArrowLeft' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(95);
+    expect(props.onSeek).toHaveBeenLastCalledWith(95, 'key');
     fireEvent.keyDown(rail(), { key: 'Home' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(0);
+    expect(props.onSeek).toHaveBeenLastCalledWith(0, 'key');
     fireEvent.keyDown(rail(), { key: 'End' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(600);
+    expect(props.onSeek).toHaveBeenLastCalledWith(600, 'key');
   });
 
   it('steps 15 s with Page Up and Page Down, as J and L do', () => {
     const { props, ref } = strip();
     ref.current!.movePlayhead(100);
     fireEvent.keyDown(rail(), { key: 'PageUp' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(115);
+    expect(props.onSeek).toHaveBeenLastCalledWith(115, 'key');
     fireEvent.keyDown(rail(), { key: 'PageDown' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(85);
+    expect(props.onSeek).toHaveBeenLastCalledWith(85, 'key');
+  });
+
+  it('fades the talk still to play: the paper over it starts at the playhead, and the moments keep their strength', () => {
+    const { container, ref } = strip();
+    ref.current!.movePlayhead(300);
+    const unplayed = container.querySelector<HTMLElement>('[data-strip-unplayed]')!;
+    expect(unplayed.style.left).toBe('50%');
+    // Over the speakers' rows only: no moment box sits under it.
+    expect(unplayed.closest('[data-speaker-rows]')).not.toBeNull();
+    expect(unplayed.closest('[data-moment-row]')).toBeNull();
+  });
+
+  it('starts the faded layer at the playhead when the speakers come back, not where the strip opened', () => {
+    const { container, ref } = strip();
+    ref.current!.movePlayhead(300);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide speakers' }));
+    expect(container.querySelector('[data-strip-unplayed]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show speakers' }));
+    expect(container.querySelector<HTMLElement>('[data-strip-unplayed]')!.style.left).toBe('50%');
   });
 
   it('never steps past either end', () => {
     const { props, ref } = strip();
     ref.current!.movePlayhead(598);
     fireEvent.keyDown(rail(), { key: 'ArrowRight' });
-    expect(props.onSeek).toHaveBeenLastCalledWith(600);
+    expect(props.onSeek).toHaveBeenLastCalledWith(600, 'key');
   });
 
   it('lets a phase and a marker answer the pointer, so their tooltips can show, and a press or drag on them seeks', async () => {
@@ -305,11 +324,11 @@ describe('moving through the call', () => {
     const marker = container.querySelector('[data-marker]') as HTMLElement;
     for (const mark of [phase, marker]) expect(mark).toHaveClass('pointer-events-auto');
     pressAt(phase, 400);
-    expect(props.onSeek).toHaveBeenLastCalledWith(300);
+    expect(props.onSeek).toHaveBeenLastCalledWith(300, 'pointer');
     pressAt(marker, 500);
-    expect(props.onSeek).toHaveBeenLastCalledWith(400);
+    expect(props.onSeek).toHaveBeenLastCalledWith(400, 'pointer');
     await dragAcross(phase, [400, 450, 550]);
-    expect(props.onSeek).toHaveBeenLastCalledWith(450);
+    expect(props.onSeek).toHaveBeenLastCalledWith(450, 'pointer');
   });
 
   it('opens a moment from its own button, by name', () => {

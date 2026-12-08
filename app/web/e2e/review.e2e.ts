@@ -1464,6 +1464,43 @@ test.describe('Review, the call block on one call', () => {
     await expect(block(panel).getByRole('link', { name: 'Download file, Call 1 of 1' })).toBeVisible();
   });
 
+  test('after a mouse click on a rubric jump button, Space pauses instead of pressing the button again', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const clip = longClip();
+    await page.route(/\/api\/recordings\/attempts\/[^/]+\/download/, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: clip, content_type: 'audio/wav' }) }),
+    );
+    const panel = await openBusy(app, page);
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
+    const audio = page.locator('audio[aria-label="Call 1 of 1 recording player"]');
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.paused), { timeout: 10_000 }).toBe(false);
+    await panel.locator('[data-rubric-row="m-communication"] [data-seek-chip]').click();
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.paused), { timeout: 10_000 }).toBe(false);
+    await page.keyboard.press('Space');
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.paused), { timeout: 10_000 }).toBe(true);
+    await expect(panel.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  });
+
+  test('a strip box a keyboard user has reached with Tab keeps Space: it cues its quote and nothing pauses', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const clip = longClip();
+    await page.route(/\/api\/recordings\/attempts\/[^/]+\/download/, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: clip, content_type: 'audio/wav' }) }),
+    );
+    const panel = await openBusy(app, page);
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
+    const audio = page.locator('audio[aria-label="Call 1 of 1 recording player"]');
+    await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.paused), { timeout: 10_000 }).toBe(false);
+    // From the round button, Tab walks to the strip's first box by the keyboard.
+    await page.locator('[data-tape-toggle]').focus();
+    await page.keyboard.press('Tab');
+    const first = page.locator('[data-strip-tick]').first();
+    await expect(first).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(first).toHaveAttribute('aria-pressed', 'true');
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(false);
+  });
+
   test('closed from its first paint when the calls are read before the transcript: the block never changes height', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     makeReviewBusy(app.db);
