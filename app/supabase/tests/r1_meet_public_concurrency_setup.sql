@@ -425,3 +425,252 @@ begin
   perform _r1mp.pass('setup: verify_create refuses a loser with a booking and a winner without one');
 end;
 $$;
+
+-- ── Five at once (owner 2026-12-08: "set the max interview to 5") ───────────────────────────
+-- With the R1 limit at 5 the page offers five seats per slot (r1PublicSlotSeats), so the create and
+-- move RPCs get p_slot_seats = 5. These scenarios prove that number holds under a real race:
+--   C6 candidates 9..16 (bookings 61..68) race for ONE five-seat slot of IST 2026-12-10: exactly five
+--      bookings, three exact slot_full refusals; the blocker holds that day's lock.
+--   C7 candidates 17..24 (bookings 71..78) race for the 10:00-10:45 IST slot of 2026-12-11 (a 45-minute
+--      slot on a 15-minute step) that THREE partly overlapping bookings (candidates 31..33, bookings
+--      91..93: 09:30, 09:45 and 10:30 IST) already hold, beside one that ends exactly at 10:00 IST
+--      (candidate 34, booking 94) and so does not overlap: two seats are left, so exactly two win.
+--   C8 the 05:00-05:45 UTC slot of IST 2026-12-12 holds FOUR bookings (candidates 25..28, bookings
+--      81..84); bookings 85 and 86 (candidates 29, 30, IST 2026-12-13) both move into it with five
+--      seats: one moves, one is refused slot_full, and a later move into the now-full slot is
+--      refused again.
+
+-- After a many-seat create race: the bookings p_bookings[i] (request id = booking id) of candidates
+-- p_candidates[i] into [p_start, p_end). Exactly p_winners of them exist, each a fresh public
+-- pending/eligible booking of ITS candidate in that slot, with one invited Meet round holding 65
+-- minutes, one live candidate_web consent and exactly the three create jobs; every other racer has no
+-- booking, round, consent or job. The slot then overlaps exactly p_slot_live live bookings.
+create or replace function _r1mp.verify_create_seats(p_tag text, p_candidates integer[], p_bookings integer[],
+                                                     p_start timestamptz, p_end timestamptz,
+                                                     p_winners integer, p_slot_live integer)
+returns void language plpgsql as $$
+declare
+  b screening_v2.r1_meet_bookings%rowtype;
+  i integer;
+  v_won integer := 0;
+  v_in_slot integer;
+  v_footprint text;
+begin
+  if coalesce(array_length(p_candidates, 1), 0) < 1 or array_length(p_candidates, 1) <> array_length(p_bookings, 1) then
+    perform _r1mp.fail(p_tag || ' verify', 'one booking id per candidate');
+  end if;
+  for i in 1 .. array_length(p_bookings, 1) loop
+    v_footprint := _r1mp.footprint(p_candidates[i]);
+    select * into b from screening_v2.r1_meet_bookings x where x.id = _r1mp.id(40, p_bookings[i]);
+    if found then
+      v_won := v_won + 1;
+      if b.source is distinct from 'public_page' or b.status is distinct from 'pending'
+         or b.reason is distinct from 'eligible' or b.calendar_state is distinct from 'created'
+         or b.public_request_id is distinct from _r1mp.id(41, p_bookings[i])
+         or b.candidate_id is distinct from _r1mp.id(10, p_candidates[i])
+         or b.start_at <> p_start or b.end_at <> p_end
+         or b.version <> 0 or b.key_attempt <> 0 or b.move_count <> 0 or b.round_id is null then
+        perform _r1mp.fail(p_tag || ': a winner''s booking is a fresh public booking of its candidate in the slot',
+          format('booking=%s source=%s status=%s/%s calendar=%s slot=%s..%s version=%s',
+                 p_bookings[i], b.source, b.status, b.reason, b.calendar_state, b.start_at, b.end_at, b.version));
+      end if;
+      if v_footprint <> format('candidate %s: bookings=1 rounds=1 consents=1 live_consents=1', p_candidates[i])
+         or not exists (select 1 from screening_v2.interview_rounds x
+                         where x.id = b.round_id and x.candidate_id = b.candidate_id
+                           and x.status = 'invited' and x.channel = 'meet' and x.held_minutes = 65
+                           and x.expires_at = b.end_at + interval '7200 seconds')
+         or not exists (select 1 from screening_v2.interview_round_consents c
+                         where c.round_id = b.round_id and c.withdrawn_at is null
+                           and c.method = 'candidate_web' and c.granted_at = _r1mp.at()) then
+        perform _r1mp.fail(p_tag || ': exactly one booking, one round and one live consent for each winner', v_footprint);
+      end if;
+      if _r1mp.jobs_of(b.id) is distinct from _r1mp.create_jobs(b.id) then
+        perform _r1mp.fail(p_tag || ': exactly the ensure_bot, calendar invite and Ashby tag add jobs for each winner',
+          'booking ' || p_bookings[i] || ' jobs ' || _r1mp.jobs_of(b.id)::text);
+      end if;
+    else
+      if v_footprint <> format('candidate %s: bookings=0 rounds=0 consents=0 live_consents=0', p_candidates[i])
+         or _r1mp.jobs_of(_r1mp.id(40, p_bookings[i])) <> '[]'::jsonb then
+        perform _r1mp.fail(p_tag || ': nothing at all for a refused candidate',
+          v_footprint || ' jobs ' || _r1mp.jobs_of(_r1mp.id(40, p_bookings[i]))::text);
+      end if;
+    end if;
+  end loop;
+  if v_won <> p_winners then
+    perform _r1mp.fail(p_tag || ': the number of winners is the seats left', format('won=%s wanted=%s', v_won, p_winners));
+  end if;
+  select count(*) into v_in_slot from screening_v2.r1_meet_bookings x
+   where x.status in ('pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call')
+     and x.start_at < p_end and x.end_at > p_start;
+  if v_in_slot <> p_slot_live then
+    perform _r1mp.fail(p_tag || ': the live bookings overlapping the slot', format('live=%s wanted=%s', v_in_slot, p_slot_live));
+  end if;
+  perform _r1mp.ledger(p_tag);
+  perform _r1mp.pass(format('%s: %s of %s racers booked; the slot overlaps %s live bookings; nothing for the rest',
+                            p_tag, v_won, array_length(p_bookings, 1), v_in_slot));
+end;
+$$;
+
+-- After a move race into a slot with seats: booking p_winner_booking holds [p_start, p_end) exactly as
+-- verify_move requires of a winner, p_loser_booking is exactly as booked, and the slot overlaps
+-- exactly p_slot_live live bookings.
+create or replace function _r1mp.verify_move_seats(p_tag text, p_winner_booking integer, p_loser_booking integer,
+                                                   p_start timestamptz, p_end timestamptz, p_slot_live integer)
+returns void language plpgsql as $$
+declare
+  w screening_v2.r1_meet_bookings%rowtype;
+  l screening_v2.r1_meet_bookings%rowtype;
+  o _r1mp.moves%rowtype;
+  v_n integer;
+  v_in_slot integer;
+begin
+  select * into w from screening_v2.r1_meet_bookings x where x.id = _r1mp.id(40, p_winner_booking);
+  select * into l from screening_v2.r1_meet_bookings x where x.id = _r1mp.id(40, p_loser_booking);
+  select * into o from _r1mp.moves x where x.booking_n = p_loser_booking;
+  if w.id is null or l.id is null or o.booking_n is null or w.id = l.id then
+    perform _r1mp.fail(p_tag || ' verify', 'unknown bookings ' || p_winner_booking || ' / ' || p_loser_booking);
+  end if;
+  if w.start_at <> p_start or w.end_at <> p_end or w.move_count <> 1 or w.version <> 1 or w.key_attempt <> 0
+     or w.status <> 'pending' or w.reason <> 'eligible'
+     or not exists (select 1 from screening_v2.interview_rounds x
+                     where x.id = w.round_id and x.expires_at = p_end + interval '7200 seconds')
+     or _r1mp.jobs_of(w.id) is distinct from _r1mp.by_key(_r1mp.create_jobs(w.id) || jsonb_build_array(
+          _r1mp.job(jsonb_build_object('kind', 'calendar_sync', 'op', 'move', 'booking_id', w.id),
+                    'r1-meet:calendar:' || w.id::text || ':move:1'))) then
+    perform _r1mp.fail(p_tag || ': the winner moved once into the target slot, with the calendar move:1 job',
+      format('slot=%s..%s moves=%s version=%s status=%s/%s jobs=%s', w.start_at, w.end_at, w.move_count,
+             w.version, w.status, w.reason, _r1mp.jobs_of(w.id)));
+  end if;
+  if l.start_at <> o.start_at or l.end_at <> o.end_at or l.move_count <> 0 or l.version <> 0
+     or l.key_attempt <> 0 or l.status <> 'pending' or l.reason <> 'eligible'
+     or not exists (select 1 from screening_v2.interview_rounds x
+                     where x.id = l.round_id and x.expires_at = o.end_at + interval '7200 seconds')
+     or _r1mp.jobs_of(l.id) is distinct from _r1mp.create_jobs(l.id) then
+    perform _r1mp.fail(p_tag || ': the refused mover is exactly as booked (slot, generation, round expiry, jobs)',
+      format('slot=%s..%s moves=%s version=%s jobs=%s', l.start_at, l.end_at, l.move_count, l.version,
+             _r1mp.jobs_of(l.id)));
+  end if;
+  select count(*) into v_in_slot from screening_v2.r1_meet_bookings x
+   where x.status in ('pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call')
+     and x.start_at < p_end and x.end_at > p_start;
+  if v_in_slot <> p_slot_live then
+    perform _r1mp.fail(p_tag || ': the live bookings overlapping the target slot', format('live=%s wanted=%s', v_in_slot, p_slot_live));
+  end if;
+  for v_n in select x.candidate_n from _r1mp.moves x loop
+    if _r1mp.footprint(v_n) <> format('candidate %s: bookings=1 rounds=1 consents=1 live_consents=1', v_n) then
+      perform _r1mp.fail(p_tag || ': each moving candidate keeps one booking, one round and one live consent',
+        _r1mp.footprint(v_n));
+    end if;
+  end loop;
+  perform _r1mp.ledger(p_tag);
+  perform _r1mp.pass(format('%s: booking %s moved, booking %s untouched, the slot overlaps %s live bookings',
+                            p_tag, p_winner_booking, p_loser_booking, v_in_slot));
+end;
+$$;
+
+-- Candidates 9..34 with their Ashby application links on the enabled mapping, each eligible.
+do $$
+declare
+  n integer;
+  v_res jsonb;
+begin
+  for n in 9..34 loop
+    insert into screening_v2.candidates (id, role_id, name)
+    values (_r1mp.id(10, n), _r1mp.id(2, 1), 'meet public race ' || n::text);
+    insert into screening_v2.ashby_application_links
+      (provider, external_application_id, candidate_id, job_mapping_id)
+    values ('ashby', _r1mp.id(22, n)::text, _r1mp.id(10, n), _r1mp.id(13, 1));
+  end loop;
+  for n in 9..34 loop
+    v_res := screening_v2.r1_meet_public_precheck(_r1mp.id(10, n), _r1mp.id(22, n)::text, _r1mp.at());
+    if v_res is distinct from '{"status": "eligible"}'::jsonb then
+      perform _r1mp.fail('setup: candidate ' || n || ' is eligible before the races', v_res::text);
+    end if;
+  end loop;
+  perform _r1mp.pass('setup: candidates 9..34 linked to the enabled mapping and eligible');
+end;
+$$;
+
+-- C7's existing bookings on IST 2026-12-11, one at a time with five seats: three that partly overlap
+-- the 10:00-10:45 IST slot (04:30-05:15 UTC) and one that ends exactly at its start.
+do $$
+declare
+  v_answer text;
+  r record;
+begin
+  for r in select * from (values
+      (31, 91, '2026-12-11 04:00:00+00'::timestamptz, '2026-12-11 04:45:00+00'::timestamptz),  -- 09:30-10:15 IST
+      (32, 92, '2026-12-11 04:15:00+00'::timestamptz, '2026-12-11 05:00:00+00'::timestamptz),  -- 09:45-10:30 IST
+      (33, 93, '2026-12-11 05:00:00+00'::timestamptz, '2026-12-11 05:45:00+00'::timestamptz),  -- 10:30-11:15 IST
+      (34, 94, '2026-12-11 03:45:00+00'::timestamptz, '2026-12-11 04:30:00+00'::timestamptz)   -- 09:15-10:00 IST
+    ) v(candidate_n, booking_n, start_at, end_at) order by booking_n loop
+    v_answer := _r1mp.create(r.candidate_n, r.booking_n, r.booking_n, r.start_at, r.end_at, 5, 20);
+    if v_answer is distinct from 'booked:created' then
+      perform _r1mp.fail('setup: C7 booking ' || r.booking_n || ' is created', v_answer);
+    end if;
+  end loop;
+  -- The target slot overlaps exactly three of them (half-open: 09:15-10:00 does not count).
+  if (select count(*) from screening_v2.r1_meet_bookings x
+       where x.status in ('pending', 'blocked', 'bot_scheduled', 'bot_joining', 'human_present', 'in_call')
+         and x.start_at < '2026-12-11 05:15:00+00' and x.end_at > '2026-12-11 04:30:00+00') <> 3 then
+    perform _r1mp.fail('setup: C7 target slot overlaps three live bookings', 'wrong count');
+  end if;
+  perform _r1mp.ledger('setup C7');
+  perform _r1mp.pass('setup: C7 three partly overlapping bookings and one edge booking on IST 2026-12-11');
+end;
+$$;
+
+-- C8's four bookings in the 05:00-05:45 UTC slot of IST 2026-12-12 (five seats), made one at a time,
+-- then its two movers on IST 2026-12-13 with their manage digests.
+insert into _r1mp.moves (booking_n, candidate_n, start_at, end_at) values
+  (85, 29, '2026-12-13 05:00:00+00', '2026-12-13 05:45:00+00'),
+  (86, 30, '2026-12-13 07:00:00+00', '2026-12-13 07:45:00+00');
+
+do $$
+declare
+  n integer;
+  m _r1mp.moves%rowtype;
+  v_answer text;
+  v_res jsonb;
+begin
+  for n in 81..84 loop
+    v_answer := _r1mp.create(n - 56, n, n, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5, 20);
+    if v_answer is distinct from 'booked:created' then
+      perform _r1mp.fail('setup: C8 booking ' || n || ' is created', v_answer);
+    end if;
+  end loop;
+  perform _r1mp.verify_create_seats('setup C8 slot', array[25, 26, 27, 28], array[81, 82, 83, 84],
+                                    '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 4, 4);
+  for m in select * from _r1mp.moves x where x.booking_n in (85, 86) order by x.booking_n loop
+    v_answer := _r1mp.create(m.candidate_n, m.booking_n, m.booking_n, m.start_at, m.end_at, 5, 20);
+    if v_answer is distinct from 'booked:created' then
+      perform _r1mp.fail('setup: C8 mover ' || m.booking_n || ' is created', v_answer);
+    end if;
+    v_res := screening_v2.r1_meet_public_set_manage_digest(_r1mp.id(40, m.booking_n),
+                                                           _r1mp.digest('manage-' || m.booking_n::text), _r1mp.at());
+    if v_res is distinct from '{"status": "ok"}'::jsonb then
+      perform _r1mp.fail('setup: C8 mover ' || m.booking_n || ' gets its manage digest', v_res::text);
+    end if;
+  end loop;
+  -- verify_create_seats is not vacuous: four booked, so three winners, or a slot of five, must fail.
+  begin
+    perform _r1mp.verify_create_seats('self-test', array[25, 26, 27, 28], array[81, 82, 83, 84],
+                                      '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 3, 4);
+    raise exception 'r1mp verify self-test sentinel';
+  exception when others then
+    if sqlerrm not like 'R1 MEET PUBLIC RACE FAIL: self-test: the number of winners is the seats left%' then
+      raise;
+    end if;
+  end;
+  begin
+    perform _r1mp.verify_create_seats('self-test', array[25, 26, 27, 28], array[81, 82, 83, 84],
+                                      '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 4, 5);
+    raise exception 'r1mp verify self-test sentinel';
+  exception when others then
+    if sqlerrm not like 'R1 MEET PUBLIC RACE FAIL: self-test: the live bookings overlapping the slot%' then
+      raise;
+    end if;
+  end;
+  perform _r1mp.pass('setup: C8 four bookings in the five-seat slot, two movers; verify_create_seats refuses a wrong count');
+end;
+$$;

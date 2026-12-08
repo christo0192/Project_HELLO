@@ -63,6 +63,7 @@ describe('r1-concurrency-test (0131 under real parallel sessions)', () => {
       ['s5-default-limit1', "5 '2046-05-15T12:00:00Z' r1 null 3 10", '1', "'r1_in_flight' 1 1 2 2"],
       ['s6-same-round', "6 '2046-06-15T12:00:00Z' r1 3 3 1", '1', "'round_live' 1 1 1 1 1"],
       ['s6b-mixed-tabs', "7 '2046-07-15T12:00:00Z' r1 3 3 8", '3', "'r1_in_flight|round_live' 1 1 2 2 3 3 4 4"],
+      ['s6c-limit5-pool16', "8 '2046-08-15T12:00:00Z' r1 5 16 8", '5', "'r1_in_flight' $(seq_list 8)"],
     ];
     for (const [tag, scenario, ok, rest] of races) {
       expect(script).toContain(`scenario ${tag} ${scenario}`);

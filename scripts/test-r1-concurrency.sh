@@ -280,6 +280,13 @@ race s6-same-round 1 'round_live' 1 1 1 1 1
 scenario s6b-mixed-tabs 7 '2046-07-15T12:00:00Z' r1 3 3 8
 race s6b-mixed-tabs 3 'r1_in_flight|round_live' 1 1 2 2 3 3 4 4 5 6 7 8
 
+# (6c) limit 5 (owner 2026-12-08: "set the max interview to 5"), pool 16 (the production browser
+#      pool): eight different rounds at the same instant -> exactly five live, the other three
+#      r1_in_flight (the limit, not the pool, binds).
+scenario s6c-limit5-pool16 8 '2046-08-15T12:00:00Z' r1 5 16 8
+# shellcheck disable=SC2046
+race s6c-limit5-pool16 5 'r1_in_flight' $(seq_list 8)
+
 # (7) is asserted inside every race above by _r1c.verify: the month's minutes_used is 65 x the
 #     admitted rounds, minutes_reserved 65 x the rest, starts_admitted the admitted count, and the
 #     capacity snapshot agrees (no double charge, no lost hold).
@@ -421,4 +428,4 @@ log 'PASS: (9c) two simultaneous activations: one changes, one is a no-op, +20 e
   || fail '(9) the final rollback to 65 did not change the hold'
 psql_q -c "select _r1s08.verify('(9) final rollback', 65, 65, 0);" >/dev/null
 
-log 'PASS: 0131 under real parallel sessions — limits 3/15/pool-capped/Cloud/default hold exactly, a second tab is round_live, 65 minutes per admitted round, retire never races a claim; 0147 hold changes race cancels and each other cleanly'
+log 'PASS: 0131 under real parallel sessions — limits 3/5/15/pool-capped/Cloud/default hold exactly, a second tab is round_live, 65 minutes per admitted round, retire never races a claim; 0147 hold changes race cancels and each other cleanly'
