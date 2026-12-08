@@ -581,7 +581,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     else:
         held_cut = None
     plan = {"source": "m036_simulator", "question_count": len(call.questions),
-            "questions": [{"key": q.key, "text": q.text, "mandatory": q.mandatory, "hint": None}
+            "questions": [{"key": q.key, "text": q.text, "mandatory": q.mandatory, "hint": None,
+                           **({"parts": q.parts} if getattr(q, "parts", None) else {})}
                           for q in call.questions]}
     # Worker context the export still evidences: the role title the real bot
     # named (production's `role_title`, which drives the gate role line).

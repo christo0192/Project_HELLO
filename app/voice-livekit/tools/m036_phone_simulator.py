@@ -119,6 +119,9 @@ class Question:
     key: str
     text: str
     mandatory: bool = True
+    #: M036 S27 (K9): the plan row's auto parts ({"v", "items"}) when the
+    #: source carries them, handed to the worker exactly as the API would.
+    parts: dict | None = field(default=None, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -250,6 +253,15 @@ def transcript_owners(turns: list, keys_texts: list, threshold: float = 0.4) -> 
     return owners
 
 
+def _question_row(question: Question) -> dict:
+    """A plan row for manifests and the scorer context: byte-identical to
+    before for a source without parts (K9)."""
+    row = asdict(question)
+    if row.get("parts") is None:
+        row.pop("parts", None)
+    return row
+
+
 def parse_source(value: dict, source_sha256: str) -> SourceCall:
     """Allowlist transcript evidence; never read assessment or verdict.
 
@@ -266,8 +278,10 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
     for row in plan["questions"]:
         if not isinstance(row, dict) or type(row.get("mandatory")) is not bool:
             raise CorpusError("invalid question row")
+        parts = row.get("parts")
         questions.append(Question(_nonempty(row.get("key"), "question key"),
-                                  _nonempty(row.get("text"), "question text"), row["mandatory"]))
+                                  _nonempty(row.get("text"), "question text"), row["mandatory"],
+                                  parts if isinstance(parts, dict) else None))
     keys = {q.key for q in questions}
     if len(keys) != len(questions) or plan.get("question_count") != len(questions):
         raise CorpusError("duplicate keys or inconsistent question count")
@@ -326,7 +340,7 @@ def parse_source(value: dict, source_sha256: str) -> SourceCall:
     ), scoring_context={"source_id": source_id, "source_sha256": source_sha256,
                         "call_timestamp_ist": value.get("started_ist"),
                         "candidate_profile": profile if isinstance(profile, dict) else None,
-                        "question_plan": [asdict(q) for q in questions],
+                        "question_plan": [_question_row(q) for q in questions],
                         "context_provenance": "export fields; absent values remain unknown"},
         historical_turns=tuple({k: row[k] for k in ("i", "speaker", "text", "gate")} for row in turns),
         role_title=gate_role_title(turns))
@@ -361,7 +375,7 @@ def source_manifest(calls: tuple[SourceCall, ...]) -> dict:
              "gate_candidate_turns": sum(f.gate for f in c.facts),
              "barge_in_turns": sum(f.interrupted for f in c.facts),
              "continuation_turns": sum(f.follows_candidate for f in c.facts),
-             "question_plan": [asdict(q) for q in c.questions],
+             "question_plan": [_question_row(q) for q in c.questions],
              "candidate_evidence": [asdict(f) for f in c.facts],
              "limitations": list(c.limitations)} for c in calls]
     encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()

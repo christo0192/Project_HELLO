@@ -164,5 +164,28 @@ class AgreementTool(unittest.TestCase):
             self.assertIsNotNone(agreement.code_parts(text, fixture[spec_id]), spec_id)
 
 
+class SimulatorParts(unittest.TestCase):
+    """K9: a source plan row may carry parts; a source without them is unchanged."""
+
+    def _source(self, parts=None):
+        row = {"key": "q3", "text": "How much talk time and how many calls?", "mandatory": True}
+        if parts is not None:
+            row["parts"] = parts
+        return {"session_id": "s1", "plan": {"question_count": 1, "questions": [row]},
+                "turns": [{"i": 0, "speaker": "bot", "text": row["text"], "gate": False}], "progress": []}
+
+    def test_parts_ride_along_and_absent_parts_change_nothing(self):
+        from tools import m036_phone_simulator as sim
+        parts = {"v": "qp3", "items": [{"label": "how much talk time", "kind": "figure"},
+                                       {"label": "how many calls", "kind": "figure"}]}
+        call = sim.parse_source(self._source(parts), "0" * 64)
+        self.assertEqual(call.questions[0].parts, parts)
+        self.assertEqual(call.scoring_context["question_plan"][0]["parts"], parts)
+        plain = sim.parse_source(self._source(), "0" * 64)
+        self.assertIsNone(plain.questions[0].parts)
+        self.assertEqual(plain.scoring_context["question_plan"][0],
+                         {"key": "q3", "text": "How much talk time and how many calls?", "mandatory": True})
+
+
 if __name__ == "__main__":
     unittest.main()
