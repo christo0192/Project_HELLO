@@ -393,3 +393,19 @@ class CallSummaryA13(unittest.TestCase):
         self.assertIn("phone_interest.call_summary(", head)
         self.assertLess(head.index("call_summary("), head.index("phone.run_phone_gate("))
         self.assertEqual(src.count("phone_interest.call_summary("), 1)
+
+
+class RoleGroundingCold(unittest.TestCase):
+    def test_cold_grounding_never_says_applied(self):
+        self.assertNotEqual(phone.PHONE_ROLE_GROUNDING_COLD_TEXT, phone.PHONE_ROLE_GROUNDING_TEXT)
+        self.assertIn("the role you applied for", phone.PHONE_ROLE_GROUNDING_TEXT)  # off: unchanged
+        self.assertNotIn("applied for", phone.PHONE_ROLE_GROUNDING_COLD_TEXT)
+        self.assertIn('say "this role" instead', phone.PHONE_ROLE_GROUNDING_COLD_TEXT)
+
+    def test_swapped_only_with_the_opener(self):
+        import inspect
+        import agent as agent_mod
+        src = inspect.getsource(agent_mod)
+        i = src.index("    phone_instructions = _phone_instructions_text(instruction_state)")
+        self.assertIn("    if interest_on:" + chr(10), src[i:i + 400])
+        self.assertIn("phone.PHONE_ROLE_GROUNDING_COLD_TEXT", src[i:i + 400])

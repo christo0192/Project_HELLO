@@ -21523,6 +21523,10 @@ async def _run_phone_session(
         getattr(instruction_context, "role_id", None),
     )
     phone_instructions = _phone_instructions_text(instruction_state)
+    if interest_on:
+        # W3 / addendum 3: a cold candidate never hears "the role you applied for".
+        phone_instructions = phone_instructions.replace(
+            phone.PHONE_ROLE_GROUNDING_TEXT, phone.PHONE_ROLE_GROUNDING_COLD_TEXT)
     # "" when OFF; else the facts block, part of the immutable call prompt.
     phone_instructions += phone_warm_facts.phone_role_facts_prompt_text(m036_role_facts)
     if m036_role_facts is not None:

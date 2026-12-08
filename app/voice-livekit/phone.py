@@ -4497,6 +4497,10 @@ PHONE_ROLE_GROUNDING_TEXT = (
     "- If you are unsure of the exact title, do not make one up: say \"the "
     "role you applied for\" instead."
 )
+#: Addendum 3 / W3: the same grounding for a cold call (the agent's opening
+#: interest check on): the fallback never says the candidate applied.
+PHONE_ROLE_GROUNDING_COLD_TEXT = PHONE_ROLE_GROUNDING_TEXT.replace(
+    "say \"the role you applied for\" instead.", "say \"this role\" instead, and never say or imply that they applied.")
 
 
 #: The ONE short encouragement injected when the candidate explicitly says they
