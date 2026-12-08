@@ -56,11 +56,15 @@ class _ConflictCall(_S27Call):
                 await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
                 await asyncio.sleep(.8)
             await asyncio.sleep(.8)
-            return {"trace": trace, "keys": list(client.committed_keys), "s26": s26.s26_categories(hooks),
-                    "log": [c.kwargs for c in hooks["log"].info.call_args_list
-                            if c.kwargs.get("error_type") == ap.LOG_TYPE]}
+            before_close = list(client.committed_keys)
         finally:
             await self.close(hooks)
+        await asyncio.sleep(.2)
+        return {"trace": trace, "keys": before_close, "keys_after_close": list(client.committed_keys),
+                "rows": {row["question_key"]: row for row in client.boundaries},
+                "s26": s26.s26_categories(hooks),
+                "log": [c.kwargs for c in hooks["log"].info.call_args_list
+                        if c.kwargs.get("error_type") == ap.LOG_TYPE]}
 
     def run_conflict(self, profile, script, owe_before=(0,), plan=("q10", "q2", "q11")):
         self.PLAN27, self.WITH_PARTS = plan_of(plan), True
@@ -157,11 +161,57 @@ class TestConflictHoldEdges(_ConflictCall):
         self.assertIn("q10", out["trace"][3]["keys"])
 
     def test_the_call_ending_while_held(self):
-        # The call ends on the probe: the held answer stays uncommitted (its
-        # words are in the transcript); nothing else is asked or committed.
+        # Review V3: the call ends on the probe: the held answer commits at the
+        # end of the leg, exactly as it would have on the probe turn.
         out = self.run_conflict(ON_CODE, (("q10", Q10_1733),))
-        self.assertEqual(s27_events(out), ["conflict_hold"])
         self.assertEqual(out["keys"], [])
+        self.assertEqual(out["keys_after_close"], ["q10"])
+        released = [l for l in out["log"] if l["error_category"] == "conflict_hold_released"]
+        self.assertEqual([l["rejection_reason"] for l in released], ["leg_end"])
+
+
+class TestEveryHoldExitV3(_ConflictCall):
+    """Review V3: a hold ends in the part ask or the commit of the held answer,
+    on every exit, with today's disposition and no whole-question re-ask."""
+
+    Q10_TEXT = ("Have you sold tech courses in your current or past roles, and if so, which courses did you sell "
+                "and what was the average ticket size for each?")
+
+    def exit_case(self, second):
+        script = (("q10", Q10_1733), ("q10", second), ("q2", "Ten enrolments a month, hit twelve."), ("q11", "Top."))
+        on = self.run_conflict(ON_CODE, script)
+        today = self.run_conflict(HOLD_OFF, script)
+        events = s27_events(on)
+        self.assertIn("conflict_hold", events)
+        self.assertIn("q10", on["keys_after_close"], "the held answer always gets its progress row")
+        self.assertEqual(on["rows"]["q10"]["disposition"], today["rows"]["q10"]["disposition"])
+        for step in on["trace"][1:]:
+            self.assertNotIn(self.Q10_TEXT, step["instructions"], "the held question is never read again in full")
+        return on
+
+    def test_a_callback_request(self):
+        out = self.exit_case("Can you call me back tomorrow evening?")
+        self.assertTrue([l for l in out["log"] if l["error_category"] == "conflict_hold_released"])
+
+    def test_a_hold_request(self):
+        self.exit_case("Just give me a second.")
+
+    def test_a_question_back(self):
+        # The conflict loop takes the question back (it explains and asks
+        # again), so the hold stays open; the next reply ends the loop and the
+        # hand-off asks only the missing part, whose answer commits q10.
+        script = (("q10", Q10_1733), ("q10", "Sorry, what exactly do you mean?"),
+                  ("q10", "Yes, I moved from MBA programs to tech courses last year."),
+                  ("q10", "Around one lakh each."), ("q2", "Ten enrolments a month, hit twelve."), ("q11", "Top."))
+        out = self.run_conflict(ON_CODE, script)
+        self.assertEqual(s27_events(out)[:2], ["conflict_hold", "conflict_hold_part_ask"])
+        self.assertEqual(out["rows"]["q10"]["disposition"], "asked_answered")
+        for step in out["trace"][1:]:
+            self.assertNotIn(self.Q10_TEXT, step["instructions"])
+
+    def test_a_reconciling_reply_asks_the_part(self):
+        out = self.exit_case("Yes, I moved from MBA programs to tech courses last year, full stack mostly.")
+        self.assertIn("conflict_hold_part_ask", s27_events(out))
 
 
 if __name__ == "__main__":

@@ -12461,6 +12461,38 @@ async def _run_native_phone_screening(
         _s27_log("conflict_hold", option_count=len(parts), schema=decision.counts)
         return True
 
+    def _s27_release_hold(exit_name: str) -> bool:
+        """Review V3: the ONE way a D3 hold ends other than the part ask: the
+        held boundary commits exactly as it would have (same boundary, same
+        disposition, idempotent on its source event). ``exit_name`` (V6) is a
+        fixed id naming the exit. Never throws; False when nothing was held."""
+        if not s27_conflict_hold:
+            return False
+        hold = dict(s27_conflict_hold)
+        s27_conflict_hold.clear()
+        boundary = hold.get("boundary")
+        if isinstance(boundary, dict):
+            task = asyncio.create_task(commit_after_reply(boundary))
+            commit_tasks.add(task)
+            task.add_done_callback(commit_tasks.discard)
+        _s27_log("conflict_hold_released", rejection_reason=exit_name)
+        return True
+
+    async def _s27_turn_with_hold_release(*args: Any, **kwargs: Any) -> None:
+        """Review V3: a hold lives only until the conflict loop consumes the
+        next reply. Any other turn (a hold or wait request, a callback, a
+        withdrawal, a question back the loop did not consume, an undelivered
+        probe) releases it once the turn is handled."""
+        try:
+            await on_native_turn(*args, **kwargs)
+        finally:
+            if (
+                s27_conflict_hold
+                and s27_conflict_hold.get("exchange") != exchange_state["id"]
+                and exchange_state["id"] not in conflict_consumed_exchange_ids
+            ):
+                _s27_release_hold("not_consumed")
+
     def _s27_conflict_handoff(turn_ctx: Any, question: Any, text: str, conflict_dropped: Any) -> str | None:
         """D3 hand-off after the conflict loop let go of a held question.
 
@@ -12483,13 +12515,8 @@ async def _run_native_phone_screening(
         if instruction is None:
             # K4: the loop dropped at its cap (or the budget is gone): the held
             # answer commits exactly as it would have, and the plan moves on.
-            boundary = hold.get("boundary")
-            if isinstance(boundary, dict):
-                task = asyncio.create_task(commit_after_reply(boundary))
-                commit_tasks.add(task)
-                task.add_done_callback(commit_tasks.discard)
-            _s27_log("conflict_hold_released",
-                     rejection_reason="conflict_dropped" if conflict_dropped else "budget")
+            s27_conflict_hold.update(hold)
+            _s27_release_hold("conflict_dropped" if conflict_dropped else "budget")
             return "released"
         repair_ledger.take(verdict)
         s26_asked_keys.add(question.key)
@@ -12521,7 +12548,11 @@ async def _run_native_phone_screening(
         # D2: an answer-path turn on a delivered ask (the caller's gates).
         _s27_mark_counted(question)
         if s27_conflict_hold.get("key") == question.key:
-            s27_conflict_hold.clear()  # D3: the question is read on its own path now
+            # D3: this turn reads the held question on its own path: it asks the
+            # missing part or commits the key itself (the held words count via
+            # D2), so the held boundary is dropped, never committed twice.
+            s27_conflict_hold.clear()
+            _s27_log("conflict_hold_released", rejection_reason="own_path")
         if phone_auto_parts.advance_without_reading(text, dims):
             _s27_log("auto_prefilter", option_count=len(parts))
             return False
@@ -18917,7 +18948,8 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
-    setattr(agent, "_on_user_turn", m036_recovery.track_turn(on_native_turn))  # M036 S02
+    setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
+        _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     setattr(agent, "_on_booking", on_booking)
     setattr(agent, "_on_reply_expected", on_reply_expected)
     def on_generation_empty(reason: str | None = None) -> None:
@@ -19424,6 +19456,9 @@ async def _run_native_phone_screening(
             for s15_task in list(s15_tasks):
                 s15_task.cancel()
             await asyncio.gather(*s15_tasks, return_exceptions=True)
+        # Review V3: a résumé-conflict hold still open at the end of the leg
+        # (hang-up, callback, withdrawal, end of call, reconnect) commits now.
+        _s27_release_hold("leg_end")
         # TOOLLESS: let any in-flight background commit finish so a boundary the
         # candidate already answered is not lost to teardown, but bound the wait
         # so a wedged commit cannot hold the leg open. A commit that does not
