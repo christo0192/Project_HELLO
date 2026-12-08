@@ -1,0 +1,125 @@
+"""The opening interest check: the deterministic first reading (A3) and the lines."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+import gate_judge
+import phone
+import phone_interest as pi
+
+Y, N, B, J = pi.INTERESTED, pi.NOT_INTERESTED, pi.BARE_NO, None
+
+#: (reply, expected): English, Hinglish, STT-style lower case without punctuation.
+TABLE = [
+    ("Yes.", Y), ("yes", Y), ("Yeah", Y), ("yep", Y), ("Sure.", Y), ("ok", Y), ("Okay.", Y),
+    ("Of course.", Y), ("Definitely", Y), ("Go ahead.", Y), ("yes go ahead", Y), ("Yes please", Y),
+    ("Yes sir", Y), ("yes maam", Y), ("Yes, I am interested.", Y), ("im interested", Y), ("Interested.", Y),
+    ("yes yes", Y), ("Sure, tell me.", Y), ("yeah sure", Y), ("Sounds good.", Y),
+    ("Haan.", Y), ("haan ji", Y), ("Ji haan", Y), ("haanji", Y), ("theek hai", Y), ("thik hai batao", Y),
+    ("chalega", Y), ("bilkul", Y), ("interested hoon", Y), ("haan bolo", Y), ("haan batao", Y),
+    ("No problem.", Y), ("no problem go ahead", Y), ("No worries", Y), ("Why not.", Y), ("not bad", Y),
+    ("no issues", Y),
+    ("Not interested.", N), ("not interested", N), ("No thanks.", N), ("no thank you", N),
+    ("No thanks, I'm happy where I am.", N), ("I'm not looking.", N), ("not looking", N),
+    ("Interested nahi hoon.", N), ("nahi chahiye", N), ("mujhe nahi chahiye", N), ("koi interest nahi", N),
+    ("Not for me.", N), ("I'm happy with my current job", N),
+    ("No.", B), ("no", B), ("Nope.", B), ("Nahi.", B), ("nahin", B), ("No no.", B), ("nahi nahi", B),
+    ("Not really.", B),
+    ("Okay, who is this?", J), ("Yes, but what is the salary?", J), ("who is this", J), ("What is this about?", J),
+    ("kaun bol raha hai", J), ("kya hai yeh", J), ("Which company?", J), ("how did you get my number", J),
+    ("Hello?", J), ("hello hello", J), ("Hi", J), ("Yes but I am busy", J), ("haan lekin abhi nahi", J),
+    ("I am busy, call me later.", J), ("abhi nahi", J), ("Not now.", J), ("call me tomorrow", J),
+    ("No, not now.", J), ("I'm driving.", J), ("Yes, I have been in sales for five years at Byjus.", J),
+    ("hmm", J), ("", J), ("Don't record this call.", J), ("Please don't call me again.", J),
+    ("This is his brother speaking.", J), ("No... actually yes, go ahead.", J),
+]
+
+
+class DeterministicReading(unittest.TestCase):
+    def test_table_of_phrasings(self):
+        self.assertGreaterEqual(len(TABLE), 80)
+        wrong = [(t, want, pi.deterministic_reading(t)) for t, want in TABLE if pi.deterministic_reading(t) != want]
+        self.assertEqual(wrong, [])
+
+    def test_soft_no_never_reads_no(self):
+        for text in ("no problem", "no issues", "no worries", "why not", "not bad"):
+            self.assertNotIn(pi.deterministic_reading(text), (N, B), text)
+
+
+class Switch(unittest.TestCase):
+    def test_needs_the_agent_flag_the_child_and_the_master(self):
+        env = {"PHONE_M036_BUNDLE": "on", pi.FLAG: "on"}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertTrue(pi.interest_check_enabled(True))
+            self.assertFalse(pi.interest_check_enabled(False))
+            self.assertFalse(pi.interest_check_enabled(None))
+            self.assertFalse(pi.interest_check_enabled("true"))
+        with patch.dict(os.environ, {**env, pi.FLAG: "off"}, clear=False):
+            self.assertFalse(pi.interest_check_enabled(True))
+        with patch.dict(os.environ, {**env, "PHONE_M036_BUNDLE": "off"}, clear=False):
+            self.assertFalse(pi.interest_check_enabled(True))
+
+
+class Lines(unittest.TestCase):
+    ROLE = "Sales Program Advisor"
+
+    def test_identity_fallback_with_reason(self):
+        self.assertEqual(pi.identity_text_with_reason("Asha", self.ROLE),
+                         "Hi, this is Christy from Interview Kickstart, calling about the Sales Program Advisor "
+                         "role. Am I speaking to Asha?")
+        self.assertIsNone(pi.identity_text_with_reason("Asha", ""))
+        line = pi.identity_text_with_reason("Asha", self.ROLE)
+        self.assertIsNone(phone.phone_identity_draft_rejection(line, introduced=False))
+        self.assertNotIn("application", line.lower())
+
+    def test_interest_line_check(self):
+        good = ("This is about the Sales Program Advisor role at Interview Kickstart, and your profile looked "
+                "like a good match. Would you be interested in hearing about it?")
+        self.assertTrue(pi.interest_line_clean(good, self.ROLE))
+        self.assertTrue(pi.interest_line_clean(pi.interest_line_fallback(self.ROLE), self.ROLE))
+        for bad in (
+            good.replace("Sales Program Advisor", "Sales Advisor"),            # role renamed
+            "Hi again! " + good,                                                # greets
+            good + " Also, what is your current CTC?",                         # two questions
+            "This is about the Sales Program Advisor role. Tell me about your last job.",  # no closed ask
+        ):
+            self.assertFalse(pi.interest_line_clean(bad, self.ROLE), bad)
+
+    def test_fixed_outro_is_exact(self):
+        self.assertEqual(pi.INTEREST_DECLINED_FALLBACK_TEXT,
+                         "No problem at all, thanks for your time. Take care, bye.")
+
+    def test_answer_instruction_pins_do_not_invent(self):
+        text = pi.INTEREST_ANSWER_INSTRUCTION
+        for must in ("ONLY the role description", "Never", "invent", "pay", "location", "timings",
+                     "never name a website", "come before any tone or style guidance"):
+            self.assertIn(must, text)
+
+
+class JudgePhase(unittest.TestCase):
+    def test_interest_phase_has_its_own_prompt_and_other_phases_are_untouched(self):
+        req = lambda phase: gate_judge.GateJudgeRequest(phase=phase, bot_line="x", utterances=(), first_name="A")
+        self.assertIn(gate_judge.PHASE_INTEREST, gate_judge.JUDGE_PHASES)
+        self.assertNotIn(gate_judge.PHASE_INTEREST, gate_judge.PHASES)  # the recorded bank's phases
+        self.assertNotEqual(gate_judge.INTEREST_PROMPT_VERSION, gate_judge.PROMPT_VERSION)
+        for phase in gate_judge.JUDGE_PHASES:
+            prompt = gate_judge.judge_system_prompt(req(phase))
+            if phase == gate_judge.PHASE_INTEREST:
+                self.assertIn("asked whether they are interested in it", prompt)
+            else:
+                self.assertIs(prompt, gate_judge._JUDGE_SYSTEM_PROMPT)  # noqa: SLF001
+                self.assertEqual(gate_judge.prompt_version_for(req(phase)), gate_judge.PROMPT_VERSION)
+
+    def test_interest_intents_only_in_the_interest_phase(self):
+        out = '{"intent":"not_interested","evidence":"not interested","confidence":0.9}'
+        self.assertEqual(gate_judge.parse_judge_output(out, interest=True).intent, "not_interested")
+        self.assertIsInstance(gate_judge.parse_judge_output(out), gate_judge.JudgeUnavailable)
+        self.assertNotIn("not_interested", gate_judge.INTENTS)
+        self.assertFalse(gate_judge.evidence_names_a_label("not interested"))
+
+
+if __name__ == "__main__":
+    unittest.main()
