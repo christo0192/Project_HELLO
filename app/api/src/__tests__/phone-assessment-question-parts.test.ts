@@ -225,16 +225,19 @@ describe('a failed row is cached for at most ten minutes', () => {
   });
 });
 
-describe('a partial miss', () => {
-  it('cached questions attach at once; a slow miss read is reported as partial_timeout', async () => {
-    const db = new FakeDb();
-    await warmQuestionPartsCache(db);
-    const q11 = 'What key achievements or recognitions have you earned in your two most recent sales roles?';
-    const withNew = () => ({ ...state(), questionCount: 4,
-      questions: [...state().questions!, { key: 'q11', text: q11, mandatory: false, hint: null }] });
+describe('R1: after the warm-up a call start never waits on the database', () => {
+  const Q11 = 'What key achievements or recognitions have you earned in your two most recent sales roles?';
+  const P11 = [
+    { label: 'key achievements or recognitions they have earned', kind: 'open' as const },
+    { label: 'their two most recent sales roles', kind: 'open' as const },
+  ];
+  const withQ11 = (): PhoneAssessmentState => ({ ...state(), questionCount: 4,
+    questions: [...state().questions!, { key: 'q11', text: Q11, mandatory: false, hint: null }] });
+
+  function build11(db: FakeDb) {
     const stores = {
-      startAssessment: vi.fn(async () => withNew()), assessmentState: vi.fn(async () => withNew()),
-      consentAndStart: vi.fn(async () => ({ status: 'ok', state: withNew() })),
+      startAssessment: vi.fn(async () => withQ11()), assessmentState: vi.fn(async () => withQ11()),
+      consentAndStart: vi.fn(async () => ({ status: 'ok', state: withQ11() })),
     } as unknown as PhoneStores;
     const app = express();
     app.use(express.json());
@@ -242,10 +245,83 @@ describe('a partial miss', () => {
       stores, configSource: { PHONE_SCREENING_ENABLED: 'true' } as NodeJS.ProcessEnv,
       markCandidateScreening: async () => {}, now: () => new Date(now), questionPartsStore: db,
     }));
-    db.delays = [PLAN_PARTS_TIMEOUT_MS + 200];
-    const res = await post(app, CALLS[0]);
+    return app;
+  }
+  const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+
+  it.each(CALLS)('%s: an unknown hash costs no wait; the background refresh serves it next time', async (...call) => {
+    const db = new FakeDb();
+    await warmQuestionPartsCache(db);
+    const readsAfterWarm = db.reads;
+    db.rows.set(questionTextHash(Q11), { status: 'ready', parts: P11 });
+    db.delays = [PLAN_PARTS_TIMEOUT_MS * 3];
+    const app = build11(db);
+    const started = Date.now();
+    const first = await post(app, call);
+    expect(Date.now() - started).toBeLessThan(250);
+    expect(keysWithParts(first.body)).toEqual(['q3', 'q4']);
+    expect(reports.at(-1)).toMatchObject({ outcome: 'attached', cacheHits: 3, rowsRead: 0, attached: 2, background: 1 });
+    expect(db.reads).toBe(readsAfterWarm + 1);
+    // A second call start while that refresh is in flight starts no other read.
+    await post(app, call);
+    expect(reports.at(-1)).toMatchObject({ background: 0 });
+    expect(db.reads).toBe(readsAfterWarm + 1);
+    await settle(PLAN_PARTS_TIMEOUT_MS * 3 + 100);
+    const later = await post(app, call);
+    expect(keysWithParts(later.body)).toEqual(['q3', 'q4', 'q11']);
+    expect(reports.at(-1)).toMatchObject({ cacheHits: 4, rowsRead: 0, attached: 3, background: 0 });
+  });
+
+  it('"no row" is remembered for 60 s, so an underived question does not read on every call', async () => {
+    const db = new FakeDb();
+    await warmQuestionPartsCache(db);
+    const app = build11(db);
+    await post(app, CALLS[0]);
+    expect(reports.at(-1)).toMatchObject({ background: 1 });
+    await settle();
+    const reads = db.reads;
+    await post(app, CALLS[0]);
+    expect(reports.at(-1)).toMatchObject({ background: 0, attached: 2 });
+    expect(db.reads).toBe(reads);
+    now += 61_000;
+    await post(app, CALLS[0]);
+    expect(reports.at(-1)).toMatchObject({ background: 1 });
+    await settle(); // let this test's refresh finish inside this test
+  });
+
+  it('a failing background refresh never delays or fails a route, and is tried again', async () => {
+    const db = new FakeDb();
+    await warmQuestionPartsCache(db);
+    db.throwNext = true;
+    const app = build11(db);
+    const res = await post(app, CALLS[1]);
+    expect(res.status).toBe(200);
     expect(keysWithParts(res.body)).toEqual(['q3', 'q4']);
-    expect(reports.at(-1)).toMatchObject({ outcome: 'partial_timeout', questions: 4, cacheHits: 3, attached: 2 });
+    await settle();
+    await post(app, CALLS[1]);
+    expect(reports.at(-1)).toMatchObject({ background: 1 });
+  });
+
+  it('an expired failed row is served as failed while it refreshes', async () => {
+    const db = new FakeDb();
+    db.rows.set(questionTextHash(Q3), { status: 'failed', parts: null });
+    await warmQuestionPartsCache(db);
+    db.rows.set(questionTextHash(Q3), { status: 'ready', parts: P3 });
+    const app = build(db);
+    now += FAILED_TTL_MS + 1;
+    const res = await post(app, CALLS[0]);
+    expect(keysWithParts(res.body)).toEqual(['q4']);
+    expect(reports.at(-1)).toMatchObject({ cacheHits: 3, rowsRead: 0, background: 1 });
+    await settle();
+    expect(keysWithParts((await post(app, CALLS[0])).body)).toEqual(['q3', 'q4']);
+  });
+
+  it('before the warm-up finishes the bounded wait still applies', async () => {
+    const db = new FakeDb();
+    db.delays = [50];
+    const res = await post(build(db), CALLS[0]);
+    expect(keysWithParts(res.body)).toEqual(['q3', 'q4']);
+    expect(reports.at(-1)).toMatchObject({ outcome: 'attached', rowsRead: 3, background: 0 });
   });
 });
 

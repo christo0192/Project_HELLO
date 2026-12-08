@@ -1,7 +1,8 @@
 /** Fix round 2, G1: the in-process question-parts cache. */
 import { describe, it, expect, afterEach } from 'vitest';
 import {
-  cachedRow, cacheSize, FAILED_TTL_MS, MAX_ENTRIES, rememberRows, resetQuestionPartsCacheForTests, withPartsCache,
+  cachedRow, cacheSize, claimRefresh, FAILED_TTL_MS, knownNoRow, markWarmFinished, MAX_ENTRIES, NO_ROW_TTL_MS,
+  noteNoRow, peekRow, releaseRefresh, rememberRows, resetQuestionPartsCacheForTests, warmHasFinished, withPartsCache,
 } from '../lib/question-parts-cache.js';
 import type { QuestionPartsStore, StoredPartsRow } from '../lib/question-parts-jobs.js';
 
@@ -42,5 +43,26 @@ describe('question-parts cache', () => {
     await withPartsCache(inner).writeRows([
       { textHash: 'hw', status: 'single', parts: null, errorReason: null, model: 'm' }]);
     expect(cachedRow('hw')?.status).toBe('single');
+  });
+
+  it('R1: an expired failed row is peeked as stale (kept), "no row" lasts 60 s, one refresh per hash', () => {
+    let now = 0;
+    resetQuestionPartsCacheForTests(() => now);
+    rememberRows(new Map<string, StoredPartsRow>([['hf', { status: 'failed', parts: null }]]));
+    now = FAILED_TTL_MS + 1;
+    expect(peekRow('hf')).toEqual({ row: { status: 'failed', parts: null }, stale: true });
+    noteNoRow(['hn']);
+    expect(knownNoRow('hn')).toBe(true);
+    now += NO_ROW_TTL_MS + 1;
+    expect(knownNoRow('hn')).toBe(false);
+    expect(claimRefresh('hx')).toBe(true);
+    expect(claimRefresh('hx')).toBe(false);
+    releaseRefresh('hx');
+    expect(claimRefresh('hx')).toBe(true);
+    expect(warmHasFinished()).toBe(false);
+    markWarmFinished();
+    expect(warmHasFinished()).toBe(true);
+    resetQuestionPartsCacheForTests();
+    expect(warmHasFinished()).toBe(false);
   });
 });

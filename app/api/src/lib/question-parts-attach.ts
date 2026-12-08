@@ -16,7 +16,11 @@
  * G2: one content-free line per attach, `question_parts_attach`, with the
  * outcome in `error_type` (attached, partial_timeout, timeout, error,
  * nothing_ready), the counts in `schema` as `q<plan>.h<cache hits>.r<rows
- * read>.a<attached>` and the time in `duration_sec`. (The API logger admits
+ * read>.a<attached>.b<hashes sent to a background refresh>` and the time in
+ * `duration_sec`.
+ *
+ * R1: once the start-up warm has finished, a call start never waits on the
+ * database at all (see `serveFromCache`). (The API logger admits
  * only allowlisted keys, so the counts ride the existing `schema` field
  * rather than new keys.)
  */
@@ -24,7 +28,10 @@ import { createLogger } from './logger.js';
 import { DERIVER_VERSION, questionTextHash, validateQuestionParts, type QuestionPart } from './question-parts.js';
 import { questionPartsEnabled, type QuestionPartsStore, type StoredPartsRow } from './question-parts-jobs.js';
 import { createQuestionPartsStore } from './question-parts-store.js';
-import { cachedRow, withPartsCache } from './question-parts-cache.js';
+import {
+  cachedRow, claimRefresh, knownNoRow, markWarmFinished, noteNoRow, peekRow, releaseRefresh, warmHasFinished,
+  withPartsCache,
+} from './question-parts-cache.js';
 
 const logger = createLogger('question-parts');
 
@@ -52,6 +59,8 @@ export interface AttachReport {
   cacheHits: number;
   rowsRead: number;
   attached: number;
+  /** R1: hashes sent to a background refresh by this call start (never awaited). */
+  background: number;
   durationMs: number;
 }
 
@@ -65,7 +74,7 @@ function emit(report: AttachReport): void {
   logger.info('unknown_event', {
     error_category: 'question_parts_attach',
     error_type: report.outcome,
-    schema: `q${report.questions}.h${report.cacheHits}.r${report.rowsRead}.a${report.attached}`,
+    schema: `q${report.questions}.h${report.cacheHits}.r${report.rowsRead}.a${report.attached}.b${report.background}`,
     duration_sec: Math.round(report.durationMs) / 1000,
   });
   reportSink?.(report);
@@ -90,6 +99,7 @@ export async function planQuestionParts(
   timeoutMs: number = PLAN_PARTS_TIMEOUT_MS,
 ): Promise<Map<string, PlanQuestionParts> | undefined> {
   if (!questionPartsEnabled() || !questions || questions.length === 0) return undefined;
+  if (warmHasFinished()) return serveFromCache(questions, store);
   const started = Date.now();
   const hashes = questions.map((q) => questionTextHash(q.text));
   const rows = new Map<string, StoredPartsRow>();
@@ -134,10 +144,65 @@ export async function planQuestionParts(
   if (outcome === 'timeout' && out.size > 0) outcome = 'partial_timeout';
   if (outcome === null) outcome = out.size > 0 ? 'attached' : 'nothing_ready';
   emit({
-    outcome, questions: questions.length, cacheHits, rowsRead, attached: out.size,
+    outcome, questions: questions.length, cacheHits, rowsRead, attached: out.size, background: 0,
     durationMs: Date.now() - started,
   });
   return out.size > 0 ? out : undefined;
+}
+
+/**
+ * R1 (stale-while-revalidate): once the start-up warm has finished, a call
+ * start NEVER waits on the database. It serves only what the cache holds; a
+ * hash with no cached row (unless "no row" is remembered from the last 60 s)
+ * and an expired `failed` row (served as failed meanwhile) are refreshed in the
+ * background, at most one refresh per hash, so the NEXT call start has them.
+ */
+function serveFromCache(
+  questions: ReadonlyArray<{ key: string; text: string }>,
+  store: QuestionPartsStore | undefined,
+): Map<string, PlanQuestionParts> | undefined {
+  const started = Date.now();
+  const hashes = questions.map((q) => questionTextHash(q.text));
+  const rows = new Map<string, StoredPartsRow>();
+  const refresh: string[] = [];
+  for (const hash of new Set(hashes)) {
+    const cached = peekRow(hash);
+    if (cached) {
+      rows.set(hash, cached.row);
+      if (cached.stale) refresh.push(hash);
+    } else if (!knownNoRow(hash)) {
+      refresh.push(hash);
+    }
+  }
+  const background = refreshInBackground(refresh, store);
+  const out = new Map<string, PlanQuestionParts>();
+  questions.forEach((q, i) => {
+    const parts = partsOf(q.text, rows.get(hashes[i]));
+    if (parts) out.set(q.key, parts);
+  });
+  emit({
+    outcome: out.size > 0 ? 'attached' : 'nothing_ready', questions: questions.length,
+    cacheHits: rows.size, rowsRead: 0, attached: out.size, background,
+    durationMs: Date.now() - started,
+  });
+  return out.size > 0 ? out : undefined;
+}
+
+/** Start ONE read for the hashes not already being refreshed; never awaited, never throws. */
+function refreshInBackground(hashes: readonly string[], store: QuestionPartsStore | undefined): number {
+  const claimed = hashes.filter((hash) => claimRefresh(hash));
+  if (claimed.length === 0) return 0;
+  void (async () => {
+    try {
+      const rows = await withPartsCache(store ?? createQuestionPartsStore()).readRows(claimed);
+      noteNoRow(claimed.filter((hash) => !rows.has(hash)));
+    } catch {
+      // A failed refresh leaves the cache as it was; the next call start tries again.
+    } finally {
+      for (const hash of claimed) releaseRefresh(hash);
+    }
+  })();
+  return claimed.length;
 }
 
 /** The whole warm is bounded; past this it stops waiting (never on a request path). */
@@ -189,5 +254,7 @@ export async function warmQuestionPartsCache(store?: QuestionPartsStore): Promis
     });
   } finally {
     if (timer !== null) clearTimeout(timer);
+    // R1: from now on a call start serves from the cache and never waits.
+    markWarmFinished();
   }
 }

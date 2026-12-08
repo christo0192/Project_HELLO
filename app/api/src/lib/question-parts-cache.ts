@@ -21,11 +21,19 @@ import type { QuestionPartsStore, StoredPartsRow } from './question-parts-jobs.j
 
 export const MAX_ENTRIES = 5000;
 export const FAILED_TTL_MS = 10 * 60 * 1000;
+/** R1: "this hash has no row yet" is remembered this long (no read per call). */
+export const NO_ROW_TTL_MS = 60 * 1000;
 
 interface Entry { row: StoredPartsRow; at: number }
 
 const entries = new Map<string, Entry>();
 let clock: () => number = Date.now;
+/** R1: hash -> until when "no row" is believed. */
+const noRow = new Map<string, number>();
+/** R1: hashes with a background refresh in flight (at most one each). */
+const inflight = new Set<string>();
+/** R1: the start-up warm has finished (success, its own timeout or error). */
+let warmFinished = false;
 
 const keyOf = (hash: string): string => `${hash}|${DERIVER_VERSION}`;
 
@@ -39,6 +47,59 @@ export function cachedRow(hash: string): StoredPartsRow | undefined {
     return undefined;
   }
   return entry.row;
+}
+
+/**
+ * R1: the cached row for a hash WITHOUT dropping it: an expired `failed` row
+ * is returned with `stale: true` (served as failed while it is refreshed).
+ */
+export function peekRow(hash: string): { row: StoredPartsRow; stale: boolean } | undefined {
+  const entry = entries.get(keyOf(hash));
+  if (!entry) return undefined;
+  return { row: entry.row, stale: entry.row.status === 'failed' && clock() - entry.at > FAILED_TTL_MS };
+}
+
+/** R1: remember that these hashes had no row (for NO_ROW_TTL_MS). */
+export function noteNoRow(hashes: Iterable<string>): void {
+  for (const hash of hashes) {
+    noRow.delete(hash);
+    noRow.set(hash, clock() + NO_ROW_TTL_MS);
+  }
+  while (noRow.size > MAX_ENTRIES) {
+    const oldest = noRow.keys().next().value;
+    if (oldest === undefined) break;
+    noRow.delete(oldest);
+  }
+}
+
+/** R1: true while "no row" is still believed for this hash. */
+export function knownNoRow(hash: string): boolean {
+  const until = noRow.get(hash);
+  if (until === undefined) return false;
+  if (clock() > until) {
+    noRow.delete(hash);
+    return false;
+  }
+  return true;
+}
+
+/** R1: claim the one background refresh of a hash; false when one is in flight. */
+export function claimRefresh(hash: string): boolean {
+  if (inflight.has(hash)) return false;
+  inflight.add(hash);
+  return true;
+}
+
+export function releaseRefresh(hash: string): void {
+  inflight.delete(hash);
+}
+
+export function markWarmFinished(): void {
+  warmFinished = true;
+}
+
+export function warmHasFinished(): boolean {
+  return warmFinished;
 }
 
 /** Remember rows just read or written. Never throws. */
@@ -71,6 +132,7 @@ export function withPartsCache(inner: QuestionPartsStore): QuestionPartsStore {
     async readRows(hashes) {
       const rows = await inner.readRows(hashes);
       rememberRows(rows);
+      noRow.forEach((_, hash) => { if (rows.has(hash)) noRow.delete(hash); });
       return rows;
     },
     async writeRows(rows) {
@@ -83,5 +145,8 @@ export function withPartsCache(inner: QuestionPartsStore): QuestionPartsStore {
 /** Tests only. */
 export function resetQuestionPartsCacheForTests(now: (() => number) | null = null): void {
   entries.clear();
+  noRow.clear();
+  inflight.clear();
+  warmFinished = false;
   clock = now ?? Date.now;
 }
