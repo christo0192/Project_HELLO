@@ -6450,6 +6450,279 @@ paths:
                   error: { type: string }
 
   # ── Ashby Mission Control (recruiter/admin authenticated) ───────────
+  /api/integrations/ashby-partner/assessment.list:
+    post:
+      tags: [ashby]
+      operationId: ashbyPartnerAssessmentList
+      summary: Ashby lists this customer's assessment types
+      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Lists the active types of the connection whose product is switched on for it and in ASHBY_PARTNER_PRODUCTS (only r1 exists). The body is ignored.'
+      responses:
+        '200':
+          description: 'success true with results (assessment_type_id, name, description), or success false with errorInfo.code invalid_json.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success]
+                properties:
+                  success: { type: boolean }
+                  results: { type: array, items: { type: object } }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo: { type: object }
+        '401':
+          description: 'unauthorized: missing, malformed, unknown, wrong or revoked key, or a suspended or revoked connection. One body for all of them.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '404':
+          description: 'Dark: ASHBY_PARTNER_ENABLED is not true. Empty body; no body read and no database call.'
+        '429':
+          description: 'rate_limited: too many failed authentications from the caller IP (answered before any lookup), or more than 60 requests a minute for one key. Retry-After is set.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '500':
+          description: 'internal_error: an unexpected failure; no internal message.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+  /api/integrations/ashby-partner/assessment.start:
+    post:
+      tags: [ashby]
+      operationId: ashbyPartnerAssessmentStart
+      summary: Ashby starts an R1 mock call interview for one application
+      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Keeps only the three Ashby ids, the candidate name and email and the job name; the hiring team, additional fields and the two Ashby URLs (https on ashbyhq.com, checked, never stored or fetched) are discarded. Guards in order: the type (422), the application status Active (422), then one database transaction (partner_start_r1_assessment, 0165): the custom integration owning the application (422), an identical request within 10 minutes (200 replay, same id) or another live start of the same application and type (409), the daily start cap per IST day (422), R1 switched on and the India attestation (422), then the candidate row and the existing r1_send_round, all rolled back on any refusal (422). The join link is never returned.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assessment_type_id, candidate, application, job]
+              properties:
+                assessment_type_id: { type: string, format: uuid }
+                candidate: { type: object }
+                application: { type: object }
+                job: { type: object }
+      responses:
+        '200':
+          description: 'Started or replayed: results.assessment_id and the inline update_request with assessment_status Invited.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, results]
+                properties:
+                  success: { type: boolean }
+                  results: { type: object }
+        '409':
+          description: 'The application already has this assessment starting or active (a different request, or the same one more than 10 minutes later).'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [message]
+                properties:
+                  message: { type: string }
+        '413':
+          description: 'payload_too_large: the body is over 32 kB.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '422':
+          description: 'A recruiter-readable message Ashby shows: an incomplete request (naming the field), an unavailable type, an application that is not Active, a candidate the existing integration screens, the daily limit, AI interviews paused or not enabled outside India, capacity, a phone screening in progress, or a closed failure.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [message]
+                properties:
+                  message: { type: string }
+        '401':
+          description: 'unauthorized: missing, malformed, unknown, wrong or revoked key, or a suspended or revoked connection. One body for all of them.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '404':
+          description: 'Dark: ASHBY_PARTNER_ENABLED is not true. Empty body; no body read and no database call.'
+        '429':
+          description: 'rate_limited: too many failed authentications from the caller IP (answered before any lookup), or more than 60 requests a minute for one key. Retry-After is set.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '500':
+          description: 'internal_error: an unexpected failure; no internal message.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+  /api/integrations/ashby-partner/assessment.cancel:
+    post:
+      tags: [ashby]
+      operationId: ashbyPartnerAssessmentCancel
+      summary: Ashby cancels an assessment it started
+      description: 'Ashby partner (marketplace Assessments) API, M042 part A; Ashby calls it, not a browser. Mounted before staff auth; the trust boundary is the partner API key sent as HTTP Basic auth (the key as the username with an empty password, or as the password with an empty username), resolved to one customer connection. Every query is scoped to that connection. Dark by default: unless ASHBY_PARTNER_ENABLED is true every method and path under the prefix answers an empty 404. Own 32 kB JSON parser, after the key check. Shapes follow Ashby's published reference (integrations/ashby-partner/contract). Cancels the R1 round through the existing r1_transition_round (cancel). Idempotent. An id of another connection reads exactly like an unknown id. Not gated on R1_ENABLED or ASHBY_PARTNER_PRODUCTS (cancelling is the safe direction).'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assessment_id]
+              properties:
+                assessment_id: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 'success true with results.assessment_id (and update_request.cancelled_reason when cancelled), or success false with errorInfo.code invalid_input, invalid_json, not_found or conflict.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success]
+                properties:
+                  success: { type: boolean }
+                  results: { type: object }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo: { type: object }
+        '401':
+          description: 'unauthorized: missing, malformed, unknown, wrong or revoked key, or a suspended or revoked connection. One body for all of them.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '404':
+          description: 'Dark: ASHBY_PARTNER_ENABLED is not true. Empty body; no body read and no database call.'
+        '429':
+          description: 'rate_limited: too many failed authentications from the caller IP (answered before any lookup), or more than 60 requests a minute for one key. Retry-After is set.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
+        '500':
+          description: 'internal_error: an unexpected failure; no internal message.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [success, errors, errorInfo]
+                properties:
+                  success: { type: boolean }
+                  errors: { type: array, items: { type: string } }
+                  errorInfo:
+                    type: object
+                    additionalProperties: false
+                    required: [code]
+                    properties:
+                      code: { type: string }
   /api/integrations/ashby/mission-control/mappings:
     get:
       tags: [ashby]
