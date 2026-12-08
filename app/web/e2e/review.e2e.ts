@@ -639,7 +639,7 @@ test.describe('Review, the rubric', () => {
     const pressed = await panel.locator('[data-strip-tick][aria-pressed="true"]').getAttribute('data-strip-tick');
     await expect(panel.locator('[data-rubric-row]').first().locator(`[data-seek-chip="${pressed}"]`)).toHaveAttribute('aria-pressed', 'true');
     await expect(panel.locator('[data-turn-row] [aria-current="true"]')).toBeInViewport();
-    await expect(panel.getByRole('button', { name: /^Play from/ })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     expect(app.calls.filter((c) => /\/api\/recordings\//.test(new URL(c.url).pathname))).toEqual([]);
   });
 
@@ -1368,7 +1368,8 @@ test.describe('Review, the call block on one call', () => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: clip, content_type: 'audio/wav' }) }),
     );
     const panel = await openBusy(app, page);
-    await panel.getByRole('button', { name: /^Play from 00:34/ }).click();
+    await expect(panel.locator('[data-tape-clock]')).toHaveText(/^00:34/);
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     const audio = page.locator('audio[aria-label="Call 1 of 1 recording player"]');
     await expect(audio).toHaveCount(1);
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime), { timeout: 10_000 }).toBeGreaterThanOrEqual(34);
@@ -1597,7 +1598,7 @@ test.describe('Review, the cue', () => {
     await page.route(/\/api\/recordings\/.*\/download/, (route) =>
       route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: { type: 'not_found', message: 'Recording not found' } }) }),
     );
-    await panel.getByRole('button', { name: /^Play from/ }).click();
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     const failure = panel.locator('[data-tape-status]').getByRole('alert');
     await expect(failure).toHaveText('Recording not found');
     await expect(failure).toBeInViewport();
@@ -1608,7 +1609,7 @@ test.describe('Review, the cue', () => {
     await page.setViewportSize({ width: 1366, height: 768 });
     const panel = await openReview(app, page);
     const pane = panel.getByRole('region', { name: 'AI recommendation' });
-    await panel.getByRole('button', { name: /^Play from/ }).click();
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     await expect(panel.locator('[data-tape-status]')).not.toHaveAttribute('data-tape-status', 'idle');
     expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
     await expect(pane.locator('[data-verdict-box]')).toBeInViewport();
@@ -1628,10 +1629,10 @@ test.describe('Review, the cue', () => {
   test('Review opens cued and mints nothing until a press', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openReview(app, page);
-    await expect(panel.getByRole('button', { name: /^Play from/ })).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     const mints = () => app.calls.filter((c) => /\/api\/recordings\/|\/recording/.test(new URL(c.url).pathname));
     expect(mints()).toEqual([]);
-    await panel.getByRole('button', { name: /^Play from/ }).click();
+    await panel.getByRole('button', { name: 'Play', exact: true }).click();
     await expect.poll(() => mints().length).toBeGreaterThan(0);
   });
 });

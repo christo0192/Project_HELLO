@@ -82,8 +82,8 @@ test.describe('transcript click-to-seek', () => {
     });
     await expect.poll(() => callOne.evaluate((el: HTMLAudioElement) => el.ended), { timeout: 10_000 }).toBe(true);
 
-    const play = panel.getByRole('button', { name: /^Play from/ });
-    await expect(play).toHaveText('Play from 02:10');
+    const play = panel.getByRole('button', { name: 'Play', exact: true });
+    await expect(panel.locator('[data-tape-clock]')).toHaveText(/^02:10/);
     await play.click();
     const callTwo = page.locator('audio[aria-label="Call 2 of 2 recording player"]');
     await expect(callTwo).toHaveCount(1);
@@ -115,9 +115,10 @@ test.describe('transcript click-to-seek', () => {
     const tape = panel.getByRole('region', { name: 'Call recording and strip' });
     const mints = () => app.calls.filter((c) => /\/api\/recordings\//.test(c.url)).length;
 
-    // Review opens cued on the weakest quote, nothing minted, and Play names that moment as an estimate.
-    const play = tape.getByRole('button', { name: /^Play/ });
-    await expect(play).toHaveText('Play from ≈01:28');
+    // Review opens cued on the weakest quote, nothing minted, and the clock names that moment as an estimate.
+    const play = tape.getByRole('button', { name: 'Play', exact: true });
+    const clock = tape.locator('[data-tape-clock]');
+    await expect(clock).toHaveText(/^≈01:28/);
     await expect(panel.getByText('Times in this call (≈) are estimated from its first turn, so playback can start a moment early or late.')).toBeVisible();
     expect(mints()).toBe(0);
 
@@ -144,9 +145,10 @@ test.describe('transcript click-to-seek', () => {
       .toBeLessThan(SEEK_LEGLESS_LATER_TURN_SEC + 15);
     expect(await audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThanOrEqual(SEEK_LEGLESS_LATER_TURN_SEC - 1);
     await tape.getByRole('button', { name: 'Pause' }).click();
-    await expect(tape.getByRole('button', { name: /^Play/ })).toBeVisible();
+    await expect(play).toBeVisible();
 
-    // Dragging the bar moves the position and plays nothing: a strip position is the file's own, no "≈".
+    // Dragging the bar moves the position and plays from there (owner, 2026-12-08): a strip position is the
+    // file's own, no "≈".
     const slider = tape.getByRole('slider', { name: 'Position in the recording' });
     const box = (await slider.boundingBox())!;
     const mintsBefore = mints();
@@ -155,15 +157,13 @@ test.describe('transcript click-to-seek', () => {
     await page.mouse.move(box.x + box.width * 0.35, box.y + box.height / 2, { steps: 4 });
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2, { steps: 4 });
     await page.mouse.up();
-    await expect(tape.getByRole('button', { name: /^Play from \d\d:\d\d$/ })).toBeVisible();
+    await expect(clock).toHaveText(/^\d\d:\d\d/);
     const landed = Number(await slider.getAttribute('aria-valuenow'));
     expect(landed).toBeGreaterThan(50);
     expect(landed).toBeLessThan(85);
-    expect(await audio.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
-    expect(mints()).toBe(mintsBefore);
+    expect(mints()).toBeGreaterThanOrEqual(mintsBefore);
 
-    // Play starts where the bar was left.
-    await tape.getByRole('button', { name: /^Play from/ }).click();
+    // It plays where the bar was left.
     await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.paused), { timeout: 10_000 }).toBe(false);
     const heard = await audio.evaluate((el: HTMLAudioElement) => el.currentTime);
     expect(heard).toBeGreaterThanOrEqual(landed - 1);
@@ -176,7 +176,8 @@ test.describe('transcript click-to-seek', () => {
     await expect(slider).toHaveAttribute('aria-valuenow', '0');
     await expect(slider).toHaveAttribute('aria-valuetext', /^0 seconds of about 1 minute 5\d seconds$/);
     await page.keyboard.press('ArrowRight');
-    await expect(slider).toHaveAttribute('aria-valuenow', '5');
+    // A key is a press on the bar, so it plays from there and the position moves on from 5 s.
+    await expect(slider).toHaveAttribute('aria-valuenow', /^[5-9]$/);
     await page.keyboard.press('End');
     await expect(slider).toHaveAttribute('aria-valuetext', /^1 minute 5\d seconds of about 1 minute 5\d seconds$/);
 
