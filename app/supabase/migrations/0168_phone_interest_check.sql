@@ -1,4 +1,4 @@
--- 0167_phone_interest_check.sql
+-- 0168_phone_interest_check.sql
 --
 -- THE OPENING INTEREST CHECK (owner and HR head, 2026-12-08), per agent.
 --
@@ -12,7 +12,7 @@
 --    assessment, no redial (cancelled is terminal).
 --
 -- The function below is the 0114 body BYTE FOR BYTE with exactly the two
--- blocks marked `0167` added (pinned by
+-- blocks marked `0168` added (pinned by
 -- app/api/src/__tests__/phone-interest-migration.test.ts).
 
 alter table screening_v2.roles add column if not exists interest_check boolean not null default false;
@@ -56,7 +56,7 @@ alter table screening_v2.call_sessions
         -- 0042: the two truthful ends of a phone conversation that must
         -- purge and suppress rather than score.
         'candidate_opt_out', 'wrong_number',
-        -- 0167: the candidate said no to the opening interest question.
+        -- 0168: the candidate said no to the opening interest question.
         'not_interested'
       )
     )
@@ -577,7 +577,7 @@ begin
       when v_eng.state = 'in_call' and p_event_type = 'candidate.opt_out' then
         v_new_state := 'opted_out'; v_att_state := 'ended'; v_outcome := 'opt_out';  -- #24
         v_reason := 'candidate_opt_out';
-      -- ▼ 0167 not interested
+      -- ▼ 0168 not interested
       -- The candidate answered the opening interest question with a clear no.
       -- Terminal for THIS engagement only (no line suppression, no consent
       -- drop): cancelled with its own reason, the attempt ends as `declined`
@@ -585,7 +585,7 @@ begin
       when v_eng.state = 'in_call' and p_event_type = 'candidate.not_interested' then
         v_new_state := 'cancelled'; v_att_state := 'ended'; v_outcome := 'declined';
         v_reason := 'candidate_not_interested';
-      -- ▲ 0167 not interested
+      -- ▲ 0168 not interested
       -- ▼ 0114 C7-a
       -- ── a mid-call withdrawal that LOST THE RACE to the drop (C7) ──────
       -- The worker posts candidate.opt_out after the candidate withdrew, but
@@ -1114,7 +1114,7 @@ begin
      where id = v_eng.session_id
        and status = 'in_progress';
   end if;
-  -- ▼ 0167 not interested: the live session is cancelled with its own
+  -- ▼ 0168 not interested: the live session is cancelled with its own
   -- reason, never left in_progress for partial-finalize to complete and score.
   if v_new_state = 'cancelled' and v_reason = 'candidate_not_interested'
      and v_eng.session_id is not null then
@@ -1126,7 +1126,7 @@ begin
      where id = v_eng.session_id
        and status = 'in_progress';
   end if;
-  -- ▲ 0167 not interested
+  -- ▲ 0168 not interested
   -- ▲ 0114 C7-a/C2-a/C7-b tail
   return jsonb_build_object('status', 'applied', 'applied', true,
                             'ignored_reason', null,
@@ -1144,7 +1144,7 @@ grant execute on function screening_v2.apply_phone_event(text, text, uuid, uuid,
 
 
 -- ═══════════════════════════════════════════════════════════════════════
--- 0167 (owner decision 2: a "no" must show in Ashby): the Christy tag lane
+-- 0168 (owner decision 2: a "no" must show in Ashby): the Christy tag lane
 -- learns a fourth title, `Christy: Not interested`.
 --
 -- ashby_links_not_interested_at: when the NEWEST phone engagement on the given
@@ -1177,7 +1177,7 @@ grant execute on function screening_v2.ashby_links_not_interested_at(uuid[])
   to service_role;
 
 -- The candidate-wide verdict: 0134's body BYTE FOR BYTE plus exactly the three
--- blocks marked `0167 not interested tag` (pinned by
+-- blocks marked `0168 not interested tag` (pinned by
 -- app/api/src/__tests__/phone-interest-migration.test.ts).
 create or replace function screening_v2.ashby_candidate_tag_verdict(
   p_application_link_id   uuid,
@@ -1194,9 +1194,9 @@ declare
   v_links      uuid[];
   v_sessions   uuid[];
   v_assessment record;
-  -- ▼ 0167 not interested tag
+  -- ▼ 0168 not interested tag
   v_declined   timestamptz;
-  -- ▲ 0167 not interested tag
+  -- ▲ 0168 not interested tag
 begin
   if p_application_link_id is null then
     return jsonb_build_object('status', 'invalid_request');
@@ -1234,7 +1234,7 @@ begin
    order by a.created_at desc, a.id desc
    limit 1;
   if not found then
-    -- ▼ 0167 not interested tag
+    -- ▼ 0168 not interested tag
     -- No result, but the newest phone engagement on these links ended with a
     -- clear no to the opening interest question: the candidate's tag is
     -- `Christy: Not interested`.
@@ -1245,14 +1245,14 @@ begin
         'link_count', cardinality(v_links),
         'session_count', cardinality(v_sessions));
     end if;
-    -- ▲ 0167 not interested tag
+    -- ▲ 0168 not interested tag
     return jsonb_build_object(
       'status', 'no_assessment',
       'link_count', cardinality(v_links),
       'session_count', cardinality(v_sessions));
   end if;
 
-  -- ▼ 0167 not interested tag
+  -- ▼ 0168 not interested tag
   -- A clear no newer than the newest result wins (newest wins, one tag).
   v_declined := screening_v2.ashby_links_not_interested_at(v_links);
   if v_declined is not null and v_declined > v_assessment.created_at then
@@ -1261,7 +1261,7 @@ begin
       'link_count', cardinality(v_links),
       'session_count', cardinality(v_sessions));
   end if;
-  -- ▲ 0167 not interested tag
+  -- ▲ 0168 not interested tag
 
   return jsonb_build_object(
     'status', 'ok',
@@ -1347,7 +1347,7 @@ grant execute on function screening_v2.enqueue_ashby_not_interested_tag(uuid, uu
   to service_role;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- 0167 (decision 5): the callback leg's return check. A call the candidate
+-- 0168 (decision 5): the callback leg's return check. A call the candidate
 -- asked for (the newest attempt was dialled for an appointment, `scheduled`,
 -- and the newest fulfilled appointment came from the candidate's own voice
 -- request, `candidate_voice`) hears a short "is now a good time?" check after

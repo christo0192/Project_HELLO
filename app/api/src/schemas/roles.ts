@@ -79,7 +79,7 @@ export const createRoleSchema = z
     required_skills: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
     screening_template: z.array(screeningQuestionSchema).max(100).optional(),
     interviewer_instructions: z.string().trim().max(10_000).optional(),
-    // 0167: the phone opening interest check for this agent (default off).
+    // 0168: the phone opening interest check for this agent (default off).
     interest_check: z.boolean().optional(),
   })
   .strict()
@@ -115,7 +115,7 @@ export const updateRoleSchema = z
     screening_template: z.array(screeningQuestionSchema).max(100).optional(),
     interviewer_instructions: z.string().trim().max(10_000).optional(),
     is_active: z.boolean().optional(),
-    // 0167: the phone opening interest check for this agent.
+    // 0168: the phone opening interest check for this agent.
     interest_check: z.boolean().optional(),
   })
   .strict()

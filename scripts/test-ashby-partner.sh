@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Ashby partner API (M042 part A, migration 0165) run inside scripts/supabase-test.sh's
 # already-started local Supabase stack, which has applied the complete migration chain:
-# never stubs. Every vitest suite mocks Supabase, so this is the only execution of
-# partner_start_r1_assessment and of the key trigger.
+# never stubs. Every vitest suite mocks Supabase, so this is the only execution of the
+# partner start functions, the mail outbox functions and the key trigger.
 #
 #   1. ashby_partner_assert.sql: posture, keys, a real start through the existing
 #      r1_send_round, replay and 409, every refusal in order, each r1_send_round refusal
-#      rolled back, the cancel path. One transaction, rolled back.
+#      rolled back, the cancel path. One transaction, rolled back. That browser start is
+#      retired since 0167 (no API role may execute it); the file calls it as the owner.
 #   2. ashby_partner_b_assert.sql (M042 part B S1, migration 0166): the /book invitation
 #      start (home adopt and partner), replay, caps, the mail outbox claim/settle/resend, the
 #      invitation match and partner_r1_bookable, reconcile, expiry, the person check, the
 #      view, the erasure cascade and posture. One transaction, rolled back.
-#   3. the daily-cap race: a blocker holds the connection row; two starts of different
+#   3. ashby_partner_s3_assert.sql (M042 part B S3, migration 0167): the browser start
+#      retired (refused as service_role), partner_mail_release's transitions and bounds,
+#      posture. One transaction, rolled back.
+#   4. the daily-cap race on the /book start (partner_start_r1_invitation): a blocker
+#      holds the connection row; two starts of different
 #      applications with ONE start left queue behind it; after release exactly one is `ok`
 #      and the other `daily_cap_reached`. Its fixtures are committed (parallel sessions
 #      cannot see uncommitted rows); the TST-15 reset that follows in supabase-test.sh
@@ -44,6 +49,11 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/ashby_partner_b_assert.sql"
 
+log 'Running the part B S3 (0167) assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/ashby_partner_s3_assert.sql"
+
 log 'Daily-cap race: committing the race fixtures...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
@@ -61,7 +71,7 @@ done
 for n in 1 2; do
   docker exec -e "PGAPPNAME=partner-race-$n" "$SUPABASE_DB_CONTAINER" \
     psql -U postgres -d postgres -t -A -c \
-    "select screening_v2.partner_start_r1_assessment('$CONN'::uuid, '$TYPE'::uuid, 'race-app-$n', 'race-cand-$n', 'race-job', 'Race job', encode(sha256('partner-race-req-$n'::bytea), 'hex'), 'Race Candidate', 'race-$n@example.invalid', encode(sha256('partner-race-link-$n'::bytea), 'hex'), '2045-08-10T06:00:00Z'::timestamptz + interval '72 hours', true, '2045-08-10T06:00:00Z'::timestamptz)->>'status'" >> "$RACE_OUT" 2>&1 &
+    "select screening_v2.partner_start_r1_invitation('$CONN'::uuid, '$TYPE'::uuid, '7f165000-0000-4000-8000-00060000000$n', 'race-cand-$n', 'race-job', 'Race job', encode(sha256('partner-race-req-$n'::bytea), 'hex'), 'Race Candidate', 'race-$n@example.invalid', 'race-$n@example.invalid', array[encode(sha256('partner-race-email-$n'::bytea), 'hex')], gen_random_uuid(), true, '2045-08-10T06:00:00Z'::timestamptz)->>'status'" >> "$RACE_OUT" 2>&1 &
 done
 for _ in $(seq 1 100); do
   [ "$(psql_q "select count(*) from pg_stat_activity where application_name like 'partner-race-_' and wait_event_type='Lock'")" = 2 ] && break
@@ -76,4 +86,4 @@ printf 'commit;\n' >&9; exec 9>&-; wait
   && [ "$(psql_q "select count(*) from screening_v2.candidates where ats_source = 'ashby_partner' and ats_external_id like 'race-cand-%'")" = 1 ] \
   || { log 'ERROR: the race left other than one assessment and one candidate'; exit 1; }
 
-log 'PASS: partner API assertions (parts A and B) and the daily-cap race (exactly one of two concurrent starts)'
+log 'PASS: partner API assertions (part A, part B S1 and S3) and the daily-cap race (exactly one of two concurrent /book starts)'

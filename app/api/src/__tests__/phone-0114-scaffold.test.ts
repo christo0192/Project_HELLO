@@ -73,8 +73,8 @@ describe('0114 registration', () => {
     // and 0130 lifts admit and ensure FROM 0114, so both sit ahead of it;
     // 0114 stays directly behind them.
     const names = PHONE_MIGRATIONS.map((m) => m.name);
-    // 0167 (the opening interest check) lifts apply_phone_event FROM 0114, so it sits first.
-    expect(names[0]).toBe('0167');
+    // 0168 (the opening interest check) lifts apply_phone_event FROM 0114, so it sits first.
+    expect(names[0]).toBe('0168');
     expect(names[1]).toBe('0130');
     expect(names[2]).toBe('0125');
     expect(names[3]).toBe('0114');
@@ -110,14 +110,15 @@ describe('0114 registration', () => {
     // 0164_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
     // 0165_ashby_partner_foundation.sql (Ashby partner API, M042 part A) adds five partner_* tables and one R1 start function over r1_send_round — no phone body — so it is exempt by exact name too.
     // 0166_hiku_partner_invitations.sql (Ashby partner API, M042 part B S1) adds partner_* columns, two mail tables and partner functions only — no phone body — so it is exempt by exact name too.
+    // 0167_hiku_book_start.sql (Ashby partner API, M042 part B S3) revokes the retired partner browser start and adds one partner mail function — no phone body — so it is exempt by exact name too.
     const after = files.slice(files.indexOf('0114_phone_outcome_integrity.sql') + 1);
     expect(
-      after.every((f) => /_r1_|_phone_recording_integrity\.sql$|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|_phone_interest_check\.sql$/.test(f)),
+      after.every((f) => /_r1_|_phone_recording_integrity\.sql$|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|_phone_interest_check\.sql$/.test(f)),
     ).toBe(true);
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$/.test(f));
+    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$/.test(f));
     expect(nonR1[nonR1.length - 3]).toMatch(/_phone_recording_integrity\.sql$/);
     expect(nonR1[nonR1.length - 2]).toMatch(/_ashby_phone_parsing_intake\.sql$/);
-    // 0167 lifts apply_phone_event from 0114 plus two marked blocks (phone-interest-migration.test.ts).
+    // 0168 lifts apply_phone_event from 0114 plus two marked blocks (phone-interest-migration.test.ts).
     expect(nonR1[nonR1.length - 1]).toMatch(/_phone_interest_check\.sql$/);
   });
 });

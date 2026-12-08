@@ -312,7 +312,7 @@ describe('RolesPage', () => {
     expect('agent_name' in body).toBe(false);
   });
 
-  it('0167: omits interest_check unless the toggle changed, and sends it when turned on', async () => {
+  it('0168: omits interest_check unless the toggle changed, and sends it when turned on', async () => {
     mockApi.listRoles.mockResolvedValue([]);
     mockApi.createRole.mockResolvedValue({ id: 'new-id-interest' });
     render(<RolesPage />);
@@ -327,7 +327,7 @@ describe('RolesPage', () => {
     expect(mockApi.createRole.mock.calls[0][0]).toEqual(expect.objectContaining({ interest_check: true }));
   });
 
-  it('0167: an untouched toggle sends no interest_check key (deploy-order guard)', async () => {
+  it('0168: an untouched toggle sends no interest_check key (deploy-order guard)', async () => {
     mockApi.listRoles.mockResolvedValue([]);
     mockApi.createRole.mockResolvedValue({ id: 'new-id-interest-omit' });
     render(<RolesPage />);

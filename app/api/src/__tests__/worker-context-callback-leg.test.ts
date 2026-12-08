@@ -1,5 +1,5 @@
 /**
- * 0167 (decision 5): the phone worker context says whether this leg is a
+ * 0168 (decision 5): the phone worker context says whether this leg is a
  * callback the candidate asked for, only for an agent with the opener.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +42,7 @@ beforeEach(() => {
   Object.assign(state, { interest: true, callback: true, rpcError: null });
 });
 
-describe('0167 worker context: the callback leg', () => {
+describe('0168 worker context: the callback leg', () => {
   it('an opener agent on a candidate-asked callback leg gets interest_callback_leg true', async () => {
     const r = await resolveWorkerContext(SID, ROOM);
     expect(r).toMatchObject({ ok: true, context: { interest_check: true, interest_callback_leg: true } });

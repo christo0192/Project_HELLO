@@ -777,9 +777,9 @@ class WorkerContext:
         self.screening_template = screening_template or []
         self.interviewer_instructions = interviewer_instructions
         self.candidate_evidence = candidate_evidence or {}
-        #: 0167: the agent's opening interest check (phone rooms; absent = False).
+        #: 0168: the agent's opening interest check (phone rooms; absent = False).
         self.interest_check = interest_check is True
-        #: 0167 (decision 5): a callback leg the candidate asked for (absent = False).
+        #: 0168 (decision 5): a callback leg the candidate asked for (absent = False).
         self.interest_callback_leg = interest_callback_leg is True
 
 

@@ -10,6 +10,9 @@
  * render_refused; the recipient is invite_email; exactly one send after a lost answer (same key);
  * a sending row is settled once; crash-resume within 20 h; outcome_unknown after 20 h;
  * retry_exhausted on the last attempt; config_missing after 24 h; a 429 with Retry-After defers.
+ * Slice S3 (N1): every deferral after a claim releases the row (`partner_mail_release`, 0167) first,
+ * so the wait spends no attempt and never ages the row into outcome_unknown; a deferral before the
+ * claim releases nothing; a failed release still defers.
  * Logs: no address, name, link or token. Runtime: null unless both switches are on; building it does
  * no I/O; claims only the mail queue, only while both switches are on.
  */
@@ -66,7 +69,10 @@ function world(over: { origin?: 'partner' | 'home_link'; facts?: Partial<MailRen
     id: OUTBOX, assessmentId: ASSESS, connectionId: CONN, purpose: 'invite', seq: 1, status: 'pending',
     attempts: 0, failureCode: null, provider: null, messageId: null, sentAt: null, updatedAt: nowMs, createdAt: nowMs, email: ADDRESS,
   }];
-  const state = { closed: false, suppressed: new Set<string>(), settles: [] as MailSettleArgs[], claims: 0, failSettleOnce: false };
+  const state = {
+    closed: false, suppressed: new Set<string>(), settles: [] as MailSettleArgs[], claims: 0, failSettleOnce: false,
+    releases: [] as string[], releaseFails: false,
+  };
   const origin = over.origin ?? 'partner';
   const facts: MailRenderFacts = {
     origin,
@@ -117,6 +123,16 @@ function world(over: { origin?: 'partner' | 'home_link'; facts?: Partial<MailRen
         seq: o.seq, attempts: o.attempts, origin, inviteGeneration: facts.inviteGeneration,
         inviteExpiresAt: facts.inviteExpiresAt!, addressSent24h: address, sentTodayIst: today,
       };
+    },
+    async releaseMail(id, nowIso) {
+      // partner_mail_release (0167): sending -> pending, the attempt given back, never below zero
+      state.releases.push(id);
+      if (state.releaseFails) throw new Error('ashby_partner_mail_release_rpc_error');
+      const o = outbox.find((x) => x.id === id);
+      if (!o) return { status: 'not_found' };
+      if (o.status !== 'sending') return { status: 'not_sending', outboxStatus: o.status as never };
+      Object.assign(o, { status: 'pending', attempts: Math.max(o.attempts - 1, 0), updatedAt: Date.parse(nowIso) });
+      return { status: 'ok', attempts: o.attempts };
     },
     async settleMail(a) {
       state.settles.push(a);
@@ -254,7 +270,9 @@ describe('mail worker: never sends', () => {
     w.store.countSentSince = async (s) => { const n = await count(s); w.addSent(90); return n; };
     expect(await w.run()).toMatchObject({ outcome: 'defer', reasonCode: 'hiku_mail_daily_cap' });
     expect(w.fake.calls).toHaveLength(0);
-    expect(row(w).status).toBe('sending');
+    // N1: released back to pending, the claim's attempt given back
+    expect(row(w)).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(w.state.releases).toEqual([OUTBOX]);
   });
 
   it('when 3 mails went to the address in 24 h (failed recipient_rate_limited)', async () => {
@@ -400,10 +418,14 @@ describe('mail worker: retries and exactly once', () => {
     const w = world();
     w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 30 } });
     expect(await w.run()).toMatchObject({ outcome: 'defer', reasonCode: 'hiku_mail_rate_limited', delaySeconds: 30 });
+    expect(row(w)).toMatchObject({ status: 'pending', attempts: 0 });
     w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true } });
     await expect(w.run()).rejects.toThrow('hiku_mail_rate_limited');
+    // a retry (the queue's backoff) is a spent attempt: no release
+    expect(row(w)).toMatchObject({ status: 'sending', attempts: 1 });
     await w.run();
-    expect(row(w).status).toBe('sent');
+    expect(row(w)).toMatchObject({ status: 'sent', attempts: 2 });
+    expect(w.state.releases).toEqual([OUTBOX]);
   });
 
   it('non-retryable provider answers settle failed with their code', async () => {
@@ -416,6 +438,86 @@ describe('mail worker: retries and exactly once', () => {
   });
 });
 
+describe('mail worker: release after a claim (N1, partner_mail_release)', () => {
+  it('a 429 deferral releases the row: the next run sends with attempt 1, not 2', async () => {
+    const w = world();
+    w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 30 } });
+    await w.run();
+    expect(w.state.releases).toEqual([OUTBOX]);
+    expect(row(w)).toMatchObject({ status: 'pending', attempts: 0 });
+    w.advance(30_000);
+    await w.run();
+    expect(row(w)).toMatchObject({ status: 'sent', attempts: 1 });
+    expect(w.fake.delivered).toHaveLength(1);
+    expect(w.lines.map((l) => l.outcome)).toContain('released');
+  });
+
+  it('a wait longer than 20 hours after a post-claim deferral is sent normally, never outcome_unknown', async () => {
+    const w = world();
+    w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 3600 } });
+    await w.run();
+    w.advance(25 * H);
+    await w.run();
+    expect(row(w)).toMatchObject({ status: 'sent', failureCode: null });
+    expect(w.fake.delivered).toHaveLength(1);
+  });
+
+  it('ten post-claim deferrals never spend the ten attempts of the row', async () => {
+    const w = world();
+    for (let i = 0; i < 10; i += 1) {
+      w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 5 } });
+      // a deferral refunds the job's attempt too (queue runner), so the job stays on attempt 1
+      expect(await w.run(1)).toMatchObject({ outcome: 'defer', reasonCode: 'hiku_mail_rate_limited' });
+      w.advance(5_000);
+    }
+    expect(row(w)).toMatchObject({ status: 'pending', attempts: 0 });
+    await w.run();
+    expect(row(w)).toMatchObject({ status: 'sent', attempts: 1 });
+  });
+
+  it('a deferral BEFORE the claim (switch off, config missing, the daily cap) releases nothing', async () => {
+    const off = world();
+    off.setEnv({ ...baseEnv(), ASHBY_PARTNER_MAIL_ENABLED: 'false' });
+    await off.run();
+    const cfg = world();
+    cfg.setEnv({ ...baseEnv(), HIKU_MAIL_PROVIDER: '' });
+    await cfg.run();
+    const cap = world();
+    cap.addSent(90);
+    await cap.run();
+    for (const x of [off, cfg, cap]) {
+      expect(x.state.releases).toEqual([]);
+      expect(row(x)).toMatchObject({ status: 'pending', attempts: 0 });
+    }
+  });
+
+  it('a release that fails still defers; the next run resumes the sending row and sends once', async () => {
+    const w = world();
+    w.state.releaseFails = true;
+    w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 30 } });
+    expect(await w.run()).toMatchObject({ outcome: 'defer', reasonCode: 'hiku_mail_rate_limited' });
+    expect(row(w)).toMatchObject({ status: 'sending', attempts: 1 });
+    expect(w.lines.map((l) => l.outcome)).toContain('release_error');
+    w.state.releaseFails = false;
+    w.advance(30_000);
+    await w.run();
+    expect(row(w)).toMatchObject({ status: 'sent', attempts: 2 });
+    expect(w.fake.delivered).toHaveLength(1);
+  });
+
+  it('a release refused because the row is no longer sending is logged as a closed code and still defers', async () => {
+    const w = world();
+    const release = w.store.releaseMail;
+    w.store.releaseMail = async (id, now) => {
+      row(w).status = 'failed';
+      return release(id, now);
+    };
+    w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 30 } });
+    expect(await w.run()).toMatchObject({ outcome: 'defer' });
+    expect(w.lines.find((l) => l.outcome === 'release_refused')).toMatchObject({ code: 'not_sending_failed', level: 'warn' });
+  });
+});
+
 describe('mail worker: logs', () => {
   it('no log line of the worker carries the address, the name, the link or the token', async () => {
     const scenarios: Array<(w: ReturnType<typeof world>) => void> = [
@@ -425,6 +527,8 @@ describe('mail worker: logs', () => {
       (w) => { w.addSent(3, ADDRESS); },
       (w) => { w.state.suppressed.add(partnerEmailHmac(ADDRESS, KEY)!); },
       (w) => { w.facts.companyName = null; },
+      (w) => { w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 30 } }); },
+      (w) => { w.state.releaseFails = true; w.fake.next.push({ kind: 'fail', result: { ok: false, code: 'rate_limited', retryable: true, retryAfterSec: 30 } }); },
     ];
     const token = mintPartnerInviteToken(INVITE, 1, KEY)!;
     const forbidden = [ADDRESS, 'meera', 'Meera', 'Inventedname', token, token.slice(0, 22), token.slice(-43), '#i=',
@@ -494,7 +598,7 @@ describe('partner runtime', () => {
       env: () => env,
       queue,
       invitationStore: {
-        claimMail: w.store.claimMail, settleMail: w.store.settleMail,
+        claimMail: w.store.claimMail, settleMail: w.store.settleMail, releaseMail: w.store.releaseMail,
         expireInvitations: async (now) => { expired.push(now); return { status: 'ok', closed: 0 }; },
       },
       mailStore: w.store,

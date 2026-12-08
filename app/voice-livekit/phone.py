@@ -1452,7 +1452,7 @@ PHONE_WORKER_EVENTS: frozenset[str] = frozenset([
     "candidate.opt_out",
     "candidate.wrong_number",
     "candidate.deferred_pre_disclosure",
-    # 0167: a clear no to the opening interest question (this engagement only).
+    # 0168: a clear no to the opening interest question (this engagement only).
     "candidate.not_interested",
     "sip.participant_left",
     "assessment.completed",
@@ -4047,7 +4047,7 @@ HALT_CALLBACK_DEFERRED = "callback_deferred_in_call"
 # writes a suppression.
 HALT_CANDIDATE_OPTED_OUT = "candidate_opted_out"
 #: The opening interest check: the candidate said no to the role; the leg posts
-#: `candidate.not_interested` (0167). Not an opt-out and not an abort.
+#: `candidate.not_interested` (0168). Not an opt-out and not an abort.
 HALT_CANDIDATE_NOT_INTERESTED = "candidate_not_interested"
 
 #: The halt reasons that must post NOTHING. Enumerated rather than inferred, so

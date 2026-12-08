@@ -6,7 +6,8 @@
  * file inside the rulings between runs: additive only (no existing table, function or
  * policy touched), service_role-only posture, the guard order of the start, the call to
  * the EXISTING r1_send_round inside the rolled-back block, the exact candidate row, no
- * part B columns, and the API's RPC arguments matching the function's parameters.
+ * part B columns. Since part B slice S3 the API no longer calls this browser start: 0167 revoked
+ * its grant (ruling R6) and the store has no call to it.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -145,12 +146,11 @@ describe('0165 partner_start_r1_assessment', () => {
     );
   });
 
-  it('the API passes exactly the function\'s parameters', () => {
-    const params = [...body.slice(0, body.indexOf(') returns jsonb')).matchAll(/\b(p_\w+)\s+(?:uuid|text|timestamptz|boolean)/g)].map((m) => m[1]).sort();
+  it('is retired (part B S3): the API no longer calls it and 0167 revoked its grant (R6)', () => {
     const store = read('app/api/src/integrations/ashby-partner/store.ts');
-    const rpc = store.slice(store.indexOf("rpc('partner_start_r1_assessment'"), store.indexOf('});', store.indexOf("rpc('partner_start_r1_assessment'")));
-    const keys = [...rpc.matchAll(/\b(p_\w+):/g)].map((m) => m[1]).sort();
-    expect(keys).toEqual(params);
+    expect(store).not.toContain("'partner_start_r1_assessment'");
+    const s3 = read(`${MIG_DIR}/0167_hiku_book_start.sql`);
+    expect(s3).toContain(`revoke execute on function ${FN_SIG}\n  from service_role;`);
   });
 });
 

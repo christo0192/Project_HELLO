@@ -17,7 +17,7 @@
  *     Tags are candidate-wide, not per application.
  *   - The lane touches those three titles and no other tag, and never creates a
  *     tag: the admin created them in Ashby.
- *   - 0167 (owner decision 2, the opening interest check): a fourth title,
+ *   - 0168 (owner decision 2, the opening interest check): a fourth title,
  *     `Christy: Not interested`, when the candidate's newest phone engagement
  *     ended with a clear no to the interest question and no newer result
  *     exists (`ashby_candidate_tag_verdict` status `not_interested`). Only an
@@ -77,7 +77,7 @@ export const CHRISTY_VERDICT_TAG_TITLES = {
   select: 'Christy: Select',
   borderline: 'Christy: Borderline',
   reject: 'Christy: Reject',
-  // 0167: a clear no to the opening interest question (no assessment).
+  // 0168: a clear no to the opening interest question (no assessment).
   not_interested: 'Christy: Not interested',
 } as const;
 
@@ -625,7 +625,7 @@ export async function executeRecommendationTag(
       let retried = false;
       for (;;) {
         if (resolved.status === 'not_found' && target === 'not_interested') {
-          // 0167: the admin has not created `Christy: Not interested` yet. Skip:
+          // 0168: the admin has not created `Christy: Not interested` yet. Skip:
           // complete with no write (no retry storm), the old tag untouched.
           logger.info('unknown_event', {
             error_category: 'ashby_recommendation_tag',

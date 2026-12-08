@@ -40,13 +40,13 @@ export interface WorkerContext {
    */
   candidate_evidence: Record<string, unknown>;
   /**
-   * 0167: the agent's opening interest check (phone only; the worker applies it
+   * 0168: the agent's opening interest check (phone only; the worker applies it
    * only with PHONE_INTEREST_CHECK on). Always a boolean: false when the role
    * is absent, the column does not exist yet (any deploy order) or the read fails.
    */
   interest_check?: boolean;
   /**
-   * 0167 (decision 5): this phone leg is a callback the candidate asked for, so
+   * 0168 (decision 5): this phone leg is a callback the candidate asked for, so
    * the opener asks a short "is now a good time?" instead of the full interest
    * line. Sent only when `interest_check` is true.
    */
@@ -190,7 +190,7 @@ export async function resolveWorkerContext(
     if (result.error) return { ok: false, code: ERR_DB_FAILED };
     role = result.data;
   }
-  // 0167: phone rooms only (the browser lane's payload is unchanged).
+  // 0168: phone rooms only (the browser lane's payload is unchanged).
   const interestCheck = PHONE_ROOM_RE.test(roomName) && data.role_id
     ? await readInterestCheck(data.role_id as string) : false;
   // Read only for an agent with the opener, so every other call is unchanged.
@@ -217,7 +217,7 @@ export async function resolveWorkerContext(
   };
 }
 
-/** 0167 (decision 5): a callback leg the candidate asked for (false on any miss). */
+/** 0168 (decision 5): a callback leg the candidate asked for (false on any miss). */
 async function readCallbackLeg(sessionId: string): Promise<boolean> {
   try {
     const { data, error } = await (supabase as unknown as {
@@ -230,7 +230,7 @@ async function readCallbackLeg(sessionId: string): Promise<boolean> {
 }
 
 /**
- * 0167: the role's interest-check flag, read on its own so that a database
+ * 0168: the role's interest-check flag, read on its own so that a database
  * without the column (an API deployed first) answers false instead of failing
  * the whole worker context. Never throws.
  */

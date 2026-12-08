@@ -20172,7 +20172,7 @@ async def _run_native_phone_screening(
                 await events.post_event(attempt_id, "assessment.aborted")
     elif reason == phone.HALT_CANDIDATE_NOT_INTERESTED:
         # The opening interest check: a clear no. Post `candidate.not_interested`
-        # ONCE (0167: this engagement cancelled, the session cancelled, nothing
+        # ONCE (0168: this engagement cancelled, the session cancelled, nothing
         # scored, nothing suppressed). Not applied for any reason but `terminal`:
         # fall back to `assessment.aborted`, so a no is never left scoreable.
         if before_terminal is not None:

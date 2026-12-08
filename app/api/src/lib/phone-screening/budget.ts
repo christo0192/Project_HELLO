@@ -126,7 +126,7 @@ export interface PhoneOutcomeDecision {
   /**
    * False for the outcome class 0042 declares in
    * `chk_phone_call_attempts_outcome` but nothing writes: `window_closed`
-   * (`declined` gained its writer in 0167, the interest check). Reporting a decision for them would be inventing one.
+   * (`declined` gained its writer in 0168, the interest check). Reporting a decision for them would be inventing one.
    * A structural test asserts the migration still has no writer for either.
    */
   readonly hasMigrationWriter: boolean;
@@ -412,7 +412,7 @@ export function decidePhoneOutcome(
       };
     }
 
-    // ── 0167: the candidate said no to the opening interest question ────
+    // ── 0168: the candidate said no to the opening interest question ────
     // `candidate.not_interested` (in_call only): THIS engagement is cancelled
     // with its own reason. Not an opt-out: nothing is suppressed, nothing is
     // charged, and the candidate can be re-screened by HR.

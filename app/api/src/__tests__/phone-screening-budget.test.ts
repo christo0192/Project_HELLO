@@ -285,7 +285,7 @@ describe('outcome map — waits and cancels spend nothing', () => {
 });
 
 describe('outcome map — the classes 0042 declares but never writes', () => {
-  // `declined` gained its one writer in 0167 (candidate.not_interested).
+  // `declined` gained its one writer in 0168 (candidate.not_interested).
   it('declined: cancelled with candidate_not_interested, terminal, no charge, no suppression', () => {
     const d = decide('declined', at({ noAnswerAttempts: 1 }));
     expect(d.hasMigrationWriter).toBe(true);

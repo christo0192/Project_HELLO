@@ -78,9 +78,9 @@ describe('0114 §2 — ownership and placement', () => {
     // C2 hunk byte-identical, so the C2 marker must still be in whatever body
     // the extractor reads. 0130 (M017), the newest, redeclares neither
     // function.
-    // 0167 (the interest check) re-lifts apply_phone_event byte for byte
+    // 0168 (the interest check) re-lifts apply_phone_event byte for byte
     // plus two marked blocks, so the 0114 markers are still in its body.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0167');
+    expect(PHONE_MIGRATIONS[0].name).toBe('0168');
     expect(PHONE_MIGRATIONS[1].name).toBe('0130');
     expect(PHONE_MIGRATIONS[2].name).toBe('0125');
     expect(PHONE_MIGRATIONS[3].name).toBe('0114');

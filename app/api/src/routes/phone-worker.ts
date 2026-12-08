@@ -198,7 +198,7 @@ export const WORKER_PHONE_EVENTS = [
   // (`callback_deferred`) and makes the engagement eligible at the next IST
   // window. It starts no recording and is not a purge trigger.
   'callback.deferred_in_call',
-  // 0167: the candidate said no to the opening interest question. Cancels
+  // 0168: the candidate said no to the opening interest question. Cancels
   // this engagement only (reason candidate_not_interested): no suppression.
   'candidate.not_interested',
   'sip.participant_left',
@@ -574,7 +574,7 @@ export interface PhoneWorkerRouterDeps {
   /** Terminal stranger discard hook; only latches an unmaterialized gate artifact. */
   readonly latchDiscardedRecording?: (attemptId: string) => Promise<void>;
   /**
-   * 0167: after an applied `candidate.not_interested`, ask for the Christy
+   * 0168: after an applied `candidate.not_interested`, ask for the Christy
    * `Not interested` tag operation (best effort; never changes the answer).
    */
   readonly enqueueNotInterestedTag?: (attemptId: string) => Promise<void>;
@@ -1133,7 +1133,7 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         await deps.latchDiscardedRecording(parsed.data.attempt_id);
       }
 
-      // 0167: a clear no to the opening interest question shows in Ashby as the
+      // 0168: a clear no to the opening interest question shows in Ashby as the
       // Christy `Not interested` tag. Best effort: the event is durable and the
       // call's outcome never depends on the tag.
       if (parsed.data.event_type === 'candidate.not_interested'

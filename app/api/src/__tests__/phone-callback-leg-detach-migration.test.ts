@@ -26,7 +26,7 @@ import {
   MIGRATION_0113,
   MIGRATION_0114,
   MIGRATION_0125,
-  MIGRATION_0167,
+  MIGRATION_0168,
   functionBody,
   functionParameters,
 } from './support/phone-migration.js';
@@ -36,7 +36,7 @@ const lf = (s: string): string => s.replace(/\r\n/g, '\n');
 const M0113 = lf(MIGRATION_0113);
 const M0114 = lf(MIGRATION_0114);
 const M0125 = lf(MIGRATION_0125);
-const M0167 = lf(MIGRATION_0167);
+const M0168 = lf(MIGRATION_0168);
 const POLICY_TESTS = lf(
   readFileSync(
     fileURLToPath(new URL('../../../supabase/tests/policy_tests.sql', import.meta.url)),
@@ -133,8 +133,8 @@ describe('0113 E4 — every lifted body is its source plus additions only', () =
       // still resolve to 0113.
       const declares = (sql: string) =>
         sql.includes(`create or replace function screening_v2.${lift.name}(`);
-      // 0167 (the interest check) re-lifts apply_phone_event from 0114.
-      const newest = declares(M0167) ? M0167 : declares(M0125) ? M0125 : declares(M0114) ? M0114 : M0113;
+      // 0168 (the interest check) re-lifts apply_phone_event from 0114.
+      const newest = declares(M0168) ? M0168 : declares(M0125) ? M0125 : declares(M0114) ? M0114 : M0113;
       expect(lf(functionBody(lift.name))).toBe(bodyIn(newest, lift.name).slice(0, -'\n$$;'.length));
     });
   }

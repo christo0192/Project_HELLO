@@ -612,11 +612,11 @@ describe('executeRecommendationTag: applying the verdict', () => {
   });
 });
 
-// 0167 (owner decision 2): a clear no to the opening interest question.
+// 0168 (owner decision 2): a clear no to the opening interest question.
 const NOT_INTERESTED = { id: 'tag-not-interested', title: CHRISTY_VERDICT_TAG_TITLES.not_interested, isArchived: false };
 const notInterested = (): RecommendationTagSource => ({ status: 'not_interested', recommendation: null, evidenceGrade: null });
 
-describe('executeRecommendationTag: Christy: Not interested (0167)', () => {
+describe('executeRecommendationTag: Christy: Not interested (0168)', () => {
   it('a not-interested verdict puts the fourth tag on', async () => {
     const h = harness({ src: notInterested(), catalogue: [...CATALOGUE, NOT_INTERESTED], known: [NOT_INTERESTED] });
     const r = await h.run();

@@ -361,7 +361,7 @@ rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema)
       required_skills: required_skills ?? [],
       screening_template: screening_template ?? [],
       interviewer_instructions: interviewer_instructions ?? '',
-      // 0167: only when sent, so a database before the column still accepts a create.
+      // 0168: only when sent, so a database before the column still accepts a create.
       ...(interest_check === undefined ? {} : { interest_check }),
       owner_id: ownerId,
     })

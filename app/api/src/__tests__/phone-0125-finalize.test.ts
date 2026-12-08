@@ -96,8 +96,8 @@ describe('0125 §4 — ownership and placement', () => {
   });
 
   it('0125 is the newest registered migration declaring it, so the extractors read the 0125 body', () => {
-    // 0167 (the interest check) and 0130 (M017), the only newer entries, do not redeclare finalize.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0167');
+    // 0168 (the interest check) and 0130 (M017), the only newer entries, do not redeclare finalize.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0168');
     expect(PHONE_MIGRATIONS[1].name).toBe('0130');
     expect(PHONE_MIGRATIONS[2].name).toBe('0125');
     expect(PHONE_MIGRATIONS[0].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);

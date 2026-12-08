@@ -130,7 +130,7 @@ function build(options: {
   readAnsweredState?: (attemptId: string) => Promise<{ answered: boolean; terminal: boolean }>;
   withAnsweredState?: boolean;
   latchDiscardedRecording?: (attemptId: string) => Promise<void>;
-  /** 0167: the Christy Not interested tag enqueue seam; absent = not wired. */
+  /** 0168: the Christy Not interested tag enqueue seam; absent = not wired. */
   enqueueNotInterestedTag?: (attemptId: string) => Promise<void>;
   /** M017: wire the Ashby-number release seam; absent = not wired. */
   releaseAshbyNumberOnMismatch?: (attemptId: string) => Promise<string | null | void>;
@@ -467,7 +467,7 @@ describe('P5 worker route — auth is the existing worker secret', () => {
   });
 });
 
-// 0167: a clear no to the interest question asks for the Christy Not interested tag.
+// 0168: a clear no to the interest question asks for the Christy Not interested tag.
 describe('P5 worker route — Christy Not interested tag', () => {
   it('an applied candidate.not_interested asks for the tag operation', async () => {
     const h = build({ enqueueNotInterestedTag: async () => undefined });

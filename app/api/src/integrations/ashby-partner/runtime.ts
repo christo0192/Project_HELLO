@@ -61,7 +61,7 @@ export interface AshbyPartnerRuntimeOptions {
   env?: () => NodeJS.ProcessEnv;
   client?: SupabaseClient;
   queue?: Queue;
-  invitationStore?: Pick<PartnerInvitationStore, 'claimMail' | 'settleMail' | 'expireInvitations'>;
+  invitationStore?: Pick<PartnerInvitationStore, 'claimMail' | 'settleMail' | 'releaseMail' | 'expireInvitations'>;
   mailStore?: PartnerMailStore;
   port?: (config: HikuMailConfig) => HikuMailPort | null;
   now?: () => Date;
@@ -110,6 +110,7 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
     store: {
       claimMail: (id, now) => invitationStore.claimMail(id, now),
       settleMail: (args) => invitationStore.settleMail(args),
+      releaseMail: (id, now) => invitationStore.releaseMail(id, now),
       readOutbox: (id) => mailStore.readOutbox(id),
       readRenderFacts: (c, a) => mailStore.readRenderFacts(c, a),
       countSentSince: (since) => mailStore.countSentSince(since),
