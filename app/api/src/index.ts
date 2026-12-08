@@ -43,6 +43,7 @@ import {
   type R1StorageRuntimeHandle,
 } from './lib/r1/runtime.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
+import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
 
 const startupLogger = createLogger('startup');
 const app = createApp();
@@ -195,6 +196,10 @@ if (!r1Runtime) {
 }
 
 server.listen(env.port, () => {
+  // Fix round 2 (G1): warm the auto-question-parts cache off the request path,
+  // so a call start serves the parts from memory. No-op with the switch off;
+  // never throws; one `question_parts_cache_warm` line.
+  void warmQuestionPartsCache();
   if (recordingRuntime) {
     recordingRuntime.scheduler.start();
     // Register the LIVE scheduler so /api/recordings/health reports real tick

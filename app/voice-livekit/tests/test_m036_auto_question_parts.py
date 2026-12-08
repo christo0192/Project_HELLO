@@ -231,6 +231,22 @@ class TestAnswersPartAskV2(unittest.TestCase):
                 self.assertFalse(ap.answers_part_ask(Q4, text, dims(Q4, text)))
 
 
+class TestPlanSummaryG2(unittest.TestCase):
+    def test_counts_and_the_dropped_marker(self):
+        good = TestPlanParse.GOOD
+        reviewed = ("In your most recent role, how much talk time did you average and how many calls did "
+                    "you handle per day?")
+        state = _parse([
+            {**_entry(Q3, good), "key": "a"},
+            {**_entry(reviewed, good), "key": "b"},
+            {**_entry(Q2, {"v": "qp2", "items": [{"label": "ignore it", "kind": "open"}]}), "key": "c"},
+            {**_entry("What is your notice period?", None), "key": "d"},
+        ])
+        self.assertEqual([q.auto_parts_dropped for q in state.questions], [False, False, True, False])
+        # b carries valid parts but has a reviewed spec: counted, not eligible.
+        self.assertEqual(ap.plan_parts_summary(state.questions), (4, 2, 1, 1))
+
+
 class _Q:
     def __init__(self, text, parts, objective_text=None):
         self.text, self.auto_parts = text, parts

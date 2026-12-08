@@ -50,6 +50,7 @@ import {
   type QuestionPartsStore,
 } from '../../lib/question-parts-jobs.js';
 import { createQuestionPartsStore } from '../../lib/question-parts-store.js';
+import { withPartsCache } from '../../lib/question-parts-cache.js';
 import { supabase } from '../../lib/supabase.js';
 import { env } from '../../lib/env.js';
 import { deriveAshbyProfilePhone, deriveCandidatePhone } from '../../lib/candidate-phone.js';
@@ -1689,7 +1690,8 @@ export function buildAshbyHandlers(
       const payload = asQuestionPartsPayload(job.payload);
       if (!payload) return;
       const outcome = await runQuestionPartsJob(payload, {
-        store: deps.questionPartsStore ?? createQuestionPartsStore(supabase),
+        // Wrapped so the job's reads and writes fill the call-start cache (G1).
+        store: withPartsCache(deps.questionPartsStore ?? createQuestionPartsStore(supabase)),
         model: questionPartsModel(),
         schedule: scheduleQuestionParts,
       });

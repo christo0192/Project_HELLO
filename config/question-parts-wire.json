@@ -1,0 +1,86 @@
+{
+  "ok": true,
+  "status": "ok",
+  "context": {
+    "session_id": "99999999-8888-4777-8666-555555555555",
+    "candidate_name": "Asha",
+    "status": "in_progress",
+    "role_title": "Sales Program Advisor",
+    "role_focus": null,
+    "role_required_skills": [],
+    "interviewer_instructions": null,
+    "candidate_evidence": {}
+  },
+  "plan": {
+    "source": "role_template",
+    "question_count": 3,
+    "questions": [
+      {
+        "key": "q10",
+        "text": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
+        "mandatory": false,
+        "hint": null,
+        "parts": {
+          "v": "qp2",
+          "items": [
+            {
+              "label": "whether they have sold tech courses in current or past roles",
+              "kind": "yes_no"
+            },
+            {
+              "label": "which courses they sold",
+              "kind": "named",
+              "when": {
+                "part": 1,
+                "answer": "yes"
+              }
+            },
+            {
+              "label": "what was the average ticket size for each course",
+              "kind": "figure",
+              "when": {
+                "part": 1,
+                "answer": "yes"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "q4",
+        "text": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
+        "mandatory": true,
+        "hint": null,
+        "parts": {
+          "v": "qp2",
+          "items": [
+            {
+              "label": "whether they have past experience working night shifts",
+              "kind": "yes_no"
+            },
+            {
+              "label": "whether they would be comfortable working from the Koramangala, Bangalore office",
+              "kind": "yes_no"
+            }
+          ]
+        }
+      },
+      {
+        "key": "q6",
+        "text": "What is your current yearly fixed CTC without any variable pay or incentives?",
+        "mandatory": true,
+        "hint": null
+      }
+    ]
+  },
+  "progress": {
+    "cursor": 0,
+    "next_key": "q10",
+    "completed_keys": [],
+    "plan_complete": false
+  },
+  "turns": [],
+  "gate_recorded": true,
+  "assessment_exists": false,
+  "already_scored": false
+}

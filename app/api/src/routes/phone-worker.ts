@@ -94,12 +94,8 @@ import {
 import { purgePhoneEngagementRecordings } from '../integrations/livekit-phone-dial/recording-purge.js';
 import { supabaseStorageRecordingStorage } from '../lib/retention.js';
 import { env } from '../lib/env.js';
-import {
-  createPlanPartsLookup,
-  planQuestionParts,
-  type PlanPartsLookup,
-  type PlanQuestionParts,
-} from '../lib/question-parts-attach.js';
+import { planQuestionParts, type PlanQuestionParts } from '../lib/question-parts-attach.js';
+import type { QuestionPartsStore } from '../lib/question-parts-jobs.js';
 import {
   createPhoneEgressClient,
   createPhoneEgressOutput,
@@ -546,11 +542,12 @@ const recordingFailedSchema = z
 export interface PhoneWorkerRouterDeps {
   readonly stores?: PhoneStores;
   /**
-   * The plan-question parts lookup (auto question parts). Production reads
-   * `question_parts`; tests inject one. Used only with QUESTION_PARTS_AUTO on,
-   * and always under PLAN_PARTS_TIMEOUT_MS.
+   * The `question_parts` database layer (auto question parts). Production
+   * builds the real store; tests inject one. Used only with
+   * QUESTION_PARTS_AUTO on, behind the in-process cache, and only for cache
+   * misses under PLAN_PARTS_TIMEOUT_MS.
    */
-  readonly questionParts?: PlanPartsLookup;
+  readonly questionPartsStore?: QuestionPartsStore;
   /** Read-only appointment/attempt seam for proposal validation. */
   readonly readStore?: PhoneReadStore;
   /** Resolves an attempt to its engagement. Injected so tests need no DB. */
@@ -981,10 +978,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
     ?? (async (sessionId: string): Promise<void> => {
       await runAssessment(sessionId, { source: 'phone' });
     });
-  const questionPartsLookup = (): PlanPartsLookup => deps.questionParts ?? createPlanPartsLookup();
-  /** The parts to attach to this state's plan (never throws, bounded). */
+  /** The parts to attach to this state's plan (cache first; never throws, bounded). */
   const partsFor = (state: PhoneAssessmentState) =>
-    planQuestionParts(state.questions, questionPartsLookup());
+    planQuestionParts(state.questions, deps.questionPartsStore);
   const assessmentQueue = deps.assessmentQueue
     ?? new Queue(new PgAdapter(supabase as never), { defaultMaxAttempts: 5 });
   // Test routers that inject scoreSession retain the synchronous contract;
