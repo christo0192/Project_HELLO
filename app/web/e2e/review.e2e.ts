@@ -399,7 +399,7 @@ test.describe('Review, the log header', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page);
     const header = panel.locator('[data-log-header]');
-    const tops = await header.evaluate((el) => new Set([...el.querySelectorAll('dt')].map((dt) => Math.round(dt.getBoundingClientRect().top))).size);
+    const tops = await header.evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size);
     expect(tops, 'the line wrapped').toBe(1);
     // Space parts the blocks now, not rules (owner, 2026-12-08).
     expect(await header.evaluate((el) => [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderBottomWidth])).toEqual(['0px', '0px']);
@@ -742,7 +742,7 @@ test.describe('Review, the rubric', () => {
     const picker = panel.locator('#sync-session-select');
     await expect(picker).toBeVisible();
     expect((await picker.boundingBox())!.height, 'the picker wrapped').toBeLessThanOrEqual(26);
-    expect(await panel.locator('[data-log-header]').evaluate((el) => new Set([...el.querySelectorAll('dt')].map((dt) => Math.round(dt.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
+    expect(await panel.locator('[data-log-header]').evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
     await pressedQuoteInView(page, panel);
   });
 
@@ -758,7 +758,7 @@ test.describe('Review, the rubric', () => {
     const picker = panel.locator('#sync-session-select');
     await expect(picker).toBeVisible();
     expect((await picker.boundingBox())!.height, 'the picker wrapped').toBeLessThanOrEqual(26);
-    expect(await panel.locator('[data-log-header]').evaluate((el) => new Set([...el.querySelectorAll('dt')].map((dt) => Math.round(dt.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
+    expect(await panel.locator('[data-log-header]').evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
     await pressedQuoteInView(page, panel);
   });
 
@@ -1510,7 +1510,7 @@ test.describe('Review, the Ashby deep link', () => {
     const panel = page.getByRole('tabpanel', { name: 'Review' });
     const header = panel.locator('[data-log-header]');
     await expect(panel.locator('[data-call-strip]')).toBeVisible();
-    expect(await header.evaluate((el) => new Set([...el.querySelectorAll('dt')].map((dt) => Math.round(dt.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
+    expect(await header.evaluate((el) => new Set([...el.querySelectorAll('dl > div')].map((cell) => Math.round(cell.getBoundingClientRect().top))).size), 'the line wrapped').toBe(1);
     await expect(header).not.toContainText('Role');
     await expect(header).not.toContainText('Interviewer');
     await expect(header.getByText('Length', { exact: true })).toBeVisible();
@@ -1790,6 +1790,8 @@ test.describe('Review, a cue keeps the pane clear', () => {
     await holdTheRecording(page);
     const pressed = chip(panel, 'm-communication');
     const number = await pressed.getAttribute('data-seek-chip');
+    // In view first, as a reader's finger finds it: a click would scroll it in, and that is no jump.
+    await pressed.scrollIntoViewIfNeeded();
     const before = (await pressed.boundingBox())!;
     await pressed.click();
 

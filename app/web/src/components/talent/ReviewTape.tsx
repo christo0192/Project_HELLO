@@ -171,17 +171,24 @@ export const ReviewTape = forwardRef<ReviewTapeHandle, ReviewTapeProps>(function
               {position.consentTag}
             </p>
           )}
-          {loading ? (
-            <p role="status" className="text-meta text-ink-secondary">
-              {LOADING_RECORDING}
-            </p>
-          ) : failed ? (
-            <p role="alert" className="text-meta text-ink">
-              {plainErrorText(recording.message ?? '')}
-            </p>
-          ) : (
-            <p className="text-meta text-ink-tertiary">{note}</p>
-          )}
+          {/* The note's room is kept while a shorter word stands in its place, so the line never re-wraps
+              and nothing below it moves when loading starts. Kept by an unseen copy that no one reads. */}
+          <span
+            data-tape-room={typeof note === 'string' ? note : undefined}
+            className="grid after:invisible after:col-start-1 after:row-start-1 after:text-meta after:content-[attr(data-tape-room)]"
+          >
+            {loading ? (
+              <p role="status" className="col-start-1 row-start-1 text-meta text-ink-secondary">
+                {LOADING_RECORDING}
+              </p>
+            ) : failed ? (
+              <p role="alert" className="col-start-1 row-start-1 text-meta text-ink">
+                {plainErrorText(recording.message ?? '')}
+              </p>
+            ) : (
+              <p className="col-start-1 row-start-1 text-meta text-ink-tertiary">{note}</p>
+            )}
+          </span>
           {recording.phase === 'error' && (
             <button type="button" onClick={onRetry} className="textlink text-meta font-medium text-ink">
               Try again
