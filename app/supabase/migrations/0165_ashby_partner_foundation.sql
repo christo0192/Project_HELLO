@@ -296,6 +296,9 @@ create index if not exists idx_partner_request_log_at
 
 alter table screening_v2.partner_request_log enable row level security;
 revoke all on screening_v2.partner_request_log from public, anon, authenticated;
+-- 0001 sets `alter default privileges ... grant all on tables to service_role`, so a new
+-- table starts with UPDATE: take everything away first, then grant append and prune only.
+revoke all on screening_v2.partner_request_log from service_role;
 grant select, insert, delete on screening_v2.partner_request_log to service_role;
 
 -- ═══════════════════════════════════════════════════════════════════════

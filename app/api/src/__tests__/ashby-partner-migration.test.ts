@@ -62,6 +62,14 @@ describe('0165 posture', () => {
     expect(grants[0]![2]).toBe('service_role');
   });
 
+  it('the request log is append and prune only: the house default grant is revoked before the narrow one', () => {
+    // 0001 grants ALL on new tables to service_role by default, so listing three privileges is not enough.
+    const revoke = code.indexOf('revoke all on screening_v2.partner_request_log from service_role;');
+    const grant = code.indexOf('grant select, insert, delete on screening_v2.partner_request_log to service_role;');
+    expect(revoke).toBeGreaterThan(-1);
+    expect(grant).toBeGreaterThan(revoke);
+  });
+
   it('grants nothing to anon or authenticated anywhere', () => {
     expect(code).not.toMatch(/grant [^;]* to [^;]*\b(anon|authenticated|public)\b/);
   });
