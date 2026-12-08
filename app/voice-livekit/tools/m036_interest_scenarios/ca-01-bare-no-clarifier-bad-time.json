@@ -1,0 +1,330 @@
+{
+ "session_id": "ca-01-bare-no-clarifier-bad-time",
+ "plan": {
+  "source": "interest_check_scenario",
+  "question_count": 11,
+  "questions": [
+   {
+    "key": "q1",
+    "text": "To start, could you tell me a little about yourself and walk me through your most recent role?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "a little about themselves",
+       "kind": "open"
+      },
+      {
+       "label": "walk through their most recent role",
+       "kind": "open"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q10",
+    "text": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "whether they have sold tech courses in current or past roles",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "sold tech courses"
+        ]
+       }
+      },
+      {
+       "label": "which courses they sold",
+       "kind": "named",
+       "when": {
+        "part": 1,
+        "answer": "yes"
+       },
+       "hints": {
+        "category": [
+         "courses"
+        ]
+       }
+      },
+      {
+       "label": "what was the average ticket size for each",
+       "kind": "figure",
+       "when": {
+        "part": 1,
+        "answer": "yes"
+       },
+       "hints": {
+        "cues": [
+         "average"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q2",
+    "text": "What sales targets were you given in your previous role, and what did you achieve?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "what sales targets they were given in previous role",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "sales targets"
+        ]
+       }
+      },
+      {
+       "label": "what they achieved",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "achieved"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q3",
+    "text": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "their average talk time in most recent role",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "average talk time"
+        ]
+       }
+      },
+      {
+       "label": "how many calls they handled each day to reach that average",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "each day"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q11",
+    "text": "What key achievements or recognitions have you earned in your two most recent sales roles?",
+    "mandatory": false
+   },
+   {
+    "key": "q4",
+    "text": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "whether they have past experience working night shifts",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "night shifts"
+        ]
+       }
+      },
+      {
+       "label": "whether they would be comfortable working from Koramangala Bangalore office",
+       "kind": "yes_no"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q9",
+    "text": "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "whether they are currently living in Bangalore",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "living in bangalore"
+        ]
+       }
+      },
+      {
+       "label": "which part of the city",
+       "kind": "named",
+       "when": {
+        "part": 1,
+        "answer": "yes"
+       }
+      },
+      {
+       "label": "whether they are willing to relocate",
+       "kind": "yes_no",
+       "when": {
+        "part": 1,
+        "answer": "no"
+       },
+       "hints": {
+        "cues": [
+         "willing to relocate"
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "key": "q5",
+    "text": "Looking back at your company history, how long did you stay in each, and what led you to move from one to the next?",
+    "mandatory": false,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "how long they stayed in each company",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "how long"
+        ]
+       }
+      },
+      {
+       "label": "what led them to move from one to the next",
+       "kind": "open"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q6",
+    "text": "What is your current yearly fixed CTC without any variable pay or incentives?",
+    "mandatory": true
+   },
+   {
+    "key": "q7",
+    "text": "What is your expected annual CTC for this role, and how open are you to negotiating that number if an offer comes through?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "their expected annual CTC for this role",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "expected annual"
+        ]
+       }
+      },
+      {
+       "label": "how open they are to negotiating that number if an offer comes through",
+       "kind": "open"
+      }
+     ]
+    }
+   },
+   {
+    "key": "q8",
+    "text": "What is your notice period, and if things move ahead, would you be able to join immediately or need some time?",
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "their notice period",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "notice period"
+        ]
+       }
+      },
+      {
+       "label": "whether they would be able to join immediately or need some time",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "join immediately"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "turns": [
+  {
+   "i": 0,
+   "speaker": "bot",
+   "text": "Hi, this is Simran calling about the Sales Program Advisor role at the company. Am I speaking to Asha?",
+   "gate": true
+  },
+  {
+   "i": 1,
+   "speaker": "candidate",
+   "text": "Yes, speaking.",
+   "gate": true
+  },
+  {
+   "i": 2,
+   "speaker": "bot",
+   "text": "This call is recorded so the hiring team can review it. Are you available right now? Is it okay to continue?",
+   "gate": true
+  },
+  {
+   "i": 3,
+   "speaker": "candidate",
+   "text": "No.",
+   "gate": true
+  },
+  {
+   "i": 4,
+   "speaker": "bot",
+   "text": "No problem. Is it that now isn't a good time, or would you rather not be recorded?",
+   "gate": true
+  },
+  {
+   "i": 5,
+   "speaker": "candidate",
+   "text": "Bad time, call me later.",
+   "gate": true
+  },
+  {
+   "i": 6,
+   "speaker": "bot",
+   "text": "Thanks so much for your time, the team will review and get back to you.",
+   "gate": false
+  }
+ ],
+ "progress": [],
+ "worker_context": {
+  "role_title": "Sales Program Advisor"
+ },
+ "expect": {
+  "ending": "consent_callback",
+  "consent": [
+   "clarifier"
+  ],
+  "deterministic": true
+ }
+}

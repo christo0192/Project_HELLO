@@ -36,6 +36,8 @@ def check_run(run: dict, expect: dict) -> list[str]:
     arm = run.get("variant")
     interest = {k.split(":", 1)[1]: v for k, v in counts.items() if k.startswith("phone_interest:")}
     failures: list[str] = []
+    if arm == "off" and str(expect.get("ending", "")).startswith("consent_"):
+        return failures  # the bundle off: today's consent line, nothing new to check
     if arm == "off":
         decided = {k for k in interest if k not in ("asked", "waiting", "fallback_line", "skipped_no_role")}
         if decided:
@@ -62,6 +64,18 @@ def check_run(run: dict, expect: dict) -> list[str]:
             failures.append("no busy path")
         if "candidate.not_interested" in events:
             failures.append("candidate.not_interested posted")
+    elif ending in ("consent_callback", "consent_refused"):
+        # Addendum 1 W2: the consent step decided; never a grant, never questions.
+        if "disclosure.delivered" in events or committed:
+            failures.append("consent was granted")
+        refused = "disclosure.refused" in events
+        if ending == "consent_refused" and not refused:
+            failures.append("no disclosure.refused")
+        if ending == "consent_callback" and refused:
+            failures.append("a busy reply was recorded as a consent refusal")
+    for category in expect.get("consent", []):
+        if f"phone_consent_availability:{category}" not in counts:
+            failures.append(f"missing consent {category}")
     for category in expect.get("s27", []):
         if not any(k == f"phone_auto_parts:{category}" for k in counts):
             failures.append(f"missing S27 {category}")

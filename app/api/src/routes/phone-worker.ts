@@ -209,6 +209,9 @@ export type WorkerPhoneEvent = (typeof WORKER_PHONE_EVENTS)[number];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** The consent notice versions a worker may state (addendum 1, W2.3). */
+export const PHONE_CONSENT_NOTICE_VERSIONS = ['phone_consent_v2_availability'] as const;
+
 const workerEventSchema = z
   .object({
     attempt_id: z.string().regex(UUID_RE),
@@ -234,6 +237,10 @@ const workerEventSchema = z
     // audio was gone) or destroy evidence we promised to keep. Absent/false is
     // the safe reading: keep the artifact.
     recording_discarded: z.boolean().optional(),
+    // ADDENDUM 1 W2.3: the consent wording the candidate heard, a fixed code,
+    // sent only with `disclosure.delivered` and stored as that event's ledger
+    // metadata. Absent = the earlier wording (every consent before it).
+    notice_version: z.enum(PHONE_CONSENT_NOTICE_VERSIONS).optional(),
   })
   .strict();
 
@@ -1026,6 +1033,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         eventType: parsed.data.event_type,
         attemptId: parsed.data.attempt_id,
         epoch: parsed.data.epoch ?? undefined,
+        ...(parsed.data.event_type === 'disclosure.delivered' && parsed.data.notice_version !== undefined
+          ? { metadata: { notice_version: parsed.data.notice_version } }
+          : {}),
         now: now(),
       });
       // ── WHY THERE IS NO EARLY LEASE RENEWAL HERE ────────────────────

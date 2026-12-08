@@ -461,6 +461,52 @@ describe('P5 worker route — auth is the existing worker secret', () => {
   });
 });
 
+// Addendum 1 W2.3: the consent notice version rides on disclosure.delivered.
+describe('P5 worker route — consent notice version', () => {
+  it('stores the stated notice version as the disclosure event metadata', async () => {
+    const h = build();
+    const res = await post(h, '/events', {
+      attempt_id: ATTEMPT,
+      event_type: 'disclosure.delivered',
+      notice_version: 'phone_consent_v2_availability',
+    });
+    expect(res.status).toBe(200);
+    expect(h.applyEvent.mock.calls[0][0]).toMatchObject({
+      eventType: 'disclosure.delivered',
+      metadata: { notice_version: 'phone_consent_v2_availability' },
+    });
+  });
+
+  it('a disclosure without a version stores no metadata (the earlier wording)', async () => {
+    const h = build();
+    const res = await post(h, '/events', { attempt_id: ATTEMPT, event_type: 'disclosure.delivered' });
+    expect(res.status).toBe(200);
+    expect(h.applyEvent.mock.calls[0][0]).not.toHaveProperty('metadata');
+  });
+
+  it('an unknown notice version is refused, never stored', async () => {
+    const h = build();
+    const res = await post(h, '/events', {
+      attempt_id: ATTEMPT,
+      event_type: 'disclosure.delivered',
+      notice_version: 'made up',
+    });
+    expect(res.status).toBe(400);
+    expect(h.applyEvent).not.toHaveBeenCalled();
+  });
+
+  it('a version on another event is not stored', async () => {
+    const h = build();
+    const res = await post(h, '/events', {
+      attempt_id: ATTEMPT,
+      event_type: 'classify.human',
+      notice_version: 'phone_consent_v2_availability',
+    });
+    expect(res.status).toBe(200);
+    expect(h.applyEvent.mock.calls[0][0]).not.toHaveProperty('metadata');
+  });
+});
+
 // ═══════════════════════════════════════════════════════════════════════
 // The master switch
 // ═══════════════════════════════════════════════════════════════════════

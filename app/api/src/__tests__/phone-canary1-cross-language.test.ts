@@ -141,6 +141,19 @@ describe('1. every fixed line is identical on both sides', () => {
     expect(CANARY1_DISCLOSURE_TEXT).toContain('not being recorded');
   });
 
+  it('the availability consent line (addendum 1, W2) is the Legal-approved text', () => {
+    // Owner + Legal 2026-12-08: the recording sentence verbatim, then availability, then consent.
+    expect(pyString(PHONE_PY, 'PHONE_CONSENT_AVAILABILITY_TEXT')).toBe(
+      'This call is recorded so the hiring team can review it. Are you available right now? Is it okay to continue?',
+    );
+    expect(pyString(PHONE_PY, 'PHONE_CONSENT_AVAILABILITY_CLARIFY_TEXT')).toBe(
+      "No problem. Is it that now isn't a good time, or would you rather not be recorded?",
+    );
+    expect(pyString(PHONE_PY, 'PHONE_DISCLOSURE_RECORDING_SENTENCE')).toBe(
+      'This call is recorded so the hiring team can review it.',
+    );
+  });
+
   it('no spoken line carries a digit run the worker guard would refuse', () => {
     for (const line of [CANARY1_DISCLOSURE_TEXT, CANARY1_CLOSING_TEXT, ...CANARY1_QUESTIONS]) {
       expect(/\d{7,}/.test(line), `digit run in: ${line.slice(0, 40)}`).toBe(false);

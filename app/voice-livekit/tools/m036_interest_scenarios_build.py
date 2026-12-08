@@ -75,9 +75,33 @@ SCENARIOS = {
 }
 
 
+#: Addendum 1 W2 (every call, the agent flag off): the consent step's replies
+#: to the availability consent line, and the ending each must reach.
+CONSENT_LINE = ("This call is recorded so the hiring team can review it. Are you available right now? "
+                "Is it okay to continue?")
+CLARIFY = "No problem. Is it that now isn't a good time, or would you rather not be recorded?"
+CONSENT_SCENARIOS = {
+    "ca-01-bare-no-clarifier-bad-time": (["No.", "Bad time, call me later."],
+                                         {"ending": "consent_callback", "consent": ["clarifier"]}),
+    "ca-02-bare-no-clarifier-not-recorded": (["No.", "I don't want to be recorded."],
+                                             {"ending": "consent_refused", "consent": ["clarifier"]}),
+    "ca-03-busy-at-consent": (["No, I'm driving right now."], {"ending": "consent_callback", "consent": []}),
+}
+for _name, (_replies, _expect) in CONSENT_SCENARIOS.items():
+    SCENARIOS[_name] = ([], None, _expect, True, False)
+
+
 def build_source(name: str, plan: list[dict]) -> dict:
     interest, replies, expect, det, flag = SCENARIOS[name]
     turns = [{"speaker": s, "text": t, "gate": True} for s, t in cf.GATE]
+    if name in CONSENT_SCENARIOS:
+        consent = CONSENT_SCENARIOS[name][0]
+        turns = [{"speaker": s, "text": t, "gate": True} for s, t in cf.GATE[:2]]
+        turns.append({"speaker": "bot", "text": CONSENT_LINE, "gate": True})
+        for index, text in enumerate(consent):
+            if index:
+                turns.append({"speaker": "bot", "text": CLARIFY, "gate": True})
+            turns.append({"speaker": "candidate", "text": text, "gate": True})
     if flag:
         turns.append({"speaker": "bot", "text": INTEREST_LINE, "gate": False})
         for index, text in enumerate(interest):

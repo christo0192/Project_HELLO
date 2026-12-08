@@ -119,6 +119,7 @@ kill_timeout = 300
   PHONE_AUTO_PARTS_CONFLICT_HOLD = "on"
   # The opening interest check, per agent (roles.interest_check; rollback: "off").
   PHONE_INTEREST_CHECK = "on"
+  PHONE_CONSENT_AVAILABILITY = "on"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

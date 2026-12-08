@@ -132,6 +132,9 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     # The opening interest check's worker switch: effective only for an agent
     # whose interest_check flag is on ("off" = no agent gets it).
     ("PHONE_INTEREST_CHECK", "on"),
+    # Addendum 1 W2: the availability consent line on EVERY phone call
+    # ("off" = today's consent line and reading, byte for byte).
+    ("PHONE_CONSENT_AVAILABILITY", "on"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

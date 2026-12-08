@@ -230,9 +230,10 @@ class ScenarioToolsIC6(unittest.TestCase):
         self.assertEqual(len(calls), len(build.SCENARIOS))
         for call in calls:
             source = __import__("json").loads((build.OUT / f"{call.source_id}.json").read_text(encoding="utf-8"))
-            self.assertIn(source["expect"]["ending"], ("questions", "not_interested", "callback"))
+            self.assertIn(source["expect"]["ending"], ("questions", "not_interested", "callback",
+                                                       "consent_callback", "consent_refused"))
             flagged = (call.worker_context or {}).get("interest_check") is True
-            self.assertEqual(flagged, call.source_id != "ic-16-feature-off-baseline")
+            self.assertEqual(flagged, call.source_id.startswith("ic-") and call.source_id != "ic-16-feature-off-baseline")
 
     def test_checker_reads_endings(self):
         from tools import m036_interest_scenarios_check as check
@@ -245,6 +246,11 @@ class ScenarioToolsIC6(unittest.TestCase):
         self.assertTrue(check.check_run(yes, {"ending": "not_interested", "decisions": []}))
         off = {"variant": "off", "production_log_counts": {"phone_interest:interested": 1}, "api": {}}
         self.assertTrue(check.check_run(off, {}))
+        # Addendum 1 W2: a busy reply recorded as a refusal fails; a refusal ending needs the event.
+        refused = {"variant": "on", "production_log_counts": {"phone_consent_availability:clarifier": 1},
+                   "api": {"events": [{"event": "disclosure.refused"}], "boundaries": []}}
+        self.assertTrue(check.check_run(refused, {"ending": "consent_callback", "consent": ["clarifier"]}))
+        self.assertEqual(check.check_run(refused, {"ending": "consent_refused", "consent": ["clarifier"]}), [])
 
     def test_judge_eval_uses_the_interest_prompt_bytes(self):
         from tools import m036_interest_judge_eval as ev

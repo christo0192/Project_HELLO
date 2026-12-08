@@ -401,7 +401,7 @@ class FakeEventClient:
         return outcome
 
     async def post_event(self, attempt_id, event_type, *, epoch=None, session_id=None,
-                         recording_discarded=False):
+                         recording_discarded=False, notice_version=None):
         # 0108: the worker states a DISCARD explicitly, because the event
         # type cannot carry it — the default identity-mismatch terminal is
         # the same event an ordinary deferral posts, and that one's audio is
@@ -2349,7 +2349,7 @@ class _ResumeScriptClient(_AtomicEventClient):
         self._script = {k: list(v) for k, v in (script or {}).items()}
 
     async def post_event(self, attempt_id, event_type, *, epoch=None, session_id=None,
-                         recording_discarded=False):
+                         recording_discarded=False, notice_version=None):
         self.discard_flags.append((event_type, bool(recording_discarded)))
         self.timeline.append(f"event:{event_type}")
         self.calls.append((attempt_id, event_type, {"epoch": epoch, "session_id": session_id}))
@@ -20216,7 +20216,7 @@ class _FlakyPurgeClient(FakeEventClient):
         self.purge_posts = 0
 
     async def post_event(self, attempt_id, event_type, *, epoch=None, session_id=None,
-                         recording_discarded=False):
+                         recording_discarded=False, notice_version=None):
         # 0108: the worker states a DISCARD explicitly, because the event
         # type cannot carry it — the default identity-mismatch terminal is
         # the same event an ordinary deferral posts, and that one's audio is

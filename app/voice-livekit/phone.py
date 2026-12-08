@@ -449,6 +449,37 @@ PHONE_DISCLOSURE_CONTINUATION_TEXT = (
     "review it. Is it okay to continue?"
 )
 
+#: ADDENDUM 1, W2 (owner, Legal-approved 2026-12-08): the consent line of
+#: EVERY conversational-flow phone call asks three things: the recording
+#: notice (`PHONE_DISCLOSURE_RECORDING_SENTENCE`, verbatim, its own sentence),
+#: whether they are available now, and whether it is okay to continue. Fixed
+#: text, never model-worded. Behind `PHONE_CONSENT_AVAILABILITY` (launch on);
+#: off is today's continuation line and today's reading, byte for byte. A plain
+#: literal so the API's cross-language contract test can extract it.
+PHONE_CONSENT_AVAILABILITY_TEXT = (
+    "This call is recorded so the hiring team can review it. Are you available "
+    "right now? Is it okay to continue?"
+)
+#: W2.5: the ONE clarifier for a bare "no" to the availability consent line
+#: (once per call, fixed: it sits in the consent step).
+PHONE_CONSENT_AVAILABILITY_CLARIFY_TEXT = (
+    "No problem. Is it that now isn't a good time, or would you rather not be "
+    "recorded?"
+)
+#: W2.3: the notice version a consent to the availability line is recorded
+#: under (`disclosure.delivered` metadata). Rows without a marker heard the
+#: earlier wording (every call before this change, and the switch off).
+PHONE_CONSENT_NOTICE_VERSION_AVAILABILITY = "phone_consent_v2_availability"
+PHONE_CONSENT_AVAILABILITY_FLAG = "PHONE_CONSENT_AVAILABILITY"
+
+
+def phone_consent_availability_enabled() -> bool:
+    """W2.4: the bundle config value ``PHONE_CONSENT_AVAILABILITY`` (launch
+    ``on``) under the M036 bundle master. Not per agent: on = every call."""
+    raw = os.getenv(PHONE_CONSENT_AVAILABILITY_FLAG)
+    child = (raw if raw is not None else "on").strip().lower() == "on"
+    return child and phone_m036_bundle.master_on()
+
 # Refusal closings. None of these claims that a recording was made, kept, or
 # deleted — the worker cannot know, and a wrong claim here is unrecoverable.
 PHONE_REFUSED_TEXT = (
@@ -525,11 +556,48 @@ _CONSENT_REASK_TEXTS: dict[str, str] = {
 }
 
 
-def phone_consent_reask_text(reason: Any) -> str:
-    """The consent re-ask for ``reason``; an unknown reason is ``unclear``."""
+def phone_consent_reask_text(reason: Any, *, cold_role: Any = None) -> str:
+    """The consent re-ask for ``reason``; an unknown reason is ``unclear``.
+
+    ``cold_role`` (addendum 1, W3): the agent's opening interest check is on,
+    so the candidate is called cold. The question re-ask then names the role
+    and never says they applied. None: today's copy, byte for byte.
+    """
+    if cold_role is not None and reason == CONSENT_REASK_QUESTION:
+        return phone_cold_consent_reask_question_text(cold_role)
     return _CONSENT_REASK_TEXTS.get(
         reason if isinstance(reason, str) else "", PHONE_CONSENT_REASK_UNCLEAR_TEXT,
     )
+
+
+# ── Addendum 1 W3 (owner + Legal 2026-12-08): no "you applied" when called cold ──
+_COLD_REASK_PREFIX = "Sure. It's a short screening call about "
+_COLD_REASK_SUFFIX = (
+    " at Interview Kickstart. This call is recorded so the hiring team can "
+    "review it. Is it okay if we carry on?"
+)
+PHONE_CONSENT_FAQ_COLD_ROLE_UNKNOWN_TEXT = "It's about a role at Interview Kickstart."
+_COLD_FAQ_ROLE_SUFFIX = " role at Interview Kickstart."
+
+
+def _cold_role(role_title: Any) -> str | None:
+    role = " ".join(str(role_title or "").split())
+    return role if role and len(role) <= _CONSENT_FAQ_ROLE_MAX_CHARS else None
+
+
+def phone_cold_consent_reask_question_text(role_title: Any) -> str:
+    """W3: the question re-ask for a cold call (the role, never "applied")."""
+    role = _cold_role(role_title)
+    subject = f"the {role} role" if role else "a role"
+    return f"{_COLD_REASK_PREFIX}{subject}{_COLD_REASK_SUFFIX}"
+
+
+def phone_cold_consent_faq_role_text(role_title: Any) -> str:
+    """W3: "what role?" on a cold call."""
+    role = _cold_role(role_title)
+    if role is None:
+        return PHONE_CONSENT_FAQ_COLD_ROLE_UNKNOWN_TEXT
+    return f"{_CONSENT_FAQ_ROLE_PREFIX}{role}{_COLD_FAQ_ROLE_SUFFIX}"
 
 
 # ── Fixed answers to a question asked at the consent turn (M013 S01 T05) ─────
@@ -579,8 +647,11 @@ def _consent_faq_role_text(role_title: Any) -> str:
     return f"{_CONSENT_FAQ_ROLE_PREFIX}{role}{_CONSENT_FAQ_ROLE_SUFFIX}"
 
 
-def phone_consent_faq_text(kind: Any, *, role_title: Any = None) -> Optional[str]:
+def phone_consent_faq_text(kind: Any, *, role_title: Any = None, cold: bool = False) -> Optional[str]:
     """The fixed answer to a consent-turn question of ``kind``, or None.
+
+    ``cold`` (addendum 1, W3): the opening interest check is on; the role
+    answer never says the candidate applied.
 
     ``None`` (an ``other`` question, or anything unknown) means no fixed
     answer exists: the caller speaks the question re-ask
@@ -591,7 +662,7 @@ def phone_consent_faq_text(kind: Any, *, role_title: Any = None) -> Optional[str
     if kind == CONSENT_FAQ_WHO_REVIEWS:
         return PHONE_CONSENT_FAQ_WHO_REVIEWS_TEXT
     if kind == CONSENT_FAQ_WHAT_ROLE:
-        return _consent_faq_role_text(role_title)
+        return phone_cold_consent_faq_role_text(role_title) if cold else _consent_faq_role_text(role_title)
     if kind == CONSENT_FAQ_IS_AI:
         return phone_ai_identity_sentence()
     return None
@@ -630,8 +701,8 @@ def phone_disclosure_line_start(text: Any) -> bool:
     if not isinstance(text, str):
         return False
     clean = text.strip()
-    starts = {PHONE_DISCLOSURE_TEXT, PHONE_DISCLOSURE_CONTINUATION_TEXT}
-    for line in (PHONE_DISCLOSURE_TEXT, PHONE_DISCLOSURE_CONTINUATION_TEXT):
+    starts = {PHONE_DISCLOSURE_TEXT, PHONE_DISCLOSURE_CONTINUATION_TEXT, PHONE_CONSENT_AVAILABILITY_TEXT}
+    for line in (PHONE_DISCLOSURE_TEXT, PHONE_DISCLOSURE_CONTINUATION_TEXT, PHONE_CONSENT_AVAILABILITY_TEXT):
         part_a, _ = phone_split_consent_line(line)
         if part_a.strip():
             starts.add(part_a.strip())
@@ -776,7 +847,8 @@ def phone_identity_instruction(candidate_name: Any, reason_role: Any = None) -> 
     take the answer the identity classifier is waiting for.
     """
     first = phone_safe_first_name(candidate_name)
-    who = first or "the person who applied"
+    # Addendum 1 W3: a cold call (the opener names the role) never says they applied.
+    who = first or ("the right person" if reason_role else "the person who applied")
     return (
         "You are Christy, an AI voice assistant calling from "
         f"{_COMPANY}. This is the very first thing you say on the call. Greet "
@@ -1081,6 +1153,9 @@ def gate_copy_texts() -> frozenset[str]:
         # skip, binding the candidate's first answer to the disclosure text
         # instead of Q1.
         PHONE_DISCLOSURE_CONTINUATION_TEXT,
+        # Addendum 1 W2: the availability consent line and its one clarifier.
+        PHONE_CONSENT_AVAILABILITY_TEXT,
+        PHONE_CONSENT_AVAILABILITY_CLARIFY_TEXT,
         # M013 S01 T02: the reason-specific consent re-asks and the deferral
         # goodbye. Unregistered, any of them would reach `latest_assistant[0]`
         # and break the Q1 priming guard exactly as described above.
@@ -1094,6 +1169,7 @@ def gate_copy_texts() -> frozenset[str]:
         PHONE_CONSENT_FAQ_HOW_LONG_TEXT,
         PHONE_CONSENT_FAQ_WHO_REVIEWS_TEXT,
         PHONE_CONSENT_FAQ_ROLE_UNKNOWN_TEXT,
+        PHONE_CONSENT_FAQ_COLD_ROLE_UNKNOWN_TEXT,  # addendum 1 W3
         phone_ai_identity_sentence(),
         PHONE_CONSENT_REASK_AFTER_ANSWER_TEXT,
         *_split_parts_of(PHONE_DISCLOSURE_TEXT, PHONE_DISCLOSURE_CONTINUATION_TEXT),
@@ -1147,7 +1223,10 @@ def is_gate_copy(text: Any) -> bool:
     ) or (
         # M013 S01 T05: the consent-turn "what role?" answer names the role.
         clean.startswith(_CONSENT_FAQ_ROLE_PREFIX)
-        and clean.endswith(_CONSENT_FAQ_ROLE_SUFFIX)
+        and (clean.endswith(_CONSENT_FAQ_ROLE_SUFFIX) or clean.endswith(_COLD_FAQ_ROLE_SUFFIX))
+    ) or (
+        # Addendum 1 W3: the cold-call question re-ask names the role.
+        clean.startswith(_COLD_REASK_PREFIX) and clean.endswith(_COLD_REASK_SUFFIX)
     ) or (
         # M013 S01 T06: "Sure, what time tomorrow works? Anywhere between …".
         clean.startswith(_CALLBACK_PARTIAL_TIME_PREFIX)
@@ -2969,8 +3048,14 @@ class PhoneEventClient:
         epoch: int | None = None,
         session_id: str | None = None,
         recording_discarded: bool = False,
+        notice_version: str | None = None,
     ) -> PhoneApiOutcome:
         """Post one worker event. Fails closed on anything but a confirmed 200.
+
+        ``notice_version`` (addendum 1, W2.3): ONLY on `disclosure.delivered`,
+        the consent wording the candidate heard, a fixed code. An older API
+        (strict schema, no such key) answers 400: the post is then repeated
+        once without it, so a worker deployed first never loses the consent.
 
         There is deliberately NO ``metadata`` parameter. The server's request
         schema is ``.strict()`` and rejects an unknown key with a flat 400, so a
@@ -3012,8 +3097,15 @@ class PhoneEventClient:
         # an older server, whose schema is `.strict()`, still accepts the post.
         if recording_discarded:
             body["recording_discarded"] = True
+        if notice_version is not None and event_type == "disclosure.delivered":
+            body["notice_version"] = str(notice_version)
 
         response = await self._post(EVENTS_PATH, body, "event")
+        if isinstance(response, str) and response == _ERR_BUSINESS and "notice_version" in body:
+            _log.warn("unknown_event", error_type="phone_consent_notice",
+                      error_category="notice_version_refused_retry_without")
+            body.pop("notice_version")
+            response = await self._post(EVENTS_PATH, body, "event")
         if isinstance(response, str):
             return PhoneApiOutcome(False, error_category=response)
 
@@ -9078,6 +9170,13 @@ async def run_phone_gate(
         phone_gate_flow() == "conversational"
         and next_candidate_turn is not None
     )
+    # Addendum 1 W2: the fixed availability consent line, conversational flow
+    # only (the legacy combined opening is not spoken there). On, the consent
+    # line is never model-composed: no draft is started or taken.
+    consent_availability = identity_ran and phone_consent_availability_enabled()
+    if consent_availability:
+        compose_opening = None
+        speak_opening = None
 
     def _fixed_disclosure_text() -> str:
         """The consent disclosure, minus a self-introduction we already made.
@@ -9091,9 +9190,13 @@ async def run_phone_gate(
         untouched.
         """
         return (
-            PHONE_DISCLOSURE_CONTINUATION_TEXT if identity_ran
+            _continuation_text() if identity_ran
             else PHONE_DISCLOSURE_TEXT
         )
+
+    def _continuation_text() -> str:
+        """W2: the availability consent line when on (conversational flow)."""
+        return PHONE_CONSENT_AVAILABILITY_TEXT if consent_availability else PHONE_DISCLOSURE_CONTINUATION_TEXT
 
     def _ask_barrier() -> None:
         """Anchor the question about to be asked. Never fails the gate."""
@@ -9606,7 +9709,7 @@ async def run_phone_gate(
             # so the classifier and the notice are unaffected; it just does not
             # say hello twice.
             fallback = (
-                PHONE_DISCLOSURE_CONTINUATION_TEXT if heard
+                _continuation_text() if heard
                 else _fixed_disclosure_text()
             )
             await _say_consent_line(fallback)
@@ -9912,8 +10015,15 @@ async def run_phone_gate(
         return PhoneGateResult(CLASSIFY_HUMAN, events=events, spoken=spoken)
     events.append("classify.human")
 
+    # Addendum 1 W2.3: a consent to the availability line is recorded under
+    # its own notice version (no marker: the earlier wording, as before).
+    notice_kwargs = (
+        {"notice_version": PHONE_CONSENT_NOTICE_VERSION_AVAILABILITY}
+        if consent_availability and PHONE_CONSENT_AVAILABILITY_TEXT in opening_spoken else {}
+    )
     disclosure = await client.post_event(
         attempt_id, "disclosure.delivered", epoch=epoch, session_id=session_id,
+        **notice_kwargs,
     )
     if not event_applied(disclosure):
         # Consent was given on the wire but not recorded. Proceeding would score

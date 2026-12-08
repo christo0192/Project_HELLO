@@ -48,14 +48,16 @@
         "PHONE_RECONNECT_PROBES": "fresh",
         "PHONE_AUTO_PARTS_READING": "code",
         "PHONE_AUTO_PARTS_CONFLICT_HOLD": "on",
-        "PHONE_INTEREST_CHECK": "on"
+        "PHONE_INTEREST_CHECK": "on",
+        "PHONE_CONSENT_AVAILABILITY": "on"
       },
       "configRollback": {
         "PHONE_FOLLOWUP_WORDING": "fixed",
         "PHONE_RECONNECT_PROBES": "none",
         "PHONE_AUTO_PARTS_READING": "model",
         "PHONE_AUTO_PARTS_CONFLICT_HOLD": "off",
-        "PHONE_INTEREST_CHECK": "off"
+        "PHONE_INTEREST_CHECK": "off",
+        "PHONE_CONSENT_AVAILABILITY": "off"
       }
     },
     "api": {

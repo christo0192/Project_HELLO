@@ -6187,6 +6187,25 @@ async def _judge_consent_reply(
     )
 
 
+def _availability_bare_no(text: Any) -> bool:
+    """W2.5: a bare "no" (or "nahi", "nope", "no no") with nothing else."""
+    return phone_interest.deterministic_reading(text) == phone_interest.BARE_NO
+
+
+def _availability_busy(text: Any) -> bool:
+    """W2.5: the reply says they are not available now (busy, driving, later),
+    with no recording objection and no "not interested"."""
+    value = str(text or "")
+    if not value.strip() or _RECORDING_CONFLICT_RE.search(value):
+        return False
+    if re.search(r"\b(?:not interested|record\w*|consent)\b", value, re.IGNORECASE):
+        return False
+    return bool(
+        (_BUSY_RE.search(value) and not _BUSY_VETO_RE.search(value))
+        or phone.phone_preconsent_callback_requested(value)
+    )
+
+
 async def _classify_phone_answer(
     turns: "asyncio.Queue[str]",
     say: Callable[[str], Any],
@@ -6201,8 +6220,12 @@ async def _classify_phone_answer(
     judge: "_GateJudgeWiring | None" = None,
     bot_line: "Callable[[], Any] | None" = None,
     role_title: Any = None,
+    cold_call: bool = False,
 ) -> str:
     """Read the response to the disclosure, re-asking at most once.
+
+    ``cold_call`` (addendum 1, W3): the agent's opening interest check is on,
+    so the fixed consent-step answers name the role and never say "applied".
 
     Each answer gets its OWN bounded wait (``answer_timeout_sec``, default
     ``phone.phone_classify_answer_timeout_sec()``): the first answer, and the
@@ -6275,6 +6298,14 @@ async def _classify_phone_answer(
     responsive = 0
     limit = max(1, attempts)
     question_extension_used = False
+    # Addendum 1 W2: the consent line asked availability too. A bare "no" gets
+    # ONE fixed clarifier (bad time, or not recorded?); a second bare no is
+    # read as unclear (today's re-ask rules); a busy "no" is never a refusal.
+    availability_line = (
+        phone.phone_consent_availability_enabled()
+        and phone.PHONE_CONSENT_AVAILABILITY_TEXT in _gate_bot_line(bot_line)
+    )
+    availability = {"clarified": False, "unclear": False, "just_clarified": False}
     attempt = -1
     while attempt + 1 < limit:
         attempt += 1
@@ -6363,6 +6394,25 @@ async def _classify_phone_answer(
             responsive += 1
         elif heard_ineligible:
             responsive += 1
+        availability["unclear"] = False
+        if availability_line and _availability_bare_no(text):
+            if not availability["clarified"]:
+                availability["clarified"] = True
+                if consumed is not None:
+                    consumed.append(text)
+                latch.note_reply(text, machine_match=False, source=gate_judge.SPOKE_SOURCE_CONSENT)
+                if budget is not None and not budget.can_ask("consent_reask"):
+                    # No time to clarify: never a refusal on a bare no here.
+                    return phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE
+                _log.info("unknown_event", error_type="phone_consent_availability",
+                          error_category="clarifier")
+                await say(phone.PHONE_CONSENT_AVAILABILITY_CLARIFY_TEXT)
+                availability["just_clarified"] = True
+                attempt -= 1  # the clarifier is not one of the consent re-asks
+                continue
+            if availability["just_clarified"]:
+                availability["unclear"] = True  # a bare no to the clarifier: today's unclear rules
+        availability["just_clarified"] = False
         # Classified against the latch as it stood BEFORE this reply: a reply
         # is judged machine or not on its own words, then (if it is not) it
         # sets the latch for everything after it. Only a CONFIRMED latch
@@ -6378,7 +6428,11 @@ async def _classify_phone_answer(
         reask_reason: str | None = None
         faq_kind: str | None = None
         evidence_item: Any = chosen
-        if judge is not None and isinstance(text, str) and text.strip():
+        if availability["unclear"]:
+            decision = None
+            _log.info("unknown_event", error_type="phone_consent_availability",
+                      error_category="second_bare_no_unclear")
+        if judge is not None and isinstance(text, str) and text.strip() and not availability["unclear"]:
             phase = (
                 gate_judge.PHASE_CONSENT if attempt == 0
                 else gate_judge.PHASE_CONSENT_RETRY
@@ -6414,6 +6468,13 @@ async def _classify_phone_answer(
                     and _carrier_callback_shaped(text)):
                 # M036 S08: a carrier's words are not a person (veto stays armed).
                 latch.note_carrier_reply(person_before=person_before)
+        if (availability_line and decision == phone.CLASSIFY_REFUSED
+                and _availability_busy(text)):
+            # W2.5: "no, I'm busy / driving / call later" says they are not
+            # available, never that they refuse the recording: the callback.
+            decision = phone.CLASSIFY_CALLBACK_REQUESTED
+            _log.info("unknown_event", error_type="phone_consent_availability",
+                      error_category="busy_not_refusal")
         if decision == phone.CLASSIFY_HUMAN and on_grant_evidence is not None:
             try:
                 on_grant_evidence(evidence_item)
@@ -6453,7 +6514,7 @@ async def _classify_phone_answer(
                 phase=reason,
             )
             answer = (
-                phone.phone_consent_faq_text(faq_kind, role_title=role_title)
+                phone.phone_consent_faq_text(faq_kind, role_title=role_title, cold=cold_call)
                 if reason == phone.CONSENT_REASK_QUESTION and faq_kind else None
             )
             if answer:
@@ -6462,7 +6523,8 @@ async def _classify_phone_answer(
                 await say(answer)
                 await say(phone.PHONE_CONSENT_REASK_AFTER_ANSWER_TEXT)
             else:
-                await say(phone.phone_consent_reask_text(reason))
+                await say(phone.phone_consent_reask_text(
+                    reason, cold_role=role_title if cold_call else None))
     if latch.spoke:
         # A PERSON SPOKE on this call (here or at the identity turn), so this
         # is not a voicemail, whatever happened after. RCA: session 32757295
@@ -21741,6 +21803,7 @@ async def _run_phone_session(
             judge=gate_judge_wiring,
             bot_line=lambda: gate_last_line[0],
             role_title=getattr(instruction_state, "role_title", None),
+            cold_call=interest_on,
         )
         if outcome == phone.CLASSIFY_HUMAN:
             # T07: consent granted in this call opens the revocation window.
@@ -21946,9 +22009,15 @@ async def _run_phone_session(
                 "yourself an AI, a bot, a voice assistant or an assistant. You "
                 "MUST include this exact sentence "
             )
+        # Addendum 1 W3: with the opening interest check on the call is cold,
+        # so the model is not told (and does not say) they applied.
+        purpose = (
+            "about a role the candidate may be a good match for. " if interest_on
+            else "about the candidate's job application. "
+        )
         opening_instructions = (
             f"You are Christy, an AI voice assistant calling from {phone._COMPANY} "
-            "about the candidate's job application. " + greeting_clause +
+            + purpose + greeting_clause +
             "verbatim, word for word, somewhere in your reply: "
             f"\"{phone.PHONE_DISCLOSURE_RECORDING_SENTENCE}\" "
             "Then ask whether it is okay to continue. Keep it to two or three "
