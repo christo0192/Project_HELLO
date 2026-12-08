@@ -84,9 +84,11 @@ REPAIR_REASONS = frozenset({
 S26_REPAIR_REASONS = frozenset({
     "s26_hold", "s26_parts", "s26_essential", "s26_partly", "s26_not_answered",
 })
+#: M036 S27: the auto-parts ask, named on the same trace line.
+S27_REPAIR_REASONS = frozenset({"s27_auto_parts"})
 REASONS = frozenset({
     "admitted", "legal", "admitted_over_busy", "lease_busy", "stale_epoch", "unlisted",
-}) | REPAIR_REASONS | S26_REPAIR_REASONS
+}) | REPAIR_REASONS | S26_REPAIR_REASONS | S27_REPAIR_REASONS
 
 _EPOCHS = itertools.count(1)
 
@@ -289,7 +291,7 @@ class SpeechAdmission:
         """M036 S24: name this turn's missed-answer repair on its trace line
         (``rejection_reason``) unless a routed line already set the reason.
         Synchronous; never admits, binds or refuses anything."""
-        if self.retired or reason not in (REPAIR_REASONS | S26_REPAIR_REASONS) or self._turn is None:
+        if self.retired or reason not in (REPAIR_REASONS | S26_REPAIR_REASONS | S27_REPAIR_REASONS)                 or self._turn is None:
             return
         if self._turn.get("reason") == "none":
             self._turn["reason"] = reason

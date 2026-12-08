@@ -33,7 +33,8 @@
         { "name": "PHONE_EARLY_ANSWER_MAPPING", "slice": "S23", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] },
         { "name": "PHONE_MISSED_ANSWER_REPAIR", "slice": "S24", "requires": ["PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS"], "profileRequires": [] },
         { "name": "PHONE_CASUAL_ACKS", "slice": "S25", "requires": ["PHONE_WARM_FACTUAL_REPLIES"], "profileRequires": [] },
-        { "name": "PHONE_DOUBT_PART_ASK", "slice": "S26", "requires": ["PHONE_MISSED_ANSWER_REPAIR", "PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS"], "profileRequires": [] }
+        { "name": "PHONE_DOUBT_PART_ASK", "slice": "S26", "requires": ["PHONE_MISSED_ANSWER_REPAIR", "PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS"], "profileRequires": [] },
+        { "name": "PHONE_AUTO_QUESTION_PARTS", "slice": "S27", "requires": ["PHONE_DOUBT_PART_ASK", "PHONE_MISSED_ANSWER_REPAIR", "PHONE_REPEAT_PRESENCE_REPAIR", "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS"], "profileRequires": [] }
       ],
       "config": {
         "PHONE_BULBUL_V4_VOICE": "simran_en_conversation",
@@ -71,10 +72,11 @@
     }
   ],
   "tabledStates": {
-    "launch-s24-s25-on": { "voice": ["PHONE_BULBUL_V4", "PHONE_DOUBT_PART_ASK"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
-    "launch-s25-off": { "voice": ["PHONE_BULBUL_V4", "PHONE_CASUAL_ACKS", "PHONE_DOUBT_PART_ASK"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
-    "launch-s24-s25-off": { "voice": ["PHONE_BULBUL_V4", "PHONE_MISSED_ANSWER_REPAIR", "PHONE_CASUAL_ACKS", "PHONE_DOUBT_PART_ASK"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
-    "launch-s26-on": { "voice": ["PHONE_BULBUL_V4"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] }
+    "launch-s24-s25-on": { "voice": ["PHONE_BULBUL_V4", "PHONE_DOUBT_PART_ASK", "PHONE_AUTO_QUESTION_PARTS"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
+    "launch-s25-off": { "voice": ["PHONE_BULBUL_V4", "PHONE_CASUAL_ACKS", "PHONE_DOUBT_PART_ASK", "PHONE_AUTO_QUESTION_PARTS"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
+    "launch-s24-s25-off": { "voice": ["PHONE_BULBUL_V4", "PHONE_MISSED_ANSWER_REPAIR", "PHONE_CASUAL_ACKS", "PHONE_DOUBT_PART_ASK", "PHONE_AUTO_QUESTION_PARTS"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
+    "launch-s26-on": { "voice": ["PHONE_BULBUL_V4", "PHONE_AUTO_QUESTION_PARTS"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] },
+    "launch-s27-on": { "voice": ["PHONE_BULBUL_V4"], "api": ["PHONE_SCORE_CARRIED_ANSWERS"] }
   },
   "testOnly": ["PHONE_M036_SIMULATION"]
 }

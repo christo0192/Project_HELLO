@@ -39,6 +39,8 @@ PROD = {
     "PHONE_M036_SIMULATION": "off",
     # M036 S26 came after the call and ships dark: the deployed profile keeps it off.
     "PHONE_DOUBT_PART_ASK": "off",
+    # M036 S27 rides S26 and ships dark too.
+    "PHONE_AUTO_QUESTION_PARTS": "off",
     "PHONE_FOLLOWUP_WORDING": "model",
     "PHONE_RECONNECT_PROBES": "fresh",
 }

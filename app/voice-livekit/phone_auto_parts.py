@@ -66,7 +66,7 @@ LETTERS = (GIVEN, MISSING, NOT_NEEDED)
 def auto_parts_enabled() -> bool:
     """S27 is phone-only and dark unless the master, its own switch and S26
     (with S26's own prerequisites) are all ON."""
-    child_on = (os.getenv(FLAG) or "").strip().lower() == "on"
+    child_on = (os.getenv("PHONE_AUTO_QUESTION_PARTS") or "").strip().lower() == "on"
     return child_on and phone_doubt_ask.doubt_part_ask_enabled() and phone_m036_bundle.master_on()
 
 

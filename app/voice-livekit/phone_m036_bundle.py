@@ -99,6 +99,12 @@ CHILDREN: tuple[Child, ...] = (
     # hold request is a wait (rides S24, the S20 ledger, S06 and S13).
     Child("PHONE_DOUBT_PART_ASK", "S26",
           requires=("PHONE_MISSED_ANSWER_REPAIR", S06, "PHONE_REPAIR_BUDGET", "PHONE_GENERAL_FOLLOWUPS")),
+    # M036 S27: auto question parts. On a question with 2+ parts the API worked
+    # out when it was saved, and no reviewed spec, S26's doubt turn asks only
+    # the parts a fail-open reading says the reply left open (rides S26).
+    Child("PHONE_AUTO_QUESTION_PARTS", "S27",
+          requires=("PHONE_DOUBT_PART_ASK", "PHONE_MISSED_ANSWER_REPAIR", S06, "PHONE_REPAIR_BUDGET",
+                    "PHONE_GENERAL_FOLLOWUPS")),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 

@@ -64,6 +64,7 @@ record; a rollback only changes what FUTURE calls and assessments do.
 | voice | `PHONE_MISSED_ANSWER_REPAIR` | S24 (missed-answer repair) | S06, S20 and S13 (inert otherwise; S20's ledger holds its budget, S13's part table names open parts) | - |
 | voice | `PHONE_CASUAL_ACKS` | S25 (casual, lightly funny acknowledgements on alternate screening turns; see `docs/runbooks/phone-m036-s25.md`) | S09 `PHONE_WARM_FACTUAL_REPLIES` (inert otherwise; it refines S09's per-turn text and makes S09's acknowledgement guard stand aside on a permitted turn) | - |
 | voice | `PHONE_DOUBT_PART_ASK` | S26 (when in doubt, ONE short ask of only the doubted part; a hold request is a wait; see `docs/runbooks/phone-m036-s26.md`) | S24 `PHONE_MISSED_ANSWER_REPAIR` (and so S06, S20, S13; inert otherwise) | - |
+| voice | `PHONE_AUTO_QUESTION_PARTS` | S27 (auto question parts: on a question with 2+ parts the API worked out when it was saved and no reviewed spec, ask only the parts the reply left open; see `docs/runbooks/phone-m036-s27.md`) | S26 `PHONE_DOUBT_PART_ASK` (and so S24, S06, S20, S13; inert otherwise) | - |
 | api | `PHONE_SCORE_STT_AWARE` | S05 | `PHONE_DATED_ROLE_FACTS` (API mirror) | - |
 | api | `PHONE_DATED_ROLE_FACTS` | S09 mirror | - | `PHONE_SCORE_STT_AWARE` |
 | api | `PHONE_SCORE_CARRIED_ANSWERS` | S01 API half (lane E) | - (inert while the voice S01 guard is off: nothing is carried) | - |
@@ -118,6 +119,14 @@ part in doubt in its own words; a hold request ("give me a second", "ek minute")
 a wait. For every role: reviewed parts and the pay / notice asks are decided in code;
 other questions whose reply shares no word with the question get one small
 fail-open verdict request (1.2 s cap). See `docs/runbooks/phone-m036-s26.md`.
+
+`PHONE_AUTO_QUESTION_PARTS` (voice, S27): the API works out each saved
+question's parts in the background (`QUESTION_PARTS_AUTO`, API) and adds them to
+the plan at call start. With S27 on, a question with 2 or more such parts and NO
+reviewed spec is read against its parts on S26's doubt turn: a bare yes / no in
+code, anything else by one fail-open reading request (1.2 s cap, its own
+breaker); the bot asks only the parts the reply left open, once, in its own
+words. Reviewed specs keep S26 exactly. See `docs/runbooks/phone-m036-s27.md`.
 
 `PHONE_EARLY_ANSWER_MAPPING` (voice, S23): when the candidate already stated a
 clear value for a LATER factual question (notice period, expected CTC,
@@ -253,19 +262,21 @@ Expected fingerprints for the complete profiles and the tabled rollback / launch
 
 | Profile | Phone worker | API |
 |---|---|---|
-| complete bundle ON (`all-on`) | `3fe4-0744-7a8f-f6ce` | `bea3-d9d0-57a9-c66b` |
-| baseline / rollback (`all-off`, and an unset profile) | `18f6-016e-3f35-1dbb` | `af19-cd98-e4dd-0069` |
-| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `754e-4203-eae6-5a40` | `bea3-d9d0-57a9-c66b` |
-| complete bundle ON with no new S07 / S13 probe on a resumed leg (`rollback:PHONE_RECONNECT_PROBES`) | `30c6-07bd-874c-582b` | `bea3-d9d0-57a9-c66b` |
-| owner launch state: bundle ON, API carried-answer scoring OFF (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`) | `3fe4-0744-7a8f-f6ce` | `453a-1278-1963-4237` |
-| complete bundle ON with S24 off (and S26 with it) (`surgical-off:PHONE_MISSED_ANSWER_REPAIR`) | `5566-02ff-604b-f97b` | `bea3-d9d0-57a9-c66b` |
-| complete bundle ON with only S25 off (`surgical-off:PHONE_CASUAL_ACKS`) | `e09c-c11d-6204-37e9` | `bea3-d9d0-57a9-c66b` |
-| complete bundle ON with only Bulbul v4 off (`surgical-off:PHONE_BULBUL_V4`) | `a0d7-603d-0b83-80b8` | `bea3-d9d0-57a9-c66b` |
-| complete bundle ON with only S26 off (`surgical-off:PHONE_DOUBT_PART_ASK`) | `e94f-df2a-6702-4e89` | `bea3-d9d0-57a9-c66b` |
-| production of 2026-12-03: S24 ON, S25 ON, S26 OFF (Bulbul v4 off, API carried answers off); also the S26 rollback (`state:launch-s24-s25-on`) | `7ba7-76ec-ff98-4b25` | `453a-1278-1963-4237` |
-| launch rollback of S25 only: S24 ON, S25 OFF, S26 OFF (`state:launch-s25-off`) | `b822-0e82-6724-cc91` | `453a-1278-1963-4237` |
-| launch rollback of both: S24 OFF, S25 OFF, S26 OFF, the production of 2026-12-02 (`state:launch-s24-s25-off`) | `e897-4af0-c590-8932` | `453a-1278-1963-4237` |
-| **S26 launch target**: the production of 2026-12-03 with S26 ON (`state:launch-s26-on`) | `a0d7-603d-0b83-80b8` | `453a-1278-1963-4237` |
+| complete bundle ON (`all-on`) | `18d0-b63d-986d-0159` | `bea3-d9d0-57a9-c66b` |
+| baseline / rollback (`all-off`, and an unset profile) | `a652-dd19-95c0-0962` | `af19-cd98-e4dd-0069` |
+| complete bundle ON with fixed S13 follow-up wording (`rollback:PHONE_FOLLOWUP_WORDING`) | `e114-0e87-51dd-f739` | `bea3-d9d0-57a9-c66b` |
+| complete bundle ON with no new S07 / S13 probe on a resumed leg (`rollback:PHONE_RECONNECT_PROBES`) | `08d7-63ec-7c28-f1f7` | `bea3-d9d0-57a9-c66b` |
+| owner launch state: bundle ON, API carried-answer scoring OFF (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`) | `18d0-b63d-986d-0159` | `453a-1278-1963-4237` |
+| complete bundle ON with S24 off (and S26, S27 with it) (`surgical-off:PHONE_MISSED_ANSWER_REPAIR`) | `9077-af03-61f9-dd2e` | `bea3-d9d0-57a9-c66b` |
+| complete bundle ON with only S25 off (`surgical-off:PHONE_CASUAL_ACKS`) | `8abf-a24c-779b-d298` | `bea3-d9d0-57a9-c66b` |
+| complete bundle ON with only Bulbul v4 off (`surgical-off:PHONE_BULBUL_V4`) | `e6cb-f78f-6139-04ec` | `bea3-d9d0-57a9-c66b` |
+| complete bundle ON with S26 off (and S27 with it) (`surgical-off:PHONE_DOUBT_PART_ASK`) | `07da-eb59-93f9-7dd9` | `bea3-d9d0-57a9-c66b` |
+| production of 2026-12-03: S24 ON, S25 ON, S26 OFF (Bulbul v4 off, API carried answers off); also the S26 rollback (`state:launch-s24-s25-on`) | `fe02-7749-abff-fe51` | `453a-1278-1963-4237` |
+| launch rollback of S25 only: S24 ON, S25 OFF, S26 OFF (`state:launch-s25-off`) | `c30d-abb3-e1d7-c429` | `453a-1278-1963-4237` |
+| launch rollback of both: S24 OFF, S25 OFF, S26 OFF, the production of 2026-12-02 (`state:launch-s24-s25-off`) | `d798-f4b1-47d9-bbf7` | `453a-1278-1963-4237` |
+| complete bundle ON with only S27 off (`surgical-off:PHONE_AUTO_QUESTION_PARTS`) | `dd1d-f491-3eb3-4d99` | `bea3-d9d0-57a9-c66b` |
+| the production of 2026-12-03 with S26 ON, S27 OFF; also the S27 rollback (`state:launch-s26-on`) | `4a80-0398-76bb-6579` | `453a-1278-1963-4237` |
+| **S27 launch target**: `state:launch-s26-on` with S27 ON (`state:launch-s27-on`) | `e6cb-f78f-6139-04ec` | `453a-1278-1963-4237` |
 
 For any other profile file: `node scripts/m036-release-profile.mjs fingerprint --app voice|api --profile <file>`.
 
@@ -415,8 +426,8 @@ the halt is ever lifted.
      after that machine's latest boot (an older line from an earlier boot does
      not count):
      `fly logs -a project-hello-phone-voice --machine <id> --no-tail | Select-String phone_m036_bundle_profile`
-     Every machine must show `bundle_on`, `schema=3fe4-0744-7a8f-f6ce`,
-     `option_count=25` (one per voice child in the "Child flags" table above;
+     Every machine must show `bundle_on`, `schema=18d0-b63d-986d-0159`,
+     `option_count=26` (one per voice child in the "Child flags" table above;
      `tests.test_m036_bundle` pins this number to the code), and no
      `dependency_violation` / `unsupported_profile`.
      For a named state (`state:<name>`) compare with that state's phone-worker
@@ -462,7 +473,7 @@ Emergency (any first-day halt trigger in section 6):
    node scripts/m036-release-profile.mjs commands --target all-off
    ```
 
-4. Verify `bundle_off` with `schema=18f6-016e-3f35-1dbb` (phone worker) and
+4. Verify `bundle_off` with `schema=a652-dd19-95c0-0962` (phone worker) and
    `schema=af19-cd98-e4dd-0069` (API); the next call's `phone_stt_profile` /
    `phone_tts_profile` lines must not be `selected_v4` (the baseline is Saaras
    v3 and Bulbul v3 Simran) and assessments use the old scorer policy.
@@ -501,7 +512,7 @@ node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\
 node scripts/m036-release-profile.mjs commands --target rollback:PHONE_FOLLOWUP_WORDING
 ```
 
-Expect `bundle_on` with `schema=754e-4203-eae6-5a40` on the phone worker.
+Expect `bundle_on` with `schema=e114-0e87-51dd-f739` on the phone worker.
 
 Reconnect-probe rollback (the bundle stays ON; on a leg resumed after a dropped
 line S07 and S13 ask no NEW repair or follow-up, the earlier fail-closed rule;
@@ -518,7 +529,7 @@ node scripts/m036-release-profile.mjs validate --voice "$p\voice.env" --api "$p\
 node scripts/m036-release-profile.mjs commands --target rollback:PHONE_RECONNECT_PROBES
 ```
 
-Expect `bundle_on` with `schema=30c6-07bd-874c-582b` on the phone worker.
+Expect `bundle_on` with `schema=08d7-63ec-7c28-f1f7` on the phone worker.
 
 From the owner's launch state (`surgical-off:PHONE_SCORE_CARRIED_ANSWERS`),
 note that both configuration-value rollbacks above are tabled against

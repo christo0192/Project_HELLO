@@ -18,8 +18,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '3fe4-0744-7a8f-f6ce';
-const VOICE_ALL_OFF = '18f6-016e-3f35-1dbb';
+const VOICE_ALL_ON = '18d0-b63d-986d-0159';
+const VOICE_ALL_OFF = 'a652-dd19-95c0-0962';
 const API_ALL_ON = 'bea3-d9d0-57a9-c66b';
 const API_ALL_OFF = 'af19-cd98-e4dd-0069';
 
@@ -72,13 +72,16 @@ check('every supported surgical-OFF state is valid, closed over dependents and t
       'PHONE_STREAMED_TAIL_RECOVERY', 'PHONE_DELIVERED_QNA_CLOSE', 'PHONE_SUSTAINED_SPEECH_YIELD',
       'PHONE_SPEECH_ADMISSION'],
     PHONE_REPEAT_PRESENCE_REPAIR: ['PHONE_REPEAT_PRESENCE_REPAIR', 'PHONE_ESSENTIAL_ANSWER_REPAIR', 'PHONE_GENERAL_FOLLOWUPS',
-      'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK'],
+      'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'],
     // M036 S21 needs S20's ledger; S24 needs S06, S20 and S13.
     PHONE_REPAIR_BUDGET: ['PHONE_REPAIR_BUDGET', 'PHONE_SPEECH_ADMISSION', 'PHONE_MISSED_ANSWER_REPAIR',
-      'PHONE_DOUBT_PART_ASK'],
-    PHONE_GENERAL_FOLLOWUPS: ['PHONE_GENERAL_FOLLOWUPS', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK'],
+      'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'],
+    PHONE_GENERAL_FOLLOWUPS: ['PHONE_GENERAL_FOLLOWUPS', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK',
+      'PHONE_AUTO_QUESTION_PARTS'],
     // M036 S26 needs S24 (and S06, S20, S13).
-    PHONE_MISSED_ANSWER_REPAIR: ['PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK'],
+    PHONE_MISSED_ANSWER_REPAIR: ['PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'],
+    // M036 S27 rides S26.
+    PHONE_DOUBT_PART_ASK: ['PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'],
     PHONE_WARM_FACTUAL_REPLIES: ['PHONE_WARM_FACTUAL_REPLIES', 'PHONE_EARLY_ANSWER_MAPPING', 'PHONE_CASUAL_ACKS'],
   };
   for (const name of voiceChildren) {
@@ -206,6 +209,7 @@ check('validate accepts only tested states: all-on, all-off or ONE tabled surgic
     'PHONE_EARLY_ANSWER_MAPPING',
     'PHONE_MISSED_ANSWER_REPAIR',
     'PHONE_DOUBT_PART_ASK',
+    'PHONE_AUTO_QUESTION_PARTS',
   ]) multi = multi.replace(`${name}=on`, `${name}=off`);
   const untested = 'untested_state: not all-on, all-off or one tabled surgical-OFF state';
   assert.ok(validatePair(multi, allOnApi, { contract }).errors.includes(untested));
@@ -250,7 +254,7 @@ check('simulator arms are the baseline, the bundle, master-off and only SUPPORTE
 });
 
 // M036 S13: PHONE_FOLLOWUP_WORDING's one supported rollback state.
-const VOICE_ROLLBACK_WORDING = '754e-4203-eae6-5a40'; // pinned in tests/test_m036_followup_wording.py
+const VOICE_ROLLBACK_WORDING = 'e114-0e87-51dd-f739'; // pinned in tests/test_m036_followup_wording.py
 const ROLLBACK = 'rollback:PHONE_FOLLOWUP_WORDING';
 
 check('the S13 wording rollback is the all-on pair plus PHONE_FOLLOWUP_WORDING=fixed, and validates', () => {
@@ -305,7 +309,7 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
 
 // M036 lane L: PHONE_RECONNECT_PROBES's one supported rollback state (no new
 // S07 / S13 probe on a resumed leg; a never-dropped call is unchanged).
-const VOICE_ROLLBACK_RECONNECT = '30c6-07bd-874c-582b';
+const VOICE_ROLLBACK_RECONNECT = '08d7-63ec-7c28-f1f7';
 const ROLLBACK_RECONNECT = 'rollback:PHONE_RECONNECT_PROBES';
 
 check('the reconnect-probe rollback is the all-on pair plus PHONE_RECONNECT_PROBES=none, and validates', () => {
@@ -397,14 +401,20 @@ check('the S24 + S25 launch states validate, are pinned, and nothing else multi-
   const pinned = {
     // M036 S26: the S24 + S25 states keep their meaning (S26 off); launch-s26-on
     // is the same launch profile with S26 on (its rollback is launch-s24-s25-on).
-    'launch-s24-s25-on': ['7ba7-76ec-ff98-4b25', '453a-1278-1963-4237',
-      ['PHONE_BULBUL_V4', 'PHONE_DOUBT_PART_ASK'], ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s25-off': ['b822-0e82-6724-cc91', '453a-1278-1963-4237',
-      ['PHONE_BULBUL_V4', 'PHONE_CASUAL_ACKS', 'PHONE_DOUBT_PART_ASK'], ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s24-s25-off': ['e897-4af0-c590-8932', '453a-1278-1963-4237',
-      ['PHONE_BULBUL_V4', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_CASUAL_ACKS', 'PHONE_DOUBT_PART_ASK'],
+    // M036 S27: every earlier state keeps its meaning with S27 off; launch-s27-on
+    // is launch-s26-on with S27 on (its rollback is launch-s26-on).
+    'launch-s24-s25-on': ['fe02-7749-abff-fe51', '453a-1278-1963-4237',
+      ['PHONE_BULBUL_V4', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'], ['PHONE_SCORE_CARRIED_ANSWERS']],
+    'launch-s25-off': ['c30d-abb3-e1d7-c429', '453a-1278-1963-4237',
+      ['PHONE_BULBUL_V4', 'PHONE_CASUAL_ACKS', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'],
       ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s26-on': ['a0d7-603d-0b83-80b8', '453a-1278-1963-4237',
+    'launch-s24-s25-off': ['d798-f4b1-47d9-bbf7', '453a-1278-1963-4237',
+      ['PHONE_BULBUL_V4', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_CASUAL_ACKS', 'PHONE_DOUBT_PART_ASK',
+        'PHONE_AUTO_QUESTION_PARTS'],
+      ['PHONE_SCORE_CARRIED_ANSWERS']],
+    'launch-s26-on': ['4a80-0398-76bb-6579', '453a-1278-1963-4237',
+      ['PHONE_BULBUL_V4', 'PHONE_AUTO_QUESTION_PARTS'], ['PHONE_SCORE_CARRIED_ANSWERS']],
+    'launch-s27-on': ['e6cb-f78f-6139-04ec', '453a-1278-1963-4237',
       ['PHONE_BULBUL_V4'], ['PHONE_SCORE_CARRIED_ANSWERS']],
   };
   assert.deepEqual(Object.keys(contract.tabledStates).sort(), Object.keys(pinned).sort());
@@ -420,15 +430,17 @@ check('the S24 + S25 launch states validate, are pinned, and nothing else multi-
     assert.deepEqual(off('api'), [...apiOff].sort(), name);
     assert.ok(flyCommands(target, contract).length === 4, name);
   }
-  // The S26 launch target is the same voice profile as surgical-off:PHONE_BULBUL_V4
-  // (M036 S26: before S26 this held for launch-s24-s25-on, which now keeps S26 off).
-  assert.equal(profile('state:launch-s26-on', 'voice'), profile('surgical-off:PHONE_BULBUL_V4', 'voice'));
+  // The S27 launch target is the same voice profile as surgical-off:PHONE_BULBUL_V4
+  // (M036 S27: before S27 this held for launch-s26-on, which now keeps S27 off).
+  assert.equal(profile('state:launch-s27-on', 'voice'), profile('surgical-off:PHONE_BULBUL_V4', 'voice'));
+  assert.equal(profile('state:launch-s26-on', 'voice'),
+    profile('state:launch-s27-on', 'voice').replace('PHONE_AUTO_QUESTION_PARTS=on', 'PHONE_AUTO_QUESTION_PARTS=off'));
   assert.equal(profile('state:launch-s24-s25-on', 'voice'),
     profile('state:launch-s26-on', 'voice').replace('PHONE_DOUBT_PART_ASK=on', 'PHONE_DOUBT_PART_ASK=off'));
   // A multi-off mix that is not tabled is still refused.
   let untabled = profile('all-on', 'voice');
-  // M036 S26 rides S24, so it goes off with it (no dependency rule broken).
-  for (const name of ['PHONE_BULBUL_V4', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK']) untabled = untabled.replace(`${name}=on`, `${name}=off`);
+  // M036 S26 rides S24 and S27 rides S26, so they go off with it (no dependency rule broken).
+  for (const name of ['PHONE_BULBUL_V4', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS']) untabled = untabled.replace(`${name}=on`, `${name}=off`);
   assert.ok(validatePair(untabled, profile('state:launch-s24-s25-on', 'api'), { contract }).errors
     .includes('untested_state: not all-on, all-off or one tabled surgical-OFF state'));
   // The S25 rollback with the API all-on (not the launch API state) is not tabled either.
