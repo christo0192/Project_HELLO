@@ -146,9 +146,29 @@ def shortcut_letters(parts: Sequence[Part], text: Any) -> tuple[str, ...] | None
     return tuple(letters)
 
 
+def consistent_letters(parts: Sequence[Part], letters: Sequence[str]) -> tuple[str, ...]:
+    """Two consistency rules on a reading (paid check 2026-12-08, P4):
+
+    (a) a part gated on part k that reads N means the answer to part k ruled
+        it out, so part k IS answered ("No, I have never sold tech courses"
+        read as M N N would re-ask what they answered);
+    (b) N on a part with no ``when`` is read as M (N only means "ruled out by
+        an earlier answer")."""
+    out = list(letters)
+    for part, letter in zip(parts, letters):
+        if part.when_part is not None and letter == NOT_NEEDED and 0 < part.when_part <= len(out):
+            out[part.when_part - 1] = GIVEN
+    for index, part in enumerate(parts):
+        if index < len(out) and part.when_part is None and out[index] == NOT_NEEDED:
+            out[index] = MISSING
+    return tuple(out)
+
+
 def open_parts(parts: Sequence[Part], letters: Sequence[str]) -> list[int]:
     """Indexes of the parts to ask for: missing, and not waiting on a gate part
-    that is itself missing (then only the gate part is asked)."""
+    that is itself missing (then only the gate part is asked). The letters are
+    made consistent first (``consistent_letters``)."""
+    letters = consistent_letters(parts, letters)
     out = []
     for index, (part, letter) in enumerate(zip(parts, letters)):
         if letter != MISSING:
@@ -183,7 +203,7 @@ READING_SYSTEM = (
     "A: the reply gives this part, in any words or language, even briefly or roughly.\n"
     "M: the reply does not give this part.\n"
     "N: this part does not apply because of their answer to an earlier part (it applies only after "
-    "a yes and they said no, or the other way round).\n"
+    "a yes and they said no, or the other way round). Use N only for a part that has a \"when\".\n"
     "A \"figure\" part is given only by a number, a range or an amount, or a clear none. A \"named\" "
     "part is given only when at least one thing is named. Vague words such as good, well or many "
     "do not give a figure or a name.\n"

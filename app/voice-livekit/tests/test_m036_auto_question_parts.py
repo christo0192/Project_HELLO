@@ -165,7 +165,7 @@ class TestDeterministicPieces(unittest.TestCase):
         self.assertEqual(ap.open_parts(P10, ("M", "M", "M")), [0], "a missing gate part is asked alone")
         self.assertEqual(ap.open_parts(P10, ("A", "A", "A")), [])
         self.assertEqual(ap.open_parts(P3, ("A", "M")), [1])
-        self.assertEqual(ap.open_parts(P2, ("N", "M")), [1])
+        self.assertEqual(ap.open_parts(P2, ("N", "M")), [0, 1], "P4: N without a when is missing")
 
     def test_assembled_reply_c1(self):
         self.assertEqual(ap.assemble_reply(["My talk time was forty minutes."], "And eighty calls a day."),
@@ -192,6 +192,27 @@ class TestDeterministicPieces(unittest.TestCase):
         self.assertNotIn(Q10, text)
         self.assertNotIn("whether they have sold tech courses", text)
         self.assertIsNone(ap.instruction_for(P10, []))
+
+
+class TestLetterConsistencyP4(unittest.TestCase):
+    """Paid check 2026-12-08: two real readings made consistent in code."""
+
+    def test_a_gated_part_ruled_out_means_its_gate_was_answered(self):
+        # "No, I have never sold tech courses, only MBA programs." read M N N once.
+        self.assertEqual(ap.consistent_letters(P10, ("M", "N", "N")), ("A", "N", "N"))
+        self.assertEqual(ap.open_parts(P10, ("M", "N", "N")), [], "nothing is asked again")
+
+    def test_n_on_a_part_without_when_is_missing(self):
+        # "Yes, I have worked night shifts before." on two independent parts read A N twice.
+        self.assertEqual(ap.consistent_letters(P4, ("A", "N")), ("A", "M"))
+        self.assertEqual(ap.open_parts(P4, ("A", "N")), [1], "the office part is asked")
+
+    def test_consistent_readings_are_unchanged(self):
+        for parts, letters in ((P10, ("A", "M", "M")), (P10, ("A", "N", "N")), (P3, ("A", "M")), (P2, ("M", "M"))):
+            self.assertEqual(ap.consistent_letters(parts, letters), letters)
+
+    def test_the_prompt_says_n_only_with_when(self):
+        self.assertIn('or the other way round). Use N only for a part that has a "when".\n', ap.READING_SYSTEM)
 
 
 class _Q:
