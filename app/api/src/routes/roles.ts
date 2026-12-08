@@ -22,6 +22,7 @@ import {
 import { rephraseQuestion, RoleDraftError } from '../lib/role-authoring.js';
 import { questionPartsEnabled, scheduleRoleQuestionParts, type QuestionPartsStore } from '../lib/question-parts-jobs.js';
 import { createQuestionPartsStore } from '../lib/question-parts-store.js';
+import { withPartsCache } from '../lib/question-parts-cache.js';
 import { questionTextHash, validateQuestionParts } from '../lib/question-parts.js';
 
 export const rolesRouter = Router();
@@ -314,7 +315,8 @@ rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(rol
   const questions = asCandidateTemplate((data as Record<string, unknown>).screening_template);
   try {
     const hashes = questions.map((item) => questionTextHash(item.question));
-    const rows = await (questionPartsStoreOverride ?? createQuestionPartsStore()).readRows(hashes);
+    // The read also fills the call-start cache (G1).
+    const rows = await withPartsCache(questionPartsStoreOverride ?? createQuestionPartsStore()).readRows(hashes);
     res.json({
       questions: questions.map((item, i) => {
         const row = rows.get(hashes[i]);
