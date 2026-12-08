@@ -143,7 +143,8 @@ export const ReviewTape = forwardRef<ReviewTapeHandle, ReviewTapeProps>(function
         return;
       }
       dragFromRef.current ??= positionRef.current;
-      setPosition({ ...positionRef.current, sec });
+      // A place on the strip is the file's own, so the clock drops any "≈" while it is dragged.
+      setPosition({ ...positionRef.current, sec, approximate: false });
       onScrubbing?.(true);
     },
     [onScrubbing],
