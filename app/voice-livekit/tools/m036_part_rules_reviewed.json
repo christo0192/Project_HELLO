@@ -3,15 +3,15 @@
  "specs": {
   "q2.results": [
    {"label": "how their actual results compared", "kind": "figure", "slot": "actual_result",
-    "hints": {"units": ["percent", "lakh", "k", "enrolments", "admissions", "revenue"], "cues": ["achieved", "results", "closed"]}},
+    "hints": {"measure": "money", "cues": ["achieved", "results", "closed"]}},
    {"label": "the targets they were expected to reach", "kind": "figure", "slot": "target_basis",
-    "hints": {"units": ["percent", "lakh", "k", "enrolments", "admissions", "revenue"], "cues": ["target", "expected"]}}
+    "hints": {"measure": "money", "cues": ["target", "expected"]}}
   ],
   "q3.talk_calls": [
    {"label": "how much talk time they averaged", "kind": "figure", "slot": "talk_time",
-    "hints": {"units": ["minutes", "hours", "mins", "hrs"], "cues": ["talk time"]}},
+    "hints": {"measure": "duration", "cues": ["talk time"]}},
    {"label": "how many calls they handled per day", "kind": "figure", "slot": "call_count",
-    "hints": {"units": ["calls", "dials"], "cues": ["calls", "per day", "daily"]}}
+    "hints": {"measure": "count", "noun": "calls", "cues": ["calls", "per day"]}}
   ],
   "q4.shifts_office": [
    {"label": "whether they have worked day shifts before", "kind": "yes_no", "slot": "prior_day_shift",
@@ -21,23 +21,23 @@
   ],
   "q5.tenure": [
    {"label": "how long they stayed in each company", "kind": "figure", "slot": "durations",
-    "hints": {"units": ["years", "months", "year", "month"], "cues": ["stayed"]}},
+    "hints": {"measure": "period", "cues": ["stay"]}},
    {"label": "what led them to move from one to the next", "kind": "open", "slot": "reasons"}
   ],
   "q7.expected_ctc": [
    {"label": "their expected annual ctc for this role", "kind": "figure", "slot": "amount",
-    "hints": {"units": ["lakh", "lpa", "ctc", "k"], "cues": ["expect", "expecting"]}},
+    "hints": {"measure": "money", "cues": ["expected"]}},
    {"label": "how open they are to negotiating that number", "kind": "open", "slot": "stance"}
   ],
   "q8.notice_dated": [
    {"label": "their notice period", "kind": "figure", "slot": "notice",
-    "hints": {"units": ["days", "months", "weeks", "month"], "cues": ["notice"]}},
+    "hints": {"measure": "period", "cues": ["notice"]}},
    {"label": "whether they would be able to start", "kind": "yes_no", "slot": "availability",
     "hints": {"cues": ["start", "join"]}}
   ],
   "q8.notice_open": [
    {"label": "their notice period", "kind": "figure", "slot": "notice",
-    "hints": {"units": ["days", "months", "weeks", "month"], "cues": ["notice"]}},
+    "hints": {"measure": "period", "cues": ["notice"]}},
    {"label": "whether they would be able to join", "labels": ["whether they would be able to join", "how soon they could join"], "kind": "open", "slot": "availability"}
   ],
   "q9.location": [

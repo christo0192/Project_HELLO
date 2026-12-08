@@ -18,11 +18,10 @@ from tools import m036_part_rules_eval as offline  # noqa: E402
 
 Q2 = "What sales targets were you given in your previous role, and what did you achieve?"
 Q2_PARTS = (Part("what sales targets they were given", "figure"), Part("what they achieved", "figure"))
-Q2_HINTS = [{"units": ["lakh", "k", "enrolments", "dollars"], "cues": ["target"]},
-            {"units": ["lakh", "k", "enrolments", "dollars"], "cues": ["achieved", "did"]}]
+Q2_HINTS = [{"measure": "money", "cues": ["target"]}, {"measure": "money", "cues": ["achieved", "did"]}]
 Q3 = "In your most recent role, what was your average talk time, and how many calls did you handle each day?"
 Q3_PARTS = (Part("their average talk time", "figure"), Part("how many calls they handled each day", "figure"))
-Q3_HINTS = [{"units": ["minutes", "hours"], "cues": ["talk time"]}, {"units": ["calls"], "cues": ["calls", "daily"]}]
+Q3_HINTS = [{"measure": "duration", "cues": ["talk time"]}, {"measure": "count", "noun": "calls", "cues": ["calls"]}]
 Q4 = ("Do you have past experience working night shifts, and would you be comfortable working from the "
       "Koramangala, Bangalore office?")
 Q4_PARTS = (Part("whether they have worked night shifts", "yes_no"),
@@ -34,7 +33,7 @@ Q10_PARTS = (Part("whether they have sold tech courses", "yes_no"),
              Part("which courses they sold", "named", 1, "yes"),
              Part("the average ticket size", "figure", 1, "yes"))
 Q10_HINTS = [{"cues": ["tech courses"]}, {"category": ["courses", "programs"]},
-             {"units": ["lakh", "k", "thousand"], "cues": ["ticket"]}]
+             {"measure": "money", "cues": ["ticket"]}]
 
 
 def read(question, parts, hints, words) -> str:
@@ -55,7 +54,8 @@ class FigureRules(unittest.TestCase):
         self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "20K dollars as a sales target."), "G M")
         self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "Target 10 lakh, did 12."), "G G")
         self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "My target was 20K and I achieved it."), "G ?")
-        self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "I hit 110 percent."), "M G")
+        # Paid check P4: a percent on two money parts belongs to neither by a cue.
+        self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "I hit 110 percent."), "? ?")
 
     def test_second_figure_without_its_own_cue_is_not_trusted(self):
         self.assertEqual(read(Q2, Q2_PARTS, Q2_HINTS, "Mera target 15 enrolments tha aur maine 18 kiye."), "G G")
@@ -64,11 +64,11 @@ class FigureRules(unittest.TestCase):
     def test_deflection_and_immediate_never_missing(self):
         q = "What is your expected CTC, and how open are you to negotiating?"
         parts = (Part("their expected ctc", "figure"), Part("how open they are to negotiating", "open"))
-        hints = [{"units": ["lakh", "lpa"], "cues": ["expect"]}, None]
+        hints = [{"measure": "money", "cues": ["expect"]}, None]
         self.assertEqual(read(q, parts, hints, "I am looking for a decent hike."), "? ?")
         q8 = "What is your notice period, and would you be able to join immediately or need some time?"
         p8 = (Part("their notice period", "figure"), Part("whether they can join", "open"))
-        self.assertEqual(read(q8, p8, [{"units": ["days", "months"], "cues": ["notice"]}, None],
+        self.assertEqual(read(q8, p8, [{"measure": "period", "cues": ["notice"]}, None],
                               "I can join immediately."), "G ?")
 
     def test_vague_talk_without_any_figure_is_missing_review_v1(self):
@@ -83,11 +83,15 @@ class FigureRules(unittest.TestCase):
         self.assertEqual(read(Q3, Q3_PARTS, Q3_HINTS, "Decent, around three hours of talk time."), "G M")
         q7 = "What is your expected CTC, and how open are you to negotiating?"
         p7 = (Part("their expected ctc", "figure"), Part("how open they are to negotiating", "open"))
-        self.assertEqual(read(q7, p7, [{"units": ["lakh"], "cues": ["expect"]}, None],
+        self.assertEqual(read(q7, p7, [{"measure": "money", "cues": ["expect"]}, None],
                               "A decent hike as per market standards."), "? ?")
 
-    def test_no_hints_never_missing(self):
-        self.assertEqual(read(Q3, Q3_PARTS, [None, None], "Yes."), "? ?")
+    def test_no_hints_reads_from_the_label_or_never_missing(self):
+        # P5: the labels name a duration and a count of calls.
+        self.assertEqual(read(Q3, Q3_PARTS, [None, None], "Yes."), "M M")
+        # A label that names no measure, with no hints: never M.
+        vague = (Part("what they achieved", "figure"), Part("their outcome there", "figure"))
+        self.assertEqual(read(Q2, vague, [None, None], "Yes."), "? ?")
 
 
 class YesNoRules(unittest.TestCase):
@@ -133,6 +137,33 @@ class NamedRules(unittest.TestCase):
         self.assertEqual(read(Q10, Q10_PARTS, Q10_HINTS, words), "G G M")
 
 
+class PaidCheckOne(unittest.TestCase):
+    """Paid check round 1: the REAL deriver shapes (topic words as units, no
+    hints on some parts) and the closed measures."""
+
+    def test_model_units_are_ignored_and_the_label_gives_the_measure(self):
+        real = [{"units": ["talk time"], "cues": ["average talk time"]}, {"units": ["calls"], "cues": ["each day"]}]
+        parts = (Part("their average talk time in most recent role", "figure"),
+                 Part("how many calls they handled each day to reach that average", "figure"))
+        self.assertEqual(read(Q3, parts, real, "My average talk time is uh around 20 to 30 minutes."), "G M")
+        self.assertEqual(read(Q3, parts, real, "I made around 150 calls a day."), "M G")
+
+    def test_measures_bind_without_cues_and_cue_tokens_match(self):
+        hints = [{"measure": "duration"}, {"measure": "count", "noun": "calls"}]
+        self.assertEqual(read(Q3, Q3_PARTS, hints, "20 to 30 minutes."), "G M")
+        tokens = [{"measure": "money", "cues": ["sales targets"]}, {"measure": "money", "cues": ["achieved"]}]
+        self.assertEqual(read(Q2, Q2_PARTS, tokens, "My target was 10 lakh and I achieved 12 lakh."), "G G")
+        self.assertEqual(read(Q2, Q2_PARTS, tokens, "Around 120 percent of target every quarter."), "? ?")
+
+    def test_parts_without_hints_read_from_the_label(self):
+        parts = (Part("whether they have past experience working night shifts", "yes_no"),
+                 Part("whether they would be comfortable working from Koramangala Bangalore office", "yes_no"))
+        hints = [{"cues": ["night shifts"]}, None]
+        self.assertEqual(read(Q4, parts, hints, "Yes, I have worked night shifts before."), "G M")
+        self.assertEqual(read(Q4, parts, hints, "Yes, and Koramangala is near my place."), "G G")
+        self.assertEqual(read(Q4, parts, hints, "Yes, and the office location is fine."), "G G")
+
+
 class OfflineBar(unittest.TestCase):
     def test_zero_wrong_missing_on_the_whole_row_set(self):
         doc = json.loads(offline.ROWS.read_text(encoding="utf-8"))
@@ -140,6 +171,15 @@ class OfflineBar(unittest.TestCase):
         self.assertGreaterEqual(result["rows"], 29 + 40)
         self.assertEqual(result["total"]["wrong_m"], 0, result["wrong"])
         self.assertEqual(offline.main([]), 0)
+
+    def test_the_bar_with_the_real_derived_parts(self):
+        derive = Path("C:/tmp/m036/runs/code-first-derive.json")
+        if not derive.is_file():
+            self.skipTest("the paid derive file is not on this machine")
+        doc, report = offline.with_derived(json.loads(offline.ROWS.read_text(encoding="utf-8")), derive)
+        self.assertIn("q3", report["used"])
+        result = offline.evaluate(doc)
+        self.assertEqual(result["total"]["wrong_m"], 0, result["wrong"])
 
 
 def _call(session_id: str, question: str, answer: str) -> dict:
@@ -228,14 +268,22 @@ class CodeFirstScenariosV4(unittest.TestCase):
         import phone
         calls = sim.load_corpus(build.OUT)
         self.assertEqual(len(calls), 4)
+        derive = Path("C:/tmp/m036/runs/code-first-derive.json")
         for call in calls:
-            self.assertEqual(sum(1 for q in call.questions if q.parts), 8, call.source_id)
+            self.assertGreaterEqual(sum(1 for q in call.questions if q.parts), 8, call.source_id)
             self.assertTrue(all(item.get("hints") for q in call.questions if q.parts and q.key == "q10"
                                 for item in q.parts["items"]))
-            # Rebuilding gives the checked-in bytes.
+            for q in call.questions:  # P2: no unit list ever reaches a scenario
+                self.assertNotIn('"units"', json.dumps(q.parts or {}))
+            q2 = next(q for q in call.questions if q.key == "q2")
+            self.assertEqual([i["kind"] for i in q2.parts["items"]], ["figure", "figure"], "P7: as derived")
+            # Rebuilding gives the checked-in bytes (built with --derived run 1).
             replies, context = build.SCENARIOS[call.source_id]
             on_disk = json.loads((build.OUT / f"{call.source_id}.json").read_text(encoding="utf-8"))
-            self.assertEqual(on_disk, build.build_source(call.source_id, replies, context))
+            if on_disk["parts_source"]["derived"] and not derive.is_file():
+                continue
+            plan = build.derived_plan(derive if on_disk["parts_source"]["derived"] else None)
+            self.assertEqual(on_disk, build.build_source(call.source_id, replies, context, plan))
         conflict = next(c for c in calls if c.source_id == "s27-cf-2-dec08-1733-conflict")
         facts = phone.phone_resume_evidence(conflict.worker_context["candidate_evidence"])
         self.assertIsNotNone(phone.phone_deterministic_resume_conflict(build.Q10_1733, facts))

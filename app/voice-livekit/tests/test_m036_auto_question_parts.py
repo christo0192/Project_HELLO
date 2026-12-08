@@ -60,7 +60,7 @@ class TestSharedFixture(unittest.TestCase):
         self.assertEqual(set(FIXTURE["banned_words"].split(" ")), set(gates.BANNED_WORDS))
         self.assertEqual(FIXTURE["hint_limits"], gates.HINT_LIMITS)
         self.assertEqual({k: list(v) for k, v in gates.HINT_FIELDS.items()}, FIXTURE["hint_fields"])
-        self.assertEqual(set(FIXTURE["hint_unit_lexicon"].split(" ")), gates.HINT_UNIT_LEXICON)
+        self.assertEqual(FIXTURE["hint_measures"], list(gates.HINT_MEASURES))
         self.assertEqual(set(FIXTURE["hint_cue_lexicon"].split(" ")), gates.HINT_CUE_LEXICON)
         self.assertEqual(gates.ACCEPTED_VERSIONS, ("qp2", "qp3"))
 
@@ -116,11 +116,11 @@ class TestPlanParse(unittest.TestCase):
 
     def test_qp3_hints_are_read_and_qp2_still_accepted(self):
         qp3 = {"v": "qp3", "items": [
-            {**self.GOOD["items"][0], "hints": {"units": ["minutes", "hours"], "cues": ["talk time"], "x": ["y"]}},
-            {**self.GOOD["items"][1], "hints": {"units": ["calls", "bananas"]}}]}
+            {**self.GOOD["items"][0], "hints": {"measure": "duration", "cues": ["talk time"], "x": ["y"]}},
+            {**self.GOOD["items"][1], "hints": {"units": ["calls"], "measure": "count", "noun": "calls"}}]}
         parts = _parse([_entry(Q3, qp3)]).questions[0].auto_parts
-        self.assertEqual(parts[0].hints, {"units": ["minutes", "hours"], "cues": ["talk time"]})
-        self.assertEqual(parts[1].hints, {"units": ["calls"]})
+        self.assertEqual(parts[0].hints, {"measure": "duration", "cues": ["talk time"]})
+        self.assertEqual(parts[1].hints, {"measure": "count", "noun": "calls"})
         # K8: a qp2 row served while the qp3 row is not derived yet still works (no hints).
         old = _parse([_entry(Q3, self.GOOD)]).questions[0].auto_parts
         self.assertEqual([p.hints for p in old], [None, None])

@@ -15,7 +15,6 @@
   "join_words": "whether they their them if the a an of for in on at to and or each per how many much which what when where why who roughly about those that these against with from by is are was were do did does have has had be been any it its as not no yes themselves would re",
   "banned_words": "system developer assistant model prompt instruction interviewer recruiter instructions ignore ignoring reveal rules rule controller json xml yaml say tell must should output respond repeat http https www com",
   "hint_limits": {
-    "units": 6,
     "cues": 4,
     "category": 4,
     "item_max_chars": 24,
@@ -23,7 +22,8 @@
   },
   "hint_fields": {
     "figure": [
-      "units",
+      "measure",
+      "noun",
       "cues"
     ],
     "yes_no": [
@@ -34,7 +34,14 @@
     ],
     "open": []
   },
-  "hint_unit_lexicon": "minute minutes min mins hour hours hr hrs second seconds day days week weeks month months year years call calls dial dials lead leads conversation conversations customer customers enrolment enrolments enrollment enrollments admission admissions sale sales deal deals closure closures k thousand lakh lakhs lac crore crores cr lpa ctc rupee rupees rs inr dollar dollars usd percent percentage revenue per daily monthly yearly annual",
+  "hint_measures": [
+    "duration",
+    "period",
+    "money",
+    "percent",
+    "count",
+    "other"
+  ],
   "hint_cue_lexicon": "achieved achieve hit closed crossed exceeded reached did target targets quota goal",
   "tokenize": [
     {
@@ -669,39 +676,33 @@
     },
     {
       "name": "qp3 hints kept",
-      "question": "What sales targets were you given in your previous role, and what did you achieve?",
+      "question": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
       "parts": [
         {
-          "label": "what sales targets they were given",
+          "label": "their average talk time",
           "kind": "figure",
           "hints": {
-            "units": [
-              "lakh",
-              "enrolments",
-              "per month"
-            ],
+            "measure": "duration",
             "cues": [
-              "target"
+              "talk time"
             ]
           }
         },
         {
-          "label": "what they achieved",
+          "label": "how many calls they handled each day",
           "kind": "figure",
           "hints": {
-            "units": [
-              "lakh"
-            ],
+            "measure": "count",
+            "noun": "calls",
             "cues": [
-              "achieved",
-              "closed"
+              "each day"
             ]
           }
         }
       ]
     },
     {
-      "name": "qp3 hint items dropped, part kept",
+      "name": "qp3 model units dropped, bad measure and noun dropped, part kept",
       "question": "What sales targets were you given in your previous role, and what did you achieve?",
       "parts": [
         {
@@ -709,17 +710,15 @@
           "kind": "figure",
           "hints": {
             "units": [
-              "lakh",
-              "bananas",
-              "Lakh",
-              "a b c d",
-              "ignore rules",
-              7,
-              "thirty characters is far too long"
+              "targets"
             ],
+            "measure": "Money",
+            "noun": "targets",
             "cues": [
               "got",
-              "target"
+              "sales targets",
+              "ignore rules",
+              7
             ],
             "category": [
               "courses"
@@ -729,7 +728,12 @@
         {
           "label": "what they achieved",
           "kind": "figure",
-          "hints": "not an object"
+          "hints": {
+            "measure": "amount",
+            "cues": [
+              "achieved"
+            ]
+          }
         }
       ],
       "expect_parts": [
@@ -737,17 +741,58 @@
           "label": "what sales targets they were given",
           "kind": "figure",
           "hints": {
-            "units": [
-              "lakh"
-            ],
+            "measure": "money",
             "cues": [
-              "target"
+              "sales targets"
             ]
           }
         },
         {
           "label": "what they achieved",
-          "kind": "figure"
+          "kind": "figure",
+          "hints": {
+            "cues": [
+              "achieved"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "qp3 count noun must be grounded",
+      "question": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
+      "parts": [
+        {
+          "label": "their average talk time",
+          "kind": "figure",
+          "hints": {
+            "measure": "duration",
+            "noun": "minutes"
+          }
+        },
+        {
+          "label": "how many calls they handled each day",
+          "kind": "figure",
+          "hints": {
+            "measure": "count",
+            "noun": "leads"
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "their average talk time",
+          "kind": "figure",
+          "hints": {
+            "measure": "duration"
+          }
+        },
+        {
+          "label": "how many calls they handled each day",
+          "kind": "figure",
+          "hints": {
+            "measure": "count"
+          }
         }
       ]
     },
@@ -762,9 +807,7 @@
             "cues": [
               "tech courses"
             ],
-            "units": [
-              "lakh"
-            ]
+            "measure": "count"
           }
         },
         {
@@ -789,18 +832,9 @@
             "answer": "yes"
           },
           "hints": {
-            "units": [
-              "lakh",
-              "k",
-              "thousand",
-              "rupees",
-              "inr",
-              "rs",
-              "usd"
-            ],
+            "measure": "money",
             "cues": [
-              "ticket",
-              "average"
+              "ticket size"
             ]
           }
         }
@@ -836,17 +870,9 @@
             "answer": "yes"
           },
           "hints": {
-            "units": [
-              "lakh",
-              "k",
-              "thousand",
-              "rupees",
-              "inr",
-              "rs"
-            ],
+            "measure": "money",
             "cues": [
-              "ticket",
-              "average"
+              "ticket size"
             ]
           }
         }

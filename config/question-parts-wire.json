@@ -53,14 +53,9 @@
                 "answer": "yes"
               },
               "hints": {
-                "units": [
-                  "lakh",
-                  "k",
-                  "thousand"
-                ],
+                "measure": "money",
                 "cues": [
-                  "ticket",
-                  "average"
+                  "ticket size"
                 ]
               }
             }

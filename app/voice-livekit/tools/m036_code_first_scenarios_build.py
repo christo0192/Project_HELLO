@@ -4,13 +4,22 @@ for the S27 code-first paid check. Each source is the owner's 11-question plan
 recorded-caller script (the candidate's words are fixed; the interviewer is
 the real model in provider mode). Deterministic, no network:
 
-    python tools/m036_code_first_scenarios_build.py
+    python tools/m036_code_first_scenarios_build.py [--derived DERIVE.json]
+
+``--derived`` (paid check P7): every plan question found ``ready`` in run 1
+of the derive file takes the DERIVED parts and hints, through the worker's
+gates (model unit lists are dropped), exactly as the API would serve them.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import phone_part_gates as gates  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parent / "tests" / "fixtures" / "m036_call_1207_auto_parts.json"
@@ -62,8 +71,37 @@ SCENARIOS = {
 }
 
 
-def build_source(name: str, replies: dict, context: dict | None) -> dict:
+def _norm(text: str) -> str:
+    return " ".join(str(text).lower().split())
+
+
+def derived_plan(derived_path=None) -> list:
+    """The fixture plan, with each question's parts replaced by the derived
+    run-1 parts when the derive file has them ``ready`` (gated as served)."""
     plan = json.loads(FIXTURE.read_text(encoding="utf-8"))["plan"]
+    if not derived_path:
+        return plan
+    derived = {}
+    for entry in json.loads(Path(derived_path).read_text(encoding="utf-8"))["questions"]:
+        if entry.get("statuses") and entry["statuses"][0] == "ready" and entry.get("parts_per_run"):
+            derived[_norm(entry["question"])] = entry["parts_per_run"][0]
+    for row in plan:
+        raw = derived.get(_norm(row["text"]))
+        if raw is None:
+            continue
+        ok, parts = gates.validate_parts(row["text"], raw)
+        if not ok or len(parts) < 2:
+            continue
+        row["parts"] = {"v": gates.VERSION, "items": [
+            {"label": p.label, "kind": p.kind,
+             **({"when": {"part": p.when_part, "answer": p.when_answer}} if p.when_part else {}),
+             **({"hints": p.hints} if p.hints else {})} for p in parts]}
+        row["parts_source"] = "derived"
+    return plan
+
+
+def build_source(name: str, replies: dict, context, plan=None) -> dict:
+    plan = plan if plan is not None else derived_plan(None)
     questions = [{k: row[k] for k in ("key", "text", "mandatory")} | ({"parts": row["parts"]} if row.get("parts") else {})
                  for row in plan]
     turns = [{"speaker": s, "text": t, "gate": True} for s, t in GATE]
@@ -82,15 +120,20 @@ def build_source(name: str, replies: dict, context: dict | None) -> dict:
               "turns": [{"i": i, **t} for i, t in enumerate(turns)], "progress": []}
     if context:
         source["worker_context"] = context
+    source["parts_source"] = {"derived": [row["key"] for row in plan if row.get("parts_source") == "derived"]}
     return source
 
 
-def main() -> None:
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--derived", help="derive result file (tools/m036_auto_parts_eval.py derive --out)")
+    args = ap.parse_args(argv)
+    plan = derived_plan(args.derived)
     OUT.mkdir(exist_ok=True)
     for name, (replies, context) in SCENARIOS.items():
-        (OUT / f"{name}.json").write_text(json.dumps(build_source(name, replies, context), indent=1) + "\n",
-                                          encoding="utf-8")
-    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}\n", encoding="utf-8")
+        source = build_source(name, replies, context, json.loads(json.dumps(plan)))
+        (OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8")
+    (OUT / "SOURCE_COUNT").write_text(f"{len(SCENARIOS)}" + chr(10), encoding="utf-8")
     print(f"{len(SCENARIOS)} scenario sources in {OUT}")
 
 

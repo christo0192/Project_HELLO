@@ -327,7 +327,7 @@ describe('R1: after the warm-up a call start never waits on the database', () =>
     const q4 = first.body.plan.questions.find((q: { key: string }) => q.key === 'q4');
     expect(q4.parts.v).toBe('qp3');
     // The qp3 row is derived; within a minute the older row is re-read in the background.
-    const hinted = [{ ...P3[0], hints: { units: ['minutes', 'hours'], cues: ['talk time'] } }, P3[1]];
+    const hinted = [{ ...P3[0], hints: { measure: 'duration' as const, cues: ['talk time'] } }, P3[1]];
     db.rows.set(questionTextHash(Q3), { status: 'ready', parts: hinted });
     await post(app, CALLS[0]);
     expect(reports.at(-1)).toMatchObject({ background: 0 });

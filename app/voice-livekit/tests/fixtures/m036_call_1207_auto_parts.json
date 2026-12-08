@@ -43,12 +43,7 @@
               "answer": "yes"
             },
             "hints": {
-              "units": [
-                "lakh",
-                "k",
-                "thousand",
-                "rupees"
-              ],
+              "measure": "money",
               "cues": [
                 "ticket",
                 "average"
@@ -69,13 +64,7 @@
             "label": "what sales targets they were given in their previous role",
             "kind": "figure",
             "hints": {
-              "units": [
-                "lakh",
-                "k",
-                "enrolments",
-                "admissions",
-                "revenue"
-              ],
+              "measure": "money",
               "cues": [
                 "target"
               ]
@@ -99,12 +88,7 @@
             "label": "their average talk time in their most recent role",
             "kind": "figure",
             "hints": {
-              "units": [
-                "minutes",
-                "hours",
-                "mins",
-                "hrs"
-              ],
+              "measure": "duration",
               "cues": [
                 "talk time"
               ]
@@ -114,10 +98,8 @@
             "label": "how many calls they handled each day",
             "kind": "figure",
             "hints": {
-              "units": [
-                "calls",
-                "dials"
-              ],
+              "measure": "count",
+              "noun": "calls",
               "cues": [
                 "calls",
                 "each day"
@@ -221,10 +203,7 @@
             "label": "how long they stayed at each company",
             "kind": "figure",
             "hints": {
-              "units": [
-                "years",
-                "months"
-              ],
+              "measure": "period",
               "cues": [
                 "stayed"
               ]
@@ -253,11 +232,7 @@
             "label": "their expected annual ctc for this role",
             "kind": "figure",
             "hints": {
-              "units": [
-                "lakh",
-                "lpa",
-                "ctc"
-              ],
+              "measure": "money",
               "cues": [
                 "expected"
               ]
@@ -281,11 +256,7 @@
             "label": "their notice period",
             "kind": "figure",
             "hints": {
-              "units": [
-                "days",
-                "months",
-                "weeks"
-              ],
+              "measure": "period",
               "cues": [
                 "notice"
               ]

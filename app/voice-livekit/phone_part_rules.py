@@ -85,7 +85,7 @@ _CUE_FAMILIES = (
 _STANCE_RE = re.compile(
     r"\b(?:fine|ok|okay|comfortable|no\s+problem|no\s+issues?|sure|happy|willing|ready|can|could|will|"
     r"would|can'?t|cannot|won'?t|not\s+possible|difficult|works?|manageable|manage|prefer|good|"
-    r"theek|chalega|haan|nahi|nahin)\b",
+    r"theek|chalega|haan|nahi|nahin|jaunga|jaungi|shifting|relocat\w*|move|moving)\b",
     re.I,
 )
 _BOTH_RE = re.compile(r"\b(?:both|either|all\s+(?:of\s+)?(?:them|these|those)|dono|sab)\b", re.I)
@@ -140,10 +140,21 @@ def _clauses(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+def _token_match(token: str, cue: str) -> bool:
+    """Paid check P3: one reply token against one cue token: the same stem,
+    or (both 4+ letters) the same first four letters, the label grounding rule
+    ("targets" ~ "target", "achieved" ~ "achieve")."""
+    if not token or not cue:
+        return False
+    if _stem(token) == _stem(cue):
+        return True
+    return len(token) >= 4 and len(cue) >= 4 and token[:4] == cue[:4]
+
+
 def _matches(tokens: list[str], start: int, phrase: Sequence[str]) -> bool:
     if start + len(phrase) > len(tokens):
         return False
-    return all(_stem(tokens[start + k]) == _stem(word) for k, word in enumerate(phrase))
+    return all(_token_match(tokens[start + k], word) for k, word in enumerate(phrase))
 
 
 def _phrase_positions(tokens: list[str], phrase: str) -> list[tuple[int, int]]:
@@ -224,7 +235,7 @@ def _find_figures(tokens: list[str], clause_of: list[int], all_units: frozenset[
 
 #: Review V1: explicit vague-quantity words (English and Hinglish).
 _VAGUE_QUANTITY = frozenset(
-    "good well decent fine okay ok high great lots many much plenty enough bahut kaafi kafi achha accha acha "
+    "good well decent fine high great lots many much plenty enough bahut kaafi kafi achha accha acha "
     "theek thik badhiya".split())
 #: Of those, the ones that are also spoken openers ("Well, ...", "Okay, ..."):
 #: they count only when they do not open a clause.
@@ -246,8 +257,21 @@ def _has_vague_quantity(tokens: list[str], clause_of: list[int]) -> bool:
     return False
 
 
-def _cue_set(hint: dict | None) -> list[str]:
-    cues = [c for c in (hint or {}).get("cues", []) if isinstance(c, str)]
+def _cue_tokens(hint: dict | None) -> list[str]:
+    """Paid check P3: the cue phrases as single tokens; filler words inside a
+    cue ("average", "each", "expected", "how long") neither match nor fail."""
+    out: list[str] = []
+    for cue in (hint or {}).get("cues", []):
+        if not isinstance(cue, str):
+            continue
+        for token in _tokens(cue):
+            if token not in _CUE_FILLER and token not in _STOPWORDS and len(token) > 1 and token not in out:
+                out.append(token)
+    return out
+
+
+def _cue_set(hint: dict | None, drop: frozenset[str] = frozenset()) -> list[str]:
+    cues = [c for c in _cue_tokens(hint) if _base(c) not in drop]
     expanded = list(cues)
     for family in _CUE_FAMILIES:
         if any(_stem(w) in {_stem(f) for f in family} for c in cues for w in _tokens(c)):
@@ -256,10 +280,16 @@ def _cue_set(hint: dict | None) -> list[str]:
 
 
 def _unit_set(hint: dict | None) -> frozenset[str]:
-    units = [u for u in (hint or {}).get("units", []) if isinstance(u, str)]
-    out: set[str] = set()
-    for unit in units:
-        out.update(_tokens(unit))
+    """Paid check P1/P2: the CODE owns the unit words of each measure; a
+    ``count`` part adds its one grounded noun. Model-supplied unit lists are
+    ignored (never trusted)."""
+    hint = hint or {}
+    measure = hint.get("measure")
+    out: set[str] = set(MEASURE_UNITS.get(measure, ()))
+    noun = hint.get("noun")
+    if measure == "count" and isinstance(noun, str):
+        for token in _tokens(noun):
+            out.update({token, token + "s", _stem(token)})
     # A cue word is never a unit (it must stay free evidence for its part).
     return frozenset(out - _GAP_WORDS - frozenset().union(*_CUE_FAMILIES))
 
@@ -282,6 +312,12 @@ def _bind(figures: list[Figure], tokens: list[str], clause_of: list[int],
         if len(owners) == 1:
             out[fig.index] = owners[0]
             by_unit.add(fig.index)
+            continue
+        if (not owners and fig.unit is not None and all(units[p] for p in figure_parts)
+                and any(_is_unitish(fig.unit, m) for m in MEASURE_UNITS.values())):
+            # P4: a figure in a measure no part has ("120 percent" on two money
+            # parts) belongs to none of them by a cue: unbound.
+            out[fig.index] = None
             continue
         candidates = owners or figure_parts
         best: list[tuple[int, int]] = []
@@ -324,7 +360,13 @@ def _read_figures(tokens: list[str], clause_of: list[int], parts: Sequence[Any],
     if not figure_parts:
         return {}
     units = {p: _unit_set(hints[p]) for p in figure_parts}
-    cues = {p: _cue_set(hints[p]) for p in figure_parts}
+    # P3: a cue token shared by two figure parts is ignored for binding.
+    seen: dict[str, int] = {}
+    for p in figure_parts:
+        for token in {_base(t) for t in _cue_tokens(hints[p])}:
+            seen[token] = seen.get(token, 0) + 1
+    shared = frozenset(t for t, n in seen.items() if n > 1)
+    cues = {p: _cue_set(hints[p], shared) for p in figure_parts}
     all_units = frozenset(UNIT_LEXICON).union(*units.values())
     figures = _find_figures(tokens, clause_of, all_units)
     bound = _bind(figures, tokens, clause_of, figure_parts, units, cues)
@@ -393,7 +435,8 @@ def _yes_no_of(sentence: str) -> str | None:
 
 
 def _has_cue(sentence_tokens: list[str], cues: Sequence[str]) -> bool:
-    return any(_phrase_positions(sentence_tokens, cue) for cue in cues)
+    tokens = [t for c in cues for t in _tokens(c) if t not in _CUE_FILLER and t not in _STOPWORDS]
+    return any(_token_match(word, cue) for word in sentence_tokens for cue in tokens)
 
 
 def _echoes_other_part(text: str, question_text: str, parts: Sequence[Any], hints: Sequence[dict | None],
@@ -561,6 +604,77 @@ def _read_open(text: str, parts: Sequence[Any]) -> dict[int, str]:
 
 # ── the reader ─────────────────────────────────────────────────────────
 
+#: Paid check P1: the unit words of each measure (English and the Hindi unit
+#: words the repo reads). ``count`` adds the part's own noun; ``other`` has none.
+MEASURES = ("duration", "period", "money", "percent", "count", "other")
+MEASURE_UNITS: dict[str, frozenset[str]] = {
+    "duration": frozenset("minute minutes min mins hour hours hr hrs second seconds ghante ghanta".split()),
+    "period": frozenset("day days week weeks month months year years din mahine mahina saal sal hafte "
+                        "hafta".split()),
+    "money": frozenset("k thousand lakh lakhs lac lacs crore crores cr lpa ctc rupee rupees rs inr rupaye "
+                       "dollar dollars usd hazaar hazar $ ₹ l".split()),
+    "percent": frozenset("% percent percentage".split()),
+}
+#: Words inside a cue that carry no part identity (paid check P3).
+_CUE_FILLER = frozenset((
+    "average averaged each expected expectation expectations annual how long per the a an of their they much "
+    "many what in for to that is was were do did current previous recent most this role roles reach"
+).split())
+#: Label shapes that name a measure, for a figure part the deriver gave no
+#: measure (a qp2 row, or a qp3 row without hints).
+_LABEL_MEASURES = (
+    (re.compile(r"\b(?:talk\s*time|call\s+duration|hours?|minutes?)\b", re.I), "duration"),
+    (re.compile(r"\b(?:notice|how\s+long|tenure|stayed|stay|years?|months?)\b", re.I), "period"),
+    (re.compile(r"\b(?:ctc|salary|ticket|revenue|price|fee|package|pay|compensation|incentives?)\b", re.I), "money"),
+    (re.compile(r"\b(?:percent|percentage)\b", re.I), "percent"),
+)
+_HOW_MANY_RE = re.compile(r"\bhow\s+many\s+([a-z]+)", re.I)
+
+
+def _label_content(label: str) -> list[str]:
+    out = []
+    for token in _tokens(label):
+        if (len(token) < 3 or token in _STOPWORDS or token in _CUE_FILLER or token in _FILLERS
+                or token in ("whether", "would", "able", "they", "them", "themselves")):
+            continue
+        out.append(token)
+    return out
+
+
+def _effective_hints(parts: Sequence[Any], hints: list[dict | None]) -> list[dict | None]:
+    """Paid check P5: a part the deriver gave no (usable) hints still reads
+    from its label: a figure part's measure from the label's shape; a yes / no
+    part's cues from the label words no sibling label has; a named part's
+    category from its label words. Never invents an M by itself: a figure
+    part with neither measure nor cues still has no hints."""
+    labels = [_label_content(getattr(p, "label", "") or "") for p in parts]
+    out: list[dict | None] = []
+    for index, part in enumerate(parts):
+        hint = dict(hints[index] or {})
+        hint.pop("units", None)  # P2: never trusted
+        if part.kind == "figure" and hint.get("measure") not in MEASURES:
+            hint.pop("measure", None)
+            label = getattr(part, "label", "") or ""
+            many = _HOW_MANY_RE.search(label)
+            if many and many.group(1).lower() not in _STOPWORDS:
+                hint["measure"], hint["noun"] = "count", many.group(1).lower()
+            else:
+                for pattern, measure in _LABEL_MEASURES:
+                    if pattern.search(label):
+                        hint["measure"] = measure
+                        break
+        elif part.kind == "yes_no" and not hint.get("cues"):
+            siblings = {_base(t) for k, other in enumerate(labels) if k != index for t in other}
+            own = [t for t in labels[index] if _base(t) not in siblings]
+            if own:
+                hint["cues"] = own[:6]
+        elif part.kind == "named" and not hint.get("category"):
+            if labels[index]:
+                hint["category"] = labels[index][:4]
+        out.append(hint or None)
+    return out
+
+
 def read_parts(question_text: Any, parts: Sequence[Any], hints: Sequence[dict | None] | None,
                words: Any) -> tuple[str, ...]:
     """One letter per part (G / M / ? / N). Pure. ``hints`` is aligned with
@@ -569,6 +683,7 @@ def read_parts(question_text: Any, parts: Sequence[Any], hints: Sequence[dict | 
     question = _clean(question_text)
     hints = list(hints) if hints is not None else [None] * len(parts)
     hints = [h if isinstance(h, dict) else None for h in hints] + [None] * (len(parts) - len(hints))
+    hints = _effective_hints(parts, hints)
     if not text or not parts:
         return tuple(UNSURE for _ in parts)
     triples = _clauses(text)

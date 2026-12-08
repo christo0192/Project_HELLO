@@ -103,50 +103,64 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
-HINT_LIMITS = {"units": 6, "cues": 4, "category": 4, "item_max_chars": 24, "item_max_words": 3}
-HINT_FIELDS = {"figure": ("units", "cues"), "yes_no": ("cues",), "named": ("category",), "open": ()}
-#: The API's ``HINT_UNIT_LEXICON`` / ``HINT_CUE_LEXICON`` (pinned by the fixture).
-HINT_UNIT_LEXICON = frozenset((
-    "minute minutes min mins hour hours hr hrs second seconds day days week weeks month months year years "
-    "call calls dial dials lead leads conversation conversations customer customers enrolment enrolments "
-    "enrollment enrollments admission admissions sale sales deal deals closure closures k thousand lakh lakhs "
-    "lac crore crores cr lpa ctc rupee rupees rs inr dollar dollars usd percent percentage revenue per daily "
-    "monthly yearly annual"
-).split())
+HINT_LIMITS = {"cues": 4, "category": 4, "item_max_chars": 24, "item_max_words": 3}
+HINT_FIELDS = {"figure": ("measure", "noun", "cues"), "yes_no": ("cues",), "named": ("category",), "open": ()}
+#: Paid check P1/P2: a figure part is CLASSIFIED into one closed measure; the
+#: worker's code owns the unit words of each measure. Unit lists are dropped.
+HINT_MEASURES = ("duration", "period", "money", "percent", "count", "other")
+#: The API's ``HINT_CUE_LEXICON`` (pinned by the fixture).
 HINT_CUE_LEXICON = frozenset("achieved achieve hit closed crossed exceeded reached did target targets quota goal".split())
 _HINT_ITEM_RE = re.compile(r"^[a-z0-9]+(?: [a-z0-9]+)*$")
+_HINT_NOUN_RE = re.compile(r"^[a-z][a-z0-9]*$")
+
+
+def _hint_items(items: Any, limit: int, lexicon: frozenset, question_tokens: list[str]) -> list[str]:
+    kept: list[str] = []
+    for item in items if isinstance(items, list) else ():
+        if len(kept) >= limit:
+            break
+        if not isinstance(item, str):
+            continue
+        text = item.strip().lower()
+        if not _HINT_ITEM_RE.match(text) or len(text) > HINT_LIMITS["item_max_chars"]:
+            continue
+        words = text.split(" ")
+        if len(words) > HINT_LIMITS["item_max_words"] or any(w in BANNED_WORDS for w in words):
+            continue
+        if not all(w in lexicon or _grounded(w, question_tokens) for w in words):
+            continue
+        if text not in kept:
+            kept.append(text)
+    return kept
 
 
 def sanitize_hints(kind: str, raw: Any, question: Any) -> dict | None:
     """qp3: the valid hints of one part, or None (the API's ``sanitizeHints``).
-    Never fails the part: invalid items and fields are dropped."""
+    Never fails the part: invalid items and fields are dropped; a figure's
+    ``measure`` must be in the closed set, its ``noun`` (count only) one word
+    grounded in the question; any model unit list is dropped."""
     if not isinstance(raw, dict):
         return None
     question_tokens = tokenize(question)
+    fields = HINT_FIELDS.get(kind, ())
     out: dict = {}
-    for name in HINT_FIELDS.get(kind, ()):
-        items = raw.get(name)
-        if not isinstance(items, list):
-            continue
-        lexicon = HINT_UNIT_LEXICON if name == "units" else HINT_CUE_LEXICON if name == "cues" else frozenset()
-        kept: list[str] = []
-        for item in items:
-            if len(kept) >= HINT_LIMITS[name]:
-                break
-            if not isinstance(item, str):
-                continue
-            text = item.strip().lower()
-            if not _HINT_ITEM_RE.match(text) or len(text) > HINT_LIMITS["item_max_chars"]:
-                continue
-            words = text.split(" ")
-            if len(words) > HINT_LIMITS["item_max_words"] or any(w in BANNED_WORDS for w in words):
-                continue
-            if not all(w in lexicon or _grounded(w, question_tokens) for w in words):
-                continue
-            if text not in kept:
-                kept.append(text)
-        if kept:
-            out[name] = kept
+    if "measure" in fields:
+        measure = raw.get("measure")
+        measure = measure.strip().lower() if isinstance(measure, str) else None
+        if measure in HINT_MEASURES:
+            out["measure"] = measure
+            noun = raw.get("noun")
+            noun = noun.strip().lower() if isinstance(noun, str) else None
+            if (measure == "count" and noun and _HINT_NOUN_RE.match(noun)
+                    and len(noun) <= HINT_LIMITS["item_max_chars"] and noun not in BANNED_WORDS
+                    and _grounded(noun, question_tokens)):
+                out["noun"] = noun
+    for name in ("cues", "category"):
+        if name in fields:
+            kept = _hint_items(raw.get(name), HINT_LIMITS[name],
+                               HINT_CUE_LEXICON if name == "cues" else frozenset(), question_tokens)
+            if kept:
+                out[name] = kept
     return out or None
 
 

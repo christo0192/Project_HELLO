@@ -7,7 +7,20 @@
    {
     "key": "q1",
     "text": "To start, could you tell me a little about yourself and walk me through your most recent role?",
-    "mandatory": true
+    "mandatory": true,
+    "parts": {
+     "v": "qp3",
+     "items": [
+      {
+       "label": "a little about themselves",
+       "kind": "open"
+      },
+      {
+       "label": "walk through their most recent role",
+       "kind": "open"
+      }
+     ]
+    }
    },
    {
     "key": "q10",
@@ -17,11 +30,11 @@
      "v": "qp3",
      "items": [
       {
-       "label": "whether they have sold tech courses in their current or past roles",
+       "label": "whether they have sold tech courses in current or past roles",
        "kind": "yes_no",
        "hints": {
         "cues": [
-         "tech courses"
+         "sold tech courses"
         ]
        }
       },
@@ -39,21 +52,14 @@
        }
       },
       {
-       "label": "the average ticket size for each course",
+       "label": "what was the average ticket size for each",
        "kind": "figure",
        "when": {
         "part": 1,
         "answer": "yes"
        },
        "hints": {
-        "units": [
-         "lakh",
-         "k",
-         "thousand",
-         "rupees"
-        ],
         "cues": [
-         "ticket",
          "average"
         ]
        }
@@ -69,24 +75,22 @@
      "v": "qp3",
      "items": [
       {
-       "label": "what sales targets they were given in their previous role",
+       "label": "what sales targets they were given in previous role",
        "kind": "figure",
        "hints": {
-        "units": [
-         "lakh",
-         "k",
-         "enrolments",
-         "admissions",
-         "revenue"
-        ],
         "cues": [
-         "target"
+         "sales targets"
         ]
        }
       },
       {
-       "label": "what they achieved against those targets",
-       "kind": "open"
+       "label": "what they achieved",
+       "kind": "figure",
+       "hints": {
+        "cues": [
+         "achieved"
+        ]
+       }
       }
      ]
     }
@@ -99,30 +103,19 @@
      "v": "qp3",
      "items": [
       {
-       "label": "their average talk time in their most recent role",
+       "label": "their average talk time in most recent role",
        "kind": "figure",
        "hints": {
-        "units": [
-         "minutes",
-         "hours",
-         "mins",
-         "hrs"
-        ],
         "cues": [
-         "talk time"
+         "average talk time"
         ]
        }
       },
       {
-       "label": "how many calls they handled each day",
+       "label": "how many calls they handled each day to reach that average",
        "kind": "figure",
        "hints": {
-        "units": [
-         "calls",
-         "dials"
-        ],
         "cues": [
-         "calls",
          "each day"
         ]
        }
@@ -147,21 +140,13 @@
        "kind": "yes_no",
        "hints": {
         "cues": [
-         "night",
-         "shifts"
+         "night shifts"
         ]
        }
       },
       {
-       "label": "whether they would be comfortable working from the koramangala bangalore office",
-       "kind": "yes_no",
-       "hints": {
-        "cues": [
-         "office",
-         "koramangala",
-         "bangalore"
-        ]
-       }
+       "label": "whether they would be comfortable working from Koramangala Bangalore office",
+       "kind": "yes_no"
       }
      ]
     }
@@ -174,27 +159,20 @@
      "v": "qp3",
      "items": [
       {
-       "label": "whether they are currently living in bangalore",
+       "label": "whether they are currently living in Bangalore",
        "kind": "yes_no",
        "hints": {
         "cues": [
-         "living",
-         "bangalore"
+         "living in bangalore"
         ]
        }
       },
       {
-       "label": "which part of the city they are living in",
+       "label": "which part of the city",
        "kind": "named",
        "when": {
         "part": 1,
         "answer": "yes"
-       },
-       "hints": {
-        "category": [
-         "part",
-         "city"
-        ]
        }
       },
       {
@@ -206,7 +184,7 @@
        },
        "hints": {
         "cues": [
-         "relocate"
+         "willing to relocate"
         ]
        }
       }
@@ -221,20 +199,16 @@
      "v": "qp3",
      "items": [
       {
-       "label": "how long they stayed at each company",
+       "label": "how long they stayed in each company",
        "kind": "figure",
        "hints": {
-        "units": [
-         "years",
-         "months"
-        ],
         "cues": [
-         "stayed"
+         "how long"
         ]
        }
       },
       {
-       "label": "what led them to move from one company to the next",
+       "label": "what led them to move from one to the next",
        "kind": "open"
       }
      ]
@@ -253,21 +227,16 @@
      "v": "qp3",
      "items": [
       {
-       "label": "their expected annual ctc for this role",
+       "label": "their expected annual CTC for this role",
        "kind": "figure",
        "hints": {
-        "units": [
-         "lakh",
-         "lpa",
-         "ctc"
-        ],
         "cues": [
-         "expected"
+         "expected annual"
         ]
        }
       },
       {
-       "label": "how open they are to negotiating that number",
+       "label": "how open they are to negotiating that number if an offer comes through",
        "kind": "open"
       }
      ]
@@ -284,19 +253,19 @@
        "label": "their notice period",
        "kind": "figure",
        "hints": {
-        "units": [
-         "days",
-         "months",
-         "weeks"
-        ],
         "cues": [
-         "notice"
+         "notice period"
         ]
        }
       },
       {
-       "label": "whether they can join immediately or need some time",
-       "kind": "open"
+       "label": "whether they would be able to join immediately or need some time",
+       "kind": "yes_no",
+       "hints": {
+        "cues": [
+         "join immediately"
+        ]
+       }
       }
      ]
     }
@@ -479,5 +448,18 @@
    "gate": false
   }
  ],
- "progress": []
+ "progress": [],
+ "parts_source": {
+  "derived": [
+   "q1",
+   "q10",
+   "q2",
+   "q3",
+   "q4",
+   "q9",
+   "q5",
+   "q7",
+   "q8"
+  ]
+ }
 }

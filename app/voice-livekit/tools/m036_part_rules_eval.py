@@ -1,6 +1,11 @@
 """M036 S27 code reader, offline evaluation (K2). No key, no network.
 
-    python tools/m036_part_rules_eval.py [--rows PATH] [--show-wrong]
+    python tools/m036_part_rules_eval.py [--rows PATH] [--derived DERIVE.json] [--show-wrong]
+
+``--derived`` (paid check P6): every fixture question whose text is in the
+derive file (run 1 ``ready``) with the same number of parts and the same kinds
+in the same order uses the DERIVED labels, links and hints instead of the
+fixture's; the others are reported as skipped and keep the fixture parts.
 
 Runs ``phone_part_rules.read_parts`` over every row of
 ``tools/m036_part_rules_rows.json`` and prints, per part kind, the scored
@@ -29,12 +34,37 @@ ROWS = HERE / "m036_part_rules_rows.json"
 
 def load_question(entry: dict):
     """(parts, hints) from a fixture question entry, through the worker's gates."""
-    raw = [{k: v for k, v in p.items() if k != "hints"} for p in entry["parts"]]
-    ok, parts = gates.validate_parts(entry["text"], raw)
+    ok, parts = gates.validate_parts(entry["text"], entry["parts"])
     if not ok:
-        raise SystemExit(f"fixture parts fail the gates: {parts}")
-    hints = [p.get("hints") for p in entry["parts"]]
-    return parts, hints
+        raise SystemExit(f"parts fail the gates: {parts}")
+    # The hints the worker would hold: through the same gates (model units dropped).
+    return parts, [p.hints for p in parts]
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text).lower().split())
+
+
+def with_derived(doc: dict, derived_path: str | Path) -> tuple[dict, dict]:
+    """(doc with derived parts, report). Importable (attack_rules.py)."""
+    derived = {}
+    for entry in json.loads(Path(derived_path).read_text(encoding="utf-8"))["questions"]:
+        if entry.get("statuses") and entry["statuses"][0] == "ready" and entry.get("parts_per_run"):
+            derived[_norm(entry["question"])] = entry["parts_per_run"][0]
+    out = json.loads(json.dumps(doc))
+    report = {"used": [], "skipped": {}}
+    for key, entry in out["questions"].items():
+        parts = derived.get(_norm(entry["text"]))
+        if parts is None:
+            report["skipped"][key] = "not in the derive file (or not ready)"
+            continue
+        if [p.get("kind") for p in parts] != [p["kind"] for p in entry["parts"]]:
+            report["skipped"][key] = "shape differs: derived %s vs fixture %s" % (
+                [p.get("kind") for p in parts], [p["kind"] for p in entry["parts"]])
+            continue
+        entry["parts"] = parts
+        report["used"].append(key)
+    return out, report
 
 
 def evaluate(doc: dict) -> dict:
@@ -77,8 +107,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--rows", default=str(ROWS))
     ap.add_argument("--show-wrong", action="store_true")
+    ap.add_argument("--derived", help="a derive result file (tools/m036_auto_parts_eval.py derive --out)")
     args = ap.parse_args(argv)
-    result = evaluate(json.loads(Path(args.rows).read_text(encoding="utf-8")))
+    doc = json.loads(Path(args.rows).read_text(encoding="utf-8"))
+    if args.derived:
+        doc, report = with_derived(doc, args.derived)
+        print("derived parts used for: " + (", ".join(report["used"]) or "none"))
+        for key, why in report["skipped"].items():
+            print(f"  skipped {key}: {why}")
+    result = evaluate(doc)
     print(f"rows {result['rows']}")
     print(f"{'kind':8} {'scored':>6} {'right':>6} {'wrongM':>6} {'wrongG':>6} {'?':>5} {'other':>5}"
           f" {'wrongG%':>7} {'?%':>7}")

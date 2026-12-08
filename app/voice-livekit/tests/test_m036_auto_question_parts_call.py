@@ -47,9 +47,9 @@ LABELS = {row["key"]: [p["label"] for p in row["parts"]["items"]] for row in OWN
 
 PAY2 = "What is your current CTC and how much is your expected CTC?"
 PAY2_PARTS = {"v": "qp3", "items": [
-    {"label": "their current ctc", "kind": "figure", "hints": {"units": ["lakh", "lakhs", "ctc"], "cues": ["current"]}},
+    {"label": "their current ctc", "kind": "figure", "hints": {"measure": "money", "cues": ["current"]}},
     {"label": "how much their expected ctc is", "kind": "figure",
-     "hints": {"units": ["lakh", "lakhs", "ctc"], "cues": ["expected", "expect"]}}]}
+     "hints": {"measure": "money", "cues": ["expected"]}}]}
 AUTO_MARK = "did not settle this part of the question you just asked:"
 
 
