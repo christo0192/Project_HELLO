@@ -194,7 +194,7 @@ export function AshbyScopedReviewPage() {
                 // The workspace is drawn for the sheet the app's pages lie on, and this shell is on the
                 // desk, where its sticky head and labels would read as patches. So it brings its own, out to
                 // the shell's edge, with the shell's padding inside it and below the panes.
-                <div className="-mx-4 bg-paper px-4 pb-6 sm:-mx-6 sm:px-6">
+                <div className="-mx-4 bg-paper px-4 py-6 sm:-mx-6 sm:px-6">
                   <TranscriptionSyncWorkspace
                     sessions={sessions}
                     assessments={assessments}

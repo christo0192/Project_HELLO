@@ -1753,8 +1753,8 @@ export function TranscriptionSyncWorkspace({
       ref={rootRef}
       data-review-workspace=""
       // One sheet that scrolls with the page, its blocks parted by space rather than rules (owner,
-      // 2026-12-08): the log header, the tape, then the two panes.
-      className="flex flex-col gap-6 pt-6"
+      // 2026-12-08): the log header, the tape, then the two panes. The tab panel above sets the 24px over it.
+      className="flex flex-col gap-6"
     >
       {headerRatings}
       {logHeader}
@@ -1842,8 +1842,8 @@ function TapePlaceholder({ candidateName, aiName }: { candidateName: string; aiN
           aiTalk="≈00:00"
         />
       </div>
-      <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 sm:gap-x-4">
-        <div className="mt-3.5 flex h-10 items-center gap-2 sm:gap-3">
+      <div className="mt-3 grid grid-cols-1 gap-y-2 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-0">
+        <div className="flex h-10 items-center gap-3 sm:mt-3.5">
           <Skeleton height={40} width={40} className="block rounded-full" />
           <Skeleton height={16} width={88} className="block" />
         </div>

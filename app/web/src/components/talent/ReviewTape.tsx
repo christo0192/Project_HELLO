@@ -208,9 +208,10 @@ export const ReviewTape = forwardRef<ReviewTapeHandle, ReviewTapeProps>(function
           aiTalk={aiTalk}
         />
       </div>
-      {/* The transport at the strip's left end, as SoundCloud has it: one round button, and the clock. */}
-      <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 sm:gap-x-4">
-        <div className="mt-3.5 flex h-10 items-center gap-2 sm:gap-3">
+      {/* The transport at the strip's left end, as SoundCloud has it: one round button, and the clock. On a
+          phone they stand on their own row above, so the strip keeps the full width and its times stay apart. */}
+      <div className="mt-3 grid grid-cols-1 gap-y-2 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-0">
+        <div className="flex h-10 items-center gap-3 sm:mt-3.5">
           {canPlay && (
             <button
               type="button"
@@ -225,13 +226,10 @@ export const ReviewTape = forwardRef<ReviewTapeHandle, ReviewTapeProps>(function
           )}
           <span data-tape-clock="" className="font-mono text-meta text-ink">
             <span className="whitespace-nowrap font-medium">{position.approximate ? `≈${at}` : at}</span>
-            <span className="block whitespace-nowrap text-ink-tertiary sm:inline">
-              <span className="hidden sm:inline"> / </span>
-              {timecode(strip.endSec)}
-            </span>
+            <span className="whitespace-nowrap text-ink-tertiary"> / {timecode(strip.endSec)}</span>
           </span>
         </div>
-        {/* The strip fits the width on a phone too: a sideways swipe on a scrolling track would seek and play. */}
+        {/* The strip fits the width on a phone: a sideways swipe on a scrolling track would seek and play. */}
         <div data-tape-track="" className="min-w-0">
           <ReviewCallStrip
             {...strip}
