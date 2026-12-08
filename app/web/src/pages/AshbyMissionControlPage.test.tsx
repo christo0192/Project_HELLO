@@ -1703,6 +1703,21 @@ describe('Adding a job mapping', () => {
     expect(rolesLive()).toHaveTextContent('1 active role');
   });
 
+  it('0169: names the bot type of each agent on its option, and nothing for an agent without one', async () => {
+    listRoles.mockResolvedValue([
+      { ...ROLES[0], bot_type: 'warm' },
+      { ...ROLES[0], id: '44444444-4444-4444-8444-444444444444', title: 'Reactivation Role', agent_name: undefined, bot_type: 'reactivation' },
+      { ...ROLES[0], id: '55555555-5555-4555-8555-555555555555', title: 'Untyped Role', agent_name: undefined, bot_type: null },
+    ]);
+    await openDialog();
+    await waitFor(() => expect(rolePicker()).toBeEnabled());
+    const list = await openPicker(ROLE_PICKER);
+    expect(within(list).getByRole('option', { name: /Sales Advisor/ })).toHaveTextContent('Warm calling');
+    expect(within(list).getByRole('option', { name: /Reactivation Role/ })).toHaveTextContent('Reactivation');
+    const untyped = within(list).getByRole('option', { name: /Untyped Role/ });
+    expect(untyped).not.toHaveTextContent(/calling|Reactivation/);
+  });
+
   it('treats a role from an API older than the column (no interview_kind) as pickable', async () => {
     listRoles.mockResolvedValue(ROLES);
     await openDialog();

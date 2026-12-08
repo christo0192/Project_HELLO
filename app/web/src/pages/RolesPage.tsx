@@ -3,13 +3,15 @@ import type { DragEvent, MouseEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import {
+  BOT_TYPES,
   SCREENING_CATEGORY_LABELS,
   UNCATEGORISED_SECTION_LABEL,
+  botTypeLabel,
   isPersonalisedCategory,
   questionTag,
   sectionHeading,
 } from "../types";
-import type { Role, RoleInput, RoleQuestionPartsEntry, ScreeningCategory, ScreeningQuestion } from "../types";
+import type { BotType, Role, RoleInput, RoleQuestionPartsEntry, ScreeningCategory, ScreeningQuestion } from "../types";
 import {
   UNKNOWN_SECTION_LABEL,
   bucketLabel,
@@ -378,6 +380,11 @@ export function RolesPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   /** The role currently being reactivated, so only its button says so. */
   const [reactivatingId, setReactivatingId] = useState<string | null>(null);
+  /** 0169: the agent being copied / archived, so only its button says so. */
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  /** Any row write in flight: every row action refuses meanwhile. */
+  const rowBusy = deletingId !== null || reactivatingId !== null || duplicatingId !== null || archivingId !== null;
   /** What the last removal did, in words. Cleared on the next one. */
   const [removalNote, setRemovalNote] = useState<string | null>(null);
 
@@ -397,7 +404,7 @@ export function RolesPage() {
    */
   const removeRole = useCallback(
     async (role: Role) => {
-      if (deletingId || reactivatingId) return;
+      if (rowBusy) return;
       // CONFIRMED, because this is destructive and one click from a list.
       // The wording promises only what the server will actually do.
       // Named as the card is — agent first, job in brackets — so the dialog
@@ -406,7 +413,7 @@ export function RolesPage() {
       if (
         typeof window !== "undefined" &&
         !window.confirm(
-          `Remove "${name}"? If candidates have already been screened for it, it is archived rather than deleted so their records keep the job they applied for.`,
+          `Remove "${name}"? This deletes an agent that has never been used. If candidates have already been screened for it, it is archived rather than deleted so their records keep the job they applied for.`,
         )
       ) {
         return;
@@ -433,11 +440,11 @@ export function RolesPage() {
         setDeletingId(null);
       }
     },
-    [deletingId, reactivatingId, load, readRoles],
+    [rowBusy, load, readRoles],
   );
 
   /**
-   * Put an archived (Inactive) agent back into service. Delete archives an
+   * Put an archived agent back into service (Un-archive). Delete archives an
    * agent that candidates or sessions still reference rather than removing it,
    * and nothing else on the page could undo that. The server already accepts
    * `is_active` on `PUT /api/roles/:id` (an interviewer only on their own
@@ -446,7 +453,7 @@ export function RolesPage() {
    */
   const reactivateRole = useCallback(
     async (role: Role) => {
-      if (reactivatingId || deletingId) return;
+      if (rowBusy) return;
       const name = agentWithRoleLabel(role);
       setRemovalNote(null);
       setWriteError(null);
@@ -456,13 +463,75 @@ export function RolesPage() {
         setRemovalNote(`"${name}" is active again.`);
         load();
       } catch (e) {
-        setWriteError(writeFailure("Could not reactivate the agent.", e));
+        setWriteError(writeFailure("Could not un-archive the agent.", e));
         if (listMayBeStale(e)) await readRoles();
       } finally {
         setReactivatingId(null);
       }
     },
-    [reactivatingId, deletingId, load, readRoles],
+    [rowBusy, load, readRoles],
+  );
+
+  /**
+   * 0169: copy an agent and open the copy in the editor at once (the owner:
+   * "duplicate the agent and modify it"). The server copies the questions, the
+   * job description, the skills, the bot type and the scorecard; never the
+   * Ashby job links. Not confirmed: nothing is lost.
+   */
+  const duplicateRole = useCallback(
+    async (role: Role) => {
+      if (rowBusy || scorecardDirty) return;
+      const name = agentWithRoleLabel(role);
+      setRemovalNote(null);
+      setWriteError(null);
+      setDuplicatingId(role.id);
+      try {
+        const copy = await api.duplicateRole(role.id);
+        setRemovalNote(`Copied from "${name}". Ashby job links are not copied.`);
+        await readRoles();
+        setEditing(copy);
+      } catch (e) {
+        setWriteError(writeFailure("Could not duplicate the agent.", e));
+        if (listMayBeStale(e)) await readRoles();
+      } finally {
+        setDuplicatingId(null);
+      }
+    },
+    [rowBusy, scorecardDirty, readRoles],
+  );
+
+  /**
+   * 0169: archive an agent. It stays on the list as Archived with all its
+   * candidates and calls, and is no longer offered for new Ashby jobs. The
+   * server refuses while a live Ashby job uses it, with its own sentence.
+   */
+  const archiveRole = useCallback(
+    async (role: Role) => {
+      if (rowBusy) return;
+      const name = agentWithRoleLabel(role);
+      if (
+        typeof window !== "undefined" &&
+        !window.confirm(
+          `Archive "${name}"? It stays in the list as Archived, keeps all its candidates and calls, and is no longer offered for new Ashby jobs. You can un-archive it any time.`,
+        )
+      ) {
+        return;
+      }
+      setRemovalNote(null);
+      setWriteError(null);
+      setArchivingId(role.id);
+      try {
+        await api.archiveRole(role.id);
+        setRemovalNote(`"${name}" was archived.`);
+        load();
+      } catch (e) {
+        setWriteError(writeFailure("Could not archive the agent.", e));
+        if (listMayBeStale(e)) await readRoles();
+      } finally {
+        setArchivingId(null);
+      }
+    },
+    [rowBusy, load, readRoles],
   );
 
   // The status filter lives in the URL (?status=active|inactive) so it survives
@@ -623,7 +692,7 @@ export function RolesPage() {
                     options={[
                       { value: "all", label: "All", count: statusCounts.all },
                       { value: "active", label: "Active", count: statusCounts.active },
-                      { value: "inactive", label: "Inactive", count: statusCounts.inactive },
+                      { value: "inactive", label: "Archived", count: statusCounts.inactive },
                     ]}
                   />
                 }
@@ -639,7 +708,7 @@ export function RolesPage() {
                   <p className="text-label text-ink-secondary">
                     {statusFilter === "active"
                       ? "No active agents right now."
-                      : "No inactive agents. Every agent is active."}
+                      : "No archived agents. Every agent is active."}
                   </p>
                   <Button variant="secondary" onClick={() => setStatusFilter("all")}>
                     Show all agents
@@ -662,9 +731,14 @@ export function RolesPage() {
                     anyDeleting={deletingId !== null}
                     reactivating={reactivatingId === role.id}
                     anyReactivating={reactivatingId !== null}
+                    duplicating={duplicatingId === role.id}
+                    archiving={archivingId === role.id}
+                    anyRowBusy={rowBusy}
                     onEdit={(event) => editRole(role, event.currentTarget)}
                     onDelete={() => void removeRole(role)}
                     onReactivate={() => void reactivateRole(role)}
+                    onDuplicate={() => void duplicateRole(role)}
+                    onArchive={() => void archiveRole(role)}
                   />
                 ))}
               </ul>
@@ -707,9 +781,14 @@ function RoleRow({
   anyDeleting,
   reactivating = false,
   anyReactivating = false,
+  duplicating = false,
+  archiving = false,
+  anyRowBusy = false,
   onEdit,
   onDelete,
   onReactivate,
+  onDuplicate,
+  onArchive,
 }: {
   role: Role;
   /** This row's removal is in flight. */
@@ -722,10 +801,21 @@ function RoleRow({
   anyReactivating?: boolean;
   onEdit: (event: MouseEvent<HTMLElement>) => void;
   onDelete: () => void;
-  /** Inactive rows only: put the archived agent back into service. */
+  /** Archived rows only: put the agent back into service (Un-archive). */
   onReactivate?: () => void;
+  /** 0169: this row's copy / archive is in flight. */
+  duplicating?: boolean;
+  archiving?: boolean;
+  /** 0169: some row's write is in flight; every row action refuses meanwhile. */
+  anyRowBusy?: boolean;
+  /** 0169: phone agents only (never an R1 role-play agent). */
+  onDuplicate?: () => void;
+  /** 0169: active phone agents only. */
+  onArchive?: () => void;
 }) {
   const headingId = useId();
+  // 0169: R1 role-play agents have no bot type and no Duplicate / Archive.
+  const phoneAgent = role.interview_kind == null;
   const label = agentLabel(role);
   const jd = role.jd.trim();
   const questions = role.screening_template.length;
@@ -765,6 +855,15 @@ function RoleRow({
             Role: {role.title}
           </p>
         )}
+        {phoneAgent && (
+          // 0169: the bot type in words (text, not colour only).
+          <p
+            data-role-bot-type={role.bot_type ?? "none"}
+            className={cx("text-meta font-medium", role.bot_type ? "text-ink-secondary" : "text-ink-tertiary")}
+          >
+            {botTypeLabel(role.bot_type)}
+          </p>
+        )}
         {jd && (
           // Two lines, then an ellipsis, with the whole text one hover away.
           // The clamp is visual only: a screen reader reads all of it. Capped
@@ -790,7 +889,7 @@ function RoleRow({
           aria-hidden="true"
           className={cx("h-1.5 w-1.5 shrink-0 rounded-full", role.is_active ? "bg-success" : "bg-ink-muted")}
         />
-        {role.is_active ? "Active" : "Inactive"}
+        {role.is_active ? "Active" : "Archived"}
       </p>
 
       <div className="col-span-2 row-start-2 flex min-w-0 flex-col text-label md:col-span-1 md:col-start-1 xl:col-start-2 xl:row-start-1">
@@ -838,13 +937,13 @@ function RoleRow({
             onClick={onReactivate}
             aria-label={
               reactivating
-                ? `Reactivating agent ${agentWithRoleLabel(role)}…`
-                : `Reactivate agent ${agentWithRoleLabel(role)}`
+                ? `Un-archiving agent ${agentWithRoleLabel(role)}…`
+                : `Un-archive agent ${agentWithRoleLabel(role)}`
             }
             aria-busy={reactivating}
-            aria-disabled={anyReactivating || anyDeleting}
+            aria-disabled={anyReactivating || anyDeleting || anyRowBusy}
           >
-            {reactivating ? "Reactivating…" : "Reactivate"}
+            {reactivating ? "Un-archiving…" : "Un-archive"}
           </Button>
         )}
         <Button
@@ -858,6 +957,38 @@ function RoleRow({
         >
           Edit
         </Button>
+        {phoneAgent && onDuplicate && (
+          // 0169: copy the agent and open the copy. Named for the row, and the
+          // name follows the state, as Delete is.
+          <Button
+            variant="secondary"
+            className={ROW_CONTROL}
+            onClick={onDuplicate}
+            aria-label={
+              duplicating
+                ? `Duplicating agent ${agentWithRoleLabel(role)}…`
+                : `Duplicate agent ${agentWithRoleLabel(role)}`
+            }
+            aria-busy={duplicating}
+            aria-disabled={anyRowBusy}
+          >
+            {duplicating ? "Duplicating…" : "Duplicate"}
+          </Button>
+        )}
+        {phoneAgent && role.is_active && onArchive && (
+          <Button
+            variant="secondary"
+            className={ROW_CONTROL}
+            onClick={onArchive}
+            aria-label={
+              archiving ? `Archiving agent ${agentWithRoleLabel(role)}…` : `Archive agent ${agentWithRoleLabel(role)}`
+            }
+            aria-busy={archiving}
+            aria-disabled={anyRowBusy}
+          >
+            {archiving ? "Archiving…" : "Archive"}
+          </Button>
+        )}
         <Button
           // Quiet until the confirmation (design rule 10): red ink and a red
           // outline on the row, never a filled red button on every one.
@@ -878,7 +1009,7 @@ function RoleRow({
             deleting ? `Deleting agent ${agentWithRoleLabel(role)}…` : `Delete agent ${agentWithRoleLabel(role)}`
           }
           aria-busy={deleting}
-          aria-disabled={anyDeleting || anyReactivating}
+          aria-disabled={anyDeleting || anyReactivating || anyRowBusy}
         >
           {deleting ? "Deleting…" : "Delete"}
         </Button>
@@ -909,8 +1040,29 @@ function RoleForm({
 }) {
   const [title, setTitle] = useState(role?.title ?? "");
   const [agentName, setAgentName] = useState(role?.agent_name ?? "");
-  // 0168: the phone opening interest check (off unless the agent turns it on).
-  const [interestCheck, setInterestCheck] = useState(role?.interest_check === true);
+  // 0169: the bot type, chosen FIRST (owner: "first they have to select whether
+  // the bot is cold calling bot or warm calling bot or reactivation bot, and then
+  // it will open up"). A new agent shows only this choice until one is picked;
+  // a saved agent shows it first with the rest of the form. R1 role-play agents
+  // have none. It replaces the 0168 checkbox (the server keeps interest_check
+  // in step).
+  const phoneAgent = role?.interview_kind == null;
+  const [botType, setBotType] = useState<BotType | null>(role?.bot_type ?? null);
+  const showRest = role !== null || botType !== null;
+  const chooseBotType = (next: BotType | "") => {
+    if (next === "" || next === botType) return;
+    if (
+      role?.has_ashby_mapping &&
+      next !== (role.bot_type ?? null) &&
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Change this agent to ${botTypeLabel(next)}? Calls already queued for its Ashby job will open as ${botTypeLabel(next)} from the next call.`,
+      )
+    ) {
+      return;
+    }
+    setBotType(next);
+  };
   const [jd, setJd] = useState(role?.jd ?? "");
   // Read-only on this form since the textarea was removed: the value is
   // still submitted, so an existing role keeps what it was saved with.
@@ -1355,9 +1507,10 @@ function RoleForm({
       ...(agentName.trim() || role?.agent_name
         ? { agent_name: agentName.trim() ? agentName.trim() : null }
         : {}),
-      // Same deploy-order guard as agent_name: sent only when it differs from
-      // what the role was saved with (a new role sends it only when turned on).
-      ...(interestCheck !== (role?.interest_check === true) ? { interest_check: interestCheck } : {}),
+      // 0169: same deploy-order guard as agent_name: sent only when it differs
+      // from what the agent was saved with. interest_check is no longer sent
+      // (the server derives it from the type).
+      ...(phoneAgent && botType !== null && botType !== (role?.bot_type ?? null) ? { bot_type: botType } : {}),
       jd: jd.trim(),
       required_skills,
       screening_template,
@@ -1384,6 +1537,38 @@ function RoleForm({
         description="The job role, focus and questions below drive the screening conversation."
       />
       <form onSubmit={handleSubmit} className="mt-5 space-y-5">
+        {phoneAgent && (
+          <div>
+            <p id="role-bot-type-label" className="text-label font-medium text-ink">
+              Bot type
+            </p>
+            <div className="mt-1.5">
+              <SegmentedControl<BotType | "">
+                ariaLabel="Bot type"
+                value={botType ?? ""}
+                onChange={chooseBotType}
+                options={BOT_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+              />
+            </div>
+            {/* Who each type is for, one line each, always visible. */}
+            <ul data-role-bot-type-help="" className="mt-2 space-y-1 text-label text-ink-tertiary">
+              {BOT_TYPES.map((t) => (
+                <li key={t.value}>
+                  <span className="font-medium text-ink-secondary">{t.label}:</span> {t.forWhom}
+                </li>
+              ))}
+            </ul>
+            {role === null && botType === null && (
+              <p className="mt-2 text-label text-ink-secondary">Choose the bot type to start.</p>
+            )}
+            {role !== null && botType === null && (
+              <InlineNotice tone="info" className="mt-2">
+                Bot type not chosen: calls use the standard opening (no interest question).
+              </InlineNotice>
+            )}
+          </div>
+        )}
+        {showRest && (<>
         {/* ABOVE the job role, because it is what the operator calls this
             screener day to day. It is NEVER spoken: `title` is the job the
             candidate applied for and remains the only name the phone worker
@@ -1546,26 +1731,6 @@ function RoleForm({
             />
           )}
         </Field>
-
-        <div className="flex items-start gap-3">
-          <input
-            id="role-interest-check"
-            type="checkbox"
-            className="mt-1 h-4 w-4"
-            checked={interestCheck}
-            aria-describedby="role-interest-check-hint"
-            onChange={(e) => setInterestCheck(e.target.checked)}
-          />
-          <div>
-            <label htmlFor="role-interest-check" className="text-sm font-medium">
-              Ask if they're interested before the questions
-            </label>
-            <p id="role-interest-check-hint" className="text-sm text-muted-foreground">
-              Christy says why she is calling, then asks whether they want to continue. A
-              &lsquo;no&rsquo; ends the call politely and is shown as Not interested.
-            </p>
-          </div>
-        </div>
 
         <div>
           <SectionHeader
@@ -1925,10 +2090,14 @@ function RoleForm({
           </InlineNotice>
         )}
 
+        </>)}
+
         <div className="flex flex-wrap gap-2 pt-1">
-          <Button ref={saveRef} type="submit" variant="primary" loading={saving}>
-            {role ? "Save changes" : "Create agent"}
-          </Button>
+          {showRest && (
+            <Button ref={saveRef} type="submit" variant="primary" loading={saving}>
+              {role ? "Save changes" : "Create agent"}
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"

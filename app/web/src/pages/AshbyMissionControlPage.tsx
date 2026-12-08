@@ -11,6 +11,7 @@ import type {
   AshbyScorecardBindingPreviewResponse,
   AshbyBacklogPreview,
 } from '../types';
+import { botTypeLabel } from '../types';
 import {
   Button,
   buttonClass,
@@ -644,6 +645,9 @@ export function AshbyMissionControlPage() {
         value: role.id,
         label: role.title,
         description: role.agent_name ? `Agent · ${role.agent_name}` : undefined,
+        // 0169: the bot type, so a recruiter sees "Warm calling" before
+        // attaching an agent to a job whose candidates were sourced.
+        tag: role.bot_type ? botTypeLabel(role.bot_type) : undefined,
       })),
     [activeRoles],
   );

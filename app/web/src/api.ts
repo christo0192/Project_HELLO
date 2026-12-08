@@ -207,6 +207,12 @@ export const api = {
   deleteRole: (id: string) =>
     request<RoleDeleteResult>(`/api/roles/${id}`, { method: 'DELETE' }),
   getRole: (id: string) => request<Role>(`/api/roles/${id}`),
+  /** 0169: copy an agent (questions, scorecard, bot type; never its Ashby job links). */
+  duplicateRole: (id: string) =>
+    request<Role>(`/api/roles/${id}/duplicate`, { method: 'POST', body: JSON.stringify({}) }),
+  /** 0169: archive an agent (refused with the server's sentence while a live Ashby job uses it). */
+  archiveRole: (id: string) =>
+    request<{ outcome: 'archived' }>(`/api/roles/${id}/archive`, { method: 'POST', body: JSON.stringify({}) }),
   createRole: (body: RoleInput) =>
     request<Role>('/api/roles', {
       method: 'POST',
