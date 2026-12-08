@@ -2115,7 +2115,8 @@ describe('migration 0143: T5 two-session race harness (CI)', () => {
     for (const tag of ['C1', 'C2', 'C3', 'C4', 'C5']) {
       expect(script.split(`\n# ${tag} — `).length - 1, tag).toBe(1);
     }
-    expect(script.match(/^ {2}"_r1mp\.(create|move)\(/gm)).toHaveLength(10);
+    // C1-C5's ten racer lines, and C8's two (C6 and C7 build their eight racers in a loop, below).
+    expect(script.match(/^ {2}"_r1mp\.(create|move)\(/gm)).toHaveLength(12);
     for (const call of [
       "_r1mp.create(1, 11, 11, '2026-12-02 05:00:00+00', '2026-12-02 05:45:00+00', 2, 20)",
       "_r1mp.create(1, 12, 12, '2026-12-02 05:00:00+00', '2026-12-02 05:45:00+00', 2, 20)",
@@ -2146,6 +2147,41 @@ describe('migration 0143: T5 two-session race harness (CI)', () => {
     // C5's two bookings sit on a LATER IST day than the target, so both moves wait on the target's lock.
     expect(setup).toContain("(51, 7, '2026-12-09 05:00:00+00', '2026-12-09 05:45:00+00')");
     expect(setup).toContain("(52, 8, '2026-12-09 07:00:00+00', '2026-12-09 07:45:00+00')");
+  });
+
+  it('five at once (owner 2026-12-08): C6-C8 race five-seat slots and verify every winner and loser from the database', () => {
+    for (const tag of ['C6', 'C7', 'C8']) expect(script.split(`\n# ${tag} — `).length - 1, tag).toBe(1);
+    const answers = (booked: number, refused: number) =>
+      [...Array(booked).fill('racer:booked:created'), ...Array(refused).fill('racer:refused:slot_full')].join(' ');
+    // C6: eight candidates, one five-seat slot: exactly five booked, three slot_full.
+    expect(script).toContain('for n in 9 10 11 12 13 14 15 16; do\n'
+      + `  c6_exprs+=("_r1mp.create($n, $((n + 52)), $((n + 52)), '2026-12-10 05:00:00+00', '2026-12-10 05:45:00+00', 5, 20)")`);
+    expect(script).toContain(`race c6-five-seats 'r1_meet_public:day:2026-12-10' 'booked:created' \\\n  '${answers(5, 3)}' \\\n  "\${c6_exprs[@]}"`);
+    expect(script).toContain("_r1mp.verify_create_seats('c6-five-seats', array[9, 10, 11, 12, 13, 14, 15, 16],\n"
+      + "  array[61, 62, 63, 64, 65, 66, 67, 68], '2026-12-10 05:00:00+00', '2026-12-10 05:45:00+00', 5, 5);");
+    // C7: three partly overlapping bookings hold the slot (one edge booking does not): two of eight win.
+    expect(script).toContain('for n in 17 18 19 20 21 22 23 24; do\n'
+      + `  c7_exprs+=("_r1mp.create($n, $((n + 54)), $((n + 54)), '2026-12-11 04:30:00+00', '2026-12-11 05:15:00+00', 5, 20)")`);
+    expect(script).toContain(`race c7-overlapping-five 'r1_meet_public:day:2026-12-11' 'booked:created' \\\n  '${answers(2, 6)}' \\\n  "\${c7_exprs[@]}"`);
+    expect(script).toContain("_r1mp.verify_create_seats('c7-overlapping-five', array[17, 18, 19, 20, 21, 22, 23, 24],\n"
+      + "  array[71, 72, 73, 74, 75, 76, 77, 78], '2026-12-11 04:30:00+00', '2026-12-11 05:15:00+00', 2, 5);");
+    for (const fixture of [
+      "(31, 91, '2026-12-11 04:00:00+00'::timestamptz, '2026-12-11 04:45:00+00'::timestamptz),  -- 09:30-10:15 IST",
+      "(32, 92, '2026-12-11 04:15:00+00'::timestamptz, '2026-12-11 05:00:00+00'::timestamptz),  -- 09:45-10:30 IST",
+      "(33, 93, '2026-12-11 05:00:00+00'::timestamptz, '2026-12-11 05:45:00+00'::timestamptz),  -- 10:30-11:15 IST",
+      "(34, 94, '2026-12-11 03:45:00+00'::timestamptz, '2026-12-11 04:30:00+00'::timestamptz)   -- 09:15-10:00 IST",
+    ]) expect(setup, fixture).toContain(fixture);
+    // C8: two moves into a five-seat slot holding four; then a move into the full slot is refused.
+    expect(script).toContain("race c8-move-fifth-seat 'r1_meet_public:day:2026-12-12' 'moved:' \\\n  'racer:moved: racer:refused:slot_full' \\\n");
+    expect(script).toContain("_r1mp.verify_move_seats('c8-move-fifth-seat', ${c8[$WINNER]}, ${c8[$((1 - WINNER))]}, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5)");
+    expect(script).toContain(`[ "$again" = 'refused:slot_full' ] || fail`);
+    expect(setup).toContain("(85, 29, '2026-12-13 05:00:00+00', '2026-12-13 05:45:00+00')");
+    expect(setup).toContain("(86, 30, '2026-12-13 07:00:00+00', '2026-12-13 07:45:00+00')");
+    // The new verifier proves itself not vacuous before any race.
+    expect(setup).toContain("if sqlerrm not like 'R1 MEET PUBLIC RACE FAIL: self-test: the number of winners is the seats left%' then");
+    expect(setup).toContain("if sqlerrm not like 'R1 MEET PUBLIC RACE FAIL: self-test: the live bookings overlapping the slot%' then");
+    // The five-seat races run after C1-C5, which stay exactly as they were.
+    expect(script.indexOf('race c6-five-seats ')).toBeGreaterThan(script.indexOf('race c5-move-one-seat '));
   });
 
   it('calls the two RPCs with every argument at a pinned clock, and checks the contract jobs exactly', () => {

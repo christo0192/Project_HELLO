@@ -4371,6 +4371,80 @@ stagger the joins. Real candidates join from their own networks.
 4. The pool and the SFU size can stay (the limit caps admission). Shrink the pool with `--retire`
    and revert the SFU size (with its validator pin) only in a zero-live window.
 
+### Running five at once over Google Meet (owner 2026-12-08)
+
+The owner asked for five R1 interviews at the same time, with `/book` in step. The limit is ONE
+setting: `max_concurrent_sessions = 5` through `PUT /api/admin/r1/settings` (the R1 Settings page;
+audited). No migration and no deploy.
+
+**What must be true before raising it**
+
+- **Per-machine agent names on** (`BROWSER_REQUIRE_MACHINE_AGENT_NAME=true` on the API, step 2 above;
+  already true, since the limit is above 1 today) and `livekit_target = 'r1'`. Without the flag,
+  every Meet join but one waits at `preparing`.
+- **Pool of at least 8 machines** (N + 3). `GET /api/admin/r1/settings` shows
+  `browser_worker_pool_size`; admission allows `least(limit, pool)`.
+- **`/book` follows the limit.** `R1_MEET_PUBLIC_SLOT_CAPACITY` must be UNSET (its default is 15,
+  the product maximum, so the seats per slot are the live limit minus
+  `R1_MEET_PUBLIC_BROWSER_HEADROOM`). Set, it caps the seats: a value of 2 left in place keeps the page
+  at 2 whatever the limit says. The create and move RPCs get the same seats number the page used.
+- **Daily and monthly caps** (unchanged by this; numbers to plan with):
+  `R1_MEET_DAILY_BOT_CAP` 20 Meet bots per IST day (both sources), `R1_MEET_PUBLIC_DAILY_CAP` 20
+  public bookings per IST day, each booking or admission holds 65 minutes against
+  `monthly_cap_minutes` (5 at once = 325 minutes held), and `R1_ASSESSMENT_CONCURRENCY` scores one
+  interview at a time unless raised (five ending together queue their scoring; step 6 above says set
+  it from N = 5). Sarvam's TTS limit (30 a minute, shared with phone) can bind when more than about
+  six interviews START in the same minute: five is under it, but watch `r1_provider_429`.
+- **Rate limits.** Every `/api/r1/*` request shares a per-IP bucket of 60 a minute
+  (`lib/r1/rate-limit.ts`). Five bridge pages behind one address fit, even on the page's worst-case
+  schedule (`app/api/src/__tests__/r1-meet-five-at-once.test.ts`); the same schedule from about nine
+  pages behind one address would be throttled. Each bridge's exchange and tile report have their own
+  per-ticket buckets (12 a minute). The booking form's own lookup bucket is 20 an hour per IP: five
+  testers in one office booking once each fit; many retries from one office do not.
+
+**How fast a changed limit reaches the page.** The slot grid a `GET /api/r1/book/slots` answers is
+cached for 5 s per API process (`R1_PUBLIC_SLOTS_CACHE_MS`, `slots-service.ts`), and a booking, move
+or cancel clears it. A page already open keeps the grid it read for up to 25 minutes (it reads the
+grid again before posting when it is older; the `grid_token` expires after 30), so it can still SHOW
+a slot as open after the limit was lowered. That is display only: every booking and move rebuilds the
+grid from a fresh capacity read before it posts (`book.ts`, `manage.ts`), so a lowered limit refuses
+the request with 409 `slot_unavailable` and the page reads the grid again. The create and move RPCs
+count the slot under their advisory locks against the seats of that fresh read; they do not read the
+limit themselves, so a limit lowered in the few seconds between that read and the commit (the Google
+event is prepared in between) can still let that one booking through at the old seats. Lowering the
+limit never cancels a booking already made: a booking above the new limit meets admission at join
+time (below).
+
+**When the limit is reached at join time (`r1_in_flight`).** A browser-link R1 interview (not on the
+schedule) or an interview running late holds a seat, so a Meet bridge can be refused. What happens:
+the exchange claims the ticket, admission answers `r1_in_flight`, the page gets 409 `r1_busy` and the
+tile says "The AI interviewer cannot join this call / The hiring team will be in touch."; Lexy says
+nothing. The API logs `r1_meet_admission_refused` (`error_type` `r1_in_flight`). The booking stays
+`in_call` with no session; its `bridge_check` (45 s after the arm) re-arms a fresh ticket 45 s after
+the claim, so the page tries again, up to 5 arms in all (about four minutes). If a seat frees in that
+time, the interview starts; otherwise the check gives up (`r1_meet_bridge_gave_up`
+`arms_exhausted`), the bot leaves and the booking ends `failed` / `admission_refused`.
+`R1_MEET_PUBLIC_BROWSER_HEADROOM` keeps seats free for browser links if this happens in practice.
+
+**Live five-call test (staff)**
+
+1. Raise the limit to 5 (R1 Settings page) in a quiet window; leave `R1_MEET_PUBLIC_SLOT_CAPACITY` unset.
+2. Five test candidates (five Active applications on a mapped job, five different people) open
+   `/book` and pick the SAME slot. All five must book; a sixth for that slot must see the slot gone.
+   Spread them over at least two networks if they retry a lot (the 20-an-hour lookup bucket).
+3. At the slot each joins the Meet with camera and microphone on, does the role-play and closes it.
+   Join within the same minute: that is the point of the test.
+4. Afterwards, read-only:
+   - live R1 during the call: the `live_r1` query above shows 5, never 6;
+   - each call's tile health: `screening_v2.r1_meet_tile_reports` (the queries in "Meet tile health
+     report"), looking for `fallback` set or `quality_max` 3 or 4 on any of the five;
+   - worker logs: no sustained `r1_provider_429`; API logs: no `r1_meet_admission_refused`, no 429
+     on `/api/r1/meet/*`, no `r1_meet_bridge_gave_up`;
+   - each booking's video row (`screening_v2.interview_round_meet_videos`, by session) reaches
+     `status = 'ready'` (the copies run one at a time, so the fifth is last; never `failed`);
+   - each attempt is scored (with `R1_ASSESSMENT_CONCURRENCY` 1 they finish one after another).
+5. If anything above fails, set the limit back (Rollback, step 1); `/book` follows it at once.
+
 ## R1 over Google Meet: runtime and go-live (M034 S06, dark)
 
 S06 adds the `r1-meet` runtime of R1 over Google Meet: the one queue handler that turns Ashby
@@ -5886,7 +5960,7 @@ names the variable, never the value); nothing is clamped, and Meet for existing 
 | `R1_MEET_PUBLIC_CLOSED_DATES` | empty | Comma list of up to 100 IST dates `YYYY-MM-DD` with no slots. |
 | `R1_MEET_PUBLIC_MIN_NOTICE_MINUTES` | `60` | 30..1440: how soon a slot may start after booking. |
 | `R1_MEET_PUBLIC_HORIZON_DAYS` | `7` | 1..13: IST dates offered, today included. |
-| `R1_MEET_PUBLIC_SLOT_CAPACITY` | `2` | 1..15: public interviews per slot; the seats offered are the smaller of this and the live R1 concurrency minus the headroom. |
+| `R1_MEET_PUBLIC_SLOT_CAPACITY` | `15` (follow the limit) | 1..15: an optional cap on public interviews per slot. The seats offered are the smaller of this and the live R1 limit minus the headroom, so unset (15, the product maximum) the page FOLLOWS the R1 limit: changing `max_concurrent_sessions` on the R1 Settings page is the one change, and the page and admission cannot drift. Set it only to offer fewer seats than the limit. How fast a change reaches the page: "Running five at once over Google Meet" in "Concurrent R1 interviews (PR #378)". |
 | `R1_MEET_PUBLIC_BROWSER_HEADROOM` | `0` | 0..14: seats kept free for the browser R1 links HR sends (not scheduled, same worker pool). |
 | `R1_MEET_PUBLIC_DAILY_CAP` | `20` | 1..200: public bookings per IST day (the Meet bot cap `R1_MEET_DAILY_BOT_CAP` still applies). |
 | `R1_MEET_PUBLIC_MAX_MOVES` | `3` | 0..10: how often a candidate may move a booking. |

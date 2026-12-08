@@ -34,6 +34,7 @@ import {
   type R1PublicSlotGrid,
   type R1PublicSlotGridInput,
 } from '../lib/r1/meet/public/slots.js';
+import { R1_MEET_PUBLIC_INTEGER_KNOBS, R1_MEET_PUBLIC_MAX_SLOT_SEATS } from '../lib/r1/meet/config.js';
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
@@ -64,7 +65,7 @@ const DEFAULT_RULES = Object.freeze({
   closedDates: Object.freeze([] as string[]),
   minNoticeMinutes: 60,
   horizonDays: 7,
-  slotCapacity: 2,
+  slotCapacity: 15,
   browserHeadroom: 0,
   publicDailyCap: 20,
 }) satisfies R1MeetPublicSlotRules;
@@ -477,7 +478,8 @@ describe('overlap counting is half-open, and seats bound it', () => {
 
 describe('r1PublicSlotSeats', () => {
   it.each<[string, Partial<R1MeetPublicSlotRules>, number, number]>([
-    ['defaults: capacity 2, headroom 0, concurrency 2', {}, 2, 2],
+    ['defaults: capacity 15 (unset), headroom 0, concurrency 2', {}, 2, 2],
+    ['explicit capacity 2, concurrency 2', { slotCapacity: 2 }, 2, 2],
     ['concurrency 1', {}, 1, 1],
     ['capacity 15, concurrency 3, headroom 1', { slotCapacity: 15, browserHeadroom: 1 }, 3, 2],
     ['capacity caps a large concurrency', { slotCapacity: 1 }, 10, 1],
@@ -498,6 +500,91 @@ describe('r1PublicSlotSeats', () => {
   it('answers 0 for a rules value that is not an object', () => {
     expect(r1PublicSlotSeats(null as unknown as R1MeetPublicSlotRules, 2)).toBe(0);
     expect(r1PublicSlotSeats('rules' as unknown as R1MeetPublicSlotRules, 2)).toBe(0);
+  });
+});
+
+/**
+ * The /book page follows the interview limit (owner 2026-12-08: "set the max interview to 5 and make
+ * sure the /book page is also in sync with it"). With R1_MEET_PUBLIC_SLOT_CAPACITY unset, the seats
+ * per slot ARE the live limit minus the browser headroom; set, the knob still caps them.
+ */
+describe('the seats follow the live R1 limit when R1_MEET_PUBLIC_SLOT_CAPACITY is unset', () => {
+  const unset = R1_MEET_PUBLIC_INTEGER_KNOBS.R1_MEET_PUBLIC_SLOT_CAPACITY.default;
+  const date = '2026-11-27';
+  const followRules = (o: Partial<R1MeetPublicSlotRules> = {}) => rules({ slotCapacity: unset, ...o });
+
+  it('the unset default is the product maximum, the top of every range the seats pass through', () => {
+    expect(unset).toBe(R1_MEET_PUBLIC_MAX_SLOT_SEATS);
+    expect(R1_MEET_PUBLIC_MAX_SLOT_SEATS).toBe(15);
+    expect(R1_MEET_PUBLIC_INTEGER_KNOBS.R1_MEET_PUBLIC_SLOT_CAPACITY.max).toBe(R1_MEET_PUBLIC_MAX_SLOT_SEATS);
+    // The RPCs take p_slot_seats 1..15 (0143 and 0163) and the store reads effective_concurrency 1..15.
+    for (const migration of ['0143_r1_meet_public_bookings.sql', '0163_r1_public_single_consent.sql']) {
+      const sql = readFileSync(fileURLToPath(new URL(`../../../supabase/migrations/${migration}`, import.meta.url)), 'utf8');
+      expect(sql, migration).toContain('p_slot_seats not between 1 and 15');
+    }
+  });
+
+  it.each([1, 2, 3, 4, 5, 6, 10, 14, 15])('limit %i, headroom 0: %i seats per slot', (limit) => {
+    expect(r1PublicSlotSeats(followRules(), limit)).toBe(limit);
+    expect(grid({ rules: followRules(), effectiveConcurrency: limit }).seats).toBe(limit);
+  });
+
+  it.each<[number, number, number]>([
+    [5, 1, 4],
+    [5, 4, 1],
+    [5, 5, 0],
+    [15, 2, 13],
+    [2, 1, 1],
+  ])('limit %i, headroom %i: %i seats', (limit, headroom, seats) => {
+    expect(r1PublicSlotSeats(followRules({ browserHeadroom: headroom }), limit)).toBe(seats);
+  });
+
+  it.each<[number, number, number]>([
+    [2, 5, 2],
+    [3, 5, 3],
+    [5, 5, 5],
+    [5, 2, 2],
+    [1, 15, 1],
+  ])('an explicit capacity %i with limit %i still caps: %i seats', (capacity, limit, seats) => {
+    expect(r1PublicSlotSeats(followRules({ slotCapacity: capacity }), limit)).toBe(seats);
+  });
+
+  it('limit 5: four bookings leave the slot open, the fifth fills it; other slots stay open', () => {
+    const at10 = Array.from({ length: 4 }, () => booking(date, '10:00', '10:45'));
+    const four = grid({ rules: followRules(), effectiveConcurrency: 5, intervals: at10 });
+    expect(four.seats).toBe(5);
+    expect(slotAt(four, date, '10:00').reason).toBe('open');
+    const five = grid({ rules: followRules(), effectiveConcurrency: 5, intervals: [...at10, booking(date, '10:00', '10:45')] });
+    expect(slotAt(five, date, '10:00').reason).toBe('slot_full');
+    // The two neighbours overlap [10:00, 10:45) too: five live bookings fill them as well.
+    expect(slotAt(five, date, '09:30').reason).toBe('slot_full');
+    expect(slotAt(five, date, '10:30').reason).toBe('slot_full');
+    for (const hhmm of ['09:00', '11:00', '11:30']) expect(slotAt(five, date, hhmm).reason).toBe('open');
+    expect(five.fullyBooked).toBe(false);
+  });
+
+  it('limit 5 on a 15-minute step: every overlapping live booking counts, wherever it starts', () => {
+    const step15 = followRules({ stepMinutes: 15 });
+    // Partly overlapping bookings, none at 10:00 itself: each overlaps the 10:00 slot [10:00, 10:45).
+    const staggered = [booking(date, '09:30', '10:15'), booking(date, '09:45', '10:30'), booking(date, '10:15', '11:00'),
+      booking(date, '10:30', '11:15')];
+    const four = grid({ rules: step15, effectiveConcurrency: 5, intervals: staggered });
+    expect(slotAt(four, date, '10:00').reason).toBe('open');
+    const five = grid({ rules: step15, effectiveConcurrency: 5, intervals: [...staggered, booking(date, '09:15', '10:00')] });
+    // 09:15-10:00 ends exactly at the 10:00 slot's start: half-open, it does NOT count there.
+    expect(slotAt(five, date, '10:00').reason).toBe('open');
+    const full = grid({ rules: step15, effectiveConcurrency: 5, intervals: [...staggered, booking(date, '10:00', '10:45')] });
+    expect(slotAt(full, date, '10:00').reason).toBe('slot_full');
+    // 10:45 overlaps only 10:15-11:00 and 10:30-11:15: open.
+    expect(slotAt(full, date, '10:45').reason).toBe('open');
+    // 10:15 [10:15, 11:00) overlaps 09:45-10:30, 10:15-11:00, 10:30-11:15 and 10:00-10:45 (and not 09:30-10:15): four, open.
+    expect(slotAt(full, date, '10:15').reason).toBe('open');
+  });
+
+  it('the limit lowered from 5 to 2: two bookings that left the slot open now fill it', () => {
+    const at10 = Array.from({ length: 2 }, () => booking(date, '10:00', '10:45'));
+    expect(slotAt(grid({ rules: followRules(), effectiveConcurrency: 5, intervals: at10 }), date, '10:00').reason).toBe('open');
+    expect(slotAt(grid({ rules: followRules(), effectiveConcurrency: 2, intervals: at10 }), date, '10:00').reason).toBe('slot_full');
   });
 });
 

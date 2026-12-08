@@ -23,7 +23,10 @@
 #      jobs and the month's hold, which must match the answers exactly.
 # Scenarios: C1 one candidate from two tabs; C2 one request id from two tabs (a double click); C3 two
 # candidates for one one-seat slot; C4 two candidates for one day at its public limit; C5 two moves
-# into one one-seat slot.
+# into one one-seat slot. Five at once (the R1 limit at 5, so five seats per slot): C6 eight
+# candidates for one five-seat slot; C7 eight candidates for a five-seat slot that three partly
+# overlapping bookings already hold (45-minute slots on a 15-minute step); C8 two moves into a
+# five-seat slot that holds four, then one more move into the now-full slot.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -299,4 +302,49 @@ c5=(51 52)
 psql_q -c "select _r1mp.verify_move('c5-move-one-seat', ${c5[$WINNER]}, ${c5[$((1 - WINNER))]}, '2026-12-08 05:00:00+00', '2026-12-08 05:45:00+00');" >/dev/null
 log "PASS: C5 verified — booking ${c5[$WINNER]} moved; booking ${c5[$((1 - WINNER))]} untouched"
 
-log 'PASS: 0143 under real parallel sessions — two tabs, a double click, a one-seat slot, a full public day and two moves into one seat each end with exactly one booking, round, live consent and job set, no deadlock, no unique violation'
+# ── Five at once (owner 2026-12-08) ───────────────────────────────────────────────────────────
+# The R1 limit at 5: the page sends p_slot_seats = 5 (r1PublicSlotSeats with the capacity knob unset).
+
+# C6 — eight candidates (9..16, bookings 61..68) for ONE five-seat slot of IST 2026-12-10. Each takes
+#      its own candidate lock, all wait on the day lock; exactly five book, three get slot_full.
+c6_exprs=()
+for n in 9 10 11 12 13 14 15 16; do
+  c6_exprs+=("_r1mp.create($n, $((n + 52)), $((n + 52)), '2026-12-10 05:00:00+00', '2026-12-10 05:45:00+00', 5, 20)")
+done
+race c6-five-seats 'r1_meet_public:day:2026-12-10' 'booked:created' \
+  'racer:booked:created racer:booked:created racer:booked:created racer:booked:created racer:booked:created racer:refused:slot_full racer:refused:slot_full racer:refused:slot_full' \
+  "${c6_exprs[@]}"
+psql_q -c "select _r1mp.verify_create_seats('c6-five-seats', array[9, 10, 11, 12, 13, 14, 15, 16],
+  array[61, 62, 63, 64, 65, 66, 67, 68], '2026-12-10 05:00:00+00', '2026-12-10 05:45:00+00', 5, 5);" >/dev/null
+log 'PASS: C6 verified — eight racers, exactly five bookings, rounds, live consents and job sets; nothing for the other three'
+
+# C7 — eight candidates (17..24, bookings 71..78) for the 10:00-10:45 IST slot of 2026-12-11, which
+#      three partly overlapping bookings (09:30, 09:45 and 10:30 IST) already hold; one more ends
+#      exactly at 10:00 IST and does not count. Five seats leave two: exactly two book.
+c7_exprs=()
+for n in 17 18 19 20 21 22 23 24; do
+  c7_exprs+=("_r1mp.create($n, $((n + 54)), $((n + 54)), '2026-12-11 04:30:00+00', '2026-12-11 05:15:00+00', 5, 20)")
+done
+race c7-overlapping-five 'r1_meet_public:day:2026-12-11' 'booked:created' \
+  'racer:booked:created racer:booked:created racer:refused:slot_full racer:refused:slot_full racer:refused:slot_full racer:refused:slot_full racer:refused:slot_full racer:refused:slot_full' \
+  "${c7_exprs[@]}"
+psql_q -c "select _r1mp.verify_create_seats('c7-overlapping-five', array[17, 18, 19, 20, 21, 22, 23, 24],
+  array[71, 72, 73, 74, 75, 76, 77, 78], '2026-12-11 04:30:00+00', '2026-12-11 05:15:00+00', 2, 5);" >/dev/null
+log 'PASS: C7 verified — every partly overlapping live booking counted, the edge one did not: two of eight booked'
+
+# C8 — bookings 85 and 86 (IST 2026-12-13) both move into the five-seat 05:00-05:45 UTC slot of IST
+#      2026-12-12, which holds four. The lower date is the target's: both wait on its day lock; one
+#      takes the fifth seat, the other is refused and left as booked.
+race c8-move-fifth-seat 'r1_meet_public:day:2026-12-12' 'moved:' \
+  'racer:moved: racer:refused:slot_full' \
+  "_r1mp.move(85, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5)" \
+  "_r1mp.move(86, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5)"
+c8=(85 86)
+psql_q -c "select _r1mp.verify_move_seats('c8-move-fifth-seat', ${c8[$WINNER]}, ${c8[$((1 - WINNER))]}, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5);" >/dev/null
+log "PASS: C8 verified — booking ${c8[$WINNER]} took the fifth seat; booking ${c8[$((1 - WINNER))]} untouched"
+again="$(psql_v "select _r1mp.move(${c8[$((1 - WINNER))]}, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5)")"
+[ "$again" = 'refused:slot_full' ] || fail "C8: a move into the full five-seat slot answered '${again}', not refused:slot_full"
+psql_q -c "select _r1mp.verify_move_seats('c8-move-into-full', ${c8[$WINNER]}, ${c8[$((1 - WINNER))]}, '2026-12-12 05:00:00+00', '2026-12-12 05:45:00+00', 5);" >/dev/null
+log 'PASS: C8 a move into the slot that holds five is refused slot_full and changes nothing'
+
+log 'PASS: 0143 under real parallel sessions — two tabs, a double click, a one-seat slot, a full public day and two moves into one seat each end with exactly one booking, round, live consent and job set; five-seat slots take exactly five (overlaps counted) and refuse the sixth; no deadlock, no unique violation'
