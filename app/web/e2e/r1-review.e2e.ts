@@ -21,6 +21,19 @@ const reads = (app: AppHarness) => app.calls.filter((c) => /\/api\/interview-rou
 const position = (media: Locator) => media.evaluate((el: HTMLMediaElement) => el.currentTime);
 const lit = (page: Page) => page.locator('[data-turn-row][aria-current="true"]');
 
+/**
+ * A quote plays its turn (owner, 2026-12-08), and the fixture's file is shorter than the turn: it would
+ * end at once and light another row. So the mint is held, and the press is what is under test. Returns
+ * the mints asked for.
+ */
+async function holdTheMint(page: Page): Promise<string[]> {
+  const asked: string[] = [];
+  await page.route(/\/api\/interview-rounds\/[^/]+\/recording\?session_id=/, (route) => {
+    asked.push(route.request().url());
+  });
+  return asked;
+}
+
 async function look(page: Page, name: string, project: string) {
   await page.screenshot({ path: path.join(ARTIFACTS_DIR, 'r1-review', project, `${name}.png`), animations: 'disabled', caret: 'hide' });
 }
@@ -294,7 +307,7 @@ test.describe('the strip and the transcript answer the reader', () => {
     await expect(page.getByTestId('position')).not.toHaveText('0:00');
   });
 
-  test('the playhead is dragged, and a drag starts nothing and mints nothing', async ({ app, page }) => {
+  test('the playhead is dragged, and letting go plays from there (owner, 2026-12-08)', async ({ app, page }) => {
     await app.goto(`${ADDRESS}?tab=recording`);
     const rail = page.getByRole('slider', { name: 'Position in the recording' });
     const box = (await rail.boundingBox())!;
@@ -311,17 +324,16 @@ test.describe('the strip and the transcript answer the reader', () => {
     expect(landed).toBeGreaterThan(R1_REC_LENGTH_SEC * 0.5);
     expect(landed).toBeLessThan(R1_REC_LENGTH_SEC * 0.7);
     await expect(page.getByTestId('position')).not.toHaveText('0:00');
-    await expect(page.locator('video, audio')).toHaveCount(0);
-    expect(mints(app)).toHaveLength(0);
 
-    // Play starts where the drag left it.
-    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    // Letting go mints the link and plays from where the drag left it.
     const video = page.locator('video');
     await expect(video).toHaveCount(1);
+    expect(mints(app)).toHaveLength(1);
     await expect.poll(() => position(video)).toBeGreaterThanOrEqual(landed - 1);
+    await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
   });
 
-  test('the keys step the rail and it says where it is as a sentence', async ({ app, page }) => {
+  test('the keys step the rail and it says where it is as a sentence, and start nothing', async ({ app, page }) => {
     await app.goto(`${ADDRESS}?tab=recording`);
     const rail = page.getByRole('slider', { name: 'Position in the recording' });
     await rail.focus();
@@ -334,6 +346,8 @@ test.describe('the strip and the transcript answer the reader', () => {
     await expect(rail).toHaveAttribute('aria-valuenow', '5');
     await page.keyboard.press('Home');
     await expect(rail).toHaveAttribute('aria-valuetext', /^0 seconds of /);
+    await expect(page.locator('video, audio')).toHaveCount(0);
+    expect(mints(app)).toHaveLength(0);
   });
 
   test('a recording with no stored start reads "≈" on every time, and a time still plays', async ({ app, page }, testInfo) => {
@@ -383,7 +397,8 @@ test.describe('the strip and the transcript answer the reader', () => {
 });
 
 test.describe('moving between the scorecard and the recording', () => {
-  test('a quote opens Recording at its turn, and the first play starts there', async ({ app, page }) => {
+  test('a quote opens Recording at its turn, and plays it (owner, 2026-12-08)', async ({ app, page }) => {
+    const asked = await holdTheMint(page);
     await app.goto(ADDRESS);
     await page.getByRole('button', { name: /What made you start looking at this now/ }).click();
     await expect(page.getByRole('tab', { name: 'Recording' })).toHaveAttribute('aria-selected', 'true');
@@ -397,8 +412,10 @@ test.describe('moving between the scorecard and the recording', () => {
       return box.top >= panel.top && box.bottom <= panel.bottom;
     });
     expect(inPanel).toBe(true);
-    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeFocused();
-    expect(mints(app)).toHaveLength(0);
+    // A quote is a jump button: it plays its turn, so the link is asked for and Play is busy until it comes.
+    await expect(page.locator('[data-tape-toggle]')).toBeFocused();
+    await expect.poll(() => asked.length).toBe(1);
+    await expect(page.locator('[data-tape-toggle]')).toHaveAttribute('aria-busy', 'true');
   });
 
   test('searching narrows the transcript, and the filter keeps to the candidate', async ({ app, page }) => {
@@ -532,6 +549,7 @@ test.describe('notes at a moment', () => {
   });
 
   test('a quote pressed with Notes left open shows its turn beside the video', async ({ app, page }) => {
+    await holdTheMint(page);
     await app.goto(`${ADDRESS}?tab=recording`);
     await openNotes(page);
     await page.getByRole('tab', { name: 'Overview' }).click();
