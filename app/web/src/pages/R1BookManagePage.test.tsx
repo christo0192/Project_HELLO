@@ -463,6 +463,63 @@ describe('R1BookManagePage move', () => {
     expect(queryButton(copy.view.cancel)).toBeNull();
   });
 
+  it('lists only the times that can be picked, plus the current time; a taken time is not rendered', async () => {
+    const user = setupUser();
+    await openMovePanel(user);
+    expect(timeRadios().map((radio) => radio.value)).toEqual([TARGET_START, CURRENT_START]);
+    expect(timeRadio(at('2026-09-16', '09:00'))).toBeNull();
+    const days = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="r1-manage-day"]'));
+    expect(days.map((radio) => radio.value)).toEqual(['2026-09-16', '2026-09-17']);
+  });
+
+  it("keeps the current time's day listed when it is all that day holds, and starts on the first day with a free time", async () => {
+    const user = setupUser();
+    // Day one's other times are taken: only the booking's own time is left there.
+    h.slots.mockResolvedValueOnce(makeGrid({ taken: ['09:30'] }));
+    openPage();
+    await findView();
+    await user.click(button(copy.view.move));
+    const later = at('2026-09-17', '11:00');
+    await waitFor(() => expect(timeRadio(later)).not.toBeNull());
+    const days = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="r1-manage-day"]'));
+    expect(days.map((radio) => radio.value)).toEqual(['2026-09-16', '2026-09-17']);
+    expect(days[1]).toBeChecked();
+    await user.click(days[0]);
+    expect(timeRadios().map((radio) => radio.value)).toEqual([CURRENT_START]);
+    expect(timeRadio(CURRENT_START)).toBeDisabled();
+    expect(timeRadio(CURRENT_START)!.closest('label')).toHaveTextContent(R1_BOOK_COPY.form.currentTime);
+    expect(screen.getByText(R1_BOOK_COPY.form.noTimesOnDay)).toBeVisible();
+  });
+
+  it('nothing to pick anywhere: the fully booked line, and the day of the current time is the one shown', async () => {
+    const user = setupUser();
+    h.slots.mockResolvedValueOnce(makeGrid({ taken: ['09:30', '11:00'] }));
+    openPage();
+    await findView();
+    await user.click(button(copy.view.move));
+    expect(await screen.findByText(R1_BOOK_COPY.states.fullyBooked.body, NOTICE)).toBeVisible();
+    const days = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="r1-manage-day"]'));
+    expect(days.map((radio) => radio.value)).toEqual(['2026-09-16']);
+    expect(days[0]).toBeChecked();
+    expect(timeRadios().map((radio) => radio.value)).toEqual([CURRENT_START]);
+    expect(timeRadio(CURRENT_START)).toBeDisabled();
+  });
+
+  it('a day with nothing to pick and no current time is not rendered', async () => {
+    const user = setupUser();
+    h.slots.mockResolvedValueOnce(parseBookSlots({
+      timezone: 'Asia/Kolkata', slot_minutes: 45, generated_at: '2026-09-16T06:30:00Z', grid_token: gridToken(0, 'g'),
+      fully_booked: false,
+      days: [
+        { date: '2026-09-16', slots: [slot('2026-09-16', '09:30', '10:15', true), slot('2026-09-16', '10:00', '10:45', true)] },
+        { date: '2026-09-17', slots: [slot('2026-09-17', '11:00', '11:45', false)] },
+      ],
+    }));
+    await openMovePanel(user);
+    const days = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="r1-manage-day"]'));
+    expect(days.map((radio) => radio.value)).toEqual(['2026-09-16']);
+  });
+
   it('moves after one wait for a young grid, then offers nothing further', async () => {
     const user = setupUser();
     await moveToTarget(user);

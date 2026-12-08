@@ -65,8 +65,6 @@ export const R1_BOOK_COPY = Object.freeze({
     slotLegend: 'Pick a time (India Standard Time)',
     dayLegend: 'Day',
     timeLegend: 'Time',
-    timeUnavailable: 'Not available',
-    dayUnavailable: 'No times left',
     currentTime: 'Your current time',
     noTimesOnDay: 'There are no free times on this day. Please pick another day.',
     /** The accessible name of the scrollable notice text. */

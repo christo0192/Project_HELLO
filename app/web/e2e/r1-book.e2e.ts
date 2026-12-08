@@ -161,8 +161,10 @@ test.describe('the booking page (/book)', () => {
     const thursday = dayRadio(page, /^Thu\b/);
     await expect(thursday).toBeChecked();
     await expect(thursday).toBeFocused();
-    // The time group: Tab lands on Thursday's first open time (09:00 is full), an arrow picks 10:00.
-    await expect(timeRadio(page, '09:00')).toBeDisabled();
+    // The time group: Tab lands on Thursday's first open time (09:00 is full, so it is not listed at
+    // all: only times that can be picked are), an arrow picks 10:00.
+    await expect(timeRadio(page, '09:00')).toHaveCount(0);
+    await expect(radioGroup(page, 'Time').getByRole('radio', { disabled: true })).toHaveCount(0);
     await tabExpect(page, timeRadio(page, '09:30'));
     await page.keyboard.press('ArrowRight');
     const ten = timeRadio(page, '10:00');
@@ -309,9 +311,8 @@ test.describe('the booking page (/book)', () => {
     // The refusal, then a second read of the grid.
     expect(requestLines(book).slice(2)).toEqual([`POST ${ROUTES.book}`, `GET ${ROUTES.slots}`]);
     await expectDetailsKept(page);
-    // The time is gone from the new grid and nothing is picked.
-    await expect(timeRadio(page, '10:00')).toBeDisabled();
-    await expect(timeRadio(page, '10:00')).toHaveAccessibleName(/Not available/);
+    // The time is gone from the new grid (no longer listed at all) and nothing is picked.
+    await expect(timeRadio(page, '10:00')).toHaveCount(0);
     await expect(radioGroup(page, 'Time').getByRole('radio', { checked: true })).toHaveCount(0);
 
     await pick(timeRadio(page, '10:30'));
@@ -368,10 +369,11 @@ test.describe('the manage page (/book/manage)', () => {
     await page.getByRole('button', { name: 'Change the time' }).click();
     await expect(page.getByRole('heading', { level: 2, name: 'Pick a new time (India Standard Time)' })).toBeVisible();
     await pick(dayRadio(page, /^Thu\b/));
-    // The booking's own time is shown, and cannot be picked.
+    // The booking's own time is shown, and cannot be picked; it is the one unpickable time listed.
     const current = timeRadio(page, '12:00');
     await expect(current).toBeDisabled();
     await expect(current).toHaveAccessibleName(/Your current time/);
+    await expect(radioGroup(page, 'Time').getByRole('radio', { disabled: true })).toHaveCount(1);
     await pick(timeRadio(page, '14:00'));
     await page.getByRole('button', { name: 'Move my interview' }).click();
 

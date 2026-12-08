@@ -830,6 +830,27 @@ describe('R1BookPage grid age', () => {
     expect(h.slots).toHaveBeenCalledTimes(1);
   });
 
+  it('lists only the times and days that can be picked: a past or taken time and a full day are not rendered', async () => {
+    renderPage();
+    await screen.findByRole('radio', { name: TIME_LABEL });
+    expect(timeRadios().map((radio) => radio.value)).toEqual([FIRST_START, at('2026-09-16', '10:00')]);
+    expect(timeRadios().every((radio) => !radio.disabled)).toBe(true);
+    const days = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"][name="r1-book-day"]'));
+    expect(days.map((radio) => radio.value)).toEqual(['2026-09-16', '2026-09-18']);
+    expect(days[0]).toBeChecked();
+  });
+
+  it('starts on the first day that has a time to pick', async () => {
+    const firstDayGone = makeGrid({ taken: ['09:30', '10:00'] });
+    h.slots.mockResolvedValue(firstDayGone);
+    renderPage();
+    const late = await screen.findByRole('radio', { name: formatIstTimeRange(at('2026-09-18', '11:00'), at('2026-09-18', '11:45')) });
+    expect(late).toBeEnabled();
+    const days = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"][name="r1-book-day"]'));
+    expect(days.map((radio) => radio.value)).toEqual(['2026-09-18']);
+    expect(days[0]).toBeChecked();
+  });
+
   it('does not post when the reloaded grid no longer offers the chosen time', async () => {
     const user = setupUser();
     nowSpy.mockReturnValue(0);
@@ -843,7 +864,11 @@ describe('R1BookPage grid age', () => {
     expect(h.book).not.toHaveBeenCalled();
     expect(sleepSpy).not.toHaveBeenCalled();
     expect(timeRadios().some((radio) => radio.checked)).toBe(false);
-    expect(screen.getByRole('radio', { name: `${TIME_LABEL} ${R1_BOOK_COPY.form.timeUnavailable}` })).toBeDisabled();
+    // The taken time is no longer listed at all (only pickable times are), and the focus is on a time that is.
+    expect(timeRadios().map((radio) => radio.value)).toEqual([at('2026-09-16', '10:00')]);
+    expect(timeRadios().some((radio) => radio.closest('label')?.textContent?.includes(TIME_LABEL))).toBe(false);
+    for (const radio of timeRadios()) expect(radio).toBeEnabled();
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('r1-book-slot-first')));
     expect(nameInput().value).toBe(NAME);
   });
 

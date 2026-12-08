@@ -42,9 +42,16 @@ interface R1BookSlotPickerProps {
  *
  * The grid comes from the API and the picker only READS it: a time can be picked when the server
  * said `available: true` (and it is not the booking's current time); nothing about capacity is
- * computed, and no count of any kind is ever shown. Every unpickable chip says why in words
- * ("Not available", "Your current time", "No times left"), so the state never rests on styling;
- * a real space keeps that word apart from the time in the radio's accessible name.
+ * computed, and no count of any kind is ever shown.
+ *
+ * Only what can be picked is listed (owner 2026-12-08: past, too-soon and full times were a waste
+ * of page space): a time the server did not offer is not rendered, and neither is a day with no
+ * pickable time. The one exception is the booking's own time when moving it: it stays listed as a
+ * disabled radio that says "Your current time" in words (a real space keeps that word apart from
+ * the time in the radio's accessible name), and so does its day even when that time is all the
+ * day holds, so the person still sees what they hold; that day then shows the "no free times"
+ * hint. A `day` the list no longer holds checks no day radio and shows the same hint; the pages
+ * move `day` to the first day with a pickable time whenever a grid arrives.
  *
  * Each choice is a real radio in a real group (arrow keys move within it, Tab leaves it), painted
  * as a chip: the input is visually hidden inside its label and the chip draws the focus ring
@@ -63,13 +70,16 @@ export function R1BookSlotPicker({
   error,
   notice,
 }: R1BookSlotPickerProps) {
-  const pickable = (slot: R1BookSlot): boolean =>
-    slot.available && (currentStart === null || slot.start_at !== currentStart);
+  const isCurrent = (slot: R1BookSlot): boolean => currentStart !== null && slot.start_at === currentStart;
+  const pickable = (slot: R1BookSlot): boolean => slot.available && !isCurrent(slot);
+  /** What the lists render: the pickable times, and the booking's own time. */
+  const listed = (slot: R1BookSlot): boolean => pickable(slot) || isCurrent(slot);
 
-  const shownDay = grid.days.find((entry) => entry.date === day) ?? null;
-  const slots = shownDay?.slots ?? [];
+  const days = grid.days.filter((entry) => entry.slots.some(listed));
+  const shownDay = days.find((entry) => entry.date === day) ?? null;
+  const slots = (shownDay?.slots ?? []).filter(listed);
   const firstTime = slots.find(pickable) ?? null;
-  const firstDay = firstTime ? null : (grid.days.find((entry) => entry.slots.some(pickable)) ?? null);
+  const firstDay = firstTime ? null : (days.find((entry) => entry.slots.some(pickable)) ?? null);
   const focusId = `${idPrefix}-slot-first`;
   const errorId = `${idPrefix}-slot-error`;
 
@@ -80,16 +90,11 @@ export function R1BookSlotPicker({
       <fieldset className="r1-book__field" disabled={disabled}>
         <legend className="candidate-field-label">{R1_BOOK_COPY.form.dayLegend}</legend>
         <ul className="r1-book__chips r1-book__chips--days">
-          {grid.days.map((entry) => {
-            const open = entry.slots.some(pickable);
+          {days.map((entry) => {
             const chosen = entry.date === day;
             return (
               <li key={entry.date}>
-                <label
-                  className="r1-book__chip"
-                  data-checked={chosen ? 'true' : 'false'}
-                  data-disabled={open ? 'false' : 'true'}
-                >
+                <label className="r1-book__chip" data-checked={chosen ? 'true' : 'false'} data-disabled="false">
                   <input
                     id={entry === firstDay ? focusId : undefined}
                     type="radio"
@@ -97,11 +102,9 @@ export function R1BookSlotPicker({
                     name={`${idPrefix}-day`}
                     value={entry.date}
                     checked={chosen}
-                    disabled={!open}
                     onChange={() => onDay(entry.date)}
                   />
                   <DayLabel label={formatIstDayLabel(entry.date)} />
-                  {open ? null : <>{' '}<small>{R1_BOOK_COPY.form.dayUnavailable}</small></>}
                 </label>
               </li>
             );
@@ -119,14 +122,9 @@ export function R1BookSlotPicker({
         {slots.length > 0 ? (
           <ul className="r1-book__chips r1-book__chips--times">
             {slots.map((slot) => {
-              const current = currentStart !== null && slot.start_at === currentStart;
               const open = pickable(slot);
               const chosen = slot.start_at === value;
-              const why = current
-                ? R1_BOOK_COPY.form.currentTime
-                : open
-                  ? null
-                  : R1_BOOK_COPY.form.timeUnavailable;
+              const why = isCurrent(slot) ? R1_BOOK_COPY.form.currentTime : null;
               return (
                 <li key={slot.start_at}>
                   <label
