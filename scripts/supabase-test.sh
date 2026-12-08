@@ -877,6 +877,20 @@ fi
 log 'M035: PASS — R1 Meet public booking rehearsal ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# M042 part A (0165): the Ashby partner API start function and tables,
+# then the daily-cap race between two concurrent starts. Last of the
+# migration suites: its race fixtures are committed, and the TST-15 reset
+# below removes them.
+# =====================================================================
+log '0165: Ashby partner API assertions and daily-cap race...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-ashby-partner.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0165 Ashby partner API assertions FAILED.'
+  exit 1
+fi
+log '0165: PASS — Ashby partner API assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # TST-15 rollback rehearsal — clean reset / roll-forward / restore
 # (Phase 6 lane L4). No reverse SQL exists or is invented; this proves the
 # sanctioned recovery path: the committed migration set can always be
