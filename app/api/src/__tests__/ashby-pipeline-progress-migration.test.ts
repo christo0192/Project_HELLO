@@ -107,6 +107,7 @@ describe('0138 shape', () => {
     // 0163_r1_public_single_consent.sql (R1 public booking, one consent checkbox) re-declares two public R1 booking functions and adds two internal ones; it touches none of these tables.
     // 0164_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
     // 0165_ashby_partner_foundation.sql (Ashby partner API, M042 part A) adds five new partner_* tables, a key trigger and one start function that calls r1_send_round; it touches none of these tables.
+    // 0166_hiku_partner_invitations.sql (Ashby partner API, M042 part B S1) adds columns and two mail tables to the partner_* lane and partner functions only (no trigger); it touches none of these tables.
     expect(files.slice(files.indexOf(FILE) + 1)).toEqual([
       '0139_ashby_progress_worker.sql',
       '0140_ashby_business_impact.sql',
@@ -133,6 +134,7 @@ describe('0138 shape', () => {
       '0163_r1_public_single_consent.sql',
       '0164_question_parts.sql',
       '0165_ashby_partner_foundation.sql',
+      '0166_hiku_partner_invitations.sql',
     ]);
   });
 
