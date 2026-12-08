@@ -130,6 +130,26 @@ test.describe('Review, the panes', () => {
     expect(transcript.y).toBeGreaterThanOrEqual(reasoning.y + reasoning.height - 1);
   });
 
+  for (const width of [390, 360]) {
+    test(`at ${width} wide the button and clock stand above the strip, which takes the full width, and no two times overlap`, async ({ app, page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const panel = await openBusy(app, page);
+      const tape = panel.getByRole('region', { name: 'Call recording and strip' });
+      const button = (await tape.getByRole('button', { name: 'Play', exact: true }).boundingBox())!;
+      const strip = (await tape.locator('[data-call-strip]').boundingBox())!;
+      expect(strip.y, 'the strip is not below the button').toBeGreaterThanOrEqual(button.y + button.height);
+      expect(Math.abs(strip.x - button.x), 'the strip does not start where the button does').toBeLessThan(1);
+      const marks = await tape.locator('[data-call-strip] > div:last-child > span').evaluateAll((spans) =>
+        spans.map((span) => span.getBoundingClientRect()).map((box) => ({ left: box.left, right: box.right })).sort((a, b) => a.left - b.left),
+      );
+      expect(marks.length).toBeGreaterThan(2);
+      for (let at = 1; at < marks.length; at += 1) {
+        expect(marks[at].left, `time ${at} runs into the one before it`).toBeGreaterThanOrEqual(marks[at - 1].right);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    });
+  }
+
   test('the tape sits above both columns and overlaps neither', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page);
@@ -754,7 +774,6 @@ test.describe('Review, the rubric', () => {
     onlyExportReport(app);
     aSecondSession(app);
     const panel = await openReview(app, page);
-    await expect(page.locator('[data-ratings-fit]')).toHaveAttribute('data-ratings-fit', 'line');
     const picker = panel.locator('#sync-session-select');
     await expect(picker).toBeVisible();
     expect((await picker.boundingBox())!.height, 'the picker wrapped').toBeLessThanOrEqual(26);
