@@ -281,6 +281,10 @@ def _scenario_worker_context(value: dict) -> dict | None:
         out["interest_check"] = True
         if context.get("interest_callback_leg") is True:  # decision 5: a candidate-asked callback leg
             out["interest_callback_leg"] = True
+    if context.get("bot_type") in ("cold", "warm", "reactivation"):  # 0169: the agent's bot type
+        out["bot_type"] = context["bot_type"]
+        if context.get("interest_callback_leg") is True:
+            out["interest_callback_leg"] = True
     if isinstance(context.get("role_title"), str) and context["role_title"].strip():
         out["role_title"] = context["role_title"].strip()
     # The agent's role description, as production's worker context carries it
