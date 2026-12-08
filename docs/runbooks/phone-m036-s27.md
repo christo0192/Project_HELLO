@@ -13,7 +13,7 @@ when the question is saved, so edits and new questions keep the precision."
   reasoning `none`, JSON mode, `max_tokens` 4000, 60 s). Every label passes the
   gates in `app/api/src/lib/question-parts.ts` (shape, kind, characters, length,
   banned meta words, grounded in the question's own words). Rows live in
-  `screening_v2.question_parts` (0163), keyed by a hash of the normalised text.
+  `screening_v2.question_parts` (0164), keyed by a hash of the normalised text.
   At call start `/assessment/start`, `/assessment/state` and
   `/assessment/consent-start` add `parts` to each plan question that has a ready
   row (one read, 300 ms cap). A save never waits for, fails on or slows down for
@@ -49,7 +49,7 @@ paid check measures.
 
 ## Switch on (dark first)
 
-1. Apply migration 0163 (`supabase db push`); it adds one table and nothing else.
+1. Apply migration 0164 (`supabase db push`); it adds one table and nothing else.
 2. API: `fly secrets set QUESTION_PARTS_AUTO=on -a project-hello-api`. The
    backfill runs on the first `questions` tick of the Ashby runtime (it needs
    `ASHBY_RUNTIME_ENABLED` and its siblings; without them the start-up line

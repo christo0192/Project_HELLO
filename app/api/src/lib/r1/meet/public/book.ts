@@ -5,6 +5,7 @@ import type { supabase } from '../../../supabase.js';
 import type { R1MeetPublicConfig } from '../config.js';
 import { R1_MEET_DEFAULT_PROFILE_ID } from '../profiles.js';
 import type { R1MeetLog } from '../recall-actions.js';
+import { checkR1PublicAgreement } from './agreement.js';
 import { loadR1PublicUsableTemplate } from './consent-template.js';
 import { prepareR1PublicGoogleBooking, compensateR1PublicGoogleBooking,
   type R1PublicGoogleBookingDeps, type R1PublicPreparedGoogleBooking } from './google-booking.js';
@@ -107,6 +108,9 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
     if (!template) return r1PublicError('temporarily_unavailable');
     if (body.consent.template_version !== template.version) return r1PublicError('consent_stale', template.version);
     if (!body.consent.in_india || !template.required_consents.every((key) => body.consent.consents.includes(key))) return r1PublicError('invalid_request');
+    // The one checkbox (agreement.ts): an id that is not this notice's agreement is stale wording.
+    const agreement = checkR1PublicAgreement(template, body.consent.agreement_id);
+    if (agreement.status === 'stale') return r1PublicError('consent_stale', template.version);
     const selected = await matchR1PublicBooking({ db, ashby: deps.ashby, now: deps.now, monotonicNow: deps.monotonicNow,
       deadlineAt: googleDeps.deadlineAt, check, active: deps.active, requireR1Stage: deps.config.requireR1Stage, log: deps.log,
       source: deps.source }, { email, phone, option: body.option ?? null });
@@ -160,7 +164,8 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
       slotSeats: grid.seats, publicDayLimit: grid.publicDayLimit, botDayLimit: grid.botDayLimit,
       objectiveProfile: R1_MEET_DEFAULT_PROFILE_ID, expiryGraceSec: R1_PUBLIC_EXPIRY_GRACE_SEC,
       consent: { template_version: template.version, consents: [...body.consent.consents], in_india: true,
-        ip_prefix: minimizeIp(request.ip) ?? null, user_agent: request.userAgent?.slice(0, 256) ?? null }, nowIso: nowIso() });
+        ip_prefix: minimizeIp(request.ip) ?? null, user_agent: request.userAgent?.slice(0, 256) ?? null,
+        ...(agreement.status === 'ok' ? { agreement: agreement.agreement } : {}) }, nowIso: nowIso() });
     if (result.status === 'booked') {
       // A valid but inconsistent success is also uncertain; never delete its possible event.
       if (result.booking_id !== prepared.bookingId || result.candidate_id !== ids.candidateId

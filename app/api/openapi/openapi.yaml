@@ -1681,6 +1681,23 @@ paths:
                           type: string
                         label:
                           type: string
+                  agreement:
+                    type: object
+                    description: 'The one consent checkbox (R1_MEET_PUBLIC_SINGLE_CONSENT, on by default; off or a malformed value omits it). Present only with consent_items for every required key. The page lists consent_items as plain points and shows ONE checkbox labelled text; one tick agrees to each listed point and confirms India. The page sends id back as consent.agreement_id. id is a sha256 over version, text, the notice version and locale and every listed point, so it changes with any word of them. Omitted: the page shows one checkbox per required key and the India checkbox.'
+                    additionalProperties: false
+                    required: [id, version, text]
+                    properties:
+                      id:
+                        type: string
+                        pattern: '^[a-f0-9]{64}$'
+                      version:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                      text:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
         '400':
           description: 'invalid_request: the request carried a body that is not well-formed JSON, is larger than 4 KB, or has an unsupported charset or content encoding (the booking-local parser). Nothing is read or reflected.'
           headers:
@@ -1895,7 +1912,7 @@ paths:
       tags: [r1]
       operationId: r1Book
       summary: 'Register and book one R1 interview with Lexy over Google Meet (M035, dark; public by exact path)'
-      description: 'The form of the one public link. Only people already in Ashby can book: an open (Active) application on an enabled mapped job and no completed R1 of any channel. ORDER (the first answer wins): 1. the dark gate (503 booking_disabled, nothing read); 2. the strict body (400); 3. grid_token: malformed is 400; a well-formed token this server cannot verify (a wrong MAC, as after a key rotation, or an issue time ahead of its clock) or one older than 30 min is 409 slot_unavailable (load the grid again); 4. a non-empty website (the honeypot) or a grid_token younger than 3 s is the uniform 404 not_found, nothing written; 5. durable lookup throttles per hour (client IP 20, best effort behind shared egress; email 5; phone 5; all lookups 300), each over-limit is 503 temporarily_unavailable; the client IP is spent first and alone, so a request over its IP limit spends no other bucket; 6. REPLAY: a booking already made with this request_id answers its original 201 at once, whatever the grid, the notice or the typed details say now; 7. the slot BEFORE any identity read: slot_start must be an available start_at of the current grid, else 409 slot_unavailable (unless the replay, read again, now finds a booking with this request_id: a same-request_id retry racing its own first attempt answers that 201, as does such a race reaching the precheck or the commit as already_booked or slot_unavailable); 8. consent: template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400); 9. matching: the typed email and phone find the person locally, or by email in Ashby (candidate.search), and an Ashby-only person is imported on the spot (exactly one Active application on an enabled mapping; never a resume, never a phone screening); 10. a fresh Ashby application.info and candidate.info: Active, the R1-stage rule when enabled, not doNotContact, no fraud flag, an on-file email; 11. the person-wide R1 check and the booking precheck; 12. a cap of 40 bookings an hour across everyone (503); 13. Lexy''s Google Calendar event with an OPEN Meet (no attendees, no invitation sent; the event organizer must be Lexy and the space must read back OPEN with entry point ALL, else 503 and the event is deleted); 14. the commit, which writes the round, the candidate_web consent (minimised IP prefix and user agent), the booking and its invite, bot and Ashby tag jobs in one transaction. A refused commit deletes the event (sendUpdates none). Every refusal of 9 to 11 (no match, conflicting or ambiguous, unmapped, terminal, not Active, DSAR hold, blocked, completed R1, phone screening active, doNotContact, fraud, no on-file email) is the SAME 404 not_found, and every not_found and already_booked is held to at least 2000 ms from the request start (a minimum, not constant time: a slow vendor answer can take longer). The typed name is checked and discarded; the typed email and phone are used only for matching, held in memory, never stored, logged or returned. The invitation, with the manage link, goes later from Lexy''s calendar to the email on file in Ashby, never the typed one. A booking holds about 20 s of work; started vendor calls and cleanup are bounded and can run past it. When a commit''s outcome cannot be established the answer is 504 temporarily_unavailable (an uncertain outcome): retrying with the SAME request_id replays a committed booking. No answer carries an id, the on-file email, the Meet or manage link, a typed value or a capacity.'
+      description: 'The form of the one public link. Only people already in Ashby can book: an open (Active) application on an enabled mapped job and no completed R1 of any channel. ORDER (the first answer wins): 1. the dark gate (503 booking_disabled, nothing read); 2. the strict body (400); 3. grid_token: malformed is 400; a well-formed token this server cannot verify (a wrong MAC, as after a key rotation, or an issue time ahead of its clock) or one older than 30 min is 409 slot_unavailable (load the grid again); 4. a non-empty website (the honeypot) or a grid_token younger than 3 s is the uniform 404 not_found, nothing written; 5. durable lookup throttles per hour (client IP 20, best effort behind shared egress; email 5; phone 5; all lookups 300), each over-limit is 503 temporarily_unavailable; the client IP is spent first and alone, so a request over its IP limit spends no other bucket; 6. REPLAY: a booking already made with this request_id answers its original 201 at once, whatever the grid, the notice or the typed details say now; 7. the slot BEFORE any identity read: slot_start must be an available start_at of the current grid, else 409 slot_unavailable (unless the replay, read again, now finds a booking with this request_id: a same-request_id retry racing its own first attempt answers that 201, as does such a race reaching the precheck or the commit as already_booked or slot_unavailable); 8. consent: template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400), and an agreement_id, when sent, the agreement of that notice (else 409 consent_stale); 9. matching: the typed email and phone find the person locally, or by email in Ashby (candidate.search), and an Ashby-only person is imported on the spot (exactly one Active application on an enabled mapping; never a resume, never a phone screening); 10. a fresh Ashby application.info and candidate.info: Active, the R1-stage rule when enabled, not doNotContact, no fraud flag, an on-file email; 11. the person-wide R1 check and the booking precheck; 12. a cap of 40 bookings an hour across everyone (503); 13. Lexy''s Google Calendar event with an OPEN Meet (no attendees, no invitation sent; the event organizer must be Lexy and the space must read back OPEN with entry point ALL, else 503 and the event is deleted); 14. the commit, which writes the round, the candidate_web consent (minimised IP prefix and user agent), the booking and its invite, bot and Ashby tag jobs in one transaction. A refused commit deletes the event (sendUpdates none). Every refusal of 9 to 11 (no match, conflicting or ambiguous, unmapped, terminal, not Active, DSAR hold, blocked, completed R1, phone screening active, doNotContact, fraud, no on-file email) is the SAME 404 not_found, and every not_found and already_booked is held to at least 2000 ms from the request start (a minimum, not constant time: a slow vendor answer can take longer). The typed name is checked and discarded; the typed email and phone are used only for matching, held in memory, never stored, logged or returned. The invitation, with the manage link, goes later from Lexy''s calendar to the email on file in Ashby, never the typed one. A booking holds about 20 s of work; started vendor calls and cleanup are bounded and can run past it. When a commit''s outcome cannot be established the answer is 504 temporarily_unavailable (an uncertain outcome): retrying with the SAME request_id replays a committed booking. No answer carries an id, the on-file email, the Meet or manage link, a typed value or a capacity.'
       security: []
       requestBody:
         required: true
@@ -1956,6 +1973,10 @@ paths:
                     in_india:
                       type: boolean
                       description: The candidate's own confirmation of being in India; a booking needs true.
+                    agreement_id:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+                      description: 'The single-checkbox form only: agreement.id of the notice the page showed. It must equal the agreement of the notice in force (else 409 consent_stale, nothing written); the consent is then recorded with the exact sentence and points (proof.agreement, migration 0163). Absent: the five-box form, recorded as before.'
                 website:
                   type: string
                   maxLength: 200
@@ -2026,7 +2047,7 @@ paths:
                     type: string
                     enum: [not_found]
         '409':
-          description: 'already_booked: this person already holds a live booking or live R1 round on ANY of their candidate rows (0151; a new request_id while booked); exactly {error}, no time and no detail, held to at least 2000 ms like not_found. choose_application (0151): the person (the typed email; every Ashby record of it pooled, duplicates never refuse) has several bookable applications; options lists 2 to 10 {option, title} (an opaque option and the Ashby job title or the mapping label, never an id); resubmit the same form with one option. Held to at least 2000 ms. slot_unavailable: the slot is not an available start of the current grid (taken, full, past its notice, beyond the horizon, the day or month full), or the grid_token is older than 30 min or cannot be verified by this server (a wrong MAC or a future issue time); load the grid again. consent_stale: the notice changed; template_version names the current one.'
+          description: 'already_booked: this person already holds a live booking or live R1 round on ANY of their candidate rows (0151; a new request_id while booked); exactly {error}, no time and no detail, held to at least 2000 ms like not_found. choose_application (0151): the person (the typed email; every Ashby record of it pooled, duplicates never refuse) has several bookable applications; options lists 2 to 10 {option, title} (an opaque option and the Ashby job title or the mapping label, never an id); resubmit the same form with one option. Held to at least 2000 ms. slot_unavailable: the slot is not an available start of the current grid (taken, full, past its notice, beyond the horizon, the day or month full), or the grid_token is older than 30 min or cannot be verified by this server (a wrong MAC or a future issue time); load the grid again. consent_stale: the notice changed, or agreement_id is not the agreement of the current notice; template_version names the current one.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -2600,7 +2621,7 @@ paths:
       tags: [r1]
       operationId: r1BookConsent
       summary: 'Consent again to the current R1 notice from the manage link (M035, dark; public by exact path)'
-      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same buckets and the same floored 404). Meant for a booking whose consent_current is false; it supersedes the live consent. template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400). Records a candidate_web consent with the minimised IP prefix and the user agent, never an HR attestation; the manage token stays valid. Once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
+      description: 'Authenticated by the manage token as in POST /api/r1/book/manage (the same buckets and the same floored 404). Meant for a booking whose consent_current is false; it supersedes the live consent. template_version must be the newest usable en-IN notice (else 409 consent_stale with the current version), every required key granted and in_india true (else 400), and an agreement_id, when sent, the agreement of that notice (else 409 consent_stale). Records a candidate_web consent with the minimised IP prefix and the user agent, never an HR attestation; the manage token stays valid. Once the bot is dispatched it is 409 cancel_not_allowed. The dark gate is that of POST /api/r1/book.'
       security: []
       requestBody:
         required: true
@@ -2633,6 +2654,10 @@ paths:
                         pattern: '^[a-z][a-z0-9_]{0,63}$'
                     in_india:
                       type: boolean
+                    agreement_id:
+                      type: string
+                      pattern: '^[a-f0-9]{64}$'
+                      description: 'As in POST /api/r1/book: the single-checkbox form only; a value that is not the agreement of the notice in force is 409 consent_stale.'
       responses:
         '200':
           description: Consent recorded for the current notice.
@@ -2689,7 +2714,7 @@ paths:
                     type: string
                     enum: [not_found]
         '409':
-          description: 'consent_stale: the notice changed; template_version names the current one. cancel_not_allowed: the bot is already dispatched to the call.'
+          description: 'consent_stale: the notice changed, or agreement_id is not the agreement of the current notice; template_version names the current one. cancel_not_allowed: the bot is already dispatched to the call.'
           headers:
             Cache-Control:
               description: Always no-store.
@@ -14583,7 +14608,7 @@ components:
 
     PhoneAssessmentQuestionParts:
       type: object
-      description: OPTIONAL, and present only with QUESTION_PARTS_AUTO on. The stored parts (what a complete answer must give) of this question's text, worked out when the question was saved (0163 question_parts) and re-validated at call start. Absent means the worker treats the question exactly as before.
+      description: OPTIONAL, and present only with QUESTION_PARTS_AUTO on. The stored parts (what a complete answer must give) of this question's text, worked out when the question was saved (0164 question_parts) and re-validated at call start. Absent means the worker treats the question exactly as before.
       required: [v, items]
       properties:
         v:

@@ -1,6 +1,6 @@
 -- =====================================================================
--- 0163 assertions: the question_parts table, by execution.
--- Run after `question_parts_bootstrap.sql` and the real 0163 (twice).
+-- 0164 assertions: the question_parts table, by execution.
+-- Run after `question_parts_bootstrap.sql` and the real 0164 (twice).
 -- =====================================================================
 \set ON_ERROR_STOP on
 

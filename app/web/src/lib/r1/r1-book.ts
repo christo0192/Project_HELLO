@@ -157,6 +157,8 @@ export interface BookFormValues {
   /** Purpose type -> ticked. */
   consents: Readonly<Record<string, boolean>>;
   inIndia: boolean;
+  /** The one consent checkbox (the server offered an agreement): ticked. Unused by the five boxes. */
+  agreed?: boolean;
   /** The honeypot's value (`''` for people). Never checked here: the server reads it. */
   website: string;
 }
@@ -170,13 +172,14 @@ export type BookFieldError =
   | 'phone_invalid'
   | 'slot_required'
   | 'consents_required'
-  | 'in_india_required';
+  | 'in_india_required'
+  | 'agreement_required';
 
-export type BookField = 'name' | 'email' | 'phone' | 'slot' | 'consents' | 'in_india';
+export type BookField = 'name' | 'email' | 'phone' | 'slot' | 'consents' | 'in_india' | 'agreement';
 
 export type BookFieldErrors = Partial<Record<BookField, BookFieldError>>;
 
-export type BookConsentErrors = Partial<Record<'consents' | 'in_india', BookFieldError>>;
+export type BookConsentErrors = Partial<Record<'consents' | 'in_india' | 'agreement', BookFieldError>>;
 
 const NAME_MAX = 100;
 const EMAIL_MIN = 3;
@@ -205,10 +208,22 @@ export function validateConsentOnly(
   return errors;
 }
 
-/** Every field rule of the booking form; `{}` when the form may be sent. */
+/**
+ * The one consent checkbox (owner 2026-12-07): ticked, or `agreement_required`. One tick agrees to
+ * every listed purpose and confirms India, so there is nothing else to check here.
+ */
+export function validateAgreementOnly(agreed: boolean | undefined): BookConsentErrors {
+  return agreed === true ? {} : { agreement: 'agreement_required' };
+}
+
+/**
+ * Every field rule of the booking form; `{}` when the form may be sent. `single` is the one
+ * consent checkbox (the server offered an agreement); otherwise the five boxes.
+ */
 export function validateBookForm(
   values: BookFormValues,
   requiredConsents: readonly string[],
+  single = false,
 ): BookFieldErrors {
   const errors: BookFieldErrors = {};
 
@@ -236,7 +251,10 @@ export function validateBookForm(
 
   if (values.slotStart === null || values.slotStart === '') errors.slot = 'slot_required';
 
-  return { ...errors, ...validateConsentOnly(values.consents, values.inIndia, requiredConsents) };
+  const consent = single
+    ? validateAgreementOnly(values.agreed)
+    : validateConsentOnly(values.consents, values.inIndia, requiredConsents);
+  return { ...errors, ...consent };
 }
 
 // ── Grid reads (the page never computes availability; it reads `available`) ────────────────────

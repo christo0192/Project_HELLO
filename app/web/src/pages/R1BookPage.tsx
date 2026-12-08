@@ -100,6 +100,8 @@ interface BookValues {
   slotStart: string | null;
   consents: Readonly<Record<string, boolean>>;
   inIndia: boolean;
+  /** The one consent checkbox (single mode, when the server offers an agreement). */
+  agreed: boolean;
 }
 
 const EMPTY_VALUES: BookValues = Object.freeze({
@@ -109,6 +111,7 @@ const EMPTY_VALUES: BookValues = Object.freeze({
   slotStart: null,
   consents: Object.freeze({}),
   inIndia: false,
+  agreed: false,
 });
 
 type StageBody =
@@ -140,10 +143,19 @@ const EMAIL_ID = 'r1-book-email';
 const PHONE_ID = 'r1-book-phone';
 const SLOT_FIRST_ID = 'r1-book-slot-first';
 const IN_INDIA_ID = 'r1-book-in-india';
+const AGREEMENT_ID = 'r1-book-agreement';
 const NOTICE_CHANGED_ID = 'r1-book-notice-changed';
 const TRAP_ID = 'r1-book-website';
 
-const FIELD_ORDER: readonly BookField[] = ['name', 'email', 'phone', 'slot', 'consents', 'in_india'];
+const FIELD_ORDER: readonly BookField[] = [
+  'name',
+  'email',
+  'phone',
+  'slot',
+  'consents',
+  'in_india',
+  'agreement',
+];
 
 const isTicked = (consents: Readonly<Record<string, boolean>>, type: string): boolean =>
   Object.prototype.hasOwnProperty.call(consents, type) && consents[type] === true;
@@ -184,6 +196,8 @@ export function R1BookPage() {
   /** Both clocks when the shown grid was received (D-S07-M5). */
   const gridReceivedAtRef = useRef<R1BookStamp>(R1_BOOK_UNSTAMPED);
   const templateVersionRef = useRef<string | null>(null);
+  /** The agreement id of the shown notice ('' for the five boxes), so a change unticks the box. */
+  const agreementIdRef = useRef<string | null>(null);
   /** The previous submit attempt (D-S07-M7). */
   const memoRef = useRef<BookAttemptMemo | null>(null);
   /** The choice step: the option sent with the next submit ('' before any choice). */
@@ -214,11 +228,17 @@ export function R1BookPage() {
   }, [focusRequest]);
 
   const receiveTemplate = (next: BookTemplate): void => {
-    // A different notice starts from unticked boxes: an agreement never carries over.
-    if (templateVersionRef.current !== null && templateVersionRef.current !== next.version) {
-      setValues((current) => ({ ...current, consents: {}, inIndia: false }));
+    // A different notice, or different consent wording (one box versus five, or another sentence),
+    // starts from unticked boxes: an agreement never carries over to wording it was not given to.
+    const nextAgreement = next.agreement?.id ?? '';
+    if (
+      (templateVersionRef.current !== null && templateVersionRef.current !== next.version)
+      || (agreementIdRef.current !== null && agreementIdRef.current !== nextAgreement)
+    ) {
+      setValues((current) => ({ ...current, consents: {}, inIndia: false, agreed: false }));
     }
     templateVersionRef.current = next.version;
+    agreementIdRef.current = nextAgreement;
     setTemplate(next);
   };
 
@@ -324,6 +344,7 @@ export function R1BookPage() {
     failure: R1BookFailure,
     attempt: { key: string; requestId: string },
     replay: boolean,
+    sentAgreement = false,
   ): Promise<void> => {
     const definite: BookAttemptMemo = { ...attempt, uncertain: false };
     switch (failure) {
@@ -384,6 +405,20 @@ export function R1BookPage() {
         return;
       case 'invalid':
         memoRef.current = definite;
+        if (sentAgreement) {
+          // The one instant a server from before the one checkbox can answer (an API restart:
+          // its strict body schema refuses agreement_id with 400). Nothing was booked. Read the
+          // notice again once and show the form in whatever mode it now offers, with every typed
+          // value and the chosen time kept; the person submits again themselves, so a consent is
+          // never sent under wording they were not shown.
+          try {
+            const fresh = await r1BookApi.consentTemplate();
+            if (!mountedRef.current) return;
+            receiveTemplate(fresh);
+          } catch {
+            if (!mountedRef.current) return;
+          }
+        }
         setFieldErrors({});
         setServerInvalid(true);
         setLive('');
@@ -410,7 +445,7 @@ export function R1BookPage() {
       case 'consent_stale': {
         memoRef.current = definite;
         // The refusal's `template_version` is ignored: the page reads the notice again.
-        setValues((current) => ({ ...current, consents: {}, inIndia: false }));
+        setValues((current) => ({ ...current, consents: {}, inIndia: false, agreed: false }));
         let fresh: BookTemplate;
         try {
           fresh = await r1BookApi.consentTemplate();
@@ -422,8 +457,13 @@ export function R1BookPage() {
         }
         if (!mountedRef.current) return;
         receiveTemplate(fresh);
-        setConsentNotice(R1_BOOK_COPY.inline.noticeChanged);
-        setLive(R1_BOOK_COPY.inline.noticeChanged);
+        {
+          const changed = fresh.agreement
+            ? R1_BOOK_COPY.inline.noticeChangedSingle
+            : R1_BOOK_COPY.inline.noticeChanged;
+          setConsentNotice(changed);
+          setLive(changed);
+        }
         show({ name: 'form' });
         requestFocus(NOTICE_CHANGED_ID);
         return;
@@ -441,7 +481,12 @@ export function R1BookPage() {
     const snapshot = values;
     setTrapValue(website);
 
-    const errors = validateBookForm({ ...snapshot, website }, shownTemplate.required_consents);
+    const single = shownTemplate.agreement !== null;
+    const errors = validateBookForm(
+      { ...snapshot, website },
+      shownTemplate.required_consents,
+      single,
+    );
     if (Object.keys(errors).length > 0 || snapshot.slotStart === null) {
       setFieldErrors(errors);
       setServerInvalid(false);
@@ -525,6 +570,8 @@ export function R1BookPage() {
             template_version: shownTemplate.version,
             consents: [...shownTemplate.required_consents],
             in_india: true,
+            // One box: the id of the agreement whose sentence the person ticked.
+            ...(shownTemplate.agreement ? { agreement_id: shownTemplate.agreement.id } : {}),
           },
           website,
           option: optionRef.current,
@@ -532,7 +579,12 @@ export function R1BookPage() {
       } catch (error) {
         if (!mountedRef.current) return;
         chooseOptionsRef.current = r1BookChooseOptions(error);
-        await onBookFailure(classifyBookFailure('book', error), { key, requestId }, replay);
+        await onBookFailure(
+          classifyBookFailure('book', error),
+          { key, requestId },
+          replay,
+          shownTemplate.agreement !== null,
+        );
         return;
       }
       if (!mountedRef.current) return;
@@ -585,6 +637,7 @@ export function R1BookPage() {
       else if (field === 'phone') focusId = PHONE_ID;
       else if (field === 'slot') focusId = SLOT_FIRST_ID;
       else if (field === 'in_india') focusId = IN_INDIA_ID;
+      else if (field === 'agreement') focusId = AGREEMENT_ID;
       else if (field === 'consents') {
         const first = template?.required_consents.find((type) => !isTicked(values.consents, type));
         focusId = first ? `r1-book-consent-${first}` : IN_INDIA_ID;
@@ -613,7 +666,11 @@ export function R1BookPage() {
     const slotError = fieldErrors.slot ? R1_BOOK_COPY.errors[fieldErrors.slot] : undefined;
     // The quiet tick in a filled field (decoration only): the value passes the page's own check
     // and no error is showing for it. Errors still appear only when the person submits.
-    const current = validateBookForm({ ...values, website: '' }, shownTemplate.required_consents);
+    const current = validateBookForm(
+      { ...values, website: '' },
+      shownTemplate.required_consents,
+      shownTemplate.agreement !== null,
+    );
     const fieldState = (field: 'name' | 'email' | 'phone'): 'error' | 'ok' | undefined => {
       if (fieldErrors[field]) return 'error';
       return values[field].trim() !== '' && !current[field] ? 'ok' : undefined;
@@ -756,10 +813,13 @@ export function R1BookPage() {
               setValues((current) => ({ ...current, consents: { ...current.consents, [type]: ticked } }))
             }
             onInIndia={(ticked) => setValues((current) => ({ ...current, inIndia: ticked }))}
+            agreed={values.agreed}
+            onAgreed={(ticked) => setValues((current) => ({ ...current, agreed: ticked }))}
             disabled={submitting}
             errors={{
               consents: fieldErrors.consents ? R1_BOOK_COPY.errors[fieldErrors.consents] : undefined,
               in_india: fieldErrors.in_india ? R1_BOOK_COPY.errors[fieldErrors.in_india] : undefined,
+              agreement: fieldErrors.agreement ? R1_BOOK_COPY.errors[fieldErrors.agreement] : undefined,
             }}
             idPrefix="r1-book"
           />

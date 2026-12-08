@@ -376,6 +376,7 @@ export function createR1BookRouter(deps: R1BookRouterDeps = {}): Router {
       check,
       source: ports.source,
       reads: { cache: templateCache, monotonicNow: ports.monotonicNow, ip: getClientIp(req), store: createR1MeetPublicStore(db) },
+      log: ports.log(),
     }))));
 
   // 2. The grid, from the same capacity snapshot and slot rules the booking command uses.

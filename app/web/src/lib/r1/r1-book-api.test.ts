@@ -187,7 +187,9 @@ describe('the booking route table', () => {
     expect(R1_BOOK_CONTRACT.move.request).toEqual(['token', 'slot_start', 'grid_token']);
     expect(R1_BOOK_CONTRACT.cancel.request).toEqual(['token', 'withdraw_consent']);
     expect(R1_BOOK_CONTRACT.consent.request).toEqual(['token', 'consent']);
-    expect(R1_BOOK_CONTRACT.consentTemplate.responseOptional).toEqual(['consent_items']);
+    expect(R1_BOOK_CONTRACT.consentTemplate.responseOptional).toEqual(['consent_items', 'agreement']);
+    expect(R1_BOOK_CONTRACT.book.consentOptional).toEqual(['agreement_id']);
+    expect(R1_BOOK_CONTRACT.consent.consentOptional).toEqual(['agreement_id']);
     expect(R1_BOOK_CONTRACT.slots.response).toEqual([
       'timezone',
       'slot_minutes',
@@ -231,7 +233,7 @@ describe('parseBookConsentTemplate', () => {
       ...withLeaks(TEMPLATE),
       consent_items: TEMPLATE.consent_items.map((item) => ({ ...item, seats: 1 })),
     });
-    expect(parsed).toEqual(TEMPLATE);
+    expect(parsed).toEqual({ ...TEMPLATE, agreement: null });
     for (const leak of LEAKY_FIELDS) expect(deepKeys(parsed)).not.toContain(leak);
   });
 
@@ -897,7 +899,7 @@ describe('r1BookApi requests', () => {
 
   it('parses each success answer', async () => {
     mockFetch(INVOCATIONS.consentTemplate.answer);
-    await expect(r1BookApi.consentTemplate()).resolves.toEqual(TEMPLATE);
+    await expect(r1BookApi.consentTemplate()).resolves.toEqual({ ...TEMPLATE, agreement: null });
     mockFetch(INVOCATIONS.slots.answer);
     await expect(r1BookApi.slots()).resolves.toMatchObject({ grid_token: GRID_TOKEN, slot_minutes: 45 });
     mockFetch(INVOCATIONS.manage.answer);
@@ -935,5 +937,57 @@ describe('r1BookApi requests', () => {
     mockFetch(() => new Response('<html>ok</html>', { status: 200 }));
     const html = await r1BookApi.manage(MANAGE_TOKEN).catch((error: unknown) => error);
     expect((html as ApiError).message).toBe('r1_malformed_response');
+  });
+});
+
+// ── The one consent checkbox (owner 2026-12-07) ──────────────────────────────────────────────
+
+describe('the one consent checkbox: the agreement the notice offers', () => {
+  const AGREEMENT = {
+    id: 'a'.repeat(64),
+    version: '2026-12-07.1',
+    text: 'I have read and understood the notice above, I agree to each of the points listed, and I confirm I am located in India.',
+  };
+
+  it('reads a well-formed agreement, copying only id, version and text', () => {
+    const parsed = parseBookConsentTemplate({ ...TEMPLATE, agreement: { ...AGREEMENT, seats: 3 } });
+    expect(parsed.agreement).toEqual(AGREEMENT);
+    expect(parsed.consent_items).toEqual(TEMPLATE.consent_items);
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['null', null],
+    ['an array', [AGREEMENT]],
+    ['a string', 'one box'],
+    ['an id that is not 64 lowercase hex', { ...AGREEMENT, id: 'A'.repeat(64) }],
+    ['a short id', { ...AGREEMENT, id: 'a'.repeat(63) }],
+    ['no version', { ...AGREEMENT, version: '' }],
+    ['a long version', { ...AGREEMENT, version: 'v'.repeat(65) }],
+    ['a blank sentence', { ...AGREEMENT, text: '   ' }],
+    ['a long sentence', { ...AGREEMENT, text: 't'.repeat(501) }],
+    ['a sentence that is not a string', { ...AGREEMENT, text: 7 }],
+  ])('falls back to the five boxes (null) for %s', (_label, agreement) => {
+    const body = agreement === undefined ? TEMPLATE : { ...TEMPLATE, agreement };
+    expect(parseBookConsentTemplate(body).agreement).toBeNull();
+  });
+
+  it('falls back to the five boxes when any purpose lacks the server label (never a fallback list)', () => {
+    expect(parseBookConsentTemplate({ ...without(TEMPLATE, 'consent_items'), agreement: AGREEMENT }).agreement).toBeNull();
+    expect(parseBookConsentTemplate({ ...TEMPLATE, consent_items: [TEMPLATE.consent_items[0]], agreement: AGREEMENT })
+      .agreement).toBeNull();
+  });
+
+  it('sends agreement_id with the consent only when the form gives one, on book and on consent', async () => {
+    let fetchMock = mockFetch(INVOCATIONS.book.answer);
+    await r1BookApi.book({ ...submission(), consent: { ...CONSENT_INPUT, agreement_id: AGREEMENT.id } });
+    expect((callOf(fetchMock).body as { consent: unknown }).consent).toEqual({ ...CONSENT_INPUT, agreement_id: AGREEMENT.id });
+    fetchMock = mockFetch(INVOCATIONS.book.answer);
+    await r1BookApi.book(submission());
+    expect(Object.keys((callOf(fetchMock).body as { consent: object }).consent).sort())
+      .toEqual(['consents', 'in_india', 'template_version']);
+    fetchMock = mockFetch(INVOCATIONS.consent.answer);
+    await r1BookApi.consent(MANAGE_TOKEN, { ...CONSENT_INPUT, agreement_id: AGREEMENT.id });
+    expect(callOf(fetchMock).body).toEqual({ token: MANAGE_TOKEN, consent: { ...CONSENT_INPUT, agreement_id: AGREEMENT.id } });
   });
 });

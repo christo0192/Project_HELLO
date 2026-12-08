@@ -192,9 +192,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      # 0163 adds the table the phone bot's auto question parts are stored in.
+      # 0164 adds the table the phone bot's auto question parts are stored in.
       # Every vitest suite mocks Supabase, so this is the only execution of it.
-      - name: Auto question parts 0163 table (isolated real Postgres)
+      - name: Auto question parts 0164 table (isolated real Postgres)
         run: bash scripts/test-question-parts.sh
 
   candidate-questions-test:

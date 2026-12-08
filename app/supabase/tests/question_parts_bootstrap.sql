@@ -1,7 +1,7 @@
--- Faithful-minimal objects that 0163 needs, so the REAL migration can be
+-- Faithful-minimal objects that 0164 needs, so the REAL migration can be
 -- applied to a throwaway Postgres and its table tested by execution.
 --
--- 0163 is self-contained: it needs the `screening_v2` schema and the three
+-- 0164 is self-contained: it needs the `screening_v2` schema and the three
 -- Supabase roles its GRANT/REVOKE lines name. It references no other table.
 do $$
 begin

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Isolated real-Postgres behavioural test for 0163's `question_parts` table.
+# Isolated real-Postgres behavioural test for 0164's `question_parts` table.
 #
 # Every vitest suite mocks Supabase, so nothing else executes this migration.
-# This spins a throwaway Postgres, applies the REAL 0163 file, applies it a
+# This spins a throwaway Postgres, applies the REAL 0164 file, applies it a
 # SECOND time to prove idempotency, then asserts by execution:
 #   * ready / single / failed rows are accepted, a new deriver version is a new key;
 #   * every malformed row (hash, version, status, parts count, error reason,
@@ -35,15 +35,15 @@ done
 docker exec "$CTR" pg_isready -h 127.0.0.1 -U postgres -q || { log 'ERROR: postgres never became ready.'; exit 1; }
 
 docker cp "$TESTS/question_parts_bootstrap.sql" "$CTR:/tmp/bootstrap.sql"
-docker cp "$MIG/0163_question_parts.sql" "$CTR:/tmp/0163.sql"
+docker cp "$MIG/0164_question_parts.sql" "$CTR:/tmp/0164.sql"
 docker cp "$TESTS/question_parts_assert.sql" "$CTR:/tmp/assert.sql"
 
-log 'bootstrapping the roles and schema 0163 references...'
+log 'bootstrapping the roles and schema 0164 references...'
 docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/bootstrap.sql >/dev/null
-log 'applying the real 0163...'
-docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/0163.sql >/dev/null
-log 'applying 0163 a second time (idempotency)...'
-docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/0163.sql >/dev/null
+log 'applying the real 0164...'
+docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/0164.sql >/dev/null
+log 'applying 0164 a second time (idempotency)...'
+docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/0164.sql >/dev/null
 
 log 'asserting the rows the table accepts and refuses, and the exposure posture...'
 docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/assert.sql

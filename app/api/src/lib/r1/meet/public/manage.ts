@@ -14,6 +14,7 @@ import type { R1MeetPublicConfig } from '../config.js';
 import { R1_MEET_MAX_VERSION, r1MeetJobs, type R1MeetJobSpec } from '../jobs.js';
 import { r1MeetBotEnded, releaseRecallBot, type R1MeetLog, type R1MeetReleasePort } from '../recall-actions.js';
 import { createR1MeetStore, type R1MeetBooking } from '../runtime-store.js';
+import { checkR1PublicAgreement } from './agreement.js';
 import { loadR1PublicUsableTemplate } from './consent-template.js';
 import { r1PublicCancelled, r1PublicConsented, r1PublicError, r1PublicManaged, r1PublicMoved,
   r1PublicRefusalCode, r1PublicRefuse, type R1PublicHttpAnswer, type R1PublicTiming } from './http.js';
@@ -278,10 +279,14 @@ export function reconsentR1PublicBooking(deps: R1PublicManageDeps, request: R1Pu
     if (!template) return r1PublicError('temporarily_unavailable');
     if (body.consent.template_version !== template.version) return r1PublicError('consent_stale', template.version);
     if (!body.consent.in_india || !template.required_consents.every((key) => body.consent.consents.includes(key))) return r1PublicError('invalid_request');
+    // The one checkbox (agreement.ts): an id that is not this notice's agreement is stale wording.
+    const agreement = checkR1PublicAgreement(template, body.consent.agreement_id);
+    if (agreement.status === 'stale') return r1PublicError('consent_stale', template.version);
     c.check();
     const result = await c.store.reconsent({ digest: c.digest, nowIso: c.nowIso(), consent: {
       template_version: template.version, consents: body.consent.consents, in_india: true,
       ip_prefix: minimizeIp(request.ip ?? '') ?? null, user_agent: request.userAgent?.slice(0, 256) || null,
+      ...(agreement.status === 'ok' ? { agreement: agreement.agreement } : {}),
     } });
     return result.status === 'ok' ? r1PublicConsented() : c.map('reconsent', result);
   });

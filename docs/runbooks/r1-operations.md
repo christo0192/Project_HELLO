@@ -6507,3 +6507,71 @@ is sent, and settles when it is booked.
   the plain core on its own.
 - **Rollback.** There is no switch. Revert the squash commit of this change; the pages go back to
   the previous look with no data or API effect.
+
+### The booking pages' consent: one checkbox (owner 2026-12-07, migration 0163)
+
+`/book` and the re-consent view of `/book/manage` show the notice, its four consent items as a
+plain list (their labels, unchanged) and ONE checkbox: "I have read and understood the notice
+above, I agree to each of the points listed, and I confirm I am located in India." (legend "Your
+consent"; error "Tick the box to agree and to confirm that you are located in India."). The owner
+decided it with Legal's agreement (ADR-0019). The browser join page and the staff dry run keep one
+box per purpose; nothing about them changed.
+
+- **What is stored.** One tick records exactly what five ticks did: the four keys in `consents`,
+  `india_location_confirmed: true`, the same notice and `candidate_web`. The proof also gets
+  `agreement = {form: 'single_checkbox', version: '2026-12-07.1', id, text, items}`: `text` is the
+  sentence ticked, `items` the points listed (type and label), `id` a sha256 of both with the
+  notice version (`app/api/src/lib/r1/meet/public/agreement.ts`). Admission, the manage page's
+  `consent_current`, the recording gate and scoring read only the keys and the notice, so a
+  single-box row and a five-box row are equally valid.
+- **The switch.** `R1_MEET_PUBLIC_SINGLE_CONSENT` on the API, read on every notice answer. Unset,
+  blank or `on` = the one checkbox (the default). `off` = the five boxes, byte for byte as before.
+  Anything else = off plus one closed alert `r1_meet_public_single_consent_switch_invalid` per notice
+  answer (the value is never logged). A page already showing the one box when it is turned off
+  still books: a matching `agreement_id` is accepted whatever the switch says.
+
+  ```sh
+  fly secrets set R1_MEET_PUBLIC_SINGLE_CONSENT=off -a project-hello-api   # back to five boxes
+  fly secrets unset R1_MEET_PUBLIC_SINGLE_CONSENT -a project-hello-api     # the one box again
+  ```
+- **Rollout order and what each mix does.** The migration runs first, the web deploys minutes
+  before the API.
+  - Migration with the old API: the old API never sends `agreement`; the re-declared functions
+    write exactly the old proof.
+  - New page with the old API: the notice has no `agreement`, so the page shows the five boxes and
+    sends the old body.
+  - Old cached page with the new API: no `agreement_id`, recorded as a five-box consent.
+  - During the API restart, a page that got `agreement` from a new instance can post to an old one,
+    whose strict schema answers 400 to `agreement_id`. Nothing is written. `/book` reads the notice
+    again and shows the form in the mode it now offers, with the typed details and the time kept,
+    under "Some details could not be accepted. Check each field and try again."; the person
+    submits again themselves. `/book/manage` shows "This page is temporarily unavailable"; its "Try
+    again" reads the notice again and asks again. Neither page re-sends a consent on its own.
+  - A stale `agreement_id` (the notice, a label or the sentence changed while the page was open)
+    is 409 `consent_stale`, nothing written; the page reads the notice again, unticks the box and
+    says "...tick the box.".
+- **Reading a consent row: five boxes or one.**
+
+  ```sql
+  -- Public booking consents by form (counts only).
+  select coalesce(c.proof -> 'agreement' ->> 'form', 'five_boxes') as form,
+         c.proof ->> 'template_version' as notice, count(*)
+    from screening_v2.interview_round_consents c
+   where c.proof ->> 'source' = 'r1_public_booking' and c.proof ->> 'decision' <> 'withdrawn'
+   group by 1, 2 order by 2, 1;
+
+  -- What one person agreed to, in which words (by round id; never paste the result into chat).
+  select c.granted_at, c.withdrawn_at, c.consents, t.version, t.body_md,
+         c.proof -> 'agreement' ->> 'text' as sentence_ticked,
+         c.proof -> 'agreement' -> 'items' as points_listed
+    from screening_v2.interview_round_consents c
+    join screening_v2.interview_round_consent_templates t on t.id = c.template_id
+   where c.round_id = '<round id>'
+   order by c.granted_at;
+  ```
+
+  A public booking row with `agreement` was given on the one checkbox; without it, on the five
+  boxes (one per item, whose wording at the time is `consent-items.ts` in git history, plus the
+  India box). Rows are never edited: a later consent supersedes the row (`decision: superseded`).
+- **Rollback.** Turn the switch `off`. To remove the code, revert the change; 0163 can stay (its
+  functions accept the old body unchanged).
