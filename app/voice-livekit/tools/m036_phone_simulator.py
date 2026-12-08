@@ -283,6 +283,10 @@ def _scenario_worker_context(value: dict) -> dict | None:
             out["interest_callback_leg"] = True
     if isinstance(context.get("role_title"), str) and context["role_title"].strip():
         out["role_title"] = context["role_title"].strip()
+    # The agent's role description, as production's worker context carries it
+    # (`role_focus`): what the opener's answer turn may draw on.
+    if isinstance(context.get("role_focus"), str) and context["role_focus"].strip():
+        out["role_focus"] = context["role_focus"].strip()
     return out or None
 
 

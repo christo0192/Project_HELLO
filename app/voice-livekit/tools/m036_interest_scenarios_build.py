@@ -28,6 +28,16 @@ INTEREST_LINE = ("Just to confirm, this is about the Sales Program Advisor role 
                  "be interested in taking this further?")
 HALF = {"q10": [cf.TURN[9], "Mostly data science and full stack courses, around one lakh each."]}
 
+#: name -> the agent's role description for that call (production: `role_focus`).
+ROLE_FOCUS = {
+    "ic-21-role-questions-with-description": (
+        "Manage and convert prospective learners through consultative sales. Handle outbound and inbound "
+        "calls, guide learners on program selection, explain fees, schedules and outcomes, address "
+        "objections, and drive enrollments. Maintain CRM records and achieve monthly targets. Experience "
+        "in admissions, telesales or education sales preferred. Work schedule: Monday to Saturday, night "
+        "shift. Location: Koramangala, Bangalore, work from office."),
+}
+
 #: name -> (interest replies, question replies, expect, det, worker flag)
 SCENARIOS = {
     "ic-01-plain-yes": (["Yes, sure."], {}, {"ending": "questions", "decisions": ["interested"]}, True, True),
@@ -74,6 +84,14 @@ SCENARIOS = {
     "ic-20-cold-never-applied": (["I never applied anywhere, who is this?", "Okay, yes, go ahead."], {},
                                  {"ending": "questions", "decisions": ["question_answered", "interested"],
                                   "no_source_claim": True}, False, True),
+    # The agent has a role description (production's `role_focus`): the answer
+    # turns draw on it, and only on it.
+    "ic-21-role-questions-with-description": (["What is this role about?", "Is it remote or in the office?",
+                                               "Okay, sounds good, go ahead."], {},
+                                              {"ending": "questions",
+                                               "decisions": ["question_answered", "question_answered",
+                                                             "interested"],
+                                               "no_source_claim": True}, False, True),
     "ic-18-yes-then-resume-conflict": (["Yes, sure."], {"q10": [cf.Q10_1733,
                                                                 "Yes, I moved from Upgrad to Byjus last year.",
                                                                 "Around one lakh each."]},
@@ -150,6 +168,8 @@ def _build(name: str, plan: list[dict], spec: tuple) -> dict:
         context["interest_check"] = True
     if name == "ic-18-yes-then-resume-conflict":
         context["candidate_evidence"] = cf.RESUME
+    if name in ROLE_FOCUS:
+        context["role_focus"] = ROLE_FOCUS[name]
     return {"session_id": name, "plan": {"source": "interest_check_scenario", "question_count": len(questions),
                                          "questions": questions},
             "turns": [{"i": i, **t} for i, t in enumerate(turns)], "progress": [],

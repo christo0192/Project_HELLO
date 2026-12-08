@@ -599,6 +599,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             session_id=SESSION_ID, candidate_id="sim-candidate", role_id="sim-role",
             candidate_name=None, room_name=ROOM_NAME, status="in_progress",
             role_title=call.worker_context.get("role_title") or getattr(call, "role_title", None),
+            role_focus=call.worker_context.get("role_focus"),
             interest_check=True,
             interest_callback_leg=call.worker_context.get("interest_callback_leg") is True,
         )
