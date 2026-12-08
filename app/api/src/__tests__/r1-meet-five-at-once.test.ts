@@ -64,7 +64,6 @@ import type { R1BookRouterDeps } from '../routes/r1-book.js';
 import { createR1MeetPublicBookingWorld } from './support/r1-meet-public-booking-world.js';
 import { fixtureId } from './support/r1-meet-harness.js';
 import {
-  CANDIDATE,
   NOW,
   ROLE,
   TEMPLATE,
@@ -82,7 +81,6 @@ import type { Row, Tables } from './support/r1-candidate-fake-db.js';
 import type { DispatchLike } from '../lib/r1/worker-gate.js';
 
 const ORIGIN = 'http://localhost:5173';
-const MIN = 60_000;
 /** World clock starts 2030-01-01T03:00Z = 08:30 IST; 11:30 IST is bookable (60 min notice). */
 const SLOT = '2030-01-01T06:00:00.000Z';
 const SLOT_END = '2030-01-01T06:45:00.000Z';
@@ -390,7 +388,7 @@ describe('2. five Meet bridges exchange at the same instant from one address (li
     request(app).post('/api/r1/meet/exchange').send(body);
   const liveSessions = (h: Harness) => h.tables.call_sessions!.filter((s: Row) =>
     s.interview_round_id && ['created', 'waiting', 'in_progress'].includes(String(s.status)));
-  const refusals = () => errors.mock.calls.flatMap((args: unknown[]) => {
+  const refusals = (): Record<string, unknown>[] => errors.mock.calls.flatMap((args: unknown[]) => {
     try { return [JSON.parse(String(args[0])) as Record<string, unknown>]; } catch { return []; }
   }).filter((line: Record<string, unknown>) => line.error_category === 'r1_meet_admission_refused');
 
@@ -439,6 +437,7 @@ describe('2. five Meet bridges exchange at the same instant from one address (li
     expect(liveSessions(h)).toHaveLength(5);
     expect(refusals().map((line) => line.error_type)).toEqual(['r1_in_flight']);
     // What staff then see (report only): the refused booking's ticket is spent and no session is bound.
+    // (Its bridge_check, 45 s after the claim, re-arms a fresh ticket, at most 5 arms in all, then gives up.)
     const refused = h.tables.r1_meet_bookings!.find((b: Row) => b.session_id === null)!;
     expect(refused.status).toBe('in_call');
     expect(refused.ticket_claimed_at).not.toBeNull();
