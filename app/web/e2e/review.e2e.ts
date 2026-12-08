@@ -150,6 +150,27 @@ test.describe('Review, the panes', () => {
     });
   }
 
+  // The owner's business head asked for the page as it looks at 80% browser zoom, by default (2026-12-08).
+  test('at 1361 wide the page is drawn at 80%, its column centred with equal margins; at 390 it is drawn at 100%', async ({ app, page }) => {
+    await page.setViewportSize({ width: 1361, height: 679 });
+    (app.db as unknown as { me: Record<string, unknown> }).me = { ...(app.db as unknown as { me: Record<string, unknown> }).me, principal: 'shared_viewer' };
+    await openBusy(app, page);
+    const column = page.locator('[data-page-scale]');
+    const box = (await column.boundingBox())!;
+    const left = box.x;
+    const right = 1361 - (box.x + box.width);
+    expect(Math.abs(left - right), 'the column is not centred').toBeLessThan(2);
+    expect(left).toBeGreaterThan(140);
+    expect(left).toBeLessThan(175);
+    // The name is 20px type, drawn at 0.8 of it.
+    const name = page.getByRole('heading', { level: 1 });
+    const drawn = await name.evaluate((el) => el.getBoundingClientRect().height / (el as HTMLElement).offsetHeight);
+    expect(drawn).toBeCloseTo(0.8, 2);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => name.evaluate((el) => el.getBoundingClientRect().height / (el as HTMLElement).offsetHeight)).toBeCloseTo(1, 2);
+  });
+
   test('the tape sits above both columns and overlaps neither', async ({ app, page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const panel = await openBusy(app, page);

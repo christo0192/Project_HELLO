@@ -167,6 +167,7 @@ import { formatIstDateTime, formatIstTime, istDateOf } from '../../lib/ist-datet
 import { latestScreeningAssessment } from '../../lib/latest-screening-assessment';
 import { sessionModeLabel } from '../../lib/session-mode';
 import { useSpaceToggle } from '../../lib/space-toggle';
+import { drawnScale } from '../../lib/drawn-scale';
 import { AI_SPEAKER_LABEL, presentTranscriptTurn } from '../../lib/transcript-presentation';
 import { finiteNumber, readRoleScorecard } from '../session/scorecard-read';
 
@@ -220,7 +221,8 @@ const scrolledBy = (pane: HTMLElement): number => (scrollsOnItsOwn(pane) ? pane.
 
 /** Scroll what scrolls, the pane or the page, by `delta` px. */
 const scrollPaneBy = (pane: HTMLElement, delta: number): void => {
-  if (scrollsOnItsOwn(pane)) pane.scrollTop += delta;
+  // `delta` is in the window's pixels; a pane scrolls in its own (`drawnScale`), the window in the window's.
+  if (scrollsOnItsOwn(pane)) pane.scrollTop += delta / drawnScale(pane);
   else window.scrollBy?.(0, delta);
 };
 
@@ -999,7 +1001,7 @@ export function TranscriptionSyncWorkspace({
     const rowBox = row.getBoundingClientRect();
     if (pane.scrollHeight > pane.clientHeight) {
       const paneBox = pane.getBoundingClientRect();
-      if (rowBox.top < paneBox.top || rowBox.bottom > paneBox.bottom) pane.scrollTop += rowBox.top - paneBox.top - 16;
+      if (rowBox.top < paneBox.top || rowBox.bottom > paneBox.bottom) pane.scrollTop += (rowBox.top - paneBox.top - 16) / drawnScale(pane);
     } else {
       const clearance = Number.parseFloat(getComputedStyle(row).scrollMarginTop) || 0;
       if (rowBox.top < clearance || rowBox.bottom > window.innerHeight) row.scrollIntoView?.({ block: 'start' });

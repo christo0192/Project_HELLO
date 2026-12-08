@@ -483,8 +483,10 @@ export function CandidateDetailPage() {
     : "/candidates";
 
   // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
+  // `page-scale-80`: on a wide screen the page is drawn as at 80% browser zoom, centred (index.css), owner 2026-12-08.
   return (
     <CandidateShell variant="inset" className="type-dense">
+      <div data-page-scale="" className="page-scale-80">
       {!shared && (
         <Link
           to={backToList}
@@ -648,6 +650,7 @@ export function CandidateDetailPage() {
             }]),
           ]}
         />
+      </div>
       </div>
     </CandidateShell>
   );

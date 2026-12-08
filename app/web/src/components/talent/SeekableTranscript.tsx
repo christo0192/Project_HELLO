@@ -27,6 +27,7 @@ import { formatIstTime } from '../../lib/ist-datetime';
 import { markedSpans } from '../../lib/evidence-quotes';
 import { timecode } from '../recording/callStripGeometry';
 import { EvidenceMark } from './EvidenceMark';
+import { drawnScale } from '../../lib/drawn-scale';
 
 /** A turn's time when it cannot seek: seconds into its call, or a clock time. */
 export interface TurnTime {
@@ -164,8 +165,12 @@ function revealRow(row: HTMLElement, intoWindow: boolean): void {
   }
   const paneBox = pane.getBoundingClientRect();
   const rowBox = row.getBoundingClientRect();
-  if (rowBox.top < paneBox.top + PANE_HEAD_PX || rowBox.bottom > paneBox.bottom) {
-    pane.scrollTop += rowBox.top - paneBox.top - PANE_HEAD_PX;
+  // The boxes are in the window's pixels and the pane scrolls in its own: they differ when the page is
+  // drawn smaller (`drawnScale`).
+  const scale = drawnScale(pane);
+  const head = PANE_HEAD_PX * scale;
+  if (rowBox.top < paneBox.top + head || rowBox.bottom > paneBox.bottom) {
+    pane.scrollTop += (rowBox.top - paneBox.top - head) / scale;
   }
   if (!intoWindow) return;
   const shown = row.getBoundingClientRect();

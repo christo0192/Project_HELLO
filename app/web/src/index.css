@@ -301,6 +301,20 @@
 .type-denser .text-sm,
 .type-denser .text-label { font-size: 0.75rem; }
 
+/* ── The page drawn at 80% (owner, 2026-12-08) ────────────────────────
+   On a wide screen the candidate page looks as it does at 80% browser zoom: everything inside it 0.8
+   of its size, and its column centred with the margins the page frame then leaves either side. The frame
+   (sidebar, signed-in bar, the sheet) stays at 100%. The column is capped where the frame's own cap would
+   sit at 80%: 84rem less the frame's 3rem of side padding, in this element's zoomed units. Below `lg` the
+   page is stacked and drawn at 100%, as before. Any page can take it by its outermost content element. */
+@media (min-width: 1024px) {
+  .page-scale-80 {
+    zoom: 0.8;
+    max-width: 81rem;
+    margin-inline: auto;
+  }
+}
+
 @keyframes skeleton-pulse {
   from { opacity: 1; }
   to { opacity: 0.55; }
