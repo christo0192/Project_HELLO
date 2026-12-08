@@ -20,7 +20,9 @@ import {
   startRoleDraft,
 } from '../lib/role-draft-jobs.js';
 import { rephraseQuestion, RoleDraftError } from '../lib/role-authoring.js';
-import { scheduleRoleQuestionParts } from '../lib/question-parts-jobs.js';
+import { questionPartsEnabled, scheduleRoleQuestionParts, type QuestionPartsStore } from '../lib/question-parts-jobs.js';
+import { createQuestionPartsStore } from '../lib/question-parts-store.js';
+import { questionTextHash, validateQuestionParts } from '../lib/question-parts.js';
 
 export const rolesRouter = Router();
 
@@ -286,6 +288,46 @@ rolesRouter.get('/:id', requireRole('viewer'), validateParams(roleIdParamSchema)
   const { data, error } = await q.single();
   if (error) return res.status(404).json({ error: 'Role not found' });
   res.json(data);
+});
+
+/** Test seam: the store the parts read uses. `null` restores the default. */
+let questionPartsStoreOverride: QuestionPartsStore | null = null;
+export function setRoleQuestionPartsStoreForTests(store: QuestionPartsStore | null): void {
+  questionPartsStoreOverride = store;
+}
+
+/**
+ * The parts the phone bot listens for under each of a role's questions
+ * (auto question parts, read-only). Same visibility as `GET /:id`.
+ *
+ * FAILS SOFT: with QUESTION_PARTS_AUTO off, or when the parts cannot be read,
+ * the answer is an empty list and the editor shows nothing. `none` means no
+ * row yet (worked out in the background after a save); `failed` means the
+ * bot treats the question as one part; `single` means it asks for one thing.
+ */
+rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(roleIdParamSchema), async (req, res) => {
+  if (!questionPartsEnabled()) return res.json({ questions: [] });
+  let q = supabase.from('roles').select('screening_template').eq('id', req.params.id);
+  if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
+  const { data, error } = await q.single();
+  if (error || !data) return res.status(404).json({ error: 'Role not found' });
+  const questions = asCandidateTemplate((data as Record<string, unknown>).screening_template);
+  try {
+    const hashes = questions.map((item) => questionTextHash(item.question));
+    const rows = await (questionPartsStoreOverride ?? createQuestionPartsStore()).readRows(hashes);
+    res.json({
+      questions: questions.map((item, i) => {
+        const row = rows.get(hashes[i]);
+        if (!row) return { id: item.id, status: 'none' };
+        if (row.status !== 'ready') return { id: item.id, status: row.status };
+        const verdict = validateQuestionParts(item.question, row.parts);
+        if (!verdict.ok || verdict.parts.length < 2) return { id: item.id, status: 'failed' };
+        return { id: item.id, status: 'ready', parts: verdict.parts };
+      }),
+    });
+  } catch {
+    res.json({ questions: [] });
+  }
 });
 
 // Create role (with screening template) — interviewer and above

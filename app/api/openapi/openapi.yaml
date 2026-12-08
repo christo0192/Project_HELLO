@@ -2987,6 +2987,39 @@ paths:
           description: Unauthenticated.
         '403':
           description: Insufficient role.
+  /api/roles/{id}/question-parts:
+    get:
+      tags: [roles]
+      operationId: getRoleQuestionParts
+      summary: The parts the phone bot listens for under each of a role's questions (viewer+; interviewer must own)
+      description: Read-only and fail-soft. With QUESTION_PARTS_AUTO off, or when the parts cannot be read, the list is empty and the editor shows nothing. Per question, ready (with its validated parts), single (one thing asked), failed (treated as one question) or none (not worked out yet; it happens in the background after a save).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: One entry per template question, in order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleQuestionPartsResponse'
+        '400':
+          description: Request validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '404':
+          description: Role not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+
   /api/roles/{id}:
     delete:
       tags: [roles]
@@ -14557,6 +14590,33 @@ components:
           type: string
           description: The deriver version that produced the parts.
         items:
+          type: array
+          minItems: 2
+          maxItems: 4
+          items:
+            $ref: '#/components/schemas/PhoneAssessmentQuestionPart'
+      additionalProperties: false
+
+    RoleQuestionPartsResponse:
+      type: object
+      required: [questions]
+      properties:
+        questions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleQuestionPartsEntry'
+      additionalProperties: false
+
+    RoleQuestionPartsEntry:
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [ready, single, failed, none]
+        parts:
           type: array
           minItems: 2
           maxItems: 4

@@ -52,6 +52,8 @@ const mockApi = {
   getRoleDraft: vi.fn(),
   cancelRoleDraft: vi.fn(),
   rephraseQuestion: vi.fn(),
+  // The auto question parts line under each saved question (read-only).
+  getRoleQuestionParts: vi.fn(async () => ({ questions: [] as unknown[] })),
   deleteRole: vi.fn(),
   // The Scorebar drawer's metric library (admin only).
   draftMetricRubric: vi.fn(),
@@ -73,6 +75,7 @@ vi.mock('../api', () => ({
     getRoleDraft: (...args: any[]) => mockApi.getRoleDraft(...args),
     cancelRoleDraft: (...args: any[]) => mockApi.cancelRoleDraft(...args),
     rephraseQuestion: (...args: any[]) => mockApi.rephraseQuestion(...args),
+    getRoleQuestionParts: (...args: any[]) => mockApi.getRoleQuestionParts(...args),
     deleteRole: (...args: any[]) => mockApi.deleteRole(...args),
     draftMetricRubric: (...args: any[]) => mockApi.draftMetricRubric(...args),
     createScorecardMetric: (...args: any[]) => mockApi.createScorecardMetric(...args),
@@ -2545,5 +2548,66 @@ describe('Reordering questions — the array is the call, so moving a row moves 
     await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
     await screen.findByLabelText('Question 1');
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('The parts the bot listens for (auto question parts, read-only)', () => {
+  beforeEach(() => {
+    mockAuth = { role: 'interviewer' };
+    vi.clearAllMocks();
+    mockApi.listRoles.mockResolvedValue([mockRole]);
+    mockApi.getRoleScorecard.mockResolvedValue({ scorecard: { metrics: [] } });
+    mockApi.listScorecardMetrics.mockResolvedValue([]);
+    mockApi.getActiveRoleDraft.mockResolvedValue({ active: null });
+  });
+
+  async function openEditor() {
+    render(<RolesPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /edit/i }));
+    return (await screen.findByLabelText('Question 1')) as HTMLInputElement;
+  }
+
+  it('shows the parts under a ready question and a plain note under one not worked out yet', async () => {
+    mockApi.getRoleQuestionParts.mockResolvedValue({ questions: [
+      { id: 'q1', status: 'ready', parts: [
+        { label: 'their react experience', kind: 'open' }, { label: 'which projects they built', kind: 'named' }] },
+      { id: 'q2', status: 'none' },
+    ] });
+    await openEditor();
+    expect(await screen.findByText('The bot listens for: their react experience · which projects they built'))
+      .toBeInTheDocument();
+    expect(screen.getByText(/Parts not worked out yet/)).toBeInTheDocument();
+    expect(mockApi.getRoleQuestionParts).toHaveBeenCalledWith('role-1');
+  });
+
+  it('a failed or single-part question, an empty list, or a failed read show nothing alarming', async () => {
+    mockApi.getRoleQuestionParts.mockResolvedValue({ questions: [
+      { id: 'q1', status: 'failed' }, { id: 'q2', status: 'single' }] });
+    await openEditor();
+    expect(await screen.findByText('The bot treats this as one question.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-question-parts]')).toHaveLength(1);
+  });
+
+  it('a rejected read leaves the form working and shows no parts line', async () => {
+    mockApi.getRoleQuestionParts.mockRejectedValue(new Error('404'));
+    const field = await openEditor();
+    expect(field).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-question-parts]')).toHaveLength(0);
+  });
+
+  it('after an edit the line says the parts are worked out again on save, and Save never sends parts', async () => {
+    mockApi.getRoleQuestionParts.mockResolvedValue({ questions: [
+      { id: 'q1', status: 'ready', parts: [
+        { label: 'their react experience', kind: 'open' }, { label: 'which projects they built', kind: 'named' }] }] });
+    const field = await openEditor();
+    await screen.findByText(/The bot listens for/);
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Tell me about your Vue experience.');
+    expect(screen.getByText("The bot works out this question's parts again after you save.")).toBeInTheDocument();
+    mockApi.updateRole.mockResolvedValue({ ...mockRole });
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mockApi.updateRole).toHaveBeenCalled());
+    const body = mockApi.updateRole.mock.calls[0]?.[1];
+    expect(JSON.stringify(body ?? {})).not.toContain('"parts"');
   });
 });
