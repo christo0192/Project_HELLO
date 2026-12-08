@@ -1201,18 +1201,20 @@ describe('migration 0144: SQL test wiring (T3)', () => {
     }
   });
 
-  it('the 0143 suite name guard (when present) leaves out exactly the r1_meet_public_* functions 0144 declares, which this suite pins', () => {
+  it('the 0143 suite name guard (when present) leaves out the r1_meet_public_* functions 0144 declares (this suite pins them) and those of the later migrations, and nothing else', () => {
     const rel = 'app/supabase/tests/r1_meet_public_bookings_assert.sql';
     if (!existsSync(path.join(repo, rel))) return;
     const suite0143 = read(rel);
     const declared = [...lc.matchAll(/create or replace function screening_v2\.(r1_meet_public_[a-z0-9_]+)\(/g)].map((m) => m[1]!);
     expect(declared).toEqual(['r1_meet_public_local_rows', 'r1_meet_public_import_application', 'r1_meet_public_person_r1_check']);
     // 0151 adds two more, pinned by this suite's section J and left out of the guard the same way;
-    // 0154 adds the person-wide gate and its two helpers, pinned by the rehearsal suite's section E.
+    // 0154 adds the person-wide gate and its two helpers, pinned by the rehearsal suite's section E;
+    // 0163 adds two internal agreement helpers, pinned by r1_public_single_consent_assert.sql S0.
     const exclusion =
       `        and x.proname not in (${[...declared, 'r1_meet_public_calendar_fence'].map((n) => `'${n}'`).join(', ')},\n`
       + "                              'r1_meet_public_import_person_application', 'r1_meet_public_person_check',\n"
-      + "                              'r1_meet_public_person_state', 'r1_meet_public_round_reusable', 'r1_meet_public_done_r1')\n"
+      + "                              'r1_meet_public_person_state', 'r1_meet_public_round_reusable', 'r1_meet_public_done_r1',\n"
+      + "                              'r1_meet_public_agreement_ok', 'r1_meet_public_agreement_covers')\n"
       + "        and x.proname like 'r1\\_meet\\_public\\_%')";
     expect(suite0143.split(exclusion)).toHaveLength(2);
     expect(suite0143.split('x.proname not in (')).toHaveLength(2);
