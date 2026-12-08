@@ -255,6 +255,9 @@ GOOD_DRAFTS = [
     "Before we start, this call is recorded so the hiring team can listen to it. Are you available now, and are you "
     "happy to continue?",
     "This call is recorded so the hiring team can review it. Is right now a good time, and is it fine to continue?",
+    "Quick heads up, this call is recorded so the hiring team can go through it. Is now a good time, and are you "
+    "okay to continue?",
+    "This call is recorded so the hiring team can listen back. Are you available at the moment, and shall we continue?",
     "This call is recorded, so the hiring team can review it. Are you free right now? Can we carry on?",
     "Just a heads up, this call is recorded so our team can review it. Is now an okay time? Is it all right to continue?",
     "This call is recorded so the hiring team can review it afterwards. Are you available right now and okay to continue?",
@@ -303,12 +306,45 @@ BAD_DRAFTS = [
      "is it okay to continue?", "too_long"),
     ("This call is recorded so the hiring team can review it. Are you available? Is it okay to continue?",
      "other_question"),  # "available" without "now" is not the availability ask
-    ("This call is recorded so the hiring team can review it. Are you free now, and do you agree?", "no_continue_question"),
+    ("This call is recorded so the hiring team can review it. Are you free now, and do you agree?", "coercion"),  # "agree" reads as consent-by-conduct (C1)
     ("This call is recorded so the hiring team can review it. Are you free right now. Is it okay to continue.",
      "question_count"),
     ("This call is recorded so the hiring team can review it, perhaps. Are you free now? Can we continue?", "softened"),
     ("This call is recorded so the hiring team can review it. Are you free now? Shall I tell you about the job?",
      "off_topic"),
+    # C1 (orchestrator review): an EXTRA STATEMENT glued to the notice.
+    ("This call is recorded so the hiring team can review it, but don't worry, nobody really listens. "
+     "Are you available right now? Is it okay to continue?", "coercion"),
+    ("The call is recorded so the team can review it and it will be shared with your current employer. "
+     "Are you available right now? Is it okay to continue?", "coercion"),
+    ("By staying on the line you agree to this call being recorded so the hiring team can review it. "
+     "Are you available right now? Is it okay to continue?", "coercion"),
+    ("This call is recorded so the hiring team can review it; you can't opt out. Are you available right now? "
+     "Is it okay to continue?", "coercion"),
+    ("This call is recorded so the hiring team can review it and decide quickly. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it, which helps us a lot. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it. It is stored securely. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it; it is kept for a year. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it however they like. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it if needed. Are you free right now? Can we continue?",
+     "notice_not_one_sentence"),
+    ("Honestly, this call is recorded so the hiring team can review it. Are you free right now? Can we continue?",
+     "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it while you answer. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it, unless you object. Are you free right now? "
+     "Can we continue?", "notice_not_one_sentence"),
+    ("This call is recorded so the hiring team can review it and you must stay on. Are you free right now? "
+     "Can we continue?", "coercion"),
+    ("Continuing means agreeing: this call is recorded so the hiring team can review it. Are you free right now? "
+     "Can we continue?", "coercion"),
+    ("This call is recorded so the hiring team can review it and no one else. Are you free right now? "
+     "Can we continue?", "coercion"),
 ]
 
 

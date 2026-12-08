@@ -520,6 +520,44 @@ _CONSENT_OFF_TOPIC_RE = re.compile(
     r"\b(?:role|job|position|opening|salary|experience|interview kickstart|application|applied)\b",
     re.IGNORECASE)
 _CONSENT_MAX_WORDS = 45
+#: C1 (orchestrator review): agreement-by-conduct or coercion anywhere.
+_CONSENT_COERCION_RE = re.compile(
+    r"\b(?:you agree|agree to|agreeing|by staying|by continuing|can'?t|can\u2019t|cannot|must|have to|"
+    r"opt[ -]?out|shared|share it|employer|don'?t worry|don\u2019t worry|nobody|no one|no-one)\b",
+    re.IGNORECASE)
+#: C1: the closed list of harmless lead-ins before the notice (at most six words).
+_CONSENT_LEAD_IN_RE = re.compile(
+    r"^(?:just so you know|just to let you know|(?:just )?(?:a )?quick heads[ -]up|(?:just )?a heads[ -]up|"
+    r"heads[ -]up|before we start|before we begin|before we get started|(?:just )?a quick note|quick note|"
+    r"one quick thing|just quickly)\s*[,:\u2014-]\s*", re.IGNORECASE)
+#: C1: the ONE notice sentence: the recording, a purpose connector, the team
+#: and a review verb, then at most three words, then the sentence ends.
+_CONSENT_NOTICE_RE = re.compile(
+    r"^(?:(?:this|the) (?:call|conversation) (?:is|is being|will be|gets|'s|\u2019s) recorded"
+    r"|(?:i am|i'?m|i\u2019m|we are|we'?re|we\u2019re) recording (?:this|the|our) (?:call|conversation))"
+    r",? (?:so that|so|for|in order for) (?:our|the) (?:hiring )?team(?: (?:can|is able to|will|to|be able to))*"
+    r" (?:review|listen|go through|look back at|look over)(?P<tail>(?: [a-z'\u2019]+){0,3})$",
+    re.IGNORECASE)
+_CONSENT_CONTINUATION_WORDS = frozenset({"but", "and", "however", "although", "though", "while", "unless", "if",
+                                         "or", "because", "since"})
+
+
+def _consent_notice_structure_ok(statement: str) -> bool:
+    """C1: the part before the first question is ONE notice sentence and
+    nothing else (an optional closed-list lead-in, the recording and its
+    purpose, at most three words after the purpose verb)."""
+    text = statement.strip()
+    if not text or text[-1] not in ".!":
+        return False
+    text = _CONSENT_LEAD_IN_RE.sub("", text, count=1)
+    body = text[:-1].strip()
+    if re.search(r"[.!?;:\u2014]", body):
+        return False  # a second sentence or a glued clause before the questions
+    match = _CONSENT_NOTICE_RE.match(body)
+    if match is None:
+        return False
+    tail = match.group("tail").lower().split()
+    return not any(word in _CONSENT_CONTINUATION_WORDS for word in tail)
 
 
 def phone_consent_availability_rejection(text: Any) -> Optional[str]:
@@ -536,6 +574,8 @@ def phone_consent_availability_rejection(text: Any) -> Optional[str]:
         return "markup"
     if len(clean.split()) > _CONSENT_MAX_WORDS:
         return "too_long"
+    if _CONSENT_COERCION_RE.search(clean):
+        return "coercion"
     if not (_CONSENT_RECORDED_RE.search(clean) and _CONSENT_CALL_RE.search(clean)):
         return "no_recording"
     if _CONSENT_SOFTENER_RE.search(clean):
@@ -573,6 +613,8 @@ def phone_consent_availability_rejection(text: Any) -> Optional[str]:
     statement = clean[: clean.rfind(".", 0, first_q) + 1] if "." in clean[:first_q] else ""
     if not (_CONSENT_RECORDED_RE.search(statement) and _CONSENT_PURPOSE_RE.search(statement)):
         return "recording_not_stated_first"
+    if not _consent_notice_structure_ok(statement):
+        return "notice_not_one_sentence"
     return None
 
 
