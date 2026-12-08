@@ -641,14 +641,27 @@ const integerKnob = (fallback: number, min: number, max: number): R1MeetPublicIn
   Object.freeze({ default: fallback, min, max });
 
 /**
+ * The most R1 interviews that may ever run at once: the 1..15 CHECK on
+ * `r1_settings.max_concurrent_sessions` (migration 0131) and the 1..15 range of the create and move
+ * RPCs' `p_slot_seats` (0143, 0163). The live limit (`effective_concurrency`) never exceeds it.
+ */
+export const R1_MEET_PUBLIC_MAX_SLOT_SEATS = 15;
+
+/**
  * The integer knobs (contract §2), in table order. Blank = default; anything else must be
  * `^[0-9]{1,12}$` and inside the range: out of range is `invalid`, never clamped.
+ *
+ * `R1_MEET_PUBLIC_SLOT_CAPACITY` defaults to the product maximum (15), so unset it never binds: the
+ * seats per slot are then the live R1 limit minus the browser headroom (`r1PublicSlotSeats`), and
+ * changing `max_concurrent_sessions` on the R1 Settings page is the one change that moves both
+ * (owner 2026-12-08: "make sure the /book page is also in sync with it"). Set, it is an optional
+ * cap on the seats (never more than it per slot), as before.
  */
 export const R1_MEET_PUBLIC_INTEGER_KNOBS = Object.freeze({
   R1_MEET_PUBLIC_SLOT_MINUTES: integerKnob(45, 30, 60),
   R1_MEET_PUBLIC_MIN_NOTICE_MINUTES: integerKnob(60, 30, 1440),
   R1_MEET_PUBLIC_HORIZON_DAYS: integerKnob(7, 1, 13),
-  R1_MEET_PUBLIC_SLOT_CAPACITY: integerKnob(2, 1, 15),
+  R1_MEET_PUBLIC_SLOT_CAPACITY: integerKnob(R1_MEET_PUBLIC_MAX_SLOT_SEATS, 1, R1_MEET_PUBLIC_MAX_SLOT_SEATS),
   R1_MEET_PUBLIC_BROWSER_HEADROOM: integerKnob(0, 0, 14),
   R1_MEET_PUBLIC_DAILY_CAP: integerKnob(20, 1, 200),
   R1_MEET_PUBLIC_MAX_MOVES: integerKnob(3, 0, 10),

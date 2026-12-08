@@ -5886,7 +5886,7 @@ names the variable, never the value); nothing is clamped, and Meet for existing 
 | `R1_MEET_PUBLIC_CLOSED_DATES` | empty | Comma list of up to 100 IST dates `YYYY-MM-DD` with no slots. |
 | `R1_MEET_PUBLIC_MIN_NOTICE_MINUTES` | `60` | 30..1440: how soon a slot may start after booking. |
 | `R1_MEET_PUBLIC_HORIZON_DAYS` | `7` | 1..13: IST dates offered, today included. |
-| `R1_MEET_PUBLIC_SLOT_CAPACITY` | `2` | 1..15: public interviews per slot; the seats offered are the smaller of this and the live R1 concurrency minus the headroom. |
+| `R1_MEET_PUBLIC_SLOT_CAPACITY` | `15` (follow the limit) | 1..15: an optional cap on public interviews per slot. The seats offered are the smaller of this and the live R1 limit minus the headroom, so unset (15, the product maximum) the page FOLLOWS the R1 limit: changing `max_concurrent_sessions` on the R1 Settings page is the one change, and the page and admission cannot drift. Set it only to offer fewer seats than the limit. How fast a change reaches the page: "Running five at once over Google Meet" in "Concurrent R1 interviews (PR #378)". |
 | `R1_MEET_PUBLIC_BROWSER_HEADROOM` | `0` | 0..14: seats kept free for the browser R1 links HR sends (not scheduled, same worker pool). |
 | `R1_MEET_PUBLIC_DAILY_CAP` | `20` | 1..200: public bookings per IST day (the Meet bot cap `R1_MEET_DAILY_BOT_CAP` still applies). |
 | `R1_MEET_PUBLIC_MAX_MOVES` | `3` | 0..10: how often a candidate may move a booking. |

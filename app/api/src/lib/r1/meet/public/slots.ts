@@ -322,6 +322,12 @@ function readDayCounts(dayCounts: unknown): ReadonlyMap<string, { readonly total
 /**
  * Per-slot capacity: `max(0, min(slotCapacity, effectiveConcurrency - browserHeadroom))`. Zero for
  * any input that is not a safe integer (and for a rules value that is not an object). Never throws.
+ *
+ * The ONE place the seats are worked out: the grid's `seats`, and through it the create and move
+ * RPCs' `p_slot_seats`. `effectiveConcurrency` is the live R1 limit (`r1_meet_public_capacity`, the
+ * admission rule: `least(max_concurrent_sessions, browser pool)`, 1..15). `slotCapacity` unset is
+ * the product maximum (`R1_MEET_PUBLIC_MAX_SLOT_SEATS`, 15), so by default the seats FOLLOW the
+ * limit: limit 2 offers 2 per slot, limit 5 offers 5, with no second setting to keep in step.
  */
 export function r1PublicSlotSeats(rules: R1MeetPublicSlotRules, effectiveConcurrency: number): number {
   if (typeof rules !== 'object' || rules === null) return 0;
