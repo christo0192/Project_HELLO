@@ -41,9 +41,18 @@ class TestWireContract(unittest.TestCase):
             if question.key not in wire:
                 continue
             back = [{"label": p.label, "kind": p.kind,
-                     **({"when": {"part": p.when_part, "answer": p.when_answer}} if p.when_part else {})}
+                     **({"when": {"part": p.when_part, "answer": p.when_answer}} if p.when_part else {}),
+                     **({"hints": p.hints} if p.hints else {})}
                     for p in question.auto_parts]
             self.assertEqual(back, wire[question.key], question.key)
+
+    def test_both_versions_arrive(self):
+        """K8: the contract carries a qp3 question (with hints) and a qp2 one."""
+        versions = {q["key"]: q["parts"]["v"] for q in self.body["plan"]["questions"] if q.get("parts")}
+        self.assertEqual(versions, {"q10": "qp3", "q4": "qp2"})
+        hinted = {q.key: [p.hints for p in q.auto_parts] for q in self.state.questions if q.auto_parts}
+        self.assertTrue(all(hinted["q10"]))
+        self.assertEqual(hinted["q4"], [None, None])
 
     def test_the_plan_line_would_report_them(self):
         total, with_parts, eligible, dropped = ap.plan_parts_summary(self.state.questions)

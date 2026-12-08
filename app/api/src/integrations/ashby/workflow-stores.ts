@@ -477,6 +477,9 @@ export function createWorkflowStores(client: SupabaseClient, actorId: string = S
       if (r.status === 'no_assessment') {
         return { status: 'no_assessment', recommendation: null, evidenceGrade: null };
       }
+      if (r.status === 'not_interested') {
+        return { status: 'not_interested', recommendation: null, evidenceGrade: null };
+      }
       if (r.status !== 'ok') return null;
       return {
         status: 'ok',

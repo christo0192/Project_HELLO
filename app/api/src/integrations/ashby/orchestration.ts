@@ -238,8 +238,12 @@ export interface RecommendationTagLink {
  * refuses a missing one rather than reading it as `hold`.)
  */
 export interface RecommendationTagSource {
-  /** `no_assessment`: no result on any of the candidate's links, so no tag. */
-  status: 'ok' | 'no_assessment';
+  /**
+   * `no_assessment`: no result on any of the candidate's links, so no tag.
+   * `not_interested` (0168): the newest phone engagement ended with a clear no
+   * to the opening interest question and no newer result exists.
+   */
+  status: 'ok' | 'no_assessment' | 'not_interested';
   recommendation: unknown;
   evidenceGrade: 'decision' | 'insufficient' | null;
 }

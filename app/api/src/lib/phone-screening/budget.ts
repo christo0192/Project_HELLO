@@ -124,9 +124,9 @@ export interface PhoneOutcomeDecision {
   /** True for `opted_out` / `wrong_number`: the suppression is written in the same transaction. */
   readonly writesSuppression: boolean;
   /**
-   * False for the two outcome classes 0042 declares in
-   * `chk_phone_call_attempts_outcome` but never writes: `declined` and
-   * `window_closed`. Reporting a decision for them would be inventing one.
+   * False for the outcome class 0042 declares in
+   * `chk_phone_call_attempts_outcome` but nothing writes: `window_closed`
+   * (`declined` gained its writer in 0168, the interest check). Reporting a decision for them would be inventing one.
    * A structural test asserts the migration still has no writer for either.
    */
   readonly hasMigrationWriter: boolean;
@@ -412,13 +412,26 @@ export function decidePhoneOutcome(
       };
     }
 
+    // ── 0168: the candidate said no to the opening interest question ────
+    // `candidate.not_interested` (in_call only): THIS engagement is cancelled
+    // with its own reason. Not an opt-out: nothing is suppressed, nothing is
+    // charged, and the candidate can be re-screened by HR.
+    case 'declined':
+      return {
+        ...base,
+        charge: 'none',
+        counters: noCharge(counters),
+        engagementState: 'cancelled',
+        terminal: true,
+        stateReason: 'candidate_not_interested',
+      };
+
     // ── Declared in the CHECK, written by nothing in 0042 ───────────────
-    // Neither has an edge in `apply_phone_event`. Returning an invented
-    // transition here would be a decision no migration has made; a null state
-    // plus `hasMigrationWriter: false` says exactly what is true, and
+    // No edge in `apply_phone_event`. Returning an invented transition here
+    // would be a decision no migration has made; a null state plus
+    // `hasMigrationWriter: false` says exactly what is true, and
     // `phone-screening-budget.test.ts` fails if a writer ever appears without
     // this entry being revisited.
-    case 'declined':
     case 'window_closed':
       return {
         ...base,
@@ -451,7 +464,7 @@ export const PHONE_OUTCOME_MIGRATION_REASONS: Readonly<
   no_answer: ['no_answer_budget_exhausted'],
   busy: ['no_answer_budget_exhausted'],
   voicemail: ['no_answer_budget_exhausted'],
-  declined: [],
+  declined: ['candidate_not_interested'],
   wrong_number: ['wrong_number'],
   opt_out: ['disclosure_refused', 'candidate_opt_out'],
   provider_error: ['provider_budget_exhausted'],

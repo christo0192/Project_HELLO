@@ -39,14 +39,15 @@ const Q4 = 'This role requires night shifts, so do you have past experience work
 const Q6 = 'What is your current yearly fixed CTC without any variable pay or incentives?';
 const ROWS = new Map<string, StoredPartsRow>([
   [questionTextHash(Q10), { status: 'ready', parts: [
-    { label: 'whether they have sold tech courses in current or past roles', kind: 'yes_no' },
-    { label: 'which courses they sold', kind: 'named', when: { part: 1, answer: 'yes' } },
-    { label: 'what was the average ticket size for each course', kind: 'figure', when: { part: 1, answer: 'yes' } },
+    { label: 'whether they have sold tech courses in current or past roles', kind: 'yes_no', hints: { cues: ['tech courses'] } },
+    { label: 'which courses they sold', kind: 'named', when: { part: 1, answer: 'yes' }, hints: { category: ['courses'] } },
+    { label: 'what was the average ticket size for each course', kind: 'figure', when: { part: 1, answer: 'yes' },
+      hints: { measure: 'money' as const, cues: ['ticket size'] } },
   ] }],
   [questionTextHash(Q4), { status: 'ready', parts: [
     { label: 'whether they have past experience working night shifts', kind: 'yes_no' },
     { label: 'whether they would be comfortable working from the Koramangala, Bangalore office', kind: 'yes_no' },
-  ] }],
+  ], version: 'qp2' }],  // K8: an older row served while the current one is derived
   [questionTextHash(Q6), { status: 'single', parts: null }],
 ]);
 

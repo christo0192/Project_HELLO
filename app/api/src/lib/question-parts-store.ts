@@ -9,7 +9,7 @@
 import { supabase } from './supabase.js';
 import { asCandidateTemplate } from './candidate-question-store.js';
 import { templateFingerprint } from './candidate-questions.js';
-import { DERIVER_VERSION, type QuestionPart } from './question-parts.js';
+import { DERIVER_VERSION, PREVIOUS_DERIVER_VERSIONS, type QuestionPart } from './question-parts.js';
 import type { QuestionPartsStore, StoredPartsRow } from './question-parts-jobs.js';
 
 const READ_BATCH = 100;
@@ -26,15 +26,22 @@ export function createQuestionPartsStore(client: typeof supabase = supabase): Qu
       for (let start = 0; start < unique.length; start += READ_BATCH) {
         const { data, error } = await client
           .from('question_parts')
-          .select('text_hash,status,parts,created_at')
-          .eq('deriver_version', DERIVER_VERSION)
+          .select('text_hash,deriver_version,status,parts,created_at')
+          .in('deriver_version', [DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS])
           .in('text_hash', unique.slice(start, start + READ_BATCH));
         if (error) throw new Error('question_parts_read_error');
         for (const row of (data ?? []) as Array<Record<string, unknown>>) {
           const status = row.status;
           if (typeof row.text_hash !== 'string') continue;
           if (status !== 'ready' && status !== 'single' && status !== 'failed') continue;
+          // K8: the current version's row wins; an older version's row is kept
+          // only when it is READY and the current version has none yet.
+          const older = row.deriver_version !== DERIVER_VERSION;
+          if (older && (status !== 'ready' || typeof row.deriver_version !== 'string')) continue;
+          const held = out.get(row.text_hash);
+          if (held && (older || !held.version)) continue;
           out.set(row.text_hash, {
+            ...(older ? { version: row.deriver_version as string } : {}),
             status,
             parts: Array.isArray(row.parts) ? (row.parts as QuestionPart[]) : null,
             createdAt: typeof row.created_at === 'string' ? row.created_at : null,

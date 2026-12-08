@@ -1,0 +1,58 @@
+{
+ "_comment": "K3 fixture: code-first parts (qp3 shape, with hints) for the reviewed multi-part question wordings of phone_question_slots.QUESTION_SPECS, written as the deriver would save them. 'slot' maps each part to the reviewed evaluator's slot, so tools/m036_part_rules_agreement.py can compare the two readers. Labels must pass the worker's gates against the real question text.",
+ "specs": {
+  "q2.results": [
+   {"label": "how their actual results compared", "kind": "figure", "slot": "actual_result",
+    "hints": {"measure": "money", "cues": ["achieved", "results", "closed"]}},
+   {"label": "the targets they were expected to reach", "kind": "figure", "slot": "target_basis",
+    "hints": {"measure": "money", "cues": ["target", "expected"]}}
+  ],
+  "q3.talk_calls": [
+   {"label": "how much talk time they averaged", "kind": "figure", "slot": "talk_time",
+    "hints": {"measure": "duration", "cues": ["talk time"]}},
+   {"label": "how many calls they handled per day", "kind": "figure", "slot": "call_count",
+    "hints": {"measure": "count", "noun": "calls", "cues": ["calls", "per day"]}}
+  ],
+  "q4.shifts_office": [
+   {"label": "whether they have worked day shifts before", "kind": "yes_no", "slot": "prior_day_shift",
+    "hints": {"cues": ["day shift", "shift", "shifts"]}},
+   {"label": "whether they would be comfortable working them from the office", "kind": "yes_no", "slot": "office_ok",
+    "hints": {"cues": ["office", "location"]}}
+  ],
+  "q5.tenure": [
+   {"label": "how long they stayed in each company", "kind": "figure", "slot": "durations",
+    "hints": {"measure": "period", "cues": ["stay"]}},
+   {"label": "what led them to move from one to the next", "kind": "open", "slot": "reasons"}
+  ],
+  "q7.expected_ctc": [
+   {"label": "their expected annual ctc for this role", "kind": "figure", "slot": "amount",
+    "hints": {"measure": "money", "cues": ["expected"]}},
+   {"label": "how open they are to negotiating that number", "kind": "open", "slot": "stance"}
+  ],
+  "q8.notice_dated": [
+   {"label": "their notice period", "kind": "figure", "slot": "notice",
+    "hints": {"measure": "period", "cues": ["notice"]}},
+   {"label": "whether they would be able to start", "kind": "yes_no", "slot": "availability",
+    "hints": {"cues": ["start", "join"]}}
+  ],
+  "q8.notice_open": [
+   {"label": "their notice period", "kind": "figure", "slot": "notice",
+    "hints": {"measure": "period", "cues": ["notice"]}},
+   {"label": "whether they would be able to join", "labels": ["whether they would be able to join", "how soon they could join"], "kind": "open", "slot": "availability"}
+  ],
+  "q9.location": [
+   {"label": "whether they are currently living in the city", "kind": "yes_no", "slot": "city",
+    "hints": {"cues": ["living", "live", "based"]}},
+   {"label": "which part of the city they are living in", "kind": "named", "slot": "area", "when": {"part": 1, "answer": "yes"},
+    "hints": {"category": ["area", "part", "city"]}},
+   {"label": "whether they are willing to relocate", "kind": "yes_no", "slot": "relocation", "when": {"part": 1, "answer": "no"},
+    "hints": {"cues": ["relocate", "move", "shift"]}}
+  ],
+  "q10.products_tech": [
+   {"label": "which courses or products they handled", "kind": "named", "slot": "products",
+    "hints": {"category": ["courses", "products"]}},
+   {"label": "whether they have experience selling tech courses", "kind": "yes_no", "slot": "tech",
+    "hints": {"cues": ["tech", "technical"]}}
+  ]
+ }
+}

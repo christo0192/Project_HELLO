@@ -45,6 +45,8 @@ import phone_warm_facts
 import phone_casual_acks  # M036 S25
 import phone_doubt_ask  # M036 S26
 import phone_auto_parts  # M036 S27
+import phone_part_rules  # M036 S27 code-first reader (pure)
+import phone_interest  # the opening interest check (pure)
 import recording
 import recording_api
 import worker_ready_api
@@ -2435,6 +2437,9 @@ class _RevocationWindow:
         self._timeout = timeout_sec
         self.armed = False
         self.closed = False
+        #: The opening interest check: paused while it is open (A1). A paused
+        #: window starts no speculative judgement and acts on nothing.
+        self.paused = False
         self.close_reason: str | None = None
         self.mode = gate_judge.GATE_JUDGE_MODE_LEGACY
         self._entries: list[_RevocationEntry] = []
@@ -2443,7 +2448,7 @@ class _RevocationWindow:
     # ── state ────────────────────────────────────────────────────────────
     @property
     def open(self) -> bool:
-        return self.armed and not self.closed
+        return self.armed and not self.closed and not self.paused
 
     @property
     def acting(self) -> bool:
@@ -3670,6 +3675,8 @@ _ROOM_TEARDOWN_LABELS: dict[str | None, str] = {
     phone.HALT_CALLBACK_DEFERRED: "callback_deferred",
     # M009 PR-C (C7): a mid-call withdrawal; the leg posted `candidate.opt_out`.
     phone.HALT_CANDIDATE_OPTED_OUT: "candidate_opted_out",
+    # The opening interest check: a clear no (`candidate.not_interested`).
+    phone.HALT_CANDIDATE_NOT_INTERESTED: "candidate_not_interested",
     phone.HALT_PERSISTENCE: "persistence_failed",
     phone.HALT_SCORING: "scoring_unreachable",
     phone.HALT_LEASE_LOST: "lease_lost",
@@ -6180,6 +6187,25 @@ async def _judge_consent_reply(
     )
 
 
+def _availability_bare_no(text: Any) -> bool:
+    """W2.5: a bare "no" (or "nahi", "nope", "no no") with nothing else."""
+    return phone_interest.deterministic_reading(text) == phone_interest.BARE_NO
+
+
+def _availability_busy(text: Any) -> bool:
+    """W2.5: the reply says they are not available now (busy, driving, later),
+    with no recording objection and no "not interested"."""
+    value = str(text or "")
+    if not value.strip() or _RECORDING_CONFLICT_RE.search(value):
+        return False
+    if re.search(r"\b(?:not interested|record\w*|consent)\b", value, re.IGNORECASE):
+        return False
+    return bool(
+        (_BUSY_RE.search(value) and not _BUSY_VETO_RE.search(value))
+        or phone.phone_preconsent_callback_requested(value)
+    )
+
+
 async def _classify_phone_answer(
     turns: "asyncio.Queue[str]",
     say: Callable[[str], Any],
@@ -6194,8 +6220,12 @@ async def _classify_phone_answer(
     judge: "_GateJudgeWiring | None" = None,
     bot_line: "Callable[[], Any] | None" = None,
     role_title: Any = None,
+    cold_call: bool = False,
 ) -> str:
     """Read the response to the disclosure, re-asking at most once.
+
+    ``cold_call`` (addendum 1, W3): the agent's opening interest check is on,
+    so the fixed consent-step answers name the role and never say "applied".
 
     Each answer gets its OWN bounded wait (``answer_timeout_sec``, default
     ``phone.phone_classify_answer_timeout_sec()``): the first answer, and the
@@ -6268,6 +6298,14 @@ async def _classify_phone_answer(
     responsive = 0
     limit = max(1, attempts)
     question_extension_used = False
+    # Addendum 1 W2: the consent line asked availability too. A bare "no" gets
+    # ONE fixed clarifier (bad time, or not recorded?); a second bare no is
+    # read as unclear (today's re-ask rules); a busy "no" is never a refusal.
+    availability_line = (  # X2.5: the line the candidate heard, model or fixed
+        phone.phone_consent_availability_enabled()
+        and phone.phone_consent_availability_line_ok(_gate_bot_line(bot_line))
+    )
+    availability = {"clarified": False, "unclear": False, "just_clarified": False}
     attempt = -1
     while attempt + 1 < limit:
         attempt += 1
@@ -6356,6 +6394,25 @@ async def _classify_phone_answer(
             responsive += 1
         elif heard_ineligible:
             responsive += 1
+        availability["unclear"] = False
+        if availability_line and _availability_bare_no(text):
+            if not availability["clarified"]:
+                availability["clarified"] = True
+                if consumed is not None:
+                    consumed.append(text)
+                latch.note_reply(text, machine_match=False, source=gate_judge.SPOKE_SOURCE_CONSENT)
+                if budget is not None and not budget.can_ask("consent_reask"):
+                    # No time to clarify: never a refusal on a bare no here.
+                    return phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE
+                _log.info("unknown_event", error_type="phone_consent_availability",
+                          error_category="clarifier")
+                await say(phone.PHONE_CONSENT_AVAILABILITY_CLARIFY_TEXT)
+                availability["just_clarified"] = True
+                attempt -= 1  # the clarifier is not one of the consent re-asks
+                continue
+            if availability["just_clarified"]:
+                availability["unclear"] = True  # a bare no to the clarifier: today's unclear rules
+        availability["just_clarified"] = False
         # Classified against the latch as it stood BEFORE this reply: a reply
         # is judged machine or not on its own words, then (if it is not) it
         # sets the latch for everything after it. Only a CONFIRMED latch
@@ -6371,7 +6428,11 @@ async def _classify_phone_answer(
         reask_reason: str | None = None
         faq_kind: str | None = None
         evidence_item: Any = chosen
-        if judge is not None and isinstance(text, str) and text.strip():
+        if availability["unclear"]:
+            decision = None
+            _log.info("unknown_event", error_type="phone_consent_availability",
+                      error_category="second_bare_no_unclear")
+        if judge is not None and isinstance(text, str) and text.strip() and not availability["unclear"]:
             phase = (
                 gate_judge.PHASE_CONSENT if attempt == 0
                 else gate_judge.PHASE_CONSENT_RETRY
@@ -6407,6 +6468,13 @@ async def _classify_phone_answer(
                     and _carrier_callback_shaped(text)):
                 # M036 S08: a carrier's words are not a person (veto stays armed).
                 latch.note_carrier_reply(person_before=person_before)
+        if (availability_line and decision == phone.CLASSIFY_REFUSED
+                and _availability_busy(text)):
+            # W2.5: "no, I'm busy / driving / call later" says they are not
+            # available, never that they refuse the recording: the callback.
+            decision = phone.CLASSIFY_CALLBACK_REQUESTED
+            _log.info("unknown_event", error_type="phone_consent_availability",
+                      error_category="busy_not_refusal")
         if decision == phone.CLASSIFY_HUMAN and on_grant_evidence is not None:
             try:
                 on_grant_evidence(evidence_item)
@@ -6446,7 +6514,7 @@ async def _classify_phone_answer(
                 phase=reason,
             )
             answer = (
-                phone.phone_consent_faq_text(faq_kind, role_title=role_title)
+                phone.phone_consent_faq_text(faq_kind, role_title=role_title, cold=cold_call)
                 if reason == phone.CONSENT_REASK_QUESTION and faq_kind else None
             )
             if answer:
@@ -6455,7 +6523,8 @@ async def _classify_phone_answer(
                 await say(answer)
                 await say(phone.PHONE_CONSENT_REASK_AFTER_ANSWER_TEXT)
             else:
-                await say(phone.phone_consent_reask_text(reason))
+                await say(phone.phone_consent_reask_text(
+                    reason, cold_role=role_title if cold_call else None))
     if latch.spoke:
         # A PERSON SPOKE on this call (here or at the identity turn), so this
         # is not a voicemail, whatever happened after. RCA: session 32757295
@@ -6500,6 +6569,15 @@ def _role_turn_line(role_title: str | None) -> str | None:
         f'The role is exactly: "{role}" — always name it exactly if asked; '
         "never invent a job title."
     )
+
+
+#: M036 S27 D3: the hand-off when a released held answer was the plan's last
+#: question (the same words the toolless advance uses at the end of the plan).
+S27_RELEASE_CLOSING_INSTRUCTION = (
+    "React briefly to one concrete detail from the candidate's answer. "
+    "Then ask naturally whether they have any questions about the role, "
+    "team, company, or process. Do not say goodbye yet."
+)
 
 
 def phone_question_instructions(
@@ -8399,17 +8477,25 @@ async def _run_native_phone_screening(
         # re-validation>; `plan_parts_none` when no question carries parts.
         plan_total, plan_with, plan_eligible, plan_dropped = phone_auto_parts.plan_parts_summary(
             state.questions)
+        # K7 (2026-12-08): .h<parts carrying hints>.t<parts> over the questions with 2+ parts.
+        plan_hinted, plan_parts_total = phone_auto_parts.plan_hint_coverage(state.questions)
         _log.info(
             "unknown_event", error_type=phone_auto_parts.LOG_TYPE,
             error_category="plan_parts" if plan_with else "plan_parts_none",
             option_count=plan_eligible,
-            schema="p%d.w%d.e%d.d%d" % (plan_total, plan_with, plan_eligible, plan_dropped),
+            schema="p%d.w%d.e%d.d%d.h%d.t%d" % (
+                plan_total, plan_with, plan_eligible, plan_dropped, plan_hinted, plan_parts_total),
         )
     #: M036 S27 (C1): key -> the candidate's earlier words on that key in this
     #: leg (turns that reached the screening hook while it was the current
     #: question), so the reading sees everything the bot holds as its answer,
     #: not only the last reply. Bounded; written only with S27 on.
-    s27_heard: dict[str, list[str]] = {}
+    s27_heard: dict[str, list[dict[str, Any]]] = {}
+    #: M036 S27 code-first D3 (PHONE_AUTO_PARTS_CONFLICT_HOLD): the answer of a
+    #: turn the résumé-conflict probe claimed, held (not committed) while a
+    #: part is clearly missing: key, parts, letters, exchange and the boundary
+    #: that commits it if the hold is released. At most one; empty = no hold.
+    s27_conflict_hold: dict[str, Any] = {}
     #: M036 S26 (review R2-2): key -> the line that asked the question before
     #: its first hold go-ahead. The go-ahead is never the question's ask: the
     #: next answer-path turn on the key reads THIS line as the delivered ask.
@@ -8622,6 +8708,20 @@ async def _run_native_phone_screening(
             and not finished.is_set()
         )
 
+    #: R4 (interest check): while the candidate has not decided, a silence
+    #: nudge repeats the interest ask (never Q1) and counts as one unclear.
+    #: The state is bound below, once the gate result is known.
+    interest_silence: dict[str, Any] = {"state": None}
+
+    def _silence_line(default: str) -> str:
+        interest = interest_silence["state"]
+        if interest is None or not interest["open"]:
+            return default
+        interest["unclear"] += 1
+        _log.info("unknown_event", error_type=phone_interest.LOG_TYPE, error_category="silence_nudge",
+                  option_count=interest["rounds"])
+        return phone_interest.INTEREST_SILENCE_NUDGE_TEXT
+
     async def native_silence_loop() -> None:
         """Use LiveKit state/activity as the only phone inactivity authority."""
         # M014 S01 (4ab3b64d #14): `candidate_activity` is set once at the START
@@ -8818,12 +8918,13 @@ async def _run_native_phone_screening(
             )
             if repair_ledger is not None:  # M036 S20: recorded, never refused
                 repair_ledger.record("silence_prompt")
+            prompt_line = _silence_line(phone.PHONE_SILENCE_PROMPT_TEXT)
             prompt = session.say(
-                phone.PHONE_SILENCE_PROMPT_TEXT,
+                prompt_line,
                 allow_interruptions=True,
             )
             _m036_bind(prompt, phone_speech_admission.PRESENCE, "silence_prompt",
-                       phone.PHONE_SILENCE_PROMPT_TEXT)
+                       prompt_line)
             wait = getattr(prompt, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -8851,12 +8952,13 @@ async def _run_native_phone_screening(
             )
             if repair_ledger is not None:  # M036 S20: recorded, never refused
                 repair_ledger.record("silence_nudge")
+            nudge_line = _silence_line(phone.PHONE_SILENCE_SECOND_NUDGE_TEXT)
             nudge = session.say(
-                phone.PHONE_SILENCE_SECOND_NUDGE_TEXT,
+                nudge_line,
                 allow_interruptions=True,
             )
             _m036_bind(nudge, phone_speech_admission.PRESENCE, "silence_nudge",
-                       phone.PHONE_SILENCE_SECOND_NUDGE_TEXT)
+                       nudge_line)
             wait = getattr(nudge, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -9605,6 +9707,201 @@ async def _run_native_phone_screening(
         withdrawal["last_verdict"] = None
         withdrawal["last_text"] = str(basis or "")[-2000:]
         revocation["withdrawal_latched"] = True
+        return True
+
+    #: THE OPENING INTEREST CHECK (owner and HR head, 2026-12-08). Open when
+    #: the gate spoke the interest line (`result.interest_open`): until the
+    #: candidate decides, no planned question is owed and the post-consent
+    #: revocation window is paused (A1: one reading per reply, a "no" to the
+    #: role is never read as a consent withdrawal).
+    interest_state: dict[str, Any] = {
+        "open": bool(getattr(result, "interest_open", False)),
+        "rounds": 0, "unclear": 0, "clarified": False, "clarify_reasked": False,
+    }
+    if window is not None:
+        window.paused = interest_state["open"]
+    interest_silence["state"] = interest_state
+
+    def _interest_log(category: str, source: str | None = None) -> None:
+        """One content-free line per interest decision (A13)."""
+        _log.info(
+            "unknown_event", error_type=phone_interest.LOG_TYPE, error_category=category,
+            option_count=interest_state["rounds"],
+            schema=(source or "none") + (".clarified" if interest_state["clarified"] else ""),
+        )
+
+    async def _interest_judge(text: str) -> str | None:
+        """The interest phase's reading, or None (unavailable / unclear)."""
+        utterance = gate_judge.GateUtterance(
+            idx=0, text=str(text or ""), final_arrival_ms=int(round(time.time() * 1000)),
+            segment_start_ms=None, segment_end_ms=None, segment_speech_ms=None,
+            tag=gate_judge.TAG_POST_QUESTION,
+        )
+        request = gate_judge.GateJudgeRequest(
+            phase=gate_judge.PHASE_INTEREST, bot_line=str(latest_assistant[0] or ""),
+            utterances=(utterance,), first_name=getattr(state, "candidate_name", "") or "",
+        )
+        try:
+            raw = await gate_judge.call_judge(
+                request,
+                timeout_sec=window.timeout_sec() if window is not None else gate_judge.qna_judge_timeout_sec(),
+                config=getattr(window, "config", None) or gate_judge.resolve_judge_config(),
+                transport=getattr(window, "transport", None), breaker=getattr(window, "breaker", None),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — the judge never fails the call
+            return None
+        if isinstance(raw, gate_judge.JudgeUnavailable):
+            _interest_log("judge_unavailable", "judge")
+            return None
+        evidence = raw.evidence or ""
+        if raw.intent in (gate_judge.INTENT_UNCLEAR, gate_judge.INTENT_VOICEMAIL):
+            return None
+        # An acting reading must cite the candidate's own words, never a label.
+        if not evidence.strip() or not gate_judge.evidence_in_text(evidence, str(text or "")):
+            return None
+        return raw.intent
+
+    def _interest_yes(turn_ctx: Any, source: str) -> None:
+        """Interested: close the check, reopen the revocation window, and ask
+        question 1 after a short acknowledgement (a planned ask of q1)."""
+        interest_state["open"] = False
+        if window is not None:
+            window.paused = False
+        question = state.question_at(cursor)
+        _interest_log("interested" if source != "unclear" else "unclear_proceed", source)
+        setattr(agent, "_turn_policy", "clarification")
+        if question is None:
+            add_turn_instruction(turn_ctx, "The candidate is happy to go ahead. Thank them briefly. Do not say goodbye.")
+            return
+        set_question_reply_snapshot(question)
+        control = phone_interest.yes_turn_rider() + "Do not advance to a new topic and wait for the answer."
+        authorize_generated_reply(question.spoken_text, control_text=control)
+        add_turn_instruction(turn_ctx, control + " The question: " + question.spoken_text)
+        revocation["q1_spoken"] = True
+        if window is not None:
+            window.set_bot_line(question.spoken_text)
+
+    def _interest_ask(turn_ctx: Any, instruction: str, category: str, source: str) -> None:
+        """A model-worded interest turn (answer, decide, re-ask, clarifier)."""
+        setattr(agent, "_turn_policy", "clarification")
+        # R6: the fallback is the short fixed decision ask, never the pitch again.
+        set_reply_snapshot(phone_interest.INTEREST_DECISION_FALLBACK_TEXT, phase="interest_check")
+        add_turn_instruction(turn_ctx, instruction)
+        _interest_log(category, source)
+
+    def _interest_no(turn_ctx: Any, source: str) -> None:
+        """Not interested: the short outro (model; the one fixed line if it
+        fails), then the call ends as `candidate_not_interested`."""
+        interest_state["open"] = False
+        _interest_log("not_interested", source)
+        set_reply_snapshot(phone_interest.INTEREST_DECLINED_FALLBACK_TEXT, phase="interest_declined")
+        add_turn_instruction(turn_ctx, phone_interest.INTEREST_DECLINED_CLOSE_INSTRUCTION)
+        arm_terminal_reply(phone.HALT_CANDIDATE_NOT_INTERESTED)
+
+    async def _interest_turn(turn_ctx: Any, text: Any) -> bool:
+        """Read one reply to the interest question and act. True: the turn is
+        handled (the hook returns). False: an existing path owns it."""
+        words = str(text or "")
+        if (
+            phone.classify_midcall_withdrawal(words) in (phone.MIDCALL_OPT_OUT, phone.MIDCALL_WITHDRAW_EXPLICIT)
+            or phone.is_explicit_end_call_request(words)
+            or candidate_end_requested.is_set()
+            or callback_flow["state"] is not None
+            or withdrawal["pending"]
+            or revocation["confirm_pending"]
+            or pending_terminal_reason.get("value") is not None
+        ):
+            return False  # explicit do-not-call / withdrawal / end-call language and live flows: today's paths
+        if interest_state["clarified"]:
+            # R2: after the either-or clarifier only explicit phrases are read
+            # here; a bare yes / no goes to the judge with the clarifier as the
+            # bot line.
+            reading = phone_interest.explicit_after_clarifier(words)
+        else:
+            reading = phone_interest.deterministic_reading(words)
+        source = "det"
+        if reading is None:
+            reading, source = await _interest_judge(words), "judge"
+            if (reading == gate_judge.INTENT_NOT_INTERESTED and not interest_state["clarified"]
+                    and phone_interest.short_negative(words)):
+                reading = phone_interest.BARE_NO  # R3: a short no is clarified once
+            elif (reading == gate_judge.INTENT_NOT_INTERESTED and interest_state["clarified"]
+                    and phone_interest.short_negative(words)):
+                reading = None  # R2: a bare no to the either-or clarifier is unclear
+        if reading == phone_interest.BARE_NO and not interest_state["clarified"]:
+            interest_state["clarified"] = True
+            _interest_ask(turn_ctx, phone_interest.INTEREST_CLARIFY_INSTRUCTION, "clarifier", source)
+            return True
+        if reading == gate_judge.INTENT_INTERESTED or reading == phone_interest.INTERESTED:
+            _interest_yes(turn_ctx, source)
+            return True
+        if reading in (gate_judge.INTENT_NOT_INTERESTED, phone_interest.NOT_INTERESTED):
+            _interest_no(turn_ctx, source)
+            return True
+        if reading == gate_judge.INTENT_QUESTION:
+            if interest_state["rounds"] < phone_interest.MAX_ANSWERED_QUESTIONS:
+                interest_state["rounds"] += 1
+                _interest_ask(turn_ctx, phone_interest.INTEREST_ANSWER_INSTRUCTION, "question_answered", source)
+            else:
+                _interest_ask(turn_ctx, phone_interest.INTEREST_DECIDE_INSTRUCTION, "question_deferred", source)
+            return True
+        if reading == gate_judge.INTENT_NOT_NOW_BUSY:
+            # The existing busy confirmation, then the existing callback flow.
+            interest_state["open"] = False
+            if window is not None:
+                window.paused = False
+            revocation["confirm_pending"] = True
+            revocation["busy_text"] = words[-2000:]
+            _speak_withdrawal_line(turn_ctx, phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT, phase="revocation_confirm")
+            _interest_log("busy_callback", source)
+            return True
+        if reading in (gate_judge.INTENT_CONSENT_DECLINED, gate_judge.INTENT_OPT_OUT):
+            # A no to the RECORDED CALL (never to the role): today's withdrawal confirmation.
+            if not _latch_window_withdrawal(words):
+                return False
+            interest_state["open"] = False
+            _speak_withdrawal_line(turn_ctx, phone.PHONE_WITHDRAWAL_CONFIRM_TEXT, phase="withdrawal_confirm")
+            _interest_log("withdrawal" if reading == gate_judge.INTENT_CONSENT_DECLINED else "opt_out", source)
+            return True
+        if reading == gate_judge.INTENT_END_CALL:
+            # A4: end_call stays end_call: the existing candidate-ended path.
+            interest_state["open"] = False
+            candidate_end_requested.set()
+            reply_plan[0] = phone.PHONE_CANDIDATE_END_TEXT
+            set_reply_snapshot(phone.PHONE_CANDIDATE_END_TEXT, phase="candidate_end")
+            add_turn_instruction(turn_ctx, "Say exactly the candidate-end compliance closing: end the call now, thank the candidate, and say goodbye. Do not ask another question.")
+            arm_terminal_reply(phone.HALT_CANDIDATE_ENDED)
+            _interest_log("end_call", source)
+            return True
+        if reading == gate_judge.INTENT_WRONG_PERSON:
+            # R5: not the candidate after the gate confirmed them: end politely on
+            # the existing candidate-ended path (its fixed closing, its terminal
+            # reason). No wrong-number discard: identity and consent were given.
+            interest_state["open"] = False
+            candidate_end_requested.set()
+            reply_plan[0] = phone.PHONE_CANDIDATE_END_TEXT
+            set_reply_snapshot(phone.PHONE_CANDIDATE_END_TEXT, phase="candidate_end")
+            add_turn_instruction(turn_ctx, "Say exactly the candidate-end compliance closing: end the call now, thank them, and say goodbye. Do not ask another question.")
+            arm_terminal_reply(phone.HALT_CANDIDATE_ENDED)
+            _interest_log("wrong_person", source)
+            return True
+        if interest_state["clarified"] and reading in (None, phone_interest.BARE_NO):
+            # R2: unclear (or a bare word) after the clarifier: ONE short re-ask of
+            # the two options, then the questions. Never the outro.
+            if not interest_state["clarify_reasked"]:
+                interest_state["clarify_reasked"] = True
+                _interest_ask(turn_ctx, phone_interest.INTEREST_CLARIFY_REASK_INSTRUCTION, "clarifier_reask", source)
+                return True
+            _interest_yes(turn_ctx, "unclear")
+            return True
+        # Unclear, silence, judge unavailable: never an ending.
+        interest_state["unclear"] += 1
+        if interest_state["unclear"] >= 2:
+            _interest_yes(turn_ctx, "unclear")
+            return True
+        _interest_ask(turn_ctx, phone_interest.INTEREST_REASK_INSTRUCTION, "unclear_reask", source)
         return True
 
     def _continue_owed_question(turn_ctx: Any) -> None:
@@ -12392,18 +12689,128 @@ async def _run_native_phone_screening(
             error_category=category, **fields,
         )
 
-    def _s27_held_words(question: Any) -> list[str]:
+    def _s27_mark_counted(question: Any) -> None:
+        """D2: this exchange's words on the key count as held words."""
+        for entry in s27_heard.get(question.key, ()):
+            if entry["exchange"] == exchange_state["id"]:
+                entry["counts"] = True
+
+    def _s27_held_words(question: Any, parts: Any = None) -> list[str]:
         """M036 S27 (C1): everything the bot already holds as this question's
         answer besides this turn's words: the S23 bank's fragments for the key
         (the same list S13 reads; the bank only knows reviewed shapes, so it is
         empty on an auto-part question) and the candidate's earlier words on
         this key in other exchanges of this leg."""
         held = list(early_answers.fragments_for(question)) if early_answers is not None else []
+        hints = [getattr(p, "hints", None) for p in parts or ()]
         held += [
-            words for exchange_id, words in s27_heard.get(question.key, ())
-            if exchange_id != exchange_state["id"]
+            entry["words"] for entry in s27_heard.get(question.key, ())
+            if entry["exchange"] != exchange_state["id"] and entry["counts"]
+            # D2 rule 3: an earlier turn counts only if it actually answers
+            # (the code reader finds a given part in it).
+            and (not parts or phone_part_rules.GIVEN in phone_part_rules.read_parts(
+                question.objective_text, parts, hints, entry["words"]))
         ]
         return held
+
+    def _s27_conflict_hold_turn(question: Any, text: str) -> bool:
+        """D3: hold this conflict-claimed answer when the code reader finds a
+        part clearly missing and S26's budget would admit the ask (one per key,
+        family ``s26_doubt``, never a fourth ask). Nothing is spent here."""
+        parts = phone_auto_parts.auto_parts_for(question, text)
+        if (
+            parts is None or repair_ledger is None or exchange_state["revision"] > 1
+            or question.key in s26_asked_keys or _s26_refusal(question) is not None
+        ):
+            return False
+        verdict = repair_ledger.decide("s26_doubt", question.key, exchange_state["id"], action_id=None)
+        if not verdict.admitted:
+            return False
+        _s27_mark_counted(question)
+        decision = phone_auto_parts.code_reading(
+            question.objective_text, parts,
+            phone_auto_parts.assemble_reply(_s27_held_words(question, parts), text),
+        )
+        if decision.how != "ask":
+            return False
+        s27_conflict_hold.clear()
+        s27_conflict_hold.update(
+            key=question.key, parts=parts, letters=decision.letters, exchange=exchange_state["id"],
+        )
+        _s27_log("conflict_hold", option_count=len(parts), schema=decision.counts)
+        return True
+
+    def _s27_release_hold(exit_name: str) -> bool:
+        """Review V3: the ONE way a D3 hold ends other than the part ask: the
+        held boundary commits exactly as it would have (same boundary, same
+        disposition, idempotent on its source event). ``exit_name`` (V6) is a
+        fixed id naming the exit. Never throws; False when nothing was held."""
+        if not s27_conflict_hold:
+            return False
+        hold = dict(s27_conflict_hold)
+        s27_conflict_hold.clear()
+        boundary = hold.get("boundary")
+        if isinstance(boundary, dict):
+            task = asyncio.create_task(commit_after_reply(boundary))
+            commit_tasks.add(task)
+            task.add_done_callback(commit_tasks.discard)
+        _s27_log("conflict_hold_released", rejection_reason=exit_name)
+        return True
+
+    async def _s27_turn_with_hold_release(*args: Any, **kwargs: Any) -> None:
+        """Review V3: a hold lives only until the conflict loop consumes the
+        next reply. Any other turn (a hold or wait request, a callback, a
+        withdrawal, a question back the loop did not consume, an undelivered
+        probe) releases it once the turn is handled."""
+        try:
+            await on_native_turn(*args, **kwargs)
+        finally:
+            if (
+                s27_conflict_hold
+                and s27_conflict_hold.get("exchange") != exchange_state["id"]
+                and exchange_state["id"] not in conflict_consumed_exchange_ids
+            ):
+                _s27_release_hold("not_consumed")
+
+    def _s27_conflict_handoff(turn_ctx: Any, question: Any, text: str, conflict_dropped: Any) -> str | None:
+        """D3 hand-off after the conflict loop let go of a held question.
+
+        ``part_ask``: only the missing part was asked (the hook returns).
+        ``released``: the held answer commits as today (the caller hands off
+        to the NEXT question). None: no hold on this question (today's path)."""
+        if not s27_conflict_hold or question is None or s27_conflict_hold.get("key") != question.key:
+            return None
+        hold = dict(s27_conflict_hold)
+        s27_conflict_hold.clear()
+        parts, letters = hold["parts"], hold["letters"]
+        verdict = None
+        if not conflict_dropped and question.key not in s26_asked_keys and _s26_refusal(question) is None:
+            verdict = repair_ledger.decide("s26_doubt", question.key, hold["exchange"], action_id=None)
+        open_indexes = phone_auto_parts.open_parts(parts, letters)
+        instruction = (
+            phone_auto_parts.instruction_for(parts, open_indexes)
+            if verdict is not None and verdict.admitted else None
+        )
+        if instruction is None:
+            # K4: the loop dropped at its cap (or the budget is gone): the held
+            # answer commits exactly as it would have, and the plan moves on.
+            s27_conflict_hold.update(hold)
+            _s27_release_hold("conflict_dropped" if conflict_dropped else "budget")
+            return "released"
+        repair_ledger.take(verdict)
+        s26_asked_keys.add(question.key)
+        setattr(agent, "_turn_policy", "answer_reask")
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(question.spoken_text, control_text=phone_doubt_ask.DOUBT_CONTROL)
+        if early_answers is not None:
+            instruction += early_answers.known_note(question)
+        if _conflict_probe_advance_needs_wrap(text):
+            instruction = phone.phone_conflict_drop_advance_instruction(instruction)
+        add_turn_instruction(turn_ctx, instruction)
+        _s27_log("conflict_hold_part_ask", option_count=len(open_indexes))
+        _s26_log("doubt_ask_auto_parts", option_count=len(open_indexes))
+        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_DOUBT_TEXT, question)
+        return "part_ask"
 
     async def _s27_auto_parts_turn(
         turn_ctx: Any, text: str, question: Any, dims: dict[str, Any], parts: Any,
@@ -12417,6 +12824,14 @@ async def _run_native_phone_screening(
         read in code; anything else takes ONE fail-open reading request (1.2 s,
         its own breaker) over everything the bot holds as this question's
         answer. Any failure, timeout or unreadable answer advances."""
+        # D2: an answer-path turn on a delivered ask (the caller's gates).
+        _s27_mark_counted(question)
+        if s27_conflict_hold.get("key") == question.key:
+            # D3: this turn reads the held question on its own path: it asks the
+            # missing part or commits the key itself (the held words count via
+            # D2), so the held boundary is dropped, never committed twice.
+            s27_conflict_hold.clear()
+            _s27_log("conflict_hold_released", rejection_reason="own_path")
         if phone_auto_parts.advance_without_reading(text, dims):
             _s27_log("auto_prefilter", option_count=len(parts))
             return False
@@ -12433,17 +12848,32 @@ async def _run_native_phone_screening(
             _s27_log("auto_refused", rejection_reason=reason)
             return False
         letters = phone_auto_parts.shortcut_letters(parts, text)
+        decision = None
         if letters is not None:
             _s27_log("auto_shortcut", option_count=len(parts))
         else:
+            assembled = phone_auto_parts.assemble_reply(_s27_held_words(question, parts), text)
+            # Code-first (2026-12-08): the code reader decides every turn it
+            # can; only a turn it cannot tell (``?`` parts, none missing) goes
+            # to the reading mode. One content-free line per decision (K7).
+            decision = phone_auto_parts.code_reading(question.objective_text, parts, assembled)
+            if decision.how == "ask":
+                letters = decision.letters
+                _s27_log("code_ask", option_count=len(parts), schema=decision.counts)
+            elif decision.how == "all_given":
+                _s27_log("code_all_given", option_count=len(parts), schema=decision.counts)
+                return False
+            elif phone_auto_parts.reading_mode() == "code":
+                _s27_log("code_unsure_advance", option_count=len(parts), schema=decision.counts)
+                return False
+        if letters is None:
             before = (exchange_state["id"], exchange_state["revision"])
-            assembled = phone_auto_parts.assemble_reply(_s27_held_words(question), text)
             result = await phone_auto_parts.request_reading(question.objective_text, parts, assembled)
             letters = result.letters
             _s27_log(
-                "auto_reading_" + ("ok" if letters is not None else "unavailable"),
+                "model_reading_" + ("ok" if letters is not None else "unavailable"),
                 rejection_reason=result.reason, duration_ms=result.duration_ms,
-                option_count=len(parts),
+                option_count=len(parts), schema=decision.counts if decision is not None else None,
             )
             if (exchange_state["id"], exchange_state["revision"]) != before:
                 _s27_log("auto_superseded")
@@ -13697,6 +14127,14 @@ async def _run_native_phone_screening(
             _stop_turn("revocation_fragment")
         if revocation_route == "reply":
             return
+        # THE OPENING INTEREST CHECK. While it is open, the reply answers the
+        # interest question, never question 1: it is read ONCE here (A1). The
+        # explicit do-not-call / withdrawal language, an explicit end-call, an
+        # active callback negotiation and a pending withdrawal keep their
+        # existing paths (`_interest_turn` returns False for them); a plain
+        # "not interested" is the interest check's, never a consent withdrawal.
+        if interest_state["open"] and await _interest_turn(turn_ctx, text):
+            return
         active_flow_for_withdrawal = callback_flow["state"]
         withdrawal_active = (
             phone.phone_midcall_opt_out_enabled()
@@ -13798,8 +14236,16 @@ async def _run_native_phone_screening(
             # M036 S27 (C1): what the candidate said while this question was
             # current, by exchange, so the reading of a later reply on the same
             # key also sees these words (bounded: 4 turns, 600 characters each).
+            # D2 (2026-12-08): recorded here, but a turn COUNTS as held words
+            # only once the answer path (the S27 decision) or the question
+            # route marks it (the ask was delivered; not an identity, conflict
+            # or hold reply). K5: one entry per exchange, the latest words (a
+            # continuation fragment replaces, never doubles, its exchange).
             heard = s27_heard.setdefault(question.key, [])
-            heard.append((exchange_state["id"], text.strip()[:600]))
+            if heard and heard[-1]["exchange"] == exchange_state["id"]:
+                heard[-1]["words"] = text.strip()[:600]
+            else:
+                heard.append({"exchange": exchange_state["id"], "words": text.strip()[:600], "counts": False})
             del heard[:-4]
         # Classify completion BEFORE Q&A/closing. Previously a bare "Hmm" in
         # CANDIDATE_QNA consumed a Q&A round and armed a reply; the candidate's
@@ -14493,7 +14939,31 @@ async def _run_native_phone_screening(
             # owed-question instruction only when there IS a question.
             conflict_dropped = conflict_reply_pending.get("dropped_on_advance")
             conflict_reply_pending["dropped_on_advance"] = False
+            if exchange_state["id"] in conflict_consumed_exchange_ids:
+                handoff = _s27_conflict_handoff(turn_ctx, question, text, conflict_dropped)
+                if handoff == "part_ask":
+                    return
+                if handoff == "released":
+                    question = state.question_at(cursor + 1)
+                    if question is None:
+                        add_turn_instruction(turn_ctx, S27_RELEASE_CLOSING_INSTRUCTION)
+                        return
             if question is not None:
+                if (
+                    auto_question_parts and route in ("candidate_question", "role_clarification")
+                    and not identity_response
+                    and not conflict_reply_pending["value"] and not s26_hold
+                    and (
+                        question.key in s26_asked_keys
+                        or phone.phone_generated_objective_covered(
+                            (latest_assistant[0] or "").strip(), question.spoken_text)
+                        or phone.phone_coverage_precheck(
+                            question.objective_text, (latest_assistant[0] or "").strip()) is True
+                    )
+                ):
+                    # D2: a question back on a delivered ask may carry a part
+                    # ("forty minutes, but first, the salary?"): it counts.
+                    _s27_mark_counted(question)
                 set_question_reply_snapshot(question, text)
                 instruction = phone_question_instructions(
                     question, state.role_title,
@@ -15601,6 +16071,14 @@ async def _run_native_phone_screening(
             # coincided with `question is None` cannot leak a stale True forward.
             conflict_dropped = conflict_reply_pending.get("dropped_on_advance")
             conflict_reply_pending["dropped_on_advance"] = False
+            handoff = _s27_conflict_handoff(turn_ctx, question, text, conflict_dropped)
+            if handoff == "part_ask":
+                return
+            if handoff == "released":
+                question = state.question_at(cursor + 1)
+                if question is None:
+                    add_turn_instruction(turn_ctx, S27_RELEASE_CLOSING_INSTRUCTION)
+                    return
             if question is not None:
                 instruction = phone_question_instructions(
                     question, state.role_title,
@@ -16129,6 +16607,8 @@ async def _run_native_phone_screening(
         # reanchor turn, so the snapshot/objective downstream use the identity
         # remedy text/phase instead of the résumé-conflict text.
         judge_is_name_confirm = False
+        #: D3: this turn's claim is a résumé-conflict probe (not identity).
+        judge_is_conflict = False
         if turn_mode == phone.PHONE_TURN_MODE_TOOLLESS and coverage_judge_enabled:
             # Only a high-confidence conflict derived from THIS answer may alter
             # THIS reply. Background semantic results never enter a later turn.
@@ -16232,6 +16712,7 @@ async def _run_native_phone_screening(
                     )
                     if judge_instruction is not None:
                         asked_conflicts.add(conflict_key)
+                        judge_is_conflict = True
                         _arm_conflict_delivery(
                             conflict_key, conflict, origin="deterministic_sync",
                         )
@@ -16262,6 +16743,7 @@ async def _run_native_phone_screening(
                         if owed_instruction is not None:
                             judge_instruction = owed_instruction
                             asked_conflicts.add(owed_key)
+                            judge_is_conflict = True
                             # Finding F (Codex review §8): this is the probe
                             # being SCHEDULED (armed for the reply now being
                             # authored), not delivered. `_arm_conflict_delivery`
@@ -16807,6 +17289,15 @@ async def _run_native_phone_screening(
             # This makes the single-final and coalesce name-confirm sites
             # symmetric: both hold the cursor.
             if judge_is_name_confirm:
+                return
+            if (
+                judge_is_conflict and auto_question_parts
+                and phone_auto_parts.conflict_hold_enabled()
+                and _s27_conflict_hold_turn(question, text)
+            ):
+                # D3: the probe is spoken exactly as today; the answer is held
+                # (the cursor stays) until the conflict reply hands off.
+                s27_conflict_hold["boundary"] = dict(pending)
                 return
             # The judge/commit task is CREATED and returned to the event loop;
             # it is never awaited on this candidate→reply speech path.
@@ -18744,7 +19235,8 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
-    setattr(agent, "_on_user_turn", m036_recovery.track_turn(on_native_turn))  # M036 S02
+    setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
+        _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     setattr(agent, "_on_booking", on_booking)
     setattr(agent, "_on_reply_expected", on_reply_expected)
     def on_generation_empty(reason: str | None = None) -> None:
@@ -19101,6 +19593,11 @@ async def _run_native_phone_screening(
         # native turn. Nothing to prime: no question was asked.
         if revocation_preloop != "spoken":
             _preloop_disconnect()
+    elif interest_state["open"]:
+        # The opening interest check: the interest line was the last thing
+        # said; question 1 waits for the candidate's answer (`_interest_turn`).
+        _interest_log("waiting", None)
+        question = None
     else:
         # Q1 is spoken via `say`, NOT a live generation — the context here ends
         # with the model's role-opening turn, which the LLM rejects ("Requests
@@ -19251,6 +19748,9 @@ async def _run_native_phone_screening(
             for s15_task in list(s15_tasks):
                 s15_task.cancel()
             await asyncio.gather(*s15_tasks, return_exceptions=True)
+        # Review V3: a résumé-conflict hold still open at the end of the leg
+        # (hang-up, callback, withdrawal, end of call, reconnect) commits now.
+        _s27_release_hold("leg_end")
         # TOOLLESS: let any in-flight background commit finish so a boundary the
         # candidate already answered is not lost to teardown, but bound the wait
         # so a wedged commit cannot hold the leg open. A commit that does not
@@ -19670,6 +20170,29 @@ async def _run_native_phone_screening(
             )
             if not terminal_ignored:
                 await events.post_event(attempt_id, "assessment.aborted")
+    elif reason == phone.HALT_CANDIDATE_NOT_INTERESTED:
+        # The opening interest check: a clear no. Post `candidate.not_interested`
+        # ONCE (0168: this engagement cancelled, the session cancelled, nothing
+        # scored, nothing suppressed). Not applied for any reason but `terminal`:
+        # fall back to `assessment.aborted`, so a no is never left scoreable.
+        if before_terminal is not None:
+            await before_terminal()
+        declined = await _post_phone_event_with_retry(
+            events, attempt_id, "candidate.not_interested",
+        )
+        if declined is None or not phone.event_applied(declined):
+            terminal_ignored = (
+                declined is not None
+                and getattr(declined, "status", None) == "ignored"
+                and getattr(declined, "ignored_reason", None) == "terminal"
+            )
+            _log.warn(
+                "unknown_event", error_type="phone_interest",
+                error_category="not_interested_ignored_terminal" if terminal_ignored
+                else "not_interested_fallback_aborted",
+            )
+            if not terminal_ignored:
+                await events.post_event(attempt_id, "assessment.aborted")
     elif reason in {
         phone.HALT_CANDIDATE_ENDED,
         phone.HALT_NO_ANSWER,
@@ -19822,6 +20345,13 @@ async def _run_phone_session(
     # call legitimately has no plan yet (`plan_missing`) and uses the pre-call
     # worker context resolved by `_run_phone_entrypoint`.
     instruction_state = _phone_instruction_state(instruction_context)
+    # The agent's opening interest check (owner and HR head, 2026-12-08): read
+    # ONCE per leg from the pre-call worker context (the agent's flag) and the
+    # bundle child. False: today's call, byte for byte.
+    interest_on = phone_interest.interest_check_enabled(
+        getattr(instruction_context, "interest_check", None))
+    # Decision 5: a callback leg the candidate asked for (API-computed).
+    interest_return = interest_on and getattr(instruction_context, "interest_callback_leg", False) is True
     preloaded_assessment_state: phone.PhoneAssessmentState | None = None
     instruction_session_id = phone.session_id_from_room_name(room_name)
     fetch_instruction_state = getattr(events, "fetch_assessment_state", None)
@@ -20993,6 +21523,10 @@ async def _run_phone_session(
         getattr(instruction_context, "role_id", None),
     )
     phone_instructions = _phone_instructions_text(instruction_state)
+    if interest_on:
+        # W3 / addendum 3: a cold candidate never hears "the role you applied for".
+        phone_instructions = phone_instructions.replace(
+            phone.PHONE_ROLE_GROUNDING_TEXT, phone.PHONE_ROLE_GROUNDING_COLD_TEXT)
     # "" when OFF; else the facts block, part of the immutable call prompt.
     phone_instructions += phone_warm_facts.phone_role_facts_prompt_text(m036_role_facts)
     if m036_role_facts is not None:
@@ -21275,6 +21809,7 @@ async def _run_phone_session(
             judge=gate_judge_wiring,
             bot_line=lambda: gate_last_line[0],
             role_title=getattr(instruction_state, "role_title", None),
+            cold_call=interest_on,
         )
         if outcome == phone.CLASSIFY_HUMAN:
             # T07: consent granted in this call opens the revocation window.
@@ -21464,6 +21999,12 @@ async def _run_phone_session(
         # identity reply is still being judged, so the model must not react to
         # that reply: no acknowledgement, no "thanks for confirming". The same
         # line then fits every route that reaches consent.
+        if phone.phone_gate_flow() == "conversational" and phone.phone_consent_availability_enabled():
+            # Addendum 2 X2: the availability consent line, model-worded under
+            # the approved meaning; the gate checks the floor and falls back.
+            draft = await _compose_gate_line(phone.PHONE_CONSENT_AVAILABILITY_INSTRUCTION, schema="consent")
+            composed_consent_starts.update(_consent_line_starts(draft))
+            return draft
         if phone.phone_gate_flow() == "conversational":
             greeting_clause = (
                 "You have ALREADY greeted this candidate and told them who you "
@@ -21480,9 +22021,15 @@ async def _run_phone_session(
                 "yourself an AI, a bot, a voice assistant or an assistant. You "
                 "MUST include this exact sentence "
             )
+        # Addendum 1 W3: with the opening interest check on the call is cold,
+        # so the model is not told (and does not say) they applied.
+        purpose = (
+            "about a role the candidate may be a good match for. " if interest_on
+            else "about the candidate's job application. "
+        )
         opening_instructions = (
             f"You are Christy, an AI voice assistant calling from {phone._COMPANY} "
-            "about the candidate's job application. " + greeting_clause +
+            + purpose + greeting_clause +
             "verbatim, word for word, somewhere in your reply: "
             f"\"{phone.PHONE_DISCLOSURE_RECORDING_SENTENCE}\" "
             "Then ask whether it is okay to continue. Keep it to two or three "
@@ -21519,8 +22066,11 @@ async def _run_phone_session(
         if not isinstance(title, str) or not title.strip():
             return
         role_precompose["title"] = title
+        if interest_on and interest_return:
+            return  # decision 5: the return check is fixed text, nothing to compose
         role_precompose["task"] = asyncio.ensure_future(
-            phone.phone_compose_role_opening(title))
+            phone.phone_compose_interest_line(title) if interest_on
+            else phone.phone_compose_role_opening(title))
         role_precompose["task"].add_done_callback(_consume_detached_task)
 
     def _cancel_role_compose() -> None:
@@ -21554,6 +22104,35 @@ async def _run_phone_session(
             )
             return draft
         return None
+
+    async def speak_interest_line(role_title: str) -> str | None:
+        """The opening interest check: the interest line, composed (usually
+        during the consent wait), validated, then spoken. None: the gate
+        speaks the fixed fallback. "": may have been heard, say nothing more."""
+        task = role_precompose["task"]
+        draft = None
+        if task is not None and _same_role_title(role_precompose["title"], role_title):
+            try:
+                draft = await task
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001
+                current = asyncio.current_task()
+                cancelling = getattr(current, "cancelling", None)
+                if callable(cancelling) and cancelling():
+                    raise
+                draft = None
+        else:
+            _cancel_role_compose()
+            draft = await phone.phone_compose_interest_line(role_title)
+        if not (isinstance(draft, str) and phone_interest.interest_line_clean(draft, role_title)):
+            return None
+        try:
+            await say(draft)
+        except phone.PhoneParticipantGone:
+            raise
+        except Exception:  # noqa: BLE001 — same contract as the role line
+            return ""
+        _log.info("unknown_event", error_type=phone_interest.LOG_TYPE, error_category="asked", schema="model")
+        return draft
 
     async def speak_role_opening(role_title: str) -> str | None:
         """Author the role-opening OUT OF BAND, validate it, then speak it.
@@ -22707,6 +23286,11 @@ async def _run_phone_session(
             task.add_done_callback(_consume_detached_task)
 
     async def _run_gate() -> "phone.PhoneGateResult":
+        # A13: one content-free line per call leg: the opener's switches.
+        _log.info("unknown_event", **phone_interest.call_summary(
+            interest_on=interest_on, interest_return=interest_return,
+            consent_availability=(phone.phone_gate_flow() == "conversational"
+                                  and phone.phone_consent_availability_enabled())))
         return await phone.run_phone_gate(
             attempt_id=attempt_id,
             client=events,
@@ -22765,6 +23349,13 @@ async def _run_phone_session(
             speak_role_opening=(
                 None if phone.phone_deterministic_opener() else speak_role_opening
             ),
+            # The agent's opening interest check (off: today's gate).
+            interest_check=interest_on,
+            reason_role_title=getattr(instruction_state, "role_title", None) if interest_on else None,
+            speak_interest_line=(
+                speak_interest_line if interest_on and not phone.phone_deterministic_opener() else None
+            ),
+            interest_return=interest_return,
             consent_reply_out=consent_reply_out,
             # Answer-first origination (Plivo bounce). OFF by default → byte-identical
             # current behavior. When ON, the gate waits for the server-verified

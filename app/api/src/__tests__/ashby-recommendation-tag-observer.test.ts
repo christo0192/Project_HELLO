@@ -271,6 +271,11 @@ describe('createWorkflowStores: readRecommendationTagSource', () => {
     expect(await result).toEqual({ status: 'no_assessment', recommendation: null, evidenceGrade: null });
   });
 
+  it('0168: not_interested is an answer: the target is Christy: Not interested', async () => {
+    const { result } = read({ data: { status: 'not_interested', link_count: 1, session_count: 1 }, error: null });
+    expect(await result).toEqual({ status: 'not_interested', recommendation: null, evidenceGrade: null });
+  });
+
   it.each([
     ['the RPC fails', { data: null, error: { message: 'secret row detail' } }],
     ['the RPC answers nothing', { data: null, error: null }],

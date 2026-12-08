@@ -56,7 +56,12 @@ export function cachedRow(hash: string): StoredPartsRow | undefined {
 export function peekRow(hash: string): { row: StoredPartsRow; stale: boolean } | undefined {
   const entry = entries.get(keyOf(hash));
   if (!entry) return undefined;
-  return { row: entry.row, stale: entry.row.status === 'failed' && clock() - entry.at > FAILED_TTL_MS };
+  const age = clock() - entry.at;
+  // K8: an older version's row is served, and re-read every minute until the
+  // current version's row exists.
+  const stale = (entry.row.status === 'failed' && age > FAILED_TTL_MS)
+    || (entry.row.version !== undefined && age > NO_ROW_TTL_MS);
+  return { row: entry.row, stale };
 }
 
 /** R1: remember that these hashes had no row (for NO_ROW_TTL_MS). */

@@ -162,11 +162,13 @@ class StrictPhoneApi:
         return outcome
 
     async def post_event(self, attempt_id, event_type, *, epoch=None, session_id=None,
-                         recording_discarded=False):
+                         recording_discarded=False, notice_version=None):
         self.calls.append("post_event")
         await self._ack()
         row = {"event": event_type, "epoch": epoch, "leg": self._writer(),
                "recording_discarded": bool(recording_discarded), "at": self._now()}
+        if notice_version is not None:  # addendum 1 W2.3: the consent wording heard
+            row["notice_version"] = notice_version
         self.events.append(row)
         if event_type not in self.phone.PHONE_WORKER_EVENTS:
             self._violation("event_not_allowed", event=event_type)

@@ -7,6 +7,7 @@
  * one fixture, two implementations, the same verdict and reason for every case.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -27,6 +28,11 @@ import {
   PART_KINDS,
   parseDeriveResponse,
   explainParts,
+  HINT_CUE_LEXICON,
+  HINT_FIELDS,
+  HINT_LIMITS,
+  HINT_MEASURES,
+  PREVIOUS_DERIVER_VERSIONS,
   QuestionPartsProviderError,
   questionTextHash,
   tokenize,
@@ -37,6 +43,7 @@ import { CircuitBreaker } from '../lib/provider-resilience.js';
 import { env } from '../lib/env.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PROMPT_SHA256 = '1c8c447d9f676ee0cadd730174b7b6a11103106195ea09aa31097364470f9181';
 const FIXTURE_PATH = path.resolve(HERE, '../../../../config/question-parts-gates.json');
 
 interface GateCase { name: string; question: string; parts: unknown; reason?: string; expect_parts?: unknown }
@@ -50,6 +57,10 @@ interface Fixture {
   label_max_words: number;
   join_words: string;
   banned_words: string;
+  hint_limits: Record<string, number>;
+  hint_fields: Record<string, string[]>;
+  hint_measures: string[];
+  hint_cue_lexicon: string;
   tokenize: Array<{ text: string; tokens: string[] }>;
   grounding: Array<{ label: string; question: string; grounded: boolean }>;
   accept: GateCase[];
@@ -68,6 +79,13 @@ describe('the shared gate fixture (same file as the worker)', () => {
     expect(FIXTURE.label_max_words).toBe(LABEL_MAX_WORDS);
     expect(FIXTURE.join_words.split(' ')).toEqual([...JOIN_WORDS]);
     expect(new Set(FIXTURE.banned_words.split(' '))).toEqual(new Set(BANNED_WORDS));
+    expect(FIXTURE.hint_limits).toEqual({ ...HINT_LIMITS });
+    expect(FIXTURE.hint_fields).toEqual(HINT_FIELDS);
+    expect(FIXTURE.hint_measures).toEqual([...HINT_MEASURES]);
+    expect(new Set(FIXTURE.hint_cue_lexicon.split(' '))).toEqual(new Set(HINT_CUE_LEXICON));
+    expect(DERIVER_VERSION).toBe('qp3');
+    expect(PREVIOUS_DERIVER_VERSIONS).toEqual(['qp2']);
+    expect(DERIVE_MAX_TOKENS).toBe(6_000);
   });
 
   it.each(FIXTURE.tokenize.map((c) => [c.text, c.tokens] as const))('tokenizes %j', (text, tokens) => {
@@ -94,6 +112,20 @@ describe('the shared gate fixture (same file as the worker)', () => {
   });
 });
 
+describe('qp3 rows fit the 0164 size check (no migration needed)', () => {
+  it('the largest possible ready row stays under 2000 characters as jsonb text', () => {
+    const item = 'a'.repeat(HINT_LIMITS.item_max_chars);
+    const part = {
+      label: 'x'.repeat(LABEL_MAX_CHARS), kind: 'figure', when: { part: 1, answer: 'yes' },
+      hints: { measure: 'percent', noun: item, cues: Array(HINT_LIMITS.cues).fill(item) },
+    };
+    const text = JSON.stringify(Array(MAX_PARTS).fill(part));
+    // jsonb::text writes ", " and ": ": count one extra character per separator (an upper bound).
+    const jsonbLength = text.length + (text.match(/[,:]/g)?.length ?? 0);
+    expect(jsonbLength).toBeLessThanOrEqual(2000);
+  });
+});
+
 describe('questionTextHash', () => {
   it('is the same for the same words whatever the case, spacing or punctuation', () => {
     const a = questionTextHash('What is your notice period?');
@@ -117,6 +149,14 @@ describe('the derivation prompt', () => {
     expect(prompt.toLowerCase()).toContain('json');
     expect(prompt.startsWith('You split screening questions into the separate things')).toBe(true);
     expect(prompt.endsWith('One entry per question, using the numbers above. No other keys, no explanation.')).toBe(true);
+    // Paid check P1/P8: the deriver classifies a figure part and never lists units.
+    expect(prompt).toContain('"measure": the kind of number asked for, exactly one of "duration"');
+    expect(prompt).toContain('Do not list units.');
+  });
+
+  it('qp3 prompt bytes are pinned (a change means a new DERIVER_VERSION)', () => {
+    const digest = createHash('sha256').update(buildDerivePrompt(['What is your notice period?']), 'utf8').digest('hex');
+    expect(digest).toBe(PROMPT_SHA256);
   });
 });
 

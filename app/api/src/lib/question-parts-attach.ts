@@ -86,7 +86,8 @@ function partsOf(text: string, row: StoredPartsRow | undefined): PlanQuestionPar
   // reaches a live call unless today's gates accept it.
   const verdict = validateQuestionParts(text, row.parts);
   if (!verdict.ok || verdict.parts.length < 2) return null;
-  return { v: DERIVER_VERSION, items: verdict.parts };
+  // K8: an older version's row goes out under its own version (no hints).
+  return { v: row.version ?? DERIVER_VERSION, items: verdict.parts };
 }
 
 /**

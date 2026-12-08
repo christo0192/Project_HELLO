@@ -123,6 +123,18 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("PHONE_FOLLOWUP_WORDING", "model"),
     # M036 lane L: S07 / S13 probes on a resumed leg ("none" = rollback).
     ("PHONE_RECONNECT_PROBES", "fresh"),
+    # M036 S27 code-first (2026-12-08): what a turn the code reader cannot
+    # tell does: "code" moves on (launch), "model" takes the one reading.
+    ("PHONE_AUTO_PARTS_READING", "code"),
+    # M036 S27 code-first D3: hold a résumé-conflict turn's answer and ask
+    # only its missing part after the conflict reply ("off" = no D3).
+    ("PHONE_AUTO_PARTS_CONFLICT_HOLD", "on"),
+    # The opening interest check's worker switch: effective only for an agent
+    # whose interest_check flag is on ("off" = no agent gets it).
+    ("PHONE_INTEREST_CHECK", "on"),
+    # Addendum 1 W2: the availability consent line on EVERY phone call
+    # ("off" = today's consent line and reading, byte for byte).
+    ("PHONE_CONSENT_AVAILABILITY", "on"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

@@ -137,6 +137,8 @@ describe('0138 shape', () => {
       '0165_ashby_partner_foundation.sql',
       '0166_hiku_partner_invitations.sql',
       '0167_hiku_book_start.sql',
+      // 0168_phone_interest_check.sql (the phone opening interest check) adds roles.interest_check, re-declares the session terminal-reason CHECK and re-lifts apply_phone_event; it touches none of these tables.
+      '0168_phone_interest_check.sql',
     ]);
   });
 

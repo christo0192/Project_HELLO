@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-VERSION = "qp2"
+VERSION = "qp3"
+#: K8: the worker reads parts of these versions (an older READY row is served
+#: by the API while a question has no row of the current version yet).
+ACCEPTED_VERSIONS = ("qp2", "qp3")
 KINDS = ("yes_no", "figure", "named", "open")
 MAX_PARTS = 4
 LABEL_MIN_CHARS = 3
@@ -62,6 +65,10 @@ class Part:
     #: The part applies only after this answer to an EARLIER yes_no part.
     when_part: int | None = None  # 1-based
     when_answer: str | None = None  # "yes" | "no"
+    #: qp3: the code reader's words for this part ({"units": [...], "cues":
+    #: [...], "category": [...]}), or None. DATA for phone_part_rules only:
+    #: never put into any instruction. Not part of equality.
+    hints: dict | None = field(default=None, compare=False)
 
 
 def tokenize(text: Any) -> list[str]:
@@ -96,6 +103,67 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, float) and value.is_integer()
 
 
+HINT_LIMITS = {"cues": 4, "category": 4, "item_max_chars": 24, "item_max_words": 3}
+HINT_FIELDS = {"figure": ("measure", "noun", "cues"), "yes_no": ("cues",), "named": ("category",), "open": ()}
+#: Paid check P1/P2: a figure part is CLASSIFIED into one closed measure; the
+#: worker's code owns the unit words of each measure. Unit lists are dropped.
+HINT_MEASURES = ("duration", "period", "money", "percent", "count", "other")
+#: The API's ``HINT_CUE_LEXICON`` (pinned by the fixture).
+HINT_CUE_LEXICON = frozenset("achieved achieve hit closed crossed exceeded reached did target targets quota goal".split())
+_HINT_ITEM_RE = re.compile(r"^[a-z0-9]+(?: [a-z0-9]+)*$")
+_HINT_NOUN_RE = re.compile(r"^[a-z][a-z0-9]*$")
+
+
+def _hint_items(items: Any, limit: int, lexicon: frozenset, question_tokens: list[str]) -> list[str]:
+    kept: list[str] = []
+    for item in items if isinstance(items, list) else ():
+        if len(kept) >= limit:
+            break
+        if not isinstance(item, str):
+            continue
+        text = item.strip().lower()
+        if not _HINT_ITEM_RE.match(text) or len(text) > HINT_LIMITS["item_max_chars"]:
+            continue
+        words = text.split(" ")
+        if len(words) > HINT_LIMITS["item_max_words"] or any(w in BANNED_WORDS for w in words):
+            continue
+        if not all(w in lexicon or _grounded(w, question_tokens) for w in words):
+            continue
+        if text not in kept:
+            kept.append(text)
+    return kept
+
+
+def sanitize_hints(kind: str, raw: Any, question: Any) -> dict | None:
+    """qp3: the valid hints of one part, or None (the API's ``sanitizeHints``).
+    Never fails the part: invalid items and fields are dropped; a figure's
+    ``measure`` must be in the closed set, its ``noun`` (count only) one word
+    grounded in the question; any model unit list is dropped."""
+    if not isinstance(raw, dict):
+        return None
+    question_tokens = tokenize(question)
+    fields = HINT_FIELDS.get(kind, ())
+    out: dict = {}
+    if "measure" in fields:
+        measure = raw.get("measure")
+        measure = measure.strip().lower() if isinstance(measure, str) else None
+        if measure in HINT_MEASURES:
+            out["measure"] = measure
+            noun = raw.get("noun")
+            noun = noun.strip().lower() if isinstance(noun, str) else None
+            if (measure == "count" and noun and _HINT_NOUN_RE.match(noun)
+                    and len(noun) <= HINT_LIMITS["item_max_chars"] and noun not in BANNED_WORDS
+                    and _grounded(noun, question_tokens)):
+                out["noun"] = noun
+    for name in ("cues", "category"):
+        if name in fields:
+            kept = _hint_items(raw.get(name), HINT_LIMITS[name],
+                               HINT_CUE_LEXICON if name == "cues" else frozenset(), question_tokens)
+            if kept:
+                out[name] = kept
+    return out or None
+
+
 def validate_parts(question: Any, parts: Any) -> tuple[bool, Any]:
     """(True, tuple of Part) or (False, reason). Same order and reasons as the API."""
     if not isinstance(parts, list):
@@ -107,7 +175,7 @@ def validate_parts(question: Any, parts: Any) -> tuple[bool, Any]:
     for index, raw in enumerate(parts):
         if not isinstance(raw, dict):
             return False, "shape"
-        if any(key not in ("label", "kind", "when") for key in raw):
+        if any(key not in ("label", "kind", "when", "hints") for key in raw):
             return False, "shape"
         label, kind = raw.get("label"), raw.get("kind")
         if not isinstance(label, str) or not isinstance(kind, str):
@@ -139,7 +207,7 @@ def validate_parts(question: Any, parts: Any) -> tuple[bool, Any]:
                     and when.get("answer") in ("yes", "no")
                     and out[int(target) - 1].kind == "yes_no"):
                 when_part, when_answer = int(target), when["answer"]
-        out.append(Part(label, kind, when_part, when_answer))
+        out.append(Part(label, kind, when_part, when_answer, sanitize_hints(kind, raw.get("hints"), question)))
     if len({p.label for p in out}) != len(out):
         return False, "duplicate_label"
     return True, tuple(out)
@@ -150,7 +218,7 @@ def plan_parts(question_text: Any, raw: Any) -> tuple[Part, ...] | None:
 
     ``raw`` is the plan entry's ``parts`` field. Only this deriver version, and
     only 2 to 4 parts that pass every gate against the question's own text."""
-    if not isinstance(raw, dict) or raw.get("v") != VERSION:
+    if not isinstance(raw, dict) or raw.get("v") not in ACCEPTED_VERSIONS:
         return None
     ok, parts = validate_parts(question_text, raw.get("items"))
     if not ok or len(parts) < 2:

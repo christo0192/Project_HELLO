@@ -483,6 +483,8 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   // 0130 (M017): the cycle was cancelled because the wrong person answered an
   // Ashby number nobody had verified. HR verifies the number, then rescreens.
   identity_unconfirmed: 'Wrong person answered the Ashby number',
+  // 0168: cancelled — the candidate said no to the opening interest question.
+  candidate_not_interested: 'Not interested',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */

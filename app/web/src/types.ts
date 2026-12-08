@@ -191,6 +191,11 @@ export interface Role {
   required_skills: string[];
   screening_template: ScreeningQuestion[];
   interviewer_instructions?: string;
+  /**
+   * 0168: the phone opening interest check for this agent. Absent on payloads
+   * that predate the column (treated as off).
+   */
+  interest_check?: boolean;
   is_active: boolean;
   created_at: string;
   /**
@@ -284,6 +289,8 @@ export interface RoleDeleteResult {
 export interface RoleInput {
   title: string;
   agent_name?: string | null;
+  /** 0168: sent only when it changed, so an API without the column never sees it. */
+  interest_check?: boolean;
   jd: string;
   required_skills: string[];
   screening_template: ScreeningQuestion[];
