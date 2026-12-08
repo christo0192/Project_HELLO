@@ -179,7 +179,7 @@ describe('scheduling (never on a save\'s path)', () => {
   });
 
   it('the backfill key names the deriver version', () => {
-    expect(BACKFILL_DEDUP_KEY).toBe('question-parts:backfill:qp1');
+    expect(BACKFILL_DEDUP_KEY).toBe('question-parts:backfill:qp2');
   });
 });
 

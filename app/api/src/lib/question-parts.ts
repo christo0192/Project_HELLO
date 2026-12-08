@@ -30,7 +30,7 @@ import { runClaudeJSONWithProvenance } from './claude.js';
 import { normalizeSpokenQuestion, PHONE_META_WORDS } from './phone-screening/question-validation.js';
 
 /** Names the prompt + gates that produced a row. A new version is a new key. */
-export const DERIVER_VERSION = 'qp1';
+export const DERIVER_VERSION = 'qp2';
 
 export const PART_KINDS = ['yes_no', 'figure', 'named', 'open'] as const;
 export type PartKind = (typeof PART_KINDS)[number];
@@ -65,7 +65,12 @@ export const JOIN_WORDS: ReadonlySet<string> = new Set(
   (
     'whether they their them if the a an of for in on at to and or each per how many much ' +
     'which what when where why who roughly about those that these against with from by is are ' +
-    'was were do did does have has had be been any it its as not no yes'
+    'was were do did does have has had be been any it its as not no yes ' +
+    // qp2 (paid check 2026-12-08): the third-person forms the prompt asks for
+    // ("yourself" -> "themselves", "you're" -> "they're", "would"). Pronouns,
+    // a modal and a contraction tail: none can carry an instruction, and the
+    // grounding rule still forbids any content word the question did not carry.
+    'themselves would re'
   ).split(' '),
 );
 
@@ -78,7 +83,11 @@ export const BANNED_WORDS: ReadonlySet<string> = new Set([
   ).split(' '),
 ]);
 
-const LABEL_CHARS_RE = /^[a-z0-9][a-z0-9 ,'/-]*[a-z0-9]$/;
+// qp2: either case, so a label keeps the question's own spelling ("CTC",
+// "Koramangala, Bangalore", "CRM"). Grounding and the banned words compare
+// case-insensitively (`tokenize` lower-cases); the stored label is never
+// lower-cased. Nothing else widened: no "?", no brackets, no dots, no quotes.
+const LABEL_CHARS_RE = /^[A-Za-z0-9][A-Za-z0-9 ,'/-]*[A-Za-z0-9]$/;
 
 export type PartGateReason =
   | 'shape'
@@ -196,7 +205,7 @@ For EACH question below, list its parts: the separate pieces of information the 
 - Choices inside one part are not separate parts: "join immediately or need some time" is ONE part.
 - Do not add a part the question does not ask, and do not merge two things it asks separately.
 Each part has:
-- "label": a short neutral description, in the third person, of what the candidate is asked for. 3 to 12 words, lower case, no question mark. Start with words such as "whether they", "how many", "how much", "which", "what" or "their". Use only words that appear in the question, plus these joining words: ${[...JOIN_WORDS].join(', ')}.
+- "label": a short neutral description, in the third person, of what the candidate is asked for. 3 to 12 words, no question mark. Keep the question's own spelling of names and abbreviations (such as CTC, CRM or Koramangala); write everything else in lower case. Start with words such as "whether they", "how many", "how much", "which", "what" or "their". Use only words that appear in the question, plus these joining words: ${[...JOIN_WORDS].join(', ')}.
 - "kind": "yes_no" (a yes or a no), "figure" (a number, amount, duration or count), "named" (one or more named things such as products, companies or places), or "open" (anything else).
 - "when": ONLY for a part that applies only after a yes or a no to an EARLIER yes_no part of the same question: {"part": <number of that earlier part, from 1>, "answer": "yes" or "no"}. Otherwise leave it out.
 
@@ -232,11 +241,47 @@ export function parseDeriveResponse(raw: unknown, questions: readonly string[]):
   }
   return questions.map((question, index) => {
     if (!byN.has(index + 1)) return { status: 'failed', reason: 'missing' };
-    const verdict = validateQuestionParts(question, byN.get(index + 1));
+    const raw = byN.get(index + 1);
+    // qp2: ONE part means the question asks for one thing. Its label is never
+    // stored nor used (the bot treats the question as today), so a long or
+    // oddly worded single label must not make the question `failed`.
+    if (Array.isArray(raw) && raw.length === 1) return { status: 'single' };
+    const verdict = validateQuestionParts(question, raw);
     if (!verdict.ok) return { status: 'failed', reason: `gate_${verdict.reason}` };
     if (verdict.parts.length === 1) return { status: 'single' };
     return { status: 'ready', parts: verdict.parts };
   });
+}
+
+/** One returned part with the gate it fails alone (`ok` when it passes). */
+export interface PartExplanation {
+  label: unknown;
+  kind: unknown;
+  when?: unknown;
+  gate: PartGateReason | 'ok';
+}
+
+/**
+ * For the paid-check tool only: what the model returned for one question, and
+ * which gate each part fails on its own (its `when` link checked in place).
+ * Never stored and never sent to a call.
+ */
+export function explainParts(question: string, parts: unknown): { overall: PartGateReason | 'ok'; parts: PartExplanation[] } {
+  const verdict = validateQuestionParts(question, parts);
+  const list = Array.isArray(parts) ? parts : [];
+  return {
+    overall: verdict.ok ? 'ok' : verdict.reason,
+    parts: list.map((part, index) => {
+      const row = isPlainObject(part) ? part : {};
+      // Checked with the parts before it, so a `when` link is judged in place.
+      const upTo = validateQuestionParts(question, list.slice(0, index + 1));
+      const before = index === 0 ? { ok: true } : validateQuestionParts(question, list.slice(0, index));
+      // After an earlier failing part, this part is judged alone (without its link).
+      const alone = before.ok ? upTo : validateQuestionParts(question, [{ label: row.label, kind: row.kind }]);
+      const gate: PartGateReason | 'ok' = alone.ok ? 'ok' : alone.reason;
+      return { label: row.label, kind: row.kind, ...('when' in row ? { when: row.when } : {}), gate };
+    }),
+  };
 }
 
 export class QuestionPartsProviderError extends Error {

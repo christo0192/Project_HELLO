@@ -41,7 +41,7 @@ Q = {row["key"]: row["text"] for row in OWNER_PLAN}
 LABELS = {row["key"]: [p["label"] for p in row["parts"]["items"]] for row in OWNER_PLAN if "parts" in row}
 
 PAY2 = "What is your current CTC and how much is your expected CTC?"
-PAY2_PARTS = {"v": "qp1", "items": [{"label": "their current ctc", "kind": "figure"},
+PAY2_PARTS = {"v": "qp2", "items": [{"label": "their current ctc", "kind": "figure"},
                                     {"label": "how much their expected ctc is", "kind": "figure"}]}
 AUTO_MARK = "did not settle this part of the question you just asked:"
 

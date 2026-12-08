@@ -44,7 +44,7 @@ describe('question_parts store', () => {
     });
     const rows = await createQuestionPartsStore(client).readRows(['sha256:a', 'sha256:a', 'sha256:b']);
     expect(calls[0].table).toBe('question_parts');
-    expect(calls[0].ops).toContainEqual(['eq', 'deriver_version', 'qp1']);
+    expect(calls[0].ops).toContainEqual(['eq', 'deriver_version', 'qp2']);
     expect(calls[0].ops).toContainEqual(['in', 'text_hash', ['sha256:a', 'sha256:b']]);
     expect([...rows.keys()]).toEqual(['sha256:a']);
   });
@@ -60,7 +60,7 @@ describe('question_parts store', () => {
       { textHash: 'sha256:a', status: 'single', parts: null, errorReason: null, model: 'm' },
     ]);
     const upsert = calls[0].ops.find((op) => op[0] === 'upsert');
-    expect(upsert?.[1]).toEqual([{ text_hash: 'sha256:a', deriver_version: 'qp1', status: 'single', parts: null, error_reason: null, model: 'm' }]);
+    expect(upsert?.[1]).toEqual([{ text_hash: 'sha256:a', deriver_version: 'qp2', status: 'single', parts: null, error_reason: null, model: 'm' }]);
     expect(upsert?.[2]).toEqual({ onConflict: 'text_hash,deriver_version', ignoreDuplicates: true });
   });
 

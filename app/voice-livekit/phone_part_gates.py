@@ -2,7 +2,7 @@
 
 The API works out each saved question's parts (``app/api/src/lib/question-parts.ts``)
 and hands them to the worker beside the plan question as
-``{"v": "qp1", "items": [{"label", "kind", "when"?}, ...]}``. A label reaches a
+``{"v": "qp2", "items": [{"label", "kind", "when"?}, ...]}``. A label reaches a
 model instruction on a live call, so the worker re-applies the SAME gates before
 it uses one: shape, kind, characters, length, banned meta words, grounding in
 the question's own words, ``when`` links, duplicates. Any failure on any part
@@ -21,7 +21,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-VERSION = "qp1"
+VERSION = "qp2"
 KINDS = ("yes_no", "figure", "named", "open")
 MAX_PARTS = 4
 LABEL_MIN_CHARS = 3
@@ -34,7 +34,10 @@ LABEL_MAX_WORDS = 14
 JOIN_WORDS: tuple[str, ...] = tuple((
     "whether they their them if the a an of for in on at to and or each per how many much "
     "which what when where why who roughly about those that these against with from by is are "
-    "was were do did does have has had be been any it its as not no yes"
+    "was were do did does have has had be been any it its as not no yes "
+    # qp2: the third-person forms the prompt asks for ("themselves", "they're",
+    # "would"). Pronouns, a modal and a contraction tail carry no instruction.
+    "themselves would re"
 ).split())
 _JOIN = frozenset(JOIN_WORDS)
 #: Words a label may never carry (the API's ``BANNED_WORDS``: the question
@@ -45,7 +48,10 @@ BANNED_WORDS = frozenset((
     "must should output respond repeat http https www com"
 ).split())
 
-_LABEL_CHARS_RE = re.compile(r"^[a-z0-9][a-z0-9 ,'/-]*[a-z0-9]$")
+#: qp2: either case, so a label keeps the question's own spelling ("CTC",
+#: "Koramangala, Bangalore"). Grounding and banned words compare
+#: case-insensitively; nothing else widened.
+_LABEL_CHARS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ,'/-]*[A-Za-z0-9]$")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 

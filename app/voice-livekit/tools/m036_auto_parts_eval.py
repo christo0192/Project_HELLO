@@ -209,9 +209,9 @@ def cmd_derive(args) -> None:
                 (work / "content.txt").write_text(content or "", encoding="utf-8")
                 _node(args, "parse", "--questions", str(work / "batch.json"),
                       "--content", str(work / "content.txt"), "--out", str(work / "rows.json"))
-                for question, row in zip(batch["questions"],
-                                         json.loads((work / "rows.json").read_text(encoding="utf-8"))):
-                    rows[question] = {**row, "ms": ms, "outcome": outcome}
+                parsed = json.loads((work / "rows.json").read_text(encoding="utf-8"))
+                for question, row, explain in zip(batch["questions"], parsed["rows"], parsed["explain"]):
+                    rows[question] = {**row, "ms": ms, "outcome": outcome, "explain": explain}
                 print(f"derive run {run + 1} batch {index + 1}/{len(batches)}: {outcome} {ms} ms")
             runs.append(rows)
     except BudgetStop as stop:
@@ -242,6 +242,9 @@ def summarise_derive(questions: list, runs: list) -> dict:
             "question": question, "statuses": statuses,
             "labels_per_run": [list(labels) for _, labels in seen],
             "parts_per_run": [(run.get(question) or {}).get("parts") or [] for run in runs],
+            # P2: what the model returned and the gate each part fails (recruiter
+            # question text only, never candidate data; output file only).
+            "returned_per_run": [(run.get(question) or {}).get("explain") for run in runs],
             "reasons": [(run.get(question) or {}).get("reason") for run in runs],
             "stable": same,
         })

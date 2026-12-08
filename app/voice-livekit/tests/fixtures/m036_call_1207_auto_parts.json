@@ -11,7 +11,7 @@
    "text": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
    "mandatory": false,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "whether they have sold tech courses in their current or past roles",
@@ -41,7 +41,7 @@
    "text": "What sales targets were you given in your previous role, and what did you achieve?",
    "mandatory": false,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "what sales targets they were given in their previous role",
@@ -59,7 +59,7 @@
    "text": "In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?",
    "mandatory": false,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "their average talk time in their most recent role",
@@ -82,7 +82,7 @@
    "text": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
    "mandatory": true,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "whether they have past experience working night shifts",
@@ -100,7 +100,7 @@
    "text": "Are you currently living in Bangalore, and if so, which part of the city, or if not, are you willing to relocate?",
    "mandatory": false,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "whether they are currently living in bangalore",
@@ -130,7 +130,7 @@
    "text": "Looking back at your company history, how long did you stay in each, and what led you to move from one to the next?",
    "mandatory": false,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "how long they stayed at each company",
@@ -153,7 +153,7 @@
    "text": "What is your expected annual CTC for this role, and how open are you to negotiating that number if an offer comes through?",
    "mandatory": true,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "their expected annual ctc for this role",
@@ -171,7 +171,7 @@
    "text": "What is your notice period, and if things move ahead, would you be able to join immediately or need some time?",
    "mandatory": true,
    "parts": {
-    "v": "qp1",
+    "v": "qp2",
     "items": [
      {
       "label": "their notice period",

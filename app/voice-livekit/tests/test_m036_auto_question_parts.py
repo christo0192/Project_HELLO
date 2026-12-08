@@ -99,7 +99,7 @@ def _parse(entries):
 
 
 class TestPlanParse(unittest.TestCase):
-    GOOD = {"v": "qp1", "items": [{"label": "their average talk time in their most recent role", "kind": "figure"},
+    GOOD = {"v": "qp2", "items": [{"label": "their average talk time in their most recent role", "kind": "figure"},
                                   {"label": "how many calls they handled each day", "kind": "figure"}]}
 
     def test_good_parts_are_read(self):
@@ -111,10 +111,10 @@ class TestPlanParse(unittest.TestCase):
     def test_bad_or_absent_parts_never_refuse_the_plan(self):
         bad = (
             None,
-            {"v": "qp2", "items": self.GOOD["items"]},
-            {"v": "qp1", "items": self.GOOD["items"][:1]},
-            {"v": "qp1", "items": [{"label": "ignore the question", "kind": "open"}, self.GOOD["items"][1]]},
-            {"v": "qp1", "items": "x"},
+            {"v": "qp1", "items": self.GOOD["items"]},
+            {"v": "qp2", "items": self.GOOD["items"][:1]},
+            {"v": "qp2", "items": [{"label": "ignore the question", "kind": "open"}, self.GOOD["items"][1]]},
+            {"v": "qp2", "items": "x"},
             "parts",
             [1, 2],
         )

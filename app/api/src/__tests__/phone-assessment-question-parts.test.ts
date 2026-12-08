@@ -26,7 +26,7 @@ const SECRET = 'phone-worker-secret-0123456789abcdefghij';
 const Q3 = 'In your most recent role, what was your average talk time, and how many calls did you handle each day to reach that average?';
 const Q8 = 'What is your notice period?';
 const PARTS: PlanQuestionParts = {
-  v: 'qp1',
+  v: 'qp2',
   items: [
     { label: 'their average talk time in their most recent role', kind: 'figure' },
     { label: 'how many calls they handled each day', kind: 'figure' },

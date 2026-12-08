@@ -7,8 +7,8 @@
  *       -> JSON file: [{ questions: [...<=20], body: <the EXACT request body the
  *          API's DeepSeek runner sends for this batch> }]
  *   tsx scripts/question-parts-eval.ts parse --questions <batch.json> --content <file> --out <file>
- *       -> JSON file: the API parser's rows ({status, parts?, reason?}) for the
- *          model's raw answer text in <file>
+ *       -> JSON file: { rows: the API parser's rows ({status, parts?, reason?}), explain: the
+ *          raw parts per question with the gate each part fails } for the answer text in <file>
  *
  * The body is captured from the real runner (`createDeepseekRunner`) with a
  * transport that records it and answers locally, so the bytes are the API's own
@@ -42,7 +42,7 @@ function readQuestions(path: string): string[] {
 }
 
 async function main(): Promise<void> {
-  const { buildDerivePrompt, deriveRequestOptions, parseDeriveResponse, DERIVE_BATCH_MAX } =
+  const { buildDerivePrompt, deriveRequestOptions, explainParts, parseDeriveResponse, DERIVE_BATCH_MAX } =
     await import('../src/lib/question-parts.js');
   const { createDeepseekRunner } = await import('../src/lib/deepseek.js');
   const { CircuitBreaker } = await import('../src/lib/provider-resilience.js');
@@ -75,7 +75,19 @@ async function main(): Promise<void> {
     } catch {
       raw = null;
     }
-    writeFileSync(arg('--out'), JSON.stringify(parseDeriveResponse(raw, questions)));
+    // P2 (paid check 2026-12-08): the raw parts the model returned and the gate
+    // each part fails, so a rejection can be judged. Output file only.
+    const byN = new Map<number, unknown>();
+    const list = raw && typeof raw === 'object' && Array.isArray((raw as { questions?: unknown }).questions)
+      ? (raw as { questions: unknown[] }).questions : [];
+    for (const entry of list) {
+      const n = (entry as { n?: unknown })?.n;
+      if (typeof n === 'number' && !byN.has(n)) byN.set(n, (entry as { parts?: unknown }).parts);
+    }
+    writeFileSync(arg('--out'), JSON.stringify({
+      rows: parseDeriveResponse(raw, questions),
+      explain: questions.map((q, i) => (byN.has(i + 1) ? explainParts(q, byN.get(i + 1)) : null)),
+    }));
     return;
   }
   throw new Error('command must be bodies or parse');
