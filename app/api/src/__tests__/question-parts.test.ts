@@ -27,6 +27,11 @@ import {
   PART_KINDS,
   parseDeriveResponse,
   explainParts,
+  HINT_CUE_LEXICON,
+  HINT_FIELDS,
+  HINT_LIMITS,
+  HINT_UNIT_LEXICON,
+  PREVIOUS_DERIVER_VERSIONS,
   QuestionPartsProviderError,
   questionTextHash,
   tokenize,
@@ -50,6 +55,10 @@ interface Fixture {
   label_max_words: number;
   join_words: string;
   banned_words: string;
+  hint_limits: Record<string, number>;
+  hint_fields: Record<string, string[]>;
+  hint_unit_lexicon: string;
+  hint_cue_lexicon: string;
   tokenize: Array<{ text: string; tokens: string[] }>;
   grounding: Array<{ label: string; question: string; grounded: boolean }>;
   accept: GateCase[];
@@ -68,6 +77,13 @@ describe('the shared gate fixture (same file as the worker)', () => {
     expect(FIXTURE.label_max_words).toBe(LABEL_MAX_WORDS);
     expect(FIXTURE.join_words.split(' ')).toEqual([...JOIN_WORDS]);
     expect(new Set(FIXTURE.banned_words.split(' '))).toEqual(new Set(BANNED_WORDS));
+    expect(FIXTURE.hint_limits).toEqual({ ...HINT_LIMITS });
+    expect(FIXTURE.hint_fields).toEqual(HINT_FIELDS);
+    expect(new Set(FIXTURE.hint_unit_lexicon.split(' '))).toEqual(new Set(HINT_UNIT_LEXICON));
+    expect(new Set(FIXTURE.hint_cue_lexicon.split(' '))).toEqual(new Set(HINT_CUE_LEXICON));
+    expect(DERIVER_VERSION).toBe('qp3');
+    expect(PREVIOUS_DERIVER_VERSIONS).toEqual(['qp2']);
+    expect(DERIVE_MAX_TOKENS).toBe(6_000);
   });
 
   it.each(FIXTURE.tokenize.map((c) => [c.text, c.tokens] as const))('tokenizes %j', (text, tokens) => {
@@ -91,6 +107,20 @@ describe('the shared gate fixture (same file as the worker)', () => {
 
   it('carries the owner\'s 11 questions of 2026-12-07 as accept cases', () => {
     expect(FIXTURE.accept.filter((c) => c.name.startsWith('owner ')).length).toBe(11);
+  });
+});
+
+describe('qp3 rows fit the 0164 size check (no migration needed)', () => {
+  it('the largest possible ready row stays under 2000 characters as jsonb text', () => {
+    const item = 'a'.repeat(HINT_LIMITS.item_max_chars);
+    const part = {
+      label: 'x'.repeat(LABEL_MAX_CHARS), kind: 'figure', when: { part: 1, answer: 'yes' },
+      hints: { units: Array(HINT_LIMITS.units).fill(item), cues: Array(HINT_LIMITS.cues).fill(item) },
+    };
+    const text = JSON.stringify(Array(MAX_PARTS).fill(part));
+    // jsonb::text writes ", " and ": ": count one extra character per separator (an upper bound).
+    const jsonbLength = text.length + (text.match(/[,:]/g)?.length ?? 0);
+    expect(jsonbLength).toBeLessThanOrEqual(2000);
   });
 });
 

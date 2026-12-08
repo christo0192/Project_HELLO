@@ -58,6 +58,11 @@ class TestSharedFixture(unittest.TestCase):
         self.assertEqual(FIXTURE["label_max_words"], gates.LABEL_MAX_WORDS)
         self.assertEqual(FIXTURE["join_words"].split(" "), list(gates.JOIN_WORDS))
         self.assertEqual(set(FIXTURE["banned_words"].split(" ")), set(gates.BANNED_WORDS))
+        self.assertEqual(FIXTURE["hint_limits"], gates.HINT_LIMITS)
+        self.assertEqual({k: list(v) for k, v in gates.HINT_FIELDS.items()}, FIXTURE["hint_fields"])
+        self.assertEqual(set(FIXTURE["hint_unit_lexicon"].split(" ")), gates.HINT_UNIT_LEXICON)
+        self.assertEqual(set(FIXTURE["hint_cue_lexicon"].split(" ")), gates.HINT_CUE_LEXICON)
+        self.assertEqual(gates.ACCEPTED_VERSIONS, ("qp2", "qp3"))
 
     def test_tokenize(self):
         for case in FIXTURE["tokenize"]:
@@ -75,7 +80,8 @@ class TestSharedFixture(unittest.TestCase):
                 ok, parts = gates.validate_parts(case["question"], case["parts"])
                 self.assertTrue(ok, parts)
                 back = [{"label": p.label, "kind": p.kind,
-                         **({"when": {"part": p.when_part, "answer": p.when_answer}} if p.when_part else {})}
+                         **({"when": {"part": p.when_part, "answer": p.when_answer}} if p.when_part else {}),
+                         **({"hints": p.hints} if p.hints else {})}
                         for p in parts]
                 self.assertEqual(back, case.get("expect_parts", case["parts"]))
 
@@ -107,6 +113,18 @@ class TestPlanParse(unittest.TestCase):
         self.assertTrue(state.ok)
         self.assertEqual([p.label for p in state.questions[0].auto_parts],
                          ["their average talk time in their most recent role", "how many calls they handled each day"])
+
+    def test_qp3_hints_are_read_and_qp2_still_accepted(self):
+        qp3 = {"v": "qp3", "items": [
+            {**self.GOOD["items"][0], "hints": {"units": ["minutes", "hours"], "cues": ["talk time"], "x": ["y"]}},
+            {**self.GOOD["items"][1], "hints": {"units": ["calls", "bananas"]}}]}
+        parts = _parse([_entry(Q3, qp3)]).questions[0].auto_parts
+        self.assertEqual(parts[0].hints, {"units": ["minutes", "hours"], "cues": ["talk time"]})
+        self.assertEqual(parts[1].hints, {"units": ["calls"]})
+        # K8: a qp2 row served while the qp3 row is not derived yet still works (no hints).
+        old = _parse([_entry(Q3, self.GOOD)]).questions[0].auto_parts
+        self.assertEqual([p.hints for p in old], [None, None])
+        self.assertEqual(old, parts)  # hints are not part of equality
 
     def test_bad_or_absent_parts_never_refuse_the_plan(self):
         bad = (

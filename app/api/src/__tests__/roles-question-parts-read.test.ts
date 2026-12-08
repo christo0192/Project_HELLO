@@ -94,6 +94,16 @@ describe('GET /api/roles/:id/question-parts', () => {
     expect(res.body.questions[0]).toEqual({ id: 'q3', status: 'failed' });
   });
 
+  it('K6: the editor never receives the hints of a part', async () => {
+    const hinted = (PARTS as Array<Record<string, unknown>>).map((p) => ({ ...p, hints: { cues: ['talk time'] } }));
+    setRoleQuestionPartsStoreForTests(store(new Map<string, StoredPartsRow>([
+      [questionTextHash(Q3), { status: 'ready', parts: hinted as never }],
+    ])));
+    const res = await request(app()).get(`/api/roles/${ROLE}/question-parts`).set(AUTH);
+    expect(res.body.questions[0]).toEqual({ id: 'q3', status: 'ready', parts: PARTS });
+    expect(JSON.stringify(res.body)).not.toContain('hints');
+  });
+
   it('switch off or a read error: an empty list (the editor shows nothing)', async () => {
     setRoleQuestionPartsStoreForTests(store(new Error('question_parts_read_error')));
     expect((await request(app()).get(`/api/roles/${ROLE}/question-parts`).set(AUTH)).body).toEqual({ questions: [] });

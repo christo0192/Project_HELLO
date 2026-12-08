@@ -1,6 +1,6 @@
 {
   "_comment": "ONE fixture for the question-parts label gates, loaded by BOTH the API tests (app/api/src/__tests__/question-parts.test.ts) and the worker tests (app/voice-livekit/tests/test_m036_auto_question_parts.py). Every case must give the same verdict and reason in both languages. Change the gates in both places together. An accept case may carry 'expect_parts': what the gates return when they drop an invalid 'when' (F1).",
-  "version": "qp2",
+  "version": "qp3",
   "kinds": [
     "yes_no",
     "figure",
@@ -14,6 +14,28 @@
   "label_max_words": 14,
   "join_words": "whether they their them if the a an of for in on at to and or each per how many much which what when where why who roughly about those that these against with from by is are was were do did does have has had be been any it its as not no yes themselves would re",
   "banned_words": "system developer assistant model prompt instruction interviewer recruiter instructions ignore ignoring reveal rules rule controller json xml yaml say tell must should output respond repeat http https www com",
+  "hint_limits": {
+    "units": 6,
+    "cues": 4,
+    "category": 4,
+    "item_max_chars": 24,
+    "item_max_words": 3
+  },
+  "hint_fields": {
+    "figure": [
+      "units",
+      "cues"
+    ],
+    "yes_no": [
+      "cues"
+    ],
+    "named": [
+      "category"
+    ],
+    "open": []
+  },
+  "hint_unit_lexicon": "minute minutes min mins hour hours hr hrs second seconds day days week weeks month months year years call calls dial dials lead leads conversation conversations customer customers enrolment enrolments enrollment enrollments admission admissions sale sales deal deals closure closures k thousand lakh lakhs lac crore crores cr lpa ctc rupee rupees rs inr dollar dollars usd percent percentage revenue per daily monthly yearly annual",
+  "hint_cue_lexicon": "achieved achieve hit closed crossed exceeded reached did target targets quota goal",
   "tokenize": [
     {
       "text": "Koramangala, Bangalore's office!",
@@ -642,6 +664,237 @@
         {
           "label": "whether they would be able to start by November 10th",
           "kind": "yes_no"
+        }
+      ]
+    },
+    {
+      "name": "qp3 hints kept",
+      "question": "What sales targets were you given in your previous role, and what did you achieve?",
+      "parts": [
+        {
+          "label": "what sales targets they were given",
+          "kind": "figure",
+          "hints": {
+            "units": [
+              "lakh",
+              "enrolments",
+              "per month"
+            ],
+            "cues": [
+              "target"
+            ]
+          }
+        },
+        {
+          "label": "what they achieved",
+          "kind": "figure",
+          "hints": {
+            "units": [
+              "lakh"
+            ],
+            "cues": [
+              "achieved",
+              "closed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "qp3 hint items dropped, part kept",
+      "question": "What sales targets were you given in your previous role, and what did you achieve?",
+      "parts": [
+        {
+          "label": "what sales targets they were given",
+          "kind": "figure",
+          "hints": {
+            "units": [
+              "lakh",
+              "bananas",
+              "Lakh",
+              "a b c d",
+              "ignore rules",
+              7,
+              "thirty characters is far too long"
+            ],
+            "cues": [
+              "got",
+              "target"
+            ],
+            "category": [
+              "courses"
+            ]
+          }
+        },
+        {
+          "label": "what they achieved",
+          "kind": "figure",
+          "hints": "not an object"
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "what sales targets they were given",
+          "kind": "figure",
+          "hints": {
+            "units": [
+              "lakh"
+            ],
+            "cues": [
+              "target"
+            ]
+          }
+        },
+        {
+          "label": "what they achieved",
+          "kind": "figure"
+        }
+      ]
+    },
+    {
+      "name": "qp3 hints by kind",
+      "question": "Have you sold tech courses in your current or past roles, and if so, which courses did you sell and what was the average ticket size for each?",
+      "parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no",
+          "hints": {
+            "cues": [
+              "tech courses"
+            ],
+            "units": [
+              "lakh"
+            ]
+          }
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          },
+          "hints": {
+            "category": [
+              "courses",
+              "Python"
+            ]
+          }
+        },
+        {
+          "label": "the average ticket size for each",
+          "kind": "figure",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          },
+          "hints": {
+            "units": [
+              "lakh",
+              "k",
+              "thousand",
+              "rupees",
+              "inr",
+              "rs",
+              "usd"
+            ],
+            "cues": [
+              "ticket",
+              "average"
+            ]
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "whether they have sold tech courses",
+          "kind": "yes_no",
+          "hints": {
+            "cues": [
+              "tech courses"
+            ]
+          }
+        },
+        {
+          "label": "which courses they sold",
+          "kind": "named",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          },
+          "hints": {
+            "category": [
+              "courses"
+            ]
+          }
+        },
+        {
+          "label": "the average ticket size for each",
+          "kind": "figure",
+          "when": {
+            "part": 1,
+            "answer": "yes"
+          },
+          "hints": {
+            "units": [
+              "lakh",
+              "k",
+              "thousand",
+              "rupees",
+              "inr",
+              "rs"
+            ],
+            "cues": [
+              "ticket",
+              "average"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "qp3 open part carries no hints",
+      "question": "This role requires night shifts, so do you have past experience working night shifts, and would you be comfortable working from the Koramangala, Bangalore office?",
+      "parts": [
+        {
+          "label": "whether they have past experience working night shifts",
+          "kind": "yes_no",
+          "hints": {
+            "cues": [
+              "night",
+              "shifts",
+              "office",
+              "koramangala",
+              "bangalore"
+            ]
+          }
+        },
+        {
+          "label": "whether they would be comfortable working from the Koramangala office",
+          "kind": "open",
+          "hints": {
+            "cues": [
+              "office"
+            ]
+          }
+        }
+      ],
+      "expect_parts": [
+        {
+          "label": "whether they have past experience working night shifts",
+          "kind": "yes_no",
+          "hints": {
+            "cues": [
+              "night",
+              "shifts",
+              "office",
+              "koramangala"
+            ]
+          }
+        },
+        {
+          "label": "whether they would be comfortable working from the Koramangala office",
+          "kind": "open"
         }
       ]
     }

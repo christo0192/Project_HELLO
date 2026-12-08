@@ -324,7 +324,8 @@ rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(rol
         if (row.status !== 'ready') return { id: item.id, status: row.status };
         const verdict = validateQuestionParts(item.question, row.parts);
         if (!verdict.ok || verdict.parts.length < 2) return { id: item.id, status: 'failed' };
-        return { id: item.id, status: 'ready', parts: verdict.parts };
+        // K6: hints are the worker's reading aid, never shown or sent anywhere else.
+        return { id: item.id, status: 'ready', parts: verdict.parts.map(({ hints: _hints, ...part }) => part) };
       }),
     });
   } catch {
