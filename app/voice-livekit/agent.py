@@ -8392,6 +8392,19 @@ async def _run_native_phone_screening(
     # fail-open reading says the reply left open. Read once per call; needs S26
     # effective. False = OFF: no S27 branch runs, no reading request.
     auto_question_parts = bool(doubt_part_ask and phone_auto_parts.auto_parts_enabled())
+    if auto_question_parts:
+        # M036 S27 (fix round 2, G2): one content-free line per call naming
+        # what the plan carried: p<plan questions>.w<with 2+ valid parts>
+        # .e<eligible: no reviewed spec, not reworded>.d<parts dropped by the
+        # re-validation>; `plan_parts_none` when no question carries parts.
+        plan_total, plan_with, plan_eligible, plan_dropped = phone_auto_parts.plan_parts_summary(
+            state.questions)
+        _log.info(
+            "unknown_event", error_type=phone_auto_parts.LOG_TYPE,
+            error_category="plan_parts" if plan_with else "plan_parts_none",
+            option_count=plan_eligible,
+            schema="p%d.w%d.e%d.d%d" % (plan_total, plan_with, plan_eligible, plan_dropped),
+        )
     #: M036 S27 (C1): key -> the candidate's earlier words on that key in this
     #: leg (turns that reached the screening hook while it was the current
     #: question), so the reading sees everything the bot holds as its answer,

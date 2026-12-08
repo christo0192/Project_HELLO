@@ -379,3 +379,27 @@ def answers_part_ask(question_text: Any, text: Any, dims: Any) -> bool:
     if phone_doubt_ask._YES_OPENING_RE.match(phone_missed_answer.strip_lead_filler(clean)):  # noqa: SLF001
         return True
     return phone_doubt_ask._shares(question_text, clean)  # noqa: SLF001
+
+
+# ── the per-call plan line (fix round 2, G2) ────────────────────────────
+
+def plan_parts_summary(questions: Iterable[Any]) -> tuple[int, int, int, int]:
+    """(plan questions, carrying 2+ valid parts, of those eligible for the auto
+    path (no reviewed spec, not reworded), parts fields dropped by the
+    re-validation). Content-free counts for the one line per call."""
+    import phone_question_slots  # noqa: PLC0415 — the reviewed table, read-only
+
+    total = with_parts = eligible = dropped = 0
+    for question in questions or ():
+        total += 1
+        if getattr(question, "auto_parts_dropped", False):
+            dropped += 1
+        parts = getattr(question, "auto_parts", None)
+        if not parts or len(parts) < 2:
+            continue
+        with_parts += 1
+        stored = getattr(question, "text", None)
+        if (getattr(question, "objective_text", None) == stored
+                and phone_question_slots.resolve_question_spec(stored) is None):
+            eligible += 1
+    return total, with_parts, eligible, dropped

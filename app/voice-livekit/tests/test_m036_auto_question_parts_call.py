@@ -230,6 +230,25 @@ class TestReadingLogV5(_S27Call):
             self.assertNotIn("minutes", repr(line), "no candidate words")
 
 
+class TestPlanLineG2(_S27Call):
+    """Fix round 2, G2: one content-free plan line per call when S27 is on."""
+
+    def plan_lines(self, out):
+        return [l for l in out["s27_log"] if l["error_category"] in ("plan_parts", "plan_parts_none")]
+
+    def test_the_line_names_what_the_plan_carried(self):
+        plan = plan_of(("q1", "q10", "q3", "q11"))
+        script = (("q1", TURN[5]),)
+        on = self.run27(ON, script, plan=plan)
+        self.assertEqual([(l["error_category"], l["schema"], l["option_count"]) for l in self.plan_lines(on)],
+                         [("plan_parts", "p4.w2.e2.d0", 2)])
+        none = self.run27(ON, script, plan=plan, with_parts=False)
+        self.assertEqual([(l["error_category"], l["schema"]) for l in self.plan_lines(none)],
+                         [("plan_parts_none", "p4.w0.e0.d0")])
+        off = self.run27(OFF, script, plan=plan)
+        self.assertEqual(self.plan_lines(off), [])
+
+
 class TestHeldWordsC1(_S27Call):
     """C1: a part the candidate gave on an earlier turn of the same question
     (here before their question back) is read with the reply, and not asked."""

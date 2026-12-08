@@ -3909,7 +3909,8 @@ def phone_spoken_question(text: Any) -> str | None:
 class PhonePlanQuestion:
     """One question in the immutable plan, with topic and speech separated."""
 
-    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint", "objective_text", "auto_parts")
+    __slots__ = ("key", "text", "spoken_text", "mandatory", "hint", "objective_text", "auto_parts",
+                 "auto_parts_dropped")
 
     def __init__(self, key: str, text: str, mandatory: bool, hint: str | None) -> None:
         spoken_text = phone_spoken_question(text)
@@ -3935,6 +3936,9 @@ class PhonePlanQuestion:
         # text, re-validated by `phone_part_gates`), or None. Read only by the
         # S27 doubt path when its switch is on; None is today's behaviour.
         self.auto_parts = None
+        # M036 S27 (fix round 2, G2): the plan carried a `parts` field that the
+        # re-validation dropped (counted on the per-call plan line).
+        self.auto_parts_dropped = False
 
 
 def phone_resume_evidence(facts: Any) -> dict[str, Any]:
@@ -4082,6 +4086,9 @@ class PhoneAssessmentState:
                     # `parts` field is simply no parts for this question).
                     question.auto_parts = phone_part_gates.plan_parts(
                         question.text, entry.get("parts"),
+                    )
+                    question.auto_parts_dropped = (
+                        entry.get("parts") is not None and question.auto_parts is None
                     )
                     state.questions.append(question)
 
