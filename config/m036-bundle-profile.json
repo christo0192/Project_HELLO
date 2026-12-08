@@ -45,11 +45,13 @@
         "PHONE_SPEECH_YIELD_SEC": "1.2",
         "PHONE_SPEECH_YIELD_MAX_FALSE": "2",
         "PHONE_FOLLOWUP_WORDING": "model",
-        "PHONE_RECONNECT_PROBES": "fresh"
+        "PHONE_RECONNECT_PROBES": "fresh",
+        "PHONE_AUTO_PARTS_READING": "code"
       },
       "configRollback": {
         "PHONE_FOLLOWUP_WORDING": "fixed",
-        "PHONE_RECONNECT_PROBES": "none"
+        "PHONE_RECONNECT_PROBES": "none",
+        "PHONE_AUTO_PARTS_READING": "model"
       }
     },
     "api": {

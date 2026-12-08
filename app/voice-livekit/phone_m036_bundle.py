@@ -123,6 +123,9 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     ("PHONE_FOLLOWUP_WORDING", "model"),
     # M036 lane L: S07 / S13 probes on a resumed leg ("none" = rollback).
     ("PHONE_RECONNECT_PROBES", "fresh"),
+    # M036 S27 code-first (2026-12-08): what a turn the code reader cannot
+    # tell does: "code" moves on (launch), "model" takes the one reading.
+    ("PHONE_AUTO_PARTS_READING", "code"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

@@ -34,15 +34,22 @@ OWNER_PLAN = tuple(FIXTURE["plan"])
 TURN = {row["turn"]: row["text"] for row in FIXTURE["candidate_turns"]}
 
 S27 = ap.FLAG
-ON = {**s26.ON, S27: "on"}
+#: The reading-path tests run with PHONE_AUTO_PARTS_READING=model: the code
+#: reader still decides every turn it can (an M asks at once, all given
+#: advances) and only a turn it cannot tell takes the stubbed reading. The
+#: launch value ``code`` is tested in tests/test_m036_code_first_call.py.
+ON = {**s26.ON, S27: "on", "PHONE_AUTO_PARTS_READING": "model"}
+ON_CODE = {**s26.ON, S27: "on", "PHONE_AUTO_PARTS_READING": "code"}
 OFF = {**s26.ON, S27: "off"}
 
 Q = {row["key"]: row["text"] for row in OWNER_PLAN}
 LABELS = {row["key"]: [p["label"] for p in row["parts"]["items"]] for row in OWNER_PLAN if "parts" in row}
 
 PAY2 = "What is your current CTC and how much is your expected CTC?"
-PAY2_PARTS = {"v": "qp2", "items": [{"label": "their current ctc", "kind": "figure"},
-                                    {"label": "how much their expected ctc is", "kind": "figure"}]}
+PAY2_PARTS = {"v": "qp3", "items": [
+    {"label": "their current ctc", "kind": "figure", "hints": {"units": ["lakh", "lakhs", "ctc"], "cues": ["current"]}},
+    {"label": "how much their expected ctc is", "kind": "figure",
+     "hints": {"units": ["lakh", "lakhs", "ctc"], "cues": ["expected", "expect"]}}]}
 AUTO_MARK = "did not settle this part of the question you just asked:"
 
 
@@ -152,8 +159,11 @@ class TestOwnerCallReplayed(_S27Call):
             for question in Q.values():
                 self.assertNotIn(question, text, "the whole question is never read again")
             self.assertNotIn("The question, for your reference only", text)
-        # One reading per answer turn of a multi-part question, never on the reply to the ask.
-        self.assertEqual([q for q, _ in out["readings"]], [Q["q10"], Q["q2"], Q["q3"]])
+        # Code-first: q10 and q3 are decided in code (a part clearly missing);
+        # only q2 (a cue word with no number: the code cannot tell) is read.
+        self.assertEqual([q for q, _ in out["readings"]], [Q["q2"]])
+        decided = [l["error_category"] for l in out["s27_log"] if l["error_category"].startswith(("code_", "model_"))]
+        self.assertEqual(decided, ["code_ask", "model_reading_ok", "code_ask"])
         self.assertNotIn(Q["q11"], [q for q, _ in out["readings"]], "a single-part question is never read")
         self.assertNotIn(Q["q1"], [q for q, _ in out["readings"]], "a reviewed question keeps today's path")
 
@@ -169,7 +179,8 @@ class TestOwnerCallReplayed(_S27Call):
         self.assertEqual(out["keys"], ["q1", "q10", "q2", "q3", "q11"])
         self.assertEqual(out["auto"], [])
         self.assertEqual(asks(out), {})
-        self.assertEqual(len(out["readings"]), 3)
+        # q10 and q3 are all given in code; q2's open part takes the reading.
+        self.assertEqual([q for q, _ in out["readings"]], [Q["q2"]])
 
     def test_child_off_reads_nothing_and_is_byte_identical_to_no_parts(self):
         readers = {name: MagicMock(side_effect=AssertionError(name))
@@ -188,7 +199,8 @@ class TestOwnerCallReplayed(_S27Call):
 class TestFailOpen(_S27Call):
     def test_every_failure_advances(self):
         plan = plan_of(("q3", "q11"))
-        script = (("q3", TURN[17]), ("q11", "Top seller twice."))
+        # A reply the code cannot tell (cue words, no numbers) takes the reading.
+        script = (("q3", "My talk time was good and the calls were fine."), ("q11", "Top seller twice."))
         for reason in ("timeout", "breaker_open", "disabled", "provider_error", "unparsable", "internal_error"):
             with self.subTest(reason=reason):
                 async def failing(question, parts, reply, **_):
@@ -217,15 +229,16 @@ class TestReadingLogV5(_S27Call):
 
     def test_each_reading_logs_outcome_and_duration(self):
         plan = plan_of(("q3", "q11"))
-        ok = self.run27(ON, (("q3", TURN[17]), ("q3", "Eighty calls."), ("q11", "Top.")),
+        unsure = "My talk time was good and the calls were fine."
+        ok = self.run27(ON, (("q3", unsure), ("q3", "Eighty calls."), ("q11", "Top.")),
                         lambda q, r: "A M", plan=plan)
-        lines = [l for l in ok["s27_log"] if l["error_category"].startswith("auto_reading_")]
-        self.assertEqual([(l["error_category"], l["rejection_reason"], l["duration_ms"]) for l in lines],
-                         [("auto_reading_ok", "reading", 9)])
-        failed = self.run27(ON, (("q3", TURN[17]), ("q11", "Top.")), lambda q, r: None, plan=plan)
-        lines = [l for l in failed["s27_log"] if l["error_category"].startswith("auto_reading_")]
+        lines = [l for l in ok["s27_log"] if l["error_category"].startswith("model_reading_")]
+        self.assertEqual([(l["error_category"], l["rejection_reason"], l["duration_ms"], l["schema"]) for l in lines],
+                         [("model_reading_ok", "reading", 9, "g0.m0.u2.n0")])
+        failed = self.run27(ON, (("q3", unsure), ("q11", "Top.")), lambda q, r: None, plan=plan)
+        lines = [l for l in failed["s27_log"] if l["error_category"].startswith("model_reading_")]
         self.assertEqual([(l["error_category"], l["rejection_reason"]) for l in lines],
-                         [("auto_reading_unavailable", "timeout")])
+                         [("model_reading_unavailable", "timeout")])
         for line in ok["s27_log"] + failed["s27_log"]:
             self.assertNotIn("minutes", repr(line), "no candidate words")
 
@@ -241,10 +254,10 @@ class TestPlanLineG2(_S27Call):
         script = (("q1", TURN[5]),)
         on = self.run27(ON, script, plan=plan)
         self.assertEqual([(l["error_category"], l["schema"], l["option_count"]) for l in self.plan_lines(on)],
-                         [("plan_parts", "p4.w2.e2.d0", 2)])
+                         [("plan_parts", "p4.w2.e2.d0.h5.t5", 2)])
         none = self.run27(ON, script, plan=plan, with_parts=False)
         self.assertEqual([(l["error_category"], l["schema"]) for l in self.plan_lines(none)],
-                         [("plan_parts_none", "p4.w0.e0.d0")])
+                         [("plan_parts_none", "p4.w0.e0.d0.h0.t0")])
         off = self.run27(OFF, script, plan=plan)
         self.assertEqual(self.plan_lines(off), [])
 
@@ -266,10 +279,12 @@ class TestHeldWordsC1(_S27Call):
         out = self.run27(ON, (("q3", first), ("q3", second), ("q11", "Top seller twice.")), letters, plan=plan)
         self.assertEqual(out["keys"], ["q3", "q11"])
         self.assertEqual(out["auto"], [], "nothing is asked: both parts were given")
-        read_replies = [reply for question, reply in out["readings"] if question == Q["q3"]]
-        self.assertTrue(read_replies)
-        self.assertIn("forty minutes", read_replies[-1])
-        self.assertIn("eighty calls", read_replies[-1])
+        # Both turns are decided in code: the first asks nothing (a question
+        # back holds the key), the second reads the held words with it.
+        self.assertEqual(out["readings"], [])
+        decided = [(l["error_category"], l.get("schema")) for l in out["s27_log"]
+                   if l["error_category"].startswith("code_")]
+        self.assertEqual(decided[-1], ("code_all_given", "g2.m0.u0.n0"))
 
 
 class TestPayPrecedenceC5(_S27Call):

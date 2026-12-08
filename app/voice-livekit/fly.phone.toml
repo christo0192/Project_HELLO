@@ -113,6 +113,8 @@ kill_timeout = 300
   PHONE_SPEECH_YIELD_MAX_FALSE = "2"
   # M036 lane L: S07 / S13 probes after a reconnect (rollback: "none").
   PHONE_RECONNECT_PROBES = "fresh"
+  # M036 S27 code-first: a turn the code reader cannot tell moves on (rollback: "model").
+  PHONE_AUTO_PARTS_READING = "code"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

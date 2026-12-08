@@ -45,6 +45,7 @@ import phone_warm_facts
 import phone_casual_acks  # M036 S25
 import phone_doubt_ask  # M036 S26
 import phone_auto_parts  # M036 S27
+import phone_part_rules  # M036 S27 code-first reader (pure)
 import recording
 import recording_api
 import worker_ready_api
@@ -8399,17 +8400,20 @@ async def _run_native_phone_screening(
         # re-validation>; `plan_parts_none` when no question carries parts.
         plan_total, plan_with, plan_eligible, plan_dropped = phone_auto_parts.plan_parts_summary(
             state.questions)
+        # K7 (2026-12-08): .h<parts carrying hints>.t<parts> over the questions with 2+ parts.
+        plan_hinted, plan_parts_total = phone_auto_parts.plan_hint_coverage(state.questions)
         _log.info(
             "unknown_event", error_type=phone_auto_parts.LOG_TYPE,
             error_category="plan_parts" if plan_with else "plan_parts_none",
             option_count=plan_eligible,
-            schema="p%d.w%d.e%d.d%d" % (plan_total, plan_with, plan_eligible, plan_dropped),
+            schema="p%d.w%d.e%d.d%d.h%d.t%d" % (
+                plan_total, plan_with, plan_eligible, plan_dropped, plan_hinted, plan_parts_total),
         )
     #: M036 S27 (C1): key -> the candidate's earlier words on that key in this
     #: leg (turns that reached the screening hook while it was the current
     #: question), so the reading sees everything the bot holds as its answer,
     #: not only the last reply. Bounded; written only with S27 on.
-    s27_heard: dict[str, list[str]] = {}
+    s27_heard: dict[str, list[dict[str, Any]]] = {}
     #: M036 S26 (review R2-2): key -> the line that asked the question before
     #: its first hold go-ahead. The go-ahead is never the question's ask: the
     #: next answer-path turn on the key reads THIS line as the delivered ask.
@@ -12392,16 +12396,27 @@ async def _run_native_phone_screening(
             error_category=category, **fields,
         )
 
-    def _s27_held_words(question: Any) -> list[str]:
+    def _s27_mark_counted(question: Any) -> None:
+        """D2: this exchange's words on the key count as held words."""
+        for entry in s27_heard.get(question.key, ()):
+            if entry["exchange"] == exchange_state["id"]:
+                entry["counts"] = True
+
+    def _s27_held_words(question: Any, parts: Any = None) -> list[str]:
         """M036 S27 (C1): everything the bot already holds as this question's
         answer besides this turn's words: the S23 bank's fragments for the key
         (the same list S13 reads; the bank only knows reviewed shapes, so it is
         empty on an auto-part question) and the candidate's earlier words on
         this key in other exchanges of this leg."""
         held = list(early_answers.fragments_for(question)) if early_answers is not None else []
+        hints = [getattr(p, "hints", None) for p in parts or ()]
         held += [
-            words for exchange_id, words in s27_heard.get(question.key, ())
-            if exchange_id != exchange_state["id"]
+            entry["words"] for entry in s27_heard.get(question.key, ())
+            if entry["exchange"] != exchange_state["id"] and entry["counts"]
+            # D2 rule 3: an earlier turn counts only if it actually answers
+            # (the code reader finds a given part in it).
+            and (not parts or phone_part_rules.GIVEN in phone_part_rules.read_parts(
+                question.objective_text, parts, hints, entry["words"]))
         ]
         return held
 
@@ -12417,6 +12432,8 @@ async def _run_native_phone_screening(
         read in code; anything else takes ONE fail-open reading request (1.2 s,
         its own breaker) over everything the bot holds as this question's
         answer. Any failure, timeout or unreadable answer advances."""
+        # D2: an answer-path turn on a delivered ask (the caller's gates).
+        _s27_mark_counted(question)
         if phone_auto_parts.advance_without_reading(text, dims):
             _s27_log("auto_prefilter", option_count=len(parts))
             return False
@@ -12433,17 +12450,32 @@ async def _run_native_phone_screening(
             _s27_log("auto_refused", rejection_reason=reason)
             return False
         letters = phone_auto_parts.shortcut_letters(parts, text)
+        decision = None
         if letters is not None:
             _s27_log("auto_shortcut", option_count=len(parts))
         else:
+            assembled = phone_auto_parts.assemble_reply(_s27_held_words(question, parts), text)
+            # Code-first (2026-12-08): the code reader decides every turn it
+            # can; only a turn it cannot tell (``?`` parts, none missing) goes
+            # to the reading mode. One content-free line per decision (K7).
+            decision = phone_auto_parts.code_reading(question.objective_text, parts, assembled)
+            if decision.how == "ask":
+                letters = decision.letters
+                _s27_log("code_ask", option_count=len(parts), schema=decision.counts)
+            elif decision.how == "all_given":
+                _s27_log("code_all_given", option_count=len(parts), schema=decision.counts)
+                return False
+            elif phone_auto_parts.reading_mode() == "code":
+                _s27_log("code_unsure_advance", option_count=len(parts), schema=decision.counts)
+                return False
+        if letters is None:
             before = (exchange_state["id"], exchange_state["revision"])
-            assembled = phone_auto_parts.assemble_reply(_s27_held_words(question), text)
             result = await phone_auto_parts.request_reading(question.objective_text, parts, assembled)
             letters = result.letters
             _s27_log(
-                "auto_reading_" + ("ok" if letters is not None else "unavailable"),
+                "model_reading_" + ("ok" if letters is not None else "unavailable"),
                 rejection_reason=result.reason, duration_ms=result.duration_ms,
-                option_count=len(parts),
+                option_count=len(parts), schema=decision.counts if decision is not None else None,
             )
             if (exchange_state["id"], exchange_state["revision"]) != before:
                 _s27_log("auto_superseded")
@@ -13798,8 +13830,16 @@ async def _run_native_phone_screening(
             # M036 S27 (C1): what the candidate said while this question was
             # current, by exchange, so the reading of a later reply on the same
             # key also sees these words (bounded: 4 turns, 600 characters each).
+            # D2 (2026-12-08): recorded here, but a turn COUNTS as held words
+            # only once the answer path (the S27 decision) or the question
+            # route marks it (the ask was delivered; not an identity, conflict
+            # or hold reply). K5: one entry per exchange, the latest words (a
+            # continuation fragment replaces, never doubles, its exchange).
             heard = s27_heard.setdefault(question.key, [])
-            heard.append((exchange_state["id"], text.strip()[:600]))
+            if heard and heard[-1]["exchange"] == exchange_state["id"]:
+                heard[-1]["words"] = text.strip()[:600]
+            else:
+                heard.append({"exchange": exchange_state["id"], "words": text.strip()[:600], "counts": False})
             del heard[:-4]
         # Classify completion BEFORE Q&A/closing. Previously a bare "Hmm" in
         # CANDIDATE_QNA consumed a Q&A round and armed a reply; the candidate's
@@ -14494,6 +14534,21 @@ async def _run_native_phone_screening(
             conflict_dropped = conflict_reply_pending.get("dropped_on_advance")
             conflict_reply_pending["dropped_on_advance"] = False
             if question is not None:
+                if (
+                    auto_question_parts and route in ("candidate_question", "role_clarification")
+                    and not identity_response
+                    and not conflict_reply_pending["value"] and not s26_hold
+                    and (
+                        question.key in s26_asked_keys
+                        or phone.phone_generated_objective_covered(
+                            (latest_assistant[0] or "").strip(), question.spoken_text)
+                        or phone.phone_coverage_precheck(
+                            question.objective_text, (latest_assistant[0] or "").strip()) is True
+                    )
+                ):
+                    # D2: a question back on a delivered ask may carry a part
+                    # ("forty minutes, but first, the salary?"): it counts.
+                    _s27_mark_counted(question)
                 set_question_reply_snapshot(question, text)
                 instruction = phone_question_instructions(
                     question, state.role_title,
