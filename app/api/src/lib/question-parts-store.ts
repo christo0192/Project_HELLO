@@ -26,7 +26,7 @@ export function createQuestionPartsStore(client: typeof supabase = supabase): Qu
       for (let start = 0; start < unique.length; start += READ_BATCH) {
         const { data, error } = await client
           .from('question_parts')
-          .select('text_hash,status,parts')
+          .select('text_hash,status,parts,created_at')
           .eq('deriver_version', DERIVER_VERSION)
           .in('text_hash', unique.slice(start, start + READ_BATCH));
         if (error) throw new Error('question_parts_read_error');
@@ -37,6 +37,7 @@ export function createQuestionPartsStore(client: typeof supabase = supabase): Qu
           out.set(row.text_hash, {
             status,
             parts: Array.isArray(row.parts) ? (row.parts as QuestionPart[]) : null,
+            createdAt: typeof row.created_at === 'string' ? row.created_at : null,
           });
         }
       }
@@ -44,11 +45,27 @@ export function createQuestionPartsStore(client: typeof supabase = supabase): Qu
     },
 
     async writeRows(rows): Promise<void> {
-      if (rows.length === 0) return;
+      // Review V1: a retried row replaces an existing FAILED row only, never a
+      // ready or single one (a concurrent job may have written it meanwhile),
+      // and its time is refreshed so the next retry waits another hour.
+      for (const r of rows.filter((row) => row.retry)) {
+        const { error } = await client
+          .from('question_parts')
+          .update({
+            status: r.status, parts: r.parts, error_reason: r.errorReason, model: r.model,
+            created_at: new Date().toISOString(),
+          })
+          .eq('text_hash', r.textHash)
+          .eq('deriver_version', DERIVER_VERSION)
+          .eq('status', 'failed');
+        if (error) throw new Error('question_parts_write_error');
+      }
+      const fresh = rows.filter((row) => !row.retry);
+      if (fresh.length === 0) return;
       const { error } = await client
         .from('question_parts')
         .upsert(
-          rows.map((r) => ({
+          fresh.map((r) => ({
             text_hash: r.textHash,
             deriver_version: DERIVER_VERSION,
             status: r.status,

@@ -102,6 +102,39 @@ describe('deriveMissing', () => {
   });
 });
 
+describe('a failed row is retried after an hour (review V1)', () => {
+  const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+  const twoParts = [
+    { label: 'their average talk time in their most recent role', kind: 'figure' as const },
+    { label: 'how many calls they handled each day', kind: 'figure' as const },
+  ];
+
+  it('a fresh failed row is skipped (no provider call)', async () => {
+    const { store } = fakeStore({}, new Map([[questionTextHash(Q3), { status: 'failed', parts: null, createdAt: ago(10 * 60_000) }]]));
+    const derive = singles();
+    expect(await deriveMissing([Q3], { store, model: 'm', derive, nowMs: () => NOW })).toBe(0);
+    expect(derive).not.toHaveBeenCalled();
+  });
+
+  it('an old failed row is derived again, marked as a retry, and can become ready', async () => {
+    const { store, written } = fakeStore({}, new Map([[questionTextHash(Q3), { status: 'failed', parts: null, createdAt: ago(61 * 60_000) }]]));
+    const derive = vi.fn(async (): Promise<DerivedRow[]> => [{ status: 'ready', parts: twoParts }]);
+    expect(await deriveMissing([Q3], { store, model: 'm', derive, nowMs: () => NOW })).toBe(1);
+    expect(written[0]).toMatchObject({ textHash: questionTextHash(Q3), status: 'ready', retry: true });
+  });
+
+  it('ready and single rows are never sent again, however old', async () => {
+    const { store } = fakeStore({}, new Map<string, StoredPartsRow>([
+      [questionTextHash(Q3), { status: 'ready', parts: twoParts, createdAt: ago(30 * 24 * 3_600_000) }],
+      [questionTextHash(Q8), { status: 'single', parts: null, createdAt: ago(30 * 24 * 3_600_000) }],
+    ]));
+    const derive = singles();
+    expect(await deriveMissing([Q3, Q8], { store, model: 'm', derive, nowMs: () => NOW })).toBe(0);
+    expect(derive).not.toHaveBeenCalled();
+  });
+});
+
 describe('runQuestionPartsJob', () => {
   it('a role that no longer resolves is context_missing (no provider call)', async () => {
     const { store } = fakeStore({ roleQuestionTexts: vi.fn(async () => null) });

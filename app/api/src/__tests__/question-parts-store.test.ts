@@ -64,6 +64,19 @@ describe('question_parts store', () => {
     expect(upsert?.[2]).toEqual({ onConflict: 'text_hash,deriver_version', ignoreDuplicates: true });
   });
 
+  it('a retried row updates an existing FAILED row only, and refreshes its time (review V1)', async () => {
+    const { client, calls } = fakeClient({ data: null, error: null });
+    await createQuestionPartsStore(client).writeRows([
+      { textHash: 'sha256:a', status: 'single', parts: null, errorReason: null, model: 'm', retry: true },
+    ]);
+    expect(calls).toHaveLength(1);
+    const update = calls[0].ops.find((op) => op[0] === 'update');
+    expect(update?.[1]).toMatchObject({ status: 'single', parts: null, error_reason: null, model: 'm' });
+    expect(typeof (update?.[1] as Record<string, unknown>).created_at).toBe('string');
+    expect(calls[0].ops).toContainEqual(['eq', 'status', 'failed']);
+    expect(calls[0].ops.some((op) => op[0] === 'upsert')).toBe(false);
+  });
+
   it('reads the default plan through phone_default_question_plan', async () => {
     const { client, rpcCalls } = fakeClient({ data: null, error: null }, {
       data: [{ key: 'default_intro', text: 'To get us started, could you tell me about yourself?' }, { key: 'x', text: '' }],

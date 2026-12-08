@@ -54,18 +54,28 @@ export type QuestionPartsJobPayload =
 export interface StoredPartsRow {
   status: 'ready' | 'single' | 'failed';
   parts: QuestionPart[] | null;
+  /** When the row was (last) written; a `failed` row older than an hour is retried. */
+  createdAt?: string | null;
 }
+
+/** A `failed` row older than this is derived again (review V1). */
+export const FAILED_RETRY_AFTER_MS = 60 * 60 * 1000;
 
 export interface QuestionPartsStore {
   /** Rows of the CURRENT deriver version for these hashes. */
   readRows(hashes: readonly string[]): Promise<Map<string, StoredPartsRow>>;
-  /** Insert rows; an existing `(hash, version)` row is kept (first write wins). */
+  /**
+   * Insert rows; an existing `(hash, version)` row is kept (first write wins).
+   * A row marked `retry` replaces an existing FAILED row only (never a ready or
+   * single one) and refreshes its time.
+   */
   writeRows(rows: ReadonlyArray<{
     textHash: string;
     status: DerivedRow['status'];
     parts: QuestionPart[] | null;
     errorReason: string | null;
     model: string;
+    retry?: boolean;
   }>): Promise<void>;
   /** The role's question texts in order, or null when the role does not resolve. */
   roleQuestionTexts(roleId: string): Promise<string[] | null>;
@@ -83,6 +93,8 @@ export interface QuestionPartsHandlerDeps {
   model: string;
   derive?: typeof deriveQuestionParts;
   deriveDeps?: DeriveDeps;
+  /** Clock (tests). */
+  nowMs?: () => number;
   /** Enqueue a follow-up job (the backfill fans out per role). */
   schedule?: (payload: QuestionPartsJobPayload, dedupKey: string) => Promise<void>;
 }
@@ -110,7 +122,18 @@ export async function deriveMissing(
   }
   if (byHash.size === 0) return 0;
   const existing = await deps.store.readRows([...byHash.keys()]);
-  const missing = [...byHash.entries()].filter(([hash]) => !existing.has(hash));
+  const now = (deps.nowMs ?? Date.now)();
+  // Review V1: a FAILED row is not permanent. Older than an hour it is derived
+  // again (a provider hiccup or a gate that was too strict that day), so a
+  // chronically failing question costs at most one extra text per job per
+  // hour. Ready and single rows are never sent again.
+  const stale = (hash: string): boolean => {
+    const row = existing.get(hash);
+    if (!row || row.status !== 'failed') return false;
+    const at = row.createdAt ? Date.parse(row.createdAt) : NaN;
+    return !Number.isFinite(at) || now - at > FAILED_RETRY_AFTER_MS;
+  };
+  const missing = [...byHash.entries()].filter(([hash]) => !existing.has(hash) || stale(hash));
   const derive = deps.derive ?? deriveQuestionParts;
   let sent = 0;
   for (let start = 0; start < missing.length; start += DERIVE_BATCH_MAX) {
@@ -125,6 +148,7 @@ export async function deriveMissing(
         parts: row.status === 'ready' ? row.parts : null,
         errorReason: row.status === 'failed' ? row.reason : null,
         model: deps.model,
+        retry: existing.has(hash),
       };
     }));
     const counts = { ready: 0, single: 0, failed: 0 };
