@@ -7,9 +7,11 @@
  *     candidate stands in Ashby, each beside its label, wrapping and never cut.
  *     The interviewer joins it only when there is no tape to name them
  *   - the call strip, drawn to scale, with its transport (ReviewTape)
- *   - two panes that scroll on their own at 1180px and up, and stack below it:
- *     the transcript as a log sheet (SeekableTranscript), and the reasoning
- *     (ReviewScorecard, or the older card for a legacy row)
+ *   - two panes, side by side at 1024px and up and stacked below it, the
+ *     recommendation first (owner, 2026-12-08): the reasoning (ReviewScorecard,
+ *     or the older card for a legacy row), and the transcript as a log sheet
+ *     (SeekableTranscript) in a box with its own scroll, sticky beside the
+ *     reasoning. The page scrolls; the reasoning does not on its own.
  *
  * One clock and one cue. `reviewTimeline.ts` places every turn on a single
  * position along the session, and `cue` moves everything at once, instantly:
@@ -20,10 +22,10 @@
  *
  * The reasoning pane stays clear as you work. A cue that lands on a metric closes
  * the row the last cue opened, and a row opened with its arrow is the reader's and
- * stays. A press inside the pane must not move what was pressed, so the pane scrolls
+ * stays. A press inside the pane must not move what was pressed, so the page scrolls
  * by what the closing row gave back, and when it runs out of room, that row stays
- * open until the next cue. Below 1180px the page scrolls and the pane does not, so
- * there is nothing to hold and the row closes.
+ * open until the next cue. Stacked, below 1024px, the press brings its turn into
+ * the window instead, so there is nothing to hold and the row closes.
  * Nor does a press scroll the pane to its quote, which is the control pressed or in
  * the row just opened under it.
  *
@@ -207,6 +209,15 @@ const scrollsOnItsOwn = (pane: HTMLElement): boolean => {
  */
 const panesSideBySide = (): boolean =>
   typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches;
+
+/** The control shows keyboard focus: a keyboard user is on it, and space is how they press it. */
+const focusShown = (el: Element): boolean => {
+  try {
+    return el.matches(':focus-visible');
+  } catch {
+    return el === document.activeElement;
+  }
+};
 
 /** Where a control stands in what scrolls: the pane when it scrolls on its own, else the window. */
 const topInPane = (control: HTMLElement, pane: HTMLElement): number =>
@@ -862,7 +873,7 @@ export function TranscriptionSyncWorkspace({
    * carry the screen straight back.
    */
   const cue = useCallback(
-    (rowIndex: number, evidenceNumber: number | null, intoWindow = true) => {
+    (rowIndex: number, evidenceNumber: number | null, intoWindow = !panesSideBySide()) => {
       const row = rows[rowIndex];
       if (!row) return;
       setQuietCue(false);
@@ -904,8 +915,9 @@ export function TranscriptionSyncWorkspace({
         return next.add(quote.metricId);
       });
       setQuotePress((count) => count + 1);
-      // Held, the press stays under the pointer, so the transcript answers in its own box and the window stays.
-      cue(quote.row, number, !holds);
+      // Side by side the transcript box stands beside the pane (sticky), so it answers in its own scroll and the
+      // window stays. Stacked, the press brings its turn into the window.
+      cue(quote.row, number, !holds && !panesSideBySide());
     },
     [quoteNamed, cue, openMetrics],
   );
@@ -941,7 +953,12 @@ export function TranscriptionSyncWorkspace({
     const quote = pane.querySelector<HTMLElement>(`[data-quote-button="${activeEvidence}"]`);
     if (!quote) return;
     const own = scrollsOnItsOwn(pane);
-    const paneBox = own ? pane.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    // Side by side a press never scrolls the window: the quote's row is open, and the reader scrolls to it.
+    if (!own && panesSideBySide()) return;
+    // Stacked, the app bar sticks over the top of the page: the row's own scroll margin says where view starts.
+    const row = quote.closest<HTMLElement>('[data-rubric-row]');
+    const clearance = row ? Number.parseFloat(getComputedStyle(row).scrollMarginTop) || 0 : 0;
+    const paneBox = own ? pane.getBoundingClientRect() : { top: clearance, bottom: window.innerHeight };
     const quoteBox = quote.getBoundingClientRect();
     if (quoteBox.top < paneBox.top) scrollPaneBy(pane, quoteBox.top - paneBox.top - 16);
     else if (quoteBox.bottom > paneBox.bottom) scrollPaneBy(pane, quoteBox.bottom - paneBox.bottom + 16);
@@ -976,8 +993,8 @@ export function TranscriptionSyncWorkspace({
     setRatingPress({ metricId });
   }, []);
 
-  // In the commit, with the row already open. It moves only a row that is out of view, and the pane scrolls
-  // only at 1180px and up: below that the panes stack and the page does. The app bar sticks over the top of
+  // In the commit, with the row already open. It moves only a row that is out of view: the page scrolls, and
+  // the pane only if it ever scrolls on its own again. The app bar sticks over the top of
   // the page below `lg`, so a row under it is out of view too: the row's own scroll margin says how far down
   // view starts, and it is what `scrollIntoView` keeps clear.
   useLayoutEffect(() => {
@@ -1183,9 +1200,10 @@ export function TranscriptionSyncWorkspace({
     scrubbingRef.current = active;
   }, []);
 
-  // The space bar plays and pauses, as on any player (owner, 2026-12-08). Only from the page itself: a text
-  // field types the space, a button or a link presses on it, the strip's slider and the panes scroll with
-  // it, so anything that takes focus keeps its own space.
+  // The space bar plays and pauses, as on any player (owner, 2026-12-08), wherever focus is on the page: on
+  // text, a pane, the strip's bar (whose own keys leave space alone), or a control last pressed with the
+  // pointer. A field that takes typing keeps its space, and so does a control a keyboard user has focused,
+  // which is how they press it. Taken, the key is the page's: it neither scrolls nor presses what has focus.
   useEffect(() => {
     if (!active || !canPlay) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1194,11 +1212,12 @@ export function TranscriptionSyncWorkspace({
       const target = event.target instanceof Element ? event.target : null;
       if (
         target?.closest(
-          'input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="tab"], [role="combobox"], [role="option"], [role="dialog"], [tabindex]',
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="listbox"], [role="dialog"]',
         )
       ) {
         return;
       }
+      if (target?.matches('button, a[href], summary, [role="tab"], [role="option"]') && focusShown(target)) return;
       event.preventDefault();
       if (playing) handlePause();
       else handlePlay();
@@ -1210,23 +1229,30 @@ export function TranscriptionSyncWorkspace({
   /**
    * A position chosen on the strip: a press, the end of a drag, or a key. It is a place in the file, so
    * the clock names it with no "≈". It lights the turn there and brings it into its pane, never the
-   * window, and it plays from there, as a moment pressed anywhere else does (owner, 2026-12-08): the
-   * recording is minted by that press if it has to be. A place with no audio stops what was playing.
+   * window. A press or a drag plays from there, as a moment pressed anywhere else does (owner,
+   * 2026-12-08): the recording is minted by that press if it has to be. A key moves the position only,
+   * unless something is playing. A place with no audio stops what was playing.
    */
   const handleStripSeek = useCallback(
-    (sec: number) => {
+    (sec: number, via: 'pointer' | 'key' = 'pointer') => {
       scrubbingRef.current = false;
       const target = targetAt(sec);
       moveTape(sec, target);
       setActiveEvidence(null);
       setActiveTurnIndex(activeTurnAt(rows.map((row) => row.atSec), sec, PHONE_HIGHLIGHT_TOLERANCE_SEC));
       bringRowIntoView(false);
+      // A key steps the position only, as it always has: a play per step would be noise. While something
+      // plays, the audio follows the step.
+      if (via === 'key' && !playing) {
+        setQuietCue(true);
+        return;
+      }
       setQuietCue(false);
       cueWaitRef.current = { file: target ? target.legId : false };
       if (target) playTarget(target);
       else handlePause();
     },
-    [targetAt, moveTape, rows, bringRowIntoView, playTarget, handlePause],
+    [targetAt, moveTape, rows, bringRowIntoView, playing, playTarget, handlePause],
   );
 
   const fileNamed = useCallback(
@@ -1758,7 +1784,8 @@ export function TranscriptionSyncWorkspace({
           data-review-pane="reasoning"
           role="region"
           aria-label="AI recommendation"
-          tabIndex={0}
+          // Not a scroll area any more, so not a tab stop; the skip link still lands here.
+          tabIndex={-1}
           className="relative min-w-0 pb-8 [overflow-anchor:none] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
         >
           {reasoningPane}
@@ -1770,7 +1797,9 @@ export function TranscriptionSyncWorkspace({
           role="region"
           aria-label="Transcript"
           tabIndex={0}
-          className="type-denser relative h-[36rem] min-w-0 overflow-y-auto rounded-card border border-rule-2 bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)]"
+          // At most 36rem, so a long call never lengthens the page and a short one leaves no empty box. Side by
+          // side it is sticky, so it stays in view while the recommendation scrolls and a press scrolls only it.
+          className="type-denser relative max-h-[36rem] min-w-0 overflow-y-auto rounded-card border border-rule-2 bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)] lg:sticky lg:top-4 lg:max-h-[min(36rem,calc(100dvh-2rem))]"
         >
           {transcriptPane}
         </div>
@@ -1816,8 +1845,8 @@ function TapePlaceholder({ candidateName, aiName }: { candidateName: string; aiN
           <Skeleton height={40} width={40} className="block rounded-full" />
           <Skeleton height={16} width={88} className="block" />
         </div>
-        {/* The strip's own rows: the boxes (22), the bar (24), the axis (6 + 16); and the phone's scroll room. */}
-        <div className="pb-1 sm:pb-0">
+        {/* The strip's own rows: the boxes (22), the bar (24), the axis (6 + 16). */}
+        <div>
           <Skeleton height={24} width="100%" className="mt-[1.375rem] block" />
           <span className="mt-1.5 block h-4" />
         </div>

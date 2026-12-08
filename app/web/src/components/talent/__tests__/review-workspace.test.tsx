@@ -3,7 +3,7 @@
  * wordings, and every state the screen can be in. Geometry, matching and the what-if arithmetic have
  * their own files; this is how they meet on the screen.
  */
-import { act, render, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
+import { act, createEvent, render, screen, fireEvent, waitFor, within, configure } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 configure({ asyncUtilTimeout: 3000 });
@@ -1433,14 +1433,27 @@ describe('an earlier screening whose calls are gone (owner, 2026-12-04)', () => 
     expect(mockApi.getCandidatePhoneAttempts).not.toHaveBeenCalled();
   });
 
-  it('a key on the bar moves the position, as a place in the file, and plays from there (owner, 2026-12-08)', async () => {
+  it('a key on the bar moves only the position, as a place in the file, and Play then starts there', async () => {
     legless();
     await screen.findByText('What is your monthly target?');
     fireEvent.keyDown(slider(), { key: 'ArrowRight' });
     expect(clock()).toBe('00:50 / 03:37');
     expect(slider()).toHaveAttribute('aria-valuetext', '50 seconds of about 3 minutes 37 seconds');
-    await waitFor(() => expect(mockRecordingApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1'));
+    expect(mockRecordingApi.getRecordingDownloadUrl).not.toHaveBeenCalled();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(setCurrentTime).toHaveBeenCalledWith(50));
+  });
+
+  it('a press on the bar plays from there (owner, 2026-12-08)', async () => {
+    legless();
+    await screen.findByText('What is your monthly target?');
+    const bar = slider().parentElement!;
+    bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 24, right: 1000, bottom: 24, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    pointerDown(slider(), 600);
+    fireEvent.pointerUp(slider(), { pointerId: 1, pointerType: 'mouse', clientX: 600 });
+    await waitFor(() => expect(mockRecordingApi.getRecordingDownloadUrl).toHaveBeenCalledWith('session-1'));
+    await waitFor(() => expect(setCurrentTime).toHaveBeenLastCalledWith(expect.closeTo(130.4, 0)));
   });
 
   it('the audio cannot pull the playhead from under a drag, and letting go moves what plays', async () => {
@@ -2697,7 +2710,8 @@ describe('the panes', () => {
     const transcript = screen.getByRole('link', { name: 'Skip to transcript' });
     const reasoning = screen.getByRole('link', { name: 'Skip to AI recommendation' });
     expect(document.querySelector(transcript.getAttribute('href')!)).toHaveAttribute('tabindex', '0');
-    expect(document.querySelector(reasoning.getAttribute('href')!)).toHaveAttribute('tabindex', '0');
+    // The recommendation no longer scrolls on its own, so it is no tab stop; the skip link still lands on it.
+    expect(document.querySelector(reasoning.getAttribute('href')!)).toHaveAttribute('tabindex', '-1');
   });
 
   it('has no axe violations with the strip, the transcript and the scorecard on screen', async () => {
@@ -2863,5 +2877,69 @@ describe('the call block on a single call', () => {
     await expect(container).toHaveNoViolations();
     fireEvent.click(arrow());
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('the space bar plays and pauses (owner, 2026-12-08)', () => {
+  /** Review playing its cued moment, with the pause calls so far forgotten. */
+  async function playing(): Promise<void> {
+    renderWorkspace();
+    await screen.findByText('What is your monthly target?');
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    await waitFor(() => expect(document.querySelector('audio')).not.toBeNull());
+    fireEvent.play(document.querySelector('audio')!);
+    await screen.findByRole('button', { name: 'Pause' });
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+  }
+
+  /** Space on `target`: whether the page took it. */
+  function space(target: Element): boolean {
+    const event = createEvent.keyDown(target, { key: ' ' });
+    fireEvent(target, event);
+    return event.defaultPrevented;
+  }
+
+  it('after a click on the transcript text it pauses, and the page does not scroll', async () => {
+    await playing();
+    const text = screen.getByText('What is your monthly target?');
+    fireEvent.click(text);
+    expect(space(text)).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  });
+
+  it('with the bar focused it pauses', async () => {
+    await playing();
+    const bar = screen.getByRole('slider', { name: 'Position in the recording' });
+    bar.focus();
+    expect(space(bar)).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+  });
+
+  it('in a text field it types, and nothing pauses', async () => {
+    await playing();
+    const field = document.createElement('input');
+    document.body.append(field);
+    field.focus();
+    expect(space(field)).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+    field.remove();
+  });
+
+  it('on a button a keyboard user has focused it presses the button, and nothing pauses', async () => {
+    await playing();
+    const jump = chip(2);
+    jump.focus();
+    expect(space(jump)).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+  });
+
+  it('after a mouse click on a jump button it pauses, and does not press the button again', async () => {
+    await playing();
+    const jump = chip(2);
+    fireEvent.click(jump);
+    await waitFor(() => expect(jump).toHaveAttribute('aria-pressed', 'true'));
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    expect(space(jump)).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
   });
 });

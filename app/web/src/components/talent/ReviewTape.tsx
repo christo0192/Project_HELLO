@@ -150,10 +150,10 @@ export const ReviewTape = forwardRef<ReviewTapeHandle, ReviewTapeProps>(function
     [onScrubbing],
   );
   const seek = useCallback(
-    (sec: number) => {
+    (sec: number, via: 'pointer' | 'key') => {
       dragFromRef.current = null;
       onScrubbing?.(false);
-      onSeek?.(sec);
+      onSeek?.(sec, via);
     },
     [onScrubbing, onSeek],
   );
@@ -224,14 +224,13 @@ export const ReviewTape = forwardRef<ReviewTapeHandle, ReviewTapeProps>(function
             </span>
           </span>
         </div>
-        {/* On a phone the strip keeps a readable width and scrolls on its own, never the page. */}
-        <div data-tape-track="" className="min-w-0 overflow-x-auto pb-1 sm:overflow-visible sm:pb-0">
+        {/* The strip fits the width on a phone too: a sideways swipe on a scrolling track would seek and play. */}
+        <div data-tape-track="" className="min-w-0">
           <ReviewCallStrip
             {...strip}
             positionSec={position.sec}
             onSeek={onSeek ? seek : undefined}
             onScrub={onSeek ? scrub : undefined}
-            className="min-w-[36rem] sm:min-w-0"
           />
         </div>
       </div>

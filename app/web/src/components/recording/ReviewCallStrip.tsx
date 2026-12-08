@@ -90,8 +90,11 @@ export interface ReviewCallStripProps {
   onTick?: (number: number) => void;
   /** The whole strip in words: length, share, consent time, drops and quote count. */
   alternative: string;
-  /** A position was chosen on the bar: a press, the end of a drag, or a key. Absent: the bar is a picture only. */
-  onSeek?: (sec: number) => void;
+  /**
+   * A position was chosen on the bar: a press or the end of a drag (`pointer`), or a key (`key`). Absent: the
+   * bar is a picture only.
+   */
+  onSeek?: (sec: number, via: 'pointer' | 'key') => void;
   /** The position while a drag is under way; null when the drag was given up and the position goes back. */
   onScrub?: (sec: number | null) => void;
   /** The end is an estimate, so the slider says "of about". */
@@ -215,7 +218,7 @@ export function ReviewCallStrip({
     if (!drag || drag.pointerId !== event.pointerId) return;
     const sec = drag.moved || Math.abs(event.clientX - drag.startX) >= CLICK_SLOP_PX ? secAtPointer(event.clientX) : drag.sec;
     endDrag(drag);
-    onSeek?.(sec);
+    onSeek?.(sec, 'pointer');
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -239,7 +242,7 @@ export function ReviewCallStrip({
     if (target === undefined) return;
     event.preventDefault();
     if (dragRef.current) giveUp();
-    onSeek?.(Math.min(endSec, Math.max(0, target)));
+    onSeek?.(Math.min(endSec, Math.max(0, target)), 'key');
   };
 
   return (
