@@ -18,8 +18,8 @@ function check(name, fn) {
 }
 
 // Pinned in app/voice-livekit/tests/test_m036_bundle.py and the API bundle test.
-const VOICE_ALL_ON = '3ae6-7389-7ac5-9bcf';
-const VOICE_ALL_OFF = 'cc27-14df-d6c6-2c78';
+const VOICE_ALL_ON = 'bfd9-4b34-1be4-f9ac';
+const VOICE_ALL_OFF = '8088-e5a3-1ba9-8591';
 const API_ALL_ON = 'bea3-d9d0-57a9-c66b';
 const API_ALL_OFF = 'af19-cd98-e4dd-0069';
 
@@ -254,13 +254,13 @@ check('simulator arms are the baseline, the bundle, master-off and only SUPPORTE
 });
 
 // M036 S13: PHONE_FOLLOWUP_WORDING's one supported rollback state.
-const VOICE_ROLLBACK_WORDING = '3344-8bcf-a165-431a'; // pinned in tests/test_m036_followup_wording.py
+const VOICE_ROLLBACK_WORDING = 'f390-d408-982b-7413'; // pinned in tests/test_m036_followup_wording.py
 const ROLLBACK = 'rollback:PHONE_FOLLOWUP_WORDING';
 
 check('the S13 wording rollback is the all-on pair plus PHONE_FOLLOWUP_WORDING=fixed, and validates', () => {
   assert.deepEqual(contract.apps.voice.configRollback,
     { PHONE_FOLLOWUP_WORDING: 'fixed', PHONE_RECONNECT_PROBES: 'none', PHONE_AUTO_PARTS_READING: 'model',
-      PHONE_AUTO_PARTS_CONFLICT_HOLD: 'off' });
+      PHONE_AUTO_PARTS_CONFLICT_HOLD: 'off', PHONE_INTEREST_CHECK: 'off' });
   const voice = profile(ROLLBACK, 'voice');
   assert.equal(voice, `${profile('all-on', 'voice')}PHONE_FOLLOWUP_WORDING=fixed\n`);
   assert.equal(profile(ROLLBACK, 'api'), profile('all-on', 'api'));
@@ -303,6 +303,7 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
     'rollback-phone-reconnect-probes': { ...simulatorProfiles(contract).on, PHONE_RECONNECT_PROBES: 'none' },
     'rollback-phone-auto-parts-reading': { ...simulatorProfiles(contract).on, PHONE_AUTO_PARTS_READING: 'model' },
     'rollback-phone-auto-parts-conflict-hold': { ...simulatorProfiles(contract).on, PHONE_AUTO_PARTS_CONFLICT_HOLD: 'off' },
+    'rollback-phone-interest-check': { ...simulatorProfiles(contract).on, PHONE_INTEREST_CHECK: 'off' },
   });
   const broken = { ...contract, apps: { ...contract.apps, voice: { ...contract.apps.voice,
     configRollback: { PHONE_NOT_A_CONFIG_VALUE: 'x' } } } };
@@ -313,7 +314,7 @@ check('the rollback target has Fly commands, a simulator arm and a repository ch
 
 // M036 lane L: PHONE_RECONNECT_PROBES's one supported rollback state (no new
 // S07 / S13 probe on a resumed leg; a never-dropped call is unchanged).
-const VOICE_ROLLBACK_RECONNECT = '479a-af22-67bd-d791';
+const VOICE_ROLLBACK_RECONNECT = '7855-c415-98f5-c354';
 const ROLLBACK_RECONNECT = 'rollback:PHONE_RECONNECT_PROBES';
 
 check('the reconnect-probe rollback is the all-on pair plus PHONE_RECONNECT_PROBES=none, and validates', () => {
@@ -354,7 +355,7 @@ check('none is refused outside its tabled rollback state, and both rollback valu
 // M036 S27 code-first (2026-12-08): PHONE_AUTO_PARTS_READING's one supported
 // rollback state ("model": a turn the code reader cannot tell takes the one
 // reading; the code still decides every other turn).
-const VOICE_ROLLBACK_READING = 'cb08-85a8-614a-61d5';
+const VOICE_ROLLBACK_READING = '6496-ea27-0d19-f234';
 
 check('the auto-parts reading rollback is the all-on pair plus PHONE_AUTO_PARTS_READING=model, and validates', () => {
   const target = 'rollback:PHONE_AUTO_PARTS_READING';
@@ -379,7 +380,7 @@ check('the auto-parts reading rollback is the all-on pair plus PHONE_AUTO_PARTS_
 });
 
 // M036 S27 code-first D3 (K4): the résumé-conflict hold has its own rollback.
-const VOICE_ROLLBACK_CONFLICT_HOLD = '8946-9d41-3665-1be2';
+const VOICE_ROLLBACK_CONFLICT_HOLD = '65c4-1e7b-4b38-ae49';
 
 check('the conflict-hold rollback is the all-on pair plus PHONE_AUTO_PARTS_CONFLICT_HOLD=off, and validates', () => {
   const target = 'rollback:PHONE_AUTO_PARTS_CONFLICT_HOLD';
@@ -394,6 +395,17 @@ check('the conflict-hold rollback is the all-on pair plus PHONE_AUTO_PARTS_CONFL
 `, profile('all-on', 'api'), { contract, expect: 'all-on' });
   assert.deepEqual(named.errors, []);
   assert.equal(named.voice.fingerprint, VOICE_ALL_ON);
+});
+
+// The opening interest check: its worker switch has its own rollback (no agent gets it).
+check('the interest-check rollback is the all-on pair plus PHONE_INTEREST_CHECK=off, and validates', () => {
+  const target = 'rollback:PHONE_INTEREST_CHECK';
+  const voice = profile(target, 'voice');
+  assert.equal(voice, `${profile('all-on', 'voice')}PHONE_INTEREST_CHECK=off
+`);
+  const result = validatePair(voice, profile(target, 'api'), { contract });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.voice.fingerprint, 'abec-ac33-08fd-4fb2');
 });
 
 check('the launch state surgical-off:PHONE_SCORE_CARRIED_ANSWERS is supported: voice all-on, API carried answers off', () => {
@@ -452,18 +464,18 @@ check('the S24 + S25 launch states validate, are pinned, and nothing else multi-
     // is the same launch profile with S26 on (its rollback is launch-s24-s25-on).
     // M036 S27: every earlier state keeps its meaning with S27 off; launch-s27-on
     // is launch-s26-on with S27 on (its rollback is launch-s26-on).
-    'launch-s24-s25-on': ['5248-7c6c-ac4d-4d9f', '453a-1278-1963-4237',
+    'launch-s24-s25-on': ['c19a-c586-b7bc-5703', '453a-1278-1963-4237',
       ['PHONE_BULBUL_V4', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'], ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s25-off': ['8326-b878-f95d-55bc', '453a-1278-1963-4237',
+    'launch-s25-off': ['e6fe-175e-2b28-428f', '453a-1278-1963-4237',
       ['PHONE_BULBUL_V4', 'PHONE_CASUAL_ACKS', 'PHONE_DOUBT_PART_ASK', 'PHONE_AUTO_QUESTION_PARTS'],
       ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s24-s25-off': ['7d78-c53e-d2d0-da3a', '453a-1278-1963-4237',
+    'launch-s24-s25-off': ['3a43-cec3-dc10-faf7', '453a-1278-1963-4237',
       ['PHONE_BULBUL_V4', 'PHONE_MISSED_ANSWER_REPAIR', 'PHONE_CASUAL_ACKS', 'PHONE_DOUBT_PART_ASK',
         'PHONE_AUTO_QUESTION_PARTS'],
       ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s26-on': ['0439-0a02-c596-3a38', '453a-1278-1963-4237',
+    'launch-s26-on': ['f258-0da1-60f1-7c8a', '453a-1278-1963-4237',
       ['PHONE_BULBUL_V4', 'PHONE_AUTO_QUESTION_PARTS'], ['PHONE_SCORE_CARRIED_ANSWERS']],
-    'launch-s27-on': ['737e-da43-0a18-5709', '453a-1278-1963-4237',
+    'launch-s27-on': ['853f-7301-115c-59d1', '453a-1278-1963-4237',
       ['PHONE_BULBUL_V4'], ['PHONE_SCORE_CARRIED_ANSWERS']],
   };
   assert.deepEqual(Object.keys(contract.tabledStates).sort(), Object.keys(pinned).sort());

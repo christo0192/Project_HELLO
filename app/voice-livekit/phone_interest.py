@@ -35,7 +35,8 @@ BARE_NO = "bare_no"
 def interest_check_enabled(context_flag: Any) -> bool:
     """The agent asked for it (the worker context's ``interest_check`` is True)
     AND the bundle master and this child are on. Anything else is today's call."""
-    child = (os.getenv("PHONE_INTEREST_CHECK") or "").strip().lower() == "on"
+    raw = os.getenv("PHONE_INTEREST_CHECK")
+    child = (raw if raw is not None else "on").strip().lower() == "on"  # bundle config value, launch "on"
     return context_flag is True and child and phone_m036_bundle.master_on()
 
 

@@ -22,7 +22,7 @@ ROOT = VOICE.parents[1]
 NAME = "PHONE_FOLLOWUP_WORDING"
 
 #: Pinned with scripts/m036-release-profile.test.mjs (VOICE_ROLLBACK_WORDING).
-FINGERPRINT_ROLLBACK_WORDING = "3344-8bcf-a165-431a"
+FINGERPRINT_ROLLBACK_WORDING = "f390-d408-982b-7413"
 
 
 class TestRollbackValue(unittest.TestCase):

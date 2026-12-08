@@ -123,3 +123,76 @@ class JudgePhase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import asyncio  # noqa: E402
+import types  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from tests.test_phone_conversational_gate import NAME, _GateHarness, _RecordingClient  # noqa: E402
+
+
+class _RoleClient(_RecordingClient):
+    async def consent_and_start_assessment(self, _attempt, _session, _epoch):
+        return types.SimpleNamespace(
+            ok=True, role_title="Sales Program Advisor", status="ok", assessment_id="as1",
+            plan=None, questions=(), cursor=0, role_focus=None,
+        )
+
+
+class GateGreetingAndInterestLine(unittest.IsolatedAsyncioTestCase):
+    """IC3: through the REAL run_phone_gate (conversational flow)."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"PHONE_GATE_FLOW": "conversational"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def gate(self, h, **overrides):
+        prefetch = mock.MagicMock(return_value=None)
+        kwargs = dict(
+            attempt_id="a1", client=_RoleClient(h),
+            wait_for_participant=lambda: asyncio.sleep(0, result=object()),
+            classify=h.classify, say=h.say, session_id="s1", epoch=1,
+            next_candidate_turn=h.next_candidate_turn, speak_gate_line=h.speak_gate_line,
+            mark_question_asked=h.mark_question_asked, candidate_name=NAME,
+            start_q1_prefetch=prefetch,
+        )
+        kwargs.update(overrides)
+        with mock.patch.object(phone, "_default_phone_identity_inference", h.infer):
+            result = await phone.run_phone_gate(**kwargs)
+        return result, prefetch
+
+    async def test_off_is_today(self):
+        h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
+        result, prefetch = await self.gate(h)
+        self.assertFalse(result.interest_open)
+        self.assertTrue(prefetch.called)
+        self.assertIn(phone.phone_role_opening_text("Sales Program Advisor"), h.spoken)
+        self.assertFalse(any("calling about" in line for line in h.spoken))
+
+    async def test_on_names_the_role_and_asks_interest_in_the_role_slot(self):
+        h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
+        result, prefetch = await self.gate(
+            h, interest_check=True, reason_role_title="Sales Program Advisor")
+        self.assertTrue(result.interest_open)
+        self.assertFalse(prefetch.called, "no Q1 prefetch while the interest check is open")
+        first = h.spoken[0]
+        self.assertIn("calling about the Sales Program Advisor role", first)
+        self.assertNotIn("application", first.lower())
+        self.assertIn(pi.interest_line_fallback("Sales Program Advisor"), h.spoken)
+        self.assertNotIn(phone.phone_role_opening_text("Sales Program Advisor"), h.spoken)
+        # The consent line is the same Legal copy as today.
+        self.assertIn(phone.PHONE_DISCLOSURE_CONTINUATION_TEXT, h.spoken)
+
+    async def test_identity_instruction_off_is_byte_identical(self):
+        self.assertEqual(phone.phone_identity_instruction(NAME), phone.phone_identity_instruction(NAME, None))
+        self.assertNotIn("calling about", phone.phone_identity_instruction(NAME))
+        on = phone.phone_identity_instruction(NAME, "Sales Program Advisor")
+        self.assertIn('"Sales Program Advisor" role', on)
+        self.assertNotIn("Do NOT say why you are calling", on)
+
+    async def test_a_draft_without_the_role_falls_back(self):
+        self.assertEqual(phone.phone_identity_draft_rejection(
+            "Hi, this is Christy from Interview Kickstart. Am I speaking to Priya?",
+            introduced=False, role_title="Sales Program Advisor"), "no_role")

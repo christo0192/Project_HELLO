@@ -65,8 +65,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "3ae6-7389-7ac5-9bcf"
-FINGERPRINT_ALL_OFF = "cc27-14df-d6c6-2c78"
+FINGERPRINT_ALL_ON = "bfd9-4b34-1be4-f9ac"
+FINGERPRINT_ALL_OFF = "8088-e5a3-1ba9-8591"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}

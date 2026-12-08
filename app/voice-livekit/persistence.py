@@ -746,7 +746,7 @@ class WorkerContext:
     2026-09-07); any other room name yields an empty mapping.
     """
 
-    __slots__ = ("session_id", "candidate_id", "role_id", "candidate_name", "room_name", "status", "role_title", "role_focus", "role_required_skills", "screening_template", "interviewer_instructions", "candidate_evidence")
+    __slots__ = ("session_id", "candidate_id", "role_id", "candidate_name", "room_name", "status", "role_title", "role_focus", "role_required_skills", "screening_template", "interviewer_instructions", "candidate_evidence", "interest_check")
 
     def __init__(
         self,
@@ -762,6 +762,7 @@ class WorkerContext:
         screening_template: list[dict[str, Any]] | None = None,
         interviewer_instructions: str = "",
         candidate_evidence: dict[str, Any] | None = None,
+        interest_check: bool = False,
     ) -> None:
         self.session_id = session_id
         self.candidate_id = candidate_id
@@ -775,6 +776,8 @@ class WorkerContext:
         self.screening_template = screening_template or []
         self.interviewer_instructions = interviewer_instructions
         self.candidate_evidence = candidate_evidence or {}
+        #: 0167: the agent's opening interest check (phone rooms; absent = False).
+        self.interest_check = interest_check is True
 
 
 def parse_worker_context(data: dict) -> WorkerContext:
@@ -795,6 +798,7 @@ def parse_worker_context(data: dict) -> WorkerContext:
             data.get("candidate_evidence")
             if isinstance(data.get("candidate_evidence"), dict) else {}
         ),
+        interest_check=data.get("interest_check") is True,
     )
 
 

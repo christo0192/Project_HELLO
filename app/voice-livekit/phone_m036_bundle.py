@@ -129,6 +129,9 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     # M036 S27 code-first D3: hold a résumé-conflict turn's answer and ask
     # only its missing part after the conflict reply ("off" = no D3).
     ("PHONE_AUTO_PARTS_CONFLICT_HOLD", "on"),
+    # The opening interest check's worker switch: effective only for an agent
+    # whose interest_check flag is on ("off" = no agent gets it).
+    ("PHONE_INTEREST_CHECK", "on"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

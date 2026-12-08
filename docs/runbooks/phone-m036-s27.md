@@ -58,12 +58,12 @@ paid check measures.
 3. Worker, at zero live calls with admissions halted:
    `node scripts/m036-release-profile.mjs generate --target state:launch-s27-on --app voice`
    and apply it as in `docs/runbooks/phone-m036-bundle.md` section 4. Expected
-   phone-worker fingerprint `737e-da43-0a18-5709` (API `453a-1278-1963-4237`).
+   phone-worker fingerprint `853f-7301-115c-59d1` (API `453a-1278-1963-4237`).
 
 ## Rollback
 
 - Worker only (immediate): `state:launch-s26-on` (S27 off), phone-worker
-  fingerprint `0439-0a02-c596-3a38`. Behaviour and request bytes are S26's.
+  fingerprint `f258-0da1-60f1-7c8a`. Behaviour and request bytes are S26's.
 - API: `fly secrets unset QUESTION_PARTS_AUTO -a project-hello-api` (no enqueue,
   no derivation, no lookup; call-start responses byte-identical). The table can
   stay; it is inert.

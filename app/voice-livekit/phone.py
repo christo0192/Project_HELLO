@@ -55,6 +55,7 @@ from typing import Any, Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo
 
 import gate_judge
+import phone_interest  # the opening interest check (pure; imports no phone module at load)
 import phone_m036_bundle
 import phone_stt_shadow
 import phone_warm_facts
@@ -749,7 +750,22 @@ def phone_identity_repair_text(candidate_name: Any) -> str:
     return f"Sorry — am I speaking to {first}?"
 
 
-def phone_identity_instruction(candidate_name: Any) -> str:
+def _identity_purpose_clause(reason_role: Any) -> str:
+    """The identity line's purpose sentence: today's prohibition, or (the
+    agent's opening interest check) the reason for the call, role verbatim."""
+    import phone_interest  # noqa: PLC0415 — pure, no cycle at call time
+
+    clause = phone_interest.identity_reason_clause(reason_role) if reason_role else None
+    if clause is None:
+        return (
+            "Do NOT say why you are calling and do NOT mention a job, an "
+            "application, a role, a company they work for, or anything from their "
+            "background — you have not yet confirmed who is on the line. "
+        )
+    return clause.strip() + " "
+
+
+def phone_identity_instruction(candidate_name: Any, reason_role: Any = None) -> str:
     """The per-turn prompt for the STREAMED identity turn.
 
     Constrained the way every other gate instruction is: one question, and it is
@@ -768,9 +784,7 @@ def phone_identity_instruction(candidate_name: Any) -> str:
         f"you are calling from, and then ask whether you are speaking to {who}. "
         f"Introduce yourself simply as Christy from {_COMPANY}: do NOT call "
         "yourself an AI, a bot, a voice assistant or an assistant in this line. "
-        "Do NOT say why you are calling and do NOT mention a job, an "
-        "application, a role, a company they work for, or anything from their "
-        "background — you have not yet confirmed who is on the line. "
+        + _identity_purpose_clause(reason_role) +
         # THE MODEL CANNOT SEE A CLOCK. Left free to "greet warmly" it reaches
         # for "good morning" regardless of the hour: on the live 2026-09-15
         # call it opened "Hi there, good morning!" at 17:48 IST. The calling
@@ -3789,6 +3803,9 @@ HALT_CALLBACK_DEFERRED = "callback_deferred_in_call"
 # unscored. Distinct from HALT_CANDIDATE_ENDED ("end this call"), which never
 # writes a suppression.
 HALT_CANDIDATE_OPTED_OUT = "candidate_opted_out"
+#: The opening interest check: the candidate said no to the role; the leg posts
+#: `candidate.not_interested` (0167). Not an opt-out and not an abort.
+HALT_CANDIDATE_NOT_INTERESTED = "candidate_not_interested"
 
 #: The halt reasons that must post NOTHING. Enumerated rather than inferred, so
 #: a new reason has to declare which kind it is instead of defaulting into the
@@ -7602,6 +7619,7 @@ class PhoneGateResult:
         "role_opening_spoken",
         "scoring_queue_owned",
         "q1_prefetch",
+        "interest_open",
     )
 
     def __init__(
@@ -7615,8 +7633,13 @@ class PhoneGateResult:
         assessment_state: Optional["PhoneAssessmentState"] = None,
         role_opening_spoken: bool = False,
         q1_prefetch: Optional["PhoneQ1Prefetch"] = None,
+        interest_open: bool = False,
     ) -> None:
         self.outcome = outcome
+        # The opening interest check: the gate spoke the interest line in the
+        # role line's slot; the screening asks NO question until the candidate
+        # answers it (agent.py `_interest_turn`). False: today's flow.
+        self.interest_open = interest_open
         self.assessment_allowed = assessment_allowed
         self.recording_allowed = recording_allowed
         self.events = events if events is not None else []
@@ -8084,7 +8107,9 @@ def phone_opening_draft_verified(text: Any, *, identity_done: bool = False) -> b
     return False
 
 
-def phone_identity_draft_rejection(text: Any, *, introduced: bool) -> Optional[str]:
+def phone_identity_draft_rejection(
+    text: Any, *, introduced: bool, role_title: Any = None,
+) -> Optional[str]:
     """Why an UNSPOKEN identity-ask draft is rejected, or None when it passes.
 
     M013 S01 T08a: the exact checks `run_phone_gate` applied inline, in the
@@ -8106,6 +8131,9 @@ def phone_identity_draft_rejection(text: Any, *, introduced: bool) -> Optional[s
         return "no_introduction"
     if _GATE_AI_LABEL_RE.search(text):
         return "ai_label"
+    # The opening interest check: the greeting must name the exact role.
+    if role_title and not phone_role_opening_faithful(text, role_title):
+        return "no_role"
     return None
 
 
@@ -8154,6 +8182,14 @@ async def run_phone_gate(
     # failed / did not name the role — in which case the gate speaks the fixed
     # `phone_role_opening_text` fallback. Absent → the fixed line as before.
     speak_role_opening: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
+    # The agent's opening interest check (phone_interest.interest_check_enabled):
+    # the identity line names the role (``reason_role_title``, the pre-call
+    # role), and after consent the interest line takes the role line's slot,
+    # composed by ``speak_interest_line`` (None: its fixed fallback), with no
+    # Q1 prefetch. False / None: today's gate, byte for byte.
+    interest_check: bool = False,
+    reason_role_title: Optional[str] = None,
+    speak_interest_line: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     post_call_answered: bool = False,
     consent_reply_out: Optional[list[str]] = None,
     bounce_mode: bool = False,
@@ -9071,6 +9107,12 @@ async def run_phone_gate(
             # the pre-existing shared-queue behaviour. Never fail the gate.
             pass
 
+    identity_role = (
+        reason_role_title.strip()
+        if interest_check and isinstance(reason_role_title, str) and reason_role_title.strip()
+        else None
+    )
+
     async def _ask_identity(instruction: str, fixed_line: str) -> str:
         """Speak ONE identity question on the NORMAL turn path. Returns the reply.
 
@@ -9104,7 +9146,8 @@ async def run_phone_gate(
             # T08a: the same checks, now with a reason for the log. A missing
             # draft (None, "") is the compose's own timeout/unavailable log.
             rejection = phone_identity_draft_rejection(
-                draft, introduced=bool(gate_turns))
+                draft, introduced=bool(gate_turns),
+                role_title=identity_role if not gate_turns else None)
             if rejection is not None and rejection != "empty":
                 _log.info(
                     "unknown_event", error_type="phone_gate_compose",
@@ -9331,8 +9374,9 @@ async def run_phone_gate(
     identity_reply = ""
     if identity_ran:
         first_reply = await _ask_identity(
-            phone_identity_instruction(candidate_name),
-            phone_identity_text(candidate_name),
+            phone_identity_instruction(candidate_name, reason_role=identity_role),
+            (phone_interest.identity_text_with_reason(phone_safe_first_name(candidate_name), identity_role)
+             if identity_role else phone_identity_text(candidate_name)),
         )
         identity_reply = first_reply
         # T08a: the reply's turn has closed; compose the consent line while
@@ -9756,7 +9800,14 @@ async def run_phone_gate(
         # T08b: the plan is known now, a whole role line before Q1 is due, so
         # Q1's rephrase (and its audio) is prepared underneath the role line.
         q1_prefetch = None
-        if start_q1_prefetch is not None:
+        interest_role = (
+            combined.role_title
+            if interest_check and isinstance(combined.role_title, str) and combined.role_title.strip()
+            else None
+        )
+        if interest_check and interest_role is None:
+            _log.info("unknown_event", error_type="phone_interest", error_category="skipped_no_role")
+        if start_q1_prefetch is not None and interest_role is None:
             try:
                 q1_prefetch = start_q1_prefetch(combined)
             except Exception:  # noqa: BLE001 — the pre-loop rephrases on demand
@@ -9792,6 +9843,19 @@ async def run_phone_gate(
             # the candidate may have just heard is the double-opener this lane
             # has shipped before, so the uncertain case says nothing further.
             has_role = isinstance(role_title, str) and bool(role_title.strip())
+            if interest_role is not None:
+                # The interest line in the role line's slot (I2, A2a).
+                if speak_interest_line is not None:
+                    try:
+                        generated = await speak_interest_line(interest_role)
+                    except Exception:  # noqa: BLE001
+                        generated = None
+                    if isinstance(generated, str):
+                        # "" = may have been spoken: say nothing more.
+                        return True
+                _log.info("unknown_event", error_type="phone_interest", error_category="fallback_line")
+                await _say(phone_interest.interest_line_fallback(interest_role))
+                return True
             if speak_role_opening is not None and has_role:
                 try:
                     generated = await speak_role_opening(role_title)
@@ -9844,7 +9908,8 @@ async def run_phone_gate(
                                recording_allowed=True, events=events, spoken=spoken,
                                assessment_state=combined,
                                role_opening_spoken=role_spoken,
-                               q1_prefetch=q1_prefetch)
+                               q1_prefetch=q1_prefetch,
+                               interest_open=interest_role is not None and role_spoken)
 
     await _await_answered_post()
     human = await client.post_event(attempt_id, "classify.human", epoch=epoch)
@@ -11455,6 +11520,29 @@ async def phone_compose_role_opening(
     if draft and phone_opening_seam_enabled():  # M036 S16: read-time seam
         return phone_opening_seam_role_line(draft, role)
     if draft and phone_role_opening_clean(draft, role):
+        return draft
+    return None
+
+
+async def phone_compose_interest_line(
+    role_title: Any,
+    *,
+    infer: Callable[[str], Awaitable[Any]] | None = None,
+) -> str | None:
+    """The opening interest check: compose the interest line OUT OF BAND (the
+    role line's shape: compose, validate, then speak), or None on any miss, in
+    which case the gate speaks `phone_interest.interest_line_fallback`."""
+    role = str(role_title or "").strip()
+    instruction = phone_interest.interest_line_instruction(role)
+    if not role or instruction is None:
+        return None
+    infer_fn = infer or _default_phone_interviewer_text
+    try:
+        raw = await asyncio.wait_for(infer_fn(instruction), timeout=PHONE_ROLE_OPENING_COMPOSE_TIMEOUT_SEC)
+    except Exception:  # noqa: BLE001
+        return None
+    draft = raw.strip() if isinstance(raw, str) else ""
+    if draft and phone_interest.interest_line_clean(draft, role):
         return draft
     return None
 
