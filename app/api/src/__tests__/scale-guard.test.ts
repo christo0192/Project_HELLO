@@ -906,6 +906,7 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/recordings/health': COUNTS_ONLY,
   '/api/roles': 'grows with roles, not candidates, and reads its mappings in batches of 100',
   '/api/roles/:id': ONE_RECORD,
+  '/api/roles/:id/question-parts': 'one role, then one read of at most 100 rows: one per question of its template, which the schema caps at 100',
   '/api/roles/draft': ONE_RECORD,
   '/api/roles/draft/:id': ONE_RECORD,
   '/api/scorecards/metrics': STAFF_SIZED,
