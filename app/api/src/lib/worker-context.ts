@@ -45,6 +45,12 @@ export interface WorkerContext {
    * is absent, the column does not exist yet (any deploy order) or the read fails.
    */
   interest_check?: boolean;
+  /**
+   * 0167 (decision 5): this phone leg is a callback the candidate asked for, so
+   * the opener asks a short "is now a good time?" instead of the full interest
+   * line. Sent only when `interest_check` is true.
+   */
+  interest_callback_leg?: boolean;
 }
 
 export interface WorkerContextResultOk {
@@ -187,6 +193,8 @@ export async function resolveWorkerContext(
   // 0167: phone rooms only (the browser lane's payload is unchanged).
   const interestCheck = PHONE_ROOM_RE.test(roomName) && data.role_id
     ? await readInterestCheck(data.role_id as string) : false;
+  // Read only for an agent with the opener, so every other call is unchanged.
+  const callbackLeg = interestCheck ? await readCallbackLeg(data.id as string) : false;
 
   return {
     ok: true,
@@ -204,8 +212,21 @@ export async function resolveWorkerContext(
       interviewer_instructions: typeof role?.interviewer_instructions === 'string' ? role.interviewer_instructions : '',
       candidate_evidence: screeningCandidateEvidence(candidate?.parsed, roomName),
       ...(PHONE_ROOM_RE.test(roomName) ? { interest_check: interestCheck } : {}),
+      ...(interestCheck ? { interest_callback_leg: callbackLeg } : {}),
     },
   };
+}
+
+/** 0167 (decision 5): a callback leg the candidate asked for (false on any miss). */
+async function readCallbackLeg(sessionId: string): Promise<boolean> {
+  try {
+    const { data, error } = await (supabase as unknown as {
+      rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
+    }).rpc('phone_session_callback_leg', { p_session_id: sessionId });
+    return !error && data === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

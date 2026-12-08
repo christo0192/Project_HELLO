@@ -98,8 +98,27 @@ for _name, (_replies, _expect) in CONSENT_SCENARIOS.items():
     SCENARIOS[_name] = ([], None, _expect, True, False)
 
 
+#: Decision 5: a callback leg the candidate asked for (its own directory, so the
+#: main set above is untouched): the short return check, then the same reader.
+RETURN_OUT = Path(__file__).resolve().parent / "m036_interest_return_scenarios"
+RETURN_LINE = "Thanks for taking my call again. Is now a good time for a few minutes on the Sales Program Advisor role?"
+RETURN_SCENARIOS = {
+    "ir-01-callback-leg-yes": (["Yes, sure."], {}, {"ending": "questions", "decisions": ["interested"],
+                                                           "return_check": True}, True, True),
+}
+
+
 def build_source(name: str, plan: list[dict]) -> dict:
-    interest, replies, expect, det, flag = SCENARIOS[name]
+    if name in RETURN_SCENARIOS:
+        source = _build(name, plan, RETURN_SCENARIOS[name])
+        source["worker_context"]["interest_callback_leg"] = True
+        source["turns"] = [dict(t, text=RETURN_LINE) if t["text"] == INTEREST_LINE else t for t in source["turns"]]
+        return source
+    return _build(name, plan, SCENARIOS[name])
+
+
+def _build(name: str, plan: list[dict], spec: tuple) -> dict:
+    interest, replies, expect, det, flag = spec
     turns = [{"speaker": s, "text": t, "gate": True} for s, t in cf.GATE]
     if name in CONSENT_SCENARIOS:
         consent = CONSENT_SCENARIOS[name][0]
@@ -140,8 +159,18 @@ def build_source(name: str, plan: list[dict]) -> dict:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--derived", help="derive result file, as for the code-first scenarios")
+    ap.add_argument("--return-only", action="store_true",
+                    help="write only the callback-leg scenarios, to tools/m036_interest_return_scenarios")
     args = ap.parse_args(argv)
     plan = cf.derived_plan(args.derived)
+    if args.return_only:
+        RETURN_OUT.mkdir(exist_ok=True)
+        for name in RETURN_SCENARIOS:
+            source = build_source(name, json.loads(json.dumps(plan)))
+            (RETURN_OUT / f"{name}.json").write_text(json.dumps(source, indent=1) + chr(10), encoding="utf-8")
+        (RETURN_OUT / "SOURCE_COUNT").write_text(f"{len(RETURN_SCENARIOS)}" + chr(10), encoding="utf-8")
+        print(f"{len(RETURN_SCENARIOS)} return scenarios in {RETURN_OUT}")
+        return
     OUT.mkdir(exist_ok=True)
     for name in SCENARIOS:
         source = build_source(name, json.loads(json.dumps(plan)))

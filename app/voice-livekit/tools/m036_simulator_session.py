@@ -600,6 +600,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             candidate_name=None, room_name=ROOM_NAME, status="in_progress",
             role_title=call.worker_context.get("role_title") or getattr(call, "role_title", None),
             interest_check=True,
+            interest_callback_leg=call.worker_context.get("interest_callback_leg") is True,
         )
     leg_kwargs = {"instruction_context": instruction_context} if instruction_context is not None else {}
     api = StrictPhoneApi(phone, attempt_id=ATTEMPT_ID, session_id=SESSION_ID, plan=plan, context=context,

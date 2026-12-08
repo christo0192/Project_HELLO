@@ -1345,3 +1345,47 @@ revoke all on function screening_v2.enqueue_ashby_not_interested_tag(uuid, uuid,
   from public, anon, authenticated;
 grant execute on function screening_v2.enqueue_ashby_not_interested_tag(uuid, uuid, timestamptz)
   to service_role;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- 0167 (decision 5): the callback leg's return check. A call the candidate
+-- asked for (the newest attempt was dialled for an appointment, `scheduled`,
+-- and the newest fulfilled appointment came from the candidate's own voice
+-- request, `candidate_voice`) hears a short "is now a good time?" check after
+-- consent instead of the full interest line. Read-only; false on any miss.
+-- ═══════════════════════════════════════════════════════════════════════
+
+create or replace function screening_v2.phone_session_callback_leg(
+  p_session_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select coalesce((
+    select (
+             select a.kind
+               from screening_v2.phone_call_attempts a
+              where a.engagement_id = e.id
+              order by a.admitted_at desc, a.attempt_seq desc
+              limit 1
+           ) = 'scheduled'
+       and (
+             select p.source
+               from screening_v2.phone_appointments p
+              where p.engagement_id = e.id and p.status = 'fulfilled'
+              order by p.updated_at desc, p.id desc
+              limit 1
+           ) = 'candidate_voice'
+      from screening_v2.phone_engagements e
+     where e.session_id = p_session_id
+     order by e.created_at desc, e.id desc
+     limit 1
+  ), false)
+$$;
+
+revoke all on function screening_v2.phone_session_callback_leg(uuid)
+  from public, anon, authenticated;
+grant execute on function screening_v2.phone_session_callback_leg(uuid)
+  to service_role;

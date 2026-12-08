@@ -14370,6 +14370,9 @@ components:
         interest_check:
           type: boolean
           description: "0167, phone rooms only: the agent's opening interest check (false when the role, the column or the read is absent)."
+        interest_callback_leg:
+          type: boolean
+          description: "0167, sent only with interest_check true: this leg is a callback the candidate asked for, so the opener asks a short 'is now a good time?' check instead of the full interest line."
       additionalProperties: false
 
     WorkerContextResponse:

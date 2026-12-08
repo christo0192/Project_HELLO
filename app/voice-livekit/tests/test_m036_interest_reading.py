@@ -116,7 +116,7 @@ class Lines(unittest.TestCase):
     def test_addendum3_every_interest_turn_carries_the_source_neutral_rule(self):
         for text in (pi.INTEREST_ANSWER_INSTRUCTION, pi.INTEREST_DECIDE_INSTRUCTION, pi.INTEREST_REASK_INSTRUCTION,
                      pi.INTEREST_CLARIFY_INSTRUCTION, pi.INTEREST_CLARIFY_REASK_INSTRUCTION,
-                     pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, pi.INTEREST_RETURN_INSTRUCTION, pi.yes_turn_rider()):
+                     pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, pi.yes_turn_rider()):
             self.assertIn(pi.SOURCE_NEUTRAL_RULE, text)
         answer = pi.INTEREST_ANSWER_INSTRUCTION
         self.assertNotIn("came across their profile", answer)
@@ -334,3 +334,41 @@ class GateModelInterestLineX1(GateGreetingAndInterestLine):
         h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
         await self.gate(h, interest_check=True, reason_role_title="Sales Program Advisor", speak_interest_line=speak)
         self.assertIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)
+
+
+class CallbackLegReturnCheck(GateGreetingAndInterestLine):
+    """Decision 5: a callback the candidate asked for hears a short check."""
+
+    def test_the_return_line(self):
+        self.assertEqual(pi.interest_return_text("Sales Program Advisor"),
+                         "Thanks for taking my call again. Is now a good time for a few minutes on the "
+                         "Sales Program Advisor role?")
+        self.assertFalse(pi.has_source_claim(pi.interest_return_text("Sales Program Advisor")))
+        self.assertIsNone(pi.interest_return_text(""))
+
+    def test_worker_context_parses_the_flag(self):
+        import persistence
+        ctx = persistence.parse_worker_context({
+            "session_id": "s", "candidate_id": "c", "role_id": "r", "candidate_name": None, "room_name": "phone-x",
+            "status": "waiting", "interest_check": True, "interest_callback_leg": True})
+        self.assertTrue(ctx.interest_callback_leg)
+        ctx = persistence.parse_worker_context({
+            "session_id": "s", "candidate_id": "c", "role_id": "r", "candidate_name": None, "room_name": "phone-x",
+            "status": "waiting"})
+        self.assertFalse(ctx.interest_callback_leg)
+
+    async def test_a_callback_leg_hears_the_return_check_not_the_interest_line(self):
+        model = mock.AsyncMock(return_value="This is about the Sales Program Advisor role. Interested?")
+        h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
+        result, _ = await self.gate(h, interest_check=True, reason_role_title="Sales Program Advisor",
+                                    speak_interest_line=model, interest_return=True)
+        self.assertTrue(result.interest_open, "the same interest reader reads the reply")
+        self.assertIn(pi.interest_return_text("Sales Program Advisor"), h.spoken)
+        self.assertNotIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)
+        model.assert_not_awaited()
+
+    async def test_an_ordinary_leg_is_unchanged(self):
+        h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
+        await self.gate(h, interest_check=True, reason_role_title="Sales Program Advisor")
+        self.assertIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)
+        self.assertNotIn(pi.interest_return_text("Sales Program Advisor"), h.spoken)

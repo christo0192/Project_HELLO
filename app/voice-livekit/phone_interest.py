@@ -290,13 +290,14 @@ INTEREST_DECLINED_CLOSE_INSTRUCTION = (
     "call again. One or two short sentences."
     + SOURCE_NEUTRAL_RULE
 )
-#: Decision 5: the callback leg's short check instead of the full interest line.
-INTEREST_RETURN_INSTRUCTION = (
-    "You are calling back as the candidate asked. In one short sentence, thank them for picking up "
-    "again and ask whether now is a good time for a few minutes on the role. Exactly one question; "
-    "do not greet again and do not introduce yourself again."
-    + SOURCE_NEUTRAL_RULE
-)
+#: Decision 5: the callback leg's short check instead of the full interest line
+#: (a call the candidate asked for). Fixed text: it is short, and a fixed line
+#: adds no compose wait. Source-neutral (addendum 3). Read by the same reader.
+def interest_return_text(role_title: Any) -> str | None:
+    role = " ".join(str(role_title or "").split())
+    if not role:
+        return None
+    return f"Thanks for taking my call again. Is now a good time for a few minutes on the {role} role?"
 
 
 def yes_turn_rider() -> str:

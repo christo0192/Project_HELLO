@@ -20350,6 +20350,8 @@ async def _run_phone_session(
     # bundle child. False: today's call, byte for byte.
     interest_on = phone_interest.interest_check_enabled(
         getattr(instruction_context, "interest_check", None))
+    # Decision 5: a callback leg the candidate asked for (API-computed).
+    interest_return = interest_on and getattr(instruction_context, "interest_callback_leg", False) is True
     preloaded_assessment_state: phone.PhoneAssessmentState | None = None
     instruction_session_id = phone.session_id_from_room_name(room_name)
     fetch_instruction_state = getattr(events, "fetch_assessment_state", None)
@@ -22060,6 +22062,8 @@ async def _run_phone_session(
         if not isinstance(title, str) or not title.strip():
             return
         role_precompose["title"] = title
+        if interest_on and interest_return:
+            return  # decision 5: the return check is fixed text, nothing to compose
         role_precompose["task"] = asyncio.ensure_future(
             phone.phone_compose_interest_line(title) if interest_on
             else phone.phone_compose_role_opening(title))
@@ -23342,6 +23346,7 @@ async def _run_phone_session(
             speak_interest_line=(
                 speak_interest_line if interest_on and not phone.phone_deterministic_opener() else None
             ),
+            interest_return=interest_return,
             consent_reply_out=consent_reply_out,
             # Answer-first origination (Plivo bounce). OFF by default → byte-identical
             # current behavior. When ON, the gate waits for the server-verified

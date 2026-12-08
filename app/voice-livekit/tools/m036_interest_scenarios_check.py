@@ -85,6 +85,14 @@ def check_run(run: dict, expect: dict) -> list[str]:
         spoken = " ".join(str(r.get("text") or "") for r in run.get("tts_requests") or [] if isinstance(r, dict))
         if phone_interest.has_source_claim(spoken):
             failures.append("a spoken line claims how the profile reached us")
+    if expect.get("return_check"):
+        # Decision 5: the short return check was asked, never the full interest line.
+        spoken = " ".join(str(r.get("text") or "") for r in run.get("tts_requests") or [] if isinstance(r, dict))
+        spoken = " ".join(spoken.split())
+        if "Is now a good time for a few minutes on the" not in spoken:
+            failures.append("no return check spoken")
+        if "taking this further" in spoken:
+            failures.append("the full interest line was spoken on a callback leg")
     for category in expect.get("s27", []):
         if not any(k == f"phone_auto_parts:{category}" for k in counts):
             failures.append(f"missing S27 {category}")

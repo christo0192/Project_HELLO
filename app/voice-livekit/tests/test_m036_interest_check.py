@@ -290,6 +290,31 @@ class TestSourceNeutralAddendum3(_Interest):
         await self._hang_up(c)
 
 
+class TestCallbackLegReturnCheck(_Interest):
+    """Decision 5: after the return check ("is now a good time?") the SAME
+    reader decides: yes -> Q1; not now -> today's busy confirmation; no -> outro."""
+
+    async def test_yes_goes_to_question_one(self):
+        c, _, _ = await self.coordinator()
+        injected, _ = await self._turn(c, "Haan ji.")
+        self.assertIn(self.q1(c), injected)
+        await self._hang_up(c)
+
+    async def test_not_now_takes_the_busy_confirmation(self):
+        text = "Not now, call me tomorrow."
+        c, _, _ = await self.coordinator({text: jw._busy("call me tomorrow")})
+        injected, _ = await self._turn(c, text)
+        self.assertIn(phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT, injected)
+        await self._hang_up(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_not_interested_still_ends(self):
+        c, _, _ = await self.coordinator()
+        injected, _ = await self._turn(c, "Not interested.")
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        await self._hang_up(c)
+
+
 class TestOffIsTodayA10(_Interest):
     async def test_interest_closed_asks_question_one_in_the_preloop_as_today(self):
         c, window, _ = await self.coordinator(interest=False)

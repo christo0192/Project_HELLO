@@ -8391,6 +8391,9 @@ async def run_phone_gate(
     interest_check: bool = False,
     reason_role_title: Optional[str] = None,
     speak_interest_line: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
+    # Decision 5: a callback leg the candidate asked for hears the short fixed
+    # return check in the interest line's slot (same reader afterwards).
+    interest_return: bool = False,
     post_call_answered: bool = False,
     consent_reply_out: Optional[list[str]] = None,
     bounce_mode: bool = False,
@@ -10102,6 +10105,10 @@ async def run_phone_gate(
             # the candidate may have just heard is the double-opener this lane
             # has shipped before, so the uncertain case says nothing further.
             has_role = isinstance(role_title, str) and bool(role_title.strip())
+            if interest_role is not None and interest_return:
+                _log.info("unknown_event", error_type="phone_interest", error_category="asked", schema="return")
+                await _say(phone_interest.interest_return_text(interest_role))
+                return True
             if interest_role is not None:
                 # The interest line in the role line's slot (I2): model-worded
                 # each call (addendum 2, X1), the fixed line on any miss.

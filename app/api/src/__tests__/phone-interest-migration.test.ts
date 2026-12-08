@@ -138,3 +138,16 @@ describe('0167 Christy: Not interested tag', () => {
     }
   });
 });
+
+describe('0167 the callback leg (decision 5)', () => {
+  it('true only for a scheduled newest attempt whose newest fulfilled appointment the candidate asked for', () => {
+    const f = fn(MIGRATION_0167, 'phone_session_callback_leg');
+    expect(f).toContain('order by a.admitted_at desc, a.attempt_seq desc');
+    expect(f).toContain(") = 'scheduled'");
+    expect(f).toContain("p.status = 'fulfilled'");
+    expect(f).toContain(") = 'candidate_voice'");
+    expect(f).toContain('stable');
+    expect(f).toMatch(/coalesce\(\([\s\S]*\), false\)/);
+    expect(MIGRATION_0167).toContain('grant execute on function screening_v2.phone_session_callback_leg(uuid)\n  to service_role;');
+  });
+});

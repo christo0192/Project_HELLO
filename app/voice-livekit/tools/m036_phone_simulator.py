@@ -279,6 +279,8 @@ def _scenario_worker_context(value: dict) -> dict | None:
         out["candidate_evidence"] = dict(context["candidate_evidence"])
     if context.get("interest_check") is True:
         out["interest_check"] = True
+        if context.get("interest_callback_leg") is True:  # decision 5: a candidate-asked callback leg
+            out["interest_callback_leg"] = True
     if isinstance(context.get("role_title"), str) and context["role_title"].strip():
         out["role_title"] = context["role_title"].strip()
     return out or None
