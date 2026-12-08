@@ -884,3 +884,159 @@ export function createSupabasePartnerMailStore(client: SupabaseClient): PartnerM
     },
   };
 }
+
+// ── Status and results back to Ashby (M042 part B, S6) ─────────────────────────
+//
+// What the update sender reads and writes besides `partner_assessment_view`. Every read or write
+// after the first is scoped by the connection id; the first (`assessmentConnection`) finds the
+// connection of the job's own assessment id. `readKeyMaterial` is the ONLY read that returns the
+// sealed customer key: its answer goes to secrets.ts and nowhere else (never a log, a row or an error).
+
+export type AshbyKeySource = 'none' | 'stored' | 'home_env';
+export type AshbyKeyStatus = 'unset' | 'ok' | 'invalid';
+
+export interface PartnerKeyMaterial {
+  connectionId: string;
+  isHome: boolean;
+  source: AshbyKeySource;
+  status: AshbyKeyStatus;
+  /** The sealed key (`v1.` format) for source `stored`, else null. Secret at rest: secrets.ts only. */
+  sealed: string | null;
+  /** First 8 hex of sha256(Ashby key), or null. */
+  fingerprint: string | null;
+}
+
+export interface RecordSentArgs {
+  connectionId: string;
+  assessmentId: string;
+  viewCode: string;
+  viewDigest: string;
+  complete: boolean;
+  now: string;
+}
+
+export type RecordSentAnswer = { status: 'ok'; state: string } | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+export type RecordFailedAnswer = { status: 'ok'; first: boolean } | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+export type RequeueAnswer = { status: 'ok'; scanned: number; queued: number } | { status: 'invalid_request' | 'unexpected' };
+
+export interface PartnerUpdateStore {
+  /** The connection of an assessment, by the update job's own assessment id; null when unknown. */
+  assessmentConnection(assessmentId: string): Promise<string | null>;
+  /** `partner_assessment_view` (0166), scoped to the connection. */
+  readAssessmentView(connectionId: string, assessmentId: string): Promise<AssessmentViewAnswer>;
+  /** The connection's key source, status, fingerprint and (stored) sealed key. */
+  readKeyMaterial(connectionId: string): Promise<PartnerKeyMaterial | null>;
+  /** `partner_update_record_sent` (0210). */
+  recordSent(args: RecordSentArgs): Promise<RecordSentAnswer>;
+  /** `partner_update_record_failed` (0210). */
+  recordFailed(connectionId: string, assessmentId: string, now: string): Promise<RecordFailedAnswer>;
+  /**
+   * The key's status, only while the key is still the one that was used (same source, same
+   * fingerprint): a key the operator replaced meanwhile is never marked by an old answer.
+   */
+  setKeyStatus(connectionId: string, used: { source: AshbyKeySource; fingerprint: string | null }, status: 'ok' | 'invalid', now: string): Promise<boolean>;
+  /** `partner_reconcile_book_assessments` (0166). */
+  reconcileBookAssessments(now: string, limit: number): Promise<ReconcileAnswer>;
+  /** `partner_requeue_failed_updates` (0210). */
+  requeueFailedUpdates(now: string, limit: number): Promise<RequeueAnswer>;
+}
+
+const KEY_SOURCES: readonly AshbyKeySource[] = ['none', 'stored', 'home_env'];
+const KEY_STATUSES: readonly AshbyKeyStatus[] = ['unset', 'ok', 'invalid'];
+const FINGERPRINT_RE = /^[a-f0-9]{8}$/;
+
+export function createSupabasePartnerUpdateStore(client: SupabaseClient): PartnerUpdateStore {
+  const invitations = createSupabasePartnerInvitationStore(client);
+  async function call(fn: string, args: Record<string, unknown>, failure: string): Promise<Row> {
+    const { data, error } = await client.rpc(fn, args);
+    if (error) throw new Error(failure);
+    return asRow(data);
+  }
+  return {
+    async assessmentConnection(assessmentId) {
+      const { data, error } = await client.from('partner_assessments')
+        .select('connection_id')
+        .eq('id', assessmentId)
+        .maybeSingle();
+      if (error) throw new Error('ashby_partner_update_assessment_read_error');
+      return data ? str((data as Row).connection_id) : null;
+    },
+
+    readAssessmentView: (connectionId, assessmentId) => invitations.readAssessmentView(connectionId, assessmentId),
+
+    async readKeyMaterial(connectionId) {
+      const { data, error } = await client.from('partner_connections')
+        .select('id,is_home,ashby_key_source,ashby_key_status,ashby_key_ciphertext,ashby_key_fingerprint')
+        .eq('id', connectionId)
+        .maybeSingle();
+      if (error) throw new Error('ashby_partner_update_key_read_error');
+      if (!data) return null;
+      const row = data as Row;
+      const source = oneOf(row.ashby_key_source, KEY_SOURCES);
+      const status = oneOf(row.ashby_key_status, KEY_STATUSES);
+      const id = str(row.id);
+      if (!source || !status || !id) return null;
+      const fp = str(row.ashby_key_fingerprint);
+      return {
+        connectionId: id,
+        isHome: row.is_home === true,
+        source,
+        status,
+        sealed: source === 'stored' ? str(row.ashby_key_ciphertext) : null,
+        fingerprint: fp !== null && FINGERPRINT_RE.test(fp) ? fp : null,
+      };
+    },
+
+    async recordSent(a) {
+      const row = await call('partner_update_record_sent', {
+        p_connection_id: a.connectionId,
+        p_assessment_id: a.assessmentId,
+        p_view_code: a.viewCode,
+        p_view_digest: a.viewDigest,
+        p_complete: a.complete,
+        p_now: a.now,
+      }, 'ashby_partner_update_record_sent_rpc_error');
+      if (row.status === 'ok') {
+        const state = str(row.state);
+        return state ? { status: 'ok', state } : { status: 'unexpected' };
+      }
+      return { status: oneOf(row.status, ['not_found', 'invalid_request'] as const) ?? 'unexpected' };
+    },
+
+    async recordFailed(connectionId, assessmentId, now) {
+      const row = await call('partner_update_record_failed', {
+        p_connection_id: connectionId,
+        p_assessment_id: assessmentId,
+        p_now: now,
+      }, 'ashby_partner_update_record_failed_rpc_error');
+      if (row.status === 'ok') {
+        return typeof row.first === 'boolean' ? { status: 'ok', first: row.first } : { status: 'unexpected' };
+      }
+      return { status: oneOf(row.status, ['not_found', 'invalid_request'] as const) ?? 'unexpected' };
+    },
+
+    async setKeyStatus(connectionId, used, status, now) {
+      let q = client.from('partner_connections')
+        .update({ ashby_key_status: status, updated_at: now })
+        .eq('id', connectionId)
+        .eq('ashby_key_source', used.source);
+      q = used.fingerprint === null ? q.is('ashby_key_fingerprint', null) : q.eq('ashby_key_fingerprint', used.fingerprint);
+      const { data, error } = await q.select('id');
+      if (error) throw new Error('ashby_partner_update_key_status_error');
+      return Array.isArray(data) && data.length === 1;
+    },
+
+    reconcileBookAssessments: (now, limit) => invitations.reconcileBookAssessments(now, limit),
+
+    async requeueFailedUpdates(now, limit) {
+      const row = await call('partner_requeue_failed_updates', { p_now: now, p_limit: limit },
+        'ashby_partner_update_requeue_rpc_error');
+      if (row.status === 'ok') {
+        const scanned = int(row.scanned);
+        const queued = int(row.queued);
+        return scanned === null || queued === null ? { status: 'unexpected' } : { status: 'ok', scanned, queued };
+      }
+      return { status: row.status === 'invalid_request' ? 'invalid_request' : 'unexpected' };
+    },
+  };
+}

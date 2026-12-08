@@ -14,7 +14,8 @@
  * so the wait spends no attempt and never ages the row into outcome_unknown; a deferral before the
  * claim releases nothing; a failed release still defers.
  * Logs: no address, name, link or token. Runtime: null unless both switches are on; building it does
- * no I/O; claims only the mail queue, only while both switches are on.
+ * no I/O; claims the mail queue only while both switches are on (S6: the update queue has its own
+ * switch, ashby-partner-update-worker.test.ts).
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
@@ -574,7 +575,7 @@ describe('partner runtime', () => {
     }
   });
 
-  it('building it does no I/O and arms no timer; it claims only the mail queue', () => {
+  it('building it does no I/O and arms no timer; with only the mail switch it claims only the mail queue', () => {
     const { client, calls } = recordingClient();
     const timers: number[] = [];
     const rt = createAshbyPartnerRuntime({
@@ -583,8 +584,10 @@ describe('partner runtime', () => {
     expect(rt).not.toBeNull();
     expect(calls).toEqual([]);
     expect(timers).toEqual([]);
-    expect(rt!.queues).toEqual(['ashby-partner-mail']);
-    expect(rt!.queues).not.toContain('ashby-partner-update');
+    // Slice S6: one runner over both queues, each claimed only while its own switch is on (R3).
+    expect(rt!.queues).toEqual(['ashby-partner-mail', 'ashby-partner-update']);
+    expect(rt!.shouldClaim('ashby-partner-mail')).toBe(true);
+    expect(rt!.shouldClaim('ashby-partner-update')).toBe(false);
   });
 
   it('drives a real queue job end to end, and claims nothing once a switch is off', async () => {

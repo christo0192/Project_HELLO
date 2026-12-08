@@ -1,19 +1,25 @@
 /**
- * ashby-partner/runtime.ts — the Ashby partner runtime (M042 part B, S2).
+ * ashby-partner/runtime.ts — the Ashby partner runtime (M042 part B, S2 mail; S6 status back to Ashby).
  *
  * WITH THE SHIPPED DEFAULTS THIS CONSTRUCTS NOTHING. `createAshbyPartnerRuntime` returns null unless
- * `ASHBY_PARTNER_ENABLED` and `ASHBY_PARTNER_MAIL_ENABLED` are both the literal `true`. Building it does
- * no I/O: no database call, no provider call, no timer until `scheduler.start()`.
+ * `ASHBY_PARTNER_ENABLED` is the literal `true` AND at least one of `ASHBY_PARTNER_MAIL_ENABLED` and
+ * `ASHBY_PARTNER_UPDATES_ENABLED` is. Building it does no I/O: no database call, no provider or Ashby
+ * call, no timer until `scheduler.start()`.
  *
- * WHAT IT RUNS (this slice).
- *   ashby-partner-mail    ONE queue runner, claiming ONLY the queue `ashby-partner-mail` (ruling R3),
- *                         and only while both switches are on (read per poll, fail closed). Handler:
- *                         mail/worker.ts. Concurrency 1. The `ashby-partner-update` queue is NOT
- *                         claimed here (slice S6 adds its own runner behind its own switch).
- *   ashby-partner-expire  every 5 minutes: `partner_expire_invitations` (closes unused invitations past
- *                         their deadline and queues their update jobs), while the partner switch is on.
- * Not here (later slices): the update sender, the reconcile loop, the delivery-status poll and the
- * request-log pruning.
+ * WHAT IT RUNS.
+ *   ashby-partner-queue      ONE queue runner over two queues (ruling R3), each claimed ONLY while
+ *                            its own switch is on (read per poll, fail closed):
+ *                              `ashby-partner-mail`   partner + mail switch     mail/worker.ts
+ *                              `ashby-partner-update` partner + updates switch  update-worker.ts
+ *                            Concurrency 2.
+ *   ashby-partner-expire     every 5 minutes, while mail or updates are on: `partner_expire_invitations`
+ *                            (closes unused invitations past their deadline, queues their update jobs).
+ *   ashby-partner-reconcile  every 60 seconds, while updates are on (ruling R4, instead of triggers):
+ *                            `partner_reconcile_book_assessments` (links bookings and rounds, queues an
+ *                            update job when what it sees changed), then `partner_requeue_failed_updates`
+ *                            (an update that failed an hour ago is queued again). Both are SQL: this
+ *                            loop queues nothing itself.
+ * Not here (later slices): the delivery-status poll and the request-log pruning.
  *
  * Pattern of `lib/r1/runtime.ts`: its own Queue on the Postgres adapter, its own runner and scheduler,
  * queue events logged as a queue name and a kind only (never a payload or an id).
@@ -32,12 +38,23 @@ import {
 } from '../../lib/scheduler.js';
 import { createLogger, type LoggerDeps } from '../../lib/logger.js';
 import { supabase } from '../../lib/supabase.js';
-import { loadAshbyPartnerConfig, loadHikuMailConfig, type AshbyPartnerConfig, type HikuMailConfig } from './config.js';
+import { r1VerdictAlwaysActsEnabled } from '../../lib/r1/config.js';
+import {
+  homeAshbyApiKey,
+  homeAshbyWritesActive,
+  loadAshbyPartnerConfig,
+  loadAshbyPartnerUpdatesConfig,
+  loadHikuMailConfig,
+  type AshbyPartnerUpdatesConfig,
+  type HikuMailConfig,
+} from './config.js';
 import {
   createSupabasePartnerInvitationStore,
   createSupabasePartnerMailStore,
+  createSupabasePartnerUpdateStore,
   type PartnerInvitationStore,
   type PartnerMailStore,
+  type PartnerUpdateStore,
 } from './store.js';
 import type { HikuMailPort } from './mail/port.js';
 import {
@@ -47,11 +64,21 @@ import {
   hikuMailLogSink,
   type HikuMailLogLine,
 } from './mail/worker.js';
+import { createAshbyUpdateClient, type AshbyUpdateClient } from './ashby-update.js';
+import {
+  HIKU_UPDATE_QUEUE,
+  createHikuUpdateHandler,
+  hikuUpdateLogSink,
+  type HikuUpdateLogLine,
+} from './update-worker.js';
 
 export const ASHBY_PARTNER_RUNTIME_BOUNDS = Object.freeze({
-  mailPollMs: 15_000,
+  queuePollMs: 15_000,
   expirePollMs: 5 * 60_000,
   expireBatch: 100,
+  reconcilePollMs: 60_000,
+  reconcileBatch: 200,
+  requeueBatch: 100,
   jobLeaseSeconds: 120,
   mailMaxBackoffMs: 3 * 3600_000,
 });
@@ -63,11 +90,15 @@ export interface AshbyPartnerRuntimeOptions {
   queue?: Queue;
   invitationStore?: Pick<PartnerInvitationStore, 'claimMail' | 'settleMail' | 'releaseMail' | 'expireInvitations'>;
   mailStore?: PartnerMailStore;
+  updateStore?: PartnerUpdateStore;
   port?: (config: HikuMailConfig) => HikuMailPort | null;
+  /** The Ashby client (tests inject one with a test transport). */
+  ashbyClient?: AshbyUpdateClient;
   now?: () => Date;
   owner?: string;
   logger?: LoggerDeps;
   mailLog?: (line: HikuMailLogLine) => void;
+  updateLog?: (line: HikuUpdateLogLine) => void;
   scheduler?: Pick<LoopSchedulerOptions, 'setTimer' | 'clearTimer' | 'random' | 'now'>;
 }
 
@@ -75,24 +106,34 @@ export interface AshbyPartnerRuntimeHandle {
   readonly scheduler: LoopSchedulerHandle;
   readonly runner: QueueRunnerHandle;
   readonly queue: Queue;
-  /** The queue names this runtime claims from. */
+  /** The queue names this runtime may claim from (each only while its own switch is on). */
   readonly queues: readonly string[];
   readonly loopIntervalsMs: Readonly<Record<string, number>>;
+  /** The claim rule, as the runner asks it per poll (exposed for tests). */
+  shouldClaim(queueName: string): boolean;
   /** Drive one pass of every loop (tests; production uses the scheduler). */
   tickAll(): Promise<void>;
   stop(): Promise<void>;
 }
 
-function switchesOn(partner: AshbyPartnerConfig, mail: HikuMailConfig): boolean {
-  return partner.enabled && mail.mailEnabled;
+interface Switches {
+  partner: boolean;
+  mail: boolean;
+  updates: boolean;
 }
 
 export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = {}): AshbyPartnerRuntimeHandle | null {
   const env = options.env ?? ((): NodeJS.ProcessEnv => process.env);
-  const partnerConfig = (): AshbyPartnerConfig => loadAshbyPartnerConfig(env());
   const mailConfig = (): HikuMailConfig => loadHikuMailConfig(env());
-  // THE GATE. Nothing below runs unless both switches are exactly "true".
-  if (!switchesOn(partnerConfig(), mailConfig())) return null;
+  const updatesConfig = (): AshbyPartnerUpdatesConfig => loadAshbyPartnerUpdatesConfig(env());
+  const switches = (): Switches => ({
+    partner: loadAshbyPartnerConfig(env()).enabled,
+    mail: mailConfig().mailEnabled,
+    updates: updatesConfig().updatesEnabled,
+  });
+  // THE GATE. Nothing below runs unless the partner switch and one of the two work switches are "true".
+  const initial = switches();
+  if (!initial.partner || (!initial.mail && !initial.updates)) return null;
 
   const logger = createLogger('ashby-partner-runtime', options.logger);
   const client = options.client ?? (supabase as unknown as SupabaseClient);
@@ -103,10 +144,12 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
   });
   const invitationStore = options.invitationStore ?? createSupabasePartnerInvitationStore(client);
   const mailStore = options.mailStore ?? createSupabasePartnerMailStore(client);
+  const updateStore = options.updateStore ?? createSupabasePartnerUpdateStore(client);
   const clock = options.now ?? ((): Date => new Date());
   const owner = options.owner ?? `ashby-partner-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const webOrigin = (): string => env().WEB_ORIGIN ?? 'http://localhost:5173';
 
-  const handler = createHikuMailHandler({
+  const mailHandler = createHikuMailHandler({
     store: {
       claimMail: (id, now) => invitationStore.claimMail(id, now),
       settleMail: (args) => invitationStore.settleMail(args),
@@ -117,30 +160,58 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
       isSuppressed: (h) => mailStore.isSuppressed(h),
     },
     config: mailConfig,
-    partnerEnabled: () => partnerConfig().enabled,
+    partnerEnabled: () => switches().partner,
     port: options.port ?? createHikuMailPort,
-    webOrigin: () => env().WEB_ORIGIN ?? 'http://localhost:5173',
+    webOrigin,
     now: clock,
     log: options.mailLog ?? hikuMailLogSink(options.logger),
   });
 
+  // Constructed lazily on the first update job: building the runtime touches no Ashby client.
+  let ashbyClient: AshbyUpdateClient | null = options.ashbyClient ?? null;
+  const updateHandler = createHikuUpdateHandler({
+    store: updateStore,
+    partnerEnabled: () => switches().partner,
+    updatesConfig,
+    homeWritesActive: () => homeAshbyWritesActive(env()),
+    homeApiKey: () => homeAshbyApiKey(env()),
+    alwaysActs: () => r1VerdictAlwaysActsEnabled(env()),
+    webOrigin,
+    client: {
+      send: (apiKey, body) => {
+        ashbyClient ??= createAshbyUpdateClient();
+        return ashbyClient.send(apiKey, body);
+      },
+    },
+    now: clock,
+    log: options.updateLog ?? hikuUpdateLogSink(options.logger),
+  });
+
+  /** Each queue only while its own switch (and the partner switch) is on. A throw is "do not claim". */
+  const shouldClaim = (queueName: string): boolean => {
+    const s = switches();
+    if (!s.partner) return false;
+    if (queueName === HIKU_MAIL_QUEUE) return s.mail;
+    if (queueName === HIKU_UPDATE_QUEUE) return s.updates;
+    return false;
+  };
+
   const runner = createQueueRunner({
     queue,
-    handlers: { [HIKU_MAIL_QUEUE]: handler },
+    handlers: { [HIKU_MAIL_QUEUE]: mailHandler, [HIKU_UPDATE_QUEUE]: updateHandler },
     owner,
-    // Claimed only while BOTH switches are on, read per poll; a throw is "do not claim".
-    shouldClaim: (queueName: string): boolean =>
-      queueName === HIKU_MAIL_QUEUE && switchesOn(partnerConfig(), mailConfig()),
+    shouldClaim,
     leaseSeconds: ASHBY_PARTNER_RUNTIME_BOUNDS.jobLeaseSeconds,
-    concurrency: 1,
-    pollMs: ASHBY_PARTNER_RUNTIME_BOUNDS.mailPollMs,
+    concurrency: 2,
+    pollMs: ASHBY_PARTNER_RUNTIME_BOUNDS.queuePollMs,
     onEvent: (event) => {
       logger.info('unknown_event', { error_category: `hiku_queue_${event.kind}`, error_type: event.queueName });
     },
   });
 
   const expireTick = async (): Promise<boolean> => {
-    if (!partnerConfig().enabled) return false;
+    const s = switches();
+    if (!s.partner || (!s.mail && !s.updates)) return false;
     try {
       const answer = await invitationStore.expireInvitations(clock().toISOString(), ASHBY_PARTNER_RUNTIME_BOUNDS.expireBatch);
       if (answer.status !== 'ok') {
@@ -155,16 +226,49 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
     }
   };
 
+  /** R4: the SQL reconcile pass and the failed-send backstop. Queues nothing itself. */
+  const reconcileTick = async (): Promise<boolean> => {
+    const s = switches();
+    if (!s.partner || !s.updates) return false;
+    let worked = false;
+    const nowIso = clock().toISOString();
+    try {
+      const answer = await updateStore.reconcileBookAssessments(nowIso, ASHBY_PARTNER_RUNTIME_BOUNDS.reconcileBatch);
+      if (answer.status !== 'ok') {
+        logger.warn('unknown_event', { error_category: 'hiku_reconcile_error', error_type: answer.status });
+      } else if (answer.queued > 0) {
+        logger.info('unknown_event', { error_category: 'hiku_reconcile_queued', status: answer.queued });
+        worked = true;
+      }
+    } catch {
+      logger.warn('unknown_event', { error_category: 'hiku_reconcile_throw' });
+    }
+    try {
+      const answer = await updateStore.requeueFailedUpdates(nowIso, ASHBY_PARTNER_RUNTIME_BOUNDS.requeueBatch);
+      if (answer.status !== 'ok') {
+        logger.warn('unknown_event', { error_category: 'hiku_requeue_error', error_type: answer.status });
+      } else if (answer.queued > 0) {
+        logger.info('unknown_event', { error_category: 'hiku_requeue_queued', status: answer.queued });
+        worked = true;
+      }
+    } catch {
+      logger.warn('unknown_event', { error_category: 'hiku_requeue_throw' });
+    }
+    return worked;
+  };
+
   const loopIntervalsMs = {
-    'ashby-partner-mail': ASHBY_PARTNER_RUNTIME_BOUNDS.mailPollMs,
+    'ashby-partner-queue': ASHBY_PARTNER_RUNTIME_BOUNDS.queuePollMs,
     'ashby-partner-expire': ASHBY_PARTNER_RUNTIME_BOUNDS.expirePollMs,
+    'ashby-partner-reconcile': ASHBY_PARTNER_RUNTIME_BOUNDS.reconcilePollMs,
   } as const;
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
     metricPrefix: 'ashby_partner',
     loops: [
-      { name: 'ashby-partner-mail', intervalMs: loopIntervalsMs['ashby-partner-mail'], tick: queueRunnerTick(runner) },
+      { name: 'ashby-partner-queue', intervalMs: loopIntervalsMs['ashby-partner-queue'], tick: queueRunnerTick(runner) },
       { name: 'ashby-partner-expire', intervalMs: loopIntervalsMs['ashby-partner-expire'], tick: expireTick },
+      { name: 'ashby-partner-reconcile', intervalMs: loopIntervalsMs['ashby-partner-reconcile'], tick: reconcileTick },
     ],
   });
 
@@ -172,11 +276,13 @@ export function createAshbyPartnerRuntime(options: AshbyPartnerRuntimeOptions = 
     scheduler,
     runner,
     queue,
-    queues: Object.freeze([HIKU_MAIL_QUEUE]),
+    queues: Object.freeze([HIKU_MAIL_QUEUE, HIKU_UPDATE_QUEUE]),
     loopIntervalsMs,
+    shouldClaim,
     async tickAll(): Promise<void> {
       await runner.tick();
       await expireTick();
+      await reconcileTick();
     },
     async stop(): Promise<void> {
       await scheduler.stop();

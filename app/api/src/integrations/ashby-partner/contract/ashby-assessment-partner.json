@@ -4,8 +4,11 @@
     "guide": "https://developers.ashbyhq.com/docs/creating-an-assessments-integration",
     "assessment.list": "https://developers.ashbyhq.com/reference/assessmentlist-implemented-by-partner",
     "assessment.start": "https://developers.ashbyhq.com/reference/assessmentstart",
-    "assessment.cancel": "https://developers.ashbyhq.com/reference/assessmentcancel"
+    "assessment.cancel": "https://developers.ashbyhq.com/reference/assessmentcancel",
+    "assessment.update": "https://developers.ashbyhq.com/reference/assessmentupdate"
   },
+  "updateReadOn": "2026-12-09",
+  "updateNote": "assessment.update is implemented by ASHBY and called by the partner (HIKU slice S6, ashby-update.ts). Transcribed from its reference page on updateReadOn: POST https://api.ashbyhq.com/assessment.update, permission candidatesWrite, the same HTTP basic scheme (the customer's Ashby key as the user name, a blank password). Ashby also allows null for assessment_status, assessment_result, assessment_profile_url, cancelled_reason, metadata, description and isInternal; HIKU never sends null, so the null branch is left out. Two rules this subset cannot express are tested in TypeScript: assessment_status is required unless cancelled_reason is set, and assessment_profile_url (type url) is required when assessment_result is set. isInternal ('Whether the field was generated internally by Ashby') is never sent. This operation's ErrorResponse has no errorInfo: errors is a list of { message, parameter? }. The examples are invented.",
   "note": "Request and response schemas of the three partner-implemented operations, transcribed from Ashby's published OpenAPI reference pages on the date above (JSON Schema subset: type, properties, required, enum, format, items, allOf, oneOf, $ref). Ashby's success and error 200 bodies are a oneOf whose branches overlap (results is not required), so tests validate a body against the branch it claims. Security scheme: HTTP basic, 'Put your API key as the basic auth username and leave the password blank.' The examples are invented.",
   "security": {
     "type": "http",
@@ -95,6 +98,58 @@
           "properties": { "results": { "type": "array", "items": { "$ref": "#/components/AssessmentListItem" } } }
         }
       ]
+    },
+    "AssessmentDataValue": {
+      "type": "object",
+      "required": ["identifier", "label", "type", "value"],
+      "properties": {
+        "identifier": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "boolean_success", "numeric_score", "numeric_duration_milliseconds", "numeric_duration_minutes",
+            "single_sign_on_url", "string", "numeric_timestamp_milliseconds", "url"
+          ]
+        },
+        "value": { "oneOf": [{ "type": "boolean" }, { "type": "number" }, { "type": "string" }] },
+        "isInternal": { "type": "boolean" }
+      }
+    },
+    "AssessmentUpdateRequest": {
+      "type": "object",
+      "required": ["assessment_id", "timestamp"],
+      "properties": {
+        "assessment_id": { "type": "string" },
+        "timestamp": { "type": "number" },
+        "assessment_status": { "$ref": "#/components/AssessmentDataValue" },
+        "assessment_profile_url": { "$ref": "#/components/AssessmentDataValue" },
+        "assessment_result": { "$ref": "#/components/AssessmentDataValue" },
+        "cancelled_reason": { "$ref": "#/components/AssessmentDataValue" },
+        "metadata": { "type": "array", "items": { "$ref": "#/components/AssessmentDataValue" } }
+      }
+    },
+    "AssessmentUpdateSuccessResponse": {
+      "type": "object",
+      "required": ["success", "results"],
+      "properties": {
+        "success": { "type": "boolean", "enum": [true] },
+        "results": { "type": "object", "required": ["assessmentId"], "properties": { "assessmentId": { "type": "string" } } }
+      }
+    },
+    "ErrorDetail": {
+      "type": "object",
+      "required": ["message"],
+      "properties": { "message": { "type": "string" }, "parameter": { "type": "string" } }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "required": ["success", "errors"],
+      "properties": {
+        "success": { "type": "boolean", "enum": [false] },
+        "errors": { "type": "array", "items": { "$ref": "#/components/ErrorDetail" } }
+      }
     }
   },
   "operations": {
@@ -212,6 +267,28 @@
         }
       },
       "example": { "assessment_id": "4b1f8c2a-0000-4000-8000-00000000c001" }
+    },
+    "assessment.update": {
+      "implementedBy": "ashby",
+      "method": "POST",
+      "url": "https://api.ashbyhq.com/assessment.update",
+      "permission": "candidatesWrite",
+      "request": { "$ref": "#/components/AssessmentUpdateRequest" },
+      "responses": {
+        "200": {
+          "oneOf": [
+            { "$ref": "#/components/AssessmentUpdateSuccessResponse" },
+            { "$ref": "#/components/ErrorResponse" }
+          ]
+        }
+      },
+      "example": {
+        "assessment_id": "4b1f8c2a-0000-4000-8000-00000000c001",
+        "timestamp": 1765263600000,
+        "assessment_status": { "identifier": "status", "label": "Status", "type": "string", "value": "Started" }
+      },
+      "successExample": { "success": true, "results": { "assessmentId": "4b1f8c2a-0000-4000-8000-00000000c001" } },
+      "errorExample": { "success": false, "errors": [{ "message": "Example error message" }] }
     }
   }
 }

@@ -257,6 +257,9 @@ describe('0138 shape', () => {
       '0208_phone_routing_lanes.sql',
       // 0209_impact_routing_lane.sql re-declares the impact view and its 0190 copies (one marked hunk).
       '0209_impact_routing_lane.sql',
+      // 0210_hiku_ashby_updates.sql (Ashby partner API, M042 part B S6) adds three partner functions and one
+      // partner_assessments index; it touches none of these tables.
+      '0210_hiku_ashby_updates.sql',
     ]);
   });
 
