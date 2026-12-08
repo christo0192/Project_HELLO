@@ -9,7 +9,7 @@
  *      verbatim except the lines marked `-- 0163` and the one proof line split for the marked line
  *      after it;
  *   3. the marked lines do exactly the documented things, in both functions;
- *   4. the two internal helpers: invoker rights, pinned search_path, service_role only; the grants
+ *   4. the two internal helpers: invoker rights, pinned search_path, no API role (as 0143's helpers); the grants
  *      and comments re-stated; the comment on interview_round_consents.proof explains both forms.
  */
 import { describe, expect, it } from 'vitest';
@@ -106,15 +106,15 @@ describe('the two 0143 functions', () => {
 });
 
 describe('the helpers, grants and comments', () => {
-  it.each(['r1_meet_public_agreement_ok', 'r1_meet_public_agreement_covers'])('%s: invoker, immutable, pinned search_path, service_role only', (name) => {
+  it.each(['r1_meet_public_agreement_ok', 'r1_meet_public_agreement_covers'])('%s: invoker, immutable, pinned search_path, executable by no API role (as 0143 helpers)', (name) => {
     const text = functionText(SQL, name);
     const head = text.slice(0, text.indexOf('as $$'));
     expect(head).toMatch(/\bimmutable\b/);
     expect(head).toMatch(/\bsecurity invoker\b/);
     expect(head).toMatch(/set search_path = pg_catalog\n/);
     const sig = name === 'r1_meet_public_agreement_ok' ? '(jsonb)' : '(jsonb, jsonb)';
-    expect(SQL).toContain(`revoke all on function screening_v2.${name}${sig}\n  from public, anon, authenticated;`);
-    expect(SQL).toContain(`grant execute on function screening_v2.${name}${sig}\n  to service_role;`);
+    expect(SQL).toContain(`revoke all on function screening_v2.${name}${sig}\n  from public, anon, authenticated, service_role;`);
+    expect(SQL).not.toContain(`grant execute on function screening_v2.${name}`);
   });
 
   it('the agreement shape is closed: exactly the five keys and the two item keys, with the API bounds', () => {

@@ -6,6 +6,9 @@
 -- end. Any failed assertion raises and stops psql (ON_ERROR_STOP=1).
 --
 -- Sections:
+--   S0 the two 0163 helpers: invoker, immutable, search_path pg_catalog, boolean, one overload
+--      each, executable by no API role (service_role included), as 0143's internal helpers; and
+--      the two re-declared functions keep 0143's posture (security definer, volatile, search_path).
 --   S1 the five-box form (no agreement) writes exactly the nine proof fields of 0143, on create
 --      and on re-consent.
 --   S2 the single-checkbox form stores proof.agreement (the exact sentence and points) beside the
@@ -182,7 +185,7 @@ $$;
 
 -- The nine proof fields of 0143, exactly, for a row granted at p_now on our notice.
 create function _r1_single_consent_tests.nine(p_now timestamptz) returns jsonb
-language sql immutable as $$
+language sql stable as $$
   select jsonb_build_object(
     'decision', 'granted', 'captured_at', p_now, 'template_version', 'zzzz-single-consent-assert',
     'locale', 'en-IN', 'ip_prefix', '203.0.113.0/24', 'user_agent', 'single consent assert',
@@ -217,6 +220,53 @@ begin
     _r1_single_consent_tests.outcome(v_res) = 'booked:created' and v_set ->> 'status' = 'ok',
     v_res::text || ' ' || coalesce(v_set::text, 'null'));
   return (v_res ->> 'round_id')::uuid;
+end;
+$$;
+
+-- =============================================================================================
+-- S0. Catalog posture of what 0163 declares.
+-- =============================================================================================
+do $$
+declare
+  fn record;
+  r record;
+begin
+  for fn in
+    select * from (values
+      ('screening_v2.r1_meet_public_agreement_ok(jsonb)'),
+      ('screening_v2.r1_meet_public_agreement_covers(jsonb, jsonb)')
+    ) v(sig)
+  loop
+    perform _r1_single_consent_tests.assert('S0 ' || fn.sig || ' is an immutable security invoker helper returning boolean',
+      (select not x.prosecdef and x.provolatile = 'i'
+              and x.proconfig = array['search_path=pg_catalog']
+              and x.prorettype = 'boolean'::regtype
+         from pg_proc x where x.oid = fn.sig::regprocedure));
+    perform _r1_single_consent_tests.assert('S0 ' || fn.sig || ' is executable by no API role, service_role included',
+      not has_function_privilege('service_role', fn.sig, 'execute')
+      and not has_function_privilege('anon', fn.sig, 'execute')
+      and not has_function_privilege('authenticated', fn.sig, 'execute')
+      and not has_function_privilege('public', fn.sig, 'execute'));
+  end loop;
+  perform _r1_single_consent_tests.assert('S0 the two helpers are declared once each, and nothing else is named r1_meet_public_agreement*',
+    (select count(*) = 2 from pg_proc x
+      where x.pronamespace = 'screening_v2'::regnamespace and x.proname like 'r1\_meet\_public\_agreement%'));
+  for r in
+    select * from (values
+      ('screening_v2.r1_meet_create_round_from_public(uuid, uuid, uuid, text, text, timestamptz, timestamptz, uuid, jsonb, integer, integer, integer, text, integer, timestamptz)'),
+      ('screening_v2.r1_meet_public_reconsent(text, jsonb, timestamptz)')
+    ) v(sig)
+  loop
+    perform _r1_single_consent_tests.assert('S0 ' || split_part(r.sig, '(', 1) || ' keeps its posture: security definer, volatile, search_path, service_role only',
+      (select x.prosecdef and x.provolatile = 'v'
+              and x.proconfig = array['search_path=pg_catalog, screening_v2']
+              and x.prorettype = 'jsonb'::regtype
+         from pg_proc x where x.oid = r.sig::regprocedure)
+      and has_function_privilege('service_role', r.sig, 'execute')
+      and not has_function_privilege('anon', r.sig, 'execute')
+      and not has_function_privilege('authenticated', r.sig, 'execute')
+      and not has_function_privilege('public', r.sig, 'execute'));
+  end loop;
 end;
 $$;
 

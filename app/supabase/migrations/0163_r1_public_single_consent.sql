@@ -32,7 +32,9 @@
 --      agreement whose items are not exactly the newest notice's required keys is refused
 --      consent_incomplete (at each of the three places the form's consent meets the notice);
 --      the proof gains `agreement` only when one was sent.
---   §5 grants and comments re-stated, and a comment on interview_round_consents.proof.
+--   §5 grants and comments re-stated, and a comment on interview_round_consents.proof. The two
+--      helpers, like 0143's internal helpers, are executable by no API role (service_role
+--      included): only the two security definer functions call them.
 --
 -- No table, column, index, trigger, notice release or template change; no existing row is read
 -- for change, updated or deleted. Forward-only and re-runnable (`create or replace`).
@@ -680,20 +682,18 @@ $$;
 -- §5. Privileges and comments.
 -- ---------------------------------------------------------------------------------------------
 revoke all on function screening_v2.r1_meet_public_agreement_ok(jsonb)
-  from public, anon, authenticated;
-grant execute on function screening_v2.r1_meet_public_agreement_ok(jsonb)
-  to service_role;
+  from public, anon, authenticated, service_role;
 comment on function screening_v2.r1_meet_public_agreement_ok(jsonb) is
   '0163: internal. True when a public booking consent''s single-checkbox agreement has the closed '
-  'shape {form single_checkbox, version, id, text, items [{type, label}]}. Service-role only.';
+  'shape {form single_checkbox, version, id, text, items [{type, label}]}. Called only inside the '
+  'two security definer functions; executable by no API role, service_role included.';
 
 revoke all on function screening_v2.r1_meet_public_agreement_covers(jsonb, jsonb)
-  from public, anon, authenticated;
-grant execute on function screening_v2.r1_meet_public_agreement_covers(jsonb, jsonb)
-  to service_role;
+  from public, anon, authenticated, service_role;
 comment on function screening_v2.r1_meet_public_agreement_covers(jsonb, jsonb) is
   '0163: internal. True when the agreement''s item types are exactly the given required consent '
-  'keys, in any order. Service-role only.';
+  'keys, in any order. Called only inside the two security definer functions; executable by no API '
+  'role, service_role included.';
 
 revoke all on function screening_v2.r1_meet_create_round_from_public(uuid, uuid, uuid, text, text, timestamptz, timestamptz, uuid, jsonb, integer, integer, integer, text, integer, timestamptz)
   from public, anon, authenticated;
