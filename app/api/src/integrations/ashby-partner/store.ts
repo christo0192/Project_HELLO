@@ -764,3 +764,119 @@ export function createSupabasePartnerInvitationStore(client: SupabaseClient): Pa
     },
   };
 }
+
+// ── HIKU mail worker reads (M042 part B, S2) ───────────────────────────────────
+//
+// Narrow reads the mail worker needs besides the claim and settle RPCs. Each is scoped: the outbox
+// row by its id (it comes from the worker's own job), every other row by the connection id that row
+// carries. `readRenderFacts` is the ONLY read that returns personal data (the invitation address and
+// the candidate's name); its answer goes to the renderer and the provider, never to a log, a row or an
+// error. Errors are one fixed message per method.
+
+export interface MailOutboxFacts {
+  outboxId: string;
+  connectionId: string;
+  assessmentId: string;
+  status: MailOutboxStatus;
+  createdAt: string;
+}
+
+export interface MailRenderFacts {
+  origin: InvitationOrigin;
+  channel: string;
+  inviteId: string | null;
+  inviteGeneration: number;
+  inviteExpiresAt: string | null;
+  /** The invitation address (ruling R2). Personal data: renderer and provider only. */
+  inviteEmail: string | null;
+  jobName: string | null;
+  /** The candidate's stored name. Personal data: renderer only. */
+  candidateName: string | null;
+  companyName: string | null;
+  inviteTtlHours: number;
+}
+
+export interface PartnerMailStore {
+  /** The outbox row's ids, status and creation time (no personal data). */
+  readOutbox(outboxId: string): Promise<MailOutboxFacts | null>;
+  /** What the invitation mail is rendered from, read from the current rows. */
+  readRenderFacts(connectionId: string, assessmentId: string): Promise<MailRenderFacts | null>;
+  /** Mails sent since the start of the given IST day (every connection). */
+  countSentSince(sinceIso: string): Promise<number>;
+  /** True when any of the given HMACs is suppressed. */
+  isSuppressed(hmacs: readonly string[]): Promise<boolean>;
+}
+
+const HMAC_RE = /^[a-f0-9]{64}$/;
+
+export function createSupabasePartnerMailStore(client: SupabaseClient): PartnerMailStore {
+  return {
+    async readOutbox(outboxId) {
+      const { data, error } = await client.from('partner_mail_outbox')
+        .select('id,connection_id,assessment_id,status,created_at')
+        .eq('id', outboxId)
+        .maybeSingle();
+      if (error) throw new Error('ashby_partner_mail_outbox_read_error');
+      if (!data) return null;
+      const row = data as Row;
+      const status = oneOf(row.status, MAIL_OUTBOX_STATUSES);
+      const ids = [str(row.id), str(row.connection_id), str(row.assessment_id), str(row.created_at)];
+      if (!status || ids.some((x) => x === null)) return null;
+      return { outboxId: ids[0]!, connectionId: ids[1]!, assessmentId: ids[2]!, status, createdAt: ids[3]! };
+    },
+
+    async readRenderFacts(connectionId, assessmentId) {
+      const a = await client.from('partner_assessments')
+        .select('origin,channel,invite_id,invite_generation,invite_expires_at,invite_email,job_name,candidate_id')
+        .eq('connection_id', connectionId)
+        .eq('id', assessmentId)
+        .maybeSingle();
+      if (a.error) throw new Error('ashby_partner_mail_facts_read_error');
+      if (!a.data) return null;
+      const row = a.data as Row;
+      const o = origin(row.origin);
+      const candidateId = str(row.candidate_id);
+      if (!o || !candidateId) return null;
+      const [c, cand] = await Promise.all([
+        client.from('partner_connections').select('company_display_name,invite_ttl_hours')
+          .eq('id', connectionId).maybeSingle(),
+        client.from('candidates').select('name').eq('id', candidateId).maybeSingle(),
+      ]);
+      if (c.error || cand.error) throw new Error('ashby_partner_mail_facts_read_error');
+      if (!c.data) return null;
+      const conn = c.data as Row;
+      return {
+        origin: o,
+        channel: String(row.channel),
+        inviteId: str(row.invite_id),
+        inviteGeneration: int(row.invite_generation) ?? 1,
+        inviteExpiresAt: str(row.invite_expires_at),
+        inviteEmail: str(row.invite_email),
+        jobName: str(row.job_name),
+        candidateName: cand.data ? str((cand.data as Row).name) : null,
+        companyName: str(conn.company_display_name),
+        inviteTtlHours: int(conn.invite_ttl_hours) ?? 168,
+      };
+    },
+
+    async countSentSince(sinceIso) {
+      const { count, error } = await client.from('partner_mail_outbox')
+        .select('id', { count: 'exact', head: true })
+        .gte('sent_at', sinceIso);
+      if (error || typeof count !== 'number') throw new Error('ashby_partner_mail_count_error');
+      return count;
+    },
+
+    async isSuppressed(hmacs) {
+      // At most two: the address hashed under the current and the previous key.
+      const list = hmacs.filter((h) => HMAC_RE.test(h)).slice(0, 2);
+      if (list.length === 0) return false;
+      const { data, error } = await client.from('partner_mail_suppressions')
+        .select('email_hmac')
+        .in('email_hmac', list)
+        .limit(1);
+      if (error) throw new Error('ashby_partner_mail_suppression_read_error');
+      return Array.isArray(data) && data.length > 0;
+    },
+  };
+}

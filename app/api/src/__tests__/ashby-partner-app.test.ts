@@ -172,12 +172,13 @@ describe('isolation from the custom Ashby integration (ruling M2)', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('app.ts is the only non-test source file outside the module that imports it', () => {
+  it('app.ts (routes) and index.ts (the partner runtime, part B S2) are the only non-test source files outside the module that import it', () => {
     const importers = filesUnder(SRC)
       .filter((file) => !file.includes(`${path.sep}__tests__${path.sep}`) && !file.includes(`${path.sep}ashby-partner${path.sep}`))
       .filter((file) => /from '\.[^']*ashby-partner\//.test(readFileSync(file, 'utf8')))
-      .map((file) => path.relative(SRC, file));
-    expect(importers).toEqual(['app.ts']);
+      .map((file) => path.relative(SRC, file))
+      .sort();
+    expect(importers).toEqual(['app.ts', 'index.ts']);
   });
 
   it('the partner module never imports the custom integration', () => {
