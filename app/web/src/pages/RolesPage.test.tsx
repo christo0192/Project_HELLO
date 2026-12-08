@@ -312,6 +312,33 @@ describe('RolesPage', () => {
     expect('agent_name' in body).toBe(false);
   });
 
+  it('0167: omits interest_check unless the toggle changed, and sends it when turned on', async () => {
+    mockApi.listRoles.mockResolvedValue([]);
+    mockApi.createRole.mockResolvedValue({ id: 'new-id-interest' });
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await user.type(screen.getByLabelText('Job role'), 'Engineer');
+    const toggle = screen.getByLabelText("Ask if they're interested before the questions");
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: 'Create agent' }));
+    await waitFor(() => expect(mockApi.createRole).toHaveBeenCalled());
+    expect(mockApi.createRole.mock.calls[0][0]).toEqual(expect.objectContaining({ interest_check: true }));
+  });
+
+  it('0167: an untouched toggle sends no interest_check key (deploy-order guard)', async () => {
+    mockApi.listRoles.mockResolvedValue([]);
+    mockApi.createRole.mockResolvedValue({ id: 'new-id-interest-omit' });
+    render(<RolesPage />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'New agent' }));
+    await user.type(screen.getByLabelText('Job role'), 'Engineer');
+    await user.click(screen.getByRole('button', { name: 'Create agent' }));
+    await waitFor(() => expect(mockApi.createRole).toHaveBeenCalled());
+    expect('interest_check' in mockApi.createRole.mock.calls[0][0]).toBe(false);
+  });
+
   it('SENDS agent_name when the operator actually typed one', async () => {
     // The other half: the guard must not swallow a real value.
     mockApi.listRoles.mockResolvedValue([]);

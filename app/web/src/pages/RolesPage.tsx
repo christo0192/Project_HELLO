@@ -909,6 +909,8 @@ function RoleForm({
 }) {
   const [title, setTitle] = useState(role?.title ?? "");
   const [agentName, setAgentName] = useState(role?.agent_name ?? "");
+  // 0167: the phone opening interest check (off unless the agent turns it on).
+  const [interestCheck, setInterestCheck] = useState(role?.interest_check === true);
   const [jd, setJd] = useState(role?.jd ?? "");
   // Read-only on this form since the textarea was removed: the value is
   // still submitted, so an existing role keeps what it was saved with.
@@ -1353,6 +1355,9 @@ function RoleForm({
       ...(agentName.trim() || role?.agent_name
         ? { agent_name: agentName.trim() ? agentName.trim() : null }
         : {}),
+      // Same deploy-order guard as agent_name: sent only when it differs from
+      // what the role was saved with (a new role sends it only when turned on).
+      ...(interestCheck !== (role?.interest_check === true) ? { interest_check: interestCheck } : {}),
       jd: jd.trim(),
       required_skills,
       screening_template,
@@ -1541,6 +1546,26 @@ function RoleForm({
             />
           )}
         </Field>
+
+        <div className="flex items-start gap-3">
+          <input
+            id="role-interest-check"
+            type="checkbox"
+            className="mt-1 h-4 w-4"
+            checked={interestCheck}
+            aria-describedby="role-interest-check-hint"
+            onChange={(e) => setInterestCheck(e.target.checked)}
+          />
+          <div>
+            <label htmlFor="role-interest-check" className="text-sm font-medium">
+              Ask if they're interested before the questions
+            </label>
+            <p id="role-interest-check-hint" className="text-sm text-muted-foreground">
+              Christy says why she is calling, then asks whether they want to continue. A
+              &lsquo;no&rsquo; ends the call politely and is shown as Not interested.
+            </p>
+          </div>
+        </div>
 
         <div>
           <SectionHeader
