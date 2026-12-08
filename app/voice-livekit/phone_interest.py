@@ -300,6 +300,22 @@ def interest_return_text(role_title: Any) -> str | None:
     return f"Thanks for taking my call again. Is now a good time for a few minutes on the {role} role?"
 
 
+#: A13: the one per-call line naming what this call's opener ran with.
+CALL_SUMMARY_LOG_TYPE = "phone_call_opener"
+
+
+def call_summary(*, interest_on: bool, interest_return: bool, consent_availability: bool) -> dict[str, str]:
+    """A13: content-free fields of the per-call opener line: whether the
+    agent's interest check was on (and as the full pitch or the callback-leg
+    return check) and whether the consent line was the availability line."""
+    return {
+        "error_type": CALL_SUMMARY_LOG_TYPE,
+        "error_category": "interest_on" if interest_on else "interest_off",
+        "schema": ("return_check" if interest_return else "pitch") if interest_on else "none",
+        "phase": "consent_availability" if consent_availability else "consent_today",
+    }
+
+
 def yes_turn_rider() -> str:
     """MODEL: the acknowledgement before question 1 after a yes."""
     return ("They are happy to go ahead. React in two or three warm words, then ask the question below "

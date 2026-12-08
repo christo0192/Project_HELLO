@@ -23282,6 +23282,11 @@ async def _run_phone_session(
             task.add_done_callback(_consume_detached_task)
 
     async def _run_gate() -> "phone.PhoneGateResult":
+        # A13: one content-free line per call leg: the opener's switches.
+        _log.info("unknown_event", **phone_interest.call_summary(
+            interest_on=interest_on, interest_return=interest_return,
+            consent_availability=(phone.phone_gate_flow() == "conversational"
+                                  and phone.phone_consent_availability_enabled())))
         return await phone.run_phone_gate(
             attempt_id=attempt_id,
             client=events,

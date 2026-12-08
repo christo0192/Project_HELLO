@@ -372,3 +372,24 @@ class CallbackLegReturnCheck(GateGreetingAndInterestLine):
         await self.gate(h, interest_check=True, reason_role_title="Sales Program Advisor")
         self.assertIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)
         self.assertNotIn(pi.interest_return_text("Sales Program Advisor"), h.spoken)
+
+
+class CallSummaryA13(unittest.TestCase):
+    def test_the_fields(self):
+        self.assertEqual(pi.call_summary(interest_on=True, interest_return=False, consent_availability=True), {
+            "error_type": "phone_call_opener", "error_category": "interest_on", "schema": "pitch",
+            "phase": "consent_availability"})
+        self.assertEqual(pi.call_summary(interest_on=True, interest_return=True, consent_availability=False)["schema"],
+                         "return_check")
+        off = pi.call_summary(interest_on=False, interest_return=False, consent_availability=False)
+        self.assertEqual((off["error_category"], off["schema"], off["phase"]), ("interest_off", "none", "consent_today"))
+
+    def test_logged_once_per_leg_before_the_gate(self):
+        import inspect
+        import agent as agent_mod
+        src = inspect.getsource(agent_mod)
+        start = src.index('    async def _run_gate() -> "phone.PhoneGateResult":')
+        head = src[start:start + 600]
+        self.assertIn("phone_interest.call_summary(", head)
+        self.assertLess(head.index("call_summary("), head.index("phone.run_phone_gate("))
+        self.assertEqual(src.count("phone_interest.call_summary("), 1)
