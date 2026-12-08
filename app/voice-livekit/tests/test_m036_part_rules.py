@@ -218,5 +218,36 @@ class SimulatorParts(unittest.TestCase):
                          {"key": "q3", "text": "How much talk time and how many calls?", "mandatory": True})
 
 
+class CodeFirstScenariosV4(unittest.TestCase):
+    """Review V4: the checked-in scenario sources load, carry parts and hints,
+    and the conflict scenario hands the worker a résumé that raises the probe."""
+
+    def test_the_scenarios_load_as_a_source_dir(self):
+        from tools import m036_code_first_scenarios_build as build
+        from tools import m036_phone_simulator as sim
+        import phone
+        calls = sim.load_corpus(build.OUT)
+        self.assertEqual(len(calls), 4)
+        for call in calls:
+            self.assertEqual(sum(1 for q in call.questions if q.parts), 8, call.source_id)
+            self.assertTrue(all(item.get("hints") for q in call.questions if q.parts and q.key == "q10"
+                                for item in q.parts["items"]))
+            # Rebuilding gives the checked-in bytes.
+            replies, context = build.SCENARIOS[call.source_id]
+            on_disk = json.loads((build.OUT / f"{call.source_id}.json").read_text(encoding="utf-8"))
+            self.assertEqual(on_disk, build.build_source(call.source_id, replies, context))
+        conflict = next(c for c in calls if c.source_id == "s27-cf-2-dec08-1733-conflict")
+        facts = phone.phone_resume_evidence(conflict.worker_context["candidate_evidence"])
+        self.assertIsNotNone(phone.phone_deterministic_resume_conflict(build.Q10_1733, facts))
+        self.assertTrue(all(c.worker_context is None for c in calls if c is not conflict))
+
+    def test_a_dir_without_source_count_still_needs_115(self):
+        from tools import m036_phone_simulator as sim
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "a.json").write_text(json.dumps(_call("a", "Q?", "A.")), encoding="utf-8")
+            with self.assertRaises(sim.CorpusError):
+                sim.load_corpus(tmp)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -587,6 +587,8 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
     # Worker context the export still evidences: the role title the real bot
     # named (production's `role_title`, which drives the gate role line).
     context = {"role_title": call.role_title} if getattr(call, "role_title", None) else None
+    if getattr(call, "worker_context", None):  # M036 S27 scenarios: the résumé, as the API hands it
+        context = {**(context or {}), **call.worker_context}
     api = StrictPhoneApi(phone, attempt_id=ATTEMPT_ID, session_id=SESSION_ID, plan=plan, context=context,
                          fail={"cas_unavailable": 1} if failure == "cas_failure" else None,
                          callback_oracle=callback_oracle)

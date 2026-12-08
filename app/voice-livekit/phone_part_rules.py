@@ -298,8 +298,11 @@ def _bind(figures: list[Figure], tokens: list[str], clause_of: list[int],
         if fig.unit is None and len(figure_parts) == 1:
             out[fig.index] = figure_parts[0]
             continue
-        if fig.unit is not None and len(owners) == 0 and len(figure_parts) == 1:
-            out[fig.index] = figure_parts[0]  # one figure part: any figure with a unit is its
+        if fig.unit is not None and len(owners) == 0 and len(figure_parts) == 1 and not units[figure_parts[0]]:
+            # One figure part with no unit hints: any figure with a unit is its.
+            # With unit hints, a figure in another unit ("for eight years" on a
+            # ticket-size part) is not this part's: unbound.
+            out[fig.index] = figure_parts[0]
             continue
         out[fig.index] = None
     # 4. A second figure that reached a part only by a cue or by the fallback,
