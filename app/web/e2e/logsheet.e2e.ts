@@ -595,14 +595,16 @@ test.describe('forced colours', () => {
         expect(cue.offset, 'the outline is inset').toBeLessThanOrEqual(-cue.width);
         expect(ratio(cue.colour, cue.fill), `${cue.colour} on ${cue.fill}`).toBeGreaterThanOrEqual(3);
         expectReadable(await inks(subject));
-        // The outline ends 4px in, so anything closer than that runs under it.
+        // The outline ends where its offset says, in the control's own pixels (4px in, or its own width in on
+        // the candidate page drawn at 0.8), so anything closer than that runs under it.
         const room = await subject.evaluate((el) => {
           const contents = document.createRange();
           contents.selectNodeContents(el);
           const [edge, words] = [el.getBoundingClientRect(), contents.getBoundingClientRect()];
-          return Math.min(words.left - edge.left, edge.right - words.right, words.top - edge.top, edge.bottom - words.bottom);
+          const drawn = (el as HTMLElement).offsetHeight ? edge.height / (el as HTMLElement).offsetHeight : 1;
+          return Math.min(words.left - edge.left, edge.right - words.right, words.top - edge.top, edge.bottom - words.bottom) / drawn;
         });
-        expect(room, 'room between the edge and the words').toBeGreaterThanOrEqual(4);
+        expect(room, 'room between the edge and the words').toBeGreaterThanOrEqual(-cue.offset);
 
         const box = (await subject.boundingBox())!;
         const focused = await pixelsOf(page, subject, cue.colour);

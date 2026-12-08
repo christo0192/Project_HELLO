@@ -245,7 +245,7 @@ describe('beside an R1 result', () => {
     expect(held).toBeEmptyDOMElement();
     // jsdom lays nothing out, so the room is its classes: the widest line's width and one line's height.
     // review.e2e.ts measures both in a browser.
-    expect(held).toHaveClass('min-w-[11.25rem]', 'min-h-4');
+    expect(held).toHaveClass('min-w-[12rem]', 'min-h-4');
 
     await act(async () => answer({ rounds: [round()] }));
     await waitFor(() => expect(r1Line()).toHaveTextContent(R1_LINE));
@@ -300,7 +300,7 @@ describe('beside an R1 result', () => {
     expect(await rating(/^Stability/)).toBeInTheDocument();
     await waitFor(() => expect(mockApi.listR1Rounds).toHaveBeenLastCalledWith('bala'));
     expect(r1Line()).toBeEmptyDOMElement();
-    expect(r1Line()).toHaveClass('min-w-[11.25rem]', 'min-h-4');
+    expect(r1Line()).toHaveClass('min-w-[12rem]', 'min-h-4');
 
     await act(async () => answer({ rounds: [round()] }));
     await waitFor(() => expect(r1Line()).toHaveTextContent(R1_LINE));

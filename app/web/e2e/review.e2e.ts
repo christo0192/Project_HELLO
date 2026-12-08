@@ -295,9 +295,11 @@ test.describe('Review, in colour', () => {
         await pane.evaluate((el) => el.querySelector('[data-rubric-row]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop),
       );
       const bar = (await panel.locator('[data-ruler-zone="closed"]').boundingBox())!;
+      // 6px, drawn at the page's scale.
       expect(bar.height).toBeCloseTo(6 * (await pageScale(page)), 1);
     }
-    expect(new Set(offsets).size).toBe(1);
+    // The same place for every verdict: drawn at 0.8, layout lands on fractions, so to a hundredth of a pixel.
+    expect(Math.max(...offsets) - Math.min(...offsets), offsets.join(', ')).toBeLessThan(0.01);
   });
 
   test('an evidence number takes the family of the rating it cites, on the strip and in the margin', async ({ app, page }) => {
