@@ -1,0 +1,217 @@
+{
+  "readOn": "2026-12-08",
+  "source": {
+    "guide": "https://developers.ashbyhq.com/docs/creating-an-assessments-integration",
+    "assessment.list": "https://developers.ashbyhq.com/reference/assessmentlist-implemented-by-partner",
+    "assessment.start": "https://developers.ashbyhq.com/reference/assessmentstart",
+    "assessment.cancel": "https://developers.ashbyhq.com/reference/assessmentcancel"
+  },
+  "note": "Request and response schemas of the three partner-implemented operations, transcribed from Ashby's published OpenAPI reference pages on the date above (JSON Schema subset: type, properties, required, enum, format, items, allOf, oneOf, $ref). Ashby's success and error 200 bodies are a oneOf whose branches overlap (results is not required), so tests validate a body against the branch it claims. Security scheme: HTTP basic, 'Put your API key as the basic auth username and leave the password blank.' The examples are invented.",
+  "security": {
+    "type": "http",
+    "scheme": "basic",
+    "description": "Use HTTP Basic Auth to authenticate with our API. You must send your API key with every request. Put your API key as the basic auth username and leave the password blank."
+  },
+  "components": {
+    "BaseResponse": {
+      "type": "object",
+      "required": ["success"],
+      "properties": { "success": { "type": "boolean" } }
+    },
+    "OverlayErrorResponse": {
+      "allOf": [
+        { "$ref": "#/components/BaseResponse" },
+        {
+          "type": "object",
+          "required": ["errors", "errorInfo"],
+          "properties": {
+            "errors": { "type": "array", "items": { "type": "string" } },
+            "errorInfo": {
+              "type": "object",
+              "required": ["code"],
+              "properties": {
+                "code": { "type": "string" },
+                "message": { "type": "string" },
+                "requestId": { "type": "string" },
+                "meta": { "type": "object" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OverlayAssessmentDataValue": {
+      "type": "object",
+      "required": ["identifier", "label", "type", "value"],
+      "properties": {
+        "identifier": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "type": { "type": "string", "enum": ["numeric_score", "numeric_duration_minutes", "url", "string", "boolean_success"] },
+        "value": { "oneOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] }
+      }
+    },
+    "OverlayAssessmentUpdateRequest": {
+      "type": "object",
+      "required": ["assessment_id", "timestamp"],
+      "properties": {
+        "assessment_id": { "type": "string", "format": "uuid" },
+        "timestamp": { "type": "integer" },
+        "assessment_status": { "$ref": "#/components/OverlayAssessmentDataValue" },
+        "assessment_profile_url": { "$ref": "#/components/OverlayAssessmentDataValue" },
+        "assessment_result": { "$ref": "#/components/OverlayAssessmentDataValue" },
+        "cancelled_reason": { "$ref": "#/components/OverlayAssessmentDataValue" },
+        "metadata": { "type": "array", "items": { "$ref": "#/components/OverlayAssessmentDataValue" } }
+      }
+    },
+    "AssessmentStartResponse": {
+      "type": "object",
+      "required": ["success", "results"],
+      "properties": {
+        "success": { "type": "boolean" },
+        "results": {
+          "type": "object",
+          "required": ["assessment_id"],
+          "properties": {
+            "assessment_id": { "type": "string" },
+            "update_request": { "$ref": "#/components/OverlayAssessmentUpdateRequest" }
+          }
+        }
+      }
+    },
+    "AssessmentListItem": {
+      "type": "object",
+      "properties": {
+        "assessment_type_id": { "type": "string", "format": "uuid" },
+        "name": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    },
+    "AssessmentListSuccess": {
+      "allOf": [
+        { "$ref": "#/components/BaseResponse" },
+        {
+          "type": "object",
+          "properties": { "results": { "type": "array", "items": { "$ref": "#/components/AssessmentListItem" } } }
+        }
+      ]
+    }
+  },
+  "operations": {
+    "assessment.list": {
+      "request": { "type": "object" },
+      "responses": {
+        "200": {
+          "oneOf": [
+            { "$ref": "#/components/AssessmentListSuccess" },
+            { "$ref": "#/components/OverlayErrorResponse" }
+          ]
+        }
+      },
+      "example": {}
+    },
+    "assessment.start": {
+      "request": {
+        "type": "object",
+        "required": ["assessment_type_id", "candidate", "application", "job"],
+        "properties": {
+          "assessment_type_id": { "type": "string", "format": "uuid" },
+          "candidate": {
+            "type": "object",
+            "required": ["ashby_id", "first_name", "last_name", "email", "ashby_profile_url"],
+            "properties": {
+              "ashby_id": { "type": "string" },
+              "first_name": { "type": "string" },
+              "last_name": { "type": "string" },
+              "email": { "type": "string" },
+              "ashby_profile_url": { "type": "string" }
+            }
+          },
+          "application": {
+            "type": "object",
+            "required": ["ashby_id", "status"],
+            "properties": {
+              "ashby_id": { "type": "string" },
+              "status": { "type": "string", "enum": ["Hired", "Archived", "Active", "Lead"] }
+            }
+          },
+          "job": {
+            "type": "object",
+            "required": ["ashby_id", "name", "ashby_job_url"],
+            "properties": {
+              "ashby_id": { "type": "string" },
+              "name": { "type": "string" },
+              "ashby_job_url": { "type": "string" },
+              "req_id": { "type": "string" },
+              "hiringTeam": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["userId", "firstName", "lastName", "email", "role"],
+                  "properties": {
+                    "userId": { "type": "string", "format": "uuid" },
+                    "firstName": { "type": "string" },
+                    "lastName": { "type": "string" },
+                    "email": { "type": "string" },
+                    "role": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": { "$ref": "#/components/AssessmentStartResponse" },
+        "409": null,
+        "422": {
+          "type": "object",
+          "required": ["message"],
+          "properties": { "message": { "type": "string" } }
+        }
+      },
+      "example": {
+        "assessment_type_id": "4b1f8c2a-0000-4000-8000-00000000a001",
+        "candidate": {
+          "ashby_id": "cand-example-0001",
+          "first_name": "Asha",
+          "last_name": "Example",
+          "email": "asha.example@example.com",
+          "ashby_profile_url": "https://app.ashbyhq.com/candidates/cand-example-0001"
+        },
+        "application": { "ashby_id": "app-example-0001", "status": "Active" },
+        "job": {
+          "ashby_id": "job-example-0001",
+          "name": "Inside Sales Associate",
+          "ashby_job_url": "https://app.ashbyhq.com/jobs/job-example-0001",
+          "req_id": "REQ-EXAMPLE-1",
+          "hiringTeam": [
+            {
+              "userId": "4b1f8c2a-0000-4000-8000-00000000b001",
+              "firstName": "Riya",
+              "lastName": "Example",
+              "email": "riya.example@example.com",
+              "role": "Recruiter"
+            }
+          ]
+        }
+      }
+    },
+    "assessment.cancel": {
+      "request": {
+        "type": "object",
+        "required": ["assessment_id"],
+        "properties": { "assessment_id": { "type": "string", "format": "uuid" } }
+      },
+      "responses": {
+        "200": {
+          "oneOf": [
+            { "$ref": "#/components/AssessmentStartResponse" },
+            { "$ref": "#/components/OverlayErrorResponse" }
+          ]
+        }
+      },
+      "example": { "assessment_id": "4b1f8c2a-0000-4000-8000-00000000c001" }
+    }
+  }
+}
