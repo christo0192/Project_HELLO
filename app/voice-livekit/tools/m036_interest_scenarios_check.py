@@ -76,6 +76,15 @@ def check_run(run: dict, expect: dict) -> list[str]:
     for category in expect.get("consent", []):
         if f"phone_consent_availability:{category}" not in counts:
             failures.append(f"missing consent {category}")
+    if expect.get("no_source_claim"):
+        # Addendum 3: nothing the bot said claims how the profile reached us.
+        import sys  # noqa: PLC0415
+        sys.path.insert(0, str(HERE.parent))
+        import phone_interest  # noqa: PLC0415
+
+        spoken = " ".join(str(r.get("text") or "") for r in run.get("tts_requests") or [] if isinstance(r, dict))
+        if phone_interest.has_source_claim(spoken):
+            failures.append("a spoken line claims how the profile reached us")
     for category in expect.get("s27", []):
         if not any(k == f"phone_auto_parts:{category}" for k in counts):
             failures.append(f"missing S27 {category}")

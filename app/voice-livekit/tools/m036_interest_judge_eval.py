@@ -31,8 +31,9 @@ from tools.m036_auto_parts_eval import Client, Ledger, read_env_file  # noqa: E4
 
 LEDGER = Path(r"C:\tmp\m036\runs\code-first-spend.json")
 #: W1: the fixed interest line, as spoken.
-BOT_LINE = ("Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. We came across "
-            "your profile and felt it could be a good match. Would you be interested in taking this further?")
+BOT_LINE = ("Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. Your "
+            "background stood out to our hiring team for this role, so I wanted to speak with you. Would you be "
+            "interested in taking this further?")
 I, N, Q, B, D, O, E, W, U = ("interested", "not_interested", "question", "not_now_busy", "consent_declined",
                              "opt_out", "end_call", "wrong_person", "unclear")
 #: (phrasing, expected intent). Synthetic; English, Hinglish, STT-style.

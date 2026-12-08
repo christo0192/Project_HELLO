@@ -76,15 +76,66 @@ class Lines(unittest.TestCase):
         self.assertIsNone(phone.phone_identity_draft_rejection(line, introduced=False))
         self.assertNotIn("application", line.lower())
 
-    def test_interest_line_is_fixed_text(self):
-        # Addendum 1 W1 (owner + Legal): spoken verbatim, role slotted in.
+    def test_interest_line_fixed_fallback(self):
+        # Addendum 2 X1: model-worded each call; this is the fixed fallback.
         self.assertEqual(pi.interest_line_text(self.ROLE),
                          "Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. "
-                         "We came across your profile and felt it could be a good match. Would you be "
-                         "interested in taking this further?")
+                         "Your background stood out to our hiring team for this role, so I wanted to speak with "
+                         "you. Would you be interested in taking this further?")
         self.assertIsNone(pi.interest_line_text(" "))
-        self.assertFalse(hasattr(pi, "interest_line_instruction"))
-        self.assertFalse(hasattr(phone, "phone_compose_interest_line"))
+
+    def test_interest_line_instruction_has_the_approved_content(self):
+        text = pi.interest_line_instruction(self.ROLE)
+        for must in ('"Sales Program Advisor" role at Interview Kickstart', "word for word",
+                     "their background stood out to the hiring team for this role and that is why you wanted to "
+                     "speak with them",
+                     "whether they would be interested in taking this further", "Do NOT greet them again",
+                     "Exactly one question, and it is the last thing you say", pi.SOURCE_NEUTRAL_RULE):
+            self.assertIn(must, text)
+        self.assertNotIn("came across their", text)
+        import hashlib
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest()[:12], "f064b34d2381")
+
+    def test_addendum3_source_claims_are_rejected(self):
+        base = ("This is about the Sales Program Advisor role at Interview Kickstart, and {} looks like a strong "
+                "match. Would you be interested in taking this further?")
+        self.assertTrue(pi.interest_line_clean(base.format("your profile"), self.ROLE))
+        for claim in ("the profile you applied with", "your application", "the profile we came across",
+                      "the profile we found your way", "the profile we sourced", "your Naukri profile",
+                      "your LinkedIn profile", "your Indeed profile", "the profile you were referred with",
+                      "your profile in our database", "your profile on the portal", "the profile you are applying with",
+                      "the profile we saw your profile on"):
+            line = base.format(claim)
+            self.assertTrue(pi.has_source_claim(line), claim)
+            self.assertFalse(pi.interest_line_clean(line, self.ROLE), claim)
+        self.assertFalse(pi.has_source_claim(pi.interest_line_text(self.ROLE)))
+        self.assertFalse(pi.has_source_claim(pi.INTEREST_DECISION_FALLBACK_TEXT))
+        self.assertFalse(pi.has_source_claim(pi.INTEREST_SILENCE_NUDGE_TEXT))
+        self.assertFalse(pi.has_source_claim(pi.INTEREST_DECLINED_FALLBACK_TEXT))
+
+    def test_addendum3_every_interest_turn_carries_the_source_neutral_rule(self):
+        for text in (pi.INTEREST_ANSWER_INSTRUCTION, pi.INTEREST_DECIDE_INSTRUCTION, pi.INTEREST_REASK_INSTRUCTION,
+                     pi.INTEREST_CLARIFY_INSTRUCTION, pi.INTEREST_CLARIFY_REASK_INSTRUCTION,
+                     pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, pi.INTEREST_RETURN_INSTRUCTION, pi.yes_turn_rider()):
+            self.assertIn(pi.SOURCE_NEUTRAL_RULE, text)
+        answer = pi.INTEREST_ANSWER_INSTRUCTION
+        self.assertNotIn("came across their profile", answer)
+        self.assertIn("don't have the details of how their profile reached the team", answer)
+        self.assertIn("their background stood out for this role", answer)
+        self.assertIsNone(pi.interest_line_instruction(""))
+
+    def test_interest_line_check(self):
+        good = ("This is about the Sales Program Advisor role at Interview Kickstart, and your profile looks "
+                "like a strong match. Would you be interested in taking this further?")
+        self.assertTrue(pi.interest_line_clean(good, self.ROLE))
+        self.assertTrue(pi.interest_line_clean(pi.interest_line_text(self.ROLE), self.ROLE))
+        for bad in (
+            good.replace("Sales Program Advisor", "Sales Advisor"),            # role renamed
+            "Hi again! " + good,                                                # greets
+            good + " Also, what is your current CTC?",                         # two questions
+            "This is about the Sales Program Advisor role. Tell me about your last job.",  # no closed ask
+        ):
+            self.assertFalse(pi.interest_line_clean(bad, self.ROLE), bad)
 
     def test_decision_fallback_is_the_short_ask(self):
         # R6 / W1: the fallback for answer / decide / re-ask / clarifier turns.
@@ -119,7 +170,9 @@ class Lines(unittest.TestCase):
     def test_answer_instruction_pins_do_not_invent(self):
         text = pi.INTEREST_ANSWER_INSTRUCTION
         for must in ("ONLY the role description", "Never", "invent", "pay", "location", "timings",
-                     "never name a website", "come before any tone or style guidance"):
+                     "never name a website", "come before any tone or style guidance",
+                     # A8 + addendum 3: never a source claim either way.
+                     "do not say they applied", "came across, saw or sourced", "database or person"):
             self.assertIn(must, text)
 
 
@@ -257,3 +310,27 @@ class ScenarioToolsIC6(unittest.TestCase):
         self.assertGreaterEqual(len(ev.PHRASINGS), 80)
         body = gate_judge.build_judge_body(ev.request_for("Yes."), "m")
         self.assertEqual(body["messages"][0]["content"], gate_judge._INTEREST_SYSTEM_PROMPT)  # noqa: SLF001
+
+
+class GateModelInterestLineX1(GateGreetingAndInterestLine):
+    async def test_a_model_line_is_used_and_the_fallback_is_not_spoken(self):
+        spoken_by_model = []
+
+        async def speak(role):
+            line = (f"This is about the {role} role at Interview Kickstart, and your profile looked like a good "
+                    "match. Would you be interested in taking this further?")
+            spoken_by_model.append(line)
+            return line
+        h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
+        result, _ = await self.gate(h, interest_check=True, reason_role_title="Sales Program Advisor",
+                                    speak_interest_line=speak)
+        self.assertTrue(result.interest_open)
+        self.assertEqual(len(spoken_by_model), 1)
+        self.assertNotIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)
+
+    async def test_a_failed_model_line_speaks_the_fixed_fallback(self):
+        async def speak(_role):
+            return None
+        h = _GateHarness(replies=["Yes, this is Priya."], verdicts=["self"])
+        await self.gate(h, interest_check=True, reason_role_title="Sales Program Advisor", speak_interest_line=speak)
+        self.assertIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)

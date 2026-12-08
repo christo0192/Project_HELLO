@@ -6301,9 +6301,9 @@ async def _classify_phone_answer(
     # Addendum 1 W2: the consent line asked availability too. A bare "no" gets
     # ONE fixed clarifier (bad time, or not recorded?); a second bare no is
     # read as unclear (today's re-ask rules); a busy "no" is never a refusal.
-    availability_line = (
+    availability_line = (  # X2.5: the line the candidate heard, model or fixed
         phone.phone_consent_availability_enabled()
-        and phone.PHONE_CONSENT_AVAILABILITY_TEXT in _gate_bot_line(bot_line)
+        and phone.phone_consent_availability_line_ok(_gate_bot_line(bot_line))
     )
     availability = {"clarified": False, "unclear": False, "just_clarified": False}
     attempt = -1
@@ -21993,6 +21993,12 @@ async def _run_phone_session(
         # identity reply is still being judged, so the model must not react to
         # that reply: no acknowledgement, no "thanks for confirming". The same
         # line then fits every route that reaches consent.
+        if phone.phone_gate_flow() == "conversational" and phone.phone_consent_availability_enabled():
+            # Addendum 2 X2: the availability consent line, model-worded under
+            # the approved meaning; the gate checks the floor and falls back.
+            draft = await _compose_gate_line(phone.PHONE_CONSENT_AVAILABILITY_INSTRUCTION, schema="consent")
+            composed_consent_starts.update(_consent_line_starts(draft))
+            return draft
         if phone.phone_gate_flow() == "conversational":
             greeting_clause = (
                 "You have ALREADY greeted this candidate and told them who you "
@@ -22054,9 +22060,9 @@ async def _run_phone_session(
         if not isinstance(title, str) or not title.strip():
             return
         role_precompose["title"] = title
-        if interest_on:
-            return  # W1: the interest line is fixed text, nothing to compose
-        role_precompose["task"] = asyncio.ensure_future(phone.phone_compose_role_opening(title))
+        role_precompose["task"] = asyncio.ensure_future(
+            phone.phone_compose_interest_line(title) if interest_on
+            else phone.phone_compose_role_opening(title))
         role_precompose["task"].add_done_callback(_consume_detached_task)
 
     def _cancel_role_compose() -> None:
@@ -22090,6 +22096,35 @@ async def _run_phone_session(
             )
             return draft
         return None
+
+    async def speak_interest_line(role_title: str) -> str | None:
+        """The opening interest check: the interest line, composed (usually
+        during the consent wait), validated, then spoken. None: the gate
+        speaks the fixed fallback. "": may have been heard, say nothing more."""
+        task = role_precompose["task"]
+        draft = None
+        if task is not None and _same_role_title(role_precompose["title"], role_title):
+            try:
+                draft = await task
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001
+                current = asyncio.current_task()
+                cancelling = getattr(current, "cancelling", None)
+                if callable(cancelling) and cancelling():
+                    raise
+                draft = None
+        else:
+            _cancel_role_compose()
+            draft = await phone.phone_compose_interest_line(role_title)
+        if not (isinstance(draft, str) and phone_interest.interest_line_clean(draft, role_title)):
+            return None
+        try:
+            await say(draft)
+        except phone.PhoneParticipantGone:
+            raise
+        except Exception:  # noqa: BLE001 — same contract as the role line
+            return ""
+        _log.info("unknown_event", error_type=phone_interest.LOG_TYPE, error_category="asked", schema="model")
+        return draft
 
     async def speak_role_opening(role_title: str) -> str | None:
         """Author the role-opening OUT OF BAND, validate it, then speak it.
@@ -23304,6 +23339,9 @@ async def _run_phone_session(
             # The agent's opening interest check (off: today's gate).
             interest_check=interest_on,
             reason_role_title=getattr(instruction_state, "role_title", None) if interest_on else None,
+            speak_interest_line=(
+                speak_interest_line if interest_on and not phone.phone_deterministic_opener() else None
+            ),
             consent_reply_out=consent_reply_out,
             # Answer-first origination (Plivo bounce). OFF by default → byte-identical
             # current behavior. When ON, the gate waits for the server-verified

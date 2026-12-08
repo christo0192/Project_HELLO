@@ -159,16 +159,79 @@ def identity_text_with_reason(first_name: str, role_title: Any) -> str | None:
     return f"Hi, this is Christy from Interview Kickstart, calling about the {role} role. {who}"
 
 
-def interest_line_text(role_title: Any) -> str | None:
-    """W1 (addendum 1, owner + Legal 2026-12-08): the interest line is FIXED
-    text, spoken verbatim with the role slotted in. No model wording."""
+#: Addendum 3 (owner 2026-12-08): every interest-check line is UNIVERSAL, true
+#: for a candidate who applied and for one sourced who never heard of us, so no
+#: line says or implies how the profile reached the team. Appended to every
+#: model-worded interest turn.
+SOURCE_NEUTRAL_RULE = (
+    " Never say or imply how their profile reached the team: do not say they applied or mention an "
+    "application, do not say you found, came across, saw or sourced their profile, and do not name any "
+    "website, database or person as the source."
+)
+
+
+def interest_line_instruction(role_title: Any) -> str | None:
+    """MODEL instruction for the interest line (addendum 2 X1, made universal by
+    addendum 3; A2a: about the ROLE, not only "now")."""
     role = " ".join(str(role_title or "").split())
     if not role:
         return None
     return (
-        f"Just to confirm, this is about the {role} role at Interview Kickstart. We came across your "
-        "profile and felt it could be a good match. Would you be interested in taking this further?"
+        "You are Christy, partway into a friendly phone call you have ALREADY opened: the candidate has "
+        "been greeted and has just agreed to continue. In one or two short, natural spoken sentences: say "
+        f"this call is about the \"{role}\" role at Interview Kickstart (the exact role title, word for word), "
+        "that their background stood out to the hiring team for this role and that is why you wanted to "
+        "speak with them, and then ask "
+        "ONE question: whether they would be interested in taking this further." + SOURCE_NEUTRAL_RULE +
+        " Do NOT greet them again, do not introduce yourself again, do not thank them for taking the call. "
+        "Do NOT ask about their experience or anything else, and do not mention pay, location or timings. "
+        "Exactly one question, and it is the last thing you say. Speakable plain text: no markdown, no "
+        "emoji, no stage directions."
     )
+
+
+def interest_line_text(role_title: Any) -> str | None:
+    """The FIXED fallback interest line (addendum 2, X1: spoken when the model
+    draft fails its check or is late), the role slotted in."""
+    role = " ".join(str(role_title or "").split())
+    if not role:
+        return None
+    return (
+        f"Just to confirm, this is about the {role} role at Interview Kickstart. Your background stood out "
+        "to our hiring team for this role, so I wanted to speak with you. Would you be interested in taking "
+        "this further?"
+    )
+
+
+_CLOSED_QUESTION_RE = re.compile(
+    r"(?:^|[.!,]\s*)(?:would|are|is|do|does|can|could|shall|will|may)\b[^?]*\?\s*$|interested[^?]*\?\s*$", re.I)
+
+
+#: Addendum 3: words that claim how the profile reached us (never spoken).
+SOURCE_CLAIM_RE = re.compile(
+    r"\b(?:appl(?:y|ied|ying|ication|ications)|came\s+across|come\s+across|found\s+your|sourced|sourcing|"
+    r"saw\s+your\s+profile|seen\s+your\s+profile|naukri|linked\s*in|indeed|referr(?:ed|al)|referred\s+by|"
+    r"database|portal|job\s+site|job\s+board)\b", re.I)
+
+
+def has_source_claim(text: Any) -> bool:
+    """Addendum 3: the text says or implies how the profile reached us."""
+    return bool(SOURCE_CLAIM_RE.search(str(text or "")))
+
+
+def interest_line_clean(text: Any, role_title: Any) -> bool:
+    """The model's interest line names the role verbatim, does not greet, asks
+    exactly one question, that question is a closed interest ask, and it makes
+    no claim about how the profile reached us (addendum 3)."""
+    import phone  # noqa: PLC0415 — the role / greeting / question-act checks
+
+    if has_source_claim(text):
+        return False
+    if not phone.phone_role_opening_faithful(text, role_title) or phone.phone_role_opening_greets(text):
+        return False
+    if phone.phone_generated_question_act_count(text) != 1 or str(text).count("?") != 1:
+        return False
+    return bool(_CLOSED_QUESTION_RE.search(str(text).strip()))
 
 
 # ── the turn instructions (MODEL) and the one fixed outro (decision 4) ──
@@ -184,30 +247,37 @@ INTEREST_ANSWER_INSTRUCTION = (
     "that you don't have that detail and that the hiring team can go through it with them. Never "
     "invent or guess pay, salary, location, timings, shifts, benefits, a start date, numbers, or how "
     "their profile was found; never name a website, a database or a person as the source. If they ask "
-    "who you are or how you got their number: you are Christy, calling on behalf of the Interview "
-    "Kickstart hiring team about this role, and the talent team came across their profile. Then ask "
-    "once more, in a few words, whether they would like to go ahead with it. Do not ask anything else. "
-    "These rules on what you may say come before any tone or style guidance."
+    "who you are or how you got their number or profile: you are Christy, and the hiring team at "
+    "Interview Kickstart wanted to speak with them because their background stood out for this role; "
+    "you don't have the details of how their profile reached the team, and the team can tell them. "
+    "Then ask once more, "
+    "in a few words, whether they would like to go ahead with it. Do not ask anything else."
+    + SOURCE_NEUTRAL_RULE +
+    " These rules on what you may say come before any tone or style guidance."
 )
 INTEREST_DECIDE_INSTRUCTION = (
     "The candidate asked another question before deciding. Do not answer it: say briefly and kindly "
     "that the hiring team can go through that in detail with them, then ask only whether they would "
     "like to go ahead with this role now. Do not ask anything else."
+    + SOURCE_NEUTRAL_RULE
 )
 INTEREST_REASK_INSTRUCTION = (
     "You did not catch a clear answer. In a few casual words, ask again whether they would be "
     "interested in going ahead with this role. Nothing else."
+    + SOURCE_NEUTRAL_RULE
 )
 #: A2c: the one clarifier after a bare "no", asked once per call.
 INTEREST_CLARIFY_INSTRUCTION = (
     "The candidate just said no. Ask ONE short, friendly either-or question that cannot be answered with "
     "a plain yes or no, for example: is it just a bad time right now, or is the role itself not for you? "
     "Do not try to persuade them and do not ask anything else."
+    + SOURCE_NEUTRAL_RULE
 )
 #: R2: the one re-ask of the clarifier's two options after an unclear answer to it.
 INTEREST_CLARIFY_REASK_INSTRUCTION = (
     "You did not catch which they meant. In a few words, ask again: is it a bad time right now, or is the "
     "role not for them? Nothing else."
+    + SOURCE_NEUTRAL_RULE
 )
 #: R6: the fixed fallback for every interest turn but the outro: the last
 #: sentence of the fixed interest line, never the whole pitch again.
@@ -218,16 +288,18 @@ INTEREST_DECLINED_CLOSE_INSTRUCTION = (
     "The candidate is not interested in this role. Thank them, say no problem at all, wish them well "
     "and say goodbye. Do not try to change their mind, do not ask anything, and do not say you will "
     "call again. One or two short sentences."
+    + SOURCE_NEUTRAL_RULE
 )
 #: Decision 5: the callback leg's short check instead of the full interest line.
 INTEREST_RETURN_INSTRUCTION = (
     "You are calling back as the candidate asked. In one short sentence, thank them for picking up "
     "again and ask whether now is a good time for a few minutes on the role. Exactly one question; "
     "do not greet again and do not introduce yourself again."
+    + SOURCE_NEUTRAL_RULE
 )
 
 
 def yes_turn_rider() -> str:
     """MODEL: the acknowledgement before question 1 after a yes."""
     return ("They are happy to go ahead. React in two or three warm words, then ask the question below "
-            "in your own natural words. ")
+            "in your own natural words." + SOURCE_NEUTRAL_RULE + " ")

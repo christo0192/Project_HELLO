@@ -468,12 +468,12 @@ describe('P5 worker route — consent notice version', () => {
     const res = await post(h, '/events', {
       attempt_id: ATTEMPT,
       event_type: 'disclosure.delivered',
-      notice_version: 'phone_consent_v2_availability',
+      notice_version: 'phone_consent_v3_generated',
     });
     expect(res.status).toBe(200);
     expect(h.applyEvent.mock.calls[0][0]).toMatchObject({
       eventType: 'disclosure.delivered',
-      metadata: { notice_version: 'phone_consent_v2_availability' },
+      metadata: { notice_version: 'phone_consent_v3_generated' },
     });
   });
 
@@ -500,7 +500,7 @@ describe('P5 worker route — consent notice version', () => {
     const res = await post(h, '/events', {
       attempt_id: ATTEMPT,
       event_type: 'classify.human',
-      notice_version: 'phone_consent_v2_availability',
+      notice_version: 'phone_consent_v3_generated',
     });
     expect(res.status).toBe(200);
     expect(h.applyEvent.mock.calls[0][0]).not.toHaveProperty('metadata');

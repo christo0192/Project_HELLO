@@ -276,6 +276,20 @@ class TestReviewRound(_Interest):
         await self._hang_up(c)
 
 
+class TestSourceNeutralAddendum3(_Interest):
+    async def test_how_did_you_get_my_profile_is_answered_without_a_source_claim(self):
+        q = "I never applied anywhere, how did you get my profile?"
+        c, _, _ = await self.coordinator({q: _j("question", "how did you get my profile", question="other")})
+        injected, _ = await self._turn(c, q)
+        self.assertIn(pi.INTEREST_ANSWER_INSTRUCTION, injected)
+        self.assertIn("don't have the details of how their profile reached the team", injected)
+        self.assertNotIn("came across their profile", injected)
+        # The fixed fallback the turn would speak makes no claim either.
+        snapshot = c.agent._endpointing_reply_snapshot  # noqa: SLF001
+        self.assertFalse(pi.has_source_claim(snapshot["fallback"]))
+        await self._hang_up(c)
+
+
 class TestOffIsTodayA10(_Interest):
     async def test_interest_closed_asks_question_one_in_the_preloop_as_today(self):
         c, window, _ = await self.coordinator(interest=False)

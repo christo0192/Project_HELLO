@@ -466,11 +466,120 @@ PHONE_CONSENT_AVAILABILITY_CLARIFY_TEXT = (
     "No problem. Is it that now isn't a good time, or would you rather not be "
     "recorded?"
 )
-#: W2.3: the notice version a consent to the availability line is recorded
-#: under (`disclosure.delivered` metadata). Rows without a marker heard the
-#: earlier wording (every call before this change, and the switch off).
-PHONE_CONSENT_NOTICE_VERSION_AVAILABILITY = "phone_consent_v2_availability"
+#: W2.3 / addendum 2 X2.4: the notice version a consent to the availability
+#: line is recorded under (`disclosure.delivered` metadata): the line was
+#: model-worded under the approved meaning (``generated``) or the fixed line
+#: above was spoken (``fixed``). The exact words are the gate transcript's
+#: bot turn. No marker: the earlier wording (every call before this change,
+#: and the switch off).
+PHONE_CONSENT_NOTICE_VERSION_GENERATED = "phone_consent_v3_generated"
+PHONE_CONSENT_NOTICE_VERSION_FIXED = "phone_consent_v3_fixed"
 PHONE_CONSENT_AVAILABILITY_FLAG = "PHONE_CONSENT_AVAILABILITY"
+#: Addendum 2 X2.3: a draft not ready when the consent line is due gets at most
+#: this much more time, then the fixed line is spoken (it is composed while the
+#: identity line plays, so it is normally ready).
+PHONE_CONSENT_DRAFT_GRACE_SEC = 0.25
+
+#: Addendum 2 X2.1 (owner + Legal 2026-12-08: the meaning, not the words): the
+#: MODEL instruction for the availability consent line. Pinned by a test.
+PHONE_CONSENT_AVAILABILITY_INSTRUCTION = (
+    "You are Christy, partway into a phone call you have already opened: you "
+    "greeted the person and introduced yourself on the previous turn. Do NOT "
+    "greet them again, do not introduce yourself again, and do not react to "
+    "what they said. In one or two short, natural spoken sentences: say plainly "
+    "that this call is recorded so the hiring team can review it, then ask "
+    "whether they are available right now and whether it is okay to continue. "
+    "The two questions come last. Say nothing else: no role, no job, no "
+    "screening question, no promise. State the recording as a fact: never "
+    "\"may\", \"might\", \"could\", \"for quality\" or \"for training\". Do "
+    "not call yourself an AI, a bot or an assistant. Speakable plain text: no "
+    "markdown, no emoji, no stage directions."
+)
+
+#: X2.2: words that soften the recording notice. None may appear in a draft.
+_CONSENT_SOFTENER_RE = re.compile(
+    r"\b(?:may|might|could|possibly|perhaps|sometimes|occasionally|maybe)\b"
+    r"|\bfor (?:quality|training)\b", re.IGNORECASE)
+_CONSENT_RECORDED_RE = re.compile(r"\b(?:recorded|recording)\b", re.IGNORECASE)
+_CONSENT_CALL_RE = re.compile(r"\b(?:call|this conversation)\b", re.IGNORECASE)
+_CONSENT_PURPOSE_RE = re.compile(
+    r"\b(?:hiring team|our team|the team)\b.{0,40}?\b(?:review|reviews|listen|go through)\b"
+    r"|\b(?:review|reviewed|listened to|go through)\b.{0,40}?\b(?:hiring team|our team|the team)\b",
+    re.IGNORECASE)
+_CONSENT_AVAILABLE_RE = re.compile(
+    r"\b(?:available|free|good time|right time|okay time|ok time)\b", re.IGNORECASE)
+_CONSENT_NOW_RE = re.compile(r"\b(?:now|right now|at the moment)\b", re.IGNORECASE)
+_CONSENT_CONTINUE_RE = re.compile(
+    r"\b(?:okay to continue|ok to continue|fine to continue|all right to continue|alright to continue|"
+    r"happy to continue|okay to go ahead|ok to go ahead|shall we continue|can we continue|carry on)\b",
+    re.IGNORECASE)
+_CONSENT_GREETING_RE = re.compile(
+    r"\b(?:hi|hello|hey|good (?:morning|afternoon|evening)|this is christy|my name is|i'?m christy)\b",
+    re.IGNORECASE)
+_CONSENT_OFF_TOPIC_RE = re.compile(
+    r"\b(?:role|job|position|opening|salary|experience|interview kickstart|application|applied)\b",
+    re.IGNORECASE)
+_CONSENT_MAX_WORDS = 45
+
+
+def phone_consent_availability_rejection(text: Any) -> Optional[str]:
+    """X2.2: why a model-worded availability consent draft is refused, or None.
+
+    The deterministic floor Legal's "meaning" rests on: the recording stated
+    as a present fact with its purpose, an availability question, an okay-to-
+    continue question, and nothing else. Any miss: the fixed line is spoken.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return "empty"
+    clean = " ".join(text.split())
+    if any(token in clean for token in ("```", "**", "<", ">", "#", "[", "]", "*", "_")):
+        return "markup"
+    if len(clean.split()) > _CONSENT_MAX_WORDS:
+        return "too_long"
+    if not (_CONSENT_RECORDED_RE.search(clean) and _CONSENT_CALL_RE.search(clean)):
+        return "no_recording"
+    if _CONSENT_SOFTENER_RE.search(clean):
+        return "softened"
+    if not _CONSENT_PURPOSE_RE.search(clean):
+        return "no_purpose"
+    if _GATE_AI_LABEL_RE.search(clean):
+        return "ai_label"
+    if _CONSENT_GREETING_RE.search(clean):
+        return "greeting"
+    if _CONSENT_OFF_TOPIC_RE.search(clean) or _OPENING_IDENTITY_CUE_RE.search(clean):
+        return "off_topic"
+    if clean.count("?") > 2 or "?" not in clean:
+        return "question_count"
+    stripped = clean.rstrip().rstrip("\"'\u201d\u2019").rstrip()
+    if not stripped.endswith("?"):
+        return "questions_not_last"
+    # Sentences ending in "?" are the questions; every one must be availability
+    # or continue, and both must be asked.
+    questions = [q.strip() for q in re.findall(r"[^.?!]*\?", clean)]
+    available = continued = False
+    for question in questions:
+        is_available = bool(_CONSENT_AVAILABLE_RE.search(question) and _CONSENT_NOW_RE.search(question))
+        is_continue = bool(_CONSENT_CONTINUE_RE.search(question))
+        if not (is_available or is_continue):
+            return "other_question"
+        available = available or is_available
+        continued = continued or is_continue
+    if not available:
+        return "no_availability_question"
+    if not continued:
+        return "no_continue_question"
+    # The statement part (before the first question) carries the recording notice.
+    first_q = clean.find("?")
+    statement = clean[: clean.rfind(".", 0, first_q) + 1] if "." in clean[:first_q] else ""
+    if not (_CONSENT_RECORDED_RE.search(statement) and _CONSENT_PURPOSE_RE.search(statement)):
+        return "recording_not_stated_first"
+    return None
+
+
+def phone_consent_availability_line_ok(text: Any) -> bool:
+    """X2.5: the fixed availability line, or a draft that passes the floor."""
+    return (isinstance(text, str) and (
+        PHONE_CONSENT_AVAILABILITY_TEXT in text or phone_consent_availability_rejection(text) is None))
 
 
 def phone_consent_availability_enabled() -> bool:
@@ -8277,10 +8386,11 @@ async def run_phone_gate(
     # The agent's opening interest check (phone_interest.interest_check_enabled):
     # the identity line names the role (``reason_role_title``, the pre-call
     # role), and after consent the interest line takes the role line's slot,
-    # fixed text (addendum 1, W1), with no Q1 prefetch. False / None: today's
-    # gate, byte for byte.
+    # composed by ``speak_interest_line`` (None: its fixed fallback), with no
+    # Q1 prefetch. False / None: today's gate, byte for byte.
     interest_check: bool = False,
     reason_role_title: Optional[str] = None,
+    speak_interest_line: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     post_call_answered: bool = False,
     consent_reply_out: Optional[list[str]] = None,
     bounce_mode: bool = False,
@@ -8522,6 +8632,25 @@ async def run_phone_gate(
             consent_draft[0] = asyncio.ensure_future(compose_opening())
         except Exception:  # noqa: BLE001 — no head start; the consent turn composes inline
             consent_draft[0] = None
+
+    async def _take_consent_draft_now() -> Optional[str]:
+        """X2.3: the draft if ready (or ready within the grace), else None."""
+        task = consent_draft[0]
+        consent_draft[0] = None
+        if task is None:
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=PHONE_CONSENT_DRAFT_GRACE_SEC)
+        except asyncio.TimeoutError:
+            task.cancel()
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            _log.info("unknown_event", error_type="phone_gate_compose",
+                      error_category="availability_draft_late", schema="consent")
+            return None
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a failed draft is the fixed line
+            return None
 
     async def _take_consent_draft() -> Optional[str]:
         """The consent draft: the one composed ahead, else composed now."""
@@ -9175,8 +9304,10 @@ async def run_phone_gate(
     # line is never model-composed: no draft is started or taken.
     consent_availability = identity_ran and phone_consent_availability_enabled()
     if consent_availability:
-        compose_opening = None
+        # Addendum 2 X2: model-worded through `compose_opening` only (its own
+        # floor check), composed while the identity line plays.
         speak_opening = None
+    consent_line_source: list[str] = []
 
     def _fixed_disclosure_text() -> str:
         """The consent disclosure, minus a self-introduction we already made.
@@ -9475,6 +9606,9 @@ async def run_phone_gate(
 
     identity_reply = ""
     if identity_ran:
+        if consent_availability:
+            # X2.3: the consent line does not depend on the identity reply.
+            _start_consent_draft()
         first_reply = await _ask_identity(
             phone_identity_instruction(candidate_name, reason_role=identity_role),
             (phone_interest.identity_text_with_reason(phone_safe_first_name(candidate_name), identity_role)
@@ -9483,7 +9617,8 @@ async def run_phone_gate(
         identity_reply = first_reply
         # T08a: the reply's turn has closed; compose the consent line while
         # the identity verdict is worked out.
-        _start_consent_draft()
+        if not consent_availability:
+            _start_consent_draft()
         try:
             routed = await _identity_route(first_reply, stage="first")
         except BaseException:
@@ -9643,6 +9778,13 @@ async def run_phone_gate(
         raised to its first audio. Without the seam the line is spoken whole.
         """
         part_a, part_b = phone_split_consent_line(line)
+        if (mark_recording_sentence is not None and consent_availability
+                and PHONE_DISCLOSURE_RECORDING_SENTENCE not in line):
+            # Addendum 2 X2: a model-worded line states the recording first
+            # (its floor check), so the notice is heard from its first audio.
+            _mark_recording_heard()
+            await _say(line)
+            return
         if (mark_recording_sentence is None
                 or PHONE_DISCLOSURE_RECORDING_SENTENCE not in part_b):
             await _say(line)
@@ -9656,7 +9798,22 @@ async def run_phone_gate(
         await _say(part_b)
 
     # ── The opening: model-generated-and-verified, or the fixed disclosure ─
-    if compose_opening is not None:
+    if compose_opening is not None and consent_availability:
+        # Addendum 2 X2: the model's line if it passes the floor and is ready
+        # in time; otherwise the fixed line, never a wait past the grace.
+        draft = await _take_consent_draft_now()
+        reason = phone_consent_availability_rejection(draft)
+        if reason is None:
+            line = " ".join(draft.split())  # type: ignore[union-attr]
+            consent_line_source.append("generated")
+        else:
+            line = PHONE_CONSENT_AVAILABILITY_TEXT
+            consent_line_source.append("fixed")
+            _log.info("unknown_event", error_type="phone_gate_compose",
+                      error_category=f"availability_rejected_{reason}", schema="consent")
+        await _say_consent_line(line)
+        opening_spoken.append(line)
+    elif compose_opening is not None:
         # T08a: usually composed already, during the identity verdict.
         draft = await _take_consent_draft()
         line = (
@@ -9946,8 +10103,17 @@ async def run_phone_gate(
             # has shipped before, so the uncertain case says nothing further.
             has_role = isinstance(role_title, str) and bool(role_title.strip())
             if interest_role is not None:
-                # The interest line in the role line's slot (I2), FIXED text (W1).
-                _log.info("unknown_event", error_type="phone_interest", error_category="asked", schema="fixed")
+                # The interest line in the role line's slot (I2): model-worded
+                # each call (addendum 2, X1), the fixed line on any miss.
+                if speak_interest_line is not None:
+                    try:
+                        generated = await speak_interest_line(interest_role)
+                    except Exception:  # noqa: BLE001
+                        generated = None
+                    if isinstance(generated, str):
+                        # "" = may have been spoken: say nothing more.
+                        return True
+                _log.info("unknown_event", error_type="phone_interest", error_category="fallback_line")
                 await _say(phone_interest.interest_line_text(interest_role))
                 return True
             if speak_role_opening is not None and has_role:
@@ -10018,8 +10184,9 @@ async def run_phone_gate(
     # Addendum 1 W2.3: a consent to the availability line is recorded under
     # its own notice version (no marker: the earlier wording, as before).
     notice_kwargs = (
-        {"notice_version": PHONE_CONSENT_NOTICE_VERSION_AVAILABILITY}
-        if consent_availability and PHONE_CONSENT_AVAILABILITY_TEXT in opening_spoken else {}
+        {"notice_version": (PHONE_CONSENT_NOTICE_VERSION_GENERATED
+                            if consent_line_source[-1] == "generated" else PHONE_CONSENT_NOTICE_VERSION_FIXED)}
+        if consent_availability and consent_line_source else {}
     )
     disclosure = await client.post_event(
         attempt_id, "disclosure.delivered", epoch=epoch, session_id=session_id,
@@ -11621,6 +11788,29 @@ async def phone_compose_role_opening(
     if draft and phone_opening_seam_enabled():  # M036 S16: read-time seam
         return phone_opening_seam_role_line(draft, role)
     if draft and phone_role_opening_clean(draft, role):
+        return draft
+    return None
+
+
+async def phone_compose_interest_line(
+    role_title: Any,
+    *,
+    infer: Callable[[str], Awaitable[Any]] | None = None,
+) -> str | None:
+    """The opening interest check: compose the interest line OUT OF BAND (the
+    role line's shape: compose, validate, then speak), or None on any miss, in
+    which case the gate speaks `phone_interest.interest_line_text`."""
+    role = str(role_title or "").strip()
+    instruction = phone_interest.interest_line_instruction(role)
+    if not role or instruction is None:
+        return None
+    infer_fn = infer or _default_phone_interviewer_text
+    try:
+        raw = await asyncio.wait_for(infer_fn(instruction), timeout=PHONE_ROLE_OPENING_COMPOSE_TIMEOUT_SEC)
+    except Exception:  # noqa: BLE001
+        return None
+    draft = raw.strip() if isinstance(raw, str) else ""
+    if draft and phone_interest.interest_line_clean(draft, role):
         return draft
     return None
 

@@ -210,7 +210,7 @@ export type WorkerPhoneEvent = (typeof WORKER_PHONE_EVENTS)[number];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The consent notice versions a worker may state (addendum 1, W2.3). */
-export const PHONE_CONSENT_NOTICE_VERSIONS = ['phone_consent_v2_availability'] as const;
+export const PHONE_CONSENT_NOTICE_VERSIONS = ['phone_consent_v3_generated', 'phone_consent_v3_fixed'] as const;
 
 const workerEventSchema = z
   .object({

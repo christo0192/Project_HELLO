@@ -23,9 +23,9 @@ from tools import m036_code_first_scenarios_build as cf  # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "m036_interest_scenarios"
 ROLE = "Sales Program Advisor"
-INTEREST_LINE = ("Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. We came "
-                 "across your profile and felt it could be a good match. Would you be interested in taking this "
-                 "further?")
+INTEREST_LINE = ("Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. Your "
+                 "background stood out to our hiring team for this role, so I wanted to speak with you. Would you "
+                 "be interested in taking this further?")
 HALF = {"q10": [cf.TURN[9], "Mostly data science and full stack courses, around one lakh each."]}
 
 #: name -> (interest replies, question replies, expect, det, worker flag)
@@ -67,6 +67,13 @@ SCENARIOS = {
     "ic-16-feature-off-baseline": ([], {}, {"ending": "questions", "decisions": []}, True, False),
     "ic-17-yes-then-s27-half-answers": (["Yes, sure."], HALF, {"ending": "questions", "decisions": ["interested"],
                                                                "s27": ["code_ask"]}, True, True),
+    # Addendum 3: one warm-style and one cold-style candidate; both get source-neutral lines.
+    "ic-19-warm-applied-yes": (["Yes, I applied last week. Sure, go ahead."], {},
+                               {"ending": "questions", "decisions": ["interested"], "no_source_claim": True},
+                               False, True),
+    "ic-20-cold-never-applied": (["I never applied anywhere, who is this?", "Okay, yes, go ahead."], {},
+                                 {"ending": "questions", "decisions": ["question_answered", "interested"],
+                                  "no_source_claim": True}, False, True),
     "ic-18-yes-then-resume-conflict": (["Yes, sure."], {"q10": [cf.Q10_1733,
                                                                 "Yes, I moved from Upgrad to Byjus last year.",
                                                                 "Around one lakh each."]},
