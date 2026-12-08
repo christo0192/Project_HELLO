@@ -313,6 +313,12 @@ def _bind(figures: list[Figure], tokens: list[str], clause_of: list[int],
             out[fig.index] = owners[0]
             by_unit.add(fig.index)
             continue
+        if (fig.unit is not None and fig.unit in MEASURE_UNITS["percent"] and fig.unit_index is not None
+                and tokens[fig.unit_index + 1:fig.unit_index + 2] == ["of"]):
+            # "120 percent of target": a share of the target, so neither the
+            # target nor (by a cue) any one part: unbound.
+            out[fig.index] = None
+            continue
         if (not owners and fig.unit is not None and all(units[p] for p in figure_parts)
                 and any(_is_unitish(fig.unit, m) for m in MEASURE_UNITS.values())):
             # P4: a figure in a measure no part has ("120 percent" on two money
