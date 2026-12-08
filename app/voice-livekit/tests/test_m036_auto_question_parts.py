@@ -77,7 +77,7 @@ class TestSharedFixture(unittest.TestCase):
                 back = [{"label": p.label, "kind": p.kind,
                          **({"when": {"part": p.when_part, "answer": p.when_answer}} if p.when_part else {})}
                         for p in parts]
-                self.assertEqual(back, case["parts"])
+                self.assertEqual(back, case.get("expect_parts", case["parts"]))
 
     def test_reject(self):
         for case in FIXTURE["reject"]:
@@ -212,7 +212,9 @@ class TestLetterConsistencyP4(unittest.TestCase):
             self.assertEqual(ap.consistent_letters(parts, letters), letters)
 
     def test_the_prompt_says_n_only_with_when(self):
-        self.assertIn('or the other way round). Use N only for a part that has a "when".\n', ap.READING_SYSTEM)
+        self.assertIn('or the other way round). Use N only for a part that has a "when"; '
+                      'if the earlier part it depends on is not answered, that part is M, not N.\n',
+                      ap.READING_SYSTEM)
 
 
 class TestAnswersPartAskV2(unittest.TestCase):
