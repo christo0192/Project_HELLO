@@ -427,6 +427,10 @@ def answers_part_ask(question_text: Any, text: Any, dims: Any) -> bool:
         return True
     if phone_doubt_ask._YES_OPENING_RE.match(phone_missed_answer.strip_lead_filler(clean)):  # noqa: SLF001
         return True
+    # A figure is an answer to a part ask ("I achieved about eighteen K." to
+    # "what did you achieve?": the stems differ, so no word is shared).
+    if phone_missed_answer._FIGURE_RE.search(clean):  # noqa: SLF001
+        return True
     return phone_doubt_ask._shares(question_text, clean)  # noqa: SLF001
 
 
