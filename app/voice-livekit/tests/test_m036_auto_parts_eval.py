@@ -79,5 +79,54 @@ class TestTool(unittest.TestCase):
         self.assertTrue(all(r.get("skipped") for r in q11), "a single-part question is not read")
 
 
+class _FakeResponse:
+    status = 200
+
+    def read(self):
+        return json.dumps({"choices": [{"message": {"content": "A M"}}],
+                           "usage": {"prompt_tokens": 10, "completion_tokens": 2}}).encode("utf-8")
+
+
+class _FakeConnection:
+    made = 0
+
+    def __init__(self, host, timeout):
+        _FakeConnection.made += 1
+        self.host = host
+        self.headers = []
+
+    def connect(self):
+        pass
+
+    def request(self, method, path, body, headers):
+        self.headers.append(headers)
+
+    def getresponse(self):
+        return _FakeResponse()
+
+    def close(self):
+        pass
+
+
+class TestOneConnectionP5(unittest.TestCase):
+    def _posts(self, persistent):
+        _FakeConnection.made = 0
+        with patch("http.client.HTTPSConnection", _FakeConnection):
+            client = tool.Client({"DEEPSEEK_API_KEY": KEY}, 5, persistent=persistent)
+            outs = [client.post({"model": "deepseek-v4-flash", "messages": []}) for _ in range(3)]
+        return client, outs
+
+    def test_one_persistent_connection_by_default(self):
+        client, outs = self._posts(True)
+        self.assertEqual(_FakeConnection.made, 1)
+        self.assertEqual(len(client.connect_ms), 1)
+        self.assertTrue(all(o[0] == "A M" and o[3] == "ok" for o in outs))
+
+    def test_a_new_connection_per_request_only_when_asked(self):
+        client, _ = self._posts(False)
+        self.assertEqual(_FakeConnection.made, 3)
+        self.assertEqual(len(client.connect_ms), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

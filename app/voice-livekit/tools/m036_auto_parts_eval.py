@@ -33,8 +33,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -118,33 +116,61 @@ class Ledger:
 
 
 class Client:
-    """DeepSeek chat completions. The key stays in this object only."""
+    """DeepSeek chat completions over ONE persistent HTTPS connection (as the
+    worker's keep-alive transport), unless ``persistent`` is False. The key
+    stays in this object only."""
 
-    def __init__(self, env: dict, timeout_sec: float) -> None:
+    def __init__(self, env: dict, timeout_sec: float, persistent: bool = True) -> None:
+        import urllib.parse
         self._key = env.get("DEEPSEEK_API_KEY") or ""
         if not self._key:
             raise SystemExit("--env-file has no DEEPSEEK_API_KEY")
         self.url = env.get("DEEPSEEK_BASE_URL") or DEFAULT_URL
         if "deepseek" not in self.url:
             raise SystemExit("only a DeepSeek endpoint is allowed")
-        self.timeout = timeout_sec
+        parsed = urllib.parse.urlsplit(self.url)
+        self._host, self._path = parsed.hostname, parsed.path or "/"
+        self.timeout, self.persistent = timeout_sec, persistent
+        self._conn = None
+        #: Milliseconds of every TCP + TLS connect (one when persistent and healthy).
+        self.connect_ms: list[int] = []
+
+    def _connect(self):
+        import http.client
+        started = time.monotonic()
+        conn = http.client.HTTPSConnection(self._host, timeout=self.timeout)
+        conn.connect()
+        self.connect_ms.append(int((time.monotonic() - started) * 1000))
+        return conn
 
     def post(self, body: dict) -> tuple[str | None, dict, int, str]:
-        """(content or None, usage, milliseconds, outcome code)."""
-        request = urllib.request.Request(
-            self.url, data=json.dumps(body).encode("utf-8"), method="POST",
-            headers={"Authorization": "Bearer " + self._key, "Content-Type": "application/json"})
-        started = time.monotonic()
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
-                data = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            return None, {}, int((time.monotonic() - started) * 1000), f"http_{exc.code}"
-        except Exception:  # noqa: BLE001 — never echo an error that might carry request data
-            return None, {}, int((time.monotonic() - started) * 1000), "error"
-        ms = int((time.monotonic() - started) * 1000)
-        content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
-        return content, data.get("usage") or {}, ms, "ok"
+        """(content or None, usage, milliseconds of the request alone, outcome)."""
+        payload = json.dumps(body).encode("utf-8")
+        headers = {"Authorization": "Bearer " + self._key, "Content-Type": "application/json",
+                   "Connection": "keep-alive"}
+        for attempt in (1, 2):
+            try:
+                if self._conn is None or not self.persistent:
+                    self._conn = self._connect()
+                started = time.monotonic()
+                self._conn.request("POST", self._path, body=payload, headers=headers)
+                response = self._conn.getresponse()
+                raw = response.read()
+                ms = int((time.monotonic() - started) * 1000)
+            except Exception:  # noqa: BLE001 — never echo an error that might carry request data
+                self._conn = None
+                if attempt == 2:
+                    return None, {}, 0, "error"
+                continue
+            if not self.persistent:
+                self._conn.close()
+                self._conn = None
+            if response.status != 200:
+                return None, {}, ms, f"http_{response.status}"
+            data = json.loads(raw.decode("utf-8"))
+            content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
+            return content, data.get("usage") or {}, ms, "ok"
+        return None, {}, 0, "error"
 
 
 def _norm(text: str) -> str:
@@ -294,7 +320,8 @@ def cmd_read(args) -> None:
     rows = json.loads(ROWS.read_text(encoding="utf-8"))["rows"]
     parts_by_key = _parts_by_key(args)
     ledger = Ledger(Path(args.ledger), args.cap_usd, "read-" + time.strftime("%Y%m%dT%H%M%S"))
-    client = Client(read_env_file(args.env_file), timeout_sec=10)
+    client = Client(read_env_file(args.env_file), timeout_sec=10,
+                    persistent=not args.new_connection_per_request)
     results, latencies, confusion = [], [], {}
     try:
         for repeat in range(args.repeats):
@@ -307,19 +334,25 @@ def cmd_read(args) -> None:
                 ledger.before(body)
                 content, usage, ms, outcome = client.post(body)
                 ledger.after(body, usage)
-                letters = ap.parse_letters(content, len(parts))
-                latencies.append(ms)
+                raw_letters = ap.parse_letters(content, len(parts))
+                # Scored as the bot acts on it: after the P4 consistency rules.
+                letters = ap.consistent_letters(parts, raw_letters) if raw_letters is not None else None
+                if outcome == "ok":
+                    latencies.append(ms)
                 for pair in _score(row["expected"], letters, parts):
                     confusion[" -> ".join(pair)] = confusion.get(" -> ".join(pair), 0) + 1
                 if row["expected"] is not None and letters is None:
                     confusion["unreadable"] = confusion.get("unreadable", 0) + 1
                 results.append({**row, "repeat": repeat, "parts": source, "letters": " ".join(letters or ()),
+                                "raw_letters": " ".join(raw_letters or ()),
                                 "ms": ms, "outcome": outcome})
                 print(f"read {row['key']} {row['kind']}: {' '.join(letters or ('-',))} {ms} ms")
     except BudgetStop as stop:
         print(str(stop))
     ordered = sorted(latencies)
     report = {
+        "connection": {"persistent": client.persistent, "connect_ms": client.connect_ms,
+                       "connects": len(client.connect_ms)},
         "latency_ms": {
             "n": len(ordered),
             "p50": statistics.median(ordered) if ordered else None,
@@ -355,6 +388,8 @@ def main(argv=None) -> None:
     r.add_argument("--derived")
     r.add_argument("--repeats", type=int, default=2)
     r.add_argument("--model", default=READ_MODEL)
+    r.add_argument("--new-connection-per-request", action="store_true",
+                   help="for comparison only; the default is one persistent connection")
     args = parser.parse_args(argv)
     {"questions": cmd_questions, "derive": cmd_derive, "read": cmd_read}[args.command](args)
 
