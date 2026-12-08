@@ -101,14 +101,18 @@ class TestDecisions(_Interest):
         self.assertEqual(c.client.committed_keys, [])
         self.assertIn("candidate_not_interested", self._categories(c.log, "phone_room_teardown", "info"))
 
-    async def test_bare_no_gets_one_clarifier_then_the_second_no_ends(self):
+    async def test_bare_no_gets_one_clarifier_then_a_bare_no_is_reasked_never_the_outro(self):
+        # R2: a bare word after the either-or clarifier is not decided; one re-ask, then Q1.
         c, _, _ = await self.coordinator()
         injected, _ = await self._turn(c, "No.")
         self.assertIn(pi.INTEREST_CLARIFY_INSTRUCTION, injected)
         injected, _ = await self._turn(c, "Nahi.")
-        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
-        await self._deliver_and_finish(c)
-        self.assertIn("candidate.not_interested", c.client.event_types)
+        self.assertIn(pi.INTEREST_CLARIFY_REASK_INSTRUCTION, injected)
+        self.assertNotIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        injected, _ = await self._turn(c, "No.")
+        self.assertIn(self.q1(c), injected)
+        await self._hang_up(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
 
     async def test_bare_no_then_not_a_good_time_takes_the_callback_flow(self):
         later = "Abhi time nahi hai, baad mein call karo."
@@ -157,6 +161,118 @@ class TestDecisions(_Interest):
         self.assertIn("never name a website", injected)
         injected, _ = await self._turn(c, "Not interested.")
         self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        await self._hang_up(c)
+
+
+class TestReviewRound(_Interest):
+    """interest-check-REVIEW.md R1 to R6."""
+
+    async def test_r1_recording_objection_takes_the_withdrawal_confirmation(self):
+        text = "I don't want this recorded."
+        c, _, transport = await self.coordinator({text: _j("consent_declined", "don't want this recorded")})
+        injected, _ = await self._turn(c, text)
+        self.assertEqual([call["phase"] for call in transport.calls], ["interest"])  # never decided without the judge
+        self.assertIn(phone.PHONE_WITHDRAWAL_CONFIRM_TEXT, injected)
+        self.assertNotIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        self.assertIn("withdrawal", self.interest_lines(c))
+        await self._hang_up(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_r1_i_dont_want_it_goes_to_the_judge(self):
+        text = "I don't want it."
+        c, _, transport = await self.coordinator({text: _j("not_interested", "I don't want it")})
+        injected, _ = await self._turn(c, text)
+        self.assertEqual([call["phase"] for call in transport.calls], ["interest"])
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        await self._hang_up(c)
+
+    async def test_r2_clarifier_then_yes_judged_busy_takes_the_callback(self):
+        c, _, transport = await self.coordinator({"yes": jw._busy("yes")})
+        await self._turn(c, "No.")
+        injected, _ = await self._turn(c, "yes")
+        self.assertEqual(len(transport.calls), 1)  # a bare yes after the clarifier is judged
+        self.assertIn(phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT, injected)
+        await self._hang_up(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_r2_clarifier_then_yes_judged_unclear_reasks_then_questions(self):
+        c, _, _ = await self.coordinator({"yes": _j("unclear", ""), "haan": _j("unclear", "")})
+        await self._turn(c, "No.")
+        injected, _ = await self._turn(c, "yes")
+        self.assertIn(pi.INTEREST_CLARIFY_REASK_INSTRUCTION, injected)
+        injected, _ = await self._turn(c, "haan")
+        self.assertIn(self.q1(c), injected)
+        await self._hang_up(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_r2_clarifier_then_not_a_good_time_takes_the_callback(self):
+        text = "Not a good time."
+        c, _, _ = await self.coordinator({text: jw._busy("Not a good time")})
+        await self._turn(c, "No.")
+        injected, _ = await self._turn(c, text)
+        self.assertIn(phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT, injected)
+        await self._hang_up(c)
+
+    async def test_r2_clarifier_then_not_interested_ends(self):
+        c, _, transport = await self.coordinator()
+        await self._turn(c, "No.")
+        injected, _ = await self._turn(c, "Not interested.")
+        self.assertEqual(transport.calls, [])  # explicit: decided at once
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        await self._deliver_and_finish(c)
+        self.assertIn("candidate.not_interested", c.client.event_types)
+
+    async def test_r2_clarifier_then_the_role_is_fine_asks_question_one(self):
+        text = "The role is fine, go ahead."
+        c, _, _ = await self.coordinator({text: _j("interested", "The role is fine, go ahead")})
+        await self._turn(c, "No.")
+        injected, _ = await self._turn(c, text)
+        self.assertIn(self.q1(c), injected)
+        await self._hang_up(c)
+
+    async def test_r3_short_judged_not_interested_is_clarified_first(self):
+        text = "nope, sorry"
+        c, _, _ = await self.coordinator({text: _j("not_interested", "nope, sorry")})
+        injected, _ = await self._turn(c, text)
+        self.assertIn(pi.INTEREST_CLARIFY_INSTRUCTION, injected)
+        self.assertNotIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        await self._hang_up(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_r4_silence_nudge_repeats_the_interest_ask_never_question_one(self):
+        with patch.object(agent_mod, "CANDIDATE_SILENCE_PROMPT_SEC", 0.05):
+            c, _, _ = await self.coordinator()
+            c.agent_listening.set()
+            for _ in range(100):
+                await __import__("asyncio").sleep(0.01)
+                if pi.INTEREST_SILENCE_NUDGE_TEXT in c.session.spoken:
+                    break
+        self.assertIn(pi.INTEREST_SILENCE_NUDGE_TEXT, c.session.spoken)
+        self.assertNotIn(phone.PHONE_SILENCE_PROMPT_TEXT, c.session.spoken)
+        self.assertNotIn(self.q1(c), c.session.spoken)
+        self.assertIn("silence_nudge", self.interest_lines(c))
+        # It counted as one unclear: the next unclear reply goes on to the questions.
+        injected, _ = await self._turn(c, "hmm")
+        self.assertIn(self.q1(c), injected)
+        await self._hang_up(c)
+
+    async def test_r5_wrong_person_ends_politely_on_the_candidate_ended_path(self):
+        text = "This is his brother speaking."
+        c, _, _ = await self.coordinator({text: _j("wrong_person", "This is his brother speaking")})
+        injected, _ = await self._turn(c, text)
+        self.assertIn("candidate-end compliance closing", injected)
+        self.assertNotIn(pi.INTEREST_REASK_INSTRUCTION, injected)
+        self.assertIn("wrong_person", self.interest_lines(c))
+        await self._deliver_and_finish(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+        self.assertEqual(c.client.committed_keys, [])
+
+    async def test_r6_interest_turn_fallback_is_the_short_fixed_ask(self):
+        c, _, _ = await self.coordinator()
+        await self._turn(c, "Hello?")
+        snapshot = c.agent._endpointing_reply_snapshot  # noqa: SLF001 — the live reply snapshot
+        self.assertEqual(snapshot["fallback"], pi.INTEREST_DECISION_FALLBACK_TEXT)
+        self.assertEqual(snapshot["phase"], "interest_check")
         await self._hang_up(c)
 
 

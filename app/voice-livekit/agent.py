@@ -8646,6 +8646,20 @@ async def _run_native_phone_screening(
             and not finished.is_set()
         )
 
+    #: R4 (interest check): while the candidate has not decided, a silence
+    #: nudge repeats the interest ask (never Q1) and counts as one unclear.
+    #: The state is bound below, once the gate result is known.
+    interest_silence: dict[str, Any] = {"state": None}
+
+    def _silence_line(default: str) -> str:
+        interest = interest_silence["state"]
+        if interest is None or not interest["open"]:
+            return default
+        interest["unclear"] += 1
+        _log.info("unknown_event", error_type=phone_interest.LOG_TYPE, error_category="silence_nudge",
+                  option_count=interest["rounds"])
+        return phone_interest.INTEREST_SILENCE_NUDGE_TEXT
+
     async def native_silence_loop() -> None:
         """Use LiveKit state/activity as the only phone inactivity authority."""
         # M014 S01 (4ab3b64d #14): `candidate_activity` is set once at the START
@@ -8842,12 +8856,13 @@ async def _run_native_phone_screening(
             )
             if repair_ledger is not None:  # M036 S20: recorded, never refused
                 repair_ledger.record("silence_prompt")
+            prompt_line = _silence_line(phone.PHONE_SILENCE_PROMPT_TEXT)
             prompt = session.say(
-                phone.PHONE_SILENCE_PROMPT_TEXT,
+                prompt_line,
                 allow_interruptions=True,
             )
             _m036_bind(prompt, phone_speech_admission.PRESENCE, "silence_prompt",
-                       phone.PHONE_SILENCE_PROMPT_TEXT)
+                       prompt_line)
             wait = getattr(prompt, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -8875,12 +8890,13 @@ async def _run_native_phone_screening(
             )
             if repair_ledger is not None:  # M036 S20: recorded, never refused
                 repair_ledger.record("silence_nudge")
+            nudge_line = _silence_line(phone.PHONE_SILENCE_SECOND_NUDGE_TEXT)
             nudge = session.say(
-                phone.PHONE_SILENCE_SECOND_NUDGE_TEXT,
+                nudge_line,
                 allow_interruptions=True,
             )
             _m036_bind(nudge, phone_speech_admission.PRESENCE, "silence_nudge",
-                       phone.PHONE_SILENCE_SECOND_NUDGE_TEXT)
+                       nudge_line)
             wait = getattr(nudge, "wait_for_playout", None)
             if callable(wait):
                 await wait()
@@ -9638,10 +9654,11 @@ async def _run_native_phone_screening(
     #: role is never read as a consent withdrawal).
     interest_state: dict[str, Any] = {
         "open": bool(getattr(result, "interest_open", False)),
-        "rounds": 0, "unclear": 0, "clarified": False,
+        "rounds": 0, "unclear": 0, "clarified": False, "clarify_reasked": False,
     }
     if window is not None:
         window.paused = interest_state["open"]
+    interest_silence["state"] = interest_state
 
     def _interest_log(category: str, source: str | None = None) -> None:
         """One content-free line per interest decision (A13)."""
@@ -9707,9 +9724,8 @@ async def _run_native_phone_screening(
     def _interest_ask(turn_ctx: Any, instruction: str, category: str, source: str) -> None:
         """A model-worded interest turn (answer, decide, re-ask, clarifier)."""
         setattr(agent, "_turn_policy", "clarification")
-        fallback = phone_interest.interest_line_fallback(getattr(state, "role_title", None))
-        if fallback:
-            set_reply_snapshot(fallback, phase="interest_check")
+        # R6: the fallback is the short fixed decision ask, never the pitch again.
+        set_reply_snapshot(phone_interest.INTEREST_DECISION_FALLBACK_TEXT, phase="interest_check")
         add_turn_instruction(turn_ctx, instruction)
         _interest_log(category, source)
 
@@ -9736,16 +9752,25 @@ async def _run_native_phone_screening(
             or pending_terminal_reason.get("value") is not None
         ):
             return False  # explicit do-not-call / withdrawal / end-call language and live flows: today's paths
-        reading = phone_interest.deterministic_reading(words)
+        if interest_state["clarified"]:
+            # R2: after the either-or clarifier only explicit phrases are read
+            # here; a bare yes / no goes to the judge with the clarifier as the
+            # bot line.
+            reading = phone_interest.explicit_after_clarifier(words)
+        else:
+            reading = phone_interest.deterministic_reading(words)
         source = "det"
         if reading is None:
             reading, source = await _interest_judge(words), "judge"
-        if reading == phone_interest.BARE_NO:
-            if interest_state["clarified"]:
-                _interest_no(turn_ctx, source)
-            else:
-                interest_state["clarified"] = True
-                _interest_ask(turn_ctx, phone_interest.INTEREST_CLARIFY_INSTRUCTION, "clarifier", source)
+            if (reading == gate_judge.INTENT_NOT_INTERESTED and not interest_state["clarified"]
+                    and phone_interest.short_negative(words)):
+                reading = phone_interest.BARE_NO  # R3: a short no is clarified once
+            elif (reading == gate_judge.INTENT_NOT_INTERESTED and interest_state["clarified"]
+                    and phone_interest.short_negative(words)):
+                reading = None  # R2: a bare no to the either-or clarifier is unclear
+        if reading == phone_interest.BARE_NO and not interest_state["clarified"]:
+            interest_state["clarified"] = True
+            _interest_ask(turn_ctx, phone_interest.INTEREST_CLARIFY_INSTRUCTION, "clarifier", source)
             return True
         if reading == gate_judge.INTENT_INTERESTED or reading == phone_interest.INTERESTED:
             _interest_yes(turn_ctx, source)
@@ -9788,7 +9813,28 @@ async def _run_native_phone_screening(
             arm_terminal_reply(phone.HALT_CANDIDATE_ENDED)
             _interest_log("end_call", source)
             return True
-        # Unclear, silence, wrong person, judge unavailable: never an ending.
+        if reading == gate_judge.INTENT_WRONG_PERSON:
+            # R5: not the candidate after the gate confirmed them: end politely on
+            # the existing candidate-ended path (its fixed closing, its terminal
+            # reason). No wrong-number discard: identity and consent were given.
+            interest_state["open"] = False
+            candidate_end_requested.set()
+            reply_plan[0] = phone.PHONE_CANDIDATE_END_TEXT
+            set_reply_snapshot(phone.PHONE_CANDIDATE_END_TEXT, phase="candidate_end")
+            add_turn_instruction(turn_ctx, "Say exactly the candidate-end compliance closing: end the call now, thank them, and say goodbye. Do not ask another question.")
+            arm_terminal_reply(phone.HALT_CANDIDATE_ENDED)
+            _interest_log("wrong_person", source)
+            return True
+        if interest_state["clarified"] and reading in (None, phone_interest.BARE_NO):
+            # R2: unclear (or a bare word) after the clarifier: ONE short re-ask of
+            # the two options, then the questions. Never the outro.
+            if not interest_state["clarify_reasked"]:
+                interest_state["clarify_reasked"] = True
+                _interest_ask(turn_ctx, phone_interest.INTEREST_CLARIFY_REASK_INSTRUCTION, "clarifier_reask", source)
+                return True
+            _interest_yes(turn_ctx, "unclear")
+            return True
+        # Unclear, silence, judge unavailable: never an ending.
         interest_state["unclear"] += 1
         if interest_state["unclear"] >= 2:
             _interest_yes(turn_ctx, "unclear")
@@ -21939,9 +21985,9 @@ async def _run_phone_session(
         if not isinstance(title, str) or not title.strip():
             return
         role_precompose["title"] = title
-        role_precompose["task"] = asyncio.ensure_future(
-            phone.phone_compose_interest_line(title) if interest_on
-            else phone.phone_compose_role_opening(title))
+        if interest_on:
+            return  # W1: the interest line is fixed text, nothing to compose
+        role_precompose["task"] = asyncio.ensure_future(phone.phone_compose_role_opening(title))
         role_precompose["task"].add_done_callback(_consume_detached_task)
 
     def _cancel_role_compose() -> None:
@@ -21975,35 +22021,6 @@ async def _run_phone_session(
             )
             return draft
         return None
-
-    async def speak_interest_line(role_title: str) -> str | None:
-        """The opening interest check: the interest line, composed (usually
-        during the consent wait), validated, then spoken. None: the gate
-        speaks the fixed fallback. "": may have been heard, say nothing more."""
-        task = role_precompose["task"]
-        draft = None
-        if task is not None and _same_role_title(role_precompose["title"], role_title):
-            try:
-                draft = await task
-            except (Exception, asyncio.CancelledError):  # noqa: BLE001
-                current = asyncio.current_task()
-                cancelling = getattr(current, "cancelling", None)
-                if callable(cancelling) and cancelling():
-                    raise
-                draft = None
-        else:
-            _cancel_role_compose()
-            draft = await phone.phone_compose_interest_line(role_title)
-        if not (isinstance(draft, str) and phone_interest.interest_line_clean(draft, role_title)):
-            return None
-        try:
-            await say(draft)
-        except phone.PhoneParticipantGone:
-            raise
-        except Exception:  # noqa: BLE001 — same contract as the role line
-            return ""
-        _log.info("unknown_event", error_type=phone_interest.LOG_TYPE, error_category="asked", schema="model")
-        return draft
 
     async def speak_role_opening(role_title: str) -> str | None:
         """Author the role-opening OUT OF BAND, validate it, then speak it.
@@ -23218,9 +23235,6 @@ async def _run_phone_session(
             # The agent's opening interest check (off: today's gate).
             interest_check=interest_on,
             reason_role_title=getattr(instruction_state, "role_title", None) if interest_on else None,
-            speak_interest_line=(
-                speak_interest_line if interest_on and not phone.phone_deterministic_opener() else None
-            ),
             consent_reply_out=consent_reply_out,
             # Answer-first origination (Plivo bounce). OFF by default → byte-identical
             # current behavior. When ON, the gate waits for the server-verified

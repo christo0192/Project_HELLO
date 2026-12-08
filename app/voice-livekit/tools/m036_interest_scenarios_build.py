@@ -24,8 +24,8 @@ from tools import m036_code_first_scenarios_build as cf  # noqa: E402
 OUT = Path(__file__).resolve().parent / "m036_interest_scenarios"
 ROLE = "Sales Program Advisor"
 INTEREST_LINE = ("Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. We came "
-                 "across your profile and felt it could be a good match. Would you be interested in hearing about it "
-                 "and taking it forward?")
+                 "across your profile and felt it could be a good match. Would you be interested in taking this "
+                 "further?")
 HALF = {"q10": [cf.TURN[9], "Mostly data science and full stack courses, around one lakh each."]}
 
 #: name -> (interest replies, question replies, expect, det, worker flag)

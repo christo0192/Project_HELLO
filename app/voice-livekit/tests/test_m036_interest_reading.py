@@ -24,7 +24,8 @@ TABLE = [
     ("no issues", Y),
     ("Not interested.", N), ("not interested", N), ("No thanks.", N), ("no thank you", N),
     ("No thanks, I'm happy where I am.", N), ("I'm not looking.", N), ("not looking", N),
-    ("Interested nahi hoon.", N), ("nahi chahiye", N), ("mujhe nahi chahiye", N), ("koi interest nahi", N),
+    ("Interested nahi hoon.", N), ("nahi chahiye", None), ("mujhe nahi chahiye", None), ("yeh job nahi chahiye", N),
+    ("I don't want this recorded.", None), ("record mat karo", None), ("I don't want it.", None), ("call mat karo", None), ("koi interest nahi", N),
     ("Not for me.", N), ("I'm happy with my current job", N),
     ("No.", B), ("no", B), ("Nope.", B), ("Nahi.", B), ("nahin", B), ("No no.", B), ("nahi nahi", B),
     ("Not really.", B),
@@ -75,18 +76,41 @@ class Lines(unittest.TestCase):
         self.assertIsNone(phone.phone_identity_draft_rejection(line, introduced=False))
         self.assertNotIn("application", line.lower())
 
-    def test_interest_line_check(self):
-        good = ("This is about the Sales Program Advisor role at Interview Kickstart, and your profile looked "
-                "like a good match. Would you be interested in hearing about it?")
-        self.assertTrue(pi.interest_line_clean(good, self.ROLE))
-        self.assertTrue(pi.interest_line_clean(pi.interest_line_fallback(self.ROLE), self.ROLE))
-        for bad in (
-            good.replace("Sales Program Advisor", "Sales Advisor"),            # role renamed
-            "Hi again! " + good,                                                # greets
-            good + " Also, what is your current CTC?",                         # two questions
-            "This is about the Sales Program Advisor role. Tell me about your last job.",  # no closed ask
-        ):
-            self.assertFalse(pi.interest_line_clean(bad, self.ROLE), bad)
+    def test_interest_line_is_fixed_text(self):
+        # Addendum 1 W1 (owner + Legal): spoken verbatim, role slotted in.
+        self.assertEqual(pi.interest_line_text(self.ROLE),
+                         "Just to confirm, this is about the Sales Program Advisor role at Interview Kickstart. "
+                         "We came across your profile and felt it could be a good match. Would you be "
+                         "interested in taking this further?")
+        self.assertIsNone(pi.interest_line_text(" "))
+        self.assertFalse(hasattr(pi, "interest_line_instruction"))
+        self.assertFalse(hasattr(phone, "phone_compose_interest_line"))
+
+    def test_decision_fallback_is_the_short_ask(self):
+        # R6 / W1: the fallback for answer / decide / re-ask / clarifier turns.
+        self.assertEqual(pi.INTEREST_DECISION_FALLBACK_TEXT, "Would you be interested in taking this further?")
+        self.assertEqual(pi.INTEREST_SILENCE_NUDGE_TEXT,
+                         "Are you still there? Would you be interested in taking this further?")
+
+    def test_r1_recording_and_call_words_abstain(self):
+        for text in ("I don't want this recorded.", "I don't want this call recorded", "record mat karo",
+                     "call mat karo", "nahi chahiye", "I don't want it.", "don't call this number",
+                     "I don't consent", "no permission", "my data is private"):
+            self.assertIsNone(pi.deterministic_reading(text), text)
+        for text in ("I don't want this job.", "naukri nahi chahiye", "I don't want a change"):
+            self.assertEqual(pi.deterministic_reading(text), pi.NOT_INTERESTED, text)
+
+    def test_r2_after_clarifier_only_explicit_phrases(self):
+        for text in ("yes", "no", "haan", "nahi", "okay"):
+            self.assertIsNone(pi.explicit_after_clarifier(text), text)
+        self.assertEqual(pi.explicit_after_clarifier("Not interested."), pi.NOT_INTERESTED)
+        self.assertEqual(pi.explicit_after_clarifier("Yes, I'm interested."), pi.INTERESTED)
+
+    def test_r3_short_negative(self):
+        for text in ("no", "nah", "no no", "nahi ji"):
+            self.assertTrue(pi.short_negative(text), text)
+        for text in ("not interested", "No thanks", "I'm not looking for anything right now at all"):
+            self.assertFalse(pi.short_negative(text), text)
 
     def test_fixed_outro_is_exact(self):
         self.assertEqual(pi.INTEREST_DECLINED_FALLBACK_TEXT,
@@ -180,7 +204,7 @@ class GateGreetingAndInterestLine(unittest.IsolatedAsyncioTestCase):
         first = h.spoken[0]
         self.assertIn("calling about the Sales Program Advisor role", first)
         self.assertNotIn("application", first.lower())
-        self.assertIn(pi.interest_line_fallback("Sales Program Advisor"), h.spoken)
+        self.assertIn(pi.interest_line_text("Sales Program Advisor"), h.spoken)
         self.assertNotIn(phone.phone_role_opening_text("Sales Program Advisor"), h.spoken)
         # The consent line is the same Legal copy as today.
         self.assertIn(phone.PHONE_DISCLOSURE_CONTINUATION_TEXT, h.spoken)

@@ -8185,11 +8185,10 @@ async def run_phone_gate(
     # The agent's opening interest check (phone_interest.interest_check_enabled):
     # the identity line names the role (``reason_role_title``, the pre-call
     # role), and after consent the interest line takes the role line's slot,
-    # composed by ``speak_interest_line`` (None: its fixed fallback), with no
-    # Q1 prefetch. False / None: today's gate, byte for byte.
+    # fixed text (addendum 1, W1), with no Q1 prefetch. False / None: today's
+    # gate, byte for byte.
     interest_check: bool = False,
     reason_role_title: Optional[str] = None,
-    speak_interest_line: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     post_call_answered: bool = False,
     consent_reply_out: Optional[list[str]] = None,
     bounce_mode: bool = False,
@@ -9844,17 +9843,9 @@ async def run_phone_gate(
             # has shipped before, so the uncertain case says nothing further.
             has_role = isinstance(role_title, str) and bool(role_title.strip())
             if interest_role is not None:
-                # The interest line in the role line's slot (I2, A2a).
-                if speak_interest_line is not None:
-                    try:
-                        generated = await speak_interest_line(interest_role)
-                    except Exception:  # noqa: BLE001
-                        generated = None
-                    if isinstance(generated, str):
-                        # "" = may have been spoken: say nothing more.
-                        return True
-                _log.info("unknown_event", error_type="phone_interest", error_category="fallback_line")
-                await _say(phone_interest.interest_line_fallback(interest_role))
+                # The interest line in the role line's slot (I2), FIXED text (W1).
+                _log.info("unknown_event", error_type="phone_interest", error_category="asked", schema="fixed")
+                await _say(phone_interest.interest_line_text(interest_role))
                 return True
             if speak_role_opening is not None and has_role:
                 try:
@@ -11520,29 +11511,6 @@ async def phone_compose_role_opening(
     if draft and phone_opening_seam_enabled():  # M036 S16: read-time seam
         return phone_opening_seam_role_line(draft, role)
     if draft and phone_role_opening_clean(draft, role):
-        return draft
-    return None
-
-
-async def phone_compose_interest_line(
-    role_title: Any,
-    *,
-    infer: Callable[[str], Awaitable[Any]] | None = None,
-) -> str | None:
-    """The opening interest check: compose the interest line OUT OF BAND (the
-    role line's shape: compose, validate, then speak), or None on any miss, in
-    which case the gate speaks `phone_interest.interest_line_fallback`."""
-    role = str(role_title or "").strip()
-    instruction = phone_interest.interest_line_instruction(role)
-    if not role or instruction is None:
-        return None
-    infer_fn = infer or _default_phone_interviewer_text
-    try:
-        raw = await asyncio.wait_for(infer_fn(instruction), timeout=PHONE_ROLE_OPENING_COMPOSE_TIMEOUT_SEC)
-    except Exception:  # noqa: BLE001
-        return None
-    draft = raw.strip() if isinstance(raw, str) else ""
-    if draft and phone_interest.interest_line_clean(draft, role):
         return draft
     return None
 

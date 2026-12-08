@@ -56,11 +56,19 @@ _TIME_RE = re.compile(
     r"callback|not\s+now|right\s+now|time|minute|minutes|free)\b", re.I)
 #: Leans yes or unclear, never a no (A3).
 _SOFT_NO_RE = re.compile(r"\b(?:no\s+problem|no\s+issues?|no\s+worries|why\s+not|not\s+bad|no\s+doubt)\b", re.I)
+_JOB_WORDS = r"(?:job|role|offer|opportunity|position|change|naukri|kaam)"
 _EXPLICIT_NOT_INTERESTED_RE = re.compile(
     r"\b(?:not\s+interested|no\s+thanks?|no\s+thank\s+you|not\s+looking|i'?m\s+not\s+looking|"
-    r"happy\s+where\s+i\s+am|happy\s+with\s+my\s+(?:current\s+)?job|not\s+for\s+me|don'?t\s+want\s+(?:it|this|the\s+job)|"
-    r"interested\s+nahi(?:\s+hoon|\s+hu|\s+hai)?|interest\s+nahi(?:\s+hai)?|nahi\s+chahiye|nahin\s+chahiye|"
-    r"mujhe\s+nahi\s+chahiye|koi\s+interest\s+nahi)\b", re.I)
+    r"happy\s+where\s+i\s+am|happy\s+with\s+my\s+(?:current\s+)?job|not\s+for\s+me|"
+    r"don'?t\s+want\s+(?:this|the|a|any|that)\s+(?:new\s+)?" + _JOB_WORDS + r"|"
+    r"interested\s+nahi(?:\s+hoon|\s+hu|\s+hai)?|interest\s+nahi(?:\s+hai)?|"
+    r"" + _JOB_WORDS + r"\s+nahi(?:n)?\s+chahiye|koi\s+interest\s+nahi)\b", re.I)
+#: R1: a reply about the recording, consent, data, the call or the number is
+#: never decided here (a recording objection must reach the withdrawal path).
+_CALL_WORDS_RE = re.compile(
+    r"\b(?:record\w*|consent\w*|permission|data|privacy|private|call|calls|calling|number|tape|"
+    r"record\s+mat|call\s+mat)\b", re.I)
+_EXPLICIT_INTERESTED_RE = re.compile(r"(?<!not\s)\binterested\b(?!\s+nahi)", re.I)
 _YES_RE = re.compile(
     r"^(?:yes|yeah|yea|yep|yup|ya|sure|ok|okay|of\s+course|definitely|absolutely|go\s+ahead|"
     r"interested|i\s+am\s+interested|i'?m\s+interested|yes\s+interested|haan|han|haanji|haan\s+ji|ji\s+haan|"
@@ -79,13 +87,32 @@ def _core(text: str) -> str:
     return " ".join(clean.split())
 
 
+def explicit_after_clarifier(text: Any) -> str | None:
+    """R2: after the clarifier only EXPLICIT phrases are decided here
+    ("not interested", "I'm interested"); bare yes / no words are not (the
+    clarifier was an either / or), so they go to the judge."""
+    reading = deterministic_reading(text)
+    if reading == NOT_INTERESTED:
+        return NOT_INTERESTED
+    if reading == INTERESTED and _EXPLICIT_INTERESTED_RE.search(str(text or "")):
+        return INTERESTED
+    return None
+
+
+def short_negative(text: Any) -> bool:
+    """R3: at most three words and no explicit disinterest phrase."""
+    core = _core(str(text or ""))
+    return (bool(core) and len(core.split()) <= 3 and not _EXPLICIT_NOT_INTERESTED_RE.search(core)
+            and not _EXPLICIT_NOT_INTERESTED_RE.search(" ".join(str(text or "").split())))
+
+
 def deterministic_reading(text: Any) -> str | None:
     """``interested``, ``not_interested``, ``bare_no`` or None (the judge reads it).
 
     Decides only short, whole replies; any question shape, any "but", any time
     or busy word, a greeting-only "hello?" and anything long go to the judge."""
     raw = " ".join(str(text or "").split())
-    if not raw or "?" in raw or _BUT_RE.search(raw) or _HELLO_RE.match(raw):
+    if not raw or "?" in raw or _BUT_RE.search(raw) or _HELLO_RE.match(raw) or _CALL_WORDS_RE.search(raw):
         return None
     core = _core(raw)
     if not core or len(core.split()) > 8:
@@ -132,50 +159,16 @@ def identity_text_with_reason(first_name: str, role_title: Any) -> str | None:
     return f"Hi, this is Christy from Interview Kickstart, calling about the {role} role. {who}"
 
 
-def interest_line_instruction(role_title: Any) -> str | None:
-    """MODEL instruction for the interest line (A2a: about the ROLE, not only "now")."""
-    role = " ".join(str(role_title or "").split())
-    if not role:
-        return None
-    return (
-        "You are Christy, partway into a friendly phone call you have ALREADY opened: the candidate has "
-        "been greeted and has just agreed to continue. In one or two short, natural spoken sentences: say "
-        f"this is about the \"{role}\" role at Interview Kickstart (the exact role title, word for word), "
-        "that the team came across their profile and felt it could be a good match, and then ask ONE "
-        "question: whether they would be interested in hearing about this role and taking it forward. "
-        "Do NOT greet them again, do not introduce yourself again, do not thank them for taking the call. "
-        "Do NOT ask about their experience or anything else, and do not mention pay, location, timings or "
-        "how their profile was found. Exactly one question, and it is the last thing you say. Speakable "
-        "plain text: no markdown, no emoji, no stage directions."
-    )
-
-
-def interest_line_fallback(role_title: Any) -> str | None:
-    """FIXED fallback interest line (the role line's own fixed text + one question)."""
+def interest_line_text(role_title: Any) -> str | None:
+    """W1 (addendum 1, owner + Legal 2026-12-08): the interest line is FIXED
+    text, spoken verbatim with the role slotted in. No model wording."""
     role = " ".join(str(role_title or "").split())
     if not role:
         return None
     return (
         f"Just to confirm, this is about the {role} role at Interview Kickstart. We came across your "
-        "profile and felt it could be a good match. Would you be interested in hearing about it and "
-        "taking it forward?"
+        "profile and felt it could be a good match. Would you be interested in taking this further?"
     )
-
-
-_CLOSED_QUESTION_RE = re.compile(
-    r"(?:^|[.!,]\s*)(?:would|are|is|do|does|can|could|shall|will|may)\b[^?]*\?\s*$|interested[^?]*\?\s*$", re.I)
-
-
-def interest_line_clean(text: Any, role_title: Any) -> bool:
-    """The model's interest line names the role verbatim, does not greet, asks
-    exactly one question, and that question is a closed interest ask."""
-    import phone  # noqa: PLC0415 — the role / greeting / question-act checks
-
-    if not phone.phone_role_opening_faithful(text, role_title) or phone.phone_role_opening_greets(text):
-        return False
-    if phone.phone_generated_question_act_count(text) != 1 or str(text).count("?") != 1:
-        return False
-    return bool(_CLOSED_QUESTION_RE.search(str(text).strip()))
 
 
 # ── the turn instructions (MODEL) and the one fixed outro (decision 4) ──
@@ -207,10 +200,20 @@ INTEREST_REASK_INSTRUCTION = (
 )
 #: A2c: the one clarifier after a bare "no", asked once per call.
 INTEREST_CLARIFY_INSTRUCTION = (
-    "The candidate just said no. Ask ONE short, friendly question to understand which they mean: that "
-    "right now is not a good time to talk, or that the role itself is not of interest to them. Do not "
-    "try to persuade them and do not ask anything else."
+    "The candidate just said no. Ask ONE short, friendly either-or question that cannot be answered with "
+    "a plain yes or no, for example: is it just a bad time right now, or is the role itself not for you? "
+    "Do not try to persuade them and do not ask anything else."
 )
+#: R2: the one re-ask of the clarifier's two options after an unclear answer to it.
+INTEREST_CLARIFY_REASK_INSTRUCTION = (
+    "You did not catch which they meant. In a few words, ask again: is it a bad time right now, or is the "
+    "role not for them? Nothing else."
+)
+#: R6: the fixed fallback for every interest turn but the outro: the last
+#: sentence of the fixed interest line, never the whole pitch again.
+INTEREST_DECISION_FALLBACK_TEXT = "Would you be interested in taking this further?"
+#: R4: the silence nudge while the interest question is open (fixed).
+INTEREST_SILENCE_NUDGE_TEXT = "Are you still there? " + INTEREST_DECISION_FALLBACK_TEXT
 INTEREST_DECLINED_CLOSE_INSTRUCTION = (
     "The candidate is not interested in this role. Thank them, say no problem at all, wish them well "
     "and say goodbye. Do not try to change their mind, do not ask anything, and do not say you will "

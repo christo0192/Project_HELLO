@@ -1405,7 +1405,7 @@ UTTERANCES: a JSON array in spoken order. tag says when the speech started relat
 
 INTENTS:
 - interested: yes to the role or to going ahead ("yes", "sure", "haan", "haan ji", "theek hai, batao", "yes I'm looking for a change"); also a person who simply starts telling about their work or background.
-- not_interested: says the role or a change does not interest them ("not interested", "no thanks, I'm happy where I am", "not looking", "interested nahi hoon", "nahi chahiye"). A bare "no" or "nahi" with nothing else is also not_interested; the assistant clarifies it.
+- not_interested: says the role or a change does not interest them ("not interested", "no thanks, I'm happy where I am", "not looking", "interested nahi hoon", "yeh job nahi chahiye"). A "don't want" or "nahi chahiye" about the recording, the call or the number is never not_interested. A short no with nothing else ("no", "nah", "no no", "nahi ji") is also not_interested; the assistant will ask what they mean before ending anything.
 - question: asks something before deciding (what the role is, the company, pay, location, timings, the process, who is calling, how they got the number, whether this is a sales call).
 - not_now_busy: busy, driving, in a meeting, not now, later, call back ("abhi nahi", "baad mein call karo"), when the words are about the time, not about the role.
 - consent_declined: does not want the call recorded or wants to stop the recorded call; never a no to the role.
