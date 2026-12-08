@@ -53,7 +53,7 @@ const mockApi = {
   cancelRoleDraft: vi.fn(),
   rephraseQuestion: vi.fn(),
   // The auto question parts line under each saved question (read-only).
-  getRoleQuestionParts: vi.fn(async () => ({ questions: [] as unknown[] })),
+  getRoleQuestionParts: vi.fn(async (..._args: unknown[]) => ({ questions: [] as unknown[] })),
   deleteRole: vi.fn(),
   // The Scorebar drawer's metric library (admin only).
   draftMetricRubric: vi.fn(),
