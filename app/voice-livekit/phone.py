@@ -7867,6 +7867,7 @@ class PhoneGateResult:
         "scoring_queue_owned",
         "q1_prefetch",
         "interest_open",
+        "opener_type",
     )
 
     def __init__(
@@ -7881,8 +7882,12 @@ class PhoneGateResult:
         role_opening_spoken: bool = False,
         q1_prefetch: Optional["PhoneQ1Prefetch"] = None,
         interest_open: bool = False,
+        opener_type: Optional[str] = None,
     ) -> None:
         self.outcome = outcome
+        # 0169: the bot type whose pitch the gate spoke ("warm" /
+        # "reactivation"); None is the cold bot or no opener.
+        self.opener_type = opener_type
         # The opening interest check: the gate spoke the interest line in the
         # role line's slot; the screening asks NO question until the candidate
         # answers it (agent.py `_interest_turn`). False: today's flow.
@@ -8440,6 +8445,10 @@ async def run_phone_gate(
     # Decision 5: a callback leg the candidate asked for hears the short fixed
     # return check in the interest line's slot (same reader afterwards).
     interest_return: bool = False,
+    # 0169: the bot type for warm / reactivation (None: the cold pitch, as
+    # today). A warm consent-step reply that denies applying downgrades this
+    # call to the cold pitch.
+    opener_type: Optional[str] = None,
     post_call_answered: bool = False,
     consent_reply_out: Optional[list[str]] = None,
     bounce_mode: bool = False,
@@ -10115,6 +10124,17 @@ async def run_phone_gate(
         )
         if interest_check and interest_role is None:
             _log.info("unknown_event", error_type="phone_interest", error_category="skipped_no_role")
+        # 0169: the pitch this call speaks. Anything but warm / reactivation is
+        # the cold pitch, byte for byte.
+        gate_opener = (
+            opener_type if opener_type in (phone_interest.WARM, phone_interest.REACTIVATION) else None
+        ) if interest_role is not None else None
+        warm_downgraded = False
+        if (gate_opener == phone_interest.WARM and consent_reply
+                and phone_interest.denies_applying(consent_reply)):
+            gate_opener = None
+            warm_downgraded = True
+            _log.info("unknown_event", error_type="phone_interest", error_category="warm_downgraded")
         if start_q1_prefetch is not None and interest_role is None:
             try:
                 q1_prefetch = start_q1_prefetch(combined)
@@ -10155,10 +10175,24 @@ async def run_phone_gate(
                 _log.info("unknown_event", error_type="phone_interest", error_category="asked", schema="return")
                 await _say(phone_interest.interest_return_text(interest_role))
                 return True
+            if interest_role is not None and gate_opener is not None:
+                # 0169: the warm / reactivation pitch in the same slot, the same
+                # shape: model-worded, checked, the type's fixed line on any miss.
+                if speak_interest_line is not None:
+                    try:
+                        generated = await speak_interest_line(interest_role)
+                    except Exception:  # noqa: BLE001
+                        generated = None
+                    if isinstance(generated, str):
+                        return True
+                _log.info("unknown_event", error_type="phone_interest", error_category="fallback_line",
+                          schema=gate_opener)
+                await _say(phone_interest.opener_texts(gate_opener).pitch_text(interest_role))
+                return True
             if interest_role is not None:
                 # The interest line in the role line's slot (I2): model-worded
                 # each call (addendum 2, X1), the fixed line on any miss.
-                if speak_interest_line is not None:
+                if speak_interest_line is not None and not warm_downgraded:
                     try:
                         generated = await speak_interest_line(interest_role)
                     except Exception:  # noqa: BLE001
@@ -10222,7 +10256,8 @@ async def run_phone_gate(
                                assessment_state=combined,
                                role_opening_spoken=role_spoken,
                                q1_prefetch=q1_prefetch,
-                               interest_open=interest_role is not None and role_spoken)
+                               interest_open=interest_role is not None and role_spoken,
+                               opener_type=gate_opener if interest_role is not None and role_spoken else None)
 
     await _await_answered_post()
     human = await client.post_event(attempt_id, "classify.human", epoch=epoch)
@@ -11864,6 +11899,33 @@ async def phone_compose_interest_line(
         return None
     draft = raw.strip() if isinstance(raw, str) else ""
     if draft and phone_interest.interest_line_clean(draft, role):
+        return draft
+    return None
+
+
+async def phone_compose_pitch_line(
+    role_title: Any,
+    opener: Any,
+    *,
+    infer: Callable[[str], Awaitable[Any]] | None = None,
+) -> str | None:
+    """0169: compose the warm / reactivation pitch OUT OF BAND (the same shape
+    as `phone_compose_interest_line`), or None on any miss (the gate then speaks
+    that type's fixed line). Any other opener is the cold line's composer."""
+    if opener not in (phone_interest.WARM, phone_interest.REACTIVATION):
+        return await phone_compose_interest_line(role_title, infer=infer)
+    texts = phone_interest.opener_texts(opener)
+    role = str(role_title or "").strip()
+    instruction = texts.pitch_instruction(role)
+    if not role or instruction is None:
+        return None
+    infer_fn = infer or _default_phone_interviewer_text
+    try:
+        raw = await asyncio.wait_for(infer_fn(instruction), timeout=PHONE_ROLE_OPENING_COMPOSE_TIMEOUT_SEC)
+    except Exception:  # noqa: BLE001
+        return None
+    draft = raw.strip() if isinstance(raw, str) else ""
+    if draft and texts.pitch_clean(draft, role):
         return draft
     return None
 

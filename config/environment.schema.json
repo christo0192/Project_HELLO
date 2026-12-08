@@ -289,6 +289,7 @@
         "PHONE_AUTO_PARTS_CONFLICT_HOLD": { "requiredInProduction": false, "secret": false },
         "PHONE_INTEREST_CHECK": { "requiredInProduction": false, "secret": false },
         "PHONE_CONSENT_AVAILABILITY": { "requiredInProduction": false, "secret": false },
+        "PHONE_BOT_TYPE_OPENERS": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
         "PHONE_SAARAS_V4": { "requiredInProduction": false, "secret": false },

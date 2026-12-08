@@ -746,7 +746,7 @@ class WorkerContext:
     2026-09-07); any other room name yields an empty mapping.
     """
 
-    __slots__ = ("session_id", "candidate_id", "role_id", "candidate_name", "room_name", "status", "role_title", "role_focus", "role_required_skills", "screening_template", "interviewer_instructions", "candidate_evidence", "interest_check", "interest_callback_leg")
+    __slots__ = ("session_id", "candidate_id", "role_id", "candidate_name", "room_name", "status", "role_title", "role_focus", "role_required_skills", "screening_template", "interviewer_instructions", "candidate_evidence", "interest_check", "interest_callback_leg", "bot_type")
 
     def __init__(
         self,
@@ -764,6 +764,7 @@ class WorkerContext:
         candidate_evidence: dict[str, Any] | None = None,
         interest_check: bool = False,
         interest_callback_leg: bool = False,
+        bot_type: str | None = None,
     ) -> None:
         self.session_id = session_id
         self.candidate_id = candidate_id
@@ -781,6 +782,9 @@ class WorkerContext:
         self.interest_check = interest_check is True
         #: 0168 (decision 5): a callback leg the candidate asked for (absent = False).
         self.interest_callback_leg = interest_callback_leg is True
+        #: 0169: the agent's phone bot type (cold | warm | reactivation); any
+        #: other value or an absent key is None (not chosen: today's call).
+        self.bot_type = bot_type if bot_type in ("cold", "warm", "reactivation") else None
 
 
 def parse_worker_context(data: dict) -> WorkerContext:
@@ -803,6 +807,7 @@ def parse_worker_context(data: dict) -> WorkerContext:
         ),
         interest_check=data.get("interest_check") is True,
         interest_callback_leg=data.get("interest_callback_leg") is True,
+        bot_type=data.get("bot_type") if data.get("bot_type") in ("cold", "warm", "reactivation") else None,
     )
 
 

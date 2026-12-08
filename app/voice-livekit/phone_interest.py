@@ -742,12 +742,23 @@ def opener_texts(opener: Any) -> OpenerTexts:
     return COLD_TEXTS
 
 
+def opener_schema(opener: Any, interest_return: bool) -> dict[str, str]:
+    """A13: the ``schema`` override for warm / reactivation (``pitch_warm``,
+    ``return_check_warm`` and the reactivation pair); empty for cold and no
+    opener, so their line stays ``call_summary`` exactly (K3.5). The log
+    sanitizer admits no new key, so the type rides on ``schema``."""
+    if opener not in (WARM, REACTIVATION):
+        return {}
+    return {"schema": f"{'return_check' if interest_return else 'pitch'}_{opener}"}
+
+
 def opener_call_summary(*, opener: Any, interest_return: bool, consent_availability: bool) -> dict[str, str]:
-    """A13 with the type. Cold and no opener are ``call_summary`` exactly (K3.5);
-    warm and reactivation only change ``schema`` (the log sanitizer admits no
-    new key): ``pitch_warm`` / ``return_check_warm`` and the reactivation pair."""
-    fields = call_summary(interest_on=opener is not None, interest_return=interest_return,
-                          consent_availability=consent_availability)
-    if opener in (WARM, REACTIVATION):
-        fields["schema"] = f"{fields['schema']}_{opener}"
-    return fields
+    """A13 with the type: ``call_summary`` plus ``opener_schema``."""
+    return call_summary(interest_on=opener is not None, interest_return=interest_return,
+                        consent_availability=consent_availability) | opener_schema(opener, interest_return)
+
+
+def gate_opener_kwargs(opener: Any) -> dict[str, str]:
+    """The extra ``run_phone_gate`` argument for this opener: warm / reactivation
+    only, so a cold or untyped call passes exactly today's arguments."""
+    return {"opener_type": opener} if opener in (WARM, REACTIVATION) else {}
