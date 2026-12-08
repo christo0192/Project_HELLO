@@ -113,7 +113,7 @@ import {
 import { CandidateScorecardV2 } from './CandidateScorecardV2';
 import { ashbyLifecycleLabel } from './AshbyWorkflowCard';
 import { EvidenceHoldNotice } from './EvidenceHoldNotice';
-import { HeaderRatings, HeaderRatingsReserve, reviewFloorClass, showsHeaderRatings } from './HeaderRatings';
+import { HeaderRatings, HeaderRatingsReserve, showsHeaderRatings } from './HeaderRatings';
 import { RecordingPlayer } from './RecordingPlayer';
 import type { RecordingPlayerHandle, RecordingPlayerStatus } from './RecordingPlayer';
 import { FromTheResume, ReviewScorecard, metricDisplayName, weakestMetric } from './ReviewScorecard';
@@ -194,14 +194,23 @@ interface PaneHold {
   closing: readonly string[];
 }
 
-/** From the pane and not the window: a press can also scroll the page, and that is no shift. */
-const topInPane = (control: HTMLElement, pane: HTMLElement): number =>
-  control.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-
-/** Only at 1180px and up. Below that the page scrolls and the pane does not, so it has no room to give back. */
+/** Whether the pane scrolls on its own. Since 2026-12-08 it does not: the page scrolls, and the hold follows the page. */
 const scrollsOnItsOwn = (pane: HTMLElement): boolean => {
   const overflow = getComputedStyle(pane).overflowY;
   return overflow === 'auto' || overflow === 'scroll';
+};
+
+/** Where a control stands in what scrolls: the pane when it scrolls on its own, else the window. */
+const topInPane = (control: HTMLElement, pane: HTMLElement): number =>
+  control.getBoundingClientRect().top - (scrollsOnItsOwn(pane) ? pane.getBoundingClientRect().top : 0);
+
+/** How far what scrolls is scrolled. */
+const scrolledBy = (pane: HTMLElement): number => (scrollsOnItsOwn(pane) ? pane.scrollTop : window.scrollY);
+
+/** Scroll what scrolls, the pane or the page, by `delta` px. */
+const scrollPaneBy = (pane: HTMLElement, delta: number): void => {
+  if (scrollsOnItsOwn(pane)) pane.scrollTop += delta;
+  else window.scrollBy?.(0, delta);
 };
 
 export interface TranscriptionSyncWorkspaceProps {
@@ -875,8 +884,8 @@ export function TranscriptionSyncWorkspace({
           ? {
               control: pressed,
               top: topInPane(pressed, pane),
-              scrollTop: pane.scrollTop,
-              closing: scrollsOnItsOwn(pane) ? closing : [],
+              scrollTop: scrolledBy(pane),
+              closing,
             }
           : null;
       setOpenMetrics((open) => {
@@ -895,9 +904,9 @@ export function TranscriptionSyncWorkspace({
   //
   // A press inside the pane moves nothing in it, or a second press at the same spot would cue another
   // quote. Its quote is the control pressed, or in the row that just opened under it, so it is not brought
-  // into view. Rows the press closed give back their height, and the pane scrolls by it so the control
+  // into view. Rows the press closed give back their height, and the page scrolls by it so the control
   // stays under the pointer: measured after they close, and before the paint, so a row that has to reopen
-  // never shows. Below 1180px nothing is held: the pane does not scroll, the page does, and those rows close.
+  // never shows. The pane no longer scrolls on its own (2026-12-08), so the page is what scrolls.
   //
   // A press from anywhere else, a tick or a margin number, brings its quote in, only as far as it needs.
   useLayoutEffect(() => {
@@ -909,7 +918,7 @@ export function TranscriptionSyncWorkspace({
     if (hold) {
       if (hold.closing.length === 0) return;
       const moved = () => topInPane(hold.control, pane) - hold.top;
-      if (moved() !== 0) pane.scrollTop += moved();
+      if (moved() !== 0) scrollPaneBy(pane, moved());
       if (Math.abs(moved()) >= 1) {
         // The pane ran out of room. They stay open until the next cue.
         for (const id of hold.closing) cueOpenedRef.current.add(id);
@@ -920,17 +929,21 @@ export function TranscriptionSyncWorkspace({
     }
     const quote = pane.querySelector<HTMLElement>(`[data-quote-button="${activeEvidence}"]`);
     if (!quote) return;
-    const paneBox = pane.getBoundingClientRect();
+    const own = scrollsOnItsOwn(pane);
+    const paneBox = own ? pane.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
     const quoteBox = quote.getBoundingClientRect();
-    if (quoteBox.top < paneBox.top) pane.scrollTop += quoteBox.top - paneBox.top - 16;
-    else if (quoteBox.bottom > paneBox.bottom) pane.scrollTop += quoteBox.bottom - paneBox.bottom + 16;
+    if (quoteBox.top < paneBox.top) scrollPaneBy(pane, quoteBox.top - paneBox.top - 16);
+    else if (quoteBox.bottom > paneBox.bottom) scrollPaneBy(pane, quoteBox.bottom - paneBox.bottom + 16);
     // Keyed on the press alone: what it reads changes for other reasons, and those must not scroll.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quotePress]);
 
   useLayoutEffect(() => {
     if (reopened === null) return;
-    if (reasoningPaneRef.current) reasoningPaneRef.current.scrollTop = reopened.scrollTop;
+    const pane = reasoningPaneRef.current;
+    if (!pane) return;
+    if (scrollsOnItsOwn(pane)) pane.scrollTop = reopened.scrollTop;
+    else window.scrollTo?.(window.scrollX, reopened.scrollTop);
   }, [reopened]);
 
   const handleToggleMetric = useCallback((metricId: string) => {
@@ -1159,10 +1172,35 @@ export function TranscriptionSyncWorkspace({
     scrubbingRef.current = active;
   }, []);
 
+  // The space bar plays and pauses, as on any player (owner, 2026-12-08). Only from the page itself: a text
+  // field types the space, a button or a link presses on it, the strip's slider and the panes scroll with
+  // it, so anything that takes focus keeps its own space.
+  useEffect(() => {
+    if (!active || !canPlay) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== ' ' || event.defaultPrevented || event.repeat) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          'input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="tab"], [role="combobox"], [role="option"], [role="dialog"], [tabindex]',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (playing) handlePause();
+      else handlePlay();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [active, canPlay, playing, handlePause, handlePlay]);
+
   /**
    * A position chosen on the strip: a press, the end of a drag, or a key. It is a place in the file, so
-   * "Play from" names it with no "≈". It lights the turn there and brings it into its pane, never the
-   * window. While something plays, the audio moves there; otherwise nothing is minted or played.
+   * the clock names it with no "≈". It lights the turn there and brings it into its pane, never the
+   * window, and it plays from there, as a moment pressed anywhere else does (owner, 2026-12-08): the
+   * recording is minted by that press if it has to be. A place with no audio stops what was playing.
    */
   const handleStripSeek = useCallback(
     (sec: number) => {
@@ -1172,16 +1210,12 @@ export function TranscriptionSyncWorkspace({
       setActiveEvidence(null);
       setActiveTurnIndex(activeTurnAt(rows.map((row) => row.atSec), sec, PHONE_HIGHLIGHT_TOLERANCE_SEC));
       bringRowIntoView(false);
-      if (!playing) {
-        setQuietCue(true);
-        return;
-      }
       setQuietCue(false);
       cueWaitRef.current = { file: target ? target.legId : false };
       if (target) playTarget(target);
       else handlePause();
     },
-    [targetAt, moveTape, rows, bringRowIntoView, playing, playTarget, handlePause],
+    [targetAt, moveTape, rows, bringRowIntoView, playTarget, handlePause],
   );
 
   const fileNamed = useCallback(
@@ -1191,20 +1225,14 @@ export function TranscriptionSyncWorkspace({
   const handleTapeRetry = useCallback(() => void fileNamed(tapeFile)?.load(), [fileNamed, tapeFile]);
   const handleTapeRefresh = useCallback(() => fileNamed(tapeFile)?.refresh(), [fileNamed, tapeFile]);
 
-  // At 1180px and up the page does not scroll and the panes do, so the workspace is as tall as what is
-  // left of the window. What is left depends on the header above it, which wraps with the candidate's
-  // facts, so it is measured. A hidden tab measures nothing, and is measured again when it shows. Nothing
-  // scrolls while hidden either, so a cue made while another tab is open reaches the transcript only when
-  // this one shows.
+  // The page scrolls at every width (2026-12-08); only the transcript has its own scroll area. A hidden tab
+  // scrolls nothing, so a cue made while another tab is open reaches the transcript only when this one
+  // shows, and that is watched here.
   const rootShownRef = useRef(false);
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     const measure = () => {
-      const top = root.getBoundingClientRect().top + window.scrollY;
-      // Up, never down: on a scaled display the header has a fraction, and a workspace that took it as
-      // room would run past the window.
-      root.style.setProperty('--review-top', `${Math.ceil(top)}px`);
       const shown = root.getClientRects().length > 0;
       if (shown && !rootShownRef.current) bringRowIntoView(false);
       rootShownRef.current = shown;
@@ -1309,7 +1337,7 @@ export function TranscriptionSyncWorkspace({
      stands before it, in the gap, and the list clips the rule of a cell that starts a line: a line
      that wraps never ends on a rule with nothing beside it. */
   const logHeader = (
-    <div data-log-header="" className="border-y border-rule-2 px-6">
+    <div data-log-header="">
       <dl className="flex flex-col sm:flex-row sm:flex-wrap sm:gap-x-[2.0625rem] sm:overflow-x-clip">
         {roleTitle !== undefined && <LogCell label="Role">{roleTitle ?? 'Not available'}</LogCell>}
         <LogCell label="Screening" labelId={sessionLabelId}>
@@ -1431,7 +1459,7 @@ export function TranscriptionSyncWorkspace({
   const callFolds = oneCall && !noTape && canPlay;
 
   const players = (
-    <div id="sync-workspace-player" className={cx('border-b border-rule px-6 empty:hidden', callFolds ? 'py-2' : 'py-3')}>
+    <div id="sync-workspace-player" className={cx('border-b border-rule px-4 empty:hidden', callFolds ? 'py-2' : 'py-3')}>
       {selectedSessionId && legsLoading && (
         <p className="text-label text-[var(--c-ink-secondary)]">Loading the calls in this session…</p>
       )}
@@ -1514,7 +1542,7 @@ export function TranscriptionSyncWorkspace({
         const notes = Boolean(drop) || group.approximate || Boolean(group.unseekableReason);
         return (
           <div key={key} role="group" aria-labelledby={headingId}>
-            <div className={titleRepeats && !notes ? 'sr-only' : 'border-b border-rule bg-field px-6 py-1.5'}>
+            <div className={titleRepeats && !notes ? 'sr-only' : 'border-b border-rule bg-field px-4 py-1.5'}>
               <h3 id={headingId} className={cx('text-meta font-semibold text-ink-secondary', titleRepeats && 'sr-only')}>
                 {leg && group.legIndex !== null
                   ? legTitle(group.legIndex, legs.length, reconnects.has(group.legIndex))
@@ -1552,7 +1580,7 @@ export function TranscriptionSyncWorkspace({
     ) : (
       <>
         {flatNote && !transcriptLoading && !legsLoading && (
-          <div data-transcript-note="" className="border-b border-rule bg-field px-6 py-1.5">
+          <div data-transcript-note="" className="border-b border-rule bg-field px-4 py-1.5">
             <p className="text-meta text-ink-secondary">{flatNote}</p>
           </div>
         )}
@@ -1600,9 +1628,10 @@ export function TranscriptionSyncWorkspace({
     </div>
   ) : (
     <>
-      {/* The sticky head stays over the rows as the pane scrolls. */}
-      <div className="sticky top-0 z-10 flex items-baseline gap-3 border-b border-rule-2 bg-paper px-6 py-2.5">
-        <h2 id={transcriptHeadingId} className="text-section text-[var(--c-ink)]">
+      {/* The sticky head stays over the rows as the pane scrolls. Quieter than the recommendation's: the
+          transcript is the second pane (owner, 2026-12-08). */}
+      <div className="sticky top-0 z-10 flex items-baseline gap-3 border-b border-rule bg-paper px-4 py-2">
+        <h2 id={transcriptHeadingId} className="text-label font-medium text-ink-secondary">
           Transcript
         </h2>
         <span className="text-meta tabular-nums text-ink-tertiary">
@@ -1686,44 +1715,32 @@ export function TranscriptionSyncWorkspace({
     <div
       ref={rootRef}
       data-review-workspace=""
-      // The page does not scroll at this width; the panes do. Measured from the top of this box, since
-      // the header above it wraps with the candidate's facts. Below 1180px the panes stack.
-      className={cx(
-        '-mx-4 flex flex-col sm:-mx-6 min-[1180px]:-mb-6 min-[1180px]:-mt-6 min-[1180px]:h-[calc(100dvh-var(--review-top,0px)-0.5625rem)]',
-        reviewFloorClass(summaryCard?.metrics.length ?? 0),
-      )}
+      // One sheet that scrolls with the page, its blocks parted by space rather than rules (owner,
+      // 2026-12-08): the log header, the tape, then the two panes.
+      className="flex flex-col gap-6 pt-6"
     >
       {headerRatings}
       {logHeader}
       {tape}
       <nav aria-label="Skip to a pane" className="contents">
         <a
-          href="#review-transcript"
-          className="sr-only focus:not-sr-only focus:mx-6 focus:my-1 focus:inline-block focus:text-meta focus:text-ink"
-        >
-          Skip to transcript
-        </a>
-        <a
           href="#review-reasoning"
-          className="sr-only focus:not-sr-only focus:mx-6 focus:my-1 focus:inline-block focus:text-meta focus:text-ink"
+          className="sr-only focus:not-sr-only focus:my-1 focus:inline-block focus:text-meta focus:text-ink"
         >
           Skip to AI recommendation
         </a>
-      </nav>
-      {/* `relative` on each pane: a visually hidden element inside one is absolutely positioned, and
-          with no positioned ancestor it escapes the pane's clip and gives the page a scrollbar. */}
-      <div className="grid min-h-0 grid-cols-1 min-[1180px]:flex-1 min-[1180px]:grid-cols-[minmax(0,55fr)_minmax(0,45fr)] min-[1180px]:grid-rows-[minmax(0,1fr)]">
-        <div
-          ref={transcriptPaneRef}
-          id="review-transcript"
-          data-review-pane="transcript"
-          role="region"
-          aria-label="Transcript"
-          tabIndex={0}
-          className="relative max-h-[36rem] min-w-0 overflow-y-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)] min-[1180px]:col-start-1 min-[1180px]:row-start-1 min-[1180px]:max-h-none"
+        <a
+          href="#review-transcript"
+          className="sr-only focus:not-sr-only focus:my-1 focus:inline-block focus:text-meta focus:text-ink"
         >
-          {transcriptPane}
-        </div>
+          Skip to transcript
+        </a>
+      </nav>
+      {/* The recommendation leads, on the left and first on a phone; the transcript is the second pane, with
+          its own scroll area so a long call never makes the page longer than the recommendation. `relative`
+          on each pane: a visually hidden element inside one is absolutely positioned, and with no positioned
+          ancestor it escapes the pane's clip and gives the page a scrollbar. */}
+      <div className="mt-2 grid min-h-0 grid-cols-1 gap-8 lg:grid-cols-[minmax(0,58fr)_minmax(0,42fr)] lg:items-start">
         <div
           ref={reasoningPaneRef}
           id="review-reasoning"
@@ -1731,9 +1748,20 @@ export function TranscriptionSyncWorkspace({
           role="region"
           aria-label="AI recommendation"
           tabIndex={0}
-          className="relative min-w-0 border-rule-2 pb-8 pl-6 pr-6 pt-1.5 [overflow-anchor:none] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)] max-[1179px]:border-t min-[1180px]:col-start-2 min-[1180px]:row-start-1 min-[1180px]:overflow-y-auto min-[1180px]:border-l min-[1180px]:pl-5"
+          className="relative min-w-0 pb-8 [overflow-anchor:none] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--c-accent)]"
         >
           {reasoningPane}
+        </div>
+        <div
+          ref={transcriptPaneRef}
+          id="review-transcript"
+          data-review-pane="transcript"
+          role="region"
+          aria-label="Transcript"
+          tabIndex={0}
+          className="type-denser relative h-[36rem] min-w-0 overflow-y-auto rounded-card border border-rule-2 bg-paper focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--c-accent)]"
+        >
+          {transcriptPane}
         </div>
       </div>
     </div>
@@ -1750,7 +1778,7 @@ function LogCell({ label, labelId, children }: { label: string; labelId?: string
       <dt id={labelId} className="form-label whitespace-nowrap">
         {label}
       </dt>
-      <dd className="min-w-0 text-sm leading-5 text-ink">{children}</dd>
+      <dd className="min-w-0 text-sm text-ink">{children}</dd>
     </div>
   );
 }
@@ -1761,9 +1789,8 @@ function LogCell({ label, labelId, children }: { label: string; labelId?: string
  */
 function TapePlaceholder({ candidateName, aiName }: { candidateName: string; aiName: string }) {
   return (
-    <div aria-hidden="true" data-tape-placeholder="" className="border-b border-rule-2 px-6 pb-1 pt-1.5">
-      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
-        <Skeleton height={28} width={220} className="block" />
+    <div aria-hidden="true" data-tape-placeholder="">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <p className="invisible min-w-40 flex-1 basis-0 text-meta">{RECORDING_NOTE}</p>
         <ReviewCallStripLegend
           className="invisible ml-auto"
@@ -1773,8 +1800,16 @@ function TapePlaceholder({ candidateName, aiName }: { candidateName: string; aiN
           aiTalk="≈00:00"
         />
       </div>
-      <Skeleton height={24} width="100%" className="mt-[1.75rem] block" />
-      <span className="mt-1.5 block h-4" />
+      <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 sm:gap-x-4">
+        <div className="mt-3.5 flex h-10 items-center gap-2 sm:gap-3">
+          <Skeleton height={40} width={40} className="block rounded-full" />
+          <Skeleton height={16} width={88} className="block" />
+        </div>
+        <div>
+          <Skeleton height={24} width="100%" className="mt-[1.375rem] block" />
+          <span className="mt-1.5 block h-5" />
+        </div>
+      </div>
     </div>
   );
 }

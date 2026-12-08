@@ -183,9 +183,11 @@ function TurnWords({ turn, text, evidence, activeEvidence }: {
   const spans = evidence.length > 0 && text === turn.text ? markedSpans(text, evidence) : [{ text, numbers: [] }];
   return (
     <p
+      // Muted, so the cited words in their wash stand out (owner, 2026-12-08). Both inks pass 4.5:1 on paper
+      // and on the field of the active row.
       className={cx(
-        'whitespace-pre-wrap text-sm leading-[1.3125rem]',
-        turn.speaker === 'bot' ? 'text-ink-secondary' : 'text-ink',
+        'whitespace-pre-wrap text-sm leading-normal',
+        turn.speaker === 'bot' ? 'text-ink-tertiary' : 'text-ink-secondary',
       )}
     >
       {spans.map((span, index) =>

@@ -247,7 +247,7 @@ function QuoteRow({ quote, moment, pressed, family, onCue }: {
   onCue: ReviewScorecardProps['onCue'];
 }) {
   if (quote.number === null || moment === null) {
-    return <p className="text-sm leading-[1.3125rem] text-ink-secondary">“{quote.text}”</p>;
+    return <p className="text-sm leading-normal text-ink-secondary">“{quote.text}”</p>;
   }
   const number = quote.number;
   const where = moment.clock === null ? `T${moment.turn}` : `T${moment.turn} · ${moment.clock}`;
@@ -275,7 +275,7 @@ function QuoteRow({ quote, moment, pressed, family, onCue }: {
         </span>
         {where}
       </span>
-      <span className="text-sm leading-[1.3125rem] text-ink">
+      <span className="text-sm leading-normal text-ink">
         <EvidenceMark>{quote.text}</EvidenceMark>
       </span>
       <span className="pt-1 text-ink">
@@ -317,7 +317,7 @@ function RubricRow({ metric, index, scorecard, quotes, weakest, open, columns, h
     <li
       data-rubric-row={metric.id}
       tabIndex={hasMore ? undefined : -1}
-      className="scroll-mt-[4.5rem] border-b border-rule py-0.5 lg:scroll-mt-4"
+      className="scroll-mt-[4.5rem] border-b border-rule py-1.5 lg:scroll-mt-4"
     >
       {/* Printed columns, so the weights, chips and ratings of every row line up as on a form. As narrow
           as their widest content, so a two-word metric keeps one line at 1366px. */}
@@ -465,7 +465,7 @@ export function ReviewScorecard({
       <div
         data-verdict-box={provisional ? 'provisional' : 'firm'}
         className={cx(
-          'relative mt-2 rounded-control border px-4 pb-1 pt-1.5',
+          'relative mt-3 rounded-control border px-4 pb-1.5 pt-2',
           provisional && 'border-dashed',
           family
             ? cx(FAMILY_CLASSES[family].wash, FAMILY_CLASSES[family].edge)
@@ -495,7 +495,7 @@ export function ReviewScorecard({
         <ScoreRuler score={score} current={family} />
       </div>
 
-      {sentence && <p className="mt-1.5 text-sm leading-[1.3125rem] text-ink">{sentence}</p>}
+      {sentence && <p className="mt-4 text-sm leading-normal text-ink">{sentence}</p>}
       {provisional && (
         <p className="mt-1 text-label leading-5 text-ink-secondary">
           {overall === null ? (

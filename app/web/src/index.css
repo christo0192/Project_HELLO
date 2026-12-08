@@ -279,6 +279,28 @@
   }
 }
 
+/* ── Dense type: the candidate page one step down the scale ─────────────
+   The owner's request of 2026-12-08: every text size on the candidate page one
+   step smaller, nothing under 12px. Scoped to a wrapper, so no other page moves
+   by a pixel and the scale in tailwind.config.js keeps its values. Two classes
+   here outrank the single utility. A heading step takes the line height of the
+   step it lands on; body steps keep the line height their element sets, so an
+   explicit `leading-*` still wins. `type-denser` is one step further again (the
+   transcript), with the same 12px floor. */
+.type-dense .text-stat { font-size: 1.5rem; line-height: 2rem; }
+.type-dense .text-title { font-size: 1.25rem; line-height: 1.75rem; }
+.type-dense .text-xl { font-size: 1rem; line-height: 1.5rem; }
+.type-dense .text-section,
+.type-dense .text-base,
+.type-dense .text-lg { font-size: 0.875rem; line-height: 1.25rem; }
+.type-dense .text-sm { font-size: 0.8125rem; }
+.type-dense .text-label { font-size: 0.75rem; }
+.type-denser .text-section,
+.type-denser .text-base,
+.type-denser .text-lg { font-size: 0.8125rem; line-height: 1.25rem; }
+.type-denser .text-sm,
+.type-denser .text-label { font-size: 0.75rem; }
+
 @keyframes skeleton-pulse {
   from { opacity: 1; }
   to { opacity: 0.55; }

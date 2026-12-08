@@ -345,6 +345,17 @@ export function ReviewCallStrip({
             style={{ left: `${percent(tick.sec)}%` }}
           />
         ))}
+        {/* What is still to play reads lighter, as SoundCloud shows it: paper laid over the bar from the
+            playhead on, so the voice, the AI bars, the consent hatch and the stems all step back alike. The
+            numbered boxes above keep their strength. */}
+        {positionSec !== null && position < endSec && (
+          <span
+            aria-hidden="true"
+            data-strip-unplayed=""
+            className="pointer-events-none absolute -top-1 bottom-0 right-0 bg-paper opacity-60"
+            style={{ left: `${percent(position)}%` }}
+          />
+        )}
         {positionSec !== null && (
           <span
             aria-hidden="true"
