@@ -217,7 +217,8 @@ describe('ashby-partner-fake against the router on a local server', () => {
       ['cancel again', 200, true],
     ]);
     expect(out.join('\n')).not.toContain(w.keyA);
-    expect(out.join('\n')).not.toContain(w.keyA.split('_')[2]!);
+    // The secret is base64url and may itself hold or start with '_', so it is parsed, never split.
+    expect(out.join('\n')).not.toContain(parsePartnerApiKey(w.keyA)!.secret);
     expect(w.store.candidates.size).toBe(1);
   });
 
