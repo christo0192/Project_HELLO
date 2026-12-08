@@ -878,6 +878,7 @@ log 'M035: PASS — R1 Meet public booking rehearsal ran against the complete mi
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
+# part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
 # migration suites: its race fixtures are committed, and the TST-15 reset
 # below removes them.
