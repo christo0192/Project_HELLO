@@ -43,10 +43,12 @@ describe('0113 — harness registration', () => {
     // 0113, 0125 (M013 S02) re-lifts finalize from 0114, and 0130 (M017)
     // re-lifts admit and ensure from 0114, so those three sit first; 0113
     // stays directly behind them.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0114');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0113');
+    // 0167 (the interest check) re-lifts apply_phone_event from 0114.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0167');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0114');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0113');
     for (const older of ['0112', '0095', '0073', '0045']) {
       expect(idx(older), `${older} is not registered`).toBeGreaterThan(-1);
       expect(idx('0113'), older).toBeLessThan(idx(older));

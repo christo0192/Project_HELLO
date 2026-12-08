@@ -154,15 +154,21 @@ describe('0130 registration and frame', () => {
     // 0164_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
     // 0165_ashby_partner_foundation.sql (Ashby partner API, M042 part A) adds five partner_* tables and one R1 start function over r1_send_round — no phone body — so it is exempt by exact name too.
     const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$/.test(f));
-    expect(nonR1[nonR1.length - 1]).toBe(base);
+    // 0167 (the interest check) re-lifts apply_phone_event only; it is the one newer phone file.
+    expect(nonR1[nonR1.length - 2]).toBe(base);
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0167_phone_interest_check\.sql$/);
   });
 
   it('is the FIRST (newest) entry of PHONE_MIGRATIONS, so the extractors read the 0130 bodies', () => {
     const names = PHONE_MIGRATIONS.map((m) => m.name);
-    expect(names[0]).toBe('0130');
-    expect(names[1]).toBe('0125');
+    // 0167 (the interest check) sits first but redeclares neither admit nor ensure.
+    expect(names[0]).toBe('0167');
+    expect(names[1]).toBe('0130');
+    expect(names[2]).toBe('0125');
     expect(names.filter((n) => n === '0130')).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[0].sql).toBe(MIGRATION_0130);
+    expect(PHONE_MIGRATIONS[1].sql).toBe(MIGRATION_0130);
+    expect(PHONE_MIGRATIONS[0].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[0].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     // The 0130 hunks AND the 0114 C8 markers are in whatever body is read.
     const admit = functionBody('admit_phone_attempt');
     expect(admit).toContain('-- ▼ 0130 M017-a intake gate open');

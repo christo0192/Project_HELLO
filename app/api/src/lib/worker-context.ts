@@ -39,6 +39,12 @@ export interface WorkerContext {
    * 2026-09-07). Raw resume text and contact fields never cross.
    */
   candidate_evidence: Record<string, unknown>;
+  /**
+   * 0167: the agent's opening interest check (phone only; the worker applies it
+   * only with PHONE_INTEREST_CHECK on). Always a boolean: false when the role
+   * is absent, the column does not exist yet (any deploy order) or the read fails.
+   */
+  interest_check?: boolean;
 }
 
 export interface WorkerContextResultOk {
@@ -178,6 +184,9 @@ export async function resolveWorkerContext(
     if (result.error) return { ok: false, code: ERR_DB_FAILED };
     role = result.data;
   }
+  // 0167: phone rooms only (the browser lane's payload is unchanged).
+  const interestCheck = PHONE_ROOM_RE.test(roomName) && data.role_id
+    ? await readInterestCheck(data.role_id as string) : false;
 
   return {
     ok: true,
@@ -194,6 +203,22 @@ export async function resolveWorkerContext(
       screening_template: Array.isArray(role?.screening_template) ? role.screening_template : [],
       interviewer_instructions: typeof role?.interviewer_instructions === 'string' ? role.interviewer_instructions : '',
       candidate_evidence: screeningCandidateEvidence(candidate?.parsed, roomName),
+      ...(PHONE_ROOM_RE.test(roomName) ? { interest_check: interestCheck } : {}),
     },
   };
+}
+
+/**
+ * 0167: the role's interest-check flag, read on its own so that a database
+ * without the column (an API deployed first) answers false instead of failing
+ * the whole worker context. Never throws.
+ */
+async function readInterestCheck(roleId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.from('roles').select('interest_check').eq('id', roleId).maybeSingle();
+    if (error || !data) return false;
+    return (data as Record<string, unknown>).interest_check === true;
+  } catch {
+    return false;
+  }
 }

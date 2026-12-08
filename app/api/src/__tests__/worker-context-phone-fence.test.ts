@@ -38,6 +38,8 @@ describe('phone worker-context fence', () => {
         session_id: SID, candidate_id: 'candidate-1', role_id: 'role-1', candidate_name: 'Phone Candidate',
         room_name: ROOM, status: 'waiting', role_title: 'Phone role', role_focus: 'Screen calls',
         role_required_skills: ['sales'], screening_template: [], interviewer_instructions: 'Be concise', candidate_evidence: {},
+        // 0167: the agent's opening interest check (absent column or value: false).
+        interest_check: false,
       },
     });
     expect(calls).toEqual([
@@ -48,6 +50,10 @@ describe('phone worker-context fence', () => {
       { table: 'candidates', method: 'eq', args: ['id', 'candidate-1'] },
       { table: 'candidates', method: 'single', args: [] },
       { table: 'roles', method: 'select', args: ['title,jd,required_skills,screening_template,interviewer_instructions'] },
+      { table: 'roles', method: 'eq', args: ['id', 'role-1'] },
+      { table: 'roles', method: 'maybeSingle', args: [] },
+      // 0167: read on its own, so a database without the column answers false.
+      { table: 'roles', method: 'select', args: ['interest_check'] },
       { table: 'roles', method: 'eq', args: ['id', 'role-1'] },
       { table: 'roles', method: 'maybeSingle', args: [] },
     ]);

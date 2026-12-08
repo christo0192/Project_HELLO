@@ -99,6 +99,8 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   // 0130 (M017): cancelled — the wrong person answered an Ashby-applied
   // number nobody verified (release_ashby_number_after_identity_mismatch).
   'identity_unconfirmed',
+  // 0167: cancelled — the candidate said no to the opening interest question.
+  'candidate_not_interested',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);

@@ -1208,6 +1208,8 @@ PHONE_WORKER_EVENTS: frozenset[str] = frozenset([
     "candidate.opt_out",
     "candidate.wrong_number",
     "candidate.deferred_pre_disclosure",
+    # 0167: a clear no to the opening interest question (this engagement only).
+    "candidate.not_interested",
     "sip.participant_left",
     "assessment.completed",
     "assessment.aborted",

@@ -336,7 +336,7 @@ rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(rol
 // Create role (with screening template) — interviewer and above
 // Stamps owner_id from the authenticated user
 rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema), async (req, res, next) => {
-  const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions } =
+  const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, interest_check } =
     req.body;
   const ownerId = req.authUser!.id;
 
@@ -361,6 +361,8 @@ rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema)
       required_skills: required_skills ?? [],
       screening_template: screening_template ?? [],
       interviewer_instructions: interviewer_instructions ?? '',
+      // 0167: only when sent, so a database before the column still accepts a create.
+      ...(interest_check === undefined ? {} : { interest_check }),
       owner_id: ownerId,
     })
     .select()
@@ -395,7 +397,7 @@ rolesRouter.put(
   validateParams(roleIdParamSchema),
   validateBody(updateRoleSchema),
   async (req, res, next) => {
-    const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active } =
+    const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active, interest_check } =
       req.body;
     const patch: Record<string, unknown> = {};
     if (title !== undefined) patch.title = title;
@@ -404,6 +406,7 @@ rolesRouter.put(
     if (required_skills !== undefined) patch.required_skills = required_skills;
     if (screening_template !== undefined) patch.screening_template = screening_template;
     if (interviewer_instructions !== undefined) patch.interviewer_instructions = interviewer_instructions;
+    if (interest_check !== undefined) patch.interest_check = interest_check;
     if (is_active !== undefined) patch.is_active = is_active;
 
     let q = supabase

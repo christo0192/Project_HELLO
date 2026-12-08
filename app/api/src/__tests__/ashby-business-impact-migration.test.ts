@@ -110,6 +110,8 @@ describe('0140 shape', () => {
       '0163_r1_public_single_consent.sql',
       '0164_question_parts.sql',
       '0165_ashby_partner_foundation.sql',
+      // 0167_phone_interest_check.sql (the phone opening interest check) adds roles.interest_check, re-declares the session terminal-reason CHECK and re-lifts apply_phone_event; it touches none of these tables.
+      '0167_phone_interest_check.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

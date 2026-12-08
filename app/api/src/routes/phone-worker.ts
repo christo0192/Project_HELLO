@@ -197,6 +197,9 @@ export const WORKER_PHONE_EVENTS = [
   // (`callback_deferred`) and makes the engagement eligible at the next IST
   // window. It starts no recording and is not a purge trigger.
   'callback.deferred_in_call',
+  // 0167: the candidate said no to the opening interest question. Cancels
+  // this engagement only (reason candidate_not_interested): no suppression.
+  'candidate.not_interested',
   'sip.participant_left',
   'assessment.completed',
   'assessment.aborted',
