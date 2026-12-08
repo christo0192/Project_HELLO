@@ -131,7 +131,8 @@ export function AshbyScopedReviewPage() {
     // candidate palette is applied by CandidateShell, exactly as on the
     // normal candidate pages — styling grants no privilege and adds no
     // affordance; this route stays navigation-free and action-free.
-    <CandidateShell as="main" width="wide" className="app-ground">
+    // `type-dense`: one step down the type scale, as on the candidate page (index.css), owner 2026-12-08.
+    <CandidateShell as="main" width="wide" className="app-ground type-dense">
       <CandidateHeader
         divided
         eyebrow="Candidate review"
