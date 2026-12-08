@@ -174,6 +174,21 @@ describe('0166 rulings', () => {
     expect(body).not.toContain('booking_id');
   });
 
+  it('R4: the reconcile pass is a round-robin: least recently reconciled first, every scanned row stamped', () => {
+    expect(code).toMatch(/add column if not exists reconciled_at timestamptz,/);
+    const body = fnBody('partner_reconcile_book_assessments');
+    expect(body).toContain('order by a.reconciled_at asc nulls first, a.id\n     limit p_limit\n     for update skip locked');
+    expect(body).not.toMatch(/order by a\.updated_at/);
+    // the stamp comes first in the loop, before the no-booking `continue`, and never touches updated_at
+    const stamp = body.indexOf('update screening_v2.partner_assessments set reconciled_at = p_now where id = v_a.id;');
+    expect(stamp).toBeGreaterThan(body.indexOf('loop'));
+    expect(stamp).toBeLessThan(body.indexOf('continue;'));
+    expect(body.match(/updated_at = p_now/g)).toHaveLength(1);
+    // the index serves that order for /book rows; the updated_at-only index is gone
+    expect(code).toMatch(/create index if not exists idx_partner_assessments_book_reconcile\s+on screening_v2\.partner_assessments \(reconciled_at asc nulls first, id\)\s+include \(state, updated_at\)\s+where channel = 'book';/);
+    expect(code).not.toContain('idx_partner_assessments_book_updated');
+  });
+
   it('R5: no India attestation is read by the /book start', () => {
     expect(fnBody('partner_start_r1_invitation')).not.toMatch(/india/);
   });
@@ -249,7 +264,7 @@ describe('the SQL harness runs in CI', () => {
 
   it('the assert file covers every section, the ruling cases, and is rolled back', () => {
     const assert = read('app/supabase/tests/ashby_partner_b_assert.sql');
-    for (const label of ["'S ", "'P ", "'H ", "'B ", "'Q ", "'O ", "'M ", "'R ", "'I ", "'C ", "'V ", "'E ", "'K ", "'D "]) {
+    for (const label of ["'S ", "'P ", "'H ", "'B ", "'Q ", "'O ", "'M ", "'R ", "'I ", "'C ", "'V ", "'E ", "'K ", "'D ", "'F "]) {
       expect(assert, label).toContain(label);
     }
     for (const must of [
@@ -260,6 +275,8 @@ describe('the SQL harness runs in CI', () => {
       'I bookable is FALSE for an expired invitation whose booking was cancelled',
       'D deleting the candidate succeeds and removes its assessment, outbox rows, round and booking',
       'P no trigger on interview_rounds or r1_meet_bookings calls a partner function',
+      'F run 2 scans 2 OTHER invitations (none twice before all were seen once)',
+      'F a second pass with nothing changed queues nothing and leaves updated_at alone',
     ]) {
       expect(assert, must).toContain(must);
     }

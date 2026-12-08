@@ -37,6 +37,9 @@
 --      candidate_ineligible, dsar_hold.
 --   D  erasure (R1): deleting a candidate with an assessment, outbox rows, a round and a booking
 --      succeeds and removes them; deleting a round removes the partner row that points at it.
+--   F  reconcile is a round-robin: with a limit of 2, three passes see all five open invitations
+--      (none twice before all were seen once); scanning never moves updated_at; a booked one is
+--      linked once and a pass with nothing changed queues nothing.
 --
 -- The clock is pinned to September 2045. Fixture ids live in 7f166000-0000-4000-8000-<kind:4><n:8>:
 -- 1 connections, 2 roles, 3 types, 9 users, 10 candidates, 11 rounds, 13 mappings, 14 DSARs,
@@ -1009,6 +1012,71 @@ begin
   perform _pb.assert('D deleting a round removes the partner row that points at it (the erasure''s assessments delete)',
     not exists (select 1 from screening_v2.partner_assessments where id = a205)
     and not exists (select 1 from screening_v2.partner_mail_outbox where assessment_id = a205));
+end;
+$$;
+
+-- ── F. Reconcile is a round-robin (no starvation) ────────────────────────────────────────────
+-- January 2046: every earlier /book row is closed and last changed months before, so only the
+-- five invitations made here are open or changed within 48 hours.
+do $$
+declare
+  t timestamptz := '2046-01-10T06:00:00Z';
+  res jsonb;
+  n integer;
+  ids uuid[];
+  x uuid;
+begin
+  for n in 401..405 loop
+    res := _pb.start(2, 2, _pb.app(n), 'ashby-cand-' || n, 'rr-' || n || '@example.invalid', t, '', true, n);
+    perform _pb.assert('F open invitation ' || n, res ->> 'status' = 'ok', res::text);
+  end loop;
+  ids := array(select id from screening_v2.partner_assessments where invite_id between _pb.id(50, 401) and _pb.id(50, 405));
+  perform _pb.assert('F fixture: five open invitations, never reconciled, and the only rows the pass can see',
+    cardinality(ids) = 5
+    and (select count(*) = 5 from screening_v2.partner_assessments a
+          where a.channel = 'book'
+            and (a.state in ('starting', 'active') or a.updated_at >= t + interval '1 minute' - interval '48 hours'))
+    and (select bool_and(reconciled_at is null and updated_at = t) from screening_v2.partner_assessments where id = any (ids)));
+
+  res := screening_v2.partner_reconcile_book_assessments(t + interval '1 minute', 2);
+  perform _pb.assert('F run 1 with a limit of 2 scans 2 and queues nothing (no booking)',
+    res = '{"status": "ok", "scanned": 2, "linked": 0, "queued": 0}'::jsonb, res::text);
+  res := screening_v2.partner_reconcile_book_assessments(t + interval '2 minutes', 2);
+  perform _pb.assert('F run 2 scans 2 OTHER invitations (none twice before all were seen once)',
+    (res ->> 'scanned')::integer = 2
+    and (select count(*) = 4 from screening_v2.partner_assessments where id = any (ids) and reconciled_at is not null)
+    and (select count(*) = 2 from screening_v2.partner_assessments where id = any (ids) and reconciled_at = t + interval '1 minute')
+    and (select count(*) = 2 from screening_v2.partner_assessments where id = any (ids) and reconciled_at = t + interval '2 minutes'),
+    res::text);
+  res := screening_v2.partner_reconcile_book_assessments(t + interval '3 minutes', 2);
+  perform _pb.assert('F run 3 reaches the fifth invitation, then the least recently reconciled one',
+    (res ->> 'scanned')::integer = 2
+    and (select bool_and(reconciled_at is not null) from screening_v2.partner_assessments where id = any (ids))
+    and (select count(*) = 1 from screening_v2.partner_assessments where id = any (ids) and reconciled_at = t + interval '1 minute')
+    and (select count(*) = 2 from screening_v2.partner_assessments where id = any (ids) and reconciled_at = t + interval '3 minutes'),
+    res::text);
+  perform _pb.assert('F scanning alone never moves updated_at and queues no job',
+    (select bool_and(updated_at = t) from screening_v2.partner_assessments where id = any (ids))
+    and (select count(*) = 0 from screening_v2.job_queue j
+          where j.name = 'ashby-partner-update' and (j.payload ->> 'assessment_id')::uuid = any (ids)));
+
+  -- one of them is booked: the next pass links it and moves only its updated_at
+  x := (select candidate_id from screening_v2.partner_assessments where invite_id = _pb.id(50, 401));
+  perform _pb.booking(401, x, _pb.app(401), _pb.round(401, x, 'invited', 'meet', t + interval '10 days'), t + interval '4 minutes');
+  res := screening_v2.partner_reconcile_book_assessments(t + interval '5 minutes', 5);
+  perform _pb.assert('F a pass over all five links the booked one and queues one job',
+    res = '{"status": "ok", "scanned": 5, "linked": 1, "queued": 1}'::jsonb
+    and (select booking_id = _pb.id(40, 401) and updated_at = t + interval '5 minutes'
+           from screening_v2.partner_assessments where invite_id = _pb.id(50, 401))
+    and (select count(*) = 4 from screening_v2.partner_assessments where id = any (ids) and updated_at = t), res::text);
+  res := screening_v2.partner_reconcile_book_assessments(t + interval '6 minutes', 5);
+  perform _pb.assert('F a second pass with nothing changed queues nothing and leaves updated_at alone',
+    res = '{"status": "ok", "scanned": 5, "linked": 0, "queued": 0}'::jsonb
+    and (select updated_at = t + interval '5 minutes' from screening_v2.partner_assessments where invite_id = _pb.id(50, 401))
+    and (select count(*) = 4 from screening_v2.partner_assessments where id = any (ids) and updated_at = t)
+    and (select bool_and(reconciled_at = t + interval '6 minutes') from screening_v2.partner_assessments where id = any (ids))
+    and _pb.jobs('ashby-partner-update', 'assessment_id',
+                 (select id from screening_v2.partner_assessments where invite_id = _pb.id(50, 401))) = 1, res::text);
 end;
 $$;
 

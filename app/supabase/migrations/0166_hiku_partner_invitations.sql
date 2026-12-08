@@ -112,6 +112,9 @@ create unique index if not exists uq_partner_connections_home
 --   uuid on purpose: a foreign key would add triggers to r1_meet_bookings (R4).
 -- reconcile_digest: what the reconcile pass last saw of the booking and round (sha256), so a pass
 --   that finds nothing new queues nothing.
+-- reconciled_at: when the reconcile pass last looked at the row (every scanned row, changed or
+--   not). The pass takes the least recently looked-at rows first, so a bounded pass is a
+--   round-robin and no open invitation is starved by newer ones.
 -- ashby_view_*, ashby_sent_at: what Ashby was last told (closed code + digest of the body).
 -- ashby_failed_at: the last rejected or key-failed send (the update sender waits before retrying).
 
@@ -135,6 +138,7 @@ alter table screening_v2.partner_assessments
   add column if not exists reconcile_digest text
     constraint chk_partner_assessments_reconcile_digest
     check (reconcile_digest is null or reconcile_digest ~ '^[a-f0-9]{64}$'),
+  add column if not exists reconciled_at timestamptz,
   add column if not exists ashby_view_code text
     constraint chk_partner_assessments_view_code
     check (ashby_view_code is null or ashby_view_code ~ '^[a-z_]{1,48}$'),
@@ -190,9 +194,12 @@ create index if not exists idx_partner_assessments_person
 -- The per-address mail limit counts the outbox through the invitation address.
 create index if not exists idx_partner_assessments_invite_email
   on screening_v2.partner_assessments (invite_email) where invite_email is not null;
--- The reconcile pass: open or recently changed /book assessments.
-create index if not exists idx_partner_assessments_book_updated
-  on screening_v2.partner_assessments (updated_at) where channel = 'book';
+-- The reconcile pass: /book assessments, least recently reconciled first (round-robin); the
+-- open-or-changed-in-48-hours filter reads state and updated_at from the same rows.
+create index if not exists idx_partner_assessments_book_reconcile
+  on screening_v2.partner_assessments (reconciled_at asc nulls first, id)
+  include (state, updated_at)
+  where channel = 'book';
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- 3. partner_mail_outbox and partner_mail_suppressions
@@ -1052,7 +1059,10 @@ comment on function screening_v2.partner_expire_invitations(timestamptz, integer
 -- ONE ashby-partner-update job (dedup 'ashby-partner:update:<id>') when what it sees of the booking
 -- and round differs from the last pass (reconcile_digest). Nothing seen yet (no booking) is the
 -- null digest, so a fresh invitation queues nothing, and a second pass with nothing changed is a
--- no-op. Bounded by p_limit; skips rows another session holds. Counts only.
+-- no-op. Bounded by p_limit and taken least recently reconciled first (reconciled_at, nulls
+-- first): every scanned row gets reconciled_at = p_now, changed or not, so a bounded pass is a
+-- round-robin and an older open invitation is never starved by newer ones. updated_at moves only
+-- when something changed. Skips rows another session holds. Counts only.
 
 create or replace function screening_v2.partner_reconcile_book_assessments(
   p_now   timestamptz default now(),
@@ -1079,11 +1089,13 @@ begin
       from screening_v2.partner_assessments a
      where a.channel = 'book'
        and (a.state in ('starting', 'active') or a.updated_at >= p_now - interval '48 hours')
-     order by a.updated_at desc, a.id
+     order by a.reconciled_at asc nulls first, a.id
      limit p_limit
      for update skip locked
   loop
     v_scanned := v_scanned + 1;
+    -- Every scanned row, before any early exit: the round-robin's clock (updated_at is untouched).
+    update screening_v2.partner_assessments set reconciled_at = p_now where id = v_a.id;
     select b.* into v_booking
       from screening_v2.r1_meet_bookings b
      where b.candidate_id = v_a.candidate_id
