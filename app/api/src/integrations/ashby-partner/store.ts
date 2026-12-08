@@ -261,3 +261,622 @@ function mapType(row: Row): PartnerTypeRow {
     active: row.active === true,
   };
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+// Part B (migration 0166): HIKU invitations on /book, the mail outbox, reconcile and the view.
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+//
+// A separate port, so part A's routes and in-memory store stay as they are until slice S3 moves
+// the start to the /book channel. Every method calls ONE SECURITY DEFINER function and maps its
+// closed jsonb answer to a closed TypeScript answer: an unknown status becomes `unexpected`, an
+// unknown refusal code the same. No answer carries an address, a name, a link or a token; the
+// typed address goes INTO `matchInvitation` and the invitation address into `startR1Invitation`
+// only. Errors are re-thrown as one fixed message per method (no PostgREST text leaves the file).
+
+/** Every refusal `partner_start_r1_invitation` can answer (its own, and the 0143 precheck's codes). */
+export const START_INVITATION_REFUSALS = [
+  'invalid_request',
+  'connection_inactive',
+  'type_unavailable',
+  'home_not_imported',
+  'application_id_unbookable',
+  'custom_integration_owns',
+  'already_assessing',
+  'daily_cap_reached',
+  'live_cap_reached',
+  'r1_unavailable',
+  'already_scheduled',
+  'r1_completed',
+  'email_suppressed',
+  // the home branch: r1_meet_public_precheck refusals (capacity_exhausted is not one)
+  'application_unknown',
+  'application_terminal',
+  'mapping_unavailable',
+  'dsar_hold',
+  'candidate_ineligible',
+  'already_booked',
+  'phone_engagement_active',
+  'phone_assessment_pending',
+  'role_not_configured',
+  'consent_template_unavailable',
+  'disabled',
+  'paused',
+] as const;
+export type StartInvitationRefusal = (typeof START_INVITATION_REFUSALS)[number];
+
+export type InvitationOrigin = 'home_link' | 'partner';
+
+export interface StartR1InvitationArgs {
+  connectionId: string;
+  assessmentTypeId: string;
+  applicationId: string;
+  candidateExternalId: string;
+  jobId: string;
+  jobName: string | null;
+  requestDigest: string;
+  candidateName: string;
+  candidateEmail: string;
+  /** The invitation address, normalised exactly as /book normalises a typed address. */
+  inviteEmail: string;
+  /** HMAC of `inviteEmail` under the current key, and under the previous key when one is set. */
+  suppressionHmacs: readonly string[];
+  /** The random id the /book link carries (partner origin); ignored for the home connection. */
+  inviteId: string;
+  r1Enabled: boolean;
+  now: string;
+}
+
+export type StartInvitationAnswer =
+  | {
+      status: 'ok';
+      assessmentId: string;
+      candidateId: string;
+      origin: InvitationOrigin;
+      outboxId: string;
+      inviteExpiresAt: string;
+    }
+  | { status: 'replay'; assessmentId: string }
+  | { status: StartInvitationRefusal }
+  | { status: 'unexpected' };
+
+export type InvitationMatchAnswer =
+  | { status: 'ok'; candidateId: string; applicationId: string }
+  | { status: 'already_booked' | 'not_found' | 'invalid_request' | 'unexpected' };
+
+export const PERSON_REFUSALS = ['application_unknown', 'dsar_hold', 'candidate_ineligible', 'already_booked', 'r1_completed'] as const;
+export type PersonRefusal = (typeof PERSON_REFUSALS)[number];
+export type PersonCheckAnswer =
+  | { status: 'eligible' }
+  | { status: 'refused'; code: PersonRefusal }
+  | { status: 'invalid_request' | 'unexpected' };
+
+export type MailPurpose = 'invite' | 'resend';
+export type MailOutboxStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'suppressed' | 'skipped';
+const MAIL_OUTBOX_STATUSES: readonly MailOutboxStatus[] = ['pending', 'sending', 'sent', 'failed', 'suppressed', 'skipped'];
+
+export type MailClaimAnswer =
+  | {
+      status: 'ok';
+      outboxId: string;
+      assessmentId: string;
+      connectionId: string;
+      purpose: MailPurpose;
+      seq: number;
+      attempts: number;
+      origin: InvitationOrigin;
+      inviteGeneration: number;
+      inviteExpiresAt: string;
+      /** Mails sent to this invitation's address in the last 24 hours (any connection). */
+      addressSent24h: number;
+      /** Mails sent today (IST) across every connection. */
+      sentTodayIst: number;
+    }
+  | { status: 'already_settled'; outboxStatus: MailOutboxStatus }
+  | { status: 'skipped' | 'outcome_unknown' | 'retry_exhausted' | 'not_found' | 'invalid_request' | 'unexpected' };
+
+export interface MailSettleArgs {
+  outboxId: string;
+  status: 'sent' | 'failed' | 'suppressed';
+  failureCode: string | null;
+  provider: 'resend' | 'gmail' | 'fake' | null;
+  messageId: string | null;
+  now: string;
+}
+
+export type MailSettleAnswer =
+  | { status: 'ok' | 'not_sending'; outboxStatus: MailOutboxStatus }
+  | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+
+export const RESEND_REFUSALS = [
+  'invalid_request',
+  'not_found',
+  'not_book',
+  'assessment_closed',
+  'mail_limit_reached',
+  'mail_in_flight',
+  'rotate_unavailable',
+  'rotate_limit_reached',
+] as const;
+export type ResendRefusal = (typeof RESEND_REFUSALS)[number];
+export type MailResendAnswer =
+  | { status: 'ok'; outboxId: string; inviteGeneration: number }
+  | { status: ResendRefusal | 'unexpected' };
+
+export type ExpireAnswer = { status: 'ok'; closed: number } | { status: 'invalid_request' | 'unexpected' };
+export type ReconcileAnswer =
+  | { status: 'ok'; scanned: number; linked: number; queued: number }
+  | { status: 'invalid_request' | 'unexpected' };
+
+/** `partner_assessment_view`: what the Ashby update sender needs, ids/codes/numbers/instants only. */
+export interface PartnerAssessmentView {
+  assessment: {
+    id: string;
+    state: string;
+    cancelCode: string | null;
+    product: string;
+    channel: string;
+    origin: string;
+    candidateId: string;
+    inviteGeneration: number;
+    inviteExpiresAt: string | null;
+    interviewRoundId: string | null;
+    bookingId: string | null;
+    ashbyViewCode: string | null;
+    ashbyViewDigest: string | null;
+    ashbySentAt: string | null;
+    ashbyFailedAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+  };
+  connection: {
+    id: string;
+    status: string;
+    isHome: boolean;
+    ashbyKeySource: string;
+    ashbyKeyStatus: string;
+    updatesPaused: boolean;
+  };
+  mail: {
+    seq: number;
+    purpose: string;
+    status: string;
+    failureCode: string | null;
+    deliveryEvent: string | null;
+    sentAt: string | null;
+  } | null;
+  booking: { id: string; status: string; reason: string; startAt: string; endAt: string } | null;
+  round: {
+    id: string;
+    status: string;
+    attemptsCounted: number;
+    attemptsAllowed: number;
+    assessmentId: string | null;
+    expiresAt: string;
+  } | null;
+  /** The round's scored assessment in the R1_SHOWN_VERDICT_COLUMNS shape (lib/r1/verdict.ts), or null. */
+  verdict: Record<string, unknown> | null;
+  decisionUseBlockedAt: string | null;
+}
+
+export type AssessmentViewAnswer =
+  | { status: 'ok'; view: PartnerAssessmentView }
+  | { status: 'not_found' | 'invalid_request' | 'unexpected' };
+
+export interface PartnerInvitationStore {
+  /** `partner_start_r1_invitation` (0166): the /book start, one transaction. */
+  startR1Invitation(args: StartR1InvitationArgs): Promise<StartInvitationAnswer>;
+  /** `partner_r1_bookable` (0166): an open partner invitation for this candidate and application. */
+  isR1Bookable(candidateId: string, applicationId: string, now: string): Promise<boolean>;
+  /** `partner_r1_invitation_match` (0166): the typed (normalised) address against ONE invitation. */
+  matchInvitation(inviteId: string, generation: number, typedEmail: string, now: string): Promise<InvitationMatchAnswer>;
+  /** `partner_r1_person_check` (0166): one R1 per partner person. */
+  personCheck(candidateId: string, now: string): Promise<PersonCheckAnswer>;
+  /** `partner_mail_claim` (0166). */
+  claimMail(outboxId: string, now: string): Promise<MailClaimAnswer>;
+  /** `partner_mail_settle` (0166). */
+  settleMail(args: MailSettleArgs): Promise<MailSettleAnswer>;
+  /** `partner_mail_resend` (0166): operator CLI only. */
+  resendMail(assessmentId: string, requestedBy: string, rotate: boolean, now: string): Promise<MailResendAnswer>;
+  /** `partner_expire_invitations` (0166). */
+  expireInvitations(now: string, limit: number): Promise<ExpireAnswer>;
+  /** `partner_reconcile_book_assessments` (0166). */
+  reconcileBookAssessments(now: string, limit: number): Promise<ReconcileAnswer>;
+  /** `partner_assessment_view` (0166), scoped to the connection. */
+  readAssessmentView(connectionId: string, assessmentId: string): Promise<AssessmentViewAnswer>;
+}
+
+function asRow(data: unknown): Row {
+  return data && typeof data === 'object' && !Array.isArray(data) ? (data as Row) : {};
+}
+
+function int(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) ? value : null;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
+  return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+function origin(value: unknown): InvitationOrigin | null {
+  return oneOf(value, ['home_link', 'partner'] as const);
+}
+
+function mapStartInvitation(row: Row): StartInvitationAnswer {
+  const status = row.status;
+  if (status === 'ok') {
+    const assessmentId = str(row.assessment_id);
+    const candidateId = str(row.candidate_id);
+    const o = origin(row.origin);
+    const outboxId = str(row.outbox_id);
+    const inviteExpiresAt = str(row.invite_expires_at);
+    if (!assessmentId || !candidateId || !o || !outboxId || !inviteExpiresAt) return { status: 'unexpected' };
+    return { status: 'ok', assessmentId, candidateId, origin: o, outboxId, inviteExpiresAt };
+  }
+  if (status === 'replay') {
+    const assessmentId = str(row.assessment_id);
+    return assessmentId ? { status: 'replay', assessmentId } : { status: 'unexpected' };
+  }
+  const refusal = oneOf(status, START_INVITATION_REFUSALS);
+  return refusal ? { status: refusal } : { status: 'unexpected' };
+}
+
+function mapView(row: Row): AssessmentViewAnswer {
+  if (row.status === 'not_found' || row.status === 'invalid_request') return { status: row.status };
+  if (row.status !== 'ok') return { status: 'unexpected' };
+  const a = asRow(row.assessment);
+  const c = asRow(row.connection);
+  const id = str(a.id);
+  const connectionId = str(c.id);
+  const candidateId = str(a.candidate_id);
+  if (!id || !connectionId || !candidateId) return { status: 'unexpected' };
+  const mail = row.mail ? asRow(row.mail) : null;
+  const booking = row.booking ? asRow(row.booking) : null;
+  const round = row.round ? asRow(row.round) : null;
+  return {
+    status: 'ok',
+    view: {
+      assessment: {
+        id,
+        state: String(a.state),
+        cancelCode: str(a.cancel_code),
+        product: String(a.product),
+        channel: String(a.channel),
+        origin: String(a.origin),
+        candidateId,
+        inviteGeneration: int(a.invite_generation) ?? 1,
+        inviteExpiresAt: str(a.invite_expires_at),
+        interviewRoundId: str(a.interview_round_id),
+        bookingId: str(a.booking_id),
+        ashbyViewCode: str(a.ashby_view_code),
+        ashbyViewDigest: str(a.ashby_view_digest),
+        ashbySentAt: str(a.ashby_sent_at),
+        ashbyFailedAt: str(a.ashby_failed_at),
+        createdAt: String(a.created_at),
+        updatedAt: String(a.updated_at),
+      },
+      connection: {
+        id: connectionId,
+        status: String(c.status),
+        isHome: c.is_home === true,
+        ashbyKeySource: String(c.ashby_key_source),
+        ashbyKeyStatus: String(c.ashby_key_status),
+        updatesPaused: c.updates_paused === true,
+      },
+      mail: mail
+        ? {
+            seq: int(mail.seq) ?? 0,
+            purpose: String(mail.purpose),
+            status: String(mail.status),
+            failureCode: str(mail.failure_code),
+            deliveryEvent: str(mail.delivery_event),
+            sentAt: str(mail.sent_at),
+          }
+        : null,
+      booking: booking && str(booking.id)
+        ? {
+            id: String(booking.id),
+            status: String(booking.status),
+            reason: String(booking.reason),
+            startAt: String(booking.start_at),
+            endAt: String(booking.end_at),
+          }
+        : null,
+      round: round && str(round.id)
+        ? {
+            id: String(round.id),
+            status: String(round.status),
+            attemptsCounted: int(round.attempts_counted) ?? 0,
+            attemptsAllowed: int(round.attempts_allowed) ?? 0,
+            assessmentId: str(round.assessment_id),
+            expiresAt: String(round.expires_at),
+          }
+        : null,
+      verdict: row.verdict && typeof row.verdict === 'object' ? (row.verdict as Record<string, unknown>) : null,
+      decisionUseBlockedAt: str(row.decision_use_blocked_at),
+    },
+  };
+}
+
+export function createSupabasePartnerInvitationStore(client: SupabaseClient): PartnerInvitationStore {
+  async function call(fn: string, args: Record<string, unknown>, failure: string): Promise<Row> {
+    const { data, error } = await client.rpc(fn, args);
+    if (error) throw new Error(failure);
+    return asRow(data);
+  }
+
+  return {
+    async startR1Invitation(a) {
+      const row = await call('partner_start_r1_invitation', {
+        p_connection_id: a.connectionId,
+        p_assessment_type_id: a.assessmentTypeId,
+        p_external_application_id: a.applicationId,
+        p_external_candidate_id: a.candidateExternalId,
+        p_external_job_id: a.jobId,
+        p_job_name: a.jobName,
+        p_request_digest: a.requestDigest,
+        p_candidate_name: a.candidateName,
+        p_candidate_email: a.candidateEmail,
+        p_invite_email: a.inviteEmail,
+        p_suppression_hmacs: [...a.suppressionHmacs],
+        p_invite_id: a.inviteId,
+        p_r1_enabled: a.r1Enabled,
+        p_now: a.now,
+      }, 'ashby_partner_invite_start_rpc_error');
+      return mapStartInvitation(row);
+    },
+
+    async isR1Bookable(candidateId, applicationId, now) {
+      const { data, error } = await client.rpc('partner_r1_bookable', {
+        p_candidate_id: candidateId,
+        p_application_id: applicationId,
+        p_now: now,
+      });
+      if (error) throw new Error('ashby_partner_bookable_rpc_error');
+      return data === true;
+    },
+
+    async matchInvitation(inviteId, generation, typedEmail, now) {
+      const row = await call('partner_r1_invitation_match', {
+        p_invite_id: inviteId,
+        p_generation: generation,
+        p_invite_email: typedEmail,
+        p_now: now,
+      }, 'ashby_partner_invite_match_rpc_error');
+      if (row.status === 'ok') {
+        const candidateId = str(row.candidate_id);
+        const applicationId = str(row.application_id);
+        return candidateId && applicationId ? { status: 'ok', candidateId, applicationId } : { status: 'unexpected' };
+      }
+      const s = oneOf(row.status, ['already_booked', 'not_found', 'invalid_request'] as const);
+      return { status: s ?? 'unexpected' };
+    },
+
+    async personCheck(candidateId, now) {
+      const row = await call('partner_r1_person_check', { p_candidate_id: candidateId, p_now: now },
+        'ashby_partner_person_check_rpc_error');
+      if (row.status === 'eligible') return { status: 'eligible' };
+      if (row.status === 'invalid_request') return { status: 'invalid_request' };
+      if (row.status === 'refused') {
+        const code = oneOf(row.code, PERSON_REFUSALS);
+        return code ? { status: 'refused', code } : { status: 'unexpected' };
+      }
+      return { status: 'unexpected' };
+    },
+
+    async claimMail(outboxId, now) {
+      const row = await call('partner_mail_claim', { p_outbox_id: outboxId, p_now: now }, 'ashby_partner_mail_claim_rpc_error');
+      if (row.status === 'ok') {
+        const ids = [str(row.outbox_id), str(row.assessment_id), str(row.connection_id)];
+        const purpose = oneOf(row.purpose, ['invite', 'resend'] as const);
+        const o = origin(row.origin);
+        const seq = int(row.seq);
+        const attempts = int(row.attempts);
+        const gen = int(row.invite_generation);
+        const expires = str(row.invite_expires_at);
+        const perAddress = int(row.address_sent_24h);
+        const today = int(row.sent_today_ist);
+        if (ids.some((x) => x === null) || !purpose || !o || seq === null || attempts === null || gen === null
+            || !expires || perAddress === null || today === null) {
+          return { status: 'unexpected' };
+        }
+        return {
+          status: 'ok',
+          outboxId: ids[0]!,
+          assessmentId: ids[1]!,
+          connectionId: ids[2]!,
+          purpose,
+          seq,
+          attempts,
+          origin: o,
+          inviteGeneration: gen,
+          inviteExpiresAt: expires,
+          addressSent24h: perAddress,
+          sentTodayIst: today,
+        };
+      }
+      if (row.status === 'already_settled') {
+        const outboxStatus = oneOf(row.outbox_status, MAIL_OUTBOX_STATUSES);
+        return outboxStatus ? { status: 'already_settled', outboxStatus } : { status: 'unexpected' };
+      }
+      const s = oneOf(row.status, ['skipped', 'outcome_unknown', 'retry_exhausted', 'not_found', 'invalid_request'] as const);
+      return { status: s ?? 'unexpected' };
+    },
+
+    async settleMail(a) {
+      const row = await call('partner_mail_settle', {
+        p_outbox_id: a.outboxId,
+        p_status: a.status,
+        p_failure_code: a.failureCode,
+        p_provider: a.provider,
+        p_message_id: a.messageId,
+        p_now: a.now,
+      }, 'ashby_partner_mail_settle_rpc_error');
+      if (row.status === 'ok' || row.status === 'not_sending') {
+        const outboxStatus = oneOf(row.outbox_status, MAIL_OUTBOX_STATUSES);
+        return outboxStatus ? { status: row.status, outboxStatus } : { status: 'unexpected' };
+      }
+      const s = oneOf(row.status, ['not_found', 'invalid_request'] as const);
+      return { status: s ?? 'unexpected' };
+    },
+
+    async resendMail(assessmentId, requestedBy, rotate, now) {
+      const row = await call('partner_mail_resend', {
+        p_assessment_id: assessmentId,
+        p_requested_by: requestedBy,
+        p_rotate: rotate,
+        p_now: now,
+      }, 'ashby_partner_mail_resend_rpc_error');
+      if (row.status === 'ok') {
+        const outboxId = str(row.outbox_id);
+        const gen = int(row.invite_generation);
+        return outboxId && gen !== null ? { status: 'ok', outboxId, inviteGeneration: gen } : { status: 'unexpected' };
+      }
+      return { status: oneOf(row.status, RESEND_REFUSALS) ?? 'unexpected' };
+    },
+
+    async expireInvitations(now, limit) {
+      const row = await call('partner_expire_invitations', { p_now: now, p_limit: limit }, 'ashby_partner_expire_rpc_error');
+      if (row.status === 'ok') {
+        const closed = int(row.closed);
+        return closed === null ? { status: 'unexpected' } : { status: 'ok', closed };
+      }
+      return { status: row.status === 'invalid_request' ? 'invalid_request' : 'unexpected' };
+    },
+
+    async reconcileBookAssessments(now, limit) {
+      const row = await call('partner_reconcile_book_assessments', { p_now: now, p_limit: limit },
+        'ashby_partner_reconcile_rpc_error');
+      if (row.status === 'ok') {
+        const scanned = int(row.scanned);
+        const linked = int(row.linked);
+        const queued = int(row.queued);
+        return scanned === null || linked === null || queued === null
+          ? { status: 'unexpected' }
+          : { status: 'ok', scanned, linked, queued };
+      }
+      return { status: row.status === 'invalid_request' ? 'invalid_request' : 'unexpected' };
+    },
+
+    async readAssessmentView(connectionId, assessmentId) {
+      const row = await call('partner_assessment_view', { p_connection_id: connectionId, p_assessment_id: assessmentId },
+        'ashby_partner_view_rpc_error');
+      return mapView(row);
+    },
+  };
+}
+
+// ── HIKU mail worker reads (M042 part B, S2) ───────────────────────────────────
+//
+// Narrow reads the mail worker needs besides the claim and settle RPCs. Each is scoped: the outbox
+// row by its id (it comes from the worker's own job), every other row by the connection id that row
+// carries. `readRenderFacts` is the ONLY read that returns personal data (the invitation address and
+// the candidate's name); its answer goes to the renderer and the provider, never to a log, a row or an
+// error. Errors are one fixed message per method.
+
+export interface MailOutboxFacts {
+  outboxId: string;
+  connectionId: string;
+  assessmentId: string;
+  status: MailOutboxStatus;
+  createdAt: string;
+}
+
+export interface MailRenderFacts {
+  origin: InvitationOrigin;
+  channel: string;
+  inviteId: string | null;
+  inviteGeneration: number;
+  inviteExpiresAt: string | null;
+  /** The invitation address (ruling R2). Personal data: renderer and provider only. */
+  inviteEmail: string | null;
+  jobName: string | null;
+  /** The candidate's stored name. Personal data: renderer only. */
+  candidateName: string | null;
+  companyName: string | null;
+  inviteTtlHours: number;
+}
+
+export interface PartnerMailStore {
+  /** The outbox row's ids, status and creation time (no personal data). */
+  readOutbox(outboxId: string): Promise<MailOutboxFacts | null>;
+  /** What the invitation mail is rendered from, read from the current rows. */
+  readRenderFacts(connectionId: string, assessmentId: string): Promise<MailRenderFacts | null>;
+  /** Mails sent since the start of the given IST day (every connection). */
+  countSentSince(sinceIso: string): Promise<number>;
+  /** True when any of the given HMACs is suppressed. */
+  isSuppressed(hmacs: readonly string[]): Promise<boolean>;
+}
+
+const HMAC_RE = /^[a-f0-9]{64}$/;
+
+export function createSupabasePartnerMailStore(client: SupabaseClient): PartnerMailStore {
+  return {
+    async readOutbox(outboxId) {
+      const { data, error } = await client.from('partner_mail_outbox')
+        .select('id,connection_id,assessment_id,status,created_at')
+        .eq('id', outboxId)
+        .maybeSingle();
+      if (error) throw new Error('ashby_partner_mail_outbox_read_error');
+      if (!data) return null;
+      const row = data as Row;
+      const status = oneOf(row.status, MAIL_OUTBOX_STATUSES);
+      const ids = [str(row.id), str(row.connection_id), str(row.assessment_id), str(row.created_at)];
+      if (!status || ids.some((x) => x === null)) return null;
+      return { outboxId: ids[0]!, connectionId: ids[1]!, assessmentId: ids[2]!, status, createdAt: ids[3]! };
+    },
+
+    async readRenderFacts(connectionId, assessmentId) {
+      const a = await client.from('partner_assessments')
+        .select('origin,channel,invite_id,invite_generation,invite_expires_at,invite_email,job_name,candidate_id')
+        .eq('connection_id', connectionId)
+        .eq('id', assessmentId)
+        .maybeSingle();
+      if (a.error) throw new Error('ashby_partner_mail_facts_read_error');
+      if (!a.data) return null;
+      const row = a.data as Row;
+      const o = origin(row.origin);
+      const candidateId = str(row.candidate_id);
+      if (!o || !candidateId) return null;
+      const [c, cand] = await Promise.all([
+        client.from('partner_connections').select('company_display_name,invite_ttl_hours')
+          .eq('id', connectionId).maybeSingle(),
+        client.from('candidates').select('name').eq('id', candidateId).maybeSingle(),
+      ]);
+      if (c.error || cand.error) throw new Error('ashby_partner_mail_facts_read_error');
+      if (!c.data) return null;
+      const conn = c.data as Row;
+      return {
+        origin: o,
+        channel: String(row.channel),
+        inviteId: str(row.invite_id),
+        inviteGeneration: int(row.invite_generation) ?? 1,
+        inviteExpiresAt: str(row.invite_expires_at),
+        inviteEmail: str(row.invite_email),
+        jobName: str(row.job_name),
+        candidateName: cand.data ? str((cand.data as Row).name) : null,
+        companyName: str(conn.company_display_name),
+        inviteTtlHours: int(conn.invite_ttl_hours) ?? 168,
+      };
+    },
+
+    async countSentSince(sinceIso) {
+      const { count, error } = await client.from('partner_mail_outbox')
+        .select('id', { count: 'exact', head: true })
+        .gte('sent_at', sinceIso);
+      if (error || typeof count !== 'number') throw new Error('ashby_partner_mail_count_error');
+      return count;
+    },
+
+    async isSuppressed(hmacs) {
+      // At most two: the address hashed under the current and the previous key.
+      const list = hmacs.filter((h) => HMAC_RE.test(h)).slice(0, 2);
+      if (list.length === 0) return false;
+      const { data, error } = await client.from('partner_mail_suppressions')
+        .select('email_hmac')
+        .in('email_hmac', list)
+        .limit(1);
+      if (error) throw new Error('ashby_partner_mail_suppression_read_error');
+      return Array.isArray(data) && data.length > 0;
+    },
+  };
+}

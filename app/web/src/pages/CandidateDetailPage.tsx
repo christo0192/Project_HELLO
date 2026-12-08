@@ -466,10 +466,10 @@ export function CandidateDetailPage() {
   const r1LineShade = r1LineFamily ? FAMILY_CLASSES[r1LineFamily].text : "text-ink-secondary";
   // The rounds answer after this header has painted. The line would then widen the facts under it, and
   // that can wrap them or take the rating summary out of the name row, so the panes would jump. Its room
-  // is kept from the first paint for anyone with an R1 session, while the read is out. 180px holds the
-  // widest line there can be, "R1 role-play: Borderline 100 (AI)", and 16px is its line's height: empty,
+  // is kept from the first paint for anyone with an R1 session, while the read is out. 192px holds the
+  // widest line there can be (with room for text drawn at 0.8, `.page-scale-80`, which runs a little wider), "R1 role-play: Borderline 100 (AI)", and 16px is its line's height: empty,
   // the span is 0px tall, so where it wraps onto a line of its own that line would grow when the words
-  // arrive. Once the read has answered, only a line keeps it: a blank 180px wide would hold the summary
+  // arrive. Once the read has answered, only a line keeps it: a blank 192px wide would hold the summary
   // out of the name row for as long as the page is open, and an unscored round is the common case. Giving
   // it back is the one move at load; the header measures the summary's fit again on that commit.
   const r1LineInCompactHeader =
@@ -483,8 +483,10 @@ export function CandidateDetailPage() {
     : "/candidates";
 
   // `type-dense`: every text on this page one step down the type scale (index.css), owner 2026-12-08.
+  // `page-scale-80`: on a wide screen the page is drawn as at 80% browser zoom, centred (index.css), owner 2026-12-08.
   return (
     <CandidateShell variant="inset" className="type-dense">
+      <div data-page-scale="" className="page-scale-80">
       {!shared && (
         <Link
           to={backToList}
@@ -523,7 +525,7 @@ export function CandidateDetailPage() {
                 its own detail; nothing on an API without the field. */}
             <IntakeBadge value={candidate.intake_type} />
             {r1LineInCompactHeader && (
-              <span data-header-r1-line="" className={`inline-block min-h-4 min-w-[11.25rem] text-meta ${r1LineShade}`}>{r1Line}</span>
+              <span data-header-r1-line="" className={`inline-block min-h-4 min-w-[12rem] text-meta ${r1LineShade}`}>{r1Line}</span>
             )}
             <CandidateHeadlineFacts
               // On this tab the log header prints the role and the length.
@@ -648,6 +650,7 @@ export function CandidateDetailPage() {
             }]),
           ]}
         />
+      </div>
       </div>
     </CandidateShell>
   );

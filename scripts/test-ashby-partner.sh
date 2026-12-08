@@ -7,7 +7,11 @@
 #   1. ashby_partner_assert.sql: posture, keys, a real start through the existing
 #      r1_send_round, replay and 409, every refusal in order, each r1_send_round refusal
 #      rolled back, the cancel path. One transaction, rolled back.
-#   2. the daily-cap race: a blocker holds the connection row; two starts of different
+#   2. ashby_partner_b_assert.sql (M042 part B S1, migration 0166): the /book invitation
+#      start (home adopt and partner), replay, caps, the mail outbox claim/settle/resend, the
+#      invitation match and partner_r1_bookable, reconcile, expiry, the person check, the
+#      view, the erasure cascade and posture. One transaction, rolled back.
+#   3. the daily-cap race: a blocker holds the connection row; two starts of different
 #      applications with ONE start left queue behind it; after release exactly one is `ok`
 #      and the other `daily_cap_reached`. Its fixtures are committed (parallel sessions
 #      cannot see uncommitted rows); the TST-15 reset that follows in supabase-test.sh
@@ -34,6 +38,11 @@ log 'Running the partner API assertions against the complete schema...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
   < "$TESTS/ashby_partner_assert.sql"
+
+log 'Running the part B (0166) /book invitation assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 \
+  < "$TESTS/ashby_partner_b_assert.sql"
 
 log 'Daily-cap race: committing the race fixtures...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
@@ -67,4 +76,4 @@ printf 'commit;\n' >&9; exec 9>&-; wait
   && [ "$(psql_q "select count(*) from screening_v2.candidates where ats_source = 'ashby_partner' and ats_external_id like 'race-cand-%'")" = 1 ] \
   || { log 'ERROR: the race left other than one assessment and one candidate'; exit 1; }
 
-log 'PASS: partner API assertions and the daily-cap race (exactly one of two concurrent starts)'
+log 'PASS: partner API assertions (parts A and B) and the daily-cap race (exactly one of two concurrent starts)'

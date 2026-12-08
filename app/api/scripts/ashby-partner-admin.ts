@@ -16,6 +16,18 @@
  *   set-live-cap          --connection <uuid> --max-live <1-200> --actor <uuid>
  *   list                  [--connection <uuid>]
  *
+ * HIKU invitation mail (M042 part B, S2). Addresses are read from STDIN, never from argv (argv is
+ * visible in the process list and shell history), and are never printed or audited; only an HMAC is
+ * stored for a suppression:
+ *   mail-test             --actor <uuid>                (one address on stdin; sends the fixed
+ *                                                        template with invented sample values)
+ *   resend-invite         --assessment <uuid> --actor <uuid> [--rotate]
+ *   mail-status           --assessment <uuid>           (codes and times only)
+ *   suppress-email        --actor <uuid>                (address on stdin; stores the HMAC)
+ *   unsuppress-email      --actor <uuid>                (address on stdin; current and previous key)
+ *   set-company-name      --connection <uuid> --name <text> --actor <uuid>
+ *   set-invite-ttl        --connection <uuid> --hours <24-336> --actor <uuid>
+ *
  * `--actor` is the staff user id the action is recorded under in audit_events
  * (resource_create / resource_update). Every change goes through the existing audit
  * helper (lib/audit.ts recordAudit), and a key is only printed once its audit row exists.
@@ -35,7 +47,23 @@
 import { pathToFileURL } from 'node:url';
 import type { Request } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mintPartnerApiKey, type MintedPartnerKey } from '../src/integrations/ashby-partner/keys.js';
+import { hikuMailProviderReady, loadHikuMailConfig, type HikuMailConfig } from '../src/integrations/ashby-partner/config.js';
+import {
+  mintPartnerInviteToken,
+  normalizeInviteEmail,
+  partnerEmailHmac,
+  partnerEmailHmacs,
+  partnerInviteLink,
+} from '../src/integrations/ashby-partner/invite-token.js';
+import { HIKU_COMPANY_PATTERN, renderInviteMail } from '../src/integrations/ashby-partner/mail/render.js';
+import type { HikuMailPort } from '../src/integrations/ashby-partner/mail/port.js';
+import { createHikuMailPort } from '../src/integrations/ashby-partner/mail/worker.js';
+import {
+  createSupabasePartnerInvitationStore,
+  type MailResendAnswer,
+} from '../src/integrations/ashby-partner/store.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY_ID_RE = /^[a-z2-7]{12}$/;
@@ -71,6 +99,41 @@ export interface AdminDeps {
   err: (line: string) => void;
   now?: () => Date;
   mintKey?: () => MintedPartnerKey;
+  /** The HIKU mail commands; absent, they answer "unavailable". */
+  mail?: AdminMailDeps;
+}
+
+/** One outbox row as `mail-status` shows it: codes and times only. */
+export interface MailStatusRow {
+  seq: number;
+  purpose: string;
+  status: string;
+  attempts: number;
+  failure_code: string | null;
+  delivery_event: string | null;
+  provider: string | null;
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface AdminMailStore {
+  resendInvite(assessmentId: string, actor: string, rotate: boolean, now: string): Promise<MailResendAnswer>;
+  mailStatus(assessmentId: string): Promise<{ found: boolean; rows: MailStatusRow[] }>;
+  /** Inserts the HMAC (reason operator); false when it was already suppressed. */
+  suppress(hmac: string): Promise<boolean>;
+  /** Deletes these HMACs; answers how many rows went. */
+  unsuppress(hmacs: string[]): Promise<number>;
+  setCompanyName(connectionId: string, name: string, now: string): Promise<boolean>;
+  setInviteTtl(connectionId: string, hours: number, now: string): Promise<boolean>;
+}
+
+export interface AdminMailDeps {
+  store: AdminMailStore;
+  /** The whole of stdin (one address). */
+  readStdin: () => Promise<string>;
+  config: () => HikuMailConfig;
+  port: (config: HikuMailConfig) => HikuMailPort | null;
+  webOrigin: () => string;
 }
 
 class UsageError extends Error {}
@@ -80,7 +143,8 @@ function parseArgs(argv: string[]): { command: string; opts: Map<string, string 
   const opts = new Map<string, string | true>();
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]!;
-    if (!arg.startsWith('--')) throw new UsageError(`unexpected argument: ${arg}`);
+    // Not echoed: a stray value could be an address typed where stdin was meant.
+    if (!arg.startsWith('--')) throw new UsageError('unexpected argument (an address goes on stdin, never on the command line)');
     const name = arg.slice(2);
     const next = rest[i + 1];
     if (next === undefined || next.startsWith('--')) opts.set(name, true);
@@ -118,6 +182,12 @@ const USAGE = [
   '  set-status --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>',
   '  set-live-cap --connection <uuid> --max-live <1-200> --actor <uuid>',
   '  list [--connection <uuid>]',
+  '  mail-test --actor <uuid>                       (one address on stdin)',
+  '  resend-invite --assessment <uuid> --actor <uuid> [--rotate]',
+  '  mail-status --assessment <uuid>',
+  '  suppress-email | unsuppress-email --actor <uuid> (one address on stdin)',
+  '  set-company-name --connection <uuid> --name <text> --actor <uuid>',
+  '  set-invite-ttl --connection <uuid> --hours <24-336> --actor <uuid>',
 ].join('\n');
 
 /** Runs one command. Returns the process exit code. Never prints a secret except the new key, once. */
@@ -244,6 +314,15 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
         deps.out(JSON.stringify(await deps.store.list(connectionId), null, 2));
         return 0;
       }
+      case 'mail-test':
+      case 'resend-invite':
+      case 'mail-status':
+      case 'suppress-email':
+      case 'unsuppress-email':
+      case 'set-company-name':
+      case 'set-invite-ttl':
+        if (!deps.mail) throw new UsageError('the mail commands are not available in this run');
+        return await runMailCommand(command, opts, deps, deps.mail, now);
       default:
         throw new UsageError(command ? `unknown command: ${command}` : 'no command');
     }
@@ -257,6 +336,204 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
     deps.err('the command failed (database or audit error); nothing secret was printed');
     return 1;
   }
+}
+
+// ── HIKU mail commands (M042 part B, S2) ──────────────────────────────────────────
+
+/** One address from stdin, normalised as /book does; never echoed (not even in an error). */
+async function stdinAddress(mail: AdminMailDeps): Promise<string> {
+  const raw = (await mail.readStdin()).trim();
+  if (raw.includes('\n')) throw new UsageError('stdin must hold exactly one address');
+  const email = normalizeInviteEmail(raw);
+  if (email === null) throw new UsageError('stdin does not hold a usable address');
+  return email;
+}
+
+/** The invented sample values of `mail-test`: nothing in the mail is real except the recipient. */
+export const MAIL_TEST_SAMPLE = Object.freeze({
+  company: 'Example Company',
+  candidateName: 'Sample Candidate',
+  jobName: 'Sample Sales Role',
+  email: 'candidate@example.com',
+});
+
+async function runMailCommand(
+  command: string,
+  opts: Map<string, string | true>,
+  deps: AdminDeps,
+  mail: AdminMailDeps,
+  now: () => Date,
+): Promise<number> {
+  switch (command) {
+    case 'mail-test': {
+      const actor = uuid(opts, 'actor');
+      const config = mail.config();
+      const port = hikuMailProviderReady(config) ? mail.port(config) : null;
+      if (port === null) throw new UsageError('no mail provider is configured (HIKU_MAIL_PROVIDER, its key and HIKU_MAIL_FROM)');
+      const to = await stdinAddress(mail);
+      // A token under a throwaway key: the link has the real shape and opens nothing.
+      const token = mintPartnerInviteToken(randomUUID(), 1, randomBytes(32));
+      const rendered = renderInviteMail({
+        ...MAIL_TEST_SAMPLE,
+        link: partnerInviteLink(mail.webOrigin(), token),
+        deadline: { kind: 'date', expiresAt: new Date(now().getTime() + 7 * 24 * 3600_000).toISOString() },
+      });
+      if (!rendered.ok) throw new UsageError(`the test mail cannot be rendered (${rendered.field}); check WEB_ORIGIN`);
+      const testId = randomUUID();
+      let result;
+      try {
+        result = await port.send({
+          idempotencyKey: `hiku-test-${testId}`,
+          to,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          tags: [{ name: 'purpose', value: 'mail_test' }],
+        });
+      } catch {
+        result = { ok: false as const, code: 'provider_unavailable' as const, retryable: true };
+      }
+      await deps.audit(actor, command, 'resource.create', {
+        resource: 'hiku_mail_test', provider: port.provider, outcome: result.ok ? 'accepted' : result.code,
+      });
+      if (!result.ok) {
+        deps.err(`test mail not accepted: ${result.code}`);
+        return 1;
+      }
+      deps.out(`test mail accepted by ${port.provider} (message id ${result.providerMessageId}); check the inbox`);
+      return 0;
+    }
+    case 'resend-invite': {
+      const assessmentId = uuid(opts, 'assessment');
+      const actor = uuid(opts, 'actor');
+      const rotate = opts.get('rotate') === true;
+      const answer = await mail.store.resendInvite(assessmentId, actor, rotate, now().toISOString());
+      if (answer.status !== 'ok') {
+        deps.err(`resend refused: ${answer.status}`);
+        return 1;
+      }
+      await deps.audit(actor, command, 'resource.create', {
+        resource: 'partner_mail_outbox', assessment_id: assessmentId, outbox_id: answer.outboxId,
+        rotate, invite_generation: answer.inviteGeneration,
+      });
+      deps.out(`invitation mail queued (outbox ${answer.outboxId}, generation ${answer.inviteGeneration}${rotate ? ', earlier link revoked' : ''})`);
+      return 0;
+    }
+    case 'mail-status': {
+      const assessmentId = uuid(opts, 'assessment');
+      const { found, rows } = await mail.store.mailStatus(assessmentId);
+      if (!found) throw new UsageError('no such assessment');
+      deps.out(JSON.stringify({ assessment_id: assessmentId, mails: rows }, null, 2));
+      return 0;
+    }
+    case 'suppress-email': {
+      const actor = uuid(opts, 'actor');
+      const key = mail.config().inviteKey;
+      if (key === null) throw new UsageError('HIKU_INVITE_KEY is not configured');
+      const hmac = partnerEmailHmac(await stdinAddress(mail), key);
+      if (hmac === null) throw new UsageError('stdin does not hold a usable address');
+      const added = await mail.store.suppress(hmac);
+      await deps.audit(actor, command, 'resource.create', { resource: 'partner_mail_suppression', hmac_prefix: hmac.slice(0, 8), added });
+      deps.out(added ? `address suppressed (hmac ${hmac.slice(0, 8)})` : `address was already suppressed (hmac ${hmac.slice(0, 8)})`);
+      return 0;
+    }
+    case 'unsuppress-email': {
+      const actor = uuid(opts, 'actor');
+      const config = mail.config();
+      if (config.inviteKey === null) throw new UsageError('HIKU_INVITE_KEY is not configured');
+      const hmacs = partnerEmailHmacs(await stdinAddress(mail), { current: config.inviteKey, previous: config.inviteKeyPrevious });
+      const removed = await mail.store.unsuppress(hmacs);
+      await deps.audit(actor, command, 'resource.update', { resource: 'partner_mail_suppression', removed });
+      deps.out(`${removed} suppression row(s) removed`);
+      return 0;
+    }
+    case 'set-company-name': {
+      const connectionId = uuid(opts, 'connection');
+      const actor = uuid(opts, 'actor');
+      const name = text(opts, 'name', 80)!;
+      if (!HIKU_COMPANY_PATTERN.test(name)) {
+        throw new UsageError("--name: letters, digits, spaces and & . , ' ( ) - only, starting with a letter or digit, at most 80");
+      }
+      if (!(await mail.store.setCompanyName(connectionId, name, now().toISOString()))) throw new UsageError('no such connection');
+      await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, company_display_name: name });
+      deps.out(`connection ${connectionId} company name: ${name}`);
+      return 0;
+    }
+    case 'set-invite-ttl': {
+      const connectionId = uuid(opts, 'connection');
+      const actor = uuid(opts, 'actor');
+      const hours = Number(opts.get('hours'));
+      if (!Number.isInteger(hours) || hours < 24 || hours > 336) throw new UsageError('--hours must be an integer from 24 to 336');
+      if (!(await mail.store.setInviteTtl(connectionId, hours, now().toISOString()))) throw new UsageError('no such connection');
+      await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, invite_ttl_hours: hours });
+      deps.out(`connection ${connectionId} invitation lifetime: ${hours} hours`);
+      return 0;
+    }
+    default:
+      throw new UsageError(`unknown command: ${command}`);
+  }
+}
+
+export function createSupabaseAdminMailStore(client: SupabaseClient): AdminMailStore {
+  const invitations = createSupabasePartnerInvitationStore(client);
+  const fail = (code: string): never => {
+    throw new Error(code);
+  };
+  return {
+    resendInvite: (assessmentId, actor, rotate, now) => invitations.resendMail(assessmentId, actor, rotate, now),
+    async mailStatus(assessmentId) {
+      const a = await client.from('partner_assessments').select('id').eq('id', assessmentId).maybeSingle();
+      if (a.error) fail('read_assessment_failed');
+      if (!a.data) return { found: false, rows: [] };
+      // Codes and times only: never the address, which lives on the assessment row.
+      const { data, error } = await client.from('partner_mail_outbox')
+        .select('seq,purpose,status,attempts,failure_code,delivery_event,provider,created_at,sent_at')
+        .eq('assessment_id', assessmentId)
+        .order('seq', { ascending: true });
+      if (error) fail('read_outbox_failed');
+      return { found: true, rows: (data ?? []) as MailStatusRow[] };
+    },
+    async suppress(hmac) {
+      const { data, error } = await client.from('partner_mail_suppressions')
+        .upsert({ email_hmac: hmac, reason: 'operator' }, { onConflict: 'email_hmac', ignoreDuplicates: true })
+        .select('email_hmac');
+      if (error) fail('suppress_failed');
+      return Array.isArray(data) && data.length === 1;
+    },
+    async unsuppress(hmacs) {
+      if (hmacs.length === 0) return 0;
+      const { data, error } = await client.from('partner_mail_suppressions').delete().in('email_hmac', hmacs).select('email_hmac');
+      if (error) fail('unsuppress_failed');
+      return Array.isArray(data) ? data.length : 0;
+    },
+    async setCompanyName(connectionId, name, now) {
+      const { data, error } = await client.from('partner_connections')
+        .update({ company_display_name: name, updated_at: now }).eq('id', connectionId).select('id');
+      if (error) fail('set_company_name_failed');
+      return Array.isArray(data) && data.length === 1;
+    },
+    async setInviteTtl(connectionId, hours, now) {
+      const { data, error } = await client.from('partner_connections')
+        .update({ invite_ttl_hours: hours, updated_at: now }).eq('id', connectionId).select('id');
+      if (error) fail('set_invite_ttl_failed');
+      return Array.isArray(data) && data.length === 1;
+    },
+  };
+}
+
+async function readAllStdin(): Promise<string> {
+  if (process.stdin.isTTY) {
+    process.stderr.write('type one address, then press Enter and Ctrl+D (Ctrl+Z on Windows):\n');
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += b.length;
+    if (total > 4096) throw new UsageError('stdin is too long');
+    chunks.push(b);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 // ── Supabase adapter (service role) ────────────────────────────────────────────
@@ -379,6 +656,13 @@ async function main(): Promise<void> {
     audit: await createDbAdminAudit(client),
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
+    mail: {
+      store: createSupabaseAdminMailStore(client),
+      readStdin: readAllStdin,
+      config: () => loadHikuMailConfig(process.env),
+      port: createHikuMailPort,
+      webOrigin: () => process.env.WEB_ORIGIN ?? 'http://localhost:5173',
+    },
   });
   process.exit(code);
 }

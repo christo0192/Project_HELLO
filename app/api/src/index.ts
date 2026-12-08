@@ -42,6 +42,10 @@ import {
   type R1RuntimeHandle,
   type R1StorageRuntimeHandle,
 } from './lib/r1/runtime.js';
+import {
+  createAshbyPartnerRuntime,
+  type AshbyPartnerRuntimeHandle,
+} from './integrations/ashby-partner/runtime.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
 
@@ -195,6 +199,21 @@ if (!r1Runtime) {
   }
 }
 
+// ── Ashby partner runtime: the HIKU invitation mail (disabled by default) ─────────
+// An EIGHTH independent try/catch, same rule as the ones above. `createAshbyPartnerRuntime`
+// returns null unless `ASHBY_PARTNER_ENABLED` and `ASHBY_PARTNER_MAIL_ENABLED` are both exactly
+// "true", so with the shipped defaults nothing is constructed: no runner, no scheduler, no timer,
+// no DB poll, no provider call. It claims only the `ashby-partner-mail` queue. A failure to build
+// it must never prevent the API, or any other runtime, from serving.
+let ashbyPartnerRuntime: AshbyPartnerRuntimeHandle | null = null;
+try {
+  ashbyPartnerRuntime = createAshbyPartnerRuntime();
+} catch {
+  // Sanitized: the error is not logged verbatim because it can carry config text.
+  startupLogger.warn('unknown_event', { error_category: 'ashby_partner_runtime_start_failed' });
+  ashbyPartnerRuntime = null;
+}
+
 server.listen(env.port, () => {
   // Fix round 2 (G1): warm the auto-question-parts cache off the request path,
   // so a call start serves the parts from memory. No-op with the switch off;
@@ -256,6 +275,11 @@ server.listen(env.port, () => {
     // Only present when R1_ENABLED is off AND the R2 recording secrets are set: the recording
     // lane's finalize / erase / retention loops, which an env kill switch never stops.
     r1StorageRuntime.scheduler.start();
+  }
+  if (ashbyPartnerRuntime) {
+    // Only present when both partner mail switches are on: the invitation mail queue and the
+    // invitation expiry loop.
+    ashbyPartnerRuntime.scheduler.start();
   }
   startupLogger.info('startup_listen', {
     port: env.port,
@@ -339,6 +363,15 @@ shutdown.boot(server).then(async (code) => {
       // Stopped in its own try, like the others. A finalize / erase / sweep job in flight either
       // completes or fails UNDER ITS LEASE, and every step of each is idempotent and retried.
       await r1StorageRuntime.stop();
+    } catch {
+      // Never let a worker-stop failure change the process exit code.
+    }
+  }
+  if (ashbyPartnerRuntime) {
+    try {
+      // Stopped in its own try, like the others. A mail job in flight either settles or fails UNDER
+      // ITS LEASE; a retry carries the same provider idempotency key, so nothing is sent twice.
+      await ashbyPartnerRuntime.stop();
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }

@@ -1062,6 +1062,7 @@ function variableListReads(source: string): string[] {
  * grows with the workspace, read it through chunkIds (lib/id-batches.ts) instead.
  */
 const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number; why: string }> = [
+  { file: 'integrations/ashby-partner/store.ts', values: 'list', sites: 1, why: 'one mail address hashed under the current and the previous key, cut to 2 before the read' },
   { file: 'integrations/ashby/access-check.ts', values: '[...jobByMapping.keys()]', sites: 1, why: 'the enabled mappings the check read, at most MAPPING_READ_CAP (50) ids' },
   { file: 'integrations/ashby/runtime-health.ts', values: 'names', sites: 5, why: 'a copy of the constant ASHBY_QUEUE_NAMES' },
   { file: 'integrations/ashby/stage-catalog.ts', values: 'christyIds', sites: 1, why: 'the Christy stage ids of the enabled mappings read, at most MAPPING_READ_CAP (50)' },
