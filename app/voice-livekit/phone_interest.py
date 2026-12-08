@@ -618,7 +618,12 @@ _DENIES_APPLYING_RE = re.compile(
     r"(?:appl(?:y|ied)\b|sen[dt]\s+(?:an?\s+|any\s+|my\s+)?(?:application|cv|resume)\b|"
     r"submit(?:ted)?\s+(?:an?\s+|any\s+)?application\b|put\s+in\s+(?:an?\s+|any\s+)?application\b)"
     r"|\bno\s+application\b"
-    r"|\bappl(?:y|ied)\s+(?:hi\s+|to\s+|bhi\s+)?nahi(?:n)?\b", re.I)
+    r"|\bappl(?:y|ied)\s+(?:hi\s+|to\s+|bhi\s+)?nahi(?:n)?\b"
+    # review round 1 (B1): the soft denials.
+    r"|\b(?:don'?t|do\s+not)\s+think\s+i\s+(?:ever\s+|even\s+)?(?:appl(?:y|ied)|sent|submitted)\b"
+    r"|\b(?:don'?t|do\s+not|can'?t|cannot)\s+(?:remember|recall)\s+(?:ever\s+)?(?:applying|any\s+application)\b"
+    r"|\bappl(?:y|ied)\W+no\b[\s,.]*i\s+(?:didn'?t|did\s+not|haven'?t|have\s+not|never)\b"
+    r"|\bappl(?:y|ied)\b[^.!?]{0,12}[?.!]\s*(?:no\W+)?i\s+never\s+did\b", re.I)
 #: K2: "I haven't applied anywhere ELSE" / "to any OTHER company" is not a denial.
 _DENIAL_EXCLUDE_AFTER_RE = re.compile(r"\b(?:else|other|others)\b", re.I)
 
@@ -633,6 +638,12 @@ def denies_applying(text: Any) -> bool:
     if not match:
         return False
     return not _DENIAL_EXCLUDE_AFTER_RE.search(raw[match.end():])
+
+
+def mentions_applying(text: Any) -> bool:
+    """Review round 1 (B2): the reply names an application at all (the safety net
+    for a judge ``wrong_person`` reading on a warm call)."""
+    return bool(_APPLICATION_WORD_RE.search(str(text or "")))
 
 
 def warm_denial_instruction(role_title: Any) -> str | None:

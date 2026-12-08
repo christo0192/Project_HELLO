@@ -9810,6 +9810,26 @@ async def _run_native_phone_screening(
         add_turn_instruction(turn_ctx, _itexts().declined_close_instruction + rider)
         arm_terminal_reply(phone.HALT_CANDIDATE_NOT_INTERESTED)
 
+    def _warm_denied(turn_ctx: Any, words: str, source: str) -> bool:
+        """0169: a warm candidate says they never applied. From now on the call
+        uses the cold texts, so nothing repeats the claim: an apology and the
+        cold pitch's ask, or (with an explicit no in the same reply) the outro
+        with an apology."""
+        interest_state["opener"] = phone_interest.COLD
+        interest_state["denied"] = True
+        if phone_interest.deterministic_reading(words) == phone_interest.NOT_INTERESTED:
+            _interest_log("denied_applying", source)
+            _interest_no(turn_ctx, source, rider=phone_interest.WARM_DENIAL_CLOSE_RIDER)
+            return True
+        role_title = getattr(state, "role_title", None)
+        _interest_ask(
+            turn_ctx,
+            phone_interest.warm_denial_instruction(role_title) or phone_interest.INTEREST_REASK_INSTRUCTION,
+            "denied_applying", source,
+            fallback=phone_interest.warm_denial_text(role_title),
+        )
+        return True
+
     async def _interest_turn(turn_ctx: Any, text: Any) -> bool:
         """Read one reply to the interest question and act. True: the turn is
         handled (the hook returns). False: an existing path owns it."""
@@ -9826,22 +9846,8 @@ async def _run_native_phone_screening(
             return False  # explicit do-not-call / withdrawal / end-call language and live flows: today's paths
         if (interest_state["opener"] == phone_interest.WARM and not interest_state["denied"]
                 and phone_interest.denies_applying(words)):
-            # 0169 (design 6.4): a warm candidate says they never applied. From
-            # now on the call uses the cold texts, so nothing repeats the claim.
-            interest_state["opener"] = phone_interest.COLD
-            interest_state["denied"] = True
-            if phone_interest.deterministic_reading(words) == phone_interest.NOT_INTERESTED:
-                _interest_log("denied_applying", "det")
-                _interest_no(turn_ctx, "det", rider=phone_interest.WARM_DENIAL_CLOSE_RIDER)
-                return True
-            role_title = getattr(state, "role_title", None)
-            _interest_ask(
-                turn_ctx,
-                phone_interest.warm_denial_instruction(role_title) or phone_interest.INTEREST_REASK_INSTRUCTION,
-                "denied_applying", "det",
-                fallback=phone_interest.warm_denial_text(role_title),
-            )
-            return True
+            # 0169 (design 6.4): a warm candidate says they never applied.
+            return _warm_denied(turn_ctx, words, "det")
         if interest_state["clarified"]:
             # R2: after the either-or clarifier only explicit phrases are read
             # here; a bare yes / no goes to the judge with the clarifier as the
@@ -9903,6 +9909,12 @@ async def _run_native_phone_screening(
             arm_terminal_reply(phone.HALT_CANDIDATE_ENDED)
             _interest_log("end_call", source)
             return True
+        if (reading == gate_judge.INTENT_WRONG_PERSON and interest_state["opener"] == phone_interest.WARM
+                and not interest_state["denied"] and phone_interest.mentions_applying(words)):
+            # 0169 review B2: on a warm call a "wrong person" reading of a reply that
+            # talks about applying is the candidate denying the application, not
+            # someone else on the line: the denial branch, never the ending.
+            return _warm_denied(turn_ctx, words, source)
         if reading == gate_judge.INTENT_WRONG_PERSON:
             # R5: not the candidate after the gate confirmed them: end politely on
             # the existing candidate-ended path (its fixed closing, its terminal

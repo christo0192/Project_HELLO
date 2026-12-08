@@ -331,6 +331,10 @@ DENIES = [
     "There was no application.", "humne apply nahi kiya", "I never put in an application",
     "I did not submit any application", "Sorry, I hadn't applied for this", "I didn’t apply", "I never even applied",
     "Wait, I didn't apply for anything.",
+    # review round 1 (B1): soft denials
+    "Sorry, I don't think I applied", "I don't think I ever applied for this", "I don't remember applying",
+    "I don't recall applying to Interview Kickstart", "I have not applied", "not applied anywhere",
+    "applied? no, I didn't", "no I didn't apply", "when did I apply? I never did",
 ]
 NOT_DENIES = [
     "yes I applied", "I applied last week", "I have applied", "I applied through Naukri",
@@ -341,6 +345,9 @@ NOT_DENIES = [
     "not interested, I applied elsewhere", "I can't remember if I applied", "apply kar diya tha",
     "I never got a reply after I applied", "I have applied to other companies too", "I'm not applying anywhere now",
     "Not applied anywhere else yet, but yes", "Yes, interested.",
+    # review round 1 (B1): must still not fire
+    "I have not applied to other companies yet", "which role did I apply for?", "when did I apply?",
+    "I applied but I got another offer", "I'm not interested", "no",
 ]
 
 

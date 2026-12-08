@@ -319,6 +319,50 @@ class TestWarmCoordinator(_TypedInterest):
         await self._hang_up(c)
 
 
+class TestWarmWrongPersonSafetyNet(_TypedInterest):
+    """Review round 1 (B2): a judge wrong_person reading on a warm call whose reply
+    talks about applying is a denial (apology, cold texts), never the ending."""
+
+    async def test_wrong_person_with_an_application_word_is_the_denial_branch(self):
+        text = "Who applied? That was not me."
+        c, _, transport = await self.coordinator(pi.WARM, {text: _j("wrong_person", "That was not me")})
+        self.assertFalse(pi.denies_applying(text), "the regex misses it, so the judge reads it")
+        injected, _ = await self._turn(c, text)
+        self.assertTrue(transport.calls, "the judge read it")
+        self.assertIn(pi.warm_denial_instruction(ROLE), injected)
+        self.assertNotIn("candidate-end compliance closing", injected)
+        self.assertEqual(self.snapshot(c)["fallback"], pi.warm_denial_text(ROLE))
+        self.assertIn("denied_applying", self.lines(c))
+        self.assertNotIn("wrong_person", self.lines(c))
+        sources = [call.kwargs.get("schema") for call in c.log.info.call_args_list
+                   if call.kwargs.get("error_category") == "denied_applying"]
+        self.assertEqual(sources, ["judge"])
+        injected, _ = await self._turn(c, "Okay, sure.")
+        self.assertIn(self.q1(c), injected)
+        self.assertIn(pi.SOURCE_NEUTRAL_RULE.strip(), injected, "cold texts from now on")
+        await self._hang_up(c)
+
+    async def test_wrong_person_without_an_application_word_keeps_todays_ending(self):
+        text = "This is his brother speaking."
+        c, _, _ = await self.coordinator(pi.WARM, {text: _j("wrong_person", "This is his brother speaking")})
+        injected, _ = await self._turn(c, text)
+        self.assertIn("candidate-end compliance closing", injected)
+        self.assertIn("wrong_person", self.lines(c))
+        self.assertNotIn("denied_applying", self.lines(c))
+        await self._deliver_and_finish(c)
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_reactivation_and_cold_wrong_person_with_an_application_word_still_end(self):
+        text = "Who applied? That was not me."
+        for opener in (pi.REACTIVATION, None):
+            with self.subTest(opener=opener):
+                c, _, _ = await self.coordinator(opener, {text: _j("wrong_person", "That was not me")})
+                injected, _ = await self._turn(c, text)
+                self.assertIn("candidate-end compliance closing", injected)
+                self.assertNotIn("denied_applying", self.lines(c))
+                await self._deliver_and_finish(c)
+
+
 class TestReactivationCoordinator(_TypedInterest):
     async def test_yes_asks_question_one(self):
         c, _, _ = await self.coordinator(pi.REACTIVATION)
