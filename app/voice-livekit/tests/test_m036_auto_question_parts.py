@@ -215,6 +215,20 @@ class TestLetterConsistencyP4(unittest.TestCase):
         self.assertIn('or the other way round). Use N only for a part that has a "when".\n', ap.READING_SYSTEM)
 
 
+class TestAnswersPartAskV2(unittest.TestCase):
+    def test_answers(self):
+        for text in ("Yes.", "Yes, yes, I do.", "No.", "Sure, no problem.", "um, yeah.",
+                     "The Koramangala office is fine for me."):
+            with self.subTest(text=text):
+                self.assertTrue(ap.answers_part_ask(Q4, text, dims(Q4, text)))
+
+    def test_not_answers(self):
+        for text in ("I don't know.", "What is the salary?", "I really love biryani, honestly.",
+                     "I would rather not say.", ""):
+            with self.subTest(text=text):
+                self.assertFalse(ap.answers_part_ask(Q4, text, dims(Q4, text)))
+
+
 class _Q:
     def __init__(self, text, parts, objective_text=None):
         self.text, self.auto_parts = text, parts

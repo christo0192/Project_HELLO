@@ -350,3 +350,31 @@ def instruction_for(parts: Sequence[Part], open_indexes: Sequence[int]) -> str |
     if not labels:
         return None
     return phone_doubt_ask.PART_INSTRUCTION.format(parts=phone_missed_answer.join_parts(labels))
+
+
+# ── the stored outcome of a reply to a part ask (review V2) ─────────────
+
+def answers_part_ask(question_text: Any, text: Any, dims: Any) -> bool:
+    """True when the reply to an S26-family part ask is an answer to it, so
+    the boundary's topic reads as related (a bare "Yes." to "would you be
+    comfortable working from the Koramangala office?" shares no word with the
+    question and was stored asked_unanswered).
+
+    An answer: the turn reads ANSWERED, is not a decline, a clarification, a
+    question to the bot or an explicit cannot-answer, AND is a short yes / no,
+    opens with a yes / no word, or shares a content word with the question.
+    An off-topic statement ("I really love biryani") stays as today."""
+    clean = _clean(text)
+    if not clean or not isinstance(dims, dict):
+        return False
+    if dims.get("disposition") != phone.PHONE_ANSWER_ANSWERED:
+        return False
+    if dims.get("decline") or dims.get("clarification") or dims.get("candidate_question"):
+        return False
+    if phone_doubt_ask.real_question(clean) or phone_doubt_ask._CANNOT_ANSWER_RE.search(clean):  # noqa: SLF001
+        return False
+    if phone_missed_answer.short_binary(clean):
+        return True
+    if phone_doubt_ask._YES_OPENING_RE.match(phone_missed_answer.strip_lead_filler(clean)):  # noqa: SLF001
+        return True
+    return phone_doubt_ask._shares(question_text, clean)  # noqa: SLF001

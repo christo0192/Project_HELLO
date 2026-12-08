@@ -12290,7 +12290,14 @@ async def _run_native_phone_screening(
         zero-overlap turns ``doubt_reading`` returns as CONSULT."""
         if not eligible or not delivered or question.key in s26_asked_keys:
             return False
-        if auto_question_parts:
+        if auto_question_parts and not (
+            # M036 S27 (review V3): on a restored leg the key the leg resumed
+            # at may already have taken its S26-family ask on the earlier leg
+            # (the asked set is per leg) and its parts may have arrived only
+            # now: S27 stays out of that one key; S26 keeps today's path.
+            _probe_restored_leg() and initial_question is not None
+            and question.key == initial_question.key
+        ):
             # M036 S27: a question with 2+ auto parts and no reviewed spec is
             # read against its parts; every other question keeps S26 exactly.
             auto_parts = phone_auto_parts.auto_parts_for(question, text)
@@ -16487,7 +16494,17 @@ async def _run_native_phone_screening(
             "answer_disposition": turn_dims["disposition"],
             "answer_evidence": turn_dims["answer_evidence"],
             "candidate_question": turn_dims["candidate_question"],
-            "topic_relation": turn_dims["topic_relation"],
+            # M036 S27 (review V2): with S27 on, the reply to an S26-family
+            # part ask on this key that answers it (a short yes / no included)
+            # is on topic; a bare "Yes." shares no word with the question and
+            # was stored asked_unanswered. Off: the inherited value, unchanged.
+            "topic_relation": (
+                "related"
+                if auto_question_parts and question.key in s26_asked_keys
+                and turn_dims["topic_relation"] == "unrelated"
+                and phone_auto_parts.answers_part_ask(question.objective_text, text, turn_dims)
+                else turn_dims["topic_relation"]
+            ),
             # Finding B: the delivery gate exhausted its bounded re-asks for a
             # mandatory ask this turn — the durable outcome is an explicit
             # `skipped_bounded`, never a silent advance.

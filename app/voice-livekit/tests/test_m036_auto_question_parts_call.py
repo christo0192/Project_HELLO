@@ -87,10 +87,21 @@ class _S27Call(s26._S26Call):
             return ap.ReadingResult(tuple(got.split()), "reading", 9)
 
         verdicts = AsyncMock(side_effect=lambda *a, **k: d.VerdictResult(None, "timeout", 7))
+        hooks_seen = []
+        original = s26.s26_categories
+
+        def spy(hooks):
+            hooks_seen.append(hooks)
+            return original(hooks)
+
         with patch.object(ap, "request_reading", AsyncMock(side_effect=fake)), \
-                patch.object(d, "request_verdict", verdicts):
+                patch.object(d, "request_verdict", verdicts), patch.object(s26, "s26_categories", spy):
             out = self.run_virtual(
                 lambda clock: self.s26_call(clock, script, verdicts, ask_line or s26._keyed_ask), profile)
+        out["s27_log"] = [
+            call.kwargs for hooks in hooks_seen for call in hooks["log"].info.call_args_list
+            if call.kwargs.get("error_type") == ap.LOG_TYPE
+        ]
         out["readings"] = seen
         out["auto"] = [c for c in out["s26"] if c == "doubt_ask_auto_parts"]
         return out
@@ -201,6 +212,24 @@ class TestFailOpen(_S27Call):
         self.assertEqual(out["keys"], ["q10", "q11"])
 
 
+class TestReadingLogV5(_S27Call):
+    """Review V5: one content-free line per reading names its outcome and duration."""
+
+    def test_each_reading_logs_outcome_and_duration(self):
+        plan = plan_of(("q3", "q11"))
+        ok = self.run27(ON, (("q3", TURN[17]), ("q3", "Eighty calls."), ("q11", "Top.")),
+                        lambda q, r: "A M", plan=plan)
+        lines = [l for l in ok["s27_log"] if l["error_category"].startswith("auto_reading_")]
+        self.assertEqual([(l["error_category"], l["rejection_reason"], l["duration_ms"]) for l in lines],
+                         [("auto_reading_ok", "reading", 9)])
+        failed = self.run27(ON, (("q3", TURN[17]), ("q11", "Top.")), lambda q, r: None, plan=plan)
+        lines = [l for l in failed["s27_log"] if l["error_category"].startswith("auto_reading_")]
+        self.assertEqual([(l["error_category"], l["rejection_reason"]) for l in lines],
+                         [("auto_reading_unavailable", "timeout")])
+        for line in ok["s27_log"] + failed["s27_log"]:
+            self.assertNotIn("minutes", repr(line), "no candidate words")
+
+
 class TestHeldWordsC1(_S27Call):
     """C1: a part the candidate gave on an earlier turn of the same question
     (here before their question back) is read with the reply, and not asked."""
@@ -248,6 +277,70 @@ class TestPayPrecedenceC5(_S27Call):
         self.assertIn("how much their expected ctc is", ask)
         self.assertNotIn("their current ctc", ask.split(AUTO_MARK)[1].split(".")[0])
         self.assertEqual(out["keys"], ["p", "n"])
+
+
+
+class TestShortReplyToAPartAskV2(_S27Call):
+    """Review V2: with S27 on, the reply to a part ask that answers it (a
+    short yes / no included) is stored asked_answered; a decline, a question
+    to the bot and an off-topic line are stored as today."""
+
+    FIRST = "Yes, I have worked night shifts before."
+
+    def outcome(self, profile, reply):
+        plan = plan_of(("q4", "q11"))
+        out = self.run27(profile, (("q4", self.FIRST), ("q4", reply), ("q11", "Top seller twice.")),
+                         lambda q, r: "A A" if "office is fine" in r else "A M", plan=plan)
+        return out
+
+    def test_answers_are_stored_answered(self):
+        for reply in ("Yes.", "Yes, yes, I do.", "No.", "Sure, no problem.",
+                      "Yes, the Koramangala office is fine for me."):
+            with self.subTest(reply=reply):
+                out = self.outcome(ON, reply)
+                self.assertEqual(len(out["auto"]), 1)
+                self.assertEqual(out["outcomes"]["q4"], "asked_answered")
+
+    def test_non_answers_are_stored_as_today(self):
+        for reply, expected in (("I don't know.", "asked_declined"),
+                                ("What is the salary?", "asked_unanswered"),
+                                ("I really love biryani, honestly.", "asked_unanswered")):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.outcome(ON, reply)["outcomes"]["q4"], expected)
+
+
+class TestResumedLegV3(_S27Call):
+    """Review V3: on a restored leg S27 stays out of the key the leg resumed
+    at (it may have taken its S26-family ask on the earlier leg, and its parts
+    may be new); later keys get S27 as usual."""
+
+    async def coordinator(self, **kwargs):
+        state = _default_state(questions=[
+            {"key": row["key"], "text": row["text"], "mandatory": row["mandatory"], "hint": None,
+             **({"parts": row["parts"]} if "parts" in row else {})}
+            for row in self.PLAN27
+        ], cursor=1, completed=[self.PLAN27[0]["key"]])
+        start = functools.partial(agent_mod._run_native_phone_screening, latency_state={},
+                                  **self.COORDINATOR_EXTRA)
+        with patch.object(agent_mod, "_run_native_phone_screening", start):
+            result = await _make_native_coordinator(
+                turn_mode="toolless", state=state, qna_close_window=_qna_window({})[0],
+                client=_QnaEventClient(), **kwargs)
+        agent, session, state, client, hooks = result
+        hooks["latest_assistant"][0] = state.question_at(state.cursor).spoken_text
+        hooks["latest_assistant_anchor"][0] = 1
+        hooks["assistant_delivery_complete"].clear()
+        return result
+
+    def test_the_resume_key_keeps_s26_later_keys_get_s27(self):
+        plan = plan_of(("q1", "q3", "q2", "q11"))
+        out = self.run27(ON, (("q3", TURN[17]), ("q2", TURN[13]), ("q2", "My monthly target was ten enrolments."),
+                              ("q11", "Top seller twice.")),
+                         TestOwnerCallReplayed.owner_letters, plan=plan)
+        self.assertNotIn(Q["q3"], [q for q, _ in out["readings"]], "the resume key is never read")
+        self.assertEqual([q for q, _ in out["readings"]], [Q["q2"]])
+        self.assertEqual(len(out["auto"]), 1)
+        self.assertEqual(out["keys"], ["q3", "q2", "q11"])
 
 
 if __name__ == "__main__":
