@@ -6503,6 +6503,15 @@ def _role_turn_line(role_title: str | None) -> str | None:
     )
 
 
+#: M036 S27 D3: the hand-off when a released held answer was the plan's last
+#: question (the same words the toolless advance uses at the end of the plan).
+S27_RELEASE_CLOSING_INSTRUCTION = (
+    "React briefly to one concrete detail from the candidate's answer. "
+    "Then ask naturally whether they have any questions about the role, "
+    "team, company, or process. Do not say goodbye yet."
+)
+
+
 def phone_question_instructions(
     question: "phone.PhonePlanQuestion", role_title: str | None = None,
     resume_on_file: bool = True,
@@ -8414,6 +8423,11 @@ async def _run_native_phone_screening(
     #: question), so the reading sees everything the bot holds as its answer,
     #: not only the last reply. Bounded; written only with S27 on.
     s27_heard: dict[str, list[dict[str, Any]]] = {}
+    #: M036 S27 code-first D3 (PHONE_AUTO_PARTS_CONFLICT_HOLD): the answer of a
+    #: turn the résumé-conflict probe claimed, held (not committed) while a
+    #: part is clearly missing: key, parts, letters, exchange and the boundary
+    #: that commits it if the hold is released. At most one; empty = no hold.
+    s27_conflict_hold: dict[str, Any] = {}
     #: M036 S26 (review R2-2): key -> the line that asked the question before
     #: its first hold go-ahead. The go-ahead is never the question's ask: the
     #: next answer-path turn on the key reads THIS line as the delivered ask.
@@ -12420,6 +12434,78 @@ async def _run_native_phone_screening(
         ]
         return held
 
+    def _s27_conflict_hold_turn(question: Any, text: str) -> bool:
+        """D3: hold this conflict-claimed answer when the code reader finds a
+        part clearly missing and S26's budget would admit the ask (one per key,
+        family ``s26_doubt``, never a fourth ask). Nothing is spent here."""
+        parts = phone_auto_parts.auto_parts_for(question, text)
+        if (
+            parts is None or repair_ledger is None or exchange_state["revision"] > 1
+            or question.key in s26_asked_keys or _s26_refusal(question) is not None
+        ):
+            return False
+        verdict = repair_ledger.decide("s26_doubt", question.key, exchange_state["id"], action_id=None)
+        if not verdict.admitted:
+            return False
+        _s27_mark_counted(question)
+        decision = phone_auto_parts.code_reading(
+            question.objective_text, parts,
+            phone_auto_parts.assemble_reply(_s27_held_words(question, parts), text),
+        )
+        if decision.how != "ask":
+            return False
+        s27_conflict_hold.clear()
+        s27_conflict_hold.update(
+            key=question.key, parts=parts, letters=decision.letters, exchange=exchange_state["id"],
+        )
+        _s27_log("conflict_hold", option_count=len(parts), schema=decision.counts)
+        return True
+
+    def _s27_conflict_handoff(turn_ctx: Any, question: Any, text: str, conflict_dropped: Any) -> str | None:
+        """D3 hand-off after the conflict loop let go of a held question.
+
+        ``part_ask``: only the missing part was asked (the hook returns).
+        ``released``: the held answer commits as today (the caller hands off
+        to the NEXT question). None: no hold on this question (today's path)."""
+        if not s27_conflict_hold or question is None or s27_conflict_hold.get("key") != question.key:
+            return None
+        hold = dict(s27_conflict_hold)
+        s27_conflict_hold.clear()
+        parts, letters = hold["parts"], hold["letters"]
+        verdict = None
+        if not conflict_dropped and question.key not in s26_asked_keys and _s26_refusal(question) is None:
+            verdict = repair_ledger.decide("s26_doubt", question.key, hold["exchange"], action_id=None)
+        open_indexes = phone_auto_parts.open_parts(parts, letters)
+        instruction = (
+            phone_auto_parts.instruction_for(parts, open_indexes)
+            if verdict is not None and verdict.admitted else None
+        )
+        if instruction is None:
+            # K4: the loop dropped at its cap (or the budget is gone): the held
+            # answer commits exactly as it would have, and the plan moves on.
+            boundary = hold.get("boundary")
+            if isinstance(boundary, dict):
+                task = asyncio.create_task(commit_after_reply(boundary))
+                commit_tasks.add(task)
+                task.add_done_callback(commit_tasks.discard)
+            _s27_log("conflict_hold_released",
+                     rejection_reason="conflict_dropped" if conflict_dropped else "budget")
+            return "released"
+        repair_ledger.take(verdict)
+        s26_asked_keys.add(question.key)
+        setattr(agent, "_turn_policy", "answer_reask")
+        set_question_reply_snapshot(question, text)
+        authorize_generated_reply(question.spoken_text, control_text=phone_doubt_ask.DOUBT_CONTROL)
+        if early_answers is not None:
+            instruction += early_answers.known_note(question)
+        if _conflict_probe_advance_needs_wrap(text):
+            instruction = phone.phone_conflict_drop_advance_instruction(instruction)
+        add_turn_instruction(turn_ctx, instruction)
+        _s27_log("conflict_hold_part_ask", option_count=len(open_indexes))
+        _s26_log("doubt_ask_auto_parts", option_count=len(open_indexes))
+        _casual_question_back(turn_ctx, phone_casual_acks.CASUAL_DOUBT_TEXT, question)
+        return "part_ask"
+
     async def _s27_auto_parts_turn(
         turn_ctx: Any, text: str, question: Any, dims: dict[str, Any], parts: Any,
     ) -> bool:
@@ -12434,6 +12520,8 @@ async def _run_native_phone_screening(
         answer. Any failure, timeout or unreadable answer advances."""
         # D2: an answer-path turn on a delivered ask (the caller's gates).
         _s27_mark_counted(question)
+        if s27_conflict_hold.get("key") == question.key:
+            s27_conflict_hold.clear()  # D3: the question is read on its own path now
         if phone_auto_parts.advance_without_reading(text, dims):
             _s27_log("auto_prefilter", option_count=len(parts))
             return False
@@ -14533,6 +14621,15 @@ async def _run_native_phone_screening(
             # owed-question instruction only when there IS a question.
             conflict_dropped = conflict_reply_pending.get("dropped_on_advance")
             conflict_reply_pending["dropped_on_advance"] = False
+            if exchange_state["id"] in conflict_consumed_exchange_ids:
+                handoff = _s27_conflict_handoff(turn_ctx, question, text, conflict_dropped)
+                if handoff == "part_ask":
+                    return
+                if handoff == "released":
+                    question = state.question_at(cursor + 1)
+                    if question is None:
+                        add_turn_instruction(turn_ctx, S27_RELEASE_CLOSING_INSTRUCTION)
+                        return
             if question is not None:
                 if (
                     auto_question_parts and route in ("candidate_question", "role_clarification")
@@ -15656,6 +15753,14 @@ async def _run_native_phone_screening(
             # coincided with `question is None` cannot leak a stale True forward.
             conflict_dropped = conflict_reply_pending.get("dropped_on_advance")
             conflict_reply_pending["dropped_on_advance"] = False
+            handoff = _s27_conflict_handoff(turn_ctx, question, text, conflict_dropped)
+            if handoff == "part_ask":
+                return
+            if handoff == "released":
+                question = state.question_at(cursor + 1)
+                if question is None:
+                    add_turn_instruction(turn_ctx, S27_RELEASE_CLOSING_INSTRUCTION)
+                    return
             if question is not None:
                 instruction = phone_question_instructions(
                     question, state.role_title,
@@ -16184,6 +16289,8 @@ async def _run_native_phone_screening(
         # reanchor turn, so the snapshot/objective downstream use the identity
         # remedy text/phase instead of the résumé-conflict text.
         judge_is_name_confirm = False
+        #: D3: this turn's claim is a résumé-conflict probe (not identity).
+        judge_is_conflict = False
         if turn_mode == phone.PHONE_TURN_MODE_TOOLLESS and coverage_judge_enabled:
             # Only a high-confidence conflict derived from THIS answer may alter
             # THIS reply. Background semantic results never enter a later turn.
@@ -16287,6 +16394,7 @@ async def _run_native_phone_screening(
                     )
                     if judge_instruction is not None:
                         asked_conflicts.add(conflict_key)
+                        judge_is_conflict = True
                         _arm_conflict_delivery(
                             conflict_key, conflict, origin="deterministic_sync",
                         )
@@ -16317,6 +16425,7 @@ async def _run_native_phone_screening(
                         if owed_instruction is not None:
                             judge_instruction = owed_instruction
                             asked_conflicts.add(owed_key)
+                            judge_is_conflict = True
                             # Finding F (Codex review §8): this is the probe
                             # being SCHEDULED (armed for the reply now being
                             # authored), not delivered. `_arm_conflict_delivery`
@@ -16862,6 +16971,15 @@ async def _run_native_phone_screening(
             # This makes the single-final and coalesce name-confirm sites
             # symmetric: both hold the cursor.
             if judge_is_name_confirm:
+                return
+            if (
+                judge_is_conflict and auto_question_parts
+                and phone_auto_parts.conflict_hold_enabled()
+                and _s27_conflict_hold_turn(question, text)
+            ):
+                # D3: the probe is spoken exactly as today; the answer is held
+                # (the cursor stays) until the conflict reply hands off.
+                s27_conflict_hold["boundary"] = dict(pending)
                 return
             # The judge/commit task is CREATED and returned to the event loop;
             # it is never awaited on this candidate→reply speech path.

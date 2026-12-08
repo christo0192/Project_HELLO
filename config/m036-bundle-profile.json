@@ -46,12 +46,14 @@
         "PHONE_SPEECH_YIELD_MAX_FALSE": "2",
         "PHONE_FOLLOWUP_WORDING": "model",
         "PHONE_RECONNECT_PROBES": "fresh",
-        "PHONE_AUTO_PARTS_READING": "code"
+        "PHONE_AUTO_PARTS_READING": "code",
+        "PHONE_AUTO_PARTS_CONFLICT_HOLD": "on"
       },
       "configRollback": {
         "PHONE_FOLLOWUP_WORDING": "fixed",
         "PHONE_RECONNECT_PROBES": "none",
-        "PHONE_AUTO_PARTS_READING": "model"
+        "PHONE_AUTO_PARTS_READING": "model",
+        "PHONE_AUTO_PARTS_CONFLICT_HOLD": "off"
       }
     },
     "api": {

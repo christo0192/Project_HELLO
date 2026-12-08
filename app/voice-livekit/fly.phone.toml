@@ -115,6 +115,8 @@ kill_timeout = 300
   PHONE_RECONNECT_PROBES = "fresh"
   # M036 S27 code-first: a turn the code reader cannot tell moves on (rollback: "model").
   PHONE_AUTO_PARTS_READING = "code"
+  # M036 S27 code-first D3: résumé-conflict hold (rollback: "off").
+  PHONE_AUTO_PARTS_CONFLICT_HOLD = "on"
   # PLAN B ACTIVATION (2026-09-06): on-demand worker orchestration. This exact
   # string flips BOTH the deploy workflow to the on-demand path (scale-to-zero,
   # registration-proof deploy via deploy-voice-orchestration.sh) AND the

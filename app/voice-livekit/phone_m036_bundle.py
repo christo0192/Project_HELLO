@@ -126,6 +126,9 @@ CONFIG_DEFAULTS: tuple[tuple[str, str], ...] = (
     # M036 S27 code-first (2026-12-08): what a turn the code reader cannot
     # tell does: "code" moves on (launch), "model" takes the one reading.
     ("PHONE_AUTO_PARTS_READING", "code"),
+    # M036 S27 code-first D3: hold a résumé-conflict turn's answer and ask
+    # only its missing part after the conflict reply ("off" = no D3).
+    ("PHONE_AUTO_PARTS_CONFLICT_HOLD", "on"),
 )
 
 #: The cross-app pair: the voice date policy and the API scorer policy move

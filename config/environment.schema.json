@@ -279,6 +279,7 @@
         "PHONE_SPEECH_YIELD_MAX_FALSE": { "requiredInProduction": false, "secret": false },
         "PHONE_RECONNECT_PROBES": { "requiredInProduction": false, "secret": false },
         "PHONE_AUTO_PARTS_READING": { "requiredInProduction": false, "secret": false },
+        "PHONE_AUTO_PARTS_CONFLICT_HOLD": { "requiredInProduction": false, "secret": false },
         "PHONE_M036_SIMULATION": { "requiredInProduction": false, "secret": false },
         "PHONE_PRIMARY_MODEL": { "requiredInProduction": false, "secret": false },
         "PHONE_SAARAS_V4": { "requiredInProduction": false, "secret": false },

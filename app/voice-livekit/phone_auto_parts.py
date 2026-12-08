@@ -88,6 +88,13 @@ def reading_mode() -> str:
     return raw if raw in READING_MODES else "code"
 
 
+def conflict_hold_enabled() -> bool:
+    """D3 (K4): its own value, so the hold can be turned off alone. Unset is
+    the launch value ``on``; anything but ``on`` is off."""
+    raw = os.getenv("PHONE_AUTO_PARTS_CONFLICT_HOLD")
+    return (raw if raw is not None else "on").strip().lower() == "on"
+
+
 @dataclass(frozen=True)
 class CodeDecision:
     #: ``all_given`` (advance), ``ask`` (ask the open parts now) or ``unsure``
