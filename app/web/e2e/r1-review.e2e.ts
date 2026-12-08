@@ -728,3 +728,52 @@ test.describe('the states', () => {
     await expect(page.getByRole('button', { name: 'Cancel rejection' })).toHaveCount(0);
   });
 });
+
+test.describe('the space bar (owner, 2026-12-08)', () => {
+  /** Recording playing from its start: the fixture's file is 130 s of silence. */
+  async function playing(app: AppHarness, page: Page): Promise<Locator> {
+    await app.goto(`${ADDRESS}?tab=recording`);
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    const video = page.locator('video');
+    await expect(video).toHaveCount(1);
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => !el.paused)).toBe(true);
+    return video;
+  }
+
+  test('after a mouse click on Forward 15 seconds, Space pauses and does not skip again', async ({ app, page }) => {
+    const video = await playing(app, page);
+    await page.getByRole('button', { name: 'Forward 15 seconds' }).click();
+    await expect.poll(() => position(video)).toBeGreaterThanOrEqual(14);
+    expect(await video.evaluate((el: HTMLVideoElement) => el.paused), 'the file ran out, so this proves nothing').toBe(false);
+    const before = await position(video);
+    await page.keyboard.press('Space');
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+    expect(await position(video), 'Space pressed Forward 15 seconds again').toBeLessThan(before + 5);
+  });
+
+  test('a button a keyboard user has reached with Tab keeps Space: it presses the button and does not toggle', async ({ app, page }) => {
+    const video = await playing(app, page);
+    // From Play, Tab walks to Back 15 seconds by the keyboard.
+    await page.locator('[data-tape-toggle]').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Back 15 seconds' })).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+  });
+
+  test('Space types a space in the transcript search and in a note, and toggles nothing', async ({ app, page }) => {
+    const video = await playing(app, page);
+    const search = page.getByRole('searchbox', { name: 'Search the transcript' });
+    await search.click();
+    await page.keyboard.type('a b');
+    await expect(search).toHaveValue('a b');
+    expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+    await page.getByRole('tab', { name: 'Notes' }).click();
+    await page.getByRole('button', { name: /^Add note/ }).click();
+    const note = page.getByRole('textbox', { name: /^Note/ });
+    await note.click();
+    await page.keyboard.type('c d');
+    await expect(note).toHaveValue('c d');
+    expect(await video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+  });
+});

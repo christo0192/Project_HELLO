@@ -1646,3 +1646,85 @@ describe('starting over happens in the commit, not after the paint', () => {
     expect(state.sets).toEqual([12]);
   });
 });
+
+/* ── Busy, for a host with its own Play (owner, 2026-12-08) ───────── */
+
+describe('busy, for a host with its own Play', () => {
+  const lastBusy = (onBusy: ReturnType<typeof vi.fn>) => onBusy.mock.calls.at(-1)?.[0];
+
+  it('stays busy from a play until the media sends play, not only while the link is made', async () => {
+    const onBusy = vi.fn();
+    const r = renderPlayer({ onBusy });
+    mockApi.getR1Recording.mockResolvedValueOnce(minted());
+    act(() => {
+      r.ref.current!.playFrom(10);
+    });
+    expect(lastBusy(onBusy)).toBe(true);
+    await waitFor(() => expect(mediaEl(r.view)).not.toBeNull());
+    const el = mediaEl(r.view)!;
+    const state = drive(el);
+    // A large file: the play is asked for and the media takes its time.
+    state.play.mockImplementation(() => new Promise(() => undefined));
+    fireEvent.loadedMetadata(el);
+    expect(state.play).toHaveBeenCalledTimes(1);
+    expect(lastBusy(onBusy)).toBe(true);
+    fireEvent.play(el);
+    expect(lastBusy(onBusy)).toBe(false);
+  });
+
+  it('ends when the play is refused', async () => {
+    const onBusy = vi.fn();
+    const r = renderPlayer({ onBusy });
+    mockApi.getR1Recording.mockResolvedValueOnce(minted());
+    act(() => {
+      r.ref.current!.playFrom(10);
+    });
+    await waitFor(() => expect(mediaEl(r.view)).not.toBeNull());
+    const el = mediaEl(r.view)!;
+    const state = drive(el);
+    state.play.mockImplementation(() => Promise.reject(new DOMException('Autoplay refused', 'NotAllowedError')));
+    fireEvent.loadedMetadata(el);
+    await waitFor(() => expect(lastBusy(onBusy)).toBe(false));
+  });
+
+  it('is busy while a stale link is replaced, until the media plays again', async () => {
+    const onBusy = vi.fn();
+    const r = renderPlayer({ onBusy });
+    mockApi.getR1Recording.mockResolvedValueOnce(minted({ expires_in_sec: 300 }));
+    const { el, state } = await loadIt(r);
+    expect(lastBusy(onBusy)).toBe(false);
+    state.currentTime = 42;
+    let release: (value: R1RecordingPlayback) => void = () => undefined;
+    mockApi.getR1Recording.mockReturnValueOnce(new Promise<R1RecordingPlayback>((resolve) => (release = resolve)));
+    setNow(1_000 + 286_000);
+    act(() => r.ref.current!.play());
+    expect(lastBusy(onBusy)).toBe(true);
+    await act(async () => release(minted({ url: URL_TWO })));
+    await waitFor(() => expect(el).toHaveAttribute('src', URL_TWO));
+    state.play.mockImplementation(() => new Promise(() => undefined));
+    fireEvent.loadedMetadata(el);
+    expect(lastBusy(onBusy)).toBe(true);
+    fireEvent.play(el);
+    expect(lastBusy(onBusy)).toBe(false);
+  });
+
+  it('never sticks: a pause and a hidden tab end it', async () => {
+    const onBusy = vi.fn();
+    const r = renderPlayer({ onBusy });
+    mockApi.getR1Recording.mockResolvedValueOnce(minted());
+    act(() => {
+      r.ref.current!.playFrom(10);
+    });
+    await waitFor(() => expect(mediaEl(r.view)).not.toBeNull());
+    const state = drive(mediaEl(r.view)!);
+    state.play.mockImplementation(() => new Promise(() => undefined));
+    fireEvent.loadedMetadata(mediaEl(r.view)!);
+    expect(lastBusy(onBusy)).toBe(true);
+    act(() => r.ref.current!.pause());
+    expect(lastBusy(onBusy)).toBe(false);
+    act(() => r.ref.current!.play());
+    expect(lastBusy(onBusy)).toBe(true);
+    r.rerender({ active: false });
+    expect(lastBusy(onBusy)).toBe(false);
+  });
+});

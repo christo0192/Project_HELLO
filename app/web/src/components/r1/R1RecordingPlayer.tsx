@@ -124,8 +124,12 @@ export interface R1RecordingPlayerProps {
   onStateChange?: (state: R1RecordingState) => void;
   /** "Check again": the host should re-read the rounds. */
   onNeedRefresh?: () => void;
-  /** The link is being made (the first play, or a fresh link): a host with its own Play shows it busy. */
-  onLoading?: (loading: boolean) => void;
+  /**
+   * Busy: a link is being made or replaced, or a play was asked for and the media has not started yet. A
+   * host with its own Play shows it busy. It always ends: on play, an error, a refused play, a pause, a
+   * reset or a hidden tab.
+   */
+  onBusy?: (busy: boolean) => void;
 }
 
 /* ── Internals ────────────────────────────────────────────────────── */
@@ -229,6 +233,8 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
     const [override, setOverride] = useState<R1RecordingSummary | null>(null);
     const [errorInfo, setErrorInfo] = useState<ErrorInfo | null>(null);
     const [refreshing, setRefreshing] = useState(false);
+    // A play was asked for and the media has not answered yet (see `onBusy`).
+    const [starting, setStarting] = useState(false);
     const [followerFailed, setFollowerFailed] = useState(false);
 
     // Refs hold what event handlers and the imperative handle read, so none of them goes stale.
@@ -270,11 +276,19 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
     phaseRef.current = phase;
     mintedRef.current = minted;
 
-    // A host with its own transport hears when a link is on its way, so its Play can say so.
-    const loading = phase === 'loading';
+    // A host with its own transport hears while a play is on its way, so its Play can say so.
+    const busy = phase === 'loading' || refreshing || (starting && phase !== 'error' && phase !== 'blocked');
     useEffect(() => {
-      cbRef.current.onLoading?.(loading);
-    }, [loading]);
+      cbRef.current.onBusy?.(busy);
+    }, [busy]);
+    // A failed or refused link, or nothing loaded, has no play on its way.
+    useEffect(() => {
+      if (phase === 'error' || phase === 'blocked' || phase === 'idle') setStarting(false);
+    }, [phase]);
+    /** The media answered a play: it started, or it refused. */
+    const settle = useCallback(() => {
+      if (mountedRef.current) setStarting(false);
+    }, []);
 
     /* ── The position loop ─────────────────────────────────────────── */
 
@@ -335,6 +349,7 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
       setOverride(null);
       setErrorInfo(null);
       setRefreshing(false);
+      setStarting(false);
       setFollowerFailed(false);
       setPhase('idle');
       cbRef.current.onMediaDropped?.();
@@ -367,6 +382,7 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
       if (active) return;
       masterRef.current?.pause();
       followerRef.current?.pause();
+      setStarting(false);
     }, [active]);
 
     // A new link whose address is unchanged is not reloaded by the browser; make it start over so the
@@ -541,14 +557,18 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
       pendingSeekRef.current = null;
       if (pending !== null) {
         seekElements(pending);
-        if (activeRef.current) el.play().catch(noop);
+        if (activeRef.current) el.play().then(settle, settle);
+        else settle();
         // Land keyboard users on the controls (a transcript click moved them away).
         el.focus();
       } else if (restore) {
         seekElements(restore.time);
-        if (restore.play && activeRef.current) el.play().catch(noop);
+        if (restore.play && activeRef.current) el.play().then(settle, settle);
+        else settle();
+      } else {
+        settle();
       }
-    }, [seekElements]);
+    }, [seekElements, settle]);
 
     const playFrom = useCallback(
       (offsetSec: number): boolean => {
@@ -556,6 +576,8 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
         // Only a recording that has a file can be played; the list's word is what we know.
         if (!isPlayableState(viewState(summaryRef.current))) return false;
         pendingSeekRef.current = Math.max(0, offsetSec);
+        // A seek while it plays starts nothing new, so it is never busy.
+        if (!masterRef.current || masterRef.current.paused) setStarting(true);
         if (!mintedRef.current) {
           void mint();
           return true;
@@ -591,10 +613,12 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
         play() {
           const el = masterRef.current;
           if (!el) return;
+          if (el.paused) setStarting(true);
           if (refreshIfStale({ time: el.currentTime, play: true })) return;
-          el.play().catch(noop);
+          el.play().then(settle, settle);
         },
         pause() {
+          setStarting(false);
           masterRef.current?.pause();
           followerRef.current?.pause();
         },
@@ -623,7 +647,7 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
           return pendingSeekRef.current !== null || restoreRef.current !== null;
         },
       }),
-      [applyHostSettings, mint, playFrom, refreshIfStale, seekElements],
+      [applyHostSettings, mint, playFrom, refreshIfStale, seekElements, settle],
     );
 
     /* ── Media events ──────────────────────────────────────────────── */
@@ -648,6 +672,8 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
     }, [applyHostSettings, applyQueued]);
 
     const onMediaError = useCallback(() => {
+      // The play asked for will not start from this file; a fresh link, if one is made, is busy on its own.
+      setStarting(false);
       const el = masterRef.current;
       const current = mintedRef.current;
       if (!el || !current) return;
@@ -708,6 +734,7 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
     const onPlay = useCallback(
       (event: SyntheticEvent<HTMLMediaElement>) => {
         const el = event.currentTarget;
+        setStarting(false);
         cbRef.current.onPlayState?.(true);
         startPositionLoop();
         followerRef.current?.play().catch(noop);
@@ -718,6 +745,7 @@ export const R1RecordingPlayer = forwardRef<R1RecordingPlayerHandle, R1Recording
     );
 
     const onPause = useCallback(() => {
+      setStarting(false);
       stopPositionLoop();
       cbRef.current.onPlayState?.(false);
       followerRef.current?.pause();

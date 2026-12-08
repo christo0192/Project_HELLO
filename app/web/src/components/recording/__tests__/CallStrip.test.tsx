@@ -301,6 +301,15 @@ describe('moving through the call', () => {
     expect(unplayed.closest('[data-moment-row]')).toBeNull();
   });
 
+  it('starts the faded layer at the playhead when the speakers come back, not where the strip opened', () => {
+    const { container, ref } = strip();
+    ref.current!.movePlayhead(300);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide speakers' }));
+    expect(container.querySelector('[data-strip-unplayed]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show speakers' }));
+    expect(container.querySelector<HTMLElement>('[data-strip-unplayed]')!.style.left).toBe('50%');
+  });
+
   it('never steps past either end', () => {
     const { props, ref } = strip();
     ref.current!.movePlayhead(598);

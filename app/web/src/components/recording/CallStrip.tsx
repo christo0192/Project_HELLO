@@ -196,6 +196,16 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
 
   useImperativeHandle(ref, () => ({ movePlayhead }), [movePlayhead]);
 
+  // The layer comes and goes with the speakers' rows: when it comes back it starts where the playhead is
+  // now, never where the strip first opened.
+  const attachUnplayed = useCallback(
+    (el: HTMLDivElement | null) => {
+      unplayedRef.current = el;
+      if (el) el.style.left = percent(along(positionRef.current, durationSec));
+    },
+    [durationSec],
+  );
+
   // A new scale (the media's own length arrived) redraws from the props: put the playhead back.
   useLayoutEffect(() => movePlayhead(positionRef.current), [movePlayhead]);
 
@@ -442,10 +452,9 @@ export const CallStrip = forwardRef<CallStripHandle, CallStripProps>(function Ca
               ))}
               {/* What is still to play reads lighter: paper over the talk from the playhead on. */}
               <div
-                ref={unplayedRef}
+                ref={attachUnplayed}
                 data-strip-unplayed=""
                 aria-hidden="true"
-                style={{ left: percent(along(initialSec, durationSec)) }}
                 className="pointer-events-none absolute inset-y-0 right-0 bg-surface opacity-60"
               />
             </div>

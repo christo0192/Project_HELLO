@@ -166,6 +166,7 @@ import type { PlacedQuote } from '../../lib/evidence-quotes';
 import { formatIstDateTime, formatIstTime, istDateOf } from '../../lib/ist-datetime';
 import { latestScreeningAssessment } from '../../lib/latest-screening-assessment';
 import { sessionModeLabel } from '../../lib/session-mode';
+import { useSpaceToggle } from '../../lib/space-toggle';
 import { AI_SPEAKER_LABEL, presentTranscriptTurn } from '../../lib/transcript-presentation';
 import { finiteNumber, readRoleScorecard } from '../session/scorecard-read';
 
@@ -209,15 +210,6 @@ const scrollsOnItsOwn = (pane: HTMLElement): boolean => {
  */
 const panesSideBySide = (): boolean =>
   typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches;
-
-/** The control shows keyboard focus: a keyboard user is on it, and space is how they press it. */
-const focusShown = (el: Element): boolean => {
-  try {
-    return el.matches(':focus-visible');
-  } catch {
-    return el === document.activeElement;
-  }
-};
 
 /** Where a control stands in what scrolls: the pane when it scrolls on its own, else the window. */
 const topInPane = (control: HTMLElement, pane: HTMLElement): number =>
@@ -1200,31 +1192,12 @@ export function TranscriptionSyncWorkspace({
     scrubbingRef.current = active;
   }, []);
 
-  // The space bar plays and pauses, as on any player (owner, 2026-12-08), wherever focus is on the page: on
-  // text, a pane, the strip's bar (whose own keys leave space alone), or a control last pressed with the
-  // pointer. A field that takes typing keeps its space, and so does a control a keyboard user has focused,
-  // which is how they press it. Taken, the key is the page's: it neither scrolls nor presses what has focus.
-  useEffect(() => {
-    if (!active || !canPlay) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== ' ' || event.defaultPrevented || event.repeat) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (
-        target?.closest(
-          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="listbox"], [role="dialog"]',
-        )
-      ) {
-        return;
-      }
-      if (target?.matches('button, a[href], summary, [role="tab"], [role="option"]') && focusShown(target)) return;
-      event.preventDefault();
-      if (playing) handlePause();
-      else handlePlay();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [active, canPlay, playing, handlePause, handlePlay]);
+  // The space bar plays and pauses, as on any player (owner, 2026-12-08): the shared rules in
+  // lib/space-toggle (a field keeps its space, and so does a control reached by the keyboard).
+  useSpaceToggle(active && canPlay, () => {
+    if (playing) handlePause();
+    else handlePlay();
+  });
 
   /**
    * A position chosen on the strip: a press, the end of a drag, or a key. It is a place in the file, so

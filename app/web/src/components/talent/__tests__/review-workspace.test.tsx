@@ -2933,9 +2933,23 @@ describe('the space bar plays and pauses (owner, 2026-12-08)', () => {
     expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
   });
 
+  it('once the keyboard moves on (Tab), a button pressed with the pointer earlier keeps its space again', async () => {
+    await playing();
+    const jump = chip(2);
+    fireEvent.pointerDown(jump);
+    fireEvent.click(jump);
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    jump.focus();
+    expect(space(jump)).toBe(false);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+  });
+
   it('after a mouse click on a jump button it pauses, and does not press the button again', async () => {
     await playing();
     const jump = chip(2);
+    // A mouse press: the pointer lands on it first, then the click.
+    fireEvent.pointerDown(jump);
     fireEvent.click(jump);
     await waitFor(() => expect(jump).toHaveAttribute('aria-pressed', 'true'));
     vi.mocked(HTMLMediaElement.prototype.pause).mockClear();

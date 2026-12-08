@@ -1284,6 +1284,10 @@ describe('Recording: the keyboard', () => {
     await opened(review(), '?tab=recording');
     const { el, state } = await pressPlay();
     fireEvent.play(el);
+    // A mouse press: the pointer lands on it first, and the click leaves focus on it.
+    fireEvent.pointerDown(inside());
+    fireEvent.click(inside());
+    inside().focus();
     const event = createEvent.keyDown(inside(), { key: ' ' });
     fireEvent(inside(), event);
     expect(state.paused).toBe(true);

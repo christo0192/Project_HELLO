@@ -73,7 +73,7 @@ export interface PlayerControlsProps {
   onRate: (rate: number) => void;
   /** The ref to the Play button, for a host that moves focus to it. */
   playRef?: Ref<HTMLButtonElement>;
-  /** The first play is fetching the recording: Play shows it is busy. */
+  /** A play is on its way (the link is being made or replaced, or the media has not started): Play is busy. */
   loading?: boolean;
 }
 

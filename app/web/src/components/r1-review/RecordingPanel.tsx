@@ -84,7 +84,7 @@ import {
 } from '../../lib/r1-review';
 import type { PhaseSegment, PlacedTurn, R1SpeakerKind, RolePlayMark } from '../../lib/r1-review';
 import { stagedCallMapFor, stageSegments } from '../../lib/r1-staged-review';
-import { spaceTogglesPlayback } from '../../lib/space-toggle';
+import { useSpaceToggle } from '../../lib/space-toggle';
 import type { StageSegment } from '../../lib/r1-staged-review';
 import type { R1ReviewAssessment, R1ReviewAttempt, R1ReviewEvent } from '../../lib/r1-types';
 import type { NoteKeeper } from './noteKeeper';
@@ -214,7 +214,7 @@ export function RecordingPanel({
 
   const [activeRow, setActiveRow] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
-  // The first play, or a fresh link, is fetching the recording.
+  // A play is on its way: the link is being made or replaced, or the media has not started yet.
   const [loading, setLoading] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
@@ -398,16 +398,7 @@ export function RecordingPanel({
   }, [active, cueNonce, playRow]);
 
   // Space from anywhere on the page, only while this tab is the one on screen.
-  useEffect(() => {
-    if (!active || !playable) return;
-    const onSpace = (event: globalThis.KeyboardEvent) => {
-      if (!spaceTogglesPlayback(event)) return;
-      event.preventDefault();
-      toggle();
-    };
-    document.addEventListener('keydown', onSpace);
-    return () => document.removeEventListener('keydown', onSpace);
-  }, [active, playable, toggle]);
+  useSpaceToggle(active && playable, toggle);
 
   const onPictureClick = (event: MouseEvent<HTMLDivElement>) => {
     // Try again is its own button, and an error block is not the picture.
@@ -608,7 +599,7 @@ export function RecordingPanel({
                 onStateChange={onNeedRefresh}
                 onNeedRefresh={onNeedRefresh}
                 onDuration={setMediaSec}
-                onLoading={setLoading}
+                onBusy={setLoading}
               />
             </div>
             <PlayerControls
