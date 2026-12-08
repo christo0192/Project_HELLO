@@ -90,10 +90,13 @@ describe('0165 partner_start_r1_assessment', () => {
       "'type_unavailable'",
       'from screening_v2.ashby_application_links',
       "'custom_integration_owns'",
+      "if v_live_round in ('completed', 'expired', 'cancelled') then",
       "'replay'",
       "'already_assessing'",
       "at time zone 'Asia/Kolkata'",
       "'daily_cap_reached'",
+      "r.status in ('invited', 'in_progress')",
+      "'live_cap_reached'",
       "'r1_unavailable'",
       "'india_not_attested'",
       'insert into screening_v2.candidates',
@@ -103,6 +106,21 @@ describe('0165 partner_start_r1_assessment', () => {
       "set interview_round_id = v_round, state = 'active'",
     ].map(at);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it('settles a row whose round finished (only partner_assessments) and caps live assessments per connection', () => {
+    expect(code).toContain('max_live_assessments       integer not null default 5,');
+    expect(code).toContain('constraint chk_partner_connections_live_cap check (max_live_assessments between 1 and 200)');
+    const settle = body.slice(at("if v_live_round in ('completed', 'expired', 'cancelled') then"), at("'replay'"));
+    expect(settle.replace(/\s+/g, ' ')).toContain(
+      "update screening_v2.partner_assessments set state = case when v_live_round = 'completed' then 'completed' else 'cancelled' end, cancel_code = case v_live_round when 'completed' then null when 'expired' then 'round_expired' else 'round_cancelled' end, updated_at = p_now where id = v_live.id;",
+    );
+    expect(settle).not.toMatch(/update screening_v2\.(?!partner_assessments)/);
+    const cap = body.slice(at("'daily_cap_reached'"), at("'live_cap_reached'"));
+    expect(cap.replace(/\s+/g, ' ')).toContain(
+      "where a.connection_id = p_connection_id and a.state in ('starting', 'active') and (a.interview_round_id is null or r.status in ('invited', 'in_progress'));",
+    );
+    expect(cap).toContain('if v_live_count >= v_conn.max_live_assessments then');
   });
 
   it('calls the existing r1_send_round once, inside the block whose handler returns its code', () => {
@@ -140,7 +158,7 @@ describe('the SQL harness runs in CI', () => {
 
   it('the assert file covers every section and is rolled back', () => {
     const assert = read('app/supabase/tests/ashby_partner_assert.sql');
-    for (const label of ["'P ", "'K ", "'A ", "'R ", "'G0 ", "'G1 ", "'G3 ", "'G5 ", "'G6 ", "'X ", "'C "]) {
+    for (const label of ["'P ", "'K ", "'A ", "'R ", "'G0 ", "'G1 ", "'G3 ", "'G5 ", "'G6 ", "'X ", "'C ", "'L ", "'F "]) {
       expect(assert, label).toContain(label);
     }
     expect(assert.trimEnd().endsWith('rollback;')).toBe(true);

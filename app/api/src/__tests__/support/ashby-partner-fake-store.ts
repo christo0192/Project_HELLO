@@ -4,7 +4,8 @@
  * It models what the route layer relies on: keys and connections, types, the
  * request log, and `partner_start_r1_assessment` (0165) with its checks in the
  * SQL order (connection live, type, custom-integration link, replay/409, daily
- * cap per IST day, R1 switch, India attestation, then r1_send_round). The SQL
+ * cap per IST day, live cap, R1 switch, India attestation, then r1_send_round), and
+ * guard 4's settling of a row whose round already finished. The SQL
  * itself is executed only by app/supabase/tests/ashby_partner_assert.sql in CI.
  *
  * `r1SendRound` stands in for the existing r1_send_round: return its status. A
@@ -32,6 +33,7 @@ export interface FakeConnection {
   status: string;
   products: string[];
   dailyStartCap: number;
+  maxLive?: number;
   indiaAttested: boolean;
 }
 
@@ -152,14 +154,24 @@ export class FakePartnerStore implements PartnerStore {
       x.connectionId === a.connectionId && x.applicationId === a.applicationId && x.typeId === a.assessmentTypeId
       && ['starting', 'active'].includes(x.state));
     if (live) {
-      if (live.digest === a.requestDigest && live.createdAtMs > nowMs - 10 * 60_000) {
-        return { status: 'replay', assessment_id: live.id };
+      const roundStatus = live.roundId ? this.rounds.get(live.roundId)?.status : undefined;
+      if (roundStatus === 'completed' || roundStatus === 'expired' || roundStatus === 'cancelled') {
+        live.state = roundStatus === 'completed' ? 'completed' : 'cancelled';
+        live.cancelCode = roundStatus === 'completed' ? null : roundStatus === 'expired' ? 'round_expired' : 'round_cancelled';
+      } else {
+        if (live.digest === a.requestDigest && live.createdAtMs > nowMs - 10 * 60_000) {
+          return { status: 'replay', assessment_id: live.id };
+        }
+        return { status: 'already_assessing' };
       }
-      return { status: 'already_assessing' };
     }
     const dayStart = istDayStartMs(nowMs);
     const today = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId && x.createdAtMs >= dayStart).length;
     if (today >= conn.dailyStartCap) return { status: 'daily_cap_reached' };
+    const liveCount = [...this.assessments.values()].filter((x) => x.connectionId === a.connectionId
+      && ['starting', 'active'].includes(x.state)
+      && (!x.roundId || ['invited', 'in_progress'].includes(this.rounds.get(x.roundId)?.status ?? ''))).length;
+    if (liveCount >= (conn.maxLive ?? 5)) return { status: 'live_cap_reached' };
     if (!a.r1Enabled) return { status: 'r1_unavailable' };
     if (!conn.indiaAttested) return { status: 'india_not_attested' };
     const code = this.r1SendRound();

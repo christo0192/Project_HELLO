@@ -519,6 +519,65 @@ describe('assessment.start', () => {
       expect((await start(startBody({ application: 'a2' }))).body).toEqual(msg('daily_cap_reached'));
     });
 
+    const roundOf = (id: string) => w.store.rounds.get(w.store.assessments.get(id)!.roundId!)!;
+    const LIVE_MSG = { message: 'Too many interviews are waiting for this account. Cancel one or wait for one to finish.' };
+
+    it('5b: at most max_live_assessments waiting or running interviews per connection (default 5)', async () => {
+      for (let i = 1; i <= 5; i += 1) expect((await start(startBody({ application: `live-${i}` }))).status).toBe(200);
+      const full = await start(startBody({ application: 'live-6' }));
+      expect(full.status).toBe(422);
+      expect(full.body).toEqual(LIVE_MSG);
+      expect(w.store.candidates.size).toBe(5);
+      // Another connection has its own count.
+      expect((await start(startBody({ type: TYPE_B, application: 'live-6' }), w.keyB)).status).toBe(200);
+    });
+
+    it('5b: a round that finished, expired or was cancelled no longer counts; an in-progress one does', async () => {
+      w.store.connections.get(CONN_A)!.maxLive = 2;
+      const a = (await start(startBody({ application: 'l1' }))).body.results.assessment_id;
+      const b = (await start(startBody({ application: 'l2' }))).body.results.assessment_id;
+      roundOf(b).status = 'in_progress';
+      expect((await start(startBody({ application: 'l3' }))).body).toEqual(LIVE_MSG);
+      roundOf(a).status = 'expired';
+      expect((await start(startBody({ application: 'l3' }))).status).toBe(200);
+      expect((await start(startBody({ application: 'l4' }))).body).toEqual(LIVE_MSG);
+      await cancel(b);
+      expect((await start(startBody({ application: 'l4' }))).status).toBe(200);
+    });
+
+    it('5 before 5b, and 5b before 6', async () => {
+      const conn = w.store.connections.get(CONN_A)!;
+      conn.dailyStartCap = 1;
+      conn.maxLive = 1;
+      await start(startBody({ application: 'o1' }));
+      expect((await start(startBody({ application: 'o2' }))).body).toEqual(msg('daily_cap_reached'));
+      conn.dailyStartCap = 20;
+      w.r1.enabled = false;
+      expect((await start(startBody({ application: 'o2' }))).body).toEqual(LIVE_MSG);
+    });
+
+    it.each([
+      ['expired', 'cancelled', 'round_expired'],
+      ['cancelled', 'cancelled', 'round_cancelled'],
+      ['completed', 'completed', null],
+    ])('4: a %s round no longer blocks: the old row is settled and the same start is a new assessment', async (roundStatus, state, code) => {
+      const first = (await start()).body.results.assessment_id;
+      roundOf(first).status = roundStatus;
+      const again = await start();
+      expect(again.status).toBe(200);
+      expect(again.body.results.assessment_id).not.toBe(first);
+      expect(w.store.assessments.get(first)).toMatchObject({ state, cancelCode: code });
+      expect(w.store.candidates.size).toBe(2);
+    });
+
+    it('4: a round still invited or in progress keeps the replay and the 409', async () => {
+      const first = (await start()).body.results.assessment_id;
+      roundOf(first).status = 'in_progress';
+      expect((await start()).body.results.assessment_id).toBe(first);
+      expect((await start(startBody({ jobName: 'Other' }))).status).toBe(409);
+      expect(w.store.assessments.get(first)!.state).toBe('active');
+    });
+
     it('6: R1_ENABLED off reads as paused', async () => {
       w.r1.enabled = false;
       const res = await start();

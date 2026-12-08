@@ -57,6 +57,7 @@ function fakeAdmin() {
     async insertType(input) { rec('insertType', input); return '6b000000-0000-4000-8000-0000000000b1'; },
     async setAttestation(id, attested, actor, now) { rec('setAttestation', id, attested, actor, now); return id === CONN; },
     async setStatus(id, status) { rec('setStatus', id, status); state.status = status; return id === CONN; },
+    async setMaxLive(id, maxLive, now) { rec('setMaxLive', id, maxLive, now); return id === CONN; },
     async list() { rec('list'); return { connections: [] }; },
   };
   const audits: Array<{ actor: string; command: string; event: string; metadata: Record<string, unknown> }> = [];
@@ -157,6 +158,20 @@ describe('ashby-partner-admin', () => {
     expect(a.calls.find((c) => c[0] === 'insertType')![1]).toEqual([{ connectionId: CONN, roleId: ROLE, name: 'AI Sales Mock Call Interview (20 min)', description: null }]);
     expect(await a.run(['nonsense'])).toBe(2);
     expect(await a.run(['add-type', '--connection', 'not-a-uuid', '--name', 'x', '--actor', ACTOR])).toBe(2);
+  });
+
+  it('set-live-cap sets 1 to 200 and is audited like the other connection changes', async () => {
+    const a = fakeAdmin();
+    expect(await a.run(['set-live-cap', '--connection', CONN, '--max-live', '0', '--actor', ACTOR])).toBe(2);
+    expect(await a.run(['set-live-cap', '--connection', CONN, '--max-live', '201', '--actor', ACTOR])).toBe(2);
+    expect(await a.run(['set-live-cap', '--connection', CONN, '--max-live', '3'])).toBe(2);
+    expect(a.calls.map((c) => c[0])).not.toContain('setMaxLive');
+    expect(await a.run(['set-live-cap', '--connection', CONN, '--max-live', '3', '--actor', ACTOR])).toBe(0);
+    expect(a.calls.find((c) => c[0] === 'setMaxLive')![1]).toEqual([CONN, 3, '2026-12-08T06:00:00.000Z']);
+    expect(a.audits.at(-1)).toEqual({
+      actor: ACTOR, command: 'set-live-cap', event: 'resource.update',
+      metadata: { resource: 'partner_connection', connection_id: CONN, max_live_assessments: 3 },
+    });
   });
 
   it('the Supabase adapter\'s list never selects the secret digest', async () => {

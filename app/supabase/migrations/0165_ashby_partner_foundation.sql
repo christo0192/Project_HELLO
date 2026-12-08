@@ -44,6 +44,11 @@
 -- `label` is an operator's non-personal name for the customer.
 -- `products` is what the operator has switched on for this customer; the
 -- API also needs the product in ASHBY_PARTNER_PRODUCTS.
+-- `max_live_assessments` bounds this connection's assessments whose R1 round
+-- is still waiting or running. Every R1 start reserves a capacity hold out of
+-- the ONE global monthly R1 budget (r1_send_round) for up to 72 hours, so
+-- without this a key holder could fill the budget the home company's own
+-- staff sends draw on. Enforced inside the start function, under the same lock.
 -- `daily_start_cap` bounds starts per IST day; enforced inside the start
 -- function under the connection's row lock.
 -- `india_location_attested`: the R1 staff route refuses unless the sender
@@ -62,6 +67,7 @@ create table if not exists screening_v2.partner_connections (
   is_home                    boolean not null default false,
   products                   text[] not null default '{}'::text[],
   daily_start_cap            integer not null default 20,
+  max_live_assessments       integer not null default 5,
   india_location_attested    boolean not null default false,
   india_location_attested_by uuid,
   india_location_attested_at timestamptz,
@@ -74,6 +80,7 @@ create table if not exists screening_v2.partner_connections (
   constraint chk_partner_connections_status check (status in ('sandbox', 'active', 'suspended', 'revoked')),
   constraint chk_partner_connections_products check (products <@ array['r1', 'phone']::text[]),
   constraint chk_partner_connections_daily_cap check (daily_start_cap between 1 and 500),
+  constraint chk_partner_connections_live_cap check (max_live_assessments between 1 and 200),
   constraint chk_partner_connections_attestation check (
     india_location_attested = false
     or (india_location_attested_by is not null and india_location_attested_at is not null)),
@@ -307,10 +314,20 @@ grant select, insert, delete on screening_v2.partner_request_log to service_role
 --      this Ashby application (the custom
 --      integration owns that candidate)           -> custom_integration_owns
 --   4  a starting/active assessment exists for
---      (connection, application, type): same
---      request digest and younger than 10 min     -> replay (+ its id)
---      otherwise                                  -> already_assessing
+--      (connection, application, type):
+--      - its round already completed, expired or
+--        was cancelled (part A has no poller, so
+--        the row was never settled): the row is
+--        settled HERE (completed, or cancelled
+--        with round_expired / round_cancelled)
+--        and the start continues as a fresh one;
+--      - otherwise, same request digest and
+--        younger than 10 min                      -> replay (+ its id)
+--      - otherwise                                -> already_assessing
 --   5  starts today (IST) >= daily_start_cap      -> daily_cap_reached
+--      live assessments (starting/active whose
+--      round is invited/in_progress, or that has
+--      no round yet) >= max_live_assessments      -> live_cap_reached
 --   6  p_r1_enabled false (R1_ENABLED off)        -> r1_unavailable
 --      india_location_attested false              -> india_not_attested
 --   7  in ONE sub-transaction: insert the candidates row, insert the
@@ -350,6 +367,8 @@ declare
   v_live       screening_v2.partner_assessments%rowtype;
   v_day_start  timestamptz;
   v_started    integer;
+  v_live_count integer;
+  v_live_round text;
   v_candidate  uuid;
   v_assessment uuid := gen_random_uuid();
   v_send       jsonb;
@@ -395,10 +414,25 @@ begin
      and a.assessment_type_id = p_assessment_type_id
      and a.state in ('starting', 'active');
   if found then
-    if v_live.request_digest = p_request_digest and v_live.created_at > p_now - interval '10 minutes' then
-      return jsonb_build_object('status', 'replay', 'assessment_id', v_live.id);
+    v_live_round := null;
+    if v_live.interview_round_id is not null then
+      select r.status into v_live_round from screening_v2.interview_rounds r where r.id = v_live.interview_round_id;
     end if;
-    return jsonb_build_object('status', 'already_assessing');
+    if v_live_round in ('completed', 'expired', 'cancelled') then
+      -- The round finished without a poller to say so: settle the row and start afresh.
+      update screening_v2.partner_assessments
+         set state = case when v_live_round = 'completed' then 'completed' else 'cancelled' end,
+             cancel_code = case v_live_round when 'completed' then null
+                                             when 'expired' then 'round_expired'
+                                             else 'round_cancelled' end,
+             updated_at = p_now
+       where id = v_live.id;
+    else
+      if v_live.request_digest = p_request_digest and v_live.created_at > p_now - interval '10 minutes' then
+        return jsonb_build_object('status', 'replay', 'assessment_id', v_live.id);
+      end if;
+      return jsonb_build_object('status', 'already_assessing');
+    end if;
   end if;
 
   -- 5
@@ -407,6 +441,15 @@ begin
    where a.connection_id = p_connection_id and a.created_at >= v_day_start;
   if v_started >= v_conn.daily_start_cap then
     return jsonb_build_object('status', 'daily_cap_reached');
+  end if;
+  select count(*) into v_live_count
+    from screening_v2.partner_assessments a
+    left join screening_v2.interview_rounds r on r.id = a.interview_round_id
+   where a.connection_id = p_connection_id
+     and a.state in ('starting', 'active')
+     and (a.interview_round_id is null or r.status in ('invited', 'in_progress'));
+  if v_live_count >= v_conn.max_live_assessments then
+    return jsonb_build_object('status', 'live_cap_reached');
   end if;
 
   -- 6
@@ -466,7 +509,8 @@ end;
 $$;
 
 comment on function screening_v2.partner_start_r1_assessment(uuid, uuid, text, text, text, text, text, text, text, text, timestamptz, boolean, timestamptz) is
-  'Ashby partner API assessment.start for R1: guards 1, 3-7 under the connection row lock, then the '
+  'Ashby partner API assessment.start for R1: guards 1, 3-7 (with the live cap and the settling of a '
+  'finished round''s row) under the connection row lock, then the '
   'candidate row, the partner_assessments row and the EXISTING r1_send_round in one sub-transaction; '
   'any refusal from r1_send_round rolls all of it back and is returned as the status.';
 

@@ -50,6 +50,7 @@ export const START_REFUSAL_MESSAGES = {
   application_not_active: 'The application is not active.',
   custom_integration_owns: 'This candidate is already being screened by the existing integration.',
   daily_cap_reached: 'Daily limit reached; it resets at midnight IST.',
+  live_cap_reached: 'Too many interviews are waiting for this account. Cancel one or wait for one to finish.',
   r1_unavailable: 'AI interviews are paused. Please try again later.',
   disabled: 'AI interviews are paused. Please try again later.',
   paused: 'AI interviews are paused. Please try again later.',

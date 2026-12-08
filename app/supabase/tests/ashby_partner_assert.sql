@@ -24,6 +24,10 @@
 --   X  each r1_send_round refusal (disabled, paused, capacity_exhausted, role_not_configured,
 --      invalid_request) rolls back the candidate row, the assessment row and the budget.
 --   C  the cancel path the API uses: r1_transition_round(cancel) on the round, then the row.
+--   L  the live cap (max_live_assessments): waiting or running rounds count, finished ones do not;
+--      the daily cap is checked before it and the R1 switch after it.
+--   F  guard 4 settles a row whose round already expired, was cancelled or completed, and the
+--      same start goes ahead as a new assessment; a still-running round keeps the 409 / replay.
 --
 -- The clock is pinned to July 2045 (every p_now written). Fixture ids live in
 -- 7f165000-0000-4000-8000-<kind:4><n:8>: 1 connections, 2 roles, 3 types, 4 keys, 9 service user.
@@ -392,6 +396,97 @@ begin
   perform _partner_t.assert('C a second cancel reads round_terminal (the API answers success again)', res ->> 'status' = 'round_terminal', res::text);
   res := _partner_t.start(1, 1, 'app-g5b', '2045-07-16T06:00:00Z');
   perform _partner_t.assert('C after a cancel the same application may start again', res ->> 'status' = 'ok', res::text);
+end;
+$$;
+
+-- ── L. The live cap ──────────────────────────────────────────────────────────────────────────
+do $$
+declare
+  c timestamptz := '2045-07-21T06:00:00Z';
+  res jsonb;
+  v_round uuid;
+begin
+  perform _partner_t.assert('L the default live cap is 5',
+    (select max_live_assessments = 5 from screening_v2.partner_connections where id = _partner_t.id(1, 2)));
+  update screening_v2.partner_connections set max_live_assessments = 2, daily_start_cap = 500 where id = _partner_t.id(1, 2);
+  perform _partner_t.assert('L live 1 of 2', _partner_t.start(2, 3, 'app-l1', c) ->> 'status' = 'ok');
+  perform _partner_t.assert('L live 2 of 2', _partner_t.start(2, 3, 'app-l2', c) ->> 'status' = 'ok');
+  res := _partner_t.start(2, 3, 'app-l3', c);
+  perform _partner_t.assert('L a third waiting interview is live_cap_reached, with nothing written',
+    res ->> 'status' = 'live_cap_reached' and _partner_t.rows_for('app-l3') = '{"candidates": 0, "assessments": 0}'::jsonb, res::text);
+  res := _partner_t.start(2, 3, 'app-l3', c, null, false);
+  perform _partner_t.assert('L order: the live cap is reported before R1 being off', res ->> 'status' = 'live_cap_reached', res::text);
+  update screening_v2.partner_connections set daily_start_cap = 2 where id = _partner_t.id(1, 2);
+  res := _partner_t.start(2, 3, 'app-l3', c);
+  perform _partner_t.assert('L order: the daily cap is reported before the live cap', res ->> 'status' = 'daily_cap_reached', res::text);
+  update screening_v2.partner_connections set daily_start_cap = 500 where id = _partner_t.id(1, 2);
+  -- An in-progress round still counts; an expired one does not.
+  select interview_round_id into v_round from screening_v2.partner_assessments where external_application_id = 'app-l2';
+  update screening_v2.interview_rounds set status = 'in_progress' where id = v_round;
+  perform _partner_t.assert('L an in-progress round still counts', _partner_t.start(2, 3, 'app-l3', c) ->> 'status' = 'live_cap_reached');
+  select interview_round_id into v_round from screening_v2.partner_assessments where external_application_id = 'app-l1';
+  res := screening_v2.r1_transition_round(v_round, 'expire', (select version from screening_v2.interview_rounds where id = v_round), null, null, c);
+  perform _partner_t.assert('L the first round expires', res ->> 'status' = 'ok', res::text);
+  res := _partner_t.start(2, 3, 'app-l3', c);
+  perform _partner_t.assert('L an expired round frees its place', res ->> 'status' = 'ok', res::text);
+  perform _partner_t.assert('L and the row of another application is left as it was',
+    (select state = 'active' from screening_v2.partner_assessments where external_application_id = 'app-l1'));
+end;
+$$;
+select _partner_t.raises('L max_live_assessments outside 1..200 is refused',
+  $q$update screening_v2.partner_connections set max_live_assessments = 0 where id = _partner_t.id(1, 2)$q$, '23514');
+select _partner_t.raises('L max_live_assessments above 200 is refused',
+  $q$update screening_v2.partner_connections set max_live_assessments = 201 where id = _partner_t.id(1, 2)$q$, '23514');
+
+-- ── F. A finished round no longer blocks its application ───────────────────────────────────────
+do $$
+declare
+  c timestamptz := '2045-07-22T06:00:00Z';
+  res jsonb;
+  first jsonb;
+  v_round uuid;
+  t text;
+begin
+  update screening_v2.partner_connections set max_live_assessments = 200 where id = _partner_t.id(1, 2);
+  foreach t in array array['expired', 'cancelled', 'completed'] loop
+    first := _partner_t.start(2, 3, 'app-f-' || t, c);
+    perform _partner_t.assert('F a start for the ' || t || ' case', first ->> 'status' = 'ok', first::text);
+    v_round := (first ->> 'interview_round_id')::uuid;
+    if t = 'expired' then
+      res := screening_v2.r1_transition_round(v_round, 'expire', (select version from screening_v2.interview_rounds where id = v_round), null, null, c);
+    elsif t = 'cancelled' then
+      res := screening_v2.r1_transition_round(v_round, 'cancel', (select version from screening_v2.interview_rounds where id = v_round), null, null, c);
+    else
+      update screening_v2.interview_rounds set status = 'completed' where id = v_round;
+      res := '{"status": "ok"}'::jsonb;
+    end if;
+    perform _partner_t.assert('F the round is ' || t, res ->> 'status' = 'ok'
+      and (select status = t from screening_v2.interview_rounds where id = v_round), res::text);
+    -- The SAME request, a minute later: no replay, no 409, a new assessment.
+    res := _partner_t.start(2, 3, 'app-f-' || t, c + interval '1 minute');
+    perform _partner_t.assert('F after a ' || t || ' round the same start is a new assessment',
+      res ->> 'status' = 'ok' and res ->> 'assessment_id' <> first ->> 'assessment_id', res::text);
+    perform _partner_t.assert('F the old row is settled for a ' || t || ' round',
+      (select a.state = case when t = 'completed' then 'completed' else 'cancelled' end
+              and a.cancel_code is not distinct from case t when 'expired' then 'round_expired'
+                                                            when 'cancelled' then 'round_cancelled' end
+              and a.updated_at = c + interval '1 minute'
+         from screening_v2.partner_assessments a where a.id = (first ->> 'assessment_id')::uuid));
+    perform _partner_t.assert('F one live row and two candidates for that application',
+      (select count(*) = 1 from screening_v2.partner_assessments a
+        where a.external_application_id = 'app-f-' || t and a.state in ('starting', 'active'))
+      and _partner_t.rows_for('app-f-' || t) ->> 'assessments' = '2');
+  end loop;
+
+  first := _partner_t.start(2, 3, 'app-f-running', c);
+  update screening_v2.interview_rounds set status = 'in_progress' where id = (first ->> 'interview_round_id')::uuid;
+  res := _partner_t.start(2, 3, 'app-f-running', c + interval '1 minute');
+  perform _partner_t.assert('F a running round still replays the same request', res ->> 'status' = 'replay'
+    and res ->> 'assessment_id' = first ->> 'assessment_id', res::text);
+  res := _partner_t.start(2, 3, 'app-f-running', c + interval '1 minute', 'another-request');
+  perform _partner_t.assert('F a running round still answers already_assessing', res ->> 'status' = 'already_assessing', res::text);
+  perform _partner_t.assert('F and its row stays active',
+    (select state = 'active' from screening_v2.partner_assessments where id = (first ->> 'assessment_id')::uuid));
 end;
 $$;
 

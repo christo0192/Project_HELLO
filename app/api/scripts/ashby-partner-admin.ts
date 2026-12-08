@@ -13,6 +13,7 @@
  *   set-india-attestation --connection <uuid> --attested yes|no --actor <uuid>
  *                         [--confirm-candidates-are-in-india]   (required to set yes)
  *   set-status            --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>
+ *   set-live-cap          --connection <uuid> --max-live <1-200> --actor <uuid>
  *   list                  [--connection <uuid>]
  *
  * `--actor` is the staff user id the action is recorded under in audit_events
@@ -23,8 +24,10 @@
  * the SHA-256 of its secret are stored. `rotate-key` adds a second key (at most two
  * may be active); give it to the customer, then `revoke-key` the old one.
  *
- * A new connection starts in `sandbox`, with no products, a daily start cap of 20 and
- * NO India attestation, so it can start nothing until the operator says so.
+ * A new connection starts in `sandbox`, with no products, a daily start cap of 20, at
+ * most 5 interviews waiting or running at once (`set-live-cap`: each one holds R1
+ * capacity from the one global monthly budget) and NO India attestation, so it can
+ * start nothing until the operator says so.
  *
  * Example type name: "AI Sales Mock Call Interview (20 min)".
  */
@@ -50,6 +53,7 @@ export interface AdminStore {
   insertType(input: { connectionId: string; roleId: string; name: string; description: string | null }): Promise<string>;
   setAttestation(connectionId: string, attested: boolean, actor: string, now: string): Promise<boolean>;
   setStatus(connectionId: string, status: ConnectionStatus, now: string): Promise<boolean>;
+  setMaxLive(connectionId: string, maxLive: number, now: string): Promise<boolean>;
   list(connectionId: string | null): Promise<Record<string, unknown>>;
 }
 
@@ -112,6 +116,7 @@ const USAGE = [
   '  add-type --connection <uuid> --name <text> [--description <text>] --actor <uuid>',
   '  set-india-attestation --connection <uuid> --attested yes|no --actor <uuid> [--confirm-candidates-are-in-india]',
   '  set-status --connection <uuid> --status sandbox|active|suspended|revoked --actor <uuid>',
+  '  set-live-cap --connection <uuid> --max-live <1-200> --actor <uuid>',
   '  list [--connection <uuid>]',
 ].join('\n');
 
@@ -223,6 +228,16 @@ export async function runAshbyPartnerAdmin(argv: string[], deps: AdminDeps): Pro
         deps.out(`connection ${connectionId} status ${current} -> ${status}${revokedKeys ? ` (${revokedKeys} keys revoked)` : ''}`);
         return 0;
       }
+      case 'set-live-cap': {
+        const connectionId = uuid(opts, 'connection');
+        const actor = uuid(opts, 'actor');
+        const maxLive = Number(opts.get('max-live'));
+        if (!Number.isInteger(maxLive) || maxLive < 1 || maxLive > 200) throw new UsageError('--max-live must be an integer from 1 to 200');
+        if (!(await deps.store.setMaxLive(connectionId, maxLive, now().toISOString()))) throw new UsageError('no such connection');
+        await deps.audit(actor, command, 'resource.update', { resource: 'partner_connection', connection_id: connectionId, max_live_assessments: maxLive });
+        deps.out(`connection ${connectionId} max live interviews: ${maxLive}`);
+        return 0;
+      }
       case 'list': {
         const value = opts.get('connection');
         const connectionId = value === undefined ? null : uuid(opts, 'connection');
@@ -315,9 +330,15 @@ export function createSupabaseAdminStore(client: SupabaseClient): AdminStore {
       if (error) fail('set_status_failed');
       return Array.isArray(data) && data.length === 1;
     },
+    async setMaxLive(connectionId, maxLive, now) {
+      const { data, error } = await client.from('partner_connections')
+        .update({ max_live_assessments: maxLive, updated_at: now }).eq('id', connectionId).select('id');
+      if (error) fail('set_live_cap_failed');
+      return Array.isArray(data) && data.length === 1;
+    },
     async list(connectionId) {
       let connections = client.from('partner_connections')
-        .select('id,label,status,is_home,products,daily_start_cap,india_location_attested,india_location_attested_at,created_at');
+        .select('id,label,status,is_home,products,daily_start_cap,max_live_assessments,india_location_attested,india_location_attested_at,created_at');
       // Never the secret digest.
       let keys = client.from('partner_api_keys').select('connection_id,key_id,status,label,created_at,last_used_at,revoked_at');
       let types = client.from('partner_assessment_types').select('connection_id,id,product,name,active,created_at');
