@@ -9,8 +9,9 @@
 --   S  setup: the R1 switches and budget, exactly one sales_r1 role (ours) plus a plain role,
 --      two connections (A active, B sandbox), their types.
 --   P  posture: RLS on with zero policies on the five tables, no anon/authenticated grant,
---      service_role may use them; the function is SECURITY DEFINER with a pinned search_path and
---      executable by service_role only; the key trigger function is not executable by API roles.
+--      service_role may use them; the function is SECURITY DEFINER with a pinned search_path and,
+--      since 0167 retired it (R6), executable by no API role (the calls below run as the owner);
+--      the key trigger function is not executable by API roles.
 --   K  keys: at most two active per connection, a revoked key stays revoked, id/digest/connection
 --      never change, the key id and digest CHECKs.
 --   A  a start: the exact candidates row, the partner_assessments row, the round made by the
@@ -140,8 +141,10 @@ begin
     not has_table_privilege('service_role', 'screening_v2.partner_request_log', 'update'));
   perform _partner_t.assert('P start function: SECURITY DEFINER with a pinned search_path',
     (select p.prosecdef and exists (select 1 from unnest(p.proconfig) x where x like 'search_path=%') from pg_proc p where p.oid = fn));
-  perform _partner_t.assert('P start function: service_role only',
-    has_function_privilege('service_role', fn, 'execute')
+  -- Retired by 0167 (part B slice S3, ruling R6): no API role may execute it any more. Every call
+  -- below runs as this script's user, the function owner, so its coverage of the tables stays.
+  perform _partner_t.assert('P start function: retired (0167), executable by no API role',
+    not has_function_privilege('service_role', fn, 'execute')
     and not has_function_privilege('anon', fn, 'execute')
     and not has_function_privilege('authenticated', fn, 'execute')
     and not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = fn and a.grantee = 0));

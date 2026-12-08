@@ -6,8 +6,10 @@
  * it unseen); only the key id and digest are stored; the India attestation needs the explicit
  * flag and records who set it; a revoked connection revokes its keys and stays revoked; add-type
  * uses the sales_r1 role; errors never echo a database message; `list` never selects the digest.
- * Fake: the full list -> start -> replay -> 409 -> cancel -> cancel run against the router on a
- * real local HTTP server, with neither shape of Basic auth printing the key; a dark API fails it.
+ * Fake: the full list -> start -> (an outbox row and a mail job exist) -> replay -> 409 -> cancel ->
+ * cancel run against the router on a real local HTTP server, for a non-home connection (a new
+ * partner candidate) and for the home connection (the imported candidate is adopted), with neither
+ * shape of Basic auth printing the key; a dark API, or the mail switched off, fails it.
  */
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -20,7 +22,7 @@ import {
 import { runFakeAshby } from '../../scripts/ashby-partner-fake.js';
 import { hashPartnerSecret, parsePartnerApiKey } from '../integrations/ashby-partner/keys.js';
 import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
-import { partnerWorld } from './support/ashby-partner-world.js';
+import { appId, partnerWorld, type PartnerWorld } from './support/ashby-partner-world.js';
 
 const CONN = '6b000000-0000-4000-8000-000000000001';
 const ACTOR = '6b000000-0000-4000-8000-0000000000a1';
@@ -204,22 +206,72 @@ describe('ashby-partner-fake against the router on a local server', () => {
     return { w, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
   }
 
-  it.each([false, true])('runs list, start, replay, 409, cancel, cancel (password shape: %s)', async (passwordShape) => {
+  const probe = (w: PartnerWorld) => async (id: string) => ({
+    outbox: w.store.outboxOf(id).length,
+    mailJobs: w.store.mailJobsOf(id).length,
+  });
+  const FULL_RUN = [
+    ['list', 200, true],
+    ['start', 200, true],
+    ['invitation queued', 200, true],
+    ['start again (same body)', 200, true],
+    ['start again (changed body)', 409, true],
+    ['cancel', 200, true],
+    ['cancel again', 200, true],
+  ];
+
+  it.each([false, true])('a non-home connection: list, start, queued, replay, 409, cancel, cancel (password shape: %s)', async (passwordShape) => {
     const { w, base } = await serve(true);
     const out: string[] = [];
-    const steps = await runFakeAshby({ base, key: w.keyA, passwordShape, fetch: (u, i) => fetch(u, i), out: (l) => out.push(l), runId: 'run1' });
-    expect(steps.map((s) => [s.step, s.status, s.ok])).toEqual([
-      ['list', 200, true],
-      ['start', 200, true],
-      ['start again (same body)', 200, true],
-      ['start again (changed body)', 409, true],
-      ['cancel', 200, true],
-      ['cancel again', 200, true],
-    ]);
+    const steps = await runFakeAshby({
+      base, key: w.keyA, passwordShape, probe: probe(w), fetch: (u, i) => fetch(u, i), out: (l) => out.push(l), runId: 'run1',
+    });
+    expect(steps.map((s) => [s.step, s.status, s.ok])).toEqual(FULL_RUN);
     expect(out.join('\n')).not.toContain(w.keyA);
     // The secret is base64url and may itself hold or start with '_', so it is parsed, never split.
     expect(out.join('\n')).not.toContain(parsePartnerApiKey(w.keyA)!.secret);
+    expect(out.join('\n')).not.toContain('example.com');
     expect(w.store.candidates.size).toBe(1);
+    expect([...w.store.assessments.values()]).toEqual([
+      expect.objectContaining({ origin: 'partner', channel: 'book', state: 'cancelled', cancelCode: 'cancelled_in_ashby' }),
+    ]);
+    expect(w.store.outbox).toHaveLength(1);
+    expect(w.store.jobs).toHaveLength(1);
+  });
+
+  it('the home connection: an imported application, the candidate adopted, the same run', async () => {
+    const { w, base } = await serve(true);
+    const cand = w.store.addHomeApplicant(appId(7), 'home-7@example.com');
+    const before = w.store.candidates.size;
+    const steps = await runFakeAshby({
+      base, key: w.keyH, applicationId: appId(7), probe: probe(w), fetch: (u, i) => fetch(u, i), out: () => undefined, runId: 'run2',
+    });
+    expect(steps.map((s) => [s.step, s.status, s.ok])).toEqual(FULL_RUN);
+    expect(w.store.candidates.size).toBe(before);
+    expect([...w.store.assessments.values()]).toEqual([expect.objectContaining({ origin: 'home_link', candidateId: cand, state: 'cancelled' })]);
+  });
+
+  it('the home connection without an imported application stops at the start', async () => {
+    const { w, base } = await serve(true);
+    const steps = await runFakeAshby({ base, key: w.keyH, fetch: (u, i) => fetch(u, i), out: () => undefined });
+    expect(steps.map((s) => [s.step, s.status, s.ok])).toEqual([['list', 200, true], ['start', 422, false]]);
+    expect(steps[1]!.detail).toContain('HIKU has not received this application yet');
+  });
+
+  it('with the invitation mail switched off the start fails with mail_unavailable and nothing is written', async () => {
+    const { w, base } = await serve(true);
+    w.mail.enabled = false;
+    const steps = await runFakeAshby({ base, key: w.keyA, probe: probe(w), fetch: (u, i) => fetch(u, i), out: () => undefined });
+    expect(steps.map((s) => [s.step, s.status, s.ok])).toEqual([['list', 200, true], ['start', 422, false]]);
+    expect(steps[1]!.detail).toBe('HIKU cannot send invitations right now. Please try again later.');
+    expect(w.store.outbox).toHaveLength(0);
+  });
+
+  it('without a probe (the command line) the queued step is skipped', async () => {
+    const { w, base } = await serve(true);
+    const steps = await runFakeAshby({ base, key: w.keyB, fetch: (u, i) => fetch(u, i), out: () => undefined });
+    expect(steps.map((s) => s.step)).not.toContain('invitation queued');
+    expect(steps.every((s) => s.ok)).toBe(true);
   });
 
   it('a dark API fails the run at the first step', async () => {

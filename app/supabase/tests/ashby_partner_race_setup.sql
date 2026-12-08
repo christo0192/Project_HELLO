@@ -1,7 +1,9 @@
 -- M042 part A (0165): COMMITTED fixtures for the daily-cap race in scripts/test-ashby-partner.sh.
 --
 -- Two starts of one connection with ONE start left race each other from separate sessions; the
--- connection row lock inside partner_start_r1_assessment must let exactly one through. Parallel
+-- connection row lock inside the start must let exactly one through. Since part B slice S3 (0167)
+-- the race runs the /book start partner_start_r1_invitation (0166), the one the API calls; the
+-- partner connection below is not the home one and needs no attestation for it (R5). Parallel
 -- sessions cannot see uncommitted fixtures, so this file commits them. It runs after every other
 -- R1 suite in scripts/supabase-test.sh, and the TST-15 rehearsal that follows resets the database.
 -- Fixture ids: 7f165000-0000-4000-8000-0005xxxxxxxx. No real data.
