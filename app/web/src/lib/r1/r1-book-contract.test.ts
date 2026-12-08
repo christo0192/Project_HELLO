@@ -80,6 +80,7 @@ const FULL_RESPONSES: Record<R1BookRouteName, Record<string, unknown>> = {
       { type: 'ai_interview', label: 'I agree to an AI interview' },
       { type: 'recording', label: 'I agree to the recording' },
     ],
+    agreement: { id: 'a'.repeat(64), version: '2026-12-07.1', text: 'I have read and agree.' },
   },
   slots: {
     timezone: 'Asia/Kolkata',
@@ -516,6 +517,9 @@ function bookContractProblems(
       for (const key of contract.consentKeys) {
         if (!hasProperty(requestText, key)) problems.push(`${where}: request lacks consent.${key}`);
       }
+      for (const key of contract.consentOptional) {
+        if (!hasProperty(requestText, key)) problems.push(`${where}: request lacks optional consent.${key}`);
+      }
     }
     const responseText = successResponses(operation)
       .map((entry) => closure(spec, entry.split('\n')))
@@ -707,6 +711,7 @@ function syntheticBookSpec(mutate: BookMutation = () => undefined): string {
           `      required: [${contract.consentKeys.join(', ')}]`,
           '      properties:',
           ...parts.consentKeys.map(property),
+          ...contract.consentOptional.map(property),
         );
       }
     }

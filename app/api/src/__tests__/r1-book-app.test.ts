@@ -316,8 +316,17 @@ describe('on: the seven operations through createApp', () => {
 
   it('GETs answer the S07 shapes, fully_booked when nothing admits, 503 when settings are off', async () => {
     const { w, app } = onWorld();
+    // R1_MEET_PUBLIC_SINGLE_CONSENT unset (the default, owner 2026-12-07): the notice offers the one
+    // consent checkbox (`agreement`); `off`: exactly the five-box answer of before (migration 0163).
     const notice = await request(app).get('/api/r1/book/consent-template');
-    expect(Object.keys(notice.body).sort()).toEqual(['body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
+    expect(Object.keys(notice.body).sort()).toEqual(['agreement', 'body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
+    expect(Object.keys(notice.body.agreement)).toEqual(['id', 'version', 'text']);
+    w.source.R1_MEET_PUBLIC_SINGLE_CONSENT = 'off';
+    const fiveBox = await request(app).get('/api/r1/book/consent-template');
+    expect(Object.keys(fiveBox.body).sort()).toEqual(['body_md', 'consent_items', 'locale', 'required_consents', 'title', 'version']);
+    const { agreement: _agreement, ...rest } = notice.body as Record<string, unknown>;
+    expect(fiveBox.body).toEqual(rest);
+    delete w.source.R1_MEET_PUBLIC_SINGLE_CONSENT;
     const grid = await request(app).get('/api/r1/book/slots');
     expect(Object.keys(grid.body)).toEqual(['timezone', 'slot_minutes', 'generated_at', 'grid_token', 'fully_booked', 'days']);
     // The router caches the grid for 5 s and the notice for 30 s (S06-DRK-2): changes show after that.

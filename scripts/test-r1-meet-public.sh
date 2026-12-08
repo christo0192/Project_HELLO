@@ -8,6 +8,8 @@
 # CHECK), the r1_meet_public_throttle table, the terminal and purge triggers with their exact
 # r1-meet jobs (incl. the DSAR cascade beside the 0142 bot release), and the RLS/privileges/
 # search_path posture. The whole file runs in one transaction and is rolled back.
+# Then r1_public_single_consent_assert.sql (migration 0163): the single-checkbox agreement in
+# proof.agreement, its refusals, and every earlier consent row unchanged (also rolled back).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,3 +26,8 @@ docker exec -i "$SUPABASE_DB_CONTAINER" \
   < "$TESTS/r1_meet_public_bookings_assert.sql"
 
 log 'PASS: R1 public Meet bookings: source and ids, public columns, reasons, throttle table, terminal and purge triggers, privileges'
+
+log 'Running R1 public single-checkbox consent assertions (0163) against the complete schema...'
+docker exec -i "$SUPABASE_DB_CONTAINER"   psql -U postgres -d postgres -q -v ON_ERROR_STOP=1   < "$TESTS/r1_public_single_consent_assert.sql"
+
+log 'PASS: R1 public single-checkbox consent: five-box proof unchanged, agreement stored, refusals write nothing, existing rows unchanged'

@@ -1259,6 +1259,48 @@ describe('7. consent', () => {
     expect(j.pendingJobs()).toEqual([]);
     expect(w.db.booking(row.id)).toMatchObject({ status: 'bot_scheduled', start_at: SLOT });
   });
+
+  it('the one checkbox (0163): the notice offers the agreement, the booking records it, a five-box booking stays current', async () => {
+    const j = journey();
+    const { w } = j;
+    onDashboardByPhone(w);
+    // A five-box booking first (an old page): no agreement in its proof, and it stays current.
+    const five = await bookAndInvite(j);
+    const fiveRow = w.db.tables.interview_round_consents.find((c) => c.round_id === five.row.round_id)!;
+    const fiveBefore = structuredClone(fiveRow);
+    expect(fiveRow.proof).not.toHaveProperty('agreement');
+
+    const notice = await j.send('GET', '/api/r1/book/consent-template');
+    expect(notice.body.agreement).toEqual({ id: expect.stringMatching(/^[a-f0-9]{64}$/), version: '2026-12-07.1',
+      text: 'I have read and understood the notice above, I agree to each of the points listed, and I confirm I am located in India.' });
+    expect((await j.post('/api/r1/book/manage', { token: five.token })).body).toMatchObject({ consent_current: true });
+
+    // The same notice through the manage page with the one checkbox: the live row is superseded.
+    const agreed = await j.post('/api/r1/book/manage/consent', { token: five.token, consent: j.consent({ agreement_id: notice.body.agreement.id }) });
+    expect(agreed.status).toBe(200);
+    const rows = w.db.tables.interview_round_consents.filter((c) => c.round_id === five.row.round_id);
+    expect(rows).toHaveLength(2);
+    const { withdrawn_at: _a, proof: oldProof, ...oldRest } = rows[0]!;
+    const { withdrawn_at: _b, proof: beforeProof, ...beforeRest } = fiveBefore;
+    expect(oldRest).toEqual(beforeRest);
+    expect(oldProof).toEqual({ ...(beforeProof as object), decision: 'superseded', superseded_at: expect.any(String) });
+    expect(rows[1]).toMatchObject({ template_id: w.template.id, method: 'candidate_web', consents: [...FOUR_KEYS], withdrawn_at: null,
+      proof: { decision: 'granted', india_location_confirmed: true, agreement: { form: 'single_checkbox', id: notice.body.agreement.id,
+        text: notice.body.agreement.text } } });
+    expect((rows[1]!.proof as { agreement: { items: { type: string; label: string }[] } }).agreement.items.map((i) => i.type))
+      .toEqual(notice.body.consent_items.map((i: { type: string }) => i.type));
+    expect((rows[1]!.proof as { agreement: { items: { type: string; label: string }[] } }).agreement.items.map((i) => i.label))
+      .toEqual(notice.body.consent_items.map((i: { label: string }) => i.label));
+    expect((await j.post('/api/r1/book/manage', { token: five.token })).body).toMatchObject({ consent_current: true });
+
+    // A newer notice: the old agreement id is stale wording, the new one is accepted.
+    newerTemplate(w);
+    const old = await j.post('/api/r1/book/manage/consent', { token: five.token,
+      consent: j.consent({ template_version: '2030-02', agreement_id: notice.body.agreement.id }) });
+    expect(old.status).toBe(409);
+    expect(old.body).toEqual({ error: 'consent_stale', template_version: '2030-02' });
+    expect(w.db.tables.interview_round_consents.filter((c) => c.round_id === five.row.round_id)).toHaveLength(2);
+  });
 });
 
 // ── 8. Dark ────────────────────────────────────────────────────────────────

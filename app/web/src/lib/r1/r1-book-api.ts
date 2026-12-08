@@ -63,6 +63,11 @@ export interface R1BookRouteContract {
   request: readonly string[];
   /** Keys of the nested `consent` object, [] when the route takes none. */
   consentKeys: readonly string[];
+  /**
+   * Keys of the nested `consent` object sent only in some calls: `agreement_id` on the one-checkbox
+   * form (owner 2026-12-07), never on the five-box form.
+   */
+  consentOptional: readonly string[];
   /** Success-response fields the parser REQUIRES: it rejects the response without them. */
   response: readonly string[];
   /** Success-response fields read when present. */
@@ -81,13 +86,16 @@ const GET_ERRORS = Object.freeze([
 const bookRoute = (
   name: R1BookRouteName,
   method: R1BookRouteContract['method'],
-  shape: Omit<R1BookRouteContract, 'method' | 'path'>,
+  shape: Omit<R1BookRouteContract, 'method' | 'path' | 'consentOptional'> & {
+    consentOptional?: readonly string[];
+  },
 ): R1BookRouteContract =>
   Object.freeze({
     method,
     path: R1_BOOK_ROUTES[name],
     request: Object.freeze([...shape.request]),
     consentKeys: Object.freeze([...shape.consentKeys]),
+    consentOptional: Object.freeze([...(shape.consentOptional ?? [])]),
     response: Object.freeze([...shape.response]),
     responseOptional: Object.freeze([...shape.responseOptional]),
     errors: Object.freeze(shape.errors.map((pair) => Object.freeze([pair[0], pair[1]] as const))),
@@ -99,7 +107,7 @@ export const R1_BOOK_CONTRACT: Readonly<Record<R1BookRouteName, R1BookRouteContr
       request: [],
       consentKeys: [],
       response: ['version', 'locale', 'title', 'body_md', 'required_consents'],
-      responseOptional: ['consent_items'],
+      responseOptional: ['consent_items', 'agreement'],
       errors: GET_ERRORS,
     }),
     slots: bookRoute('slots', 'GET', {
@@ -122,6 +130,7 @@ export const R1_BOOK_CONTRACT: Readonly<Record<R1BookRouteName, R1BookRouteContr
         'option',
       ],
       consentKeys: CONSENT_KEYS,
+      consentOptional: ['agreement_id'],
       response: ['status', 'start_at', 'end_at'],
       responseOptional: [],
       errors: [
@@ -185,6 +194,7 @@ export const R1_BOOK_CONTRACT: Readonly<Record<R1BookRouteName, R1BookRouteContr
     consent: bookRoute('consent', 'POST', {
       request: ['token', 'consent'],
       consentKeys: CONSENT_KEYS,
+      consentOptional: ['agreement_id'],
       response: ['status'],
       responseOptional: [],
       errors: [
@@ -263,6 +273,11 @@ export interface R1BookConsentInput {
   /** The template's `required_consents`, in template order. */
   consents: readonly string[];
   in_india: true;
+  /**
+   * The one-checkbox form only: the `agreement.id` of the notice the person ticked. Never sent by
+   * the five-box form, so a server without the agreement never sees it from that form.
+   */
+  agreement_id?: string;
 }
 
 /** Exactly what `POST /api/r1/book` sends. */
@@ -337,11 +352,44 @@ function requireSpan(body: Json): { start_at: string; end_at: string } {
   return { start_at: startAt, end_at: endAt };
 }
 
+/**
+ * The one consent checkbox the server offers (owner 2026-12-07): its id (sent back with the
+ * consent), its version and the sentence the box carries, word for word.
+ */
+export interface R1BookAgreement {
+  id: string;
+  version: string;
+  text: string;
+}
+
+/** The notice of the booking pages: the candidate notice, plus the one-checkbox agreement or null. */
+export type R1BookTemplate = R1ConsentTemplate & { agreement: R1BookAgreement | null };
+
+const AGREEMENT_ID_RE = /^[a-f0-9]{64}$/;
+
+/**
+ * The offered agreement, or null: absent, malformed, or not backed by the server's own wording for
+ * EVERY required purpose (one box is never shown over a partial or fallback list). Null means the
+ * page shows the five boxes, exactly as before.
+ */
+function readAgreement(body: Json, template: R1ConsentTemplate): R1BookAgreement | null {
+  const raw = body.agreement;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Json;
+  const { id, version, text } = value;
+  if (typeof id !== 'string' || !AGREEMENT_ID_RE.test(id)) return null;
+  if (typeof version !== 'string' || version.length < 1 || version.length > 64) return null;
+  if (typeof text !== 'string' || text.trim() === '' || text.length > 500) return null;
+  const labelled = new Set(template.consent_items.map((item) => item.type));
+  if (!template.required_consents.every((type) => labelled.has(type))) return null;
+  return { id, version, text };
+}
+
 /** `GET /api/r1/book/consent-template`: the candidate notice, en-IN only. */
-export function parseBookConsentTemplate(data: unknown): R1ConsentTemplate {
+export function parseBookConsentTemplate(data: unknown): R1BookTemplate {
   const template = parseConsentTemplate(data);
   if (template.locale !== 'en-IN') malformed();
-  return template;
+  return { ...template, agreement: readAgreement(requireRecord(data), template) };
 }
 
 /** `GET /api/r1/book/slots`: every rule of the grid, or `r1_malformed_response`. */
@@ -504,6 +552,7 @@ function consentBody(consent: R1BookConsentInput): Json {
     template_version: consent.template_version,
     consents: [...consent.consents],
     in_india: consent.in_india,
+    ...(typeof consent.agreement_id === 'string' ? { agreement_id: consent.agreement_id } : {}),
   };
 }
 
@@ -523,7 +572,7 @@ function bookBody(submission: R1BookSubmission): Json {
 
 export const r1BookApi = {
   /** The newest active en-IN candidate notice. No input: nothing about the person is sent. */
-  consentTemplate: async (): Promise<R1ConsentTemplate> =>
+  consentTemplate: async (): Promise<R1BookTemplate> =>
     parseBookConsentTemplate(await call('consentTemplate')),
 
   /** The IST grid of bookable times. No input. */

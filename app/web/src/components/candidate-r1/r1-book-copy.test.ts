@@ -160,10 +160,24 @@ describe('the public booking copy', () => {
       'slot_required',
       'consents_required',
       'in_india_required',
+      'agreement_required',
     ];
     for (const code of codes) expect(R1_BOOK_COPY.errors[code], code).toMatch(/\.$/);
     expect(Object.keys(R1_BOOK_COPY.errors).sort()).toEqual(
       [...codes, 'serverInvalid', 'summaryTitle'].sort(),
+    );
+  });
+
+  it('pins the one-checkbox lines exactly as the owner approved them (2026-12-07)', () => {
+    expect(R1_BOOK_COPY.form.agreementLegend).toBe('Your consent');
+    expect(R1_BOOK_COPY.errors.agreement_required).toBe(
+      'Tick the box to agree and to confirm that you are located in India.',
+    );
+    expect(R1_BOOK_COPY.inline.noticeChangedSingle).toBe(
+      R1_BOOK_COPY.inline.noticeChanged.replace('tick each box.', 'tick the box.'),
+    );
+    expect(R1_BOOK_COPY.inline.noticeChangedSingle).toBe(
+      'The interview notice was updated while this page was open. Please read it again and tick the box.',
     );
   });
 
